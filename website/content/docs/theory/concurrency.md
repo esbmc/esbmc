@@ -340,8 +340,8 @@ by a common mutex named by a constant address, or inside atomic sections on
 both sides. Otherwise it prints `Static race check: unknown, <reason>` (exit
 status 2); unknown does not mean a race exists. The no-race answer covers only
 executions free of out-of-bounds accesses. The check handles C programs whose
-threads `pthread_create` starts in `main`'s own body, and answers unknown for
-an entry function other than `main`.
+threads `pthread_create` starts in `main` or in functions `main` calls, not in
+another thread, and answers unknown for an entry function other than `main`.
 
 Race instrumentation keeps a **callee outside** the atomic block guarding its
 caller's own accesses. A call whose result is stored in shared memory

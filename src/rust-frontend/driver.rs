@@ -190,6 +190,7 @@ enum Op {
     FloatMax = 115,
     VecRaw = 116,
     SameAddress = 117,
+    LoopInvariant = 118,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -1310,9 +1311,9 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` and arrays of integers are accepted,
-// and only when rustc's layout has that size. An array of floats is not: the
-// solver has one NaN, so the array would not keep the bits of its elements.
+// integers, floats, `()` and arrays, tuples, structs and unions of integers
+// are accepted, and only when rustc's layout has that size. A float inside one
+// of these is not: the solver has one NaN, so its bits would not be kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1320,32 +1321,60 @@ fn union_fields<'tcx>(
     args: ty::GenericArgsRef<'tcx>,
 ) -> Option<Vec<(String, Ty<'tcx>)>> {
     let env = ty::TypingEnv::fully_monomorphized();
+    let size_of = |t| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
     let repr = def.repr();
     if repr.pack.is_some() || repr.align.is_some() {
         return None;
     }
-    let bytes = |t: Ty<'tcx>| match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
-            Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
-        }
-        ty::Tuple(ts) if ts.is_empty() => Some(0),
-        ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
-            tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
-                * n.try_to_target_usize(tcx)?,
-        ),
-        _ => None,
-    };
     let mut size = 0;
     let mut fields = Vec::new();
     for f in &def.non_enum_variant().fields {
         let ty = tcx
             .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
             .ok()?;
-        size = size.max(bytes(ty)?);
+        let accepted = match ty.kind() {
+            ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => true,
+            ty::Tuple(ts) if ts.is_empty() => true,
+            _ => integer_data(tcx, ty, 0),
+        };
+        if !accepted {
+            return None;
+        }
+        size = size.max(size_of(ty)?);
         fields.push((f.name.to_string(), ty));
     }
-    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
+    (!fields.is_empty() && size_of(t)? == size).then_some(fields)
+}
+// Whether `t` is an integer or an array, tuple, struct or union of integers
+// that the frontend lays out as rustc does, with or without padding.
+fn integer_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
+        return false;
+    };
+    let inner = |t| depth < 32 && integer_data(tcx, t, depth + 1);
+    let sized = || {
+        tcx.layout_of(env.as_query_input(t))
+            .is_ok_and(|layout| !layout.is_zst())
+    };
+    match t.kind() {
+        ty::Int(_) | ty::Uint(_) => true,
+        ty::Array(element, _) => inner(*element),
+        ty::Tuple(ts) => sized() && ts.iter().all(inner),
+        ty::Adt(..) if maybe_uninit(tcx, t) => false,
+        ty::Adt(def, args) if def.is_union() => {
+            def.all_fields()
+                .all(|f| inner(f.ty(tcx, args)) || f.ty(tcx, args).is_unit())
+                && union_fields(tcx, t, *def, args).is_some()
+        }
+        ty::Adt(def, args) if def.is_struct() => {
+            sized()
+                && !def.repr().packed()
+                && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+                && rust_layout(tcx, t, 0)
+        }
+        _ => false,
+    }
 }
 // Whether the crate defines a union that may have a float field.
 fn float_union(tcx: TyCtxt<'_>) -> bool {
@@ -5152,6 +5181,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if maybe_uninit(self.tcx, t) {
             return self.maybe_uninit_constant(value, t);
         }
+        // Its bytes do not say which field was written.
+        if t.is_union() {
+            return None;
+        }
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
@@ -8870,6 +8903,33 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // The closure's captures borrow what the loop writes; its
+                    // environment is copied as MIR ends the original's lifetime
+                    // before the loop.
+                    ("esbmc", "esbmc::loop_invariant", [invariant], Some(target)) => {
+                        let span = term.source_info.span;
+                        let &ty::Closure(def, args) = receiver.kind() else {
+                            return ctx.fail(span, "loop invariant that is not a closure");
+                        };
+                        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, receiver);
+                        let environment = ctx.operand(&invariant.node)?;
+                        let environment = ctx
+                            .build(receiver, 0, Op::Use, environment)
+                            .and_then(|copy| ctx.build(reference, 0, Op::Ref, copy));
+                        let (Some(environment), Some(holds)) =
+                            (environment, ctx.temp(tcx.types.bool, 0))
+                        else {
+                            return ctx.fail(span, "loop invariant");
+                        };
+                        // The shared pass evaluates again what assigns such names.
+                        ctx.temps.borrow_mut()[holds - ctx.first_temp].name =
+                            format!("invariant${holds}");
+                        call_args.push(environment);
+                        t.op = Op::LoopInvariant;
+                        t.dst = ctx.slot(holds, vec![]);
+                        t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

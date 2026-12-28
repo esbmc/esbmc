@@ -71,6 +71,7 @@ limitations.
 | `String` | none | rejected | | `unsupported Rust local type` |
 | `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_bool`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
 | `union`s that also have `f32` or `f64` fields (field read and write, construction, `&mut u.f` and raw pointers to a field, `mem::swap`, `mem::replace`, `ptr::write` and `ptr::copy_nonoverlapping` into one) | the field is a `floatbv_type2t` member of the `union_type2t`. In a program with such a union, a float stored to a field or through a pointer is `bitcast2t(if2t(isnan2t(v), nan, bitcast2t(v)))`, `nan` a fresh integer with `code_assume2t` of the NaN pattern | supported (this PR) | `union_float_*`, `union_double_*`, `union_nan_*`, `union_subnormal_pass`, `unsupported_union_float_*` | Rust leaves a NaN's bits open, while Z3 gives every NaN the same ones, so without the fresh bits two NaNs always compared equal through an integer field (`union_nan_pair_fail`). A NaN read as a float and stored again does not keep its bits, so `B { f: a.f }.w == a.w` can fail for a NaN; copying the union keeps them. Rejected in a crate that defines such a union, because they would skip the fresh bits: float array fields, casts to a pointer to a struct, tuple, enum or union that holds a float (a cast to a float or an array of floats is supported), and `write_unaligned`, `swap_with_slice` and `ptr::swap_nonoverlapping` of floats. A `const` of a union type is rejected |
+| `union`s with struct, tuple, array of struct and `union` fields of integers, also with padding or in a `ManuallyDrop` | the field is a member of the `union_type2t`, a `struct_type2t` at rustc's offsets. In a crate where such a field has padding, a value written by type (assignment, construction, parameter, result, `Box::new`, `mem::swap`, also of a `MaybeUninit`) leaves its padding without a value, and a union's bytes that are padding in each field: the tracked byte of the `uninit_*` rows below may be one of them (`code_assign2t` of an `if2t`), so a read of it through another field fails | supported (PR #13825) | `union_struct_*`, `union_manually_drop_*`, `uninit_union_padding_*`, `uninit_union_copy_*`, `unsupported_union_{struct_*,constant,transmute}` | without this a read of padding through another field would verify. A write of one field (`u.s.a = 1`) and `ptr::copy_nonoverlapping` keep the padding. Rejected: fields with a float, `bool`, `char`, pointer, enum, zero-sized struct (`PhantomData`) or `repr(packed)` struct inside, constants of a union type, and a transmute of a union |
 | the bits of a NaN read as an integer through a raw pointer (`(&raw const x).cast::<u32>()`, also into an array, struct or box) or copied out of a float as bytes | symex reads the float as a `bitcast2t`; `z3_convt::mk_from_fp_to_bv` gives a NaN operand a fresh bit pattern constrained to be a NaN | supported (this PR) | `nan_bits_*` | Z3's `fp.to_ieee_bv` gives every NaN the same bits, so two NaNs always compared equal under `--z3` (`nan_bits_{f32,f64,merge,struct,heap,bytes}_fail` read SUCCESSFUL); the Bitwuzla backend already left them open. Reads of one unchanged float agree (`nan_bits_reads_pass`). See Open limitations for copies and for two constant NaNs |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | `transmute::<&str, &[u8]>` written in the crate | the existing `Op::Use` arm (`&str` and `&[u8]` share the slice struct); `&[u8]` to `&str` and `&mut` forms stay rejected in the crate | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&str` to `&[u8]` is always valid; the reverse needs UTF-8 validity, which is not checked |
@@ -280,6 +281,7 @@ limitations.
 | `{:?}` and `{:#?}` in `format!`, and `write!` to a `String` or a `Formatter`, of a derived `Debug` impl; `Formatter`'s `debug_struct` and `debug_tuple` with `field`, `finish` and `finish_non_exhaustive`; core's and alloc's impls for `Option`, `Result`, tuples, `()`, `Box`, `Rc` and `Arc` (esbmc#13627) | core's builders are those of the same name in `runtime.rs`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was a field. Each `&dyn Debug` argument is a temporary cast in the same body, so the driver undoes the cast and calls `field::<T>` (`expand_debug`); the arrays of the derived impls with more than 5 fields become one local for each element. Core's `PadAdapter` is a depth in the `Formatter`: it indents after a newline and, by the length of the output when it was made, before its first text | supported (this PR) | `github_13627_derived_*`, `format_derived_*`, `format_debug_*`, `format_builder_*`, `to_string_debug_field_*`, `unsupported_debug_builder_dyn`, `unsupported_format_derived_float` | rejected: fields of floats and maps, and `debug_map`, a `&dyn Debug` in a variable, and code of core that reads a field of a builder. `print!` still rejects these types |
 | `{:?}` of `str`, `String` and `char`, with core's escapes, in `format!`, `write!` and derived `Debug` impls (esbmc#13627) | `Append` of `runtime.rs` with the style `?`. An escape is written to the end of a 10-byte array at constant indices, then appended as one piece, as are the characters between two escapes, so that the `String` grows as in std. core's `is_printable` and `is_grapheme_extended` have neither MIR nor tables in the exported metadata: `escapes.rs` lists the 905 ranges, lowered to `and2t`/`or2t` of unsigned `lessthanequal2t`, without a branch or an array | supported (this PR) | `format_debug_{str,char,unicode,options,text_capacity,char_any,char_symbolic,str_symbolic}_*`, `format_derived_text_*`, `format_derived_text_pretty_*`, `string_write_debug_text_*`, `string_write_debug_char_symbolic_*`, `to_string_debug_text_*`, `unsupported_char_escape_debug` | text whose length symex does not know unwinds without bound, as with `{}`. A symbolic `char` written to a `String`, also as a field of a derived impl, is out of reach of Z3 (60 s). `escape_debug`, `escape_default` and `escape_unicode` called by the crate are rejected |
 | `{:?}` and `{:#?}` of arrays, slices, `Vec`, `VecDeque`, `LinkedList`, `BinaryHeap`, `BTreeSet` and the iterators of a `BTreeMap`, in `format!`, `write!` and derived `Debug` impls; `Formatter`'s `debug_list` and `debug_set` with `entry`, `entries`, `finish` and `finish_non_exhaustive` (esbmc#13627) | core's and alloc's impls are rustc's MIR. `DebugList` and `DebugSet` are those of the same name in `runtime.rs`, around one `DebugInner`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was an entry. `expand_debug` calls `entry::<T>` for a `&dyn Debug` cast in the same body, as it does `field` | supported (this PR) | `format_debug_{array,slice,vec,nested,vec_deque,linked_list,binary_heap,btree_set,btree_keys}_*`, `format_debug_list_*` (`format_debug_list_text_*` for text and `char`), `format_derived_list_*`, `format_builder_{list,set}_*`, `format_builder_list_{empty,pretty,error_entries}_*`, `format_builder_reused_list_*`, `string_write_debug_list_*`, `unsupported_format_debug_{map,hash_set,list_float}`, `unsupported_debug_list_dyn`, `unsupported_print_debug_list` | the pieces are core's, so the `String` grows as in std, and `entries` takes every element, also after an `Err`. Rejected: elements of floats, `debug_map` (`BTreeMap`, `HashMap`), `HashSet`, a `&dyn Debug` in a variable. A list of symbolic length needs `--incremental-bmc`, and Z3 gives no verdict for one (`format_debug_list_length_*`, pinned to Bitwuzla) |
+| `esbmc::loop_invariant(\|\| condition)` right before a loop of the crate, checked with `--loop-invariant-check` | `rust_opt::loop_invariant`: a call of the closure on a copy of its environment (`code_function_call2t`) and `__ESBMC_loop_invariant` of the result; the shared pass repeats the call at each check. Nothing is emitted unless an invariant option is on. No irep2 extension | supported (PR vrs/loop-invariant) | `loop_invariant_*`, `unsupported_loop_invariant_fn` | one call per loop, an earlier one is dropped with a warning; a closure that may write memory is rejected; a loop that may free memory, or writes through a pointer the havoc cannot follow, is unwound, with a warning; a slice reference or an enum that the loop reassigns gives a false alarm |
 
 ## Kani suite
 
@@ -1591,6 +1593,9 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
+- A copy of an enum keeps the padding of its payload, so `unsafe` code that reads it through a raw pointer to bytes reads
+  SUCCESSFUL, though it is undefined behaviour. So does a read of padding written through a cast pointer in a crate without a
+  union that has a padded field.
 - `unsafe { p.sub(p as usize) }`, which is undefined behaviour, reads SUCCESSFUL: the step reaches
   address 0, which the solver layer rules out for a pointer into an object
   (`convert_typecast_from_ptr`), so the bounds check cannot fail there. Any other out-of-bounds step
@@ -1656,7 +1661,8 @@ changed line were each reported as disagreements.
   The same holds for an iterator adaptor around a `Box<dyn Iterator>` that is
   boxed as `dyn Iterator` again (`it = Box::new(it.map(f))`);
   `--incremental-bmc` decides it.
-- Unions with `bool`, `char`, struct, reference, `MaybeUninit` or float array fields, and padded or packed unions are rejected.
+- Unions with `bool`, `char`, reference, enum, `MaybeUninit` or float array fields, or with a struct that holds one, are rejected,
+  and so are packed unions and those larger than their largest field.
 - The bits of a NaN read as an integer are any NaN's. A copy of a float (`let y = x`) can then
   read with other bits than the original, so an assertion that they are equal can fail for a NaN,
   though a copy keeps them. In the other direction, a NaN that symex computes from constants
@@ -7154,6 +7160,43 @@ no FFI change.
 - Limitations: `dedup` of a `Vec` of raw pointers needs `--incremental-bmc`: plain BMC gives no verdict in 60 s, while it does
   for integers.
 
+## Struct fields of unions increment
+
+`union_fields` admitted only scalars and arrays of integers. It now admits what `integer_data` accepts: arrays, tuples, structs and
+unions of integers that the frontend lays out as rustc does. Skipped before because ESBMC did not track uninitialised bytes, so a read
+of padding would have verified. No irep2 extension, no FFI change and no shared code.
+
+- Fixtures (new, 38): those in the matrix row.
+- GOTO (`uninit_union_padding_store_fail`), `i` for `arbitrary$21 - (unsigned long int)(POINTER_OFFSET((unsigned char *)(&v)))`:
+  `ASSIGN v.padded=_3`, then `ASSIGN rust_uninit=rust_uninit || arbitrary$22 && i < 4 && !(i - 0 < 1 || i - 2 < 2)`, and the same condition
+  for `rust_tracked_object` and `rust_tracked_offset`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0
+  2889/2889, Z3 4.8.12 2878/2878; 11 are pinned to Bitwuzla. `hash_set_growth_tombstone_fail` exceeded 120 s beside other jobs and passes
+  alone in 107 s. The older ones ran before `mem::swap` and
+  `MaybeUninit` were handled in a crate with a padded union; the final build gives the same GOTO program for all 2851 of them. Unit
+  tests: 995/995. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `0486a02fa` for the older fixtures.
+- Miri (pinned toolchain): agrees on all 33 fixtures with a verdict.
+- Native oracle: 17/17 agree with Bitwuzla's counterexamples, 4/4 of the `_fail` ones with Z3's. The other 16, `uninit_*_fail`, read padding,
+  which a native run does not report. Kani 0.69.0, without `-Z uninit-checks`: 17/17 agree.
+- Mutation (both solvers): each of 17 mutants fails a fixture.
+- Coverage (gcov, Bitwuzla, the new fixtures and `uninit_stack_union_fail`): 77 of 77 added C++ lines. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped): the driver's output differs only for the 7
+  harnesses of `Uninit/fixme_union_copy_padding.rs`. 5 now match under both solvers; `copy_of_constant` and `copy_by_transmute` stay
+  rejected.
+
+| Outcome (per harness) | master `0486a02fa` | this PR |
+|---|---|---|
+| verdict matches Kani | 323 (39.9%) | 328 (40.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 37 (4.6%) | 32 (4.0%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- The rejections of both columns were measured; the other rows of master are those of the derived `Debug` increment.
+- Limitation, a wrong SUCCESSFUL: a copy of an enum keeps the padding of its payload, so a raw read of that padding is not reported, as
+  on master for `Option<Padded>` without a union. Bytes that are padding in every field of a union are now also such padding.
+- Next run: that limitation (padding of the active variant), or `extern` functions, which stop 8 harnesses of the Kani suite.
 ## `{:?}` of text and `char` increment
 
 Part of esbmc#13627. No irep2 extension, no FFI change, no C++ change and no shared code.
@@ -7216,3 +7259,31 @@ Part of esbmc#13627, named next by the derived `Debug` increment. No irep2 exten
 - Limitations: those in the matrix row.
 - Next run: `debug_map`, for `{:?}` of `BTreeMap`, then of `HashMap` and `HashSet` in their arbitrary order; or `extern` functions, which
   stop the most harnesses of the Kani suite.
+
+## `esbmc::loop_invariant` increment
+
+The driver emits `Op::LoopInvariant` with the closure and a reference to a copy of its environment, since MIR ends the
+original's lifetime before the loop. The lowering calls the closure and passes the result to `__ESBMC_loop_invariant`. With an
+invariant option on, a loop's blocks are contiguous and its back edges share one jump; without one, nothing changes. No irep2
+extension.
+
+Shared code (`goto_loop_invariant.cpp`): a loop that may free memory, or under `--memory-leak-check` allocate it (esbmc#13817),
+register an `atexit` handler or move the uninitialised byte the frontend follows, keeps only its base case. The havoc names the
+whole object instead of `&a[k]`.
+
+- Fixtures (new): 21 `loop_invariant_*`, `unsupported_loop_invariant_{fn,write}`; in `regression/loop-invariants`,
+  `github_13817*` (5), `index_havoc{,_fail}`, `loop_atexit_fail`, `loop_local_array`.
+- GOTO (`loop_invariant_count_pass`): `FUNCTION_CALL: invariant$29=rust::main::{closure#0}(const#28)` precedes the base case's
+  `ASSERT invariant$29`, the `ASSUME` after the havoc and the inductive step's `ASSERT`.
+- Native oracle: agrees on all with a verdict but `loop_invariant_{free,uninit}_fail`, undefined behaviour with no panic; Miri
+  reports both. An invariant that is not inductive shows only in Kani.
+- Kani 0.69.0 (`-Zloop-contracts`): agrees on `loop_invariant_{count,nested,element,continue,helper}_{pass,fail}`, `raw_pass`,
+  `unread_pass`, `base_fail` and `step_fail`. It does not verify `dedup_pass`, as its inferred write set
+  rejects the writes, and runs out of memory (15 GB, beside other jobs) on `binary_search_pass`, which it verifies without the
+  invariant (`unwind(6)`, at most 16 elements). It has no check for `uninit_fail`.
+- Mutation (both solvers): master's shared pass fails `loop_invariant_{element_pass,element_unknown,raw_pass,free_fail,uninit_fail}`
+  and all the new C tests but `index_havoc_fail`; MIR's block order fails `loop_invariant_nested_*`; separate back edges fail
+  `loop_invariant_continue_pass`; accepting writes fails `unsupported_loop_invariant_write`.
+- Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2874/2874, Z3 4.8.12 2862/2862 (12 are pinned to Bitwuzla).
+  Unit tests: 995/995. Built with LLVM 18.1.3.
+- Coverage: unmeasured.

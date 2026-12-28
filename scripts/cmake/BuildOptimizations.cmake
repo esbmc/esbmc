@@ -86,6 +86,38 @@ if(ENABLE_IPO)
 endif()
 
 #############################
+# Profile-guided optimization
+#############################
+# Two builds: ESBMC_PGO=generate makes an instrumented esbmc that writes a
+# profile on every run; ESBMC_PGO=use rebuilds with the merged profile.
+string(TOLOWER "${ESBMC_PGO}" _esbmc_pgo)
+if(_esbmc_pgo STREQUAL "off" OR _esbmc_pgo STREQUAL "")
+  # Nothing to do.
+elseif(NOT _esbmc_pgo MATCHES "^(generate|use)$")
+  message(FATAL_ERROR "ESBMC_PGO must be off, generate or use (got '${ESBMC_PGO}')")
+elseif(ENABLE_COVERAGE)
+  message(FATAL_ERROR "ESBMC_PGO and ENABLE_COVERAGE both instrument the build; enable one of them")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  if(_esbmc_pgo STREQUAL "generate")
+    add_compile_options(-fprofile-generate)
+    add_link_options(-fprofile-generate)
+  else()
+    if(NOT EXISTS "${ESBMC_PGO_PROFILE}" OR IS_DIRECTORY "${ESBMC_PGO_PROFILE}")
+      message(FATAL_ERROR "ESBMC_PGO=use needs ESBMC_PGO_PROFILE set to a merged .profdata file")
+    endif()
+    # Code the training runs never reached is not an error, and neither is an
+    # inline function whose profile came from a different translation unit
+    # (a "hash mismatch" backend-plugin warning).
+    add_compile_options("-fprofile-use=${ESBMC_PGO_PROFILE}"
+                        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
+                        -Wno-backend-plugin)
+  endif()
+  message(STATUS "Profile-guided optimization: ${_esbmc_pgo}")
+else()
+  message(WARNING "ESBMC_PGO needs Clang or AppleClang (found ${CMAKE_CXX_COMPILER_ID}); building without it")
+endif()
+
+#############################
 # Unity builds
 #############################
 # Off by default: it defeats ccache on incremental edits and can surface

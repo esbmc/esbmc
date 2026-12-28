@@ -133,6 +133,12 @@ protected:
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
    *  expression typed by that declarator shares. */
   std::unordered_map<const clang::Expr *, exprt> vla_size_snapshots;
+
+  /** A side-effecting initializer that clang gives every element of a GNU
+   *  range designator (`[0 ... 3] = f()`), mapped to the local that holds its
+   *  value once its first use has run it, nil before (#13727). */
+  std::unordered_map<const clang::Expr *, exprt> range_init_values;
+
   bool snapshot_vla_sizes(const clang::Decl &decl, codet &dest);
   bool get_vla_size(const clang::Expr &size, exprt &new_expr);
 
@@ -169,6 +175,7 @@ protected:
   virtual const clang::Expr &elided_copy_source(const clang::Expr &init);
   bool has_dynamic_local_init(const clang::VarDecl &vd) const;
   void add_init_guard(const symbolt &var);
+  bool add_cleanup(const clang::VarDecl &vd, const symbolt &var);
   bool get_static_var_init(
     const clang::VarDecl &vd,
     symbolt &symbol,
@@ -291,6 +298,10 @@ protected:
   bool get_base_flattened_inits(
     const clang::InitListExpr &init,
     std::vector<exprt> &flat);
+
+  bool
+  get_list_inits(const clang::InitListExpr &init, std::vector<exprt> &flat);
+  bool get_list_element(const clang::Expr &init, exprt &new_expr);
 
   /* The value `init`'s array filler gives each element past its explicit
    * initialisers, or nil where that value is zero. */
