@@ -4894,7 +4894,7 @@ Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--increm
 
 Status: done in this PR (`vrs/loop-invariant`, esbmc#13814). Third in the order of work of "Loop invariants for unbounded
 loops": bounded loops are why no challenge is solved, and no other open PR works on them. It also fixes esbmc#13817, false
-proofs of the shared pass, in C too.
+proofs of the shared pass, in C too, and esbmc#13860, an abort when a loop calls a function whose own loop has an invariant.
 
 `esbmc::loop_invariant(|| condition)` right before a loop of the crate is checked and then used in place of unwinding with
 `--loop-invariant-check`. The closure may call functions but not write memory.

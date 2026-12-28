@@ -7244,10 +7244,12 @@ extension.
 
 Shared code (`goto_loop_invariant.cpp`): a loop that may free memory, or under `--memory-leak-check` allocate it (esbmc#13817),
 register an `atexit` handler or move the uninitialised byte the frontend follows, keeps only its base case. The havoc names the
-whole object instead of `&a[k]`.
+whole object instead of `&a[k]`. The pass registers the havoc it calls in `function_map`; without that, a loop that called a function
+whose own loop was converted first aborted ESBMC (esbmc#13860).
 
-- Fixtures (new): 21 `loop_invariant_*`, `unsupported_loop_invariant_{fn,write}`; in `regression/loop-invariants`,
-  `github_13817*` (5), `index_havoc{,_fail}`, `loop_atexit_fail`, `loop_local_array`.
+- Fixtures (new): 23 `loop_invariant_*`, `unsupported_loop_invariant_{fn,write}`; in `regression/loop-invariants`,
+  `github_13817*` (5), `index_havoc{,_fail}`, `loop_atexit_fail`, `loop_local_array`,
+  `callee_loop_havoc{,_fail}`.
 - GOTO (`loop_invariant_count_pass`): `FUNCTION_CALL: invariant$29=rust::main::{closure#0}(const#28)` precedes the base case's
   `ASSERT invariant$29`, the `ASSUME` after the havoc and the inductive step's `ASSERT`.
 - Native oracle: agrees on all with a verdict but `loop_invariant_{free,uninit}_fail`, undefined behaviour with no panic; Miri
@@ -7261,4 +7263,8 @@ whole object instead of `&a[k]`.
   `loop_invariant_continue_pass`; accepting writes fails `unsupported_loop_invariant_write`.
 - Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2874/2874, Z3 4.8.12 2862/2862 (12 are pinned to Bitwuzla).
   Unit tests: 995/995. Built with LLVM 18.1.3.
+- After the merge of master `7004afa10`, before the fix of esbmc#13860: Bitwuzla 2937/2937 (`memrchr_rfind_pass` exceeded 120 s beside
+  a build and passes alone in 61 s), Z3 2923/2923 (14 are pinned to Bitwuzla). With the fix: all fixtures with a loop invariant, and
+  `regression/loop-invariants`, under both. Without it, `loop_invariant_callee_loop_*` and `callee_loop_havoc*` abort under both.
+  Kani was not run on `loop_invariant_callee_loop_*`; the native oracle agrees on both.
 - Coverage: unmeasured.
