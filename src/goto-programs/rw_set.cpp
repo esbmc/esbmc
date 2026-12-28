@@ -19,7 +19,9 @@ static bool is_untracked_global(const irep_idt &name)
     "this",
     "__ESBMC_atexit_count",
     "__ESBMC_atexit_registered",
-    "__ESBMC_stdlib_atexit_key"};
+    "__ESBMC_stdlib_atexit_key",
+    "indexOfThread",
+    "indexOfBlock"};
   return names.count(name.as_string()) != 0;
 }
 
@@ -279,6 +281,8 @@ void rw_sett::read_write_rec(
   if (is_nil_expr(expr))
     return;
 
+  const expr2tc &access = is_nil_expr(original_expr) ? expr : original_expr;
+
   if (is_symbol2t(expr))
   {
     const symbol2t &symbol_expr = to_symbol2t(expr);
@@ -313,18 +317,11 @@ void rw_sett::read_write_rec(
     if (is_untracked_global(symbol->name))
       return; // ignore for now
 
-    // Improvements for CUDA features
-    if (symbol->name == "indexOfThread" || symbol->name == "indexOfBlock")
-    {
-      return; // ignore for now
-    }
-
     // The accessed object is original_expr when this symbol only names its
     // base, e.g. `A[i]` with `_Atomic int *A` (#4431) or `s.f`. An _Atomic
     // variable is never accessed non-atomically, so it needs no race flag. An
     // atomic member or element shares bytes with plain accesses to its
     // container, so it keeps its flag and only skips its own assertion.
-    const expr2tc &access = is_nil_expr(original_expr) ? expr : original_expr;
     const bool atomic = accesses_atomic_object(access, ns);
     if (atomic && is_nil_expr(original_expr))
       return;
@@ -340,28 +337,24 @@ void rw_sett::read_write_rec(
   else if (is_member2t(expr))
   {
     const member2t &member = to_member2t(expr);
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
-
     read_write_rec(
       member.source_value,
       r,
       w,
       "." + id2string(member.member) + suffix,
       guard,
-      tmp,
+      access,
       dereferenced);
   }
   else if (is_index2t(expr))
   {
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
     read_write_rec(
-      to_index2t(expr).source_value, r, w, suffix, guard, tmp, dereferenced);
+      to_index2t(expr).source_value, r, w, suffix, guard, access, dereferenced);
   }
   else if (is_dereference2t(expr))
   {
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
     read_write_rec(
-      to_dereference2t(expr).value, r, w, suffix, guard, tmp, true);
+      to_dereference2t(expr).value, r, w, suffix, guard, access, true);
   }
   else if (is_address_of2t(expr))
   {

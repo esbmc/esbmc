@@ -569,9 +569,8 @@ void goto_symext::symex_assign(
   replace_dynamic_allocation(lhs);
   replace_dynamic_allocation(rhs);
 
-  if (is_races_check2t(lhs))
-    replace_races_check(rhs);
   replace_races_check(lhs);
+  replace_races_check(rhs);
   simplify_python_builtins(rhs);
 
   // If rhs is a printf expression, handle it specially
