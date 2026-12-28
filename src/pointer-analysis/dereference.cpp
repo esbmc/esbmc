@@ -2986,6 +2986,15 @@ void dereferencet::construct_from_dyn_offset(
   value = extract_bits_from_byte_array(
     value, offset, type_byte_size_bits(type).to_uint64());
   value = bitcast2tc(type, value);
+
+  // Read as bytes, a pointer is known only by its address, which a freed object
+  // can share with a later one (#13673).
+  if (is_pointer_type(orig_value) && is_pointer_type(type))
+    value = if2tc(
+      type,
+      equality2tc(offset, gen_zero(offset->type)),
+      typecast2tc(type, orig_value),
+      value);
 }
 
 void dereferencet::construct_from_multidir_array(
