@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "T\(\-6, true, \(\), \(\), \(\), 1\)"
+^VERIFICATION FAILED$

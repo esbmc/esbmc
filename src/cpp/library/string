@@ -39,6 +39,7 @@ public:
   static const size_t npos = static_cast<size_t>(-1);
   char str[STRING_CAPACITY];
   int _size;
+  int _erases = 0; // an erase invalidates every iterator
 
   class const_iterator;
   class iterator
@@ -58,16 +59,18 @@ public:
     char *ptr;
     char *it_str;
     int pos;
-    /* The owning string's _size, NULL for an iterator built from a bare
-     * pointer; operator* tests pos against it. */
-    const int *live;
+    /* The owning string, NULL for an iterator built from a bare pointer;
+     * operator* tests pos against it. */
+    const basic_string *owner;
+    int made;
 
     iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
       it_str = i.it_str;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     iterator()
@@ -75,7 +78,8 @@ public:
       ptr = NULL;
       pos = 0;
       it_str = NULL;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     iterator(char *p_pointer)
@@ -83,14 +87,16 @@ public:
       ptr = p_pointer;
       pos = 0;
       it_str = p_pointer;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     iterator &operator=(const const_iterator &right)
     {
       this->ptr = right.ptr;
       this->pos = right.pos;
-      this->live = right.live;
+      this->owner = right.owner;
+      this->made = right.made;
       return *this;
     }
 
@@ -99,7 +105,8 @@ public:
       this->ptr = right.ptr;
       this->pos = right.pos;
       this->it_str = right.it_str;
-      this->live = right.live;
+      this->owner = right.owner;
+      this->made = right.made;
       return *this;
     }
 
@@ -118,7 +125,8 @@ public:
     void check_live() const
     {
       __ESBMC_assert(
-        live == NULL || (pos >= 0 && pos < *live),
+        owner == NULL ||
+          (pos >= 0 && pos < owner->_size && made == owner->_erases),
         "Dereference of an invalid string iterator");
     }
 
@@ -131,7 +139,8 @@ public:
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
       buffer.it_str = it_str;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       __ESBMC_assert(buffer.pos >= 0, "underflow");
       return buffer;
     }
@@ -142,7 +151,8 @@ public:
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
       buffer.it_str = it_str;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -289,33 +299,38 @@ public:
 
     char *ptr;
     int pos;
-    const int *live;
+    const basic_string *owner;
+    int made;
 
     const_iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator(const const_iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator()
     {
       ptr = NULL;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     //This creates an iterator that points to the value pointed to by p_pointer.
     const_iterator(char *p_pointer)
     {
       ptr = p_pointer;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     char *operator->()
@@ -333,7 +348,8 @@ public:
     void check_live() const
     {
       __ESBMC_assert(
-        live == NULL || (pos >= 0 && pos < *live),
+        owner == NULL ||
+          (pos >= 0 && pos < owner->_size && made == owner->_erases),
         "Dereference of an invalid string iterator");
     }
 
@@ -346,7 +362,8 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -355,7 +372,8 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -456,7 +474,8 @@ public:
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     //operator adds n positions on ptr address, and returns its address value
@@ -738,6 +757,7 @@ public:
     }
     int totalLen = len - n;
     this->_size = totalLen;
+    this->_erases++;
     for (i = 0; i < lenOne - 1; i++)
     {
       this->str[i] = one[i];
@@ -777,6 +797,7 @@ public:
     }
     int totalLen = len - n;
     this->_size = totalLen;
+    this->_erases++;
     for (i = 0; i < lenOne - 1; i++)
     {
       this->str[i] = one[i];
@@ -1049,7 +1070,8 @@ public:
   {
     basic_string<CharT, Traits, Alloc>::iterator begin(
       const_cast<char *>(this->str));
-    begin.live = &this->_size;
+    begin.owner = this;
+    begin.made = this->_erases;
     return begin;
   }
 
@@ -1064,7 +1086,8 @@ public:
       const_cast<char *>(this->str));
     end.ptr = const_cast<char *>(this->str) + len;
     end.pos = len;
-    end.live = &this->_size;
+    end.owner = this;
+    end.made = this->_erases;
     return end;
   }
 
@@ -1593,6 +1616,8 @@ basic_string<CharT, Traits, Alloc>::operator=(
   const basic_string<CharT, Traits, Alloc> &str)
 {
 __ESBMC_HIDE:
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = str.length();
   __esbmc_string_copy(this->str, str.str, this->_size);
   return *this;
@@ -1606,6 +1631,8 @@ basic_string<CharT, Traits, Alloc>::operator=(
 __ESBMC_HIDE:
   if (this == &str)
     return *this;
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = str.length();
   __esbmc_string_copy(this->str, str.str, this->_size);
   return *this;
@@ -1617,6 +1644,8 @@ basic_string<CharT, Traits, Alloc>::operator=(const char *s)
 {
 __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = strlen(s);
   strcpy(this->str, s); // Copy the contents of s to str
   return *this; // Return a reference to the modified basic_string object
@@ -1627,6 +1656,8 @@ basic_string<CharT, Traits, Alloc> &
 basic_string<CharT, Traits, Alloc>::operator=(char s)
 {
 __ESBMC_HIDE:
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = 1;
   this->str[0] = s;
   this->str[1] = '\0';
@@ -2271,6 +2302,7 @@ __ESBMC_HIDE:
   }
   this->str[i] = '\0';
   this->_size = len - xlen;
+  this->_erases++;
   return *this;
 }
 

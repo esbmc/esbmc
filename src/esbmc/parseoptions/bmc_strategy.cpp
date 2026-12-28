@@ -36,6 +36,7 @@ extern "C"
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <util/expr/base_type.h>
 #include <util/expr/expr_util.h>
 #include <iostream>
 #include <fstream>
@@ -504,33 +505,204 @@ static bool may_follow_base_case(const optionst &options, const tvt &base_case)
   return base_case.is_false() || options.get_bool_option("smt-formula-only");
 }
 
-// The bound after @p k: k * factor + inc, or the largest bound when that does
-// not fit. A base case at a bound covers every smaller one, so a factor above
-// 1 skips bounds without missing a violation (#13445).
-static uint64_t next_k_step(uint64_t k, uint64_t factor, uint64_t inc)
-{
-  constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
-  return k > (top - inc) / factor ? top : k * factor + inc;
-}
-
-// The bound after @p k under --k-step-max-jump. While every path ends inside a
-// loop, a slightly larger bound rarely decides the program, so only a base case
-// that ended that way lets the factor skip bounds, by at most @p max_jump
+// The bound after @p k: k * factor + inc. A base case at a bound covers every
+// smaller one, so a factor above 1 skips bounds without missing a violation
+// (#13445). It does not skip @p last_inductive_step, past which no inductive
+// step runs, or @p max.
+//
+// Under --k-step-max-jump, a nonzero @p max_jump, only a base case that ended
+// with every path @p inside_loop lets the factor skip bounds, by at most
+// @p max_jump: a slightly larger bound rarely decides the program there
 // (#13762). A skipped bound can delay an answer, never change it.
 static uint64_t next_k_step(
-  const optionst &options,
   uint64_t k,
   uint64_t factor,
   uint64_t inc,
-  uint64_t max_jump)
+  uint64_t max_jump,
+  bool inside_loop,
+  uint64_t last_inductive_step,
+  uint64_t max)
 {
-  if (max_jump == 0)
-    return next_k_step(k, factor, inc);
-  const uint64_t step = next_k_step(k, 1, inc);
-  if (!options.get_bool_option("base-case-inside-loop"))
-    return step;
-  return std::max(
-    step, std::min(next_k_step(k, factor, inc), next_k_step(k, 1, max_jump)));
+  auto advance = [k](uint64_t by, uint64_t add) {
+    constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
+    return k > (top - add) / by ? top : k * by + add;
+  };
+  uint64_t next = advance(factor, inc);
+  if (max_jump > 0)
+  {
+    const uint64_t step = advance(1, inc);
+    next =
+      inside_loop ? std::max(step, std::min(next, advance(1, max_jump))) : step;
+  }
+  if (factor > 1)
+    for (const uint64_t stop : {last_inductive_step, max})
+      if (k < stop && stop < next)
+        next = stop;
+  return next;
+}
+
+// The largest bound the k steps may reach.
+static uint64_t max_k_step_of(const cmdlinet &cmdline)
+{
+  return cmdline.isset("unlimited-k-steps")
+           ? std::numeric_limits<uint64_t>::max()
+           : strtoul(cmdline.getval("max-k-step"), nullptr, 10);
+}
+
+// Options under which symex adds claims that no GOTO ASSERT shows, or under
+// which the run owes output that an answer before the k steps would skip.
+static bool
+adds_claims_or_output(const optionst &options, const cmdlinet &cmdline)
+{
+  static const char *const names[] = {
+    // Claims symex adds
+    "termination",
+    "enable-unreachability-intrinsic",
+    "memory-leak-check",
+    "deadlock-check",
+    "data-races-check",
+    "data-races-check-only",
+    "partial-order",
+    "loop-write-check",
+    "printf-check",
+    "volatile-check",
+    "double-assign-check",
+    "struct-fields-check",
+    "unknown-method-args-check",
+    "check-guard-subsumption",
+    "ltl",
+    // Output beyond the verdict and its witness, or a witness to check
+    "multi-property",
+    "dead-code-check",
+    "witness",
+    "validate-correctness-witness",
+    "validate-violation-witness",
+    "show-vcc",
+    "program-only",
+    "program-too",
+    "smt-formula-only",
+    "smt-formula-too",
+    "smt-model",
+    "symex-ssa-trace",
+    "ssa-trace",
+    "ssa-symbol-table",
+    "show-symex-value-sets",
+    "check-vacuity",
+    "memstats",
+    "proof-cache",
+    "cov-report-json",
+    "generate-json-report",
+    "generate-html-report",
+    "sarif-output",
+    "generate-testcase",
+    "generate-ctest-testcase",
+    "schedule",
+    "ts-bmc",
+    "ts-pdr"};
+  // The stack limits default to -1, so their values say whether they are on.
+  return atol(options.get_option("stack-limit").c_str()) > 0 ||
+         atol(options.get_option("total-stack-limit").c_str()) > 0 ||
+         std::any_of(std::begin(names), std::end(names), [&](auto name) {
+           return cmdline.isset(name) || options.get_bool_option(name);
+         });
+}
+
+// Whether symex may claim something at @p call: it checks each argument
+// against the callee's parameter (goto_symext::argument_value), and a call
+// through a pointer may reach callees this check does not follow.
+static bool call_may_claim(
+  const code_function_call2t &call,
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  if (!is_symbol2t(call.function))
+    return true;
+  const auto it =
+    goto_functions.function_map.find(to_symbol2t(call.function).thename);
+  // Without a body, symex runs a builtin, whose claims are pointer checks or
+  // come from the options above, or returns a nondet value.
+  if (it == goto_functions.function_map.end() || !it->second.body_available)
+    return false;
+  const type2tc &type = it->second.type;
+  if (is_nil_type(type) || !is_code_type(type))
+    return true;
+  const std::vector<type2tc> &params = to_code_type(type).arguments;
+  auto converts = [](const type2tc &t) {
+    return is_number_type(t) || is_pointer_type(t);
+  };
+  for (size_t n = 0; n < params.size() && n < call.operands.size(); ++n)
+  {
+    const expr2tc &arg = call.operands[n];
+    if (
+      !is_nil_expr(arg) && !base_type_eq(params[n], arg->type, ns) &&
+      !(converts(params[n]) && converts(arg->type)))
+      return true;
+  }
+  return false;
+}
+
+// Whether symex may claim something at @p instr with pointer checks off: an
+// ASSERT it does not skip, a call, a VLA's size (bound_dynamic_object_size), or
+// a side effect but malloc and nondet, such as va_arg's va_start check.
+static bool instruction_may_claim(
+  const goto_programt::instructiont &instr,
+  const goto_functionst &goto_functions,
+  const optionst &options,
+  const namespacet &ns)
+{
+  if (instr.is_assert())
+    return !is_true(instr.guard) &&
+           !(options.get_bool_option("no-assertions") &&
+             instr.location.user_provided() &&
+             instr.location.property() != "instrumented assertion");
+  if (
+    (instr.is_function_call() &&
+     call_may_claim(to_code_function_call2t(instr.code), goto_functions, ns)) ||
+    (instr.is_assign() &&
+     is_dynamic_size2t(to_code_assign2t(instr.code).target) &&
+     !options.get_bool_option("no-vla-size-check")))
+    return true;
+  bool found = false;
+  std::function<void(const expr2tc &)> visit = [&](const expr2tc &e) {
+    if (found || is_nil_expr(e))
+      return;
+    if (is_sideeffect2t(e))
+      found = to_sideeffect2t(e).kind != sideeffect_allockind::malloc &&
+              to_sideeffect2t(e).kind != sideeffect_allockind::nondet;
+    e->foreach_operand(visit);
+  };
+  visit(instr.code);
+  visit(instr.guard);
+  return found;
+}
+
+// Whether a k-induction run has no claim to check at any k (#13428). Only C
+// with pointer checks off qualifies, as symex otherwise claims at every
+// dereference; any case this cannot rule out keeps the k steps.
+static bool k_induction_without_claims(
+  const optionst &options,
+  const cmdlinet &cmdline,
+  const goto_functionst &goto_functions,
+  const namespacet &ns,
+  bool is_coverage)
+{
+  if (
+    !options.get_bool_option("k-induction") || is_coverage ||
+    config.language.lid != language_idt::C ||
+    !options.get_bool_option("no-pointer-check") ||
+    adds_claims_or_output(options, cmdline))
+    return false;
+  for (const irep_idt &id : reachable_functions(goto_functions))
+  {
+    const auto it = goto_functions.function_map.find(id);
+    if (it == goto_functions.function_map.end() || !it->second.body_available)
+      continue;
+    for (const goto_programt::instructiont &instr :
+         it->second.body.instructions)
+      if (instruction_may_claim(instr, goto_functions, options, ns))
+        return false;
+  }
+  return true;
 }
 
 // This method iteratively applies one of the verification strategies
@@ -558,15 +730,14 @@ int esbmc_parseoptionst::do_bmc_strategy(
   goto_functionst &goto_functions)
 {
   // Get max number of iterations
-  uint64_t max_k_step = cmdline.isset("unlimited-k-steps")
-                          ? std::numeric_limits<uint64_t>::max()
-                          : strtoul(cmdline.getval("max-k-step"), nullptr, 10);
+  uint64_t max_k_step = max_k_step_of(cmdline);
 
   // Get the increment, and the factor k is scaled by first (#13445)
   unsigned k_step_inc = strtoul(cmdline.getval("k-step"), nullptr, 10);
   const uint64_t k_step_factor =
     strtoul(cmdline.getval("k-step-factor"), nullptr, 10);
-
+  const uint64_t last_inductive_step =
+    strtoul(cmdline.getval("max-inductive-step"), nullptr, 10);
   const uint64_t max_jump =
     strtoul(cmdline.getval("k-step-max-jump"), nullptr, 10);
 
@@ -586,6 +757,17 @@ int esbmc_parseoptionst::do_bmc_strategy(
       k_step_base,
       max_k_step);
     return 1;
+  }
+
+  // Without a claim the program holds at every k, and a loop that the
+  // inductive step cannot havoc would keep the k steps going forever.
+  if (
+    k_induction_without_claims(
+      options, cmdline, goto_functions, namespacet(context), is_coverage))
+  {
+    write_correctness_witnesses(options, namespacet(context), goto_tracet());
+    log_success("\nThe program has no claim to check\nVERIFICATION SUCCESSFUL");
+    return 0;
   }
 
   // Track whether any violation was found across all k steps.
@@ -628,12 +810,17 @@ int esbmc_parseoptionst::do_bmc_strategy(
     return conclude();
   };
 
-  // Trying bounds from "k_step_base" to "max_k_step": each one is the last
-  // times "k_step_factor" plus "k_step_inc"
+  // Trying bounds from "k_step_base" to "max_k_step" (see next_k_step)
   uint64_t last_k_step = k_step_base;
   for (uint64_t k_step = k_step_base; k_step <= max_k_step;
-       k_step =
-         next_k_step(options, k_step, k_step_factor, k_step_inc, max_jump))
+       k_step = next_k_step(
+         k_step,
+         k_step_factor,
+         k_step_inc,
+         max_jump,
+         options.get_bool_option("base-case-inside-loop"),
+         last_inductive_step,
+         max_k_step))
   {
     last_k_step = k_step;
     // k-induction

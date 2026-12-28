@@ -5,12 +5,12 @@ frontend, one directory per harness, each with a main.rs.
 A harness builds a `BTreeMap<u8, V>` (`V` is `u8` and `u32`) with concrete keys
 and values that depend on a nondeterministic one, calls the public method that
 runs the functions the challenge lists, and states the result in safe Rust. The
-module is private, so its functions are not called one by one. alloc's own MIR
-runs; nothing is copied. The challenge asks for loops of any length and a
-generic `K` and `V`; every crate here is bounded and monomorphic, so no result
-solves it. The harnesses are not Kani's: "expected" is the verdict the
-documentation gives. A directory name ending in `_fail` states a wrong property
-and must read FAILED.
+`*_pointers` ones compare two maps of raw pointers instead. The module is
+private, so its functions are not called one by one. alloc's own MIR runs;
+nothing is copied. The challenge asks for loops of any length and a generic `K`
+and `V`; every crate here is bounded and monomorphic, so no result solves it.
+The harnesses are not Kani's: "expected" is the verdict the documentation gives.
+A directory name ending in `_fail` states a wrong property and must read FAILED.
 
 usage: ch4_harnesses.py <output directory>
 """
@@ -109,6 +109,14 @@ for V in ("u8", "u32"):
     pair(f"range_three_leaves_{V}",
          X + tree(V, "0..19u8") + COUNT + "    for _ in m.range(2..17) {\n        n += 1;\n    }\n",
          "n == 15", "n == 14")
+
+# NodeRef::first_edge, Handle::next_leaf_edge, for two maps of raw pointers
+POINTERS = ("    let (a, b) = ([1u8; 12], 1u8);\n"
+            "    let mut m = BTreeMap::new();\n    let mut o = BTreeMap::new();\n"
+            "    for k in 0..12u8 {\n        m.insert(k, &raw const a[k as usize]);\n"
+            "        o.insert(k, &raw const a[k as usize]);\n    }\n")
+pair("eq_pointers", POINTERS, "m == o && m[&0] != &raw const b", "m != o")
+pair("ne_pointers", POINTERS + "    o.insert(11, &raw const b);\n", "m != o", "m == o")
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:

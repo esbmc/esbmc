@@ -15,6 +15,17 @@
 #include <optional>
 #include <utility>
 
+/// A whole initialiser that is a function designator, as in
+/// `int (*p)(int) = g;`, has no parent for adjust_function_designators to decay
+/// it from, so it gets the &g sugar here, as clang_c_adjust::adjust_symbol
+/// gives it. A function's own value is its body and is left alone.
+static void decay_designator_initialiser(const symbolt &s, expr2tc &value)
+{
+  if (
+    !s.get_type().is_code() && is_symbol2t(value) && is_code_type(value->type))
+    value = address_of2tc(value->type, value, true);
+}
+
 bool clang_c_adjust_irep2::adjust()
 {
   // migrate_expr resolves a symbol's type through this thread-local namespace.
@@ -58,6 +69,8 @@ bool clang_c_adjust_irep2::adjust()
       const expr2tc before = s->get_value2();
       expr2tc value = before;
       adjust_expr(value);
+      if (sole_adjuster)
+        decay_designator_initialiser(*s, value);
       // Only write back a value this pass actually changed, so symbols it does
       // not touch never make the round trip (python_adjust takes the same care,
       // for the bitfield and alignment losses migrate_type cannot carry).

@@ -6867,7 +6867,10 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
           if (
             param.contains("annotation") && !param["annotation"].is_null() &&
             !typed_here)
+          {
+            note_base_annotated_arg(param, call_args[i - 1]);
             continue;
+          }
           const Json &arg = call_args[i - 1];
           const Json &scope =
             current_func != nullptr ? (*current_func)["body"] : ast_["body"];
@@ -7224,6 +7227,8 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       add_parameter_annotation(param, *types.begin());
       typed.push_back(owner[key.first]);
     }
+    else if (retype_base_annotated_param(param, types))
+      typed.push_back(owner[key.first]);
   }
   return typed;
 }
@@ -7660,6 +7665,9 @@ void python_annotation<Json>::add_type_annotation()
       param->value("annotation", Json()).is_null())
       add_parameter_annotation(*param, *types.begin());
   inherited_init_args_.clear();
+  for (const auto &[param, types] : base_annotated_args_)
+    retype_base_annotated_param(*param, types);
+  base_annotated_args_.clear();
   // Also preprocess method calls on temporary instances: A().method(args)
   preprocess_method_calls(ast_);
   preprocess_receiver_method_calls();
