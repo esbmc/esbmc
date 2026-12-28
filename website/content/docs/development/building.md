@@ -160,6 +160,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 \
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% details title="Easiest: use the helper script" closed="true" %}} The
 repository ships `scripts/build-esbmc-mac.sh`, which creates the build folder,
 optionally installs Boolector/Bitwuzla, and installs `esbmc` globally:
@@ -214,6 +216,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 -DZ3_DIR=/usr/loca
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% /steps %}} {{< /tab >}}
 
 {{< tab name="Windows" >}} {{% steps %}}
@@ -249,9 +253,10 @@ cmake.exe .. -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_TOOLCHAIN_
 cmake --build . --target INSTALL --config RelWithDebInfo
 ```
 
-This mirrors `scripts/build.ps1`, which ESBMC's Windows CI runs; the script
-additionally enables the Python, Solidity and Jimple frontends and the
-regression tests.
+The `INSTALL` target puts the binary at `C:\deps\esbmc\bin\esbmc.exe`, from
+`CMAKE_INSTALL_PREFIX`. This mirrors `scripts/build.ps1`, which ESBMC's Windows
+CI runs; the script additionally enables the Python, Solidity and Jimple
+frontends and the regression tests.
 
 {{% details title="Build inside WSL" closed="true" %}} With
 [WSL](https://docs.microsoft.com/en-us/windows/wsl/install-win10) you can build
@@ -520,8 +525,11 @@ cd esbmc && cmake -GNinja -Bbuild -DBUILD_TESTING=On -DENABLE_REGRESSION=On \
 ninja -C build && ninja -C build install
 ```
 
-ESBMC is installed into the `release` folder. Add `-DCMAKE_BUILD_TYPE=Debug` to
-enable ESBMC's internal assertions.
+`ninja -C build install` puts ESBMC in a `release` folder next to the `esbmc`
+checkout (`$PWD/../release` above), so from the checkout the binary is
+`../release/bin/esbmc`. Before installing, the same binary is at
+`build/src/esbmc/esbmc`. Add `-DCMAKE_BUILD_TYPE=Debug` to enable ESBMC's
+internal assertions.
 
 {{% /steps %}}
 
