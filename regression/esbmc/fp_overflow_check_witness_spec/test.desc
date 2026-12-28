@@ -1,0 +1,6 @@
+CORE
+main.c
+--fp-overflow-check --witness-output-yaml - --witness-output-graphml -
+^VERIFICATION FAILED$
+^\s*specification: "G ! call\(reach_error\(\)\)"$
+CHECK\( init\(main\(\)\), LTL\(G ! call\(__VERIFIER_error\(\)\)\) \)$
