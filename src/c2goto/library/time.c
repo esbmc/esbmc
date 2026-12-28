@@ -7,6 +7,7 @@
 #  define time crt_time
 #endif
 #include <limits.h>
+#include <string.h>
 #include <time.h>
 #undef time
 #undef difftime
@@ -330,7 +331,15 @@ __ESBMC_HIDE:;
   size_t result = nondet_uint();
   __ESBMC_assume(result <= maxsize - 1);
   if (result > 0)
+  {
+    /* C17 7.27.3.5: result characters come before the terminating null. They
+       are copied, not stored in a loop, because a loop over a large buffer does
+       not converge under --incremental-bmc. */
+    char text[result];
+    __ESBMC_assume(text[0] != '\0');
+    memcpy(s, text, result);
     s[result] = '\0';
+  }
   return result;
 }
 
@@ -382,9 +391,11 @@ __ESBMC_HIDE:;
   _Bool success = nondet_bool();
   if (success)
   {
-    /* On success, return pointer to first unprocessed character.
-       For soundness, we return s (conservative: might have parsed nothing) */
-    return (char *)s;
+    /* The first character not parsed, which is the terminating null when the
+       whole string matched. */
+    size_t parsed = nondet_ulong();
+    __ESBMC_assume(parsed <= strlen(s));
+    return (char *)s + parsed;
   }
   return (char *)0;
 }
