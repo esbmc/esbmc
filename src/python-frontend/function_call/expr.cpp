@@ -4205,22 +4205,25 @@ exprt function_call_expr::handle_list_method() const
   throw std::runtime_error("Unsupported list method: " + method_name);
 }
 
-/// An in-place list method returns None, so assigned to a name or read as an
-/// and/or operand the call runs and its value is None rather than the model
-/// function's own result (#10160). Other value positions are left alone: the
-/// conditional and str() lowerings copy or fold a None-typed operand and would
-/// drop or repeat the call.
+/// An in-place list, set or dict method returns None, so assigned to a name or
+/// read as an and/or operand the call runs and its value is None rather than
+/// the model function's own result (#10160, #13737). Other value positions are
+/// left alone: the conditional and str() lowerings copy or fold a None-typed
+/// operand and would drop or repeat the call.
 exprt function_call_expr::none_if_assigned(exprt call) const
 {
   static const std::set<std::string> in_place = {
+    "add",
     "append",
     "appendleft",
     "clear",
+    "discard",
     "extend",
     "insert",
     "remove",
     "reverse",
-    "sort"};
+    "sort",
+    "update"};
   if (
     !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
     !in_place.count(function_id_.get_function()))
@@ -6020,7 +6023,7 @@ function_call_expr::get_dispatch_table()
     // Set methods (add, discard) — matched before list methods so set
     // receivers don't fall through to the list handler.
     {[this]() { return is_set_method_call(); },
-     [this]() { return handle_set_method(); },
+     [this]() { return none_if_assigned(handle_set_method()); },
      "set methods"},
 
     // A method a list lacks, on an attribute that only ever holds a list.
@@ -6049,7 +6052,7 @@ function_call_expr::get_dispatch_table()
 
     // Dict methods
     {[this]() { return is_dict_method_call(); },
-     [this]() { return handle_dict_method(); },
+     [this]() { return none_if_assigned(handle_dict_method()); },
      "dict methods"},
 
     // Math module functions (isnan, isinf)
