@@ -226,11 +226,10 @@ class LoopMixin:
     def _lower_nested_comprehensions(self, node):
         """Lower a list comprehension nested in the loop's iterable, such as an
         argument of zip(), into statements that run once before the loop, as
-        the iterable does (#13414). An iterable that is itself a comprehension
-        is left to the loop's own lowering."""
-        if isinstance(node.iter,
-                      (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
-                          isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
+        the iterable does (#13414). A set, dict or generator comprehension
+        iterable is left to the loop's own lowering."""
+        if isinstance(node.iter, (ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
+                isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
             return []
         prefix, node.iter, _ = self._lower_listcomp_in_expr(node.iter)
         return prefix
