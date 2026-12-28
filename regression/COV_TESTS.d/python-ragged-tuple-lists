@@ -15,3 +15,4 @@ regression/python/list_sort_inner_lists_fail
 regression/python/sorted_inner_lists_reverse
 regression/python/sorted_inner_lists_reverse_fail
 regression/python/sort_tuple_calls_of_sizes
+regression/python/sort_tuple_calls_of_sizes_fail
