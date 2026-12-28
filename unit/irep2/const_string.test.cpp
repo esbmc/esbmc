@@ -73,3 +73,23 @@ TEST_CASE("constant_string 32-bit element reconstruction", "[core][irep2]")
   config.ansi_c.endianess = configt::ansi_ct::IS_BIG_ENDIAN;
   REQUIRE(at_val(make_string(32, 1, bytes), 0) == 0x01020304);
 }
+
+TEST_CASE("constant_string signed elements are sign-extended", "[core][irep2]")
+{
+  config.ansi_c.word_size = 32;
+  config.ansi_c.endianess = configt::ansi_ct::IS_LITTLE_ENDIAN;
+
+  const auto signed_at = [](unsigned bits, const std::string &b) {
+    type2tc arr = array_type2tc(
+      get_int_type(bits), constant_int2tc(get_uint_type(64), BigInt(1)), false);
+    expr2tc s =
+      constant_string2tc(arr, irep_idt(b), constant_string_kindt::DEFAULT);
+    return to_constant_int2t(to_constant_string2t(s).at(0)).value;
+  };
+
+  REQUIRE(signed_at(8, "\x7f") == 127);
+  REQUIRE(signed_at(8, "\xe9") == -23);
+  REQUIRE(signed_at(16, "\xfe\xff") == -2);
+  REQUIRE(signed_at(32, "\xfd\xff\xff\xff") == -3);
+  REQUIRE(at_val(make_string(8, 1, "\xe9"), 0) == 233);
+}

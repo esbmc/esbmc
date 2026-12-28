@@ -1,0 +1,5 @@
+CORE
+main.rs
+--loop-invariant-check
+unsupported Rust loop invariant that may write memory at line 4
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

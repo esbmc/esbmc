@@ -1097,13 +1097,6 @@ static void show_failed_property(
     if (const auto call = model_violation_call_site(step))
       out << "  called from " << *call << "\n";
   }
-  if (config.options.get_bool_option("show-stacktrace"))
-  {
-    // Print stack trace
-    out << "Stack trace:" << std::endl;
-    for (const auto &frame : step.stack_trace)
-      show_stack_frame(out, frame_function_name(ns, frame.function), frame);
-  }
   out << "  " << step.comment << "\n";
   // A reached coverage probe carries no weakness: its guard is the
   // constant `false` the instrumentation put there, not the program's
@@ -1117,6 +1110,14 @@ static void show_failed_property(
 
     if (step.pc->is_assert())
       out << "  " << from_expr(ns, "", step.pc->guard) << "\n";
+  }
+  // The stack follows the property's description, as the call trace does,
+  // so the property's lines read the same with or without it.
+  if (config.options.get_bool_option("show-stacktrace"))
+  {
+    out << "Stack trace:" << std::endl;
+    for (const auto &frame : step.stack_trace)
+      show_stack_frame(out, frame_function_name(ns, frame.function), frame);
   }
   if (config.options.get_bool_option("show-funccall-trace"))
     show_function_call_trace(out, ns, goto_trace, step);

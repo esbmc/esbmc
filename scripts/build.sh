@@ -237,7 +237,12 @@ prepare_platform_config() {
         BASE_ARGS+=("-DESBMC_CLANG_HEADERS_BUNDLED=On")
       fi
 
-      SOLVER_FLAGS+=("-DENABLE_GOTO_CONTRACTOR=OFF" "-DENABLE_Z3=ON")
+      SOLVER_FLAGS+=("-DENABLE_Z3=ON")
+      # IBEX's bundled MathLib has an Apple silicon port but rejects Intel
+      # macOS (ibex-team/ibex-lib#567), so only arm64 keeps the contractor.
+      if [[ "$ARCH" != "arm64" ]]; then
+        SOLVER_FLAGS+=("-DENABLE_GOTO_CONTRACTOR=OFF")
+      fi
       ;;
 
     *)

@@ -604,6 +604,12 @@ and the joining thread's later claims held. So main's `reach_error()`, which
 `--enable-unreachability-intrinsic` turns into a claim and `assume(0)`, was
 never reported. Fixed: such a thread ends (`partial_order_halt_*`).
 
+Enumerated schedules. `scripts/dev/partial_order_outcomes.py` generates small
+programs with atomic accesses, enumerates their interleavings itself, and
+checks that `--partial-order` reaches exactly the same tuples of read values.
+It shares no code with either exploration, so it also finds an error that both
+have (#13766).
+
 SV-COMP subset. `partial_order_compare.py` also runs SV-COMP task
 definitions, with the phase 0 options. On the 405 `unreach-call` tasks of
 the 12 `c/pthread*` directories phase 0 used (Z3 4.13.3, 30 s, 4 jobs,

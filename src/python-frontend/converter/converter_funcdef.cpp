@@ -6901,6 +6901,11 @@ const nlohmann::json &python_converter::resolve_return_annotation_node(
   // A class of a module with no model says no more than no annotation.
   if (returns.is_object() && returns.value("unmodelled_class", false))
     return null_return_annotation;
+  // A call through a function value reads a tagged value from each def the
+  // preprocessor marked, so such a def returns one whatever it is annotated
+  // (#13314).
+  if (function_node.contains("esbmc_tagged_return"))
+    return null_return_annotation;
 
   // Only bypass an annotation the annotator itself produced (absent, or
   // marked _inferred_annotation) -- an annotation the user actually wrote
@@ -7616,6 +7621,9 @@ void python_converter::get_function_definition(
   }
 
   scope_stack_.push_back("@F@" + func_name);
+  // The body's `global` declarations end with it. A method, or a function
+  // converted at its first call, left them to the code converted after it.
+  const std::vector<std::string> saved_globals = global_declarations;
 
   symbol_id id = create_symbol_id();
 
@@ -7904,6 +7912,7 @@ void python_converter::get_function_definition(
   pending_captures_ = std::move(captures);
   enclosing_function_node_ = enclosing_node;
 
+  global_declarations = saved_globals;
   scope_stack_.pop_back();
 
   // Restore caller function name

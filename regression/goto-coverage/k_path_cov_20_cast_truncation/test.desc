@@ -1,0 +1,9 @@
+CORE
+main.c
+--k-path-coverage=3 --unwind 2 --no-unwinding-assertions
+^k-Path Witnesses : 12$
+^Spanning Set : 6$
+^Reached : 4$
+^k-Path Coverage: 66\.66666666666667%$
+REACHED: '\(signed int\)\(\(signed char\)x\) == 1 && x == 257 at file
+^COVERAGE ANALYSIS COMPLETE$

@@ -160,6 +160,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 \
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% details title="Easiest: use the helper script" closed="true" %}} The
 repository ships `scripts/build-esbmc-mac.sh`, which creates the build folder,
 optionally installs Boolector/Bitwuzla, and installs `esbmc` globally:
@@ -214,6 +216,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 -DZ3_DIR=/usr/loca
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% /steps %}} {{< /tab >}}
 
 {{< tab name="Windows" >}} {{% steps %}}
@@ -249,9 +253,10 @@ cmake.exe .. -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_TOOLCHAIN_
 cmake --build . --target INSTALL --config RelWithDebInfo
 ```
 
-This mirrors `scripts/build.ps1`, which ESBMC's Windows CI runs; the script
-additionally enables the Python, Solidity and Jimple frontends and the
-regression tests.
+The `INSTALL` target puts the binary at `C:\deps\esbmc\bin\esbmc.exe`, from
+`CMAKE_INSTALL_PREFIX`. This mirrors `scripts/build.ps1`, which ESBMC's Windows
+CI runs; the script additionally enables the Python, Solidity and Jimple
+frontends and the regression tests.
 
 {{% details title="Build inside WSL" closed="true" %}} With
 [WSL](https://docs.microsoft.com/en-us/windows/wsl/install-win10) you can build
@@ -308,6 +313,27 @@ built with `-fsanitize-recover=address`, so — combined with
 aborting on the first. The older `-DCMAKE_BUILD_TYPE=Sanitizer` with
 `-DSANITIZER_TYPE=ASAN`, and `scripts/build.sh -s ASAN`, still work.
 
+## Building with profile-guided optimization
+
+With Clang or AppleClang, `-DESBMC_PGO=generate` builds an instrumented
+`esbmc` that writes a profile on every run, and `-DESBMC_PGO=use` rebuilds
+it with those profiles merged. Train it on programs like the ones you verify:
+
+```sh
+cmake -GNinja -Bbuild-gen -S . <your options> -DESBMC_PGO=generate
+ninja -C build-gen esbmc
+LLVM_PROFILE_FILE=$PWD/prof/esbmc-%p.profraw build-gen/src/esbmc/esbmc file.c
+llvm-profdata merge -o esbmc.profdata prof/*.profraw
+cmake -GNinja -Bbuild -S . <your options> -DESBMC_PGO=use \
+  -DESBMC_PGO_PROFILE=$PWD/esbmc.profdata
+ninja -C build esbmc
+```
+
+Use the `llvm-profdata` that matches the compiler (`xcrun llvm-profdata` with
+AppleClang). `ESBMC_PGO` cannot be combined with `ENABLE_COVERAGE`, and other
+compilers build without it, with a warning. How much it helps depends on how
+closely the training runs match the programs you verify.
+
 ## Optional frontends
 
 These are extra CMake flags added to the configure step in any platform tab
@@ -360,6 +386,11 @@ glibc at least as new as the build machine's.
 ```sh
 cmake -GNinja -Bbuild -DENABLE_GOTO_CONTRACTOR=ON -DIBEX_DIR=path-to-ibex
 ```
+
+With `-DDOWNLOAD_DEPENDENCIES=On` and no `IBEX_DIR`, CMake downloads and builds
+IBEX 2.9.1 itself. That works on Linux x86_64 and macOS arm64, where
+`scripts/build.sh` turns the contractor on; IBEX's bundled math library does not
+support Linux ARM64 or Intel macOS.
 
 {{% /details %}}
 
@@ -520,8 +551,11 @@ cd esbmc && cmake -GNinja -Bbuild -DBUILD_TESTING=On -DENABLE_REGRESSION=On \
 ninja -C build && ninja -C build install
 ```
 
-ESBMC is installed into the `release` folder. Add `-DCMAKE_BUILD_TYPE=Debug` to
-enable ESBMC's internal assertions.
+`ninja -C build install` puts ESBMC in a `release` folder next to the `esbmc`
+checkout (`$PWD/../release` above), so from the checkout the binary is
+`../release/bin/esbmc`. Before installing, the same binary is at
+`build/src/esbmc/esbmc`. Add `-DCMAKE_BUILD_TYPE=Debug` to enable ESBMC's
+internal assertions.
 
 {{% /steps %}}
 

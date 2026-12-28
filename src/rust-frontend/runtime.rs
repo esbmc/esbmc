@@ -54,6 +54,13 @@ pub fn assume(condition: bool) {
     assert!(condition);
 }
 
+/// States, right before a loop, what holds whenever control reaches its head.
+/// `--loop-invariant-check` proves it and then uses it in place of unwinding.
+/// Without such an option it has no effect.
+pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
+    assert!(invariant());
+}
+
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.
@@ -63,7 +70,7 @@ pub mod format {
     use std::fmt;
 
     /// Appends each piece that core writes for the argument. `style` is the letter of
-    /// the radix, or `d`.
+    /// the radix, `?` for `Debug` or `d`.
     pub trait Append {
         fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16);
     }
@@ -72,6 +79,11 @@ pub mod format {
         /// a symbolic length.
         fn expect(&mut self, _most: usize) {}
         fn write(&mut self, piece: &[u8]);
+        /// Writes a piece byte by byte: best if it is short and of constant length.
+        #[inline]
+        fn write_literal(&mut self, piece: &[u8]) {
+            self.write(piece);
+        }
         fn write_byte(&mut self, byte: u8);
         /// Writes `count <= width` bytes, a piece each. `width` is constant and
         /// bounds the loop.
@@ -94,20 +106,39 @@ pub mod format {
         fn write(&mut self, piece: &[u8]) {
             self.extend_from_slice(piece);
         }
+        // Grows as `write` does, but does not compare the addresses of the two objects,
+        // which is expensive for the solvers.
+        #[inline]
+        fn write_literal(&mut self, piece: &[u8]) {
+            self.reserve(piece.len());
+            let mut i = 0;
+            while i < piece.len() {
+                self.push(piece[i]);
+                i += 1;
+            }
+        }
         #[inline]
         fn write_byte(&mut self, byte: u8) {
             self.push(byte);
         }
+        // Grows once, as for one piece. A copy of a symbolic length would be expensive.
         #[inline]
+        #[allow(unsafe_code)]
         fn write_digits(&mut self, digits: &[u8], count: usize) {
-            // One call for each length, so that no copy has a symbolic length.
-            let mut start = 0;
-            while start < digits.len() {
-                if digits.len() - start == count {
-                    self.extend_from_slice(&digits[start..]);
+            self.reserve(count);
+            let len = self.len();
+            let start = self.as_mut_ptr();
+            let skipped = digits.len() - count;
+            let mut i = 0;
+            while i < digits.len() {
+                if i >= skipped {
+                    // SAFETY: there is room for `count` more bytes.
+                    unsafe { start.add(len + (i - skipped)).write(digits[i]) };
                 }
-                start += 1;
+                i += 1;
             }
+            // SAFETY: they are written.
+            unsafe { self.set_len(len + count) };
         }
     }
     /// The length and capacity that a `Vec<u8>` would have.
@@ -287,8 +318,8 @@ pub mod format {
         if !zeros {
             out.fill(flags as u8, left, width);
         }
-        out.write(sign);
-        out.write(prefix);
+        out.write_literal(sign);
+        out.write_literal(prefix);
         if zeros {
             out.fill(b'0', padding, width);
         }
@@ -403,6 +434,126 @@ pub mod format {
         isize => usize, signed;
     }
 
+    // The length of `\u{10ffff}`.
+    const LONGEST_ESCAPE: usize = 10;
+    // No byte of UTF-8 text becomes more than those of `\u{1f}`.
+    const LONGEST_ESCAPE_OF_BYTE: usize = 6;
+
+    // Neither a loop nor a branch: with a symbolic `c`, an index into a table is expensive
+    // for Z3, and so is each branch for symex.
+    macro_rules! escaped_ranges {
+        ($($first:literal $last:literal,)*) => {
+            #[inline]
+            fn in_escaped_range(c: u32) -> bool {
+                let mut found = false;
+                $(found |= ($first <= c) & (c <= $last);)*
+                found
+            }
+        };
+    }
+    include!("escapes.rs");
+
+    // core's `char::escape_debug_ext`, for text between two `quote`: writes the escape of `c`
+    // to the end of `out` and returns its length, or 0 if `{:?}` writes `c` itself.
+    #[inline]
+    fn escape(c: char, quote: char, out: &mut [u8; LONGEST_ESCAPE]) -> usize {
+        let letter = match c {
+            '\0' => b'0',
+            '\t' => b't',
+            '\r' => b'r',
+            '\n' => b'n',
+            '\\' => b'\\',
+            _ if c == quote => quote as u8,
+            ' '..='~' => return 0,
+            _ if c < ' ' || in_escaped_range(c as u32) => {
+                return escape_unicode(c as u32, out);
+            }
+            _ => return 0,
+        };
+        out[LONGEST_ESCAPE - 2] = b'\\';
+        out[LONGEST_ESCAPE - 1] = letter;
+        2
+    }
+    #[inline]
+    fn hex_digits(c: u32) -> usize {
+        let mut digits = 1;
+        let mut i = 1;
+        while i < 6 {
+            digits += usize::from(c >> (4 * i) != 0);
+            i += 1;
+        }
+        digits
+    }
+    // Writes `\u{..}` at constant indices from the end, and returns its length.
+    #[inline]
+    fn escape_unicode(c: u32, out: &mut [u8; LONGEST_ESCAPE]) -> usize {
+        let digits = hex_digits(c);
+        out[LONGEST_ESCAPE - 1] = b'}';
+        let mut i = 1;
+        while i < LONGEST_ESCAPE {
+            out[LONGEST_ESCAPE - 1 - i] = if i <= digits {
+                let digit = (c >> (4 * (i - 1))) as u8 & 15;
+                if digit < 10 {
+                    b'0' + digit
+                } else {
+                    b'a' + (digit - 10)
+                }
+            } else if i == digits + 1 {
+                b'{'
+            } else if i == digits + 2 {
+                b'u'
+            } else {
+                b'\\'
+            };
+            i += 1;
+        }
+        digits + 4
+    }
+    // The character that starts at `text[i]`, and its length.
+    #[inline]
+    fn decode(text: &[u8], i: usize) -> (char, usize) {
+        let next = |k: usize| u32::from(text[i + k] & 0x3F);
+        let first = u32::from(text[i]);
+        let (c, len) = if first < 0x80 {
+            (first, 1)
+        } else if first < 0xE0 {
+            ((first & 0x1F) << 6 | next(1), 2)
+        } else if first < 0xF0 {
+            ((first & 0x0F) << 12 | next(1) << 6 | next(2), 3)
+        } else {
+            (
+                (first & 0x07) << 18 | next(1) << 12 | next(2) << 6 | next(3),
+                4,
+            )
+        };
+        (char::from_u32(c).unwrap(), len)
+    }
+    // core's `Debug` impl for `str`, which ignores the options. It writes the characters
+    // between two escapes as one piece. `i` takes every index, whatever the text is, so
+    // that text of a constant length does not unwind forever.
+    #[inline]
+    fn append_quoted(text: &[u8], out: &mut impl Output) {
+        out.expect(2 + LONGEST_ESCAPE_OF_BYTE * text.len());
+        out.write_byte(b'"');
+        let mut start = 0;
+        let mut i = 0;
+        while i < text.len() {
+            if text[i] & 0xC0 != 0x80 {
+                let (c, len) = decode(text, i);
+                let mut buffer = [0; LONGEST_ESCAPE];
+                let count = escape(c, '"', &mut buffer);
+                if count > 0 {
+                    out.write_digits(&text[..i], i - start);
+                    out.write_digits(&buffer, count);
+                    start = i + len;
+                }
+            }
+            i += 1;
+        }
+        out.write_digits(text, text.len() - start);
+        out.write_byte(b'"');
+    }
+
     impl Append for bool {
         #[inline]
         fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16) {
@@ -415,32 +566,50 @@ pub mod format {
             }
         }
     }
+    #[inline]
+    fn append_char(c: char, out: &mut impl Output, flags: u32, width: u16) {
+        let mut buffer = [0; 4];
+        // A constant length for each call, as for `bool`.
+        match c.encode_utf8(&mut buffer).len() {
+            1 => append_text(&buffer[..1], out, flags, width),
+            2 => append_text(&buffer[..2], out, flags, width),
+            3 => append_text(&buffer[..3], out, flags, width),
+            _ => append_text(&buffer, out, flags, width),
+        }
+    }
     impl Append for char {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16) {
-            let mut buffer = [0; 4];
-            // A constant length for each call, as for `bool`.
-            out.expect(4 + usize::from(width));
-            match self.encode_utf8(&mut buffer).len() {
-                1 => append_text(&buffer[..1], out, flags, width),
-                2 => append_text(&buffer[..2], out, flags, width),
-                3 => append_text(&buffer[..3], out, flags, width),
-                _ => append_text(&buffer, out, flags, width),
+        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+            if style != b'?' {
+                out.expect(4 + usize::from(width));
+                append_char(*self, out, flags, width);
+                return;
             }
+            out.expect(2 + LONGEST_ESCAPE);
+            out.write_byte(b'\'');
+            let mut buffer = [0; LONGEST_ESCAPE];
+            match escape(*self, '\'', &mut buffer) {
+                0 => append_char(*self, out, PLAIN, 0),
+                count => out.write_digits(&buffer, count),
+            }
+            out.write_byte(b'\'');
         }
     }
     impl Append for str {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16) {
+        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+            if style == b'?' {
+                append_quoted(self.as_bytes(), out);
+                return;
+            }
             out.expect(self.len() + usize::from(width));
             append_text(self.as_bytes(), out, flags, width);
         }
     }
     impl Append for String {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16) {
-            out.expect(self.len() + usize::from(width));
-            append_text(self.as_bytes(), out, flags, width);
+        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+            self.as_str().append(out, style, flags, width);
         }
     }
     macro_rules! references {
@@ -461,21 +630,55 @@ pub mod format {
         out: &'a mut Vec<u8>,
         flags: u32,
         width: u16,
+        // How many of core's `PadAdapter`s surround the output: the fields of `{:#?}`.
+        depth: usize,
+        // The length of the output when the innermost of them was made.
+        start: usize,
     }
     impl Formatter<'_> {
+        // Each `PadAdapter` indents after a newline, and before its first text. That text
+        // follows a newline unless a builder is used again after `finish`. All but the
+        // innermost have been written through, as the first field writes a newline.
+        #[inline]
+        fn indent(&mut self) {
+            if self.depth == 0 {
+                return;
+            }
+            let len = self.out.len();
+            if self.out[len - 1] == b'\n' {
+                let mut i = 0;
+                while i < self.depth {
+                    self.out.write_literal(b"    ");
+                    i += 1;
+                }
+            } else if len == self.start {
+                self.out.write_literal(b"    ");
+            }
+        }
+        #[inline]
+        fn deeper(&mut self) -> Formatter<'_> {
+            Formatter {
+                start: self.out.len(),
+                out: self.out,
+                flags: self.flags,
+                width: self.width,
+                depth: self.depth + 1,
+            }
+        }
         #[inline]
         pub fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.out.write(text.as_bytes());
+            self.write(text.as_bytes());
             Ok(())
         }
         #[inline]
         pub fn write_char(&mut self, c: char) -> fmt::Result {
-            c.append(self.out, b'd', PLAIN, 0);
+            c.append(self, b'd', PLAIN, 0);
             Ok(())
         }
         #[inline]
         pub fn pad(&mut self, text: &str) -> fmt::Result {
-            append_text(text.as_bytes(), self.out, self.flags, self.width);
+            let (flags, width) = (self.flags, self.width);
+            append_text(text.as_bytes(), self, flags, width);
             Ok(())
         }
         #[inline]
@@ -521,10 +724,327 @@ pub mod format {
             self.flags & ZERO_PAD != 0
         }
     }
-    /// The buffer that `write!` to a `Formatter` writes to.
+    impl Output for Formatter<'_> {
+        #[inline]
+        fn write(&mut self, piece: &[u8]) {
+            if self.depth == 0 {
+                self.out.write(piece);
+            } else {
+                self.write_literal(piece);
+            }
+        }
+        #[inline]
+        fn write_literal(&mut self, piece: &[u8]) {
+            if self.depth == 0 {
+                self.out.write_literal(piece);
+                return;
+            }
+            let mut start = 0;
+            let mut end = 0;
+            while end < piece.len() {
+                end += 1;
+                if end == piece.len() || piece[end - 1] == b'\n' {
+                    self.indent();
+                    self.out.write_literal(&piece[start..end]);
+                    start = end;
+                }
+            }
+        }
+        #[inline]
+        fn write_byte(&mut self, byte: u8) {
+            self.indent();
+            self.out.write_byte(byte);
+        }
+        #[inline]
+        fn write_digits(&mut self, digits: &[u8], count: usize) {
+            self.indent();
+            self.out.write_digits(digits, count);
+        }
+    }
+    /// An output that an impl of a formatting trait can write to.
+    pub trait Sink: Output {
+        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_>;
+    }
+    impl Sink for Vec<u8> {
+        #[inline]
+        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_> {
+            Formatter {
+                out: self,
+                flags,
+                width,
+                depth: 0,
+                start: 0,
+            }
+        }
+    }
+    impl Sink for Formatter<'_> {
+        #[inline]
+        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_> {
+            Formatter {
+                out: self.out,
+                flags,
+                width,
+                depth: self.depth,
+                start: self.start,
+            }
+        }
+    }
+
+    /// Stand for core's builders of the same names. Their `field` or `entry` takes a
+    /// `&dyn Debug`, for which the driver calls these with the type of the value.
+    pub struct DebugStruct<'a, 'b> {
+        fmt: &'a mut Formatter<'b>,
+        result: fmt::Result,
+        has_fields: bool,
+    }
+    pub struct DebugTuple<'a, 'b> {
+        fmt: &'a mut Formatter<'b>,
+        result: fmt::Result,
+        fields: usize,
+        empty_name: bool,
+    }
+    /// The implementation of `DebugList` and `DebugSet`, which differ in the brackets.
+    struct DebugInner<'a, 'b> {
+        fmt: &'a mut Formatter<'b>,
+        result: fmt::Result,
+        has_fields: bool,
+    }
+    impl DebugInner<'_, '_> {
+        #[inline]
+        fn entry<T: fmt::Debug>(&mut self, entry: &T) {
+            if self.result.is_ok() {
+                self.result = self.write_entry(entry);
+            }
+            self.has_fields = true;
+        }
+        /// `end` is one piece, as in core.
+        #[inline]
+        fn close(&mut self, end: &str) -> fmt::Result {
+            if self.result.is_ok() {
+                self.fmt.write_literal(end.as_bytes());
+            }
+            self.result
+        }
+        #[inline]
+        fn write_entry<T: fmt::Debug>(&mut self, entry: &T) -> fmt::Result {
+            if self.fmt.alternate() {
+                if !self.has_fields {
+                    self.fmt.write_literal(b"\n");
+                }
+                let mut f = self.fmt.deeper();
+                debug_value(entry, &mut f)?;
+                f.write_literal(b",\n");
+                return Ok(());
+            }
+            if self.has_fields {
+                self.fmt.write_literal(b", ");
+            }
+            debug_value(entry, self.fmt)
+        }
+    }
+    macro_rules! sequence_builders {
+        ($($builder:ident $new:ident $open:literal $close:literal)*) => {$(
+            pub struct $builder<'a, 'b> {
+                inner: DebugInner<'a, 'b>,
+            }
+            impl<'b> Formatter<'b> {
+                #[inline]
+                pub fn $new<'a>(&'a mut self) -> $builder<'a, 'b> {
+                    self.write_literal($open.as_bytes());
+                    $builder {
+                        inner: DebugInner {
+                            fmt: self,
+                            result: Ok(()),
+                            has_fields: false,
+                        },
+                    }
+                }
+            }
+            impl $builder<'_, '_> {
+                #[inline]
+                pub fn entry<T: fmt::Debug>(&mut self, entry: &T) -> &mut Self {
+                    self.inner.entry(entry);
+                    self
+                }
+                #[inline]
+                pub fn entries<D: fmt::Debug, I: IntoIterator<Item = D>>(
+                    &mut self,
+                    entries: I,
+                ) -> &mut Self {
+                    for entry in entries {
+                        self.inner.entry(&entry);
+                    }
+                    self
+                }
+                #[inline]
+                pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+                    if self.inner.has_fields && self.inner.fmt.alternate() {
+                        if self.inner.result.is_ok() {
+                            self.inner.fmt.deeper().write_literal(b"..\n");
+                        }
+                        return self.finish();
+                    }
+                    self.inner.close(if self.inner.has_fields {
+                        concat!(", ..", $close)
+                    } else {
+                        concat!("..", $close)
+                    })
+                }
+                #[inline]
+                pub fn finish(&mut self) -> fmt::Result {
+                    self.inner.close($close)
+                }
+            }
+        )*};
+    }
+    sequence_builders! {
+        DebugList debug_list "[" "]"
+        DebugSet debug_set "{" "}"
+    }
+    impl<'b> Formatter<'b> {
+        #[inline]
+        pub fn debug_struct<'a>(&'a mut self, name: &str) -> DebugStruct<'a, 'b> {
+            self.write_literal(name.as_bytes());
+            DebugStruct {
+                fmt: self,
+                result: Ok(()),
+                has_fields: false,
+            }
+        }
+        #[inline]
+        pub fn debug_tuple<'a>(&'a mut self, name: &str) -> DebugTuple<'a, 'b> {
+            self.write_literal(name.as_bytes());
+            DebugTuple {
+                fmt: self,
+                result: Ok(()),
+                fields: 0,
+                empty_name: name.is_empty(),
+            }
+        }
+    }
     #[inline]
-    pub fn buffer<'a>(f: &'a mut Formatter<'_>) -> &'a mut Vec<u8> {
-        f.out
+    #[allow(unsafe_code)]
+    fn debug_value<T: fmt::Debug>(value: &T, f: &mut Formatter<'_>) -> fmt::Result {
+        value.fmt(unsafe { standard(f) })
+    }
+    impl DebugStruct<'_, '_> {
+        #[inline]
+        pub fn field<T: fmt::Debug>(&mut self, name: &str, value: &T) -> &mut Self {
+            if self.result.is_ok() {
+                self.result = self.write_field(name, value);
+            }
+            self.has_fields = true;
+            self
+        }
+        /// The field with the name `names[i]`.
+        #[inline]
+        pub fn nth_field<T: fmt::Debug>(
+            &mut self,
+            names: &[&str],
+            i: usize,
+            value: &T,
+        ) -> &mut Self {
+            self.field(names[i], value)
+        }
+        #[inline]
+        fn write_field<T: fmt::Debug>(&mut self, name: &str, value: &T) -> fmt::Result {
+            if self.fmt.alternate() {
+                if !self.has_fields {
+                    self.fmt.write_literal(b" {\n");
+                }
+                let mut f = self.fmt.deeper();
+                f.write_literal(name.as_bytes());
+                f.write_literal(b": ");
+                debug_value(value, &mut f)?;
+                f.write_literal(b",\n");
+                return Ok(());
+            }
+            if self.has_fields {
+                self.fmt.write_literal(b", ");
+            } else {
+                self.fmt.write_literal(b" { ");
+            }
+            self.fmt.write_literal(name.as_bytes());
+            self.fmt.write_literal(b": ");
+            debug_value(value, self.fmt)
+        }
+        #[inline]
+        pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+            if self.result.is_ok() {
+                if !self.has_fields {
+                    self.fmt.write_literal(b" { .. }");
+                } else if self.fmt.alternate() {
+                    self.fmt.deeper().write_literal(b"..\n");
+                    self.fmt.write_literal(b"}");
+                } else {
+                    self.fmt.write_literal(b", .. }");
+                }
+            }
+            self.result
+        }
+        #[inline]
+        pub fn finish(&mut self) -> fmt::Result {
+            if self.has_fields && self.result.is_ok() {
+                if self.fmt.alternate() {
+                    self.fmt.write_literal(b"}");
+                } else {
+                    self.fmt.write_literal(b" }");
+                }
+            }
+            self.result
+        }
+    }
+    impl DebugTuple<'_, '_> {
+        #[inline]
+        pub fn field<T: fmt::Debug>(&mut self, value: &T) -> &mut Self {
+            if self.result.is_ok() {
+                self.result = self.write_field(value);
+            }
+            self.fields += 1;
+            self
+        }
+        #[inline]
+        fn write_field<T: fmt::Debug>(&mut self, value: &T) -> fmt::Result {
+            if self.fmt.alternate() {
+                if self.fields == 0 {
+                    self.fmt.write_literal(b"(\n");
+                }
+                let mut f = self.fmt.deeper();
+                debug_value(value, &mut f)?;
+                f.write_literal(b",\n");
+                return Ok(());
+            }
+            if self.fields == 0 {
+                self.fmt.write_literal(b"(");
+            } else {
+                self.fmt.write_literal(b", ");
+            }
+            debug_value(value, self.fmt)
+        }
+        #[inline]
+        pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+            if self.result.is_ok() {
+                if self.fields == 0 {
+                    self.fmt.write_literal(b"(..)");
+                } else if self.fmt.alternate() {
+                    self.fmt.deeper().write_literal(b"..\n");
+                    self.fmt.write_literal(b")");
+                } else {
+                    self.fmt.write_literal(b", ..)");
+                }
+            }
+            self.result
+        }
+        #[inline]
+        pub fn finish(&mut self) -> fmt::Result {
+            if self.fields > 0 && self.result.is_ok() {
+                if self.fields == 1 && self.empty_name && !self.fmt.alternate() {
+                    self.fmt.write_literal(b",");
+                }
+                self.fmt.write_literal(b")");
+            }
+            self.result
+        }
     }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
@@ -532,7 +1052,8 @@ pub mod format {
         value: &T,
         f: &mut Formatter<'_>,
     ) -> fmt::Result {
-        value.append(f.out, STYLE, f.flags, f.width);
+        let (flags, width) = (f.flags, f.width);
+        value.append(f, STYLE, flags, width);
         Ok(())
     }
     // SAFETY: never run. In the lowered program both are the same type.
@@ -541,18 +1062,18 @@ pub mod format {
     unsafe fn standard<'a, 'b>(f: *mut Formatter<'b>) -> &'a mut fmt::Formatter<'b> {
         unsafe { &mut *f.cast() }
     }
-    // Calls of an impl in the crate under verification.
+    // Calls of an impl in the crate under verification or in a library.
     macro_rules! impl_calls {
         ($($name:ident $format:ident)*) => {$(
             #[inline]
             #[allow(unsafe_code)]
-            pub fn $name<T: fmt::$format + ?Sized>(
+            pub fn $name<T: fmt::$format + ?Sized, O: Sink>(
                 value: &T,
-                out: &mut Vec<u8>,
+                out: &mut O,
                 flags: u32,
                 width: u16,
             ) -> fmt::Result {
-                let mut f = Formatter { out, flags, width };
+                let mut f = out.formatter(flags, width);
                 value.fmt(unsafe { standard(&mut f) })
             }
         )*};

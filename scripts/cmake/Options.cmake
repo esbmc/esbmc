@@ -68,6 +68,11 @@ option(ENABLE_UNITY_BUILD "Batch sources per translation unit to cut full-build 
 set(ESBMC_LINKER "auto" CACHE STRING
     "Linker to use: auto (fastest available), mold, lld, gold, default")
 set_property(CACHE ESBMC_LINKER PROPERTY STRINGS auto mold lld gold default)
+set(ESBMC_PGO "off" CACHE STRING
+    "Profile-guided optimization: off, generate (instrumented build) or use (needs ESBMC_PGO_PROFILE)")
+set_property(CACHE ESBMC_PGO PROPERTY STRINGS off generate use)
+set(ESBMC_PGO_PROFILE "" CACHE FILEPATH
+    "Merged .profdata file for ESBMC_PGO=use")
 
 #############################
 # PRE-BUILT DEPENDENCIES
