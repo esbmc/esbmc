@@ -1191,7 +1191,7 @@ bool interval_domaint::join_intervals(
   joined.join(*after);
   if (before != joined)
   {
-    if (can_extrapolate)
+    if (widening_extrapolate && can_extrapolate)
       joined = extrapolate_intervals(before, joined);
 
     dst = std::make_shared<Interval>(joined);
@@ -1341,8 +1341,7 @@ bool interval_domaint::join(
   unsigned &changes = closes_cycle              ? cycle_changes
                       : from->is_end_function() ? return_changes
                                                 : uncounted;
-  const unsigned limit =
-    widening_extrapolate && closes_cycle ? fixpoint_limit : last_resort_limit;
+  const unsigned limit = closes_cycle ? fixpoint_limit : return_limit;
 
   const bool result = join(*intervals, *b.intervals, changes >= limit);
   changes += result;

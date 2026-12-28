@@ -288,10 +288,9 @@ public:
   /// Times a join where a call returns changed this state.
   unsigned return_changes = 0;
 
-  /// Changes after which a cycle is widened even without
-  /// --interval-analysis-extrapolate, as interval arithmetic can keep it
-  /// changing without end.
-  static constexpr unsigned last_resort_limit = 10000;
+  /// Value of return_changes from which --interval-analysis-extrapolate widens.
+  /// Far above fixpoint_limit, as few of the calls that return are recursive.
+  static constexpr unsigned return_limit = 10000;
 
   static std::shared_ptr<interval_map> get_empty()
   {

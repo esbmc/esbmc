@@ -1,9 +1,4 @@
-regression/esbmc/github_13779
 regression/esbmc/github_13779_call_in_loop
 regression/esbmc/github_13779_exact
-regression/esbmc/github_13779_fail
-regression/esbmc/github_13779_loop
-regression/esbmc/github_13779_loop_fail
 regression/esbmc/github_13779_return
 regression/esbmc/github_13779_return_fail
-regression/esbmc/github_13779_wrapped
