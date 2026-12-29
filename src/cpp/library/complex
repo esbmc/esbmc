@@ -273,6 +273,40 @@ complex<T> conj(const complex<T> &a)
   return complex<T>(a.real(), -a.imag());
 }
 
+#if __cplusplus >= 201402L
+// [complex.literals]
+inline namespace literals
+{
+inline namespace complex_literals
+{
+inline complex<double> operator""i(long double v)
+{
+  return complex<double>(0.0, static_cast<double>(v));
+}
+inline complex<double> operator""i(unsigned long long v)
+{
+  return complex<double>(0.0, static_cast<double>(v));
+}
+inline complex<float> operator""if(long double v)
+{
+  return complex<float>(0.0f, static_cast<float>(v));
+}
+inline complex<float> operator""if(unsigned long long v)
+{
+  return complex<float>(0.0f, static_cast<float>(v));
+}
+inline complex<long double> operator""il(long double v)
+{
+  return complex<long double>(0.0L, v);
+}
+inline complex<long double> operator""il(unsigned long long v)
+{
+  return complex<long double>(0.0L, static_cast<long double>(v));
+}
+} // namespace complex_literals
+} // namespace literals
+#endif
+
 } // namespace std
 
 #endif
