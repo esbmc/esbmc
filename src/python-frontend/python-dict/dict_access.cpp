@@ -153,6 +153,31 @@ exprt python_dict_handler::contains_key(const exprt &key, const exprt &keys)
 {
   const nlohmann::json no_node;
   python_list list_handler(converter_, no_node);
+  if (type_handler::is_list_type(key.type()))
+  {
+    // An interned tuple key is stored as its pointer: find that pointer
+    // rather than compare the tuples item by item.
+    const list_elem_info info =
+      list_handler.get_list_element_info(no_node, key);
+    const symbolt *func =
+      symbol_table_.find_symbol("c:@F@__ESBMC_list_contains");
+    assert(func);
+    symbolt &ret = converter_.create_tmp_symbol(
+      key.location(), "contains_tmp", bool_type(), gen_zero(bool_type()));
+    converter_.add_instruction(code_declt(build_symbol(ret)));
+    code_function_callt call;
+    call.function() = build_symbol(*func);
+    call.lhs() = build_symbol(ret);
+    call.arguments() = {
+      keys,
+      build_address_of(build_symbol(*info.elem_symbol)),
+      build_symbol(*info.elem_type_sym),
+      info.elem_size};
+    call.type() = bool_type();
+    call.location() = key.location();
+    converter_.add_instruction(call);
+    return build_symbol(ret);
+  }
   return may_hold_other_number_key(key, keys)
            ? list_handler.contains(key, keys)
            : list_handler.contains_same_type(key, keys);
