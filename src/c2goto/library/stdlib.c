@@ -684,6 +684,91 @@ __ESBMC_HIDE:;
   return NULL;
 }
 
+/* The multibyte functions model a locale with one byte per character, as
+ * MB_LEN_MAX says. ASCII maps to itself; any other byte or wide character is
+ * either invalid or maps to an unspecified one outside ASCII. */
+int mbtowc(wchar_t *pwc, const char *s, size_t n)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if (!n)
+    return -1;
+  wchar_t c = (unsigned char)*s;
+  if (c >= 128)
+  {
+    if (nondet_bool())
+    {
+      __ESBMC_set_errno(EILSEQ);
+      return -1;
+    }
+    c = (wchar_t)nondet_int();
+    __ESBMC_assume(c >= 128);
+  }
+  if (pwc)
+    *pwc = c;
+  return c != 0;
+}
+
+int mblen(const char *s, size_t n)
+{
+__ESBMC_HIDE:;
+  return mbtowc(NULL, s, n);
+}
+
+int wctomb(char *s, wchar_t wc)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if ((unsigned long)wc >= 128)
+  {
+    if (nondet_bool())
+    {
+      __ESBMC_set_errno(EILSEQ);
+      return -1;
+    }
+    wc = nondet_int();
+    __ESBMC_assume(wc >= 128 && wc <= 255);
+  }
+  *s = (char)wc;
+  return 1;
+}
+
+size_t mbstowcs(wchar_t *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    wchar_t c;
+    if (mbtowc(&c, src + i, 1) < 0)
+      return (size_t)-1;
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  return i;
+}
+
+size_t wcstombs(char *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    char c;
+    if (wctomb(&c, src[i]) < 0)
+      return (size_t)-1;
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  return i;
+}
+
 int rand(void)
 {
 __ESBMC_HIDE:;
