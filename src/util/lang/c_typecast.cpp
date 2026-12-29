@@ -305,7 +305,11 @@ c_typecastt::c_typet c_typecastt::rank_integer(unsigned width, bool is_signed)
 {
   if (width <= config.ansi_c.char_width)
     return is_signed ? CHAR : UCHAR;
-  if (width <= config.ansi_c.int_width)
+  // int holds every value of a narrower type, so that is promoted to int even
+  // when it is unsigned (C11 6.3.1.1p2, #14089).
+  if (width < config.ansi_c.int_width)
+    return INT;
+  if (width == config.ansi_c.int_width)
     return is_signed ? INT : UINT;
   // Above int, only the exact standard widths rank: a _BitInt(N) is a signedbv
   // of its own width, and ranking it as the next wider type makes
