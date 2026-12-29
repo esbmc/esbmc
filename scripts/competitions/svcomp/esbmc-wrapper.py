@@ -1215,51 +1215,43 @@ def has_invariants(witness_path):
     return re.search(r"\binvariant\b", f.read()) is not None
 
 
-# --static-race-check proves race freedom before any unwinding, so a loop with
-# no fixed bound does not stop it (#11325); unknown goes on to BMC. Only the
-# whole line counts: an unknown answer quotes file names. The flags are the
-# ones it was measured with, since dargs rewrite the GOTO program first.
-STATIC_RACE_FREE = re.compile(r"^Static race check: no data race$", re.MULTILINE)
-STATIC_RACE_TIMEOUT = 120
+# --static-race-check proves race freedom (#11325), and
+# --static-reachability-check rules out every error call from variable ranges
+# (#13772), before any unwinding, so a loop with no fixed bound does not stop
+# them; unknown goes on to BMC. Only the whole line counts: an unknown answer
+# quotes file names. The flags are the ones they were measured with, since dargs
+# rewrite the GOTO program first. Library assertions are not part of unreach-call.
+STATIC_PROOF = re.compile(
+  r"^Static (race check: no data race|reachability check: no claim can fail)$", re.MULTILINE)
+STATIC_CHECK_TIMEOUT = 120
 
 
-def statically_race_free(prop, arch, benchmark, witness_path):
-  """Whether --static-race-check proves a no-data-race task race-free. The
-  property takes no correctness witness, so a TRUE needs none; a witness to
-  validate goes to BMC."""
-  if prop != Property.datarace or witness_path:
+def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
+  """Whether a static check proves a no-data-race or unreach-call task safe. A
+  witness to validate goes to BMC. The race property takes no correctness
+  witness; the reachability check writes one, decides no program that creates
+  threads, and leaves a dry run to the main command."""
+  if witness_path:
     return False
-  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} --static-race-check"
-  output = run(cmd_line, STATIC_RACE_TIMEOUT).decode()
-  return STATIC_RACE_FREE.search(output) is not None
-
-
-# --static-reachability-check rules out every error call from variable ranges,
-# before any unwinding (#13772). Library assertions are not part of the property.
-STATIC_UNREACHABLE = re.compile(r"^Static reachability check: no claim can fail$", re.MULTILINE)
-STATIC_REACH_TIMEOUT = 120
-
-
-def statically_unreachable(prop, arch, benchmark, esbmc_ci, witness_path):
-  """Whether --static-reachability-check proves an unreach-call task safe, in
-  which case it has written the correctness witness. It decides no program that
-  creates threads, and a dry run is for the main command."""
-  if (prop != Property.reach or witness_path or (args and args.dry_run)
-      or check_if_benchmark_contains_pthread(benchmark)):
+  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} "
+  if prop == Property.datarace:
+    cmd_line += "--static-race-check"
+  elif (prop == Property.reach and not (args and args.dry_run)
+        and not check_if_benchmark_contains_pthread(benchmark)):
+    cmd_line += ("--no-pointer-check --no-bounds-check "
+                 "--no-align-check --no-div-by-zero-check --no-vla-size-check "
+                 "--no-library-assertions --enable-unreachability-intrinsic "
+                 f"--memlimit {KIND_OVERFLOW_MEMLIMIT} "
+                 f"--witness-output {witness_name(benchmark, esbmc_ci)} --static-reachability-check")
+  else:
     return False
-  cmd_line = (f"{esbmc_path}--sv-comp {benchmark} --{arch} --no-pointer-check --no-bounds-check "
-              "--no-align-check --no-div-by-zero-check --no-vla-size-check "
-              "--no-library-assertions --enable-unreachability-intrinsic "
-              f"--memlimit {KIND_OVERFLOW_MEMLIMIT} "
-              f"--witness-output {witness_name(benchmark, esbmc_ci)} --static-reachability-check")
-  output = run(cmd_line, STATIC_REACH_TIMEOUT).decode()
-  return STATIC_UNREACHABLE.search(output) is not None
+  output = run(cmd_line, STATIC_CHECK_TIMEOUT).decode()
+  return STATIC_PROOF.search(output) is not None
 
 
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
            partial_order=False, time_limit=DEFAULT_TIME_LIMIT):
-  if (statically_race_free(prop, arch, benchmark, witness_path)
-      or statically_unreachable(prop, arch, benchmark, esbmc_ci, witness_path)):
+  if statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
     return Result.success
 
   # Unrolling a loop moves the waypoints placed on it, and an invariant on a
