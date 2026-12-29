@@ -16,30 +16,30 @@ template <
   class Compare = less<typename Container::value_type> >
 class priority_queue
 {
-  T buf[QUEUE_CAPACITY];
-  size_t _size;
-  T head;
-  T tail;
-  Compare comp; // Store the comparator
+protected:
+  Container c; // sorted, the top first
+  Compare comp;
 
 public:
-  priority_queue() : _size(0), head(0), tail(0), comp(Compare())
+  typedef Container container_type;
+  typedef Compare value_compare;
+  typedef typename Container::value_type value_type;
+  typedef typename Container::size_type size_type;
+  typedef value_type &reference;
+  typedef const value_type &const_reference;
+
+  priority_queue() : comp(Compare())
   {
   }
 
-  ~priority_queue()
-  {
-    _size = 0;
-  }
-
-  // Constructor that takes const reference (handles temporaries)
-  priority_queue(const Compare &x) : _size(0), head(0), tail(0), comp(x)
+  explicit priority_queue(const Compare &x) : comp(x)
   {
   }
 
-  // Constructor that takes reference (for existing code)
-  priority_queue(Compare &x) : _size(0), head(0), tail(0), comp(x)
+  priority_queue(const Compare &x, const Container &elements) : comp(x)
   {
+    for (size_type i = 0; i < elements.size(); ++i)
+      push(elements[i]);
   }
 
   template <typename Iterator>
@@ -47,68 +47,68 @@ public:
     Iterator begin,
     Iterator end,
     const Compare &compare = Compare())
-    : _size(0), head(0), tail(0), comp(compare)
+    : comp(compare)
   {
-    for (auto it = begin; it != end; ++it)
-      this->push(*it);
+    for (; begin != end; ++begin)
+      push(*begin);
   }
 
-  void push(const T &x)
+  void push(const value_type &x)
   {
-    size_t i = 0;
-    T tmp = x, y;
-    // Use the comparator instead of hardcoded comparison
-    while ((comp(x, this->buf[i])) && (i != this->_size))
-    {
-      i++;
-    }
-    if (i == 0)
-      this->head = x;
-    if (i == this->_size)
-      this->tail = x;
-    for (; i < this->_size; i++)
-    {
-      y = tmp;
-      tmp = this->buf[i];
-      this->buf[i] = y;
-    }
-    this->buf[i] = tmp;
-    this->_size++;
+    const value_type added = x; // x may be an element of c
+    c.push_back(added);
+    size_type i = c.size() - 1;
+    for (; i > 0 && comp(c[i - 1], added); --i)
+      c[i] = c[i - 1];
+    c[i] = added;
   }
+
+#if __cplusplus >= 201103L
+  template <class... Args>
+  void emplace(Args &&...args)
+  {
+    push(value_type(std::forward<Args>(args)...));
+  }
+#endif
+
   bool empty() const
   {
-    if (this->_size == 0)
-      return true;
-    return false;
+    return c.empty();
   }
-  size_t size() const
+
+  size_type size() const
   {
-    return this->_size;
+    return c.size();
   }
-  T top() const
+
+  const_reference top() const
   {
-    __ESBMC_assert(!(this->empty()), "the queue is empty");
-    return this->head;
+    __ESBMC_assert(!empty(), "the queue is empty");
+    return c[0];
   }
+
   void pop()
   {
-    __ESBMC_assert(!(this->empty()), "the queue is empty");
-    int i;
-    if (this->_size == 1)
-    {
-      this->head = this->tail = this->buf[0] = NULL;
-      this->_size--;
-      return;
-    }
-    for (i = 0; i < this->_size; i++)
-    {
-      this->buf[i] = this->buf[i + 1];
-    }
-    this->head = this->buf[0];
-    this->_size--;
-    this->tail = this->buf[this->_size - 1];
+    __ESBMC_assert(!empty(), "the queue is empty");
+    for (size_type i = 1; i < c.size(); ++i)
+      c[i - 1] = c[i];
+    c.pop_back();
+  }
+
+  void swap(priority_queue &o)
+  {
+    std::swap(c, o.c);
+    std::swap(comp, o.comp);
   }
 };
+
+template <class T, class Container, class Compare>
+void swap(
+  priority_queue<T, Container, Compare> &a,
+  priority_queue<T, Container, Compare> &b)
+{
+  a.swap(b);
+}
 
 template <class T, class Container = deque<T> >
 class queue
