@@ -192,6 +192,22 @@ template <>
 struct is_integral_base<wchar_t> : true_type
 {
 };
+#if __cplusplus >= 201103L
+template <>
+struct is_integral_base<char16_t> : true_type
+{
+};
+template <>
+struct is_integral_base<char32_t> : true_type
+{
+};
+#endif
+#ifdef __cpp_char8_t
+template <>
+struct is_integral_base<char8_t> : true_type
+{
+};
+#endif
 template <>
 struct is_integral_base<short> : true_type
 {
@@ -577,9 +593,55 @@ struct is_object
 {
 };
 
+// [meta.trans.sign]: char, the wide characters and enumerations map to the
+// integer of the smallest rank that has their size.
+template <size_t N>
+struct __integer_of_size;
+template <>
+struct __integer_of_size<1>
+{
+  typedef signed char type;
+};
+template <>
+struct __integer_of_size<2>
+{
+  typedef short type;
+};
+template <>
+struct __integer_of_size<4>
+{
+  typedef int type;
+};
+template <>
+struct __integer_of_size<8>
+{
+  typedef conditional<sizeof(long) == 8, long, long long>::type type;
+};
+
 // make_unsigned
 template <class T>
-struct make_unsigned;
+struct make_unsigned
+  : make_unsigned<typename __integer_of_size<
+      is_enum<T>::value || (is_integral<T>::value && !is_same<T, bool>::value)
+        ? sizeof(T)
+        : 0>::type>
+{
+};
+template <class T>
+struct make_unsigned<const T>
+{
+  typedef const typename make_unsigned<T>::type type;
+};
+template <class T>
+struct make_unsigned<volatile T>
+{
+  typedef volatile typename make_unsigned<T>::type type;
+};
+template <class T>
+struct make_unsigned<const volatile T>
+{
+  typedef const volatile typename make_unsigned<T>::type type;
+};
 template <>
 struct make_unsigned<signed char>
 {
@@ -633,7 +695,28 @@ struct make_unsigned<unsigned long long>
 
 // make_signed
 template <class T>
-struct make_signed;
+struct make_signed
+  : make_signed<typename __integer_of_size<
+      is_enum<T>::value || (is_integral<T>::value && !is_same<T, bool>::value)
+        ? sizeof(T)
+        : 0>::type>
+{
+};
+template <class T>
+struct make_signed<const T>
+{
+  typedef const typename make_signed<T>::type type;
+};
+template <class T>
+struct make_signed<volatile T>
+{
+  typedef volatile typename make_signed<T>::type type;
+};
+template <class T>
+struct make_signed<const volatile T>
+{
+  typedef const volatile typename make_signed<T>::type type;
+};
 template <>
 struct make_signed<unsigned char>
 {
