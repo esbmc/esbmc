@@ -20,9 +20,11 @@ def _hook(cls):
 
 def _inherited_hook(cls, classes):
     """The nearest of `classes` above `cls` that defines `__init_subclass__`, or None."""
+    # In `class X(X)` the base is an earlier X, such as an imported one.
+    others = {name: c for name, c in classes.items() if c is not cls}
     for base in cls.bases:
-        parent = classes.get(getattr(base, "id", None))
-        found = parent and (parent if _hook(parent) else _inherited_hook(parent, classes))
+        parent = others.get(getattr(base, "id", None))
+        found = parent and (parent if _hook(parent) else _inherited_hook(parent, others))
         if found:
             return found
     return None

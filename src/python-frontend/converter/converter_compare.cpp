@@ -384,14 +384,13 @@ exprt python_converter::handle_string_comparison(
     // Build a single-character access as IREP2; the comparison below composes
     // these and back-migrates once at the return boundary (V.3).
     auto char_at_index = [&](const exprt &expr, int idx) -> expr2tc {
-      exprt index = from_integer(idx, index_type());
+      const expr2tc index2 = from_integer(idx, index_type2());
 
       if (expr.type().is_array())
       {
         // exact round-trip of index_exprt(expr, index, char_type())
-        expr2tc expr2, index2;
+        expr2tc expr2;
         migrate_expr(expr, expr2);
-        migrate_expr(index, index2);
         return index2tc(char_type2(), expr2, index2);
       }
 
@@ -402,9 +401,8 @@ exprt python_converter::handle_string_comparison(
       // itself; migrate_type(char_type().subtype()) reproduces that exact
       // quirk byte-for-byte.
       const exprt ptr = char_pointer_of(expr);
-      expr2tc ptr2, index2;
+      expr2tc ptr2;
       migrate_expr(ptr, ptr2);
-      migrate_expr(index, index2);
       expr2tc ptr_plus2 = add2tc(ptr2->type, ptr2, index2);
       return dereference2tc(migrate_type(char_type().subtype()), ptr_plus2);
     };

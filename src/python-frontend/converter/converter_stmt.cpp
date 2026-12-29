@@ -1994,12 +1994,10 @@ void python_converter::handle_array_unpacking(
     // index_exprt); this path runs only when rhs is array-typed (see the
     // is_array() guard at the call site), so the index2t source precondition
     // holds.
-    exprt index_expr = from_integer(i, size_type());
-    expr2tc rhs2, idx2;
+    expr2tc rhs2;
     migrate_expr(rhs, rhs2);
-    migrate_expr(index_expr, idx2);
-    exprt subscript = migrate_expr_back(
-      index2tc(migrate_type(rhs.type().subtype()), rhs2, idx2));
+    exprt subscript = migrate_expr_back(index2tc(
+      migrate_type(rhs.type().subtype()), rhs2, from_integer(i, size_type2())));
 
     code_assignt assign(symbol_expr(*var_symbol), subscript);
     assign.location() = get_location_from_decl(ast_node);

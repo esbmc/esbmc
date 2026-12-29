@@ -802,8 +802,22 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
  * arrays. */
 static constexpr unsigned pinned_array_bound = 64;
 
-/// Replace every refused element of @p elems with the read `read_of(i, type)`
-/// names for it. False when nothing was refused, so nothing changed.
+/// The value to carry for the refused @p value, which @p read denotes: its own
+/// updates pinned one level down, which keeps their constant siblings, or
+/// @p read whole.
+static expr2tc pin_nested(
+  const goto_symex_statet &state,
+  const expr2tc &value,
+  const expr2tc &read)
+{
+  const expr2tc nested = value->type == read->type
+                           ? state.pin_symbolic_updates(value, read)
+                           : expr2tc();
+  return is_nil_expr(nested) ? read : nested;
+}
+
+/// Replace every refused element of @p elems by what pin_nested carries for the
+/// read `read_of(i)`. False when nothing was refused, so nothing changed.
 template <typename read_oft>
 static bool pin_refused_elements(
   const goto_symex_statet &state,
@@ -816,7 +830,7 @@ static bool pin_refused_elements(
     if (literal_element_may_propagate(state, elems[i]))
       continue;
     pinned_any = true;
-    elems[i] = read_of(i);
+    elems[i] = pin_nested(state, elems[i], read_of(i));
   }
   return pinned_any;
 }
@@ -897,7 +911,7 @@ static expr2tc split_literal_chain(
   const expr2tc &l2_lhs)
 {
   if (
-    !is_constant_struct2t(rhs) ||
+    !is_constant_struct2t(rhs) || !is_symbol2t(l2_lhs) ||
     !state.split_structs->fields(to_symbol2t(l2_lhs).thename))
     return expr2tc();
 
@@ -1125,19 +1139,29 @@ static expr2tc pin_phi_members(
   return state.constant_propagation(rebuilt) ? rebuilt : expr2tc();
 }
 
-/// Pin the chain's refused updates, rebuilding from the base up.
+/// Pin the chain's refused updates, rebuilding from the base up. An update to a
+/// constant field that a newer one overwrites is never read, so it is dropped:
+/// each holds the updates nested in it, and a chain that kept them all would
+/// make every write walk the whole history of the object.
 static expr2tc pin_chain_updates(
   const goto_symex_statet &state,
   const expr2tc &rhs,
   const expr2tc &l2_lhs)
 {
   std::vector<const with2t *> chain;
-  for (const expr2tc *cur = &rhs; is_with2t(*cur);
-       cur = &to_with2t(*cur).source_value)
-    chain.push_back(&to_with2t(*cur));
+  std::unordered_set<expr2tc, irep2_hash> overwritten;
+  const expr2tc *base = &rhs;
+  for (; is_with2t(*base); base = &to_with2t(*base).source_value)
+  {
+    const with2t &w = to_with2t(*base);
+    if (
+      !is_constant_expr(w.update_field) ||
+      overwritten.insert(w.update_field).second)
+      chain.push_back(&w);
+  }
 
   assert(!chain.empty());
-  expr2tc rebuilt = chain.back()->source_value;
+  expr2tc rebuilt = *base;
   bool pinned_any = false;
   for (auto it = chain.rbegin(); it != chain.rend(); ++it)
   {
@@ -1155,14 +1179,7 @@ static expr2tc pin_chain_updates(
       const expr2tc read = read_of_field(l2_lhs, w.update_field);
       if (is_nil_expr(read))
         return expr2tc();
-      // A struct literal refused for some elements keeps its other elements:
-      // pinning only those to reads out of `read` lets a constant sibling
-      // still fold (#7521, a split struct copied into an unsplit member).
-      const expr2tc nested =
-        is_constant_struct2t(value) && value->type == read->type
-          ? pin_struct_literal(state, value, read)
-          : expr2tc();
-      value = is_nil_expr(nested) ? read : nested;
+      value = pin_nested(state, value, read);
       pinned_any = true;
     }
     // A kept value need not match the slot: symex renames a `with`'s operands
