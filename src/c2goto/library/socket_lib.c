@@ -10,8 +10,8 @@
  * Key design decisions:
  *   - socket()/bind()/listen()/accept()/connect() return non-deterministic
  *     success/failure values within their valid range.
- *   - recv() returns a non-deterministic byte count in [0, len]; the buffer
- *     contents are left unmodelled (untouched), matching an unmodelled stub.
+ *   - recv() returns a non-deterministic byte count in [0, len], and the
+ *     buffer then holds any bytes.
  *   - send() returns a non-deterministic count of bytes "sent" (0 to len).
  *   - select()/poll() return non-deterministic readiness, preserving the
  *     contract that at least one fd is ready when the return value > 0.
@@ -38,6 +38,8 @@ extern unsigned long __VERIFIER_nondet_ulong(void);
 
 /* Defined in io.c */
 void __ESBMC_fail_errno(void);
+
+void __ESBMC_havoc_object(void *);
 
 /* ============================================================
  *  socket()
@@ -153,17 +155,36 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/* Store a message of RECEIVED bytes, at least 1, in a buffer of LEN bytes. */
+static void __esbmc_receive(uint8_t *buf, size_t received, size_t len)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  /* Reports a buffer that is too small. */
+  buf[received - 1] = __VERIFIER_nondet_uchar();
+
+  /* The usual buffer is an array of LEN bytes, or of one more for a final 0. It
+   * is written without a loop, which would not converge under the default
+   * unwind bound. So the bytes after the message hold any value too, except the
+   * last one, which often is the end of a string. */
+  size_t size = __builtin_object_size(buf, 0);
+  if (__ESBMC_POINTER_OFFSET(buf) == 0 && size - len <= 1)
+  {
+    uint8_t last = buf[size - 1];
+    __ESBMC_havoc_object(buf);
+    if (received < size)
+      buf[size - 1] = last;
+    return;
+  }
+
+  for (size_t i = 0; i + 1 < received; i++)
+    buf[i] = __VERIFIER_nondet_uchar();
+}
+
 /* ============================================================
  *  recv()
- *  Returns the number of bytes "received" (0 to len), or -1 on error.
- *
- *  The model captures attacker influence through the non-deterministic
- *  return length; the buffer contents themselves are left unchanged, matching
- *  the behaviour of an unmodelled recv() stub.  We deliberately do NOT fill
- *  the buffer with a data-dependent loop (bounded by len): such a loop fails
- *  to converge under --incremental-bmc / --k-induction once len exceeds the
- *  default unwind bound (see the CWE-252 recv regression tests, which run
- *  under --incremental-bmc).
+ *  Returns a non-deterministic byte count in [1, len] on success,
+ *  0 when the peer has closed the connection, or -1 on error.
  * ============================================================ */
 ssize_t recv(int sockfd, void *buf, size_t len, int flags)
 {
@@ -189,6 +210,7 @@ __ESBMC_HIDE:;
   /* Constrain received bytes to [1, len]; result >= 1 already holds here
    * because the result < 0 and result == 0 cases returned above. */
   __ESBMC_assume((size_t)result <= len);
+  __esbmc_receive(buf, result, len);
 
   return result;
 }
@@ -247,7 +269,7 @@ __ESBMC_HIDE:;
   /* result >= 1 already holds here (the < 0 and == 0 cases returned above). */
   __ESBMC_assume((size_t)result <= len);
 
-  /* Buffer contents are left non-deterministic (see recv() above). */
+  __esbmc_receive(buf, result, len);
 
   if (src_addr != (void *)0 && addrlen != (void *)0)
   {
