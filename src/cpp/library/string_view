@@ -256,11 +256,22 @@ public:
 
   size_t find(basic_string_view sv, size_t pos = 0) const
   {
-    if (sv.len > len)
+    // pos may be npos, so pos + sv.len may wrap around.
+    if (sv.len > len || pos > len - sv.len)
       return npos;
     for (size_t i = pos; i + sv.len <= len; ++i)
       if (Traits::compare(str + i, sv.str, sv.len) == 0)
         return i;
+    return npos;
+  }
+
+  size_t rfind(basic_string_view sv, size_t pos = npos) const
+  {
+    if (sv.len > len)
+      return npos;
+    for (size_t i = __sv_detail::min(pos, len - sv.len) + 1; i > 0; --i)
+      if (Traits::compare(str + (i - 1), sv.str, sv.len) == 0)
+        return i - 1;
     return npos;
   }
 
@@ -290,6 +301,78 @@ public:
     return npos;
   }
 
+  size_t find_last_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  size_t find_last_not_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (!sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  // [string.view.find]: a character stands for the view of length one.
+  size_t find(CharT c, size_t pos = 0) const
+  {
+    return find(basic_string_view(&c, 1), pos);
+  }
+  size_t rfind(CharT c, size_t pos = npos) const
+  {
+    return rfind(basic_string_view(&c, 1), pos);
+  }
+  size_t find_first_of(CharT c, size_t pos = 0) const
+  {
+    return find(c, pos);
+  }
+  size_t find_last_of(CharT c, size_t pos = npos) const
+  {
+    return rfind(c, pos);
+  }
+  size_t find_first_not_of(CharT c, size_t pos = 0) const
+  {
+    return find_first_not_of(basic_string_view(&c, 1), pos);
+  }
+  size_t find_last_not_of(CharT c, size_t pos = npos) const
+  {
+    return find_last_not_of(basic_string_view(&c, 1), pos);
+  }
+
+  bool starts_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(*str, c);
+  }
+  bool ends_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(str[len - 1], c);
+  }
+
+  int compare(size_t pos, size_t count, basic_string_view sv) const
+  {
+    return substr(pos, count).compare(sv);
+  }
+
+private:
+  // The number of characters at or before pos.
+  size_t __prefix(size_t pos) const
+  {
+    return pos < len ? pos + 1 : len;
+  }
+
+  bool __contains(CharT c) const
+  {
+    for (size_t i = 0; i < len; ++i)
+      if (Traits::eq(str[i], c))
+        return true;
+    return false;
+  }
+
+public:
   // Non-member functions
   friend bool operator==(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) == 0; }
   friend bool operator!=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) != 0; }
