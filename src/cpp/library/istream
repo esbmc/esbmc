@@ -90,6 +90,30 @@ public:
 
   static streamsize _gcount;
 
+  static const int _any = 256, _space = 257;
+
+  // Store up to n arbitrary characters at s, none of them delim, which can also
+  // be _any (nothing excluded) or _space, and return how many.
+  static streamsize _store(char *s, streamsize n, int delim)
+  {
+    if (n <= 0)
+      return 0;
+    streamsize count = nondet_long();
+    __ESBMC_assume(count >= 0 && count <= n);
+    // The last one first, so that a buffer that is too small is reported at any
+    // unwinding bound.
+    if (count > 0)
+      s[count - 1] = 0;
+    for (streamsize i = 0; i < n && i < count; ++i)
+    {
+      char c = nondet_char();
+      bool space = c == ' ' || (c >= '\t' && c <= '\r');
+      __ESBMC_assume(delim == _space ? !space : c != delim);
+      s[i] = c;
+    }
+    return count;
+  }
+
   istream(const istream &);            // disabled
   istream &operator=(const istream &); // disabled
   unsigned int _filesize; // as in ostream (#7540)
@@ -222,11 +246,33 @@ istream &operator>>(istream &is, ios_base &(*pf)(ios_base &))
 
 // These are also defined to be non-member functions by the spec.
 
-istream &operator>>(istream &is, char *s)
+// Store a word of fewer than n characters at s.
+inline istream &__extract_word(istream &is, char *s, streamsize n)
 {
-  is._gcount = 0;
+  is.width(0);
+  streamsize count = istream::_store(s, n - 1, istream::_space);
+  s[count] = 0;
+  if (count == 0)
+    is.setstate(ios::failbit);
   return is;
 }
+
+#if __cplusplus > 201703L
+template <size_t N>
+istream &operator>>(istream &is, char (&s)[N])
+{
+  streamsize size = N;
+  return __extract_word(
+    is, s, is.width() > 0 && is.width() < size ? is.width() : size);
+}
+#else
+// Without a width(), a word that is too long for the buffer is not reported.
+istream &operator>>(istream &is, char *s)
+{
+  streamsize size = __ESBMC_get_object_size(s) - __ESBMC_POINTER_OFFSET(s);
+  return __extract_word(is, s, is.width() > 0 ? is.width() : size);
+}
+#endif
 #if 0
   // platform-dependant difference right now.
   istream& operator>> (istream& is, signed char *s)
@@ -237,7 +283,9 @@ istream &operator>>(istream &is, char *s)
 
 istream &operator>>(istream &is, const smanip &val)
 {
-  is._gcount = 0;
+  // The others do not change what this model reads.
+  if (val._kind == smanip::_setw)
+    is.width(val._arg);
   return is;
 }
 
@@ -252,38 +300,48 @@ int istream::get()
     return EOF;
 }
 
-//istream& get(char str[], int n)
 istream &istream::get(char *s, streamsize n)
 {
-#if 0
-    char *out[nondet_uint() % n];
-    str = out;
-#endif
-  _gcount = n;
+  return get(s, n, '\n');
+}
+
+// Leaves delim in the stream.
+istream &istream::get(char *s, streamsize n, char delim)
+{
+  _gcount = _store(s, n - 1, delim);
+  if (n > 0)
+    s[_gcount] = 0;
+  if (_gcount < n - 1 && nondet_bool())
+    setstate(eofbit);
+  if (_gcount == 0)
+    setstate(failbit);
   return *this;
 }
 
 istream &istream::getline(char *s, streamsize n)
 {
-  _gcount = n;
-  return *this;
+  return getline(s, n, '\n');
 }
+
 istream &istream::getline(char *s, streamsize n, char delim)
 {
-  _gcount = n;
+  _gcount = _store(s, n - 1, delim);
+  if (n > 0)
+    s[_gcount] = 0;
+  if (n > 0 && nondet_bool())
+    ++_gcount; // delim, which is extracted but not stored
+  else if (_gcount < n - 1 || nondet_bool())
+    setstate(_gcount == 0 ? eofbit | failbit : eofbit);
+  else
+    setstate(failbit); // n - 1 characters without delim
   return *this;
 }
 
 istream &istream::read(char *s, streamsize n)
 {
-#if 0
-    char *out[nondet_uint() % size];
-    str = out;
-#endif
-  //    	size_t slen = strlen(s);
-  _gcount = n;
-  //	if(slen<=n) _gcount = slen;
-  //	else _gcount = n;
+  _gcount = _store(s, n, _any);
+  if (_gcount < n)
+    setstate(eofbit | failbit);
   return *this;
 }
 
@@ -305,13 +363,7 @@ int istream::peek()
 
 streamsize istream::readsome(char *s, streamsize n)
 {
-#if 0
-    size_t len = strlen(s);
-    if(n<=len) _gcount = n;
-    else _gcount = len;
-#else
-  _gcount = n;
-#endif
+  _gcount = _store(s, n, _any);
   return _gcount;
 }
 
