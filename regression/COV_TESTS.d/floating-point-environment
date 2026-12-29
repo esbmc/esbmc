@@ -1,0 +1,3 @@
+regression/esbmc-unix/floating_point_environment
+regression/esbmc-unix/floating_point_environment_fail
+regression/esbmc-unix/floating_point_exception_fail

@@ -49,3 +49,90 @@ __ESBMC_HIDE:;
     return 1; // C11 7.6.3.2p2: an unrecognised mode is not applied
   return 0;
 }
+
+/* Arithmetic does not record exceptions, so any flag may be set, and those that
+ * the program raised itself are. A flag is unknown again once it is cleared. */
+static int __ESBMC_fe_raised = 0;
+
+#undef feclearexcept
+#undef fegetexceptflag
+#undef feraiseexcept
+#undef fesetexceptflag
+#undef fetestexcept
+#undef fegetenv
+#undef feholdexcept
+#undef fesetenv
+#undef feupdateenv
+
+int feclearexcept(int excepts)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fe_raised &= ~excepts;
+  return 0;
+}
+
+int fetestexcept(int excepts)
+{
+__ESBMC_HIDE:;
+  return (nondet_int() | __ESBMC_fe_raised) & excepts;
+}
+
+int fegetexceptflag(fexcept_t *flagp, int excepts)
+{
+__ESBMC_HIDE:;
+  fexcept_t flags;
+  *flagp = flags;
+  return 0;
+}
+
+int fesetexceptflag(const fexcept_t *flagp, int excepts)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fe_raised &= ~excepts;
+  return 0;
+}
+
+/* The start of a fenv_t keeps the rounding mode; its members differ between
+ * systems. */
+int fegetenv(fenv_t *envp)
+{
+__ESBMC_HIDE:;
+  *(int *)envp = __ESBMC_rounding_mode;
+  return 0;
+}
+
+int feholdexcept(fenv_t *envp)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fe_raised = 0;
+  return fegetenv(envp);
+}
+
+int fesetenv(const fenv_t *envp)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fe_raised = 0;
+  // C11 7.6p10: the default environment rounds to nearest.
+  __ESBMC_rounding_mode = envp == FE_DFL_ENV ? 0 : *(const int *)envp;
+  return 0;
+}
+
+// The C library of Windows defines these two in <fenv.h>.
+#ifndef _WIN32
+int feraiseexcept(int excepts)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fe_raised |= excepts;
+  return 0;
+}
+
+int feupdateenv(const fenv_t *envp)
+{
+__ESBMC_HIDE:;
+  int raised = __ESBMC_fe_raised;
+  fesetenv(envp);
+  // C11 7.6.4.4p2: the exceptions raised before stay raised.
+  __ESBMC_fe_raised = raised;
+  return 0;
+}
+#endif
