@@ -7729,7 +7729,8 @@ bool python_converter::is_local_number_to_list_rebind(
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
   const nlohmann::json *block = if_arm_holding(body, stmt);
   return block &&
-         (block == &body || python_annotation_utils::never_falls_off(*block)) &&
+         (block == &body || spine_arms_.count(block) ||
+          python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
@@ -8048,6 +8049,8 @@ symbolt *python_converter::mint_retyped_symbol(
     target_block.copy_to_operands(decl);
   }
 
+  if (spine_arm_depth_ > 0)
+    spine_slots_.insert(new_id);
   retype_aliases_[alias_key] = new_id;
   return new_symbol_ptr;
 }
@@ -11585,10 +11588,23 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   }
   else
   {
+    expr2tc decided;
+    migrate_expr(cond, decided);
+    simplify(decided);
+    // A body that always runs is on the spine, so a rebind in it is seen
+    // after the if as one on the function's own body is.
+    const bool always = type == "If" && is_true(decided) &&
+                        function_body_depth_ > 0 &&
+                        block_nesting_ == function_body_depth_ + 1;
+    if (always)
+      spine_arms_.insert(&ast_node["body"]);
+    std::optional<block_nesting_guard> spine_guard;
+    if (always)
+      spine_guard.emplace(spine_arm_depth_);
     if (ast_node["body"].is_array())
       then = get_block(
         ast_node["body"],
-        /*is_function_body=*/false,
+        /*is_function_body=*/always,
         /*is_loop_body=*/type == "While");
     else if (type == "IfExp")
       then = get_ifexp_arm(ast_node, "body", then_side_effects);

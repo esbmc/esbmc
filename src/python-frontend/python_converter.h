@@ -1066,7 +1066,7 @@ private:
 
   /// Moves the declaration of each local first assigned in a nested block of
   /// @p body to the top, as a Python local belongs to its whole function.
-  static exprt hoist_local_declarations(exprt body);
+  exprt hoist_local_declarations(exprt body) const;
 
   bool function_may_be_called(const nlohmann::json &function_node) const;
 
@@ -5095,6 +5095,14 @@ private:
   /// block_nesting_ == 1 (an unconditional top-level statement), where there is
   /// no control-flow join that could make the runtime type ambiguous.
   std::unordered_map<std::string, std::string> retype_aliases_;
+
+  /// The bodies of the `if` statements whose test is always true: each runs
+  /// on the spine of its function.
+  std::unordered_set<const nlohmann::json *> spine_arms_;
+  /// How many of spine_arms_ are being converted, and the retype slots made
+  /// in them: such a slot outlives its arm, so its declaration is hoisted.
+  unsigned spine_arm_depth_ = 0;
+  std::unordered_set<std::string> spine_slots_;
   /// The symbol holding @p symbol's current value after a retype, else
   /// @p symbol itself, which may be null.
   symbolt *follow_retype_alias(symbolt *symbol) const;
