@@ -1363,9 +1363,10 @@ PyListObject *__ESBMC_list_slice_step(
   long long n = __ESBMC_tlist_slice_length(
     l->size, has_start, &start, has_stop, &stop, step);
   PyListObject *r = __ESBMC_list_create();
-  for (long long j = 0; j < n; j++)
+  // n never exceeds l->size, which bounds the loop when n is symbolic.
+  for (size_t j = 0; j < l->size && j < (size_t)n; j++)
   {
-    PyObject *o = &l->items[start + j * step];
+    PyObject *o = &l->items[start + (long long)j * step];
     if (tagged)
       __ESBMC_list_push_shallow_tagged(r, o, list_type_id, last_arg);
     else
