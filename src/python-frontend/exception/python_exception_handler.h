@@ -234,6 +234,9 @@ private:
     std::vector<exprt> saved; // copies of the exception-state globals
   };
   std::vector<handled_exceptiont> handled_;
+  /// The handlers being converted belong to a try whose body rebinds a
+  /// number to a list on the spine: each handler may see the number.
+  bool refuse_handlers_ = false;
 
   // Pushes onto @p handled_stack the state that a handler re-raising with a
   // bare `raise` saves on entry, and returns the statements saving it.

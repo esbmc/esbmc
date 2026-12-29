@@ -129,8 +129,17 @@ void python_exception_handler::get_try_statement(
         h["body"] = inject_finally_before_escapes(h["body"], finalbody, false);
   }
 
+  // A number rebound to a list here keeps its list past the try, as on the
+  // spine; a handler that runs may still see the number, so it is refused.
+  const bool spine_body = !has_finally && else_body.empty() &&
+                          converter_.rebinds_number_to_list(element["body"]);
+  if (spine_body)
+    converter_.spine_arms_.insert(&element["body"]);
+  const restore_on_exit<unsigned> spine_depth(
+    converter_.spine_arm_depth_, converter_.spine_arm_depth_ + spine_body);
   ++converter_.try_body_depth_;
-  exprt try_block = converter_.get_block(try_body);
+  exprt try_block = converter_.get_block(
+    spine_body ? element["body"] : try_body, /*is_function_body=*/spine_body);
   --converter_.try_body_depth_;
 
   // The `else` clause runs only when the try body completes without an
@@ -156,6 +165,7 @@ void python_exception_handler::get_try_statement(
     try_block.move_to_operands(set);
   }
 
+  const restore_on_exit<bool> refusing(refuse_handlers_, spine_body);
   exprt handler = converter_.get_block(handlers);
 
   exprt new_expr = codet("cpp-catch");
@@ -1282,6 +1292,19 @@ void python_exception_handler::emit_catch_block(
     ops.begin(),
     caught_saves.operands().begin(),
     caught_saves.operands().end());
+  if (refuse_handlers_)
+  {
+    code_blockt refusal;
+    code_blockt *const saved = converter_.current_block;
+    converter_.current_block = &refusal;
+    converter_.end_path_as_unsupported(
+      "an except handler of a try that rebinds a number to a list is not "
+      "supported",
+      converter_.get_location_from_decl(element));
+    converter_.current_block = saved;
+    ops.insert(
+      ops.begin(), refusal.operands().begin(), refusal.operands().end());
+  }
 
   // Add type and declaration if exception variable was created
   if (exception_symbol != nullptr)

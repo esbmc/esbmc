@@ -7691,9 +7691,12 @@ static bool is_read_in_other_scope(
     nested || (scope && node.value("name", "") != current));
 }
 
-// The block holding \p stmt, reached from \p body through if/else arms only.
-static const nlohmann::json *
-if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
+// The block holding \p stmt, reached from \p body through if/else arms and
+// the try bodies of \p spine only.
+static const nlohmann::json *if_arm_holding(
+  const nlohmann::json &body,
+  const nlohmann::json &stmt,
+  const std::unordered_set<const nlohmann::json *> &spine)
 {
   for (const auto &s : body)
   {
@@ -7701,8 +7704,11 @@ if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
       return &body;
     if (s.value("_type", "") == "If")
       for (const char *arm : {"body", "orelse"})
-        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt))
+        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt, spine))
           return block;
+    if (s.value("_type", "") == "Try" && spine.count(&s["body"]))
+      if (const nlohmann::json *block = if_arm_holding(s["body"], stmt, spine))
+        return block;
   }
   return nullptr;
 }
@@ -7727,11 +7733,35 @@ bool python_converter::is_local_number_to_list_rebind(
     !type_handler::is_list_type(rhs.type()))
     return false;
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
-  const nlohmann::json *block = if_arm_holding(body, stmt);
+  const nlohmann::json *block = if_arm_holding(body, stmt, spine_arms_);
   return block &&
          (block == &body || spine_arms_.count(block) ||
           python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
+}
+
+bool python_converter::rebinds_number_to_list(const nlohmann::json &body) const
+{
+  if (
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1)
+    return false;
+  return std::any_of(body.begin(), body.end(), [&](const nlohmann::json &s) {
+    const std::string kind = s.value("_type", "");
+    const nlohmann::json *target =
+      kind == "AnnAssign"                            ? &s["target"]
+      : kind == "Assign" && s["targets"].size() == 1 ? &s["targets"][0]
+                                                     : nullptr;
+    if (
+      !target || target->value("_type", "") != "Name" || s["value"].is_null() ||
+      s["value"].value("_type", "") != "List")
+      return false;
+    symbol_id sid = create_symbol_id();
+    sid.set_object((*target)["id"].get<std::string>());
+    const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
+    return symbol && symbol->is_parameter &&
+           type_handler_.is_numeric_scalar_type(symbol->get_type());
+  });
 }
 
 // A list rebound to a str: retyping its one symbol in place would retype the

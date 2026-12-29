@@ -3159,6 +3159,9 @@ private:
     const exprt &rhs,
     const symbol_id &sid,
     const nlohmann::json &stmt) const;
+  /// Whether \p body, a try body on the spine of a function, binds a list
+  /// to a number parameter.
+  bool rebinds_number_to_list(const nlohmann::json &body) const;
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
