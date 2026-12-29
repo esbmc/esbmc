@@ -339,11 +339,50 @@ public:
     return *this;
   }
 
-  valarray<T> &operator^=(const valarray<T> &rhs);
-  valarray<T> &operator&=(const valarray<T> &rhs);
-  valarray<T> &operator|=(const valarray<T> &rhs);
-  valarray<T> &operator<<=(const valarray<T> &rhs);
-  valarray<T> &operator>>=(const valarray<T> &rhs);
+  valarray<T> &operator^=(const valarray<T> &rhs)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] ^= rhs._data[i % rhs.size()];
+    }
+    return *this;
+  }
+
+  valarray<T> &operator&=(const valarray<T> &rhs)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] &= rhs._data[i % rhs.size()];
+    }
+    return *this;
+  }
+
+  valarray<T> &operator|=(const valarray<T> &rhs)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] |= rhs._data[i % rhs.size()];
+    }
+    return *this;
+  }
+
+  valarray<T> &operator<<=(const valarray<T> &rhs)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] <<= rhs._data[i % rhs.size()];
+    }
+    return *this;
+  }
+
+  valarray<T> &operator>>=(const valarray<T> &rhs)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] >>= rhs._data[i % rhs.size()];
+    }
+    return *this;
+  }
 
   valarray<T> &operator*=(const T &val)
   {
@@ -390,11 +429,50 @@ public:
     return *this;
   }
 
-  valarray<T> &operator^=(const T &val);
-  valarray<T> &operator&=(const T &val);
-  valarray<T> &operator|=(const T &val);
-  valarray<T> &operator<<=(const T &val);
-  valarray<T> &operator>>=(const T &val);
+  valarray<T> &operator^=(const T &val)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] ^= val;
+    }
+    return *this;
+  }
+
+  valarray<T> &operator&=(const T &val)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] &= val;
+    }
+    return *this;
+  }
+
+  valarray<T> &operator|=(const T &val)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] |= val;
+    }
+    return *this;
+  }
+
+  valarray<T> &operator<<=(const T &val)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] <<= val;
+    }
+    return *this;
+  }
+
+  valarray<T> &operator>>=(const T &val)
+  {
+    for (size_t i = 0; i < _size; ++i)
+    {
+      _data[i] >>= val;
+    }
+    return *this;
+  }
 
   // Member functions
   valarray<T> apply(T func(T)) const
@@ -627,231 +705,55 @@ public:
   // Friend declarations for non-member operators
   template <class U>
   friend class valarray;
-  template <class U>
-  friend valarray<U> operator+(const valarray<U> &lhs, const U &val);
-  template <class U>
-  friend valarray<U> operator*(const valarray<U> &lhs, const U &val);
-  template <class U>
-  friend valarray<U> operator%(const valarray<U> &lhs, const U &val);
-  template <class U>
-  friend valarray<bool> operator==(const valarray<U> &lhs, const U &val);
 };
 
-// Non-member operators - Arithmetic
-template <class T>
-valarray<T> operator*(const valarray<T> &lhs, const valarray<T> &rhs)
-{
-  valarray<T> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = lhs._data[i] * rhs._data[i % rhs.size()];
+// Non-member operators, element by element
+#define _VALARRAY_OPERATOR(R, op)                                              \
+  template <class T>                                                           \
+  valarray<R> operator op(const valarray<T> &lhs, const valarray<T> &rhs)      \
+  {                                                                            \
+    valarray<R> result(lhs.size());                                            \
+    for (size_t i = 0; i < lhs.size(); ++i)                                    \
+      result[i] = lhs[i] op rhs[i % rhs.size()];                               \
+    return result;                                                             \
+  }                                                                            \
+  template <class T>                                                           \
+  valarray<R> operator op(const T &val, const valarray<T> &rhs)                \
+  {                                                                            \
+    valarray<R> result(rhs.size());                                            \
+    for (size_t i = 0; i < rhs.size(); ++i)                                    \
+      result[i] = val op rhs[i];                                               \
+    return result;                                                             \
+  }                                                                            \
+  template <class T>                                                           \
+  valarray<R> operator op(const valarray<T> &lhs, const T &val)                \
+  {                                                                            \
+    valarray<R> result(lhs.size());                                            \
+    for (size_t i = 0; i < lhs.size(); ++i)                                    \
+      result[i] = lhs[i] op val;                                               \
+    return result;                                                             \
   }
-  return result;
-}
 
-template <class T>
-valarray<T> operator*(const T &val, const valarray<T> &rhs)
-{
-  valarray<T> result(rhs.size());
-  for (size_t i = 0; i < rhs.size(); ++i)
-  {
-    result._data[i] = val * rhs._data[i];
-  }
-  return result;
-}
+_VALARRAY_OPERATOR(T, *)
+_VALARRAY_OPERATOR(T, /)
+_VALARRAY_OPERATOR(T, %)
+_VALARRAY_OPERATOR(T, +)
+_VALARRAY_OPERATOR(T, -)
+_VALARRAY_OPERATOR(T, ^)
+_VALARRAY_OPERATOR(T, &)
+_VALARRAY_OPERATOR(T, |)
+_VALARRAY_OPERATOR(T, <<)
+_VALARRAY_OPERATOR(T, >>)
+_VALARRAY_OPERATOR(bool, &&)
+_VALARRAY_OPERATOR(bool, ||)
+_VALARRAY_OPERATOR(bool, ==)
+_VALARRAY_OPERATOR(bool, !=)
+_VALARRAY_OPERATOR(bool, <)
+_VALARRAY_OPERATOR(bool, >)
+_VALARRAY_OPERATOR(bool, <=)
+_VALARRAY_OPERATOR(bool, >=)
 
-template <class T>
-valarray<T> operator*(const valarray<T> &lhs, const T &val)
-{
-  valarray<T> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = lhs._data[i] * val;
-  }
-  return result;
-}
-
-template <class T>
-valarray<T> operator/(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator/(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator/(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<T> operator%(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator%(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator%(const valarray<T> &lhs, const T &val)
-{
-  valarray<T> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = lhs._data[i] % val;
-  }
-  return result;
-}
-
-template <class T>
-valarray<T> operator+(const valarray<T> &lhs, const valarray<T> &rhs)
-{
-  valarray<T> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = lhs._data[i] + rhs._data[i % rhs.size()];
-  }
-  return result;
-}
-
-template <class T>
-valarray<T> operator+(const T &val, const valarray<T> &rhs)
-{
-  valarray<T> result(rhs.size());
-  for (size_t i = 0; i < rhs.size(); ++i)
-  {
-    result._data[i] = val + rhs._data[i];
-  }
-  return result;
-}
-
-template <class T>
-valarray<T> operator+(const valarray<T> &lhs, const T &val)
-{
-  valarray<T> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = lhs._data[i] + val;
-  }
-  return result;
-}
-
-template <class T>
-valarray<T> operator-(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator-(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator-(const valarray<T> &lhs, const T &val);
-
-// Bitwise operators
-template <class T>
-valarray<T> operator^(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator^(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator^(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<T> operator&(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator&(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator&(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<T> operator|(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator|(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator|(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<T> operator<<(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator<<(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator<<(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<T> operator>>(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator>>(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<T> operator>>(const valarray<T> &lhs, const T &val);
-
-// Logical operators
-template <class T>
-valarray<bool> operator&&(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator&&(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator&&(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<bool> operator||(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator||(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator||(const valarray<T> &lhs, const T &val);
-
-// Comparison operators
-template <class T>
-valarray<bool> operator==(const valarray<T> &lhs, const valarray<T> &rhs)
-{
-  valarray<bool> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = (lhs._data[i] == rhs._data[i % rhs.size()]);
-  }
-  return result;
-}
-
-template <class T>
-valarray<bool> operator==(const T &val, const valarray<T> &rhs)
-{
-  valarray<bool> result(rhs.size());
-  for (size_t i = 0; i < rhs.size(); ++i)
-  {
-    result._data[i] = (val == rhs._data[i]);
-  }
-  return result;
-}
-
-template <class T>
-valarray<bool> operator==(const valarray<T> &lhs, const T &val)
-{
-  valarray<bool> result(lhs.size());
-  for (size_t i = 0; i < lhs.size(); ++i)
-  {
-    result._data[i] = (lhs._data[i] == val);
-  }
-  return result;
-}
-
-template <class T>
-valarray<bool> operator!=(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator!=(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator!=(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<bool> operator<(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator<(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator<(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<bool> operator>(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator>(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator>(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<bool> operator<=(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator<=(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator<=(const valarray<T> &lhs, const T &val);
-
-template <class T>
-valarray<bool> operator>=(const valarray<T> &lhs, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator>=(const T &val, const valarray<T> &rhs);
-template <class T>
-valarray<bool> operator>=(const valarray<T> &lhs, const T &val);
+#undef _VALARRAY_OPERATOR
 
 // Mathematical functions, element by element
 #define _VALARRAY_FUNCTION(f)                                                  \
