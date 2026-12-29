@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+uncaught exception: std::bad_optional_access
+^VERIFICATION FAILED$
