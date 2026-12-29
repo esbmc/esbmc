@@ -145,6 +145,13 @@ exprt setdefault_result(
                                                      : gen_zero(result_type);
 }
 
+// A list value is stored by reference: the payload points to the list pointer.
+exprt read_list_value(const exprt &payload, const typet &list_type)
+{
+  return build_dereference(
+    build_typecast(payload, pointer_typet(list_type)), list_type);
+}
+
 // get(k, None) is get(k): the result is None when k is missing.
 bool has_explicit_default(const nlohmann::json &args)
 {
@@ -320,19 +327,12 @@ exprt python_dict_handler::handle_dict_get(
   const type2tc result2 = migrate_type(value_type);
   if (is_floatbv_type(result2))
     retrieved_value = as_result_type(read_as_float(obj), result_type);
-  else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
+  else if (is_bv_type(result2) || is_bool_type(result2))
   {
-    exprt value_as_int_ptr =
+    const exprt value_ptr =
       build_typecast(obj_value, pointer_typet(value_type));
-    retrieved_value = as_result_type(
-      build_dereference(value_as_int_ptr, value_type), result_type);
-  }
-  else if (is_bool_type(result2))
-  {
-    exprt value_as_bool_ptr =
-      build_typecast(obj_value, pointer_typet(bool_type()));
-    retrieved_value = as_result_type(
-      build_dereference(value_as_bool_ptr, bool_type()), result_type);
+    retrieved_value =
+      as_result_type(build_dereference(value_ptr, value_type), result_type);
   }
   else if (type_utils::is_none_type(result_type))
   {
@@ -347,6 +347,8 @@ exprt python_dict_handler::handle_dict_get(
     exprt value_as_string = build_typecast(obj_value, normalized_result_type);
     retrieved_value = value_as_string;
   }
+  else if (type_handler::is_list_type(result_type))
+    retrieved_value = read_list_value(obj_value, result_type);
   else
   {
     // Casting the void* payload directly to a struct type builds an
@@ -470,10 +472,6 @@ exprt python_dict_handler::handle_dict_setdefault(
   const typet effective_result_type =
     result_type_with_none(type_handler_, result_type, default_value);
 
-  // List values are stored by pointer so that
-  // `a.setdefault(k, []).append(x)` mutates the stored list.
-  const bool is_list_result = type_handler::is_list_type(result_type);
-
   // Get dict members
   exprt keys_member = build_member(dict_expr, "keys", list_type);
   exprt values_member = build_member(dict_expr, "values", list_type);
@@ -572,12 +570,6 @@ exprt python_dict_handler::handle_dict_setdefault(
       build_typecast(obj_value, pointer_typet(bool_type()));
     retrieved_value = build_dereference(value_as_bool_ptr, bool_type());
   }
-  else if (is_list_result)
-  {
-    // List values are stored as raw PyListObject*, so cast the void*
-    // straight back, no extra dereference.
-    retrieved_value = build_typecast(obj_value, result_type);
-  }
   else if (
     result_type.is_pointer() &&
     !type_utils::is_char_integer(result_type.subtype()) &&
@@ -637,56 +629,31 @@ exprt python_dict_handler::handle_dict_setdefault(
     else_block.copy_to_operands(push_key_call);
 
     // Push value into values list.
-    // List values reuse __ESBMC_list_push_dict_ptr to store the raw pointer.
-    if (is_list_result)
-    {
-      const symbolt *push_ptr_func =
-        symbol_table_.find_symbol("c:@F@__ESBMC_list_push_dict_ptr");
-      if (!push_ptr_func)
-        throw std::runtime_error("__ESBMC_list_push_dict_ptr not found");
+    list_elem_info value_info =
+      list_handler.get_list_element_info(call_node, effective_default);
 
-      constant_exprt list_type_hash(size_type());
-      list_type_hash.set_value(integer2binary(
-        generate_nested_dict_type_hash(list_type),
-        config.ansi_c.address_width));
-
-      code_function_callt push_list_call;
-      push_list_call.function() = build_symbol(*push_ptr_func);
-      push_list_call.arguments().push_back(values_member);
-      push_list_call.arguments().push_back(effective_default);
-      push_list_call.arguments().push_back(list_type_hash);
-      push_list_call.type() = bool_type();
-      push_list_call.location() = location;
-      else_block.copy_to_operands(push_list_call);
-    }
+    if (
+      const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+      value_arg = build_symbol(*value_info.elem_symbol);
     else
-    {
-      list_elem_info value_info =
-        list_handler.get_list_element_info(call_node, effective_default);
+      value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
 
-      if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
-          is_pointer_type(sym_type) &&
-          to_pointer_type(sym_type).subtype == migrate_type(char_type()))
-        value_arg = build_symbol(*value_info.elem_symbol);
-      else
-        value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
-
-      code_function_callt push_value_call;
-      push_value_call.function() = build_symbol(*push_func);
-      push_value_call.arguments().push_back(values_member);
-      push_value_call.arguments().push_back(value_arg);
-      push_value_call.arguments().push_back(
-        build_symbol(*value_info.elem_type_sym));
-      push_value_call.arguments().push_back(value_info.elem_size);
-      push_value_call.arguments().push_back(
-        from_integer(BigInt(0), size_type()));
-      push_value_call.arguments().push_back(
-        converter_.get_type_handler().ptr_free_arg(
-          value_arg, value_info.elem_symbol->get_type()));
-      push_value_call.type() = bool_type();
-      push_value_call.location() = location;
-      else_block.copy_to_operands(push_value_call);
-    }
+    code_function_callt push_value_call;
+    push_value_call.function() = build_symbol(*push_func);
+    push_value_call.arguments().push_back(values_member);
+    push_value_call.arguments().push_back(value_arg);
+    push_value_call.arguments().push_back(
+      build_symbol(*value_info.elem_type_sym));
+    push_value_call.arguments().push_back(value_info.elem_size);
+    push_value_call.arguments().push_back(from_integer(BigInt(0), size_type()));
+    push_value_call.arguments().push_back(
+      converter_.get_type_handler().ptr_free_arg(
+        value_arg, value_info.elem_symbol->get_type()));
+    push_value_call.type() = bool_type();
+    push_value_call.location() = location;
+    else_block.copy_to_operands(push_value_call);
   }
 
   // Assign effective_default to result.
@@ -824,6 +791,8 @@ static exprt retrieve_list_value(
   if (is_bool_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(bool_type())), bool_type());
+  if (type_handler::is_list_type(result_type))
+    return read_list_value(obj_value, result_type);
   const exprt struct_value = handler.read_struct_value(obj_value, result_type);
   return struct_value.is_nil() ? build_typecast(obj_value, result_type)
                                : struct_value;
