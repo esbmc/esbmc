@@ -1091,9 +1091,8 @@ for {i} in range(0, len({seq})):
             # prefix would reach the converter raw (#7692).
             hoisted = []
             for stmt in tuple_eq_prefix:
-                if isinstance(stmt, ast.Assign):
-                    comp_prefix, stmt.value, _ = self._lower_listcomp_in_expr(stmt.value)
-                    hoisted.extend(comp_prefix)
+                comp_prefix, stmt.value, _ = self._lower_listcomp_in_expr(stmt.value)
+                hoisted.extend(comp_prefix)
                 hoisted.append(stmt)
             tuple_eq_prefix = hoisted
         eq_prefix, maybe_eq_test = self._lower_assert_eq_literal(node.test, node)
