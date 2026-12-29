@@ -1374,9 +1374,13 @@ void clang_c_adjust::adjust_type(typet &type)
     }
     adjust_type(type.subtype());
   }
-  else if ((type.is_struct() || type.is_union()) && !type.incomplete())
+  else if (type.is_struct() || type.is_union())
   {
-    /* components only exist for complete types */
+    /* A type that is only declared has another id. One marked incomplete here
+     * is a copy that a method made of the class it is defined in: the fields
+     * are converted before the methods, so the copy has them all. */
+    type.remove(irept::a_incomplete);
+
     for (auto &f : to_struct_union_type(type).components())
       adjust_expr(f);
 
