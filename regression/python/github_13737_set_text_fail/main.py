@@ -1,0 +1,1 @@
+assert repr(set()) != "set()"

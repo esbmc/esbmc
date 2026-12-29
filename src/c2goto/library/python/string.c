@@ -1983,6 +1983,35 @@ __ESBMC_HIDE:;
   return out;
 }
 
+// Python repr() of a set, whose elements `l` holds. Python leaves the order of
+// the elements open, so with more than one the string is unconstrained.
+char *__python_set_repr(
+  const struct __ESBMC_PyListObj *l,
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id,
+  size_t str_type_id,
+  size_t unknown_size)
+{
+__ESBMC_HIDE:;
+  if (l->size == 0)
+    return "set()";
+  if (l->size > 1)
+    return __python_unknown_str(unknown_size);
+  char *out = __python_list_repr(
+    l, int_type_id, float_type_id, bool_type_id, str_type_id, unknown_size);
+  size_t end = 0;
+  while (out[end])
+    end++;
+  // An unconstrained string may be too short for the braces.
+  if (end >= 2)
+  {
+    out[0] = '{';
+    out[end - 1] = '}';
+  }
+  return out;
+}
+
 // Python string repetition - repeats a string count times
 char *__python_str_repeat(const char *s, long long count)
 {

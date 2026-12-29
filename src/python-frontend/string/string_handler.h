@@ -1037,6 +1037,7 @@ private:
 
   exprt constant_to_string(const exprt &expr);
 
+  exprt list_to_string(const exprt &expr);
   exprt pointer_to_string(const exprt &expr);
 
   exprt build_string_index_result(

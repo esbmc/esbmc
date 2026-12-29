@@ -1888,12 +1888,35 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   return nil_exprt();
 }
 
+static bool names_frozenset(const nlohmann::json &node)
+{
+  if (node.is_string())
+    return node == "frozenset" || node == "FrozenSet";
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), names_frozenset);
+}
+
+/// The text of a list or a set, which are both held as a list (#13737). A set
+/// that may be a frozenset, whose text differs, gives any string.
+exprt string_handler::list_to_string(const exprt &expr)
+{
+  string_builder &builder = converter_.get_string_builder();
+  const symbolt *symbol = expr.is_symbol()
+                            ? find_cached_symbol(expr.identifier().as_string())
+                            : nullptr;
+  if (!symbol || !symbol->is_set)
+    return builder.build_runtime_list_repr_call(expr);
+  if (converter_.any_program_ast(names_frozenset))
+    return build_nondet_string_fallback(expr.location());
+  return builder.build_runtime_list_repr_call(expr, "__python_set_repr");
+}
+
 /// A str held as a pointer, or any string for a pointer to a list or a class
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
   if (type_handler::is_list_type(expr.type()))
-    return converter_.get_string_builder().build_runtime_list_repr_call(expr);
+    return list_to_string(expr);
   if (expr.is_symbol() && python_expr::is_void_pointer(expr.type()))
     return untyped_to_string(expr, expr.location());
   if (expr.type().subtype().id() == typet::t_symbol)
