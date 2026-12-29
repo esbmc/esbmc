@@ -6427,7 +6427,7 @@ void code_contractst::add_pointer_validity_assumptions(
   // separation hypothesis no contract clause states, so they are afterwards
   // allowed to alias (issue #6551). Parameters covered by __ESBMC_is_fresh are
   // absent: is_fresh does state separation, so it is theirs to keep.
-  std::vector<std::pair<expr2tc, std::string>> aliasable_params;
+  std::vector<aliasable_paramt> aliasable_params;
 
   const type2tc func_type = migrate_symbol_type(func);
   const code_type2t &code_type = to_code_type(func_type);
@@ -6454,20 +6454,32 @@ void code_contractst::add_pointer_validity_assumptions(
         "add_pointer_validity_assumptions: skipping {} (allocated by is_fresh)",
         id2string(param_id));
       if (!separated_params.count(param_id))
-        aliasable_params.emplace_back(p, name);
+      {
+        const auto extent = param_extents.find(param_id);
+        aliasable_params.push_back(
+          {p,
+           name,
+           extent == param_extents.end() ? gen_zero(size_type2())
+                                         : extent->second.bytes,
+           false});
+      }
       continue;
     }
 
     // A member function's receiver addresses one object of its class
-    // ([class.mfct.non.static]), so that extent is stated by the language
-    // rather than assumed. Solidity also emits its `this` under mode "C++".
-    if (func.mode == "C++" && code_type.argument_base_names[i] == "this")
+    // ([class.mfct.non.static]), and a reference is bound to one of its type
+    // ([dcl.ref]), so that extent is stated by the language rather than
+    // assumed. Solidity also emits its `this` under mode "C++".
+    if (
+      func.mode == "C++" && (code_type.argument_base_names[i] == "this" ||
+                             is_reference_type(param_type)))
     {
       type2tc pointee = ns.follow(to_pointer_type(param_type).subtype);
       emit_receiver_backing(wrapper, p, name, pointee, func, location);
       param_extents[param_id] = {
         type_byte_size_expr(pointee, &ns), true, false};
-      aliasable_params.emplace_back(p, name);
+      aliasable_params.push_back(
+        {p, name, param_extents[param_id].bytes, true});
       continue;
     }
 
@@ -6482,7 +6494,7 @@ void code_contractst::add_pointer_validity_assumptions(
     // only when nothing here can observe the extent (#6511).
     if (param_extent_is_observable(func, param_id))
       nondet_extent.push_back(name);
-    aliasable_params.emplace_back(p, name);
+    aliasable_params.push_back({p, name, param_extents[param_id].bytes, false});
   }
 
   emit_pointer_param_aliasing(wrapper, func, location, aliasable_params);
@@ -6524,20 +6536,40 @@ expr2tc code_contractst::retain_allocation_for_free(
   return backing;
 }
 
+/// True if an object of type \p outer has one of type \p inner at its start.
+static bool
+starts_with_object(type2tc outer, const type2tc &inner, const namespacet &ns)
+{
+  const type2tc wanted = ns.follow(inner);
+  for (outer = ns.follow(outer); outer != wanted; outer = ns.follow(outer))
+    if (is_array_type(outer))
+      outer = to_array_type(outer).subtype;
+    else if (is_struct_type(outer) && !to_struct_type(outer).members.empty())
+      outer = to_struct_type(outer).members[0];
+    else
+      return false;
+  return true;
+}
+
 void code_contractst::emit_pointer_param_aliasing(
   goto_programt &wrapper,
   const symbolt &func,
   const locationt &location,
-  const std::vector<std::pair<expr2tc, std::string>> &params)
+  std::vector<aliasable_paramt> params)
 {
   // Parameters that gained an aliasing choice, so the change of behaviour can
   // be explained once rather than left to be inferred from a flag buried in a
   // counterexample.
   std::vector<std::string> may_alias;
 
+  for (aliasable_paramt &param : params)
+    if (param.bytes->type != size_type2())
+      param.bytes = typecast2tc(size_type2(), param.bytes);
+
   for (size_t j = 1; j < params.size(); ++j)
   {
-    const expr2tc &target = params[j].first;
+    const expr2tc &target = params[j].ptr;
+    const type2tc &pointee = to_pointer_type(target->type).subtype;
 
     // Each parameter either takes the value of an earlier one or keeps its own
     // backing. Chaining the choices reaches every partition of the parameters
@@ -6548,17 +6580,25 @@ void code_contractst::emit_pointer_param_aliasing(
     // can address the same storage, and a contract that needs them apart has
     // to say so like any other. Restricting this to identical types would also
     // put the two sides out of step, since a replace site discharges is_fresh
-    // separation against every pointer argument regardless of type.
+    // separation against every pointer argument regardless of type. A
+    // reference is bound to an object of its type, so it only takes the value
+    // of a parameter that points at one.
+    const expr2tc needed = params[j].bytes;
     expr2tc value = target;
     bool aliased = false;
     for (size_t i = j; i-- > 0;)
     {
+      if (
+        params[j].names_an_object &&
+        !starts_with_object(
+          to_pointer_type(params[i].ptr->type).subtype, pointee, ns))
+        continue;
       aliased = true;
 
       // A named flag rather than an inline nondet, so a counterexample says
       // which two parameters the failing trace aliased.
       std::string flag_name = "__ESBMC_harness_alias_" + id2string(func.name) +
-                              "_" + params[j].second + "_" + params[i].second;
+                              "_" + params[j].name + "_" + params[i].name;
       symbolt flag_sym;
       flag_sym.name = flag_name;
       flag_sym.id = flag_name;
@@ -6576,32 +6616,38 @@ void code_contractst::emit_pointer_param_aliasing(
       flag_decl->location.comment("harness: whether two parameters alias");
 
       auto flag_assign = wrapper.add_instruction(ASSIGN);
-      flag_assign->code = code_assign2tc(flag, gen_nondet(get_bool_type()));
+      expr2tc may_alias_i = gen_nondet(get_bool_type());
+      if (params[j].names_an_object)
+        may_alias_i =
+          and2tc(may_alias_i, greaterthanequal2tc(params[i].bytes, needed));
+      flag_assign->code = code_assign2tc(flag, may_alias_i);
       flag_assign->location = location;
       flag_assign->location.comment("harness: aliasing is unconstrained");
 
-      expr2tc source = params[i].first;
+      expr2tc source = params[i].ptr;
       if (source->type != target->type)
         source = typecast2tc(target->type, source);
       value = if2tc(target->type, flag, source, value);
+      params[j].bytes =
+        if2tc(size_type2(), flag, params[i].bytes, params[j].bytes);
     }
 
     if (!aliased)
       continue;
 
-    may_alias.push_back(params[j].second);
+    may_alias.push_back(params[j].name);
 
     auto assign_inst = wrapper.add_instruction(ASSIGN);
     assign_inst->code = code_assign2tc(target, value);
     assign_inst->location = location;
     assign_inst->location.comment(
-      "harness: '" + params[j].second +
+      "harness: '" + params[j].name +
       "' may alias an earlier parameter, which the contract does not separate");
 
     log_debug(
       "contracts",
       "emit_pointer_param_aliasing: {} may alias an earlier parameter",
-      params[j].second);
+      params[j].name);
   }
 
   if (may_alias.empty())

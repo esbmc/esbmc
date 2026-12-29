@@ -935,8 +935,9 @@ are skipped rather than reported, so a contract that wants frame checking for a
 pointer must state its extent with `__ESBMC_is_fresh`. The warning names the
 parameters this applies to.
 
-**A C++ `this` addresses exactly one object.** Calling a member function
-requires `this` to point at an object of its class, so the harness backs it with
+**A C++ `this` or reference parameter addresses exactly one object.** Calling a
+member function requires `this` to point at an object of its class, and a
+reference is bound to an object of its type, so the harness backs each with
 one object rather than a nondet extent. Struct pointer parameters get no such
 exception: like any other pointer, `s->field` needs
 `__ESBMC_requires(__ESBMC_is_fresh(s, sizeof(*s)))`.
