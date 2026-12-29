@@ -1,0 +1,4 @@
+regression/esbmc-unix/gnu_string_copy
+regression/esbmc-unix/gnu_string_copy_fail
+regression/esbmc-unix/gnu_string_search
+regression/esbmc-unix/gnu_string_search_fail
