@@ -5,9 +5,10 @@
 #if __cplusplus >= 201103L
 
 #include <initializer_list>
-#include <utility>
-#include <memory> /* std::allocator, for the Allocator parameter */
-#include <stdexcept>
+#  include "erase_if.h"
+#  include <utility>
+#  include <memory> /* std::allocator, for the Allocator parameter */
+#  include <stdexcept>
 
 namespace std {
 
@@ -872,6 +873,22 @@ public:
     hasher hash_function() const { return hash_function_; }
     key_equal key_eq() const { return equal_function_; }
 };
+
+#  if __cplusplus >= 202002L
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_map<K, V, H, E, A>::size_type
+erase_if(unordered_map<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_multimap<K, V, H, E, A>::size_type
+erase_if(unordered_multimap<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+#  endif
 
 } // namespace std
 
