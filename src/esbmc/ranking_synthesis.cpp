@@ -9,6 +9,7 @@
 #include <util/lang/c_types.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/type_byte_size.h>
 #include <util/message/message.h>
 #include <util/irep/std_expr.h>
 
@@ -1152,7 +1153,7 @@ bool recognize_loop(
   // when G).
   bool bottom_test = false;
   expr2tc pos_guard;
-  if (!out.back->is_goto() || !out.back->is_backwards_goto())
+  if (!out.back->is_backwards_goto())
     return false;
   if (is_true(out.back->guard))
   {
@@ -1209,15 +1210,14 @@ bool recognize_loop(
         loop_skip))
     return false;
 
-  // The guard is either a relational atom or a top-level conjunction of
-  // relational atoms. We require at least one usable relational atom (so
-  // measure_candidates_from_guard yields >= 1 candidate). Disjunctive
-  // guards (`||` at the top level) are not handled and will fail here.
+  // The guard is a relational atom, or a top-level conjunction or disjunction.
+  // measure_candidates_from_guard reads no measure from a disjunction, which
+  // leaves the loop to synthesize_linear_ranking.
   if (touches_memory(pos_guard, exempt_derefs))
     return false;
   if (
     !is_relational(pos_guard) && !is_disequality(pos_guard) &&
-    !is_and2t(pos_guard))
+    !is_and2t(pos_guard) && !is_or2t(pos_guard))
     return false;
   out.guard = subst_parallel(pos_guard, deref_map);
   // Stash the map so the supporting-invariant synthesiser can rewrite
@@ -2258,9 +2258,8 @@ bool measure_from_disequality(
 /// false, so making either rank-derived measure decrease to its floor is
 /// enough). Returns false if the guard yields no usable candidate.
 ///
-/// Disjunctive (||) guards are out of scope by design (full-correctness
-/// would need per-disjunct path-split obligations rivalling the cstr*
-/// pointer-stride work in complexity); they fall through here.
+/// A disjunctive (||) guard yields no candidate here: neither disjunct bounds
+/// a measure on its own. synthesize_linear_ranking covers such loops.
 bool measure_candidates_from_guard(
   const expr2tc &guard,
   std::vector<std::pair<expr2tc, expr2tc>> &out)
@@ -2870,6 +2869,292 @@ expr2tc synthesize_invariant(
   return conjunction(survivors);
 }
 
+/// Whether @p e has an operation that can keep the solver busy for long: a
+/// product of two variables, a quotient or remainder by anything but a power
+/// of two, or floating point.
+bool is_hard_to_solve(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_floatbv_type(e))
+    return true;
+  if (
+    is_mul2t(e) && !is_constant_int2t(to_mul2t(e).side_1) &&
+    !is_constant_int2t(to_mul2t(e).side_2))
+    return true;
+  if (is_div2t(e) || is_modulus2t(e))
+  {
+    const expr2tc &divisor = *e->get_sub_expr(1);
+    if (
+      !is_constant_int2t(divisor) ||
+      !is_power_of_two(to_constant_int2t(divisor).value))
+      return true;
+  }
+  bool hard = false;
+  e->foreach_operand(
+    [&hard](const expr2tc &op) { hard = hard || is_hard_to_solve(op); });
+  return hard;
+}
+
+/// The condition under which a signed operation in @p e overflows.
+expr2tc signed_overflow(const expr2tc &e)
+{
+  expr2tc overflow = gen_false_expr();
+  e->foreach_operand([&overflow](const expr2tc &op) {
+    if (!is_nil_expr(op))
+      overflow = or2tc(overflow, signed_overflow(op));
+  });
+  if (!is_signedbv_type(e) || e->type->get_width() > 32)
+    return overflow;
+
+  const type2tc wide = get_int_type(64);
+  const auto side = [&e, &wide](unsigned i) {
+    return typecast2tc(wide, *e->get_sub_expr(i));
+  };
+  expr2tc exact;
+  if (is_add2t(e))
+    exact = add2tc(wide, side(0), side(1));
+  else if (is_sub2t(e))
+    exact = sub2tc(wide, side(0), side(1));
+  else if (is_mul2t(e))
+    exact = mul2tc(wide, side(0), side(1));
+  else if (is_neg2t(e))
+    exact = neg2tc(wide, side(0));
+  else
+    return overflow;
+  return or2tc(overflow, notequal2tc(exact, typecast2tc(wide, e)));
+}
+
+/// Looks for a lexicographic ranking function whose components are linear in
+/// the variables the loop assigns (#13764). Weights are guessed from sample
+/// transitions, the candidate is checked against every transition at the
+/// original bit widths, and a counterexample becomes a new sample.
+///
+/// A component need not be bounded by the guard: it is a weighted sum of
+/// variables of at most 32 bits, computed in 64 bits without overflow, so it
+/// takes finitely many values and cannot decrease forever. A variable whose
+/// signed update can overflow is left out, as a loop that ends only by
+/// undefined behaviour is not one to call terminating.
+class linear_rankingt
+{
+public:
+  linear_rankingt(
+    const ranking_loopt &rl,
+    const expr2tc &inv,
+    optionst &options,
+    const namespacet &ns)
+    : rl(rl), inv(inv), options(options), ns(ns)
+  {
+  }
+
+  /// On success, @p measures holds the components, the most significant first.
+  bool synthesize(std::vector<expr2tc> &measures)
+  {
+    if (rl.paths.size() > max_paths || !collect_variables())
+      return false;
+    std::set<size_t> open; // paths no component decreases on yet
+    for (size_t i = 0; i < rl.paths.size(); i++)
+      open.insert(i);
+
+    std::vector<expr2tc> found;
+    while (!open.empty())
+    {
+      const expr2tc m = next_component(open);
+      if (is_nil_expr(m))
+        return false;
+      found.push_back(m);
+      std::erase_if(open, [&](size_t p) { return holds(m, p, true); });
+    }
+    log_debug(
+      "termination",
+      "linear ranking proved: first of {} components={} invariant={}",
+      found.size(),
+      from_expr(ns, "", found.front()),
+      from_expr(ns, "", inv));
+    measures = std::move(found);
+    return true;
+  }
+
+private:
+  static constexpr size_t max_paths = 8;
+  static constexpr size_t max_variables = 8;
+  static constexpr unsigned max_queries = 60;
+
+  const ranking_loopt &rl;
+  const expr2tc &inv;
+  optionst &options;
+  const namespacet &ns;
+  const type2tc wide = get_int_type(64);
+  unsigned queries = 0;
+
+  std::vector<expr2tc> variables;
+  /// How much each variable drops on one execution of a path.
+  using samplet = std::vector<BigInt>;
+  std::map<size_t, std::vector<samplet>> samples;
+
+  expr2tc constant(const BigInt &value) const
+  {
+    return constant_int2tc(wide, value);
+  }
+
+  /// The variables a measure may use: those every path assigns a value the
+  /// solver can handle. False if there is none, or a guard is out of reach.
+  bool collect_variables()
+  {
+    const auto unusable = [](const expr2tc &e) {
+      return contains_sideeffect(e) || is_hard_to_solve(e);
+    };
+    if (unusable(rl.guard) || unusable(inv))
+      return false;
+    std::map<irep_idt, expr2tc> assigned;
+    for (const auto &path : rl.paths)
+    {
+      if (unusable(path.cond))
+        return false;
+      for (const assignt &a : path.assigns)
+        if (
+          is_symbol2t(a.lhs) && is_bv_type(a.lhs->type) &&
+          a.lhs->type->get_width() <= 32)
+          assigned.emplace(to_symbol2t(a.lhs).thename, a.lhs);
+    }
+    for (const auto &[name, v] : assigned)
+      if (std::none_of(rl.paths.begin(), rl.paths.end(), [&](const auto &path) {
+            const expr2tc next = apply_body(v, path.assigns);
+            return unusable(next) || may_overflow(next, path.cond);
+          }))
+        variables.push_back(v);
+    return !variables.empty() && variables.size() <= max_variables;
+  }
+
+  bool may_overflow(const expr2tc &e, const expr2tc &cond) const
+  {
+    return !is_unsat(
+      conjunction({inv, rl.guard, cond, signed_overflow(e)}), options, ns);
+  }
+
+  /// A component that increases on no path of @p open and decreases on all of
+  /// them or, failing that, on one of them.
+  expr2tc next_component(const std::set<size_t> &open)
+  {
+    expr2tc m = component(open, open);
+    if (open.size() == 1)
+      return m;
+    for (auto p = open.begin(); is_nil_expr(m) && p != open.end(); ++p)
+      m = component(open, {*p});
+    return m;
+  }
+
+  /// A component that increases on no path of @p open and decreases on
+  /// @p strict. Nil if no weights fit the samples, or too many queries.
+  expr2tc
+  component(const std::set<size_t> &open, const std::set<size_t> &strict)
+  {
+    for (const int limit : {1, 8, 64})
+      while (const auto weights = guess(open, strict, limit))
+      {
+        const expr2tc m = weighted_sum(*weights);
+        if (std::all_of(open.begin(), open.end(), [&](size_t p) {
+              return holds(m, p, strict.count(p) != 0);
+            }))
+          return m;
+        if (queries >= max_queries)
+          return expr2tc();
+      }
+    return expr2tc();
+  }
+
+  expr2tc weighted_sum(const std::vector<BigInt> &weights) const
+  {
+    expr2tc sum;
+    for (size_t i = 0; i < variables.size(); i++)
+    {
+      if (weights[i].is_zero())
+        continue;
+      expr2tc term = typecast2tc(wide, variables[i]);
+      if (weights[i] != 1)
+        term = mul2tc(wide, constant(weights[i]), term);
+      sum = is_nil_expr(sum) ? term : add2tc(wide, sum, term);
+    }
+    return is_nil_expr(sum) ? constant(0) : sum;
+  }
+
+  /// Weights of magnitude at most @p limit that every sample allows.
+  std::optional<std::vector<BigInt>>
+  guess(const std::set<size_t> &open, const std::set<size_t> &strict, int limit)
+  {
+    std::vector<expr2tc> weights, constraints;
+    expr2tc nonzero = gen_false_expr();
+    for (size_t i = 0; i < variables.size(); i++)
+    {
+      const expr2tc w = symbol2tc(wide, "$rank_weight$" + std::to_string(i));
+      weights.push_back(w);
+      constraints.push_back(greaterthanequal2tc(w, constant(-limit)));
+      constraints.push_back(lessthanequal2tc(w, constant(limit)));
+      nonzero = or2tc(nonzero, notequal2tc(w, constant(0)));
+    }
+    constraints.push_back(nonzero);
+    for (size_t p : open)
+      for (const samplet &sample : samples[p])
+      {
+        expr2tc drop = constant(0);
+        for (size_t i = 0; i < weights.size(); i++)
+          drop =
+            add2tc(wide, drop, mul2tc(wide, constant(sample[i]), weights[i]));
+        constraints.push_back(
+          greaterthanequal2tc(drop, constant(strict.count(p) ? 1 : 0)));
+      }
+    return model(conjunction(constraints), weights);
+  }
+
+  /// Whether @p m decreases, or without @p strict at least does not increase,
+  /// on every execution of path @p p; a counterexample becomes a sample.
+  bool holds(const expr2tc &m, size_t p, bool strict)
+  {
+    const std::vector<assignt> &assigns = rl.paths[p].assigns;
+    const expr2tc next = apply_body(m, assigns);
+    std::vector<expr2tc> facts{inv, rl.guard, rl.paths[p].cond};
+    facts.push_back(
+      strict ? greaterthanequal2tc(next, m) : greaterthan2tc(next, m));
+    if (is_unsat(conjunction(facts), options, ns))
+      return true;
+
+    std::vector<expr2tc> drops;
+    for (size_t i = 0; i < variables.size(); i++)
+    {
+      const expr2tc v = typecast2tc(wide, variables[i]);
+      drops.push_back(symbol2tc(wide, "$rank_drop$" + std::to_string(i)));
+      facts.push_back(
+        equality2tc(drops.back(), sub2tc(wide, v, apply_body(v, assigns))));
+    }
+    if (const auto sample = model(conjunction(facts), drops))
+      samples[p].push_back(*sample);
+    else
+      queries = max_queries; // no sample to learn from: give up
+    return false;
+  }
+
+  /// The values of @p symbols in a model of @p formula, if there is one.
+  std::optional<std::vector<BigInt>>
+  model(const expr2tc &formula, const std::vector<expr2tc> &symbols)
+  {
+    if (++queries > max_queries)
+      return {};
+    std::unique_ptr<smt_convt> solver(create_solver("", ns, options));
+    solver->assert_expr(formula);
+    if (solver->dec_solve() != P_SATISFIABLE || !solver->has_model())
+      return {};
+    std::vector<BigInt> values;
+    for (const expr2tc &symbol : symbols)
+    {
+      const expr2tc value = solver->get(symbol);
+      if (is_nil_expr(value) || !is_constant_int2t(value))
+        return {};
+      values.push_back(to_constant_int2t(value).value);
+    }
+    return values;
+  }
+};
+
 bool prove_loop_terminates(
   const ranking_loopt &rl,
   const goto_programt &body,
@@ -2885,8 +3170,7 @@ bool prove_loop_terminates(
   // the loop guard `g1 && g2 && ...` becomes false as soon as ANY
   // conjunct does, having one rank reach its floor suffices).
   std::vector<std::pair<expr2tc, expr2tc>> candidates;
-  if (!measure_candidates_from_guard(rl.guard, candidates))
-    return false;
+  measure_candidates_from_guard(rl.guard, candidates);
 
   // Supporting invariant: an inductive conjunction of constant bounds that
   // holds on entry. Sound to assume in the obligations below (it is true
@@ -3111,7 +3395,7 @@ bool prove_loop_terminates(
     }
   }
 
-  return false;
+  return linear_rankingt(rl, inv, options, ns).synthesize(measures);
 }
 
 /// Whether an instruction outside @p loop jumps past its head into the body.
@@ -3207,7 +3491,8 @@ enum class recursiont
                // such f is in @ref self_recursive. Tractable: try to
                // prove each by a ranking function over its parameters.
   unsupported, // mutual recursion (cycle spanning >1 function) or a
-               // function-pointer call — out of scope, force UNKNOWN.
+               // function-pointer call, or a program that starts threads —
+               // out of scope, force UNKNOWN.
 };
 
 struct recursion_infot
@@ -3227,6 +3512,12 @@ struct recursion_infot
 recursion_infot analyze_recursion(const goto_functionst &goto_functions)
 {
   recursion_infot info;
+  // Each loop is ranked as if no other thread wrote its variables.
+  if (spawns_threads(goto_functions))
+  {
+    info.kind = recursiont::unsupported;
+    return info;
+  }
   info.kind = recursiont::none;
 
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
@@ -3269,7 +3560,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
           info.self_recursive.insert(f); // direct self-call
           continue;
         }
-        int c = color.count(g) ? color[g] : 0;
+        const int c = color[g];
         if (c == 1)
           mutual = true; // back-edge across functions
         else if (c == 0 && callees.count(g))

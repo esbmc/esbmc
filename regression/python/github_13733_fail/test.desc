@@ -1,0 +1,6 @@
+CORE
+main.py
+--unwind 8 --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[__str__\.assertion\.[0-9]+\] +line +5 +uncaught exception: ValueError$
+^\*\* 1 of [0-9]+ properties failed
