@@ -2103,6 +2103,50 @@ static inline bool __ESBMC_key_equal(const void *a, const void *b, size_t size)
   return memcmp(a, b, size) == 0;
 }
 
+// Distinct tuples used as dict keys while stored as marked lists, as
+// tuple(...) gives. A key is replaced by the pooled tuple equal to it, so the
+// dict compares keys by pointer as it does any other.
+#define __ESBMC_TUPLE_KEY_POOL 64
+static const PyListObject *__ESBMC_tuple_key_pool[__ESBMC_TUPLE_KEY_POOL];
+static size_t __ESBMC_tuple_key_count = 0;
+
+// A key is hashable, so its items hold no list; a nested tuple compares by
+// identity.
+static inline bool
+__ESBMC_tuple_key_equal(const PyListObject *a, const PyListObject *b)
+{
+  if (a->size != b->size)
+    return false;
+  size_t k = 0;
+  while (k < a->size)
+  {
+    const PyObject *x = &a->items[k];
+    const PyObject *y = &b->items[k];
+    if (
+      x->type_id != y->type_id || x->size != y->size ||
+      !__ESBMC_key_equal(x->value, y->value, x->size))
+      return false;
+    ++k;
+  }
+  return true;
+}
+
+const PyListObject *__ESBMC_tuple_key_intern(const PyListObject *key)
+{
+  size_t i = 0;
+  while (i < __ESBMC_tuple_key_count)
+  {
+    if (__ESBMC_tuple_key_equal(__ESBMC_tuple_key_pool[i], key))
+      return __ESBMC_tuple_key_pool[i];
+    ++i;
+  }
+  __ESBMC_assert(
+    __ESBMC_tuple_key_count < __ESBMC_TUPLE_KEY_POOL,
+    "too many distinct tuple() dict keys");
+  __ESBMC_tuple_key_pool[__ESBMC_tuple_key_count++] = key;
+  return key;
+}
+
 size_t __ESBMC_list_try_find_index(
   PyListObject *l,
   const void *item,
