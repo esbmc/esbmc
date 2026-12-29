@@ -29,6 +29,8 @@ void *__ESBMC_new_object()
 // TODO: There is no such a thing as a generic type in python.
 static PyType __ESBMC_generic_type;
 static PyType __ESBMC_list_type;
+/* The type of a set, which the model keeps as a list. */
+static PyType __ESBMC_set_type;
 
 // In --ir (integer/real arithmetic) mode, __ESBMC_alloca returns byte-sorted
 // storage; storing a float there truncates the real value. To avoid this, we
@@ -2374,6 +2376,25 @@ bool __ESBMC_list_is_tuple(const PyListObject *l)
 {
 __ESBMC_HIDE:;
   return l != NULL && l->is_tuple;
+}
+
+void __ESBMC_list_mark_set(PyListObject *l)
+{
+__ESBMC_HIDE:;
+  l->type = &__ESBMC_set_type;
+}
+
+/* l is a copy of `from`, so it is a set if that one is. */
+void __ESBMC_list_mark_like(PyListObject *l, const PyListObject *from)
+{
+__ESBMC_HIDE:;
+  l->type = from->type;
+}
+
+bool __ESBMC_list_is_set(const PyListObject *l)
+{
+__ESBMC_HIDE:;
+  return l != NULL && l->type == &__ESBMC_set_type;
 }
 
 // Store `o` into an existing slot, with __ESBMC_list_push_shallow's sharing

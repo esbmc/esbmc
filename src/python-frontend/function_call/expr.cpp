@@ -3209,8 +3209,12 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  const exprt copy =
-    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt source = build_symbol(*list_symbol);
+  const exprt copy = list_helper.build_shallow_copy_call(source, call_);
+  if (
+    type_handler::is_list_type(copy.type()) &&
+    type_handler::is_list_type(source.type()))
+    list_helper.build_mark_like_call(copy, source);
   // The copy of a set is a set, so a later s.add() on it is a set method.
   if (copy.is_symbol())
     if (

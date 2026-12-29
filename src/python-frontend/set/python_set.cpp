@@ -141,8 +141,10 @@ symbolt &python_set::create_set_list()
   list_create_func_call.location() = location;
   converter_.add_instruction(list_create_func_call);
 
-  // Mark as set
+  // Mark as set, both the symbol and the object it may be stored from.
   list_symbol.is_set = true;
+  python_list(converter_, set_value_)
+    .build_mark_set_call(build_symbol(list_symbol));
 
   return list_symbol;
 }

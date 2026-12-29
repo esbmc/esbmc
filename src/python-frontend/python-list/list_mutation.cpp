@@ -2070,20 +2070,47 @@ exprt python_list::build_tuple_copy_call(
   return copy;
 }
 
-void python_list::build_mark_tuple_call(const exprt &list)
+static void add_mark_call(
+  python_converter &converter,
+  const char *model,
+  const std::vector<exprt> &arguments,
+  const nlohmann::json &element)
 {
   code_function_callt mark;
-  mark.function() =
-    build_symbol(list_model_function(converter_, "__ESBMC_list_mark_tuple"));
-  mark.arguments().push_back(list);
-  mark.location() = converter_.get_location_from_decl(list_value_);
-  converter_.add_instruction(mark);
+  mark.function() = build_symbol(list_model_function(converter, model));
+  mark.arguments() = arguments;
+  mark.location() = converter.get_location_from_decl(element);
+  converter.add_instruction(mark);
+}
+
+void python_list::build_mark_tuple_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_tuple", {list}, list_value_);
+}
+
+void python_list::build_mark_set_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_set", {list}, list_value_);
+}
+
+void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
+{
+  add_mark_call(
+    converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
 {
   return build_call_expr(
     list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    bool_type(),
+    {list});
+}
+
+exprt python_list::build_is_set_call(const exprt &list)
+{
+  return build_call_expr(
+    list_model_function(converter_, "__ESBMC_list_is_set"),
     bool_type(),
     {list});
 }
