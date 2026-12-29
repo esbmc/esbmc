@@ -5,7 +5,7 @@
 #include <array>
 #include "bit"      /* std::bit_cast (transitive, matches libc++/libstdc++) */
 #include "type_traits"
-#include "iterator_tags.h"
+#include "iterator"
 
 // C++20 header: libstdc++ and libc++ both expand it to nothing in an
 // older language mode rather than erroring, so a translation unit that
@@ -16,6 +16,24 @@ namespace std
 {
 
 inline constexpr size_t dynamic_extent = SIZE_MAX;
+
+template <class T, size_t Extent>
+class span;
+
+// [span.cons]: the containers that convert to a span<T>, which are those with
+// contiguous elements. Arrays and other spans have their own constructors.
+template <class C>
+inline constexpr bool __is_array_or_span = is_array_v<C>;
+template <class T, size_t _Np>
+inline constexpr bool __is_array_or_span<array<T, _Np>> = true;
+template <class T, size_t Extent>
+inline constexpr bool __is_array_or_span<span<T, Extent>> = true;
+
+template <class C, class T>
+concept __spannable = !__is_array_or_span<remove_cvref_t<C>> && requires(C &c) {
+  requires is_convertible_v<remove_pointer_t<decltype(c.data())>(*)[], T(*)[]>;
+  c.size();
+};
 
 /* [span.iterators]: dereferencing end(), or an iterator of a subspan outside
  * that subspan, is undefined even when the address is inside the underlying
@@ -106,6 +124,7 @@ public:
   using const_reference = const T &;
   using iterator = __span_iterator<T>;
   using const_iterator = __span_iterator<const T>;
+  using reverse_iterator = std::reverse_iterator<iterator>;
 
   static constexpr size_t extent = Extent;
 
@@ -140,6 +159,18 @@ public:
   {
   }
 
+  template <__spannable<T> C>
+  constexpr span(C &&c) : data_(c.data()), size_(c.size())
+  {
+  }
+
+  template <class U, size_t E>
+    requires(!is_same_v<U, T> && is_convertible_v<U (*)[], T (*)[]>)
+  constexpr span(const span<U, E> &s) noexcept
+    : data_(s.data()), size_(s.size())
+  {
+  }
+
   constexpr span(const span &) noexcept = default;
   constexpr span &operator=(const span &) noexcept = default;
 
@@ -151,6 +182,14 @@ public:
   constexpr iterator end() const noexcept
   {
     return iterator(data_ + size_, data_, data_ + size_);
+  }
+  constexpr reverse_iterator rbegin() const noexcept
+  {
+    return reverse_iterator(end());
+  }
+  constexpr reverse_iterator rend() const noexcept
+  {
+    return reverse_iterator(begin());
   }
 
   // Capacity
@@ -180,6 +219,27 @@ public:
   constexpr pointer data() const noexcept { return data_; }
 
   // Subviews
+  template <size_t Count>
+  constexpr span<T, Count> first() const
+  {
+    __ESBMC_assert(Count <= size_, "span::first count exceeds size");
+    return span<T, Count>(data_, Count);
+  }
+  template <size_t Count>
+  constexpr span<T, Count> last() const
+  {
+    __ESBMC_assert(Count <= size_, "span::last count exceeds size");
+    return span<T, Count>(data_ + (size_ - Count), Count);
+  }
+  template <size_t Offset, size_t Count = dynamic_extent>
+  constexpr auto subspan() const
+  {
+    constexpr size_t E = Count != dynamic_extent    ? Count
+                         : Extent != dynamic_extent ? Extent - Offset
+                                                    : dynamic_extent;
+    span s = subspan(Offset, Count);
+    return span<T, E>(s.data(), s.size());
+  }
   constexpr span first(size_type count) const
   {
     __ESBMC_assert(count <= size_, "span::first count exceeds size");
@@ -211,11 +271,30 @@ span(std::array<T, N> &) -> span<T, N>;
 template <class T, size_t N>
 span(const std::array<T, N> &) -> span<const T, N>;
 
+template <class C>
+  requires(!__is_array_or_span<remove_cvref_t<C>>)
+span(C &&c) -> span<remove_pointer_t<decltype(c.data())>>;
+
 template <class T>
 span(T *, size_t) -> span<T>;
 
 template <class T>
 span(T *, T *) -> span<T>;
+
+// [span.objectrep]
+template <class T, size_t Extent>
+span<const byte> as_bytes(span<T, Extent> s) noexcept
+{
+  return span<const byte>(
+    reinterpret_cast<const byte *>(s.data()), s.size_bytes());
+}
+
+template <class T, size_t Extent>
+  requires(!is_const_v<T>)
+span<byte> as_writable_bytes(span<T, Extent> s) noexcept
+{
+  return span<byte>(reinterpret_cast<byte *>(s.data()), s.size_bytes());
+}
 
 } // namespace std
 
