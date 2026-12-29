@@ -2,8 +2,10 @@
 #include <pointer-analysis/goto_program_dereference.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/type_byte_size.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_expr.h>
+#include <algorithm>
 #include <unordered_set>
 
 static bool is_untracked_global(const irep_idt &name)
@@ -111,6 +113,160 @@ bool call_runs_body(const expr2tc &code, const namespacet &ns)
   return callee && !callee->get_value().is_nil();
 }
 
+expr2tc race_byte_index()
+{
+  return symbol2tc(size_type2(), "race_check::byte_index");
+}
+
+// Record an access to the byte `index` of the memory at ptr, which happens when
+// `condition` holds (always when it is nil).
+void rw_sett::access_byte(
+  const expr2tc &ptr,
+  const expr2tc &index,
+  const expr2tc &condition,
+  bool r,
+  bool w)
+{
+  if (!is_pointer_type(ptr))
+    return;
+
+  const type2tc byte = get_uint8_type();
+  const type2tc byte_ptr = pointer_type2tc(byte);
+  const expr2tc base = typecast2tc(byte_ptr, ptr);
+  guard2tc guard;
+  if (!is_nil_expr(condition))
+    guard.add(condition);
+
+  guarded = true;
+  key_suffix = "#" + std::to_string(entries.size());
+  read_write_rec(
+    dereference2tc(byte, base),
+    r,
+    w,
+    "",
+    guard,
+    dereference2tc(byte, add2tc(byte_ptr, base, index)));
+  guarded = false;
+  key_suffix.clear();
+}
+
+// Symex runs these functions as intrinsics, so no instruction shows the memory
+// they access.
+void rw_sett::memory_function(const code_function_call2t &call)
+{
+  static const std::string prefix = "c:@F@__ESBMC_";
+  const std::string id = id2string(to_symbol2t(call.function).thename);
+  if (id.compare(0, prefix.size(), prefix) != 0 || call.operands.size() != 3)
+    return;
+
+  const std::string name = id.substr(prefix.size());
+  const expr2tc length = typecast2tc(size_type2(), call.operands[2]);
+  const expr2tc in_range = lessthan2tc(race_byte_index(), length);
+
+  if (name == "memcpy" || name == "memmove")
+  {
+    access_byte(call.operands[1], race_byte_index(), in_range, true, false);
+    access_byte(call.operands[0], race_byte_index(), in_range, false, true);
+  }
+  else if (name == "memset")
+    access_byte(call.operands[0], race_byte_index(), in_range, false, true);
+  else if (name == "memcmp")
+  {
+    access_byte(call.operands[0], race_byte_index(), in_range, true, false);
+    access_byte(call.operands[1], race_byte_index(), in_range, true, false);
+  }
+  else if (name == "memchr")
+  {
+    // C17 7.24.5.1p2: memchr stops at the first match, so only the first byte
+    // is sure to be read.
+    const expr2tc zero = gen_zero(size_type2());
+    access_byte(call.operands[0], zero, notequal2tc(length, zero), true, false);
+  }
+}
+
+// The positions, among the arguments after the format, of the strings that
+// printf reads. Stops at a conversion it does not know.
+static std::vector<size_t> string_arguments(const std::string &format)
+{
+  std::vector<size_t> result;
+  size_t arg = 0;
+  for (size_t i = 0; (i = format.find('%', i)) != std::string::npos; ++i)
+  {
+    const size_t conversion =
+      format.find_first_not_of("-+ #0123456789.*hljztLq'", i + 1);
+    if (conversion == std::string::npos)
+      break;
+    const std::string flags = format.substr(i + 1, conversion - i - 1);
+    i = conversion;
+    arg += std::count(flags.begin(), flags.end(), '*');
+    if (format[i] == '%')
+      continue;
+    if (
+      std::string("diouxXeEfFgGaAcCsSpnm").find(format[i]) == std::string::npos)
+      break;
+    // A precision can be 0, and then the string is not read.
+    if (
+      (format[i] == 's' || format[i] == 'S') &&
+      flags.find('.') == std::string::npos)
+      result.push_back(arg);
+    if (format[i] != 'm')
+      ++arg;
+  }
+  return result;
+}
+
+// Only the first byte of a string is recorded: it is the only one that is
+// accessed whatever the string's length.
+void rw_sett::printf_strings(const code_printf2t &code)
+{
+  const std::vector<expr2tc> &ops = code.operands;
+  const size_t format_index = printf_format_index(code.kind);
+  if (ops.size() <= format_index)
+    return;
+
+  const expr2tc zero = gen_zero(size_type2());
+  const expr2tc &format = get_base_object(ops[format_index]);
+  if (!is_constant_string2t(format))
+    access_byte(ops[format_index], zero, expr2tc(), true, false);
+  else if (!takes_va_list(code.kind))
+    for (size_t arg :
+         string_arguments(id2string(to_constant_string2t(format).value)))
+      if (format_index + 1 + arg < ops.size())
+        access_byte(ops[format_index + 1 + arg], zero, expr2tc(), true, false);
+
+  switch (code.kind)
+  {
+  case printf_kindt::SPRINTF:
+  case printf_kindt::VSPRINTF:
+    access_byte(ops[0], zero, expr2tc(), false, true);
+    break;
+  case printf_kindt::SNPRINTF:
+  case printf_kindt::VSNPRINTF:
+    access_byte(
+      ops[0], zero, notequal2tc(ops[1], gen_zero(ops[1]->type)), false, true);
+    break;
+  default:
+    break;
+  }
+}
+
+// In C the statement `x;` reads x (C17 6.3.2.1p2). In C++ it only evaluates
+// which object x names, unless x is volatile ([expr.context]p2).
+void rw_sett::discarded_value(const expr2tc &expr, bool is_cpp)
+{
+  if (is_cpp && is_code_comma2t(expr))
+  {
+    discarded_value(to_code_comma2t(expr).side_1, is_cpp);
+    discarded_value(to_code_comma2t(expr).side_2, is_cpp);
+  }
+  else if (
+    is_cpp && (is_symbol2t(expr) || is_member2t(expr) || is_index2t(expr) ||
+               is_dereference2t(expr)))
+    read_rec(address_of2tc(expr->type, expr));
+  else
+    read_rec(expr);
+}
+
 void rw_sett::compute(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
@@ -127,6 +283,13 @@ void rw_sett::compute(const expr2tc &expr)
   {
     for (const expr2tc &op : to_code_printf2t(expr).operands)
       read_rec(op);
+    printf_strings(to_code_printf2t(expr));
+  }
+  else if (is_code_expression2t(expr))
+  {
+    const symbolt *function = ns.lookup(instruction.function);
+    discarded_value(
+      to_code_expression2t(expr).operand, function && function->mode == "C++");
   }
   else if (is_code_return2t(expr))
   {
@@ -179,6 +342,7 @@ void rw_sett::compute(const expr2tc &expr)
           else
             read_rec(arg);
         }
+      memory_function(code);
     }
   }
   else if (
@@ -189,6 +353,8 @@ void rw_sett::compute(const expr2tc &expr)
 void rw_sett::assign(const expr2tc &lhs, const expr2tc &rhs)
 {
   read_rec(rhs);
+  if (is_code_printf2t(rhs))
+    printf_strings(to_code_printf2t(rhs));
   read_write_rec(lhs, false, true, "", guard2tc(), expr2tc());
 }
 
@@ -295,12 +461,13 @@ void rw_sett::read_write_rec(
 
     irep_idt object = id2string(symbol_expr.thename) + suffix;
 
-    entryt &entry = entries[object];
+    entryt &entry = entries[id2string(object) + key_suffix];
     entry.object = object;
     entry.r = entry.r || r;
     entry.w = entry.w || w;
     entry.deref = dereferenced;
     entry.atomic = atomic;
+    entry.guarded = guarded;
     entry.guard = guard;
     entry.original_expr = access;
   }

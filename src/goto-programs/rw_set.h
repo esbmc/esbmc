@@ -16,6 +16,11 @@ bool call_runs_body(const expr2tc &code, const namespacet &ns);
 /// types from the symbol table, since the IREP2 round trip drops `#atomic`.
 bool accesses_atomic_object(const expr2tc &access, const namespacet &ns);
 
+/// The index of the byte that stands for the whole range a memory function
+/// accesses. The race instrumentation gives it a nondeterministic value, so
+/// checking this one byte checks each byte of the range.
+expr2tc race_byte_index();
+
 class rw_sett
 {
 public:
@@ -23,10 +28,12 @@ public:
   {
     irep_idt object;
     bool r, w, deref, atomic;
+    // The access happens only when `guard` holds, e.g. not for a length of 0.
+    bool guarded;
     guard2tc guard;
     expr2tc original_expr;
 
-    entryt() : r(false), w(false), deref(false), atomic(false)
+    entryt() : r(false), w(false), deref(false), atomic(false), guarded(false)
     {
     }
 
@@ -95,6 +102,20 @@ protected:
   const namespacet &ns;
   const goto_programt::const_targett target;
   const shared_localst *shared_locals;
+  bool guarded = false;
+  // Keeps an access to the memory at a pointer apart from other accesses that
+  // name the same object, such as the read of the pointer itself.
+  std::string key_suffix;
+
+  void access_byte(
+    const expr2tc &ptr,
+    const expr2tc &index,
+    const expr2tc &condition,
+    bool r,
+    bool w);
+  void memory_function(const code_function_call2t &call);
+  void printf_strings(const code_printf2t &code);
+  void discarded_value(const expr2tc &expr, bool is_cpp);
 
   void assign(const expr2tc &lhs, const expr2tc &rhs);
 

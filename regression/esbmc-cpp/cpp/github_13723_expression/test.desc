@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--data-races-check --std c++17
+^VERIFICATION SUCCESSFUL$

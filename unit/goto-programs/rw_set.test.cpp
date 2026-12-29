@@ -31,6 +31,8 @@
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
 
+#include <algorithm>
+
 namespace
 {
 // Build a contextt with the symbols the tests reference, all marked
@@ -308,4 +310,58 @@ TEST_CASE(
   rw.compute(call);
 
   REQUIRE(rw.entries.empty());
+}
+
+TEST_CASE(
+  "rw_set: printf reads its format and its %s arguments",
+  "[core][goto-programs][rw_set]")
+{
+  const type2tc char_type = get_int_type(8);
+  const auto pointer_to = [](const std::string &name) {
+    return address_of2tc(sym(name)->type, sym(name));
+  };
+  const auto reads = [&](const std::string &format, const std::string &object) {
+    const expr2tc literal = constant_string2tc(
+      array_type2tc(
+        char_type,
+        constant_int2tc(get_uint_type(64), format.size() + 1),
+        false),
+      format,
+      constant_string2t::kindt::DEFAULT);
+    rw_sett rw = make_rw_set();
+    rw.compute(code_printf2tc(
+      std::vector<expr2tc>{
+        address_of2tc(
+          char_type,
+          index2tc(
+            char_type, literal, constant_int2tc(get_uint_type(64), BigInt(0)))),
+        pointer_to("x"),
+        pointer_to("y")},
+      printf_kindt::PRINTF));
+    return std::any_of(
+      rw.entries.begin(), rw.entries.end(), [&](const auto &entry) {
+        return entry.second.object == irep_idt(object);
+      });
+  };
+
+  REQUIRE(reads("%s %p", "x"));
+  REQUIRE_FALSE(reads("%s %p", "y"));
+  REQUIRE(reads("%% %-8lx %s", "y"));
+  REQUIRE(reads("%m %s", "x"));
+  // A precision can be 0, and `%1$s` is not a conversion this reads.
+  REQUIRE_FALSE(reads("%.*s", "y"));
+  REQUIRE_FALSE(reads("%1$s", "x"));
+  REQUIRE_FALSE(reads("100%", "x"));
+
+  rw_sett rw = make_rw_set();
+  rw.compute(
+    code_printf2tc(std::vector<expr2tc>{sym("fp")}, printf_kindt::PRINTF));
+  // The pointer itself, and the first byte it points to.
+  REQUIRE(rw.entries.size() == 2);
+  REQUIRE(rw.entries.count("fp") == 1);
+
+  rw_sett no_format = make_rw_set();
+  no_format.compute(
+    code_printf2tc(std::vector<expr2tc>{}, printf_kindt::PRINTF));
+  REQUIRE(no_format.entries.empty());
 }

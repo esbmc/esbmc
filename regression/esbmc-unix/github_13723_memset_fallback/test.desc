@@ -1,0 +1,4 @@
+CORE
+main.c
+--data-races-check --unwind 25
+^VERIFICATION SUCCESSFUL$

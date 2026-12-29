@@ -1,0 +1,5 @@
+CORE
+main.c
+--data-races-check
+^  [RW]/W data race on 
+^VERIFICATION FAILED$

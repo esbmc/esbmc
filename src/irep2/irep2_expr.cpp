@@ -407,6 +407,51 @@ printf_kindt printf_kind_from_name(const irep_idt &name)
   abort();
 }
 
+size_t printf_format_index(printf_kindt kind)
+{
+  switch (kind)
+  {
+  case printf_kindt::PRINTF:
+  case printf_kindt::VPRINTF:
+    return 0;
+  case printf_kindt::SNPRINTF:
+  case printf_kindt::VSNPRINTF:
+    return 2;
+  case printf_kindt::FPRINTF:
+  case printf_kindt::DPRINTF:
+  case printf_kindt::SPRINTF:
+  case printf_kindt::VFPRINTF:
+  case printf_kindt::VSPRINTF:
+  case printf_kindt::ASPRINTF:
+  case printf_kindt::VASPRINTF:
+    return 1;
+  }
+  return 1;
+}
+
+bool takes_va_list(printf_kindt kind)
+{
+  // Exhaustive over printf_kindt (no default) so a future va_list kind must
+  // be classified here rather than silently inheriting the direct-call default.
+  switch (kind)
+  {
+  case printf_kindt::VPRINTF:
+  case printf_kindt::VFPRINTF:
+  case printf_kindt::VSPRINTF:
+  case printf_kindt::VSNPRINTF:
+  case printf_kindt::VASPRINTF:
+    return true;
+  case printf_kindt::PRINTF:
+  case printf_kindt::FPRINTF:
+  case printf_kindt::DPRINTF:
+  case printf_kindt::SPRINTF:
+  case printf_kindt::SNPRINTF:
+  case printf_kindt::ASPRINTF:
+    return false;
+  }
+  return false;
+}
+
 /********************** Switch-based v2 dispatchers ***************************/
 // Every expr kind exposes `fields`; every case uses the generic path.
 // `end_expr_id` is a sentinel never assigned to a live node; including it as

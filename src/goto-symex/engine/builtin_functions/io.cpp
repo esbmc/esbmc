@@ -16,29 +16,6 @@
 #include <algorithm>
 #include <functional>
 
-static bool takes_va_list(printf_kindt kind)
-{
-  // Exhaustive over printf_kindt (no default) so a future va_list kind must
-  // be classified here rather than silently inheriting the direct-call default.
-  switch (kind)
-  {
-  case printf_kindt::VPRINTF:
-  case printf_kindt::VFPRINTF:
-  case printf_kindt::VSPRINTF:
-  case printf_kindt::VSNPRINTF:
-  case printf_kindt::VASPRINTF:
-    return true;
-  case printf_kindt::PRINTF:
-  case printf_kindt::FPRINTF:
-  case printf_kindt::DPRINTF:
-  case printf_kindt::SPRINTF:
-  case printf_kindt::SNPRINTF:
-  case printf_kindt::ASPRINTF:
-    return false;
-  }
-  return false;
-}
-
 // The variable an access to a va_list goes through: x86_64 passes `ap` as
 // &ap[0] and copies one as *q = *ap or q[0] = ap[0].
 static expr2tc va_list_object(expr2tc ap)
@@ -1029,32 +1006,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
   code_printf2t &new_rhs = to_code_printf2t(renamed_rhs);
 
-  // Position of the format-string argument in `operands`, indexed by
-  // printf_kindt: printf takes it as arg 0, fprintf/dprintf/sprintf/
-  // vfprintf as arg 1, snprintf as arg 2.  Default-init to silence
-  // GCC's -Wmaybe-uninitialized (it can't see that the switch is total
-  // over the enum class).
-  size_t fmt_idx = 0;
-  switch (new_rhs.kind)
-  {
-  case printf_kindt::PRINTF:
-  case printf_kindt::VPRINTF:
-    fmt_idx = 0;
-    break;
-  case printf_kindt::FPRINTF:
-  case printf_kindt::DPRINTF:
-  case printf_kindt::SPRINTF:
-  case printf_kindt::VFPRINTF:
-  case printf_kindt::VSPRINTF:
-  case printf_kindt::ASPRINTF:
-  case printf_kindt::VASPRINTF:
-    fmt_idx = 1;
-    break;
-  case printf_kindt::SNPRINTF:
-  case printf_kindt::VSNPRINTF:
-    fmt_idx = 2;
-    break;
-  }
+  const size_t fmt_idx = printf_format_index(new_rhs.kind);
   assert(new_rhs.operands.size() > fmt_idx && "Wrong printf-family signature");
 
   irep_idt fmt;

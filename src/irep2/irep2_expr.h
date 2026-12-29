@@ -113,6 +113,13 @@ enum class printf_kindt
  *  "snprintf") onto a printf_kindt.  Aborts on an unknown name. */
 printf_kindt printf_kind_from_name(const irep_idt &name);
 
+/** The position of the format string among the operands of a
+ *  `code_printf2t`. */
+size_t printf_format_index(printf_kindt kind);
+
+/** Whether the arguments after the format are passed as one va_list. */
+bool takes_va_list(printf_kindt kind);
+
 #define irep_typedefs(basename)                                                \
   template <typename... Args>                                                  \
   inline expr2tc basename##2tc(Args && ...args)                                \
