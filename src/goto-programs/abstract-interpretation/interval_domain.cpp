@@ -1,6 +1,7 @@
 /// \file
 /// Interval Domain
 // TODO: Ternary operators, lessthan into lessthanequal for integers
+#include <algorithm>
 #include <goto-programs/abstract-interpretation/interval_domain.h>
 #include <goto-programs/abstract-interpretation/bitwise_bounds.h>
 #include <util/arith/arith_tools.h>
@@ -941,6 +942,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
   assert(is_code_type(call.function->type));
   const code_type2t &function = to_code_type(call.function->type);
 
+  std::unordered_set<irep_idt, irep_id_hash> assigned;
   for (size_t i = 0; i < function.arguments.size(); i++)
   {
     // Only a prototype with no definition leaves a parameter unnamed, and
@@ -956,6 +958,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     if (i >= call.operands.size() || is_nil_expr(call.operands[i]))
     {
       havoc_rec(arg_symbol);
+      assigned.insert(function.argument_names[i]);
       continue;
     }
 
@@ -964,6 +967,18 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     // Are we dealing with a recursive function?
     std::unordered_set<expr2tc, irep2_hash> symbols;
     get_symbols(arg_value, symbols);
+
+    // f(b, a) inside f(a, b) reads the a of before the call.
+    const bool overwritten =
+      std::any_of(symbols.begin(), symbols.end(), [&](const expr2tc &symbol) {
+        return assigned.count(to_symbol2t(symbol).thename);
+      });
+    assigned.insert(function.argument_names[i]);
+    if (overwritten)
+    {
+      havoc_rec(arg_symbol);
+      continue;
+    }
 
     bool is_recursive_arg = symbols.count(arg_symbol);
     assign(code_assign2tc(arg_symbol, arg_value), is_recursive_arg);
@@ -1334,11 +1349,17 @@ bool interval_domaint::join(
     (from->is_goto() && to->location_number <= from->location_number) ||
     (from->is_function_call() && std::next(from) != to);
 
-  // Prevent short-circuit
-  bool result = join(
-    *intervals, *b.intervals, closes_cycle && cycle_changes >= fixpoint_limit);
-  if (result && closes_cycle)
-    ++cycle_changes;
+  // A recursive call also closes one where it returns. Most calls that return
+  // are not recursive, so they must not use up the limit of a loop head.
+  // Any other join is never widened.
+  unsigned uncounted = 0;
+  unsigned &changes = closes_cycle              ? cycle_changes
+                      : from->is_end_function() ? return_changes
+                                                : uncounted;
+  const unsigned limit = closes_cycle ? fixpoint_limit : return_limit;
+
+  const bool result = join(*intervals, *b.intervals, changes >= limit);
+  changes += result;
   return result;
 }
 
@@ -1748,27 +1769,11 @@ void interval_domaint::assume_rec(const expr2tc &cond, bool negation)
   {
     assert(cond->get_num_sub_exprs() == 2);
 
-    if (negation) // !x<y  ---> x>=y
+    if (negation)
     {
-      if (is_lessthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_lessthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthan_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::lessthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0), expr2t::lessthan_id, *cond->get_sub_expr(1));
-      else if (is_equality2t(cond))
+      // simplify() rewrites !(x<y) to x>=y for integers. For floats neither
+      // holds when an operand is NaN, so nothing is assumed.
+      if (is_equality2t(cond))
         assume_rec(
           *cond->get_sub_expr(0), expr2t::notequal_id, *cond->get_sub_expr(1));
       else if (is_notequal2t(cond))
@@ -1905,6 +1910,10 @@ void interval_domaint::set_options(const optionst &options)
   auto fixpoint_str = options.get_option("interval-analysis-extrapolate-limit");
   fixpoint_limit = fixpoint_str.empty() ? 3 : atoi(fixpoint_str.c_str());
 
+  auto return_str =
+    options.get_option("interval-analysis-extrapolate-return-limit");
+  return_limit = return_str.empty() ? 10000 : atoi(return_str.c_str());
+
   widening_extrapolate =
     options.get_bool_option("interval-analysis-extrapolate");
   widening_under_approximate_bound =
@@ -1965,6 +1974,7 @@ thread_local bool interval_domaint::skip_inductive_step_instructions = false;
 
 // Widening options
 unsigned interval_domaint::fixpoint_limit = 3;
+unsigned interval_domaint::return_limit = 10000;
 bool interval_domaint::widening_under_approximate_bound = false;
 bool interval_domaint::widening_extrapolate = false;
 bool interval_domaint::widening_narrowing = false;
