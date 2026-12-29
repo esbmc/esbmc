@@ -1048,15 +1048,13 @@ bool goto_symext::get_unwind(
     this_loop_max_unwind != 0 && unwind >= this_loop_max_unwind;
   if (match_loop && unwind_set.empty() && unwind_func_set.empty())
   {
-    if (unwind == 1 && source.pc->loop_number == replay_loop)
-      replay_until = 0;
     if (unwind == this_loop_max_unwind)
     {
       // Induction still needs the cut at the original bound.
       record_base_case_cut(source.pc->loop_number);
       const auto until =
         match_loop(*cur_state, *target, back_guard, unwind.to_uint64());
-      if (until)
+      if (until || source.pc->loop_number == replay_loop)
       {
         replay_loop = source.pc->loop_number;
         replay_until = until;

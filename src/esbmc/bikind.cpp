@@ -16,21 +16,23 @@ bool select_loop(
 {
   const auto &name = state.top().function_identifier;
   auto fit = functions.function_map.find(name);
-  if (fit == functions.function_map.end())
+  // Only analyse a single back edge to this non-jump head. This also
+  // prevents goto_loopst from rewriting self-loops during execution.
+  const goto_programt::instructiont *head = nullptr;
+  if (fit != functions.function_map.end())
+    for (const auto &insn : fit->second.body.instructions)
+    {
+      if (!insn.is_backwards_goto())
+        continue;
+      if (head)
+        return false;
+      head = &*insn.targets.front();
+    }
+  if (head != &*state.source.pc)
     return false;
-  // goto_loopst rewrites self-loops in place.
-  const auto &body = fit->second.body.instructions;
-  for (const auto &insn : body)
-    if (insn.is_backwards_goto() && &*insn.targets.front() == &insn)
-      return false;
 
   goto_loopst loops(name, functions, fit->second);
-  if (loops.get_loops().size() != 1)
-    return false;
   const auto &loop = loops.get_loops().front();
-  if (&*loop.get_original_loop_head() != &*state.source.pc)
-    return false;
-
   auto vars = loop.get_modified_loop_vars();
   if (vars.empty())
     return false;
@@ -176,16 +178,16 @@ void bmct::bidirectional_search(
       !step.is_assert() || is_nil_expr(step.cond_expr) ||
       !solver.l_get(step.cond_expr).is_false())
       continue;
-    if (step.loop_number != suffix.head->loop_number)
+    if (
+      step.loop_number != suffix.head->loop_number ||
+      position <= suffix.states.front().position)
       return;
 
     // cond_expr already guards the claim by the assumptions up to this
     // point. Never include the unwinding assumption after the failure.
     constraints.push_back(not2tc(step.cond_expr));
-    while (!suffix.states.empty() && suffix.states.back().position >= position)
+    while (suffix.states.back().position >= position)
       suffix.states.pop_back();
-    if (suffix.states.empty())
-      return;
 
     suffix.violation = conjunction(std::move(constraints));
     separate_ssa_names(suffix);
@@ -272,18 +274,19 @@ uint64_t bmct::match_suffix(
   std::unique_ptr<smt_convt> solver(create_solver("", ns, options));
   probe.convert(*solver);
   solver->assert_expr(suffix.violation);
-  if (solver->dec_solve() != P_SATISFIABLE || !solver->has_model())
-    return 0;
-  for (const auto &[iteration, remaining, candidate] : candidates)
+  if (solver->dec_solve() == P_SATISFIABLE && solver->has_model())
   {
-    if (!solver->l_get(candidate->cond_expr).is_false())
-      continue;
-    log_status(
-      "Bi-KIND: replaying {} iterations from loop {} iteration {}",
-      remaining,
-      suffix.head->loop_number,
-      iteration);
-    return iteration + remaining;
+    for (const auto &[iteration, remaining, candidate] : candidates)
+    {
+      if (!solver->l_get(candidate->cond_expr).is_false())
+        continue;
+      log_status(
+        "Bi-KIND: replaying {} iterations from loop {} iteration {}",
+        remaining,
+        suffix.head->loop_number,
+        iteration);
+      return iteration + remaining;
+    }
   }
   return 0;
 }
