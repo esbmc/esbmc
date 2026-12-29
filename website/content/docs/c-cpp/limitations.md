@@ -23,24 +23,19 @@ should not, or vice versa.
 
 ## Containers
 
-- **`insert` on a nested `std::vector` does not converge under an unbounded
-  strategy.** `std::vector<std::vector<int>>` now constructs its elements
-  correctly, and `push_back` converges under `--incremental-bmc`, but the
-  element copy-constructor loop that `insert`'s shift runs unwinds indefinitely.
-  Use a bounded `--unwind N` run for that case.
-- **`deque(iterator, iterator)` has no allocator-taking form.** Every other
-  `list` and `deque` constructor now pairs with one ([list.cons], [deque.cons]),
-  so `std::list<int, A> c(a)` parses. The iterator-pair `deque` constructor is
-  held back because its size has a separate off-by-one: accepting the standard
-  spelling would turn a compile error into a silently wrong answer.
+- **`std::deque(first, last)` has the wrong size when it copies from another
+  `deque`.** For a source of two elements the new `deque` has size 3, so a
+  correct assertion on `size()` fails and a wrong one can be proved. A range
+  given by pointers has the right size. The form that also takes an allocator is
+  a parsing error for this reason.
 - **Comparing two `std::list` iterators with `<` is rejected**, as it is against
   libc++: a list iterator is not random-access, so the ordering has to come from
   a user-declared `operator<`, which argument-dependent lookup finds.
 - **Iterator validity checks are partial.** Several containers check an
-  iterator when it is dereferenced, but the ordered associative containers,
-  `deque` and `basic_string` compare only its position with the current size,
-  and `vector` iterators get only the heap bounds check. An invalidated
-  iterator that still points in range can be dereferenced without a report; see
+  iterator when it is dereferenced, but `map` and `multimap` compare only its
+  position with the current size, and `vector` iterators get only the heap
+  bounds check. An invalidated iterator that still points in range can then be
+  dereferenced without a report; see
   [Iterator and element-access checks](/docs/c-cpp/supported-features#iterator-and-element-access-checks).
 - Some STL container regression tests remain marked `KNOWNBUG`
   ([#4400](https://github.com/esbmc/esbmc/issues/4400)); the `regression/esbmc-cpp`
@@ -145,8 +140,7 @@ clock to jump backwards — an NTP correction, an operator resetting the clock �
 is therefore outside what the model can produce.
 
 Calendar and time-zone facilities are absent: the C++20 types
-(`year_month_day`, `zoned_time`, `utc_clock`), the `chrono_literals` suffixes
-(`10ms`), and the `floor` / `ceil` / `round` / `abs` duration helpers.
+(`year_month_day`, `zoned_time`, `utc_clock`).
 `std::this_thread::sleep_for` and `sleep_until` are absent too — ESBMC already
 interleaves at every step, so a sleep would not constrain the schedule it
 explores.

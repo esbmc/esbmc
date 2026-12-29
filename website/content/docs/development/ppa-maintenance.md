@@ -9,7 +9,7 @@ This document explains how to maintain ESBMC's Launchpad PPA (Personal Package A
 ESBMC PPA location: https://launchpad.net/~esbmc/+archive/ubuntu/esbmc
 
 Ubuntu versions:
-- **Noble** (24.04): current releases (latest upload `8.4.0+dfsg-1`).
+- **Noble** (24.04): current releases (latest upload `9.0.1+dfsg-1`).
 - **Jammy** (22.04): no longer updated. Its last upload is
   `8.3.0+dfsg-1~jammy1`; the packaging changelog (`8.3.0+dfsg-2`) drops Jammy
   because ESBMC uses C++23 `std::unreachable()`, which Jammy's GCC 11 does not

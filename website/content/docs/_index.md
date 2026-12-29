@@ -35,6 +35,7 @@ interleavings. A violation of a built-in check is annotated with its
 ## Explore the docs
 
 {{< cards >}} {{< card link="/docs/setup" title="Setup" >}}
+{{< card link="/docs/whats-new" title="What's New" >}}
 {{< card link="/docs/development/building" title="Build Guide" >}}
 {{< card link="/docs/usage" title="Usage" >}}
 {{< card link="/docs/constructs" title="Constructs" >}}

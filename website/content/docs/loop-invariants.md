@@ -190,7 +190,11 @@ Caveats:
   ([#7518](https://github.com/esbmc/esbmc/pull/7518)). When the body points
   the pointer at another object (`p = &y`), the objects it assigns to the
   pointer are havocked too
-  ([#12593](https://github.com/esbmc/esbmc/pull/12593)). A write a callee makes
+  ([#12593](https://github.com/esbmc/esbmc/pull/12593)), and after the havoc the
+  pointer can hold any of those objects (at most 16), so an invariant such as
+  `p == &a || p == &b` is enough. If the invariant does not constrain the
+  pointer, the result is `VERIFICATION UNKNOWN`
+  ([#13928](https://github.com/esbmc/esbmc/pull/13928)). A write a callee makes
   to its own locals is not counted as a loop write
   ([#12522](https://github.com/esbmc/esbmc/pull/12522)).
 - Where the havoc cannot cover such a write, the schema **declines the loop**

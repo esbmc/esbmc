@@ -25,9 +25,10 @@ weight: 4
   rewrite needs a bare name as the receiver and no positional argument.
 - `sorted()` supports `reverse`, and applies `key=` only where the iterable's
   shape is known at conversion time — see [Built-in Functions](#built-in-functions).
-- `sort()` of a list that mixes `int` and `float` elements is refused with
-  `Unsupported: sort() over a list mixing int and float`, with or without
-  `reverse=` ([#10483](https://github.com/esbmc/esbmc/pull/10483)).
+- `sort()` of a list that becomes mixed after it is created (`xs = [2]`, then
+  `xs.append(1.5)`) is refused with `Unsupported: sort() over a list mixing int
+  and float` ([#10483](https://github.com/esbmc/esbmc/pull/10483)). A list
+  literal that mixes them is accepted.
 - A list slice whose step is neither a literal nor a name bound once to an int
   constant (`l[::s]` with `s` a run-time value) fails a check
   `Unsupported: slicing with a step that is not a constant` rather than being
@@ -35,7 +36,7 @@ weight: 4
 
 ## Sets
 
-- The set methods with a set-specific model are `.add()`, `.discard()`, `.issubset()`, `.issuperset()`, `.isdisjoint()`, `.symmetric_difference()`, `.update()`, and the variadic `.union()`/`.intersection()`/`.difference()` (see [Supported Features — Sets](/docs/python/supported-features#sets)). The others among them take exactly one argument, and a different count produces a clean error. Other named methods may not be handled; use the equivalent binary operators (`-`, `&`, `|`, `^`) where one exists.
+- The supported set methods are `.add()`, `.discard()`, `.remove()`, `.pop()`, `.clear()`, `.copy()`, `.issubset()`, `.issuperset()`, `.isdisjoint()`, `.symmetric_difference()`, `.update()`, and the variadic `.union()`/`.intersection()`/`.difference()` (see [Supported Features — Sets](/docs/python/supported-features#sets)). A wrong number of arguments, as in `s.discard(1, 2)`, is a conversion error. The in-place forms `.intersection_update()`, `.difference_update()` and `.symmetric_difference_update()` raise a false `AttributeError`; use `&=`, `-=` and `^=` instead.
 
 ## Dictionaries
 
@@ -94,7 +95,7 @@ weight: 4
 - `partition()` on a non-constant receiver returns `("", "", "")` — the same shape Python uses when the separator is not found.
 - `splitlines()` on a non-constant receiver returns an empty list.
 - Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)), and slicing always does ([#12364](https://github.com/esbmc/esbmc/pull/12364)). A string built at run time by repetition or concatenation is still measured in bytes: with `n == 233` known only at run time, `assert len(chr(n) * 2) == 2` reports `VERIFICATION FAILED`.
-- `upper()` and `lower()` map non-ASCII letters only on a constant receiver. On a `str` parameter they do not, so `def f(s: str) -> str: return s.upper()` followed by `assert f("é") == "É"` reports `VERIFICATION FAILED` although CPython passes it.
+- `isdigit()`, `isalnum()`, `isnumeric()`, `isalpha()`, `isupper()` and `islower()` of a string with characters beyond ASCII can have either result, because ESBMC has no Unicode tables: both `"\u00b2".isdigit()` and its negation are reported as failing ([#13947](https://github.com/esbmc/esbmc/pull/13947)).
 
 ## Dynamic Typing
 
@@ -148,12 +149,12 @@ within these bounds:
 
 - `defaultdict`: subscript access/assignment and the common type-factory forms are supported — `defaultdict(list)` (with `.append()` on the materialised list), the built-in scalar factories `defaultdict(int)` / `float` / `bool` / `str`, and nullary `lambda` factories whose body is a constant or built-in constructor (e.g. `defaultdict(lambda: float('inf'))`). On an unannotated dict the value type is also inferred from a constant literal subscript assignment (`d[k] = 5`). The `__missing__` hook and other methods are not.
 - `Counter`: only `__getitem__`, `__setitem__` (with `int`, `str` or `(int, int)` keys), `values()`, `items()`, `keys()` ([#11533](https://github.com/esbmc/esbmc/pull/11533)), `clear()`, `update()` with no argument, and truthiness are supported. `update()` with an argument fails a check `Counter.update with an argument is not modelled`, and a keyword argument (`c.update(a=1)`) is refused at conversion ([#10551](https://github.com/esbmc/esbmc/pull/10551)). `most_common()` fails a check `Counter.most_common is not modelled` ([#4665](https://github.com/esbmc/esbmc/issues/4665)). `elements()`, `subtract()`, and arithmetic operators are not supported. `dict.update()` accepts keyword arguments.
-- `Counter(iterable)` is not modelled: a non-empty list argument fails a check `Counter with a non-empty argument is not modelled`, so `c = Counter([1, 1, 2]); assert c[1] == 2` reports `VERIFICATION FAILED` although CPython passes it ([#10931](https://github.com/esbmc/esbmc/pull/10931)). `Counter()` and `Counter([])` start empty. A mapping argument, even `{}`, is reported as an out-of-bounds read in the list model.
-- `OrderedDict` supports construction and basic indexing / append / `__setitem__`. `deque` adds the FIFO-front methods `popleft()` and `appendleft()` on top of construction / indexing / `append` / `__setitem__`; other `deque` methods (`extend`, `rotate`, `maxlen`, etc.) are not supported. A `namedtuple` class is supported only at module level and is lowered to plain tuples, so a field is read only on a name bound by its constructor; other uses of the class are refused. `ChainMap` and other `collections` types are not supported.
+- `c = Counter(xs)` counts the elements when `xs` is a list display or a `str` constant ([#13522](https://github.com/esbmc/esbmc/pull/13522)). A non-empty list held in a name or a parameter fails a check `Counter with a non-empty argument is not modelled`, and a mapping argument is reported as an out-of-bounds read in the list model. `Counter()` and `Counter([])` start empty, but `len()` of an empty one raises a false `TypeError`.
+- `OrderedDict` supports construction and basic indexing / append / `__setitem__`. `deque` adds the FIFO-front methods `popleft()` and `appendleft()` on top of construction / indexing / `append` / `__setitem__`; `extend` works as on a list; `rotate` and `extendleft` raise a false `AttributeError`, and `maxlen` is ignored, so the `deque` can grow past it. A `namedtuple` class is supported only at module level and is lowered to plain tuples, so a field is read only on a name bound by its constructor; other uses of the class are refused. `ChainMap` and other `collections` types are not supported.
 
 ## Datetime Module
 
-- Only the `datetime.datetime` class is supported: its constructor (with optional time fields) and `replace()`. Time zones are not modelled (`tzinfo` may only be `None`), and the `date`, `time`, and `timedelta` classes are not supported.
+- Only the `datetime.datetime` class is supported: its constructor (with optional time fields) and `replace()`. A field out of its range, such as 29 February 2027, raises `ValueError` ([#13914](https://github.com/esbmc/esbmc/pull/13914)). Time zones are not modelled (`tzinfo` may only be `None`), and the `date`, `time`, and `timedelta` classes are not supported.
 - Date arithmetic, string formatting (`strftime`), and parsing (`strptime`, `fromisoformat`) are not supported.
 
 ## Decimal Module
@@ -192,11 +193,12 @@ within these bounds:
 ## Exception Handling
 
 - Core built-in exception types are supported, but not all Python standard library exceptions; custom exception hierarchies with complex inheritance patterns may not be fully handled.
-- `try`/`finally` is supported (including bare `try`/`finally`), and a `return`/`break`/`continue` escaping the `try`, a handler, or the `finally` runs the `finally` first. Three shapes are still refused at parse time rather than lowered unsoundly: a non-empty `else` clause on the `try` (a pre-existing gap — `orelse` is silently dropped today), a `finally` that itself escapes, and an escape nested under another `try` or `with`, where the two cleanups would have to run innermost-first.
+- A function that assigns a `global` name inside a `try` or `except` body can stop conversion with `ERROR: Type undefined for "n"`.
+- `try`/`finally` is supported (including bare `try`/`finally`), and a `return`/`break`/`continue` escaping the `try`, a handler, or the `finally` runs the `finally` first. Two shapes are refused at parse time rather than lowered unsoundly: a `finally` that itself escapes, and an escape nested under another `try` or `with`, where the two cleanups would have to run innermost-first.
 
 ## Methods Without an Operational Model
 
-- A method call on a **container literal** whose method has no model, e.g. `[1].foobar()`, evaluates to a null value instead of raising `AttributeError`. A property over its result can therefore be proved: `assert [1].foobar() != 1` reports `VERIFICATION SUCCESSFUL`, although CPython raises `AttributeError`. Binding the receiver to a name first (`xs = [1]` … `xs.foobar()`) raises `AttributeError` as CPython does. The set relations `issubset`, `issuperset` and `isdisjoint` are modelled on a set literal receiver ([#12390](https://github.com/esbmc/esbmc/pull/12390)).
+- A method the model lacks raises `AttributeError` on a container, whether a literal or a name ([#13143](https://github.com/esbmc/esbmc/pull/13143)). That matches CPython for a method that does not exist (`[1].foobar()`), but is a false alarm for one that ESBMC does not model yet. The set relations `issubset`, `issuperset` and `isdisjoint` are modelled on a set literal receiver ([#12390](https://github.com/esbmc/esbmc/pull/12390)).
 - An attribute assigned from a method whose return type is not the enclosing class, then used as a receiver (`self.pub = self.make_publisher()` followed by `self.pub.publish(...)`), is not resolved: an assertion on the attribute's state afterwards can be reported as a false `VERIFICATION FAILED`.
 - `self.attr = self.method()` types `attr` by the **enclosing** class and does not perform virtual dispatch, so a subclass override is ignored and a valid polymorphic program can be reported as a false `VERIFICATION FAILED` (pinned by `regression/python/github_6242_override`, which expects that verdict).
 
