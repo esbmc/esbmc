@@ -234,6 +234,13 @@ exprt python_set::get_empty_set()
   return build_symbol(set_symbol);
 }
 
+// The type id push_object needs to give a float element its own
+// __ESBMC_float_buf entry: without it the copy reads entry 0.
+static exprt float_type_id(python_converter &converter)
+{
+  return converter.get_type_handler().tagged_scalar_type_id(double_type());
+}
+
 exprt python_set::get_from_iterable(
   const exprt &iterable,
   const nlohmann::json &element)
@@ -550,7 +557,7 @@ exprt python_set::get_from_iterable(
            ? build_symbol(set_symbol)
            : build_address_of(build_symbol(set_symbol)),
          build_symbol(*elem_obj_sym),
-         from_integer(BigInt(0), size_type()),
+         float_type_id(converter_),
          from_integer(BigInt(0), int_type())});
       push_call.location() = loc;
       push_block.copy_to_operands(
@@ -735,7 +742,7 @@ exprt python_set::build_set_union_call(
     bool_type(),
     {build_symbol(result_set),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter_),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
   then_block.copy_to_operands(converter_.convert_expression_to_code(push_call));
@@ -844,7 +851,7 @@ void python_set::emit_filtered_extend(
     bool_type(),
     {build_symbol(sink),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
 
