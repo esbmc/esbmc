@@ -7772,8 +7772,8 @@ C++ change and no shared code.
 - GOTO (`format_width_argument_fail`): `_31=rust::esbmc::format::count(_13)`, `_34=size(_32, _33)`, `ASSIGN _43=_31`, `<u8 as
   Append>::append::<Size>(_40, _39, _41, _42, _43, _44)`, then the same call for `Text`; in `count`, `IF _2 == 0 THEN GOTO 1`, `ASSERT 0`
   (`Formatting argument out of range`), `1: ASSIGN _7=*count`, `ASSIGN _0=(unsigned short int)_7`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 (run pending), Z3 4.8.12 (run pending); 20 are pinned to
-  Bitwuzla. Unit tests: (run pending). Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3397/3397, Z3 4.8.12 3377/3377; 20 are pinned to
+  Bitwuzla. Unit tests: 1020/1020. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `f9a6e492a`, or the same rejection, for the fixtures that this PR does not add or change, but
   `print_count_*` and `print_derived_*`: `print!` now checks a count where its `Argument` is made, as core does.
 - `oracle/format_options.rs` compares `Append::append` with std's `format!` for widths and precisions from arguments: 26485504 comparisons agree.
