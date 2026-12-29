@@ -2968,7 +2968,7 @@ exprt function_call_expr::handle_tuple_method() const
   if (method_name == "count")
   {
     // sum(t.element_i == elem ? 1 : 0), built in IREP2 (V.3).
-    const type2tc result_type = migrate_type(long_long_int_type());
+    const type2tc result_type = long_long_int_type2();
     expr2tc elem2;
     migrate_expr(elem, elem2);
     expr2tc total = gen_zero(result_type);
@@ -2993,7 +2993,7 @@ exprt function_call_expr::handle_tuple_method() const
     throw std::runtime_error("tuple.index() on empty tuple");
 
   // Build "any matched" guard so we can assert the element is present (V.3).
-  const type2tc result_type = migrate_type(long_long_int_type());
+  const type2tc result_type = long_long_int_type2();
   expr2tc elem2;
   migrate_expr(elem, elem2);
   expr2tc any_match = gen_false_expr();
@@ -5149,8 +5149,7 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
         return asinh_zi;
       expr2tc asinh_zi2;
       migrate_expr(asinh_zi, asinh_zi2);
-      exprt neg_asinh =
-        migrate_expr_back(neg2tc(migrate_type(double_type()), asinh_zi2));
+      exprt neg_asinh = migrate_expr_back(neg2tc(double_type2(), asinh_zi2));
       fast_path = make_complex(half_pi, neg_asinh);
     }
     else

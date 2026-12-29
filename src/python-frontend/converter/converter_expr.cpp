@@ -92,8 +92,8 @@ static exprt build_runtime_list_len_expr(
   if (!is_pointer_type(base2->type))
     base2 = address_of2tc(base2->type, base2);
   expr2tc size_call = side_effect_function_call2tc(
-    migrate_type(size_type()), symbol_expr2tc(*size_func), {base2});
-  return migrate_expr_back(typecast2tc(migrate_type(int_type()), size_call));
+    size_type2(), symbol_expr2tc(*size_func), {base2});
+  return migrate_expr_back(typecast2tc(int_type2(), size_call));
 }
 
 /// Whether @p type is the list model behind at most two pointers.
@@ -1668,8 +1668,7 @@ std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
     base_expr, "count", result_type.components()[1].type());
   expr2tc count2;
   migrate_expr(count_member, count2);
-  exprt count_as_int =
-    migrate_expr_back(typecast2tc(migrate_type(int_type()), count2));
+  exprt count_as_int = migrate_expr_back(typecast2tc(int_type2(), count2));
 
   if (attr_name == "shape")
     return build_shape_tuple_expr(
@@ -3913,7 +3912,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         expr2tc count2;
         migrate_expr(count_member, count2);
         exprt count_as_int =
-          migrate_expr_back(typecast2tc(migrate_type(int_type()), count2));
+          migrate_expr_back(typecast2tc(int_type2(), count2));
 
         exprt col_count = from_integer(num_cols, int_type());
         if (attr_name == "size")
@@ -4569,7 +4568,7 @@ static bool is_literal_range_counter(
   const auto int_literal = [](const nlohmann::json &node) {
     return node.value("_type", "") == "Constant" &&
            node["value"].is_number_integer() &&
-           stored_exactly(node, migrate_type(double_type()));
+           stored_exactly(node, double_type2());
   };
   if (value.value("_type", "") != "Name")
     return false;
@@ -4611,7 +4610,7 @@ bool python_converter::has_only_exact_int_bindings(
   const std::string &name) const
 {
   const auto bindings = scope_numeric_bindings(name, 0, true);
-  const type2tc type = migrate_type(double_type());
+  const type2tc type = double_type2();
   const auto is_int = [](const auto &binding) { return binding.kind == "int"; };
   return std::any_of(bindings.begin(), bindings.end(), is_int) &&
          std::all_of(
@@ -4645,7 +4644,7 @@ void python_converter::reject_inexact_number_join(
   {
     const bool is_int = binding.kind == "int";
     if (
-      (is_int && !stored_exactly(binding.value, migrate_type(double_type())) &&
+      (is_int && !stored_exactly(binding.value, double_type2()) &&
        !is_literal_range_counter(binding.value, body)) ||
       (!is_int && !is_double && !stored_exactly(binding.value, type)))
       throw std::runtime_error(
