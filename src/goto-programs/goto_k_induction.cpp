@@ -2195,38 +2195,6 @@ bool entered_from_outside(
   return true;
 }
 
-/// Whether code outside the loop may read \p name on a path from an exit
-/// before assigning it whole.
-bool read_after_exit(
-  const goto_programt &program,
-  const loop_bodyt &loop,
-  const irep_idt &name)
-{
-  std::vector<goto_programt::const_targett> work = loop.body;
-  std::unordered_set<const instructiont *> seen;
-  for (const auto &it : work)
-    seen.insert(&*it);
-  while (!work.empty())
-  {
-    const goto_programt::const_targett it = work.back();
-    work.pop_back();
-    if (!loop.index.count(&*it))
-    {
-      std::vector<irep_idt> reads;
-      irep_idt assigned;
-      reads_and_assigns(*it, reads, assigned);
-      if (std::find(reads.begin(), reads.end(), name) != reads.end())
-        return true;
-      if (assigned == name)
-        continue;
-    }
-    for (const auto &next : successors_of(program, it))
-      if (seen.insert(&*next).second)
-        work.push_back(next);
-  }
-  return false;
-}
-
 /// Adds to \p excluded what a loop nested in the body assigns: it havocs that
 /// at its own head, unless check_var_name keeps it out of every havoc.
 void exclude_nested_loops(
@@ -2297,6 +2265,45 @@ std::vector<std::vector<bool>> must_assigned(
   return in;
 }
 
+/// Adds to \p excluded those of \p vars that code outside the loop may read on
+/// a path from an exit before assigning them whole.
+void exclude_read_after_exit(
+  const goto_programt &program,
+  const loop_bodyt &loop,
+  const std::unordered_map<irep_idt, size_t, irep_id_hash> &vars,
+  std::unordered_set<irep_idt, irep_id_hash> &excluded)
+{
+  std::unordered_map<const instructiont *, std::vector<bool>> assigned_since;
+  for (const auto &it : loop.body)
+    assigned_since.emplace(&*it, std::vector<bool>(vars.size(), false));
+  std::vector<goto_programt::const_targett> work = loop.body;
+  while (!work.empty())
+  {
+    const goto_programt::const_targett it = work.back();
+    work.pop_back();
+    std::vector<bool> out = assigned_since.at(&*it);
+    if (!loop.index.count(&*it))
+    {
+      std::vector<irep_idt> reads;
+      irep_idt assigned;
+      reads_and_assigns(*it, reads, assigned);
+      for (const irep_idt &name : reads)
+        if (const auto v = vars.find(name); v != vars.end() && !out[v->second])
+          excluded.insert(name);
+      if (const auto v = vars.find(assigned); v != vars.end())
+        out[v->second] = true;
+    }
+    for (const auto &next : successors_of(program, it))
+      if (
+        meet(
+          assigned_since
+            .try_emplace(&*next, std::vector<bool>(vars.size(), true))
+            .first->second,
+          out))
+        work.push_back(next);
+  }
+}
+
 /// See iterationt. Call it before any loop of \p function is transformed.
 iterationt iteration_of(const goto_functiont &function, const loopst &loop)
 {
@@ -2326,12 +2333,11 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
   }
   std::unordered_set<irep_idt, irep_id_hash> excluded;
   exclude_nested_loops(body, assigned, excluded);
+  exclude_read_after_exit(function.body, body, vars, excluded);
   const auto in = must_assigned(body, assigned, vars, entries);
 
   for (const auto &var : vars)
-    if (
-      !excluded.count(var.first) &&
-      !read_after_exit(function.body, body, var.first))
+    if (!excluded.count(var.first))
       iteration.reassigned.insert(var.first);
   for (size_t i = 0; i < size; ++i)
     for (const irep_idt &name : reads[i])
