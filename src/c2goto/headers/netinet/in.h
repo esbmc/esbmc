@@ -70,6 +70,12 @@ struct ip_mreq {
     struct in_addr imr_interface; // cppcheck-suppress unusedStructMember
 };
 
+/* <sys/types.h> defines these as macros on macOS. */
+#undef htonl
+#undef htons
+#undef ntohl
+#undef ntohs
+
 /* As in glibc, here as well as in <arpa/inet.h>. */
 uint32_t htonl(uint32_t hostlong);
 uint16_t htons(uint16_t hostshort);
