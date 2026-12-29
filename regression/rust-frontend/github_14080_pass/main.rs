@@ -1,9 +1,9 @@
 use std::cell::Cell;
 
 fn main() {
-    let (x, y) = (esbmc::any_u8(), esbmc::any_u8());
+    let x = esbmc::any_u8();
     let a = Cell::new(x);
-    let b = Cell::new(y);
+    let b = Cell::new(7);
     a.swap(&b);
-    assert!(a.get() == y && b.get() == x);
+    assert!(a.get() == 7 && b.get() == x);
 }

@@ -6181,7 +6181,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // `Cell::swap` compares references to two live cells: into different objects
     // they differ, unless the cells are zero-sized and the swap does nothing.
     fn cell_swap(&self) -> bool {
-        self.tcx.def_path_str(self.body.source.def_id()) == "std::cell::Cell::<T>::swap"
+        let def = self.body.source.def_id();
+        !def.is_local() && self.tcx.def_path_str(def) == "std::cell::Cell::<T>::swap"
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
