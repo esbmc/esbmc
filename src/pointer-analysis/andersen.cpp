@@ -1118,9 +1118,9 @@ void andersent::operator()(const goto_functionst &goto_functions)
   solve();
 
   // A call through a function pointer can only be lowered once that pointer's
-  // set is known, and binding its arguments can in turn grow other sets (and
-  // so reach further call targets).  Alternate until a round adds nothing;
-  // this terminates because each site binds a given callee at most once.
+  // set is known, and binding its arguments can in turn grow other sets.
+  // Alternate until a round adds nothing; this terminates because each site
+  // binds a given callee at most once.
   while (resolve_indirect_calls(goto_functions))
     solve();
 }

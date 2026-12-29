@@ -16,36 +16,25 @@
 
 /** Code for tracking "value sets" across assignments in ESBMC.
  *
- *  The values in a value set are /references/ to /objects/, and additional data
- *  about the reference itself. You can consider any level 1 renamed variable
- *  to be such an object; and a set of them can identify the set of things that
- *  a pointer points at.
+ *  The values in a value set are /references/ to /objects/, with additional
+ *  data about each reference. Any level 1 renamed variable is such an object,
+ *  so a set of them can say what a pointer points at.
  *
- *  The way ESBMC uses this is by keeping a mapping of (l1) pointer variables,
- *  and the set of data objects that they can point at. This mapping is then
- *  updated during the execution of the program, during which the assignments
- *  made are interpreted by the code in value_sett: pointer variable assignments
- *  are detected, their right hand sides interpreted to determine what objects
- *  may be referred to, and the mapping updated to show that the left hand side
- *  variable may point at those objects. Phi nodes are handled by merging the
- *  mappings of each pointer variable.
+ *  A value_sett maps each (l1) pointer variable to the set of data objects it
+ *  may point at. During symbolic execution every assignment is interpreted: the
+ *  objects its right hand side may refer to are recorded for the left hand side
+ *  variable. Phi nodes merge the mappings of each pointer variable.
  *
- *  As well as keeping track of pointer variables and the set of things they can
- *  point at during symbolic execution, a static analysis also uses value_sett
- *  to track pointer variable assignments. This is on an even more abstract
- *  level, to compute a points-to analysis of all the code under test.
- *  That is, the outcome is a set of what all (l0) variables /might/ point at,
- *  This is done using exactly the same mapping/interpretation code, as well
- *  as logic (elsewhere) for computing a fixedpoint, and some black magic that
- *  attempts to statically track dynamically allocated memory.
+ *  A static analysis also uses value_sett, to compute what all (l0) variables
+ *  /might/ point at in the code under test. It uses the same mapping and
+ *  interpretation code, plus a fixedpoint computation (elsewhere) and some
+ *  black magic that attempts to track dynamically allocated memory statically.
  *
- *  The only data element stored is a map from l1 variable names (as strings)
- *  to a record of what objects are stored. Data objects are numbered, with the
- *  mapping for that stored in the thread-local static
- *  value_sett::object_numbering. The
- *  primary interfaces to the value_sett object itself are the 'assign' method
- *  (for interpreting a variable assignment) and the get_value_set method, that
- *  takes a variable and returns the set of things it might point at.
+ *  The main data element is the map 'values', from l1 variable names to
+ *  records of the objects they may point at. Data objects are numbered through
+ *  the thread-local static value_sett::object_numbering. The primary interfaces
+ *  are 'assign', which interprets an assignment, and 'get_value_set', which
+ *  returns the set of things an expression might point at.
  */
 
 /* Index of, and bytes spanned by, the leading component of a value-set suffix
@@ -64,7 +53,6 @@ typedef hash_numbering<unsigned, std::hash<unsigned>> object_number_numberingt;
 class value_sett
 {
 public:
-  /** Primary constructor. Does approximately nothing non-standard. */
   explicit value_sett(const namespacet &_ns)
     : location_number(0),
       ns(_ns),
@@ -100,16 +88,10 @@ public:
   /** A type for a set of expressions */
   typedef std::set<expr2tc> expr_sett;
 
-  /** Record for an object reference. Any reference to an object is stored as
-   *  an objectt, as a map element in an object_mapt. The actual object that
-   *  this refers to is determined by the /key/ of this objectt in the
-   *  object_mapt map.
-   *
-   *  This class itself just stores additional information about that reference:
-   *  how far into the object does the pointer reference point, if there's an
-   *  offset. Alternately, if the offset is not known, due to nondeterminism or
-   *  otherwise, then this records that the offset can't be determined
-   *  statically and must be evaluated at solver time. */
+  /** What is known about one reference to an object, stored in an object_mapt
+   *  under the number of that object: how far into the object the reference
+   *  points or, if that can't be determined statically and must be evaluated at
+   *  solver time, its alignment. */
   class objectt
   {
   public:
@@ -143,15 +125,12 @@ public:
     /** Record of the explicit offset into the object. Only valid when
      *  offset_is_set is true. */
     BigInt offset;
-    /** Whether or not the offset field of this objectt is valid; if this is
-     *  true, then the reference has a fixed offset into the object, the value
-     *  of which is in the offset field. If not, then the offset isn't
-     *  statically known, and must be handled at solver time. */
+    /** Whether the reference has a fixed offset into the object, held in the
+     *  offset field. If not, the offset isn't statically known and must be
+     *  handled at solver time. */
     bool offset_is_set;
-    /** Least alignment of the offset. When offset_is_set is false, we state
-     *  what we think the alignment of this pointer is. This becomes massively
-     *  useful if we point at an array, but can know that the pointer is aligned
-     *  to the array element edges.
+    /** When offset_is_set is false, the alignment the offset is known to have,
+     *  e.g. that a pointer into an array is aligned to the element edges.
      *  Units are bytes. Zero means N/A. */
     unsigned int offset_alignment;
     /** The bytes [member_begin, member_end) of the object, an array member
@@ -176,15 +155,11 @@ public:
     }
   };
 
-  /** Datatype for a value set: stores a mapping between some integers and
-   *  additional reference data in an objectt object. The integers are indexes
-   *  into value_sett::object_numbering, which identifies the l1 variable
-   *  being referred to. */
+  /** A value set: maps the number of each object referred to, an index into
+   *  value_sett::object_numbering, to the data about that reference. */
   typedef std::unordered_map<unsigned, objectt> object_mapt;
   class object_map_dt
   {
-    // If you said this class looks pretty map like, it's because it used to be
-    // a subclass of std::map, which was far too funky for me, thanks.
   public:
     ~object_map_dt()
     {
@@ -242,29 +217,22 @@ public:
     object_mapt themap;
   };
 
-  /** Record for a particular value set: stores the identity of the variable
-   *  that points at this set of objects, and the objects themselves (with
-   *  associated offset data).
+  /** The value set of one variable: its identity, and the objects it may point
+   *  at with their offset data.
    *
-   *  The canonical name of this entry, stored in value_set::values, is the
-   *  'identifier' field concatonated with the 'suffix' field (see docs for
-   *  suffix).
+   *  Stored in value_sett::values under the 'identifier' field concatenated
+   *  with the 'suffix' field.
    */
   struct entryt
   {
-    /** The map of objects -> their offset data. Any key/value pair in this
-     *  map represents a object/offset-data (respectively) that this variable
-     *  can point at. */
+    /** The objects this variable can point at, with their offset data. */
     object_mapt object_map;
     /** The L1 name of the pointer variable that's doing the pointing. */
     std::string identifier;
-    /** Additional suffix data -- an L1 variable might actually contain several
-     *  pointers. For example, an array of pointer, or a struct with multiple
-     *  pointer members. This suffix uniquely distinguishes which pointer
-     *  variable (within the l1 variable) this record is for. As an example,
-     *  it might read '.ptr' to identify the ptr field of a struct. It might
-     *  also be '[]' if this is the value set of an array of pointers: we don't
-     *  track each individual element, only the array of them. */
+    /** Says which pointer within the L1 variable this record is for, as an
+     *  array or struct may contain several: e.g. '.ptr' for the ptr field of a
+     *  struct, or '[]' for an array of pointers, whose elements are not tracked
+     *  individually. */
     std::string suffix;
 
     entryt() = default;
@@ -274,9 +242,8 @@ public:
     {
     }
 
-    /* Value equality so the persistent map can be structurally diffed
-     * (immer::diff). Only invoked on entries the diff cannot skip by
-     * pointer identity, i.e. the divergent leaves. */
+    /* Lets immer::diff compare entries of the persistent map. Only invoked on
+     * those it cannot skip by pointer identity, i.e. the divergent leaves. */
     bool operator==(const entryt &e) const
     {
       return identifier == e.identifier && suffix == e.suffix &&
@@ -296,15 +263,12 @@ public:
    *  the same pattern level1 renaming and guard_seq use. */
   typedef persistent_map<irep_idt, entryt, irep_id_hash> valuest;
 
-  /** Get the natural alignment unit of a reference to e. I don't know a more
-   *  appropriate term, but if we were to have an offset into e, then what is
-   *  the greatest alignment guarentee that would make sense? i.e., an offset
-   *  of 404 into an array of integers gives an alignment guarentee of 4 bytes,
-   *  not 404.
+  /** The greatest alignment, in bytes, that an offset into e is assumed to
+   *  guarantee: e.g. an offset of 404 into an array of 4-byte integers
+   *  guarantees 4 bytes, not 404.
    *
    *  For arrays, this is the element size, or 1 if the elements have no size.
-   *  For structs, I imagine it's the machine word size (?). Depends on padding.
-   *  For integers / other things, it's the machine / word size (?).
+   *  For anything else it is 8.
    */
   inline unsigned int get_natural_alignment(const expr2tc &e) const
   {
@@ -338,36 +302,31 @@ public:
       return nat_align;
     }
 
-    // What's the least alignment available?
+    // Find the largest power of two, up to 8, that divides the offset.
     unsigned int max_align = 8;
     do
     {
-      // Repeatedly decrease the word size by powers of two, and test to see
-      // whether the offset meets that alignment. This will always succeed
-      // and exit the loop when the alignment reaches 1.
+      // Always exits when the alignment reaches 1.
       if ((m % max_align) == 0)
         return max_align;
       max_align /= 2;
     } while (true);
   }
 
-  /** Convert an object map element to an expression. Formulates either an
-   *  object_descriptor irep, or unknown / invalid expr's as appropriate. */
+  /** Convert an object map element to an object_descriptor2t, or to the
+   *  unknown / invalid expression it stands for. */
   expr2tc
   to_expr(object_mapt::const_iterator it, bool name_array_member = false) const;
 
-  /** Insert an object record element into an object map.
-   *  @param dest The map to insert this record into.
-   *  @param it Iterator of existing object record to insert into dest. */
+  /** Insert the record \p it into \p dest, unless \p dest already has one for
+   *  the same object. */
   void set(object_mapt &dest, object_mapt::const_iterator it) const
   {
     // Fetch/insert iterator
     std::pair<object_mapt::iterator, bool> res =
       dest.insert(object_mapt::value_type(it->first, it->second));
 
-    // An entry already present for this object number is left untouched:
-    // the assignment below runs only for freshly inserted elements, where
-    // it is a no-op.
+    // Only freshly inserted elements get here, where this is a no-op.
     if (res.second)
       res.first->second = it->second;
   }
@@ -382,22 +341,16 @@ public:
     return insert(dest, object_numbering.number(src), objectt(true, offset));
   }
 
-  /** Insert an object record into the given object map. This method has
-   *  various overloaded instances, that all descend to this particular method.
-   *  The essential elements are a) an object map, b) an l1 data object or
-   *  the index number (in value_sett::object_numbering) that identifies
-   *  it, and c) the offset data for this record.
-   *
-   *  Rather than just adding this pointer record to the object map, this
-   *  method attempts to merge the data in. That is, if the variable might
-   *  already point at the same object, attempt to merge the two offset
-   *  records. If that fails, then record the offset as being nondeterministic,
-   *  and let the SMT solver work it out.
+  /** Insert an object record into an object map; the other overloads all end up
+   *  here. If the map already has a record for the same object with a different
+   *  offset, the merged offset becomes nondeterministic, with the smaller of
+   *  the two alignments, for the SMT solver to work out.
    *
    *  @param dest The object map to insert this record into.
-   *  @param n The identifier for the object being referrred to, as indexed by
-   *         the value_set::object_numbering mapping.
+   *  @param n The number of the object being referred to, in
+   *         value_sett::object_numbering.
    *  @param object The offset data for the pointer record being inserted.
+   *  @return True when dest has been modified.
    */
   bool insert(object_mapt &dest, unsigned n, const objectt &object) const
   {
@@ -445,15 +398,14 @@ public:
         return member_lost || !(old.offset_alignment == oldalign);
       }
 
-      // Old offset unset; new offset set. Compute the alignment of the
-      // new object's offset, and take the minimum of that and the old
-      // alignment.
+      // Old offset unset; new offset set. Take the minimum of the old alignment
+      // and that of the new offset.
       unsigned int new_alignment = offset2align(expr_obj, object.offset);
       old.offset_alignment = std::min(old.offset_alignment, new_alignment);
       return member_lost || !(old.offset_alignment == oldalign);
     }
 
-    // Old offset alignment is set; new isn't.
+    // Old offset is set; new isn't.
     unsigned int old_align = offset2align(expr_obj, old.offset);
     old.offset_alignment = std::min(old_align, object.offset_alignment);
     old.offset_is_set = false;
@@ -466,7 +418,7 @@ public:
     return insert(dest, object_numbering.number(expr), object);
   }
 
-  /** Remove the given pointer value set from the map.
+  /** Remove a value set, unless carry() has marked it.
    *  @param name The name of the variable, including suffix, to erase.
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
@@ -504,26 +456,19 @@ public:
   void
   carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
-  /** Get the set of things that an expression might point at. Interprets the
-   *  given expression, making note of all the pointer variables used by it,
-   *  and create a value set of what this expression points at. For example,
-   *  the expression:
-   *    (foo + 2)
-   *  would return the set of all the things 'foo' points at, with the offset
-   *  records updated to reflect the offset added by the expression. (Although
-   *  not for records where the offset is nondeterministic.
+  /** Get the set of things that the value of an expression might point at. For
+   *  example, `foo + 2` gives everything 'foo' points at, with each known
+   *  offset adjusted by the addition (nondeterministic ones stay so), and
+   *  `nondet_bool() ? foo : bar` gives everything foo and bar point at.
    *
-   *  To be clear: the value set returned reflects the values that the entire
-   *  expression may evaluate to. That means if you have
-   *    ((nondet_bool()) ? foo : bar)
-   *  then you'll get everything both foo and bar point at.
-   *
-   *  This method also looks up values through dereferences and addresses-of.
+   *  Also looks through dereferences and address-of operators.
    *
    *  @param expr The expression to evaluate and determine the set of values
    *         it points to.
    *  @param dest A list to store pointed-at object expressions into.
-   *  */
+   *  @param name_array_member Whether to name the array member a pointer with
+   *         an unknown offset stays in, instead of the whole object.
+   */
   void get_value_set(
     const expr2tc &expr,
     value_setst::valuest &dest,
@@ -554,9 +499,7 @@ public:
   }
 
   /** The map key is `identifier + suffix`. The suffix is empty on the
-   *  overwhelming majority of calls, so avoid building the
-   *  concatenated temporary in that case and key directly off the
-   *  identifier. */
+   *  overwhelming majority of calls, so skip the concatenation then. */
   static irep_idt entry_key(const entryt &e)
   {
     if (e.suffix.empty())
@@ -565,8 +508,7 @@ public:
   }
 
   /** Ensure a record exists for the given entry, without changing an
-   *  existing one. The persistent map's values are immutable, so a mutation
-   *  is a read-modify-set via update_object_map(). */
+   *  existing one. */
   void touch_entry(const entryt &e)
   {
     irep_idt key = entry_key(e);
@@ -589,9 +531,7 @@ public:
       values.set(key, std::move(fresh));
       return true;
     }
-    // Rebuild the record from its keys only — the old object_map is either
-    // superseded (overwrite) or unioned into a fresh copy (merge), so copying
-    // it off `cur` would be wasted.
+    // Don't copy the old object_map off `cur` unless it is merged into.
     entryt upd(cur->identifier, cur->suffix);
     if (merge || carried.count(id2string(key)))
     {
@@ -609,9 +549,8 @@ public:
     return true;
   }
 
-  /** Compose the `identifier + suffix` map key into a single pre-sized
-   *  buffer, avoiding the temporary that `id2string(id) + suffix` allocates
-   *  for the (less common) array/struct-member pointer case. */
+  /** `identifier + suffix`, built in a single pre-sized buffer to avoid a
+   *  temporary. */
   static std::string
   concat_key(const std::string &id, const std::string &suffix)
   {
@@ -629,25 +568,21 @@ public:
       add_var(var);
   }
 
-  /** Dump the value set's textual representation to the given iostream.
-   *  @param out Output stream to write the textual representation too. */
+  /** Write the value set's textual representation to \p out. */
   void output(std::ostream &out) const;
 
-  /** Write a textual representation of the value set to stderr. */
+  /** Log a textual representation of the value set, for debugging. */
   void dump() const;
 
-  /** Join the two given object maps. Takes all the pointer records from src
-   *  and stores them into the dest object map.
-   *  @param dest Destination object map to join records into.
-   *  @param src Object map to merge into dest.
+  /** Merge all the pointer records in src into dest.
    *  @return True when dest has been modified. */
   bool make_union(object_mapt &dest, const object_mapt &src) const;
 
-  /** Given another value set tracking object's storage, read all value set
-   *  records out and merge them into this object's.
+  /** Merge the given value sets into this object's.
    *  @param new_values Stored set of value sets to merge into this object.
-   *  @param keepnew If true, add new pointer records in new_values into this
-   *         object's tracking map; if not, discard them.
+   *  @param keepnew If true, also add the entries this object has no record
+   *         for; otherwise only those of dynamic objects and return values are
+   *         added.
    *  @return True if a modification occurs. */
   bool make_union(const valuest &new_values, bool keepnew = false);
 
@@ -656,9 +591,8 @@ public:
     return make_union(new_values.values, keepnew);
   }
 
-  /** When using value_sett for static analysis, takes a code statement and
-   *  sends any assignments contained within to the assign method.
-   *  @param code The statement to interpret. */
+  /** Interpret a code statement during static analysis, sending any assignment
+   *  in it to the assign method. */
   void apply_code(const expr2tc &code);
 
   /** Interpret an assignment, and update value sets to reflect it.
@@ -680,64 +614,39 @@ public:
     const type2tc &lhs_type,
     bool add_to_sets);
 
-  /** Interpret a function call during static analysis. Looks up the given
-   *  function, and simulates the assignment of all the arguments to the
-   *  argument variables in the target function (for pointer tracking).
-   *  @param function Symbol of the function to bind arguments into.
-   *  @param arguments Vector of argument expressions, will have their pointer
-   *         tracking values merged into the corresponding argument variables
-   *         in the target function. */
+  /** Interpret a function call during static analysis: assign the arguments to
+   *  the parameters of the target function.
+   *  @param symbol Symbol of the function to bind arguments into.
+   *  @param arguments Argument expressions, whose value sets are merged into
+   *         those of the corresponding parameters. */
   void do_function_call(
     const symbolt &symbol,
     const std::vector<expr2tc> &arguments);
 
-  /** During static analysis, simulate the return values assignment to the
-   *  given lhs at the end of the function execution.
+  /** During static analysis, assign the return value to the given lhs at the
+   *  end of the function execution.
    *  @param lhs Variable to take the (pointer) values of the returned value. */
   void do_end_function(const expr2tc &lhs);
 
-  /** Determine the set of variables that expr refers to. The difference between
-   *  this and get_value_set, is that this accumulates the set of variables
-   *  /used/ in the expression, not the values they might point at. The primary
-   *  use is, when one uses the address-of operator, and the operand may be
-   *  a set of things, determine that set of things. An example:
+  /** Determine the set of objects that an l-value refers to. Unlike
+   *  get_value_set, this gives the objects /designated/ by the expression, not
+   *  those its value might point at. Its primary use is the operand of an
+   *  address-of operator. For example, in
    *    baz = &a->foo.bar[0]
-   *  What does baz point at? It depends on what a points at, and a series of
-   *  other expressions that must be interpreted. This method performs said
-   *  interpretation, storing the results in a value set.
+   *  what baz points at depends on what a points at, and on the member and
+   *  index expressions applied to it.
    *
    *  @param expr The expression to evaluate the reference set for.
    *  @param dest The expression list to store the results into.
    */
   void get_reference_set(const expr2tc &expr, value_setst::valuest &dest) const;
 
-  /** "Internal" get_value_set method. Just the same as the other get_value_set
-   *  method, but collects into an object_mapt instead of a list of exprs.
+  /** As the other get_value_set, but collects into an object_mapt instead of a
+   *  list of exprs.
    *  @param expr The expression to evaluate the value set of.
    *  @param dest Destination value set object map to store the result into. */
   void get_value_set(const expr2tc &expr, object_mapt &dest) const;
 
-  /** Recursive body of get_value_set.
-   *  @param expr Expression to interpret and fetch value set for
-   *  @param dest Destination object map to store pointed-at records in.
-   *  @param suffix Cumulative suffix to attach to referred-to variables. See
-   *         the documentation on @ref entryt for what the suffix means. As
-   *         higher level expressions determine the suffix that a variable name
-   *         gets, this must be passed down from higher levels (through this
-   *         parameter).
-   *  @param original_type Type of the top level expression. If any part of the
-   *         interpreted expression isn't recognized, then an unknown2t expr is
-   *         put in the value tracking set to represent the fact that
-   *         interpretation failed, and it might point at something crazy.
-   *  @param under_deref If true, treat the expression as occuring under a
-   *         dereference operation. Otherwise treat it at free-standing.
-   *         This only affects how constants are interpreted: if enabled, the
-   *         expression 0 becomes a null_object2t reference in the value-set,
-   *         while other constants are invalid2t/unknown2t; when disabled,
-   *         constant expressions generate no references, except that a member
-   *         of a constant aggregate is still selected, since navigating to it
-   *         inserts nothing by itself.
-   */
   /// Stop an operand whose set is only `unknown`, or only what an integer
   /// constant gets, from vetoing the other's; `unknown` moves into @p dest.
   /// See docs/design/pointer-integer-provenance.md.
@@ -747,10 +656,25 @@ public:
     object_mapt &dest) const;
 
   /** The entry point for the recursive value-set walk: memoises, then calls
-   *  get_value_set_rec. Call this rather than the recursion itself -- a
-   *  propagated multi-dimensional array reaches here as a DAG, and walking it
-   *  unmemoised costs paths exponential in the number of stores it carries.
-   *  The recursion is private so that cannot be bypassed. */
+   *  get_value_set_rec. That one is private so that the memo cannot be
+   *  bypassed: a propagated multi-dimensional array reaches here as a DAG, and
+   *  walking it unmemoised costs paths exponential in the number of stores it
+   *  carries.
+   *  @param expr Expression to interpret and fetch value set for
+   *  @param dest Destination object map to store pointed-at records in.
+   *  @param suffix Suffix to attach to referred-to variables, accumulated from
+   *         the higher level expressions. See @ref entryt for what it means.
+   *  @param original_type Type of the top level expression, given to the
+   *         unknown2t inserted for any part that isn't recognized.
+   *  @param under_deref If true, treat the expression as occurring under a
+   *         dereference operation. Otherwise treat it as free-standing.
+   *         This only affects how constants are interpreted: if enabled, the
+   *         expression 0 becomes a null_object2t reference in the value-set,
+   *         while other constants are invalid2t/unknown2t; when disabled,
+   *         constant expressions generate no references, except that a member
+   *         of a constant aggregate is still selected, since navigating to it
+   *         inserts nothing by itself.
+   */
   void get_value_set_rec_cached(
     const expr2tc &expr,
     object_mapt &dest,
@@ -784,22 +708,19 @@ private:
     const BigInt &element_size);
 
   /** What one get_value_set_rec_cached query contributed, keyed by its
-   * arguments. Shared subexpressions make a value query a DAG walk, so without
-   * this the walk costs paths exponential in the number of stores a propagated
-   * array carries. The key's expr and type are held alongside the result so a
-   * freed node's address cannot be recycled into a false hit. */
+   *  arguments. The key's expr and type are held alongside the result so a
+   *  freed node's address cannot be recycled into a false hit. */
   using rec_cache_keyt =
     std::tuple<const expr2t *, std::string, const type2t *, bool>;
   using rec_cachet =
     std::map<rec_cache_keyt, std::tuple<expr2tc, type2tc, object_mapt>>;
 
   /** Owned by the outermost get_value_set_rec_cached call, and null outside
-   * one, so nothing is carried across queries that `values` may have changed
+   *  one, so nothing is carried across queries that `values` may have changed
    *  between. */
   mutable rec_cachet *rec_cache = nullptr;
 
-  /** One step of the walk. Its own recursive calls go through
-   *  get_value_set_rec_cached, which is what makes the memo effective. */
+  /** One step of the walk; it recurses through get_value_set_rec_cached. */
   void get_value_set_rec(
     const expr2tc &expr,
     object_mapt &dest,
@@ -883,38 +804,31 @@ protected:
     const std::string &suffix,
     const type2tc &original_type) const;
 
-  // Like get_value_set_rec, but dedicated to walking through the ireps that
-  // are produced by pointer deref byte stitching
+  // As get_value_set_rec, for the ireps that pointer deref byte stitching
+  // produces.
   void get_byte_stitching_value_set(
     const expr2tc &expr,
     object_mapt &dest,
     const std::string &suffix,
     const type2tc &original_type) const;
 
-  /** Internal get_reference_set method. Just the same as the other
-   *  get_reference_set method, but collects into an object_mapt instead of a
-   *  list of exprs.
-   *  @param expr The expression to evaluate the reference set of.
-   *  @param dest Destination value set object map to store results into. */
+  /** As the other get_reference_set, but collects into an object_mapt instead
+   *  of a list of exprs. */
   void get_reference_set(const expr2tc &expr, object_mapt &dest) const
   {
     get_reference_set_rec(expr, dest);
   }
 
-  /** Recursive implementation of get_reference_set.
-   *  @param expr The (portion of the) expression we're evaluating the reference
-   *         set of.
-   *  @param dest Destination value set map to store results into. */
+  /** Recursive implementation of get_reference_set. */
   void get_reference_set_rec(const expr2tc &expr, object_mapt &dest) const;
 
-  /** Recursive assign method implementation -- descends through the left hand
-   *  side looking for symbols to assign values to.
+  /** Recursive implementation of assign: descends through the left hand side
+   *  looking for symbols to assign values to.
    *  @param lhs Left hand side expression that we're assigning value sets
    *         to.
-   *  @param values_rhs The value set of the right hand side of the assignment,
-   *         i.e. all the things the rhs points at.
-   *  @param suffix Accumulated suffix of the lhs up to this point. See docs for
-   *         @ref entryt and @get_value_set_rec_cached.
+   *  @param values_rhs All the things the right hand side points at.
+   *  @param suffix Accumulated suffix of the lhs up to this point. See @ref
+   *         entryt.
    *  @param add_to_sets See @ref assign. */
   void assign_rec(
     const expr2tc &lhs,
@@ -922,18 +836,14 @@ protected:
     const std::string &suffix,
     bool add_to_sets);
 
-  /** Mark dynamic objects as (possibly) deallocated, and thus invalid.
-   *  Something to do with the black magic that allows the static analysis to
-   *  deal with dynamically allocated memory.
-   *  @param op Operand evaluating to the pointer to free. */
+  /** Mark the dynamic objects that pointer \p op may point at as possibly
+   *  deallocated. Part of the static analysis' tracking of dynamically
+   *  allocated memory. */
   void do_free(const expr2tc &op);
 
-  /** Attempt to extract the member of an expression statically. If it's a
-   *  chain of with's, or a constant struct, then pick out the actual expression
-   *  value of the given struct component. If not, just formulate a member2t
-   *  expression.
-   *  @param src Structure type'd expr to extract a member from.
-   *  @param component_name Name of the component to extract from src. */
+  /** The value of member \p component_name of \p src, which has struct or union
+   *  type: picked out of a chain of with's or a constant if possible, otherwise
+   *  a member2t. Nil if the member cannot be determined. */
   expr2tc make_member(const expr2tc &src, const irep_idt &component_name);
 
   static void obj_numbering_ref(unsigned int num);
@@ -945,21 +855,18 @@ public:
   /** Location number of the instruction this value set is attached to;
    *  used to identify allocation sites for dynamic objects. */
   unsigned location_number;
-  /** Object to assign numbers to objects -- i.e., the numbers in the map of
-   *  a @ref object_mapt.
+  /** Assigns the numbers that identify objects in an @ref object_mapt.
    *
    *  thread_local so concurrent symex threads (--k-induction-parallel)
-   *  don't race on the same hash_numbering. Numbers only need to be
-   *  consistent within a single goto_symex state's lifetime, and each
-   *  symex thread owns its own state. */
+   *  don't race on it. Numbers only need to be consistent within a single
+   *  goto_symex state's lifetime, and each symex thread owns its own state. */
   static thread_local object_numberingt object_numbering;
 
   /** Keys of the entries carry() has marked. */
   static thread_local std::unordered_set<std::string> carried;
   static thread_local object_number_numberingt obj_numbering_refset;
 
-  /** Storage for all the value sets for all the variables in the program. See
-   *  @ref entryt for the format of the string used as an index. */
+  /** The value sets of all variables. See @ref entryt for the keys. */
   valuest values;
 
   /** Namespace for looking up types against. */
