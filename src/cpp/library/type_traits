@@ -595,7 +595,7 @@ struct is_object
 
 // [meta.trans.sign]: char, the wide characters and enumerations map to the
 // integer of the smallest rank that has their size.
-template <size_t N>
+template <size_t _Np>
 struct __integer_of_size;
 template <>
 struct __integer_of_size<1>
