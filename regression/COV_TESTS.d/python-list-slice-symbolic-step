@@ -10,3 +10,4 @@ regression/python/list_slice_symbolic_step_nested_fail
 regression/python/list_slice_symbolic_step_mixed_fail
 regression/python/github_10467_param
 regression/python/github_10467_list_nondet_step
+regression/python/github_10467_list_nondet_step_fail
