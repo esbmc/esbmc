@@ -553,7 +553,19 @@ ssize_t write(int fd, const void *buf, size_t count)
 __ESBMC_HIDE:;
   // For valid file descriptors, always succeed
   if (fd >= 0 && buf != NULL)
+  {
+    // All count bytes are read; as in fwrite, the first and the last suffice.
+    if (count > 0)
+    {
+      // A larger count would wrap p + count - 1 back into the object.
+      __ESBMC_assert(
+        count <= PTRDIFF_MAX, "write: count exceeds the size of any object");
+      const unsigned char *p = buf;
+      (void)p[0];
+      (void)p[count - 1];
+    }
     return count; // success case - write all requested bytes
+  }
   else
     return -1; // error case for invalid parameters
 }

@@ -570,6 +570,7 @@ void goto_symext::symex_assign(
   replace_dynamic_allocation(rhs);
 
   replace_races_check(lhs);
+  replace_races_check(rhs);
   simplify_python_builtins(rhs);
 
   // If rhs is a printf expression, handle it specially
