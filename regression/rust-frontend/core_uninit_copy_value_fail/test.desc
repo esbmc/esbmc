@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: unsafe \{ to\[1\]\.assume_init\(\) \} != 200$
+^VERIFICATION FAILED$
