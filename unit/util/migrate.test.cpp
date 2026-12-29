@@ -31,7 +31,10 @@
 #include <util/lang/exception_specification.h>
 #include <util/lang/python_types.h>
 #include <util/arith/arith_tools.h>
+#include <cfloat>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace
@@ -198,6 +201,29 @@ TEST_CASE("the native integer constants are the migrated ones", "[migrate]")
   config.ansi_c.set_data_model(configt::ILP32);
   config.ansi_c.char_is_unsigned = true;
   require_same_integer_constants();
+}
+
+TEST_CASE("the native zeros and doubles are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.use_fixed_for_float = false;
+
+  const typet str =
+    array_typet(char_type(), from_integer(BigInt(0), size_type()));
+  for (const typet &type :
+       {bool_type(),
+        int_type(),
+        size_type(),
+        long_long_int_type(),
+        double_type(),
+        typet(pointer_typet(char_type())),
+        str})
+    require_same_constant(gen_zero(migrate_type(type)), gen_zero(type));
+
+  for (const double value : {0.0, -0.0, 0.1, -2.5, DBL_MAX, 5e-324, HUGE_VAL})
+    require_same_constant(
+      from_double(value, double_type2()), from_double(value, double_type()));
 }
 
 TEST_CASE("migrate type round-trips for composite kinds", "[migrate]")

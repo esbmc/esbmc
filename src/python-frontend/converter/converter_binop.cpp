@@ -4099,9 +4099,10 @@ void python_converter::guard_untyped_str_concat(
   const exprt &other = lhs_untyped ? rhs : lhs;
   if (!value.is_symbol() || get_python_type_category(other.type()) != "string")
     return;
-  expr2tc value2, str2;
+  expr2tc value2;
   migrate_expr(value, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const expr2tc str2 =
+    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
   emit_guarded_raise(
     migrate_expr_back(not2tc(isinstance2tc(value2, str2))),
     "TypeError",
@@ -4835,8 +4836,7 @@ exprt python_converter::refuse_rounded_int_power(
     element,
     "int_pow",
     [this, largest](const expr2tc &value, const locationt &loc) {
-      expr2tc limit;
-      migrate_expr(from_double(largest, double_type()), limit);
+      const expr2tc limit = from_double(largest, double_type2());
       const exprt exact =
         migrate_expr_back(lessthanequal2tc(abs2tc(value->type, value), limit));
       code_assertt check(exact);
