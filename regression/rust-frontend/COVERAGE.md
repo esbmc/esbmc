@@ -7546,3 +7546,31 @@ strings makes. No irep2 extension, no FFI change, no C++ change and no shared co
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
 - Next run: bound the copy loop by the size of the object when a length is symbolic, so that strings held in a `Vec` get a verdict.
+
+## `dbg!` increment
+
+Named next by an earlier increment. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 26): those in the matrix row. Removed: `unsupported_print_dbg`, which now verifies as `dbg_value_*`. `unsupported_print_dyn`
+  lowered too, as its `&dyn Debug` is cast from one type: it became `print_dyn_variable_*` and now casts from either of two types.
+- GOTO (`dbg_user_debug_fail`), where `_16`-`_18` and `_22` are `P * *`: `ASSIGN _19=&tmp`, `ASSIGN _18=&_19`, `ASSIGN _15=&_16`,
+  `ASSIGN args={ .0=_15 }`, `ASSIGN _22=&(*_32)`, `FUNCTION_CALL: _35=format::debug::<&&P, Vec<u8>>(_39, _38, _40, _41)`, whose flags
+  `_40=1619001376` hold the `#`, `IF _42 == 0 THEN GOTO 5` on its result; then `1: ASSIGN p=tmp`.
+- Rust fixtures, `scripts/ci/rust_regressions.sh` (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3292/3292, Z3 4.8.12 3273/3273; 20 are pinned to
+  Bitwuzla, and `unsupported_dbg_async`, added during that run, passed under it afterwards. A review then found that a parameter assigned once passed for a temporary (`count_uses`), which no program reaches. With that
+  fixed, the 27 new or changed ones ran again under both, and the driver writes the same MIR for the others. Unit tests: 1013/1013. Built with LLVM 18.1.3.
+- The driver writes the same MIR, or the same rejection, as master `964de7b23` for the 3266 fixtures that this PR does not add or change.
+- Native oracle: 21/22 agree, with the counterexamples of either solver. The other, `dbg_uninit_fail`, does not panic; Miri
+  (nightly-2026-05-01) reports it and accepts `dbg_uninit_pass`.
+- Kani 0.69.0 (`unwind(20)`, 100 s): 13/22 agree. It does not support the write to stderr of std's `dbg!`, so `run_oracle.py` defines
+  the macro through `eprintln!`. 7 time out (`dbg_derived_*`, `dbg_generic_*`, `dbg_move_*`, `dbg_empty_pass`), `dbg_error_fail` fails the same
+  check at a line of the library, and it does not check `dbg_uninit_fail`. None contradicts ESBMC.
+- Mutation (both solvers): each of 6 mutants fails a fixture: no rewrite; the generic argument kept; the first element of the tuple taken for
+  each; an argument with two traits rewritten; every value taken to format silently; no read in a crate with `unsafe` code.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none uses `dbg!`, and the driver writes the same
+  MIR as master for all: 352 (43.5%) lower, the frontend rejects 24 (3.0%) and rustc 433 (53.5%).
+- The rejected ones by first diagnostic: transmute in the crate 5, call 5, `unsafe` call 2, local type 2, pointer to an `extern` function 2,
+  argument of an `extern` function 2, `fn` pointer comparison 2, constant 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: a precision and floats in `format!` (esbmc#13627).
