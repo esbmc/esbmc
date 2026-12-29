@@ -698,10 +698,13 @@ when one of those variables is an array or a pointer.
 `--abstract-nonlinear-step` runs each inductive step first with every product,
 quotient and remainder of two non-constant integers as an uninterpreted
 function: equal operands give equal results, and nothing else is known. A proof
-of that step holds for the program. Otherwise ESBMC runs the step again with
-exact arithmetic, as it always does for the base case and the forward
-condition. It helps when a claim needs only that equal factors have equal
-products, and costs a second solver call when the claim needs more. It has no
+of that step holds for the program. If there is none and a quotient or remainder
+was replaced, ESBMC runs the step again with exact arithmetic. If only products
+were replaced, it moves on to the next bound, because a step over exact products
+can take the solver longer than unrolling the loop. The base case and the
+forward condition are always exact. The option helps when a claim needs only
+that equal factors have equal products, and can lose a proof by induction that
+needs more, such as `1 * b == b`. It has no
 effect with `--termination`, `--multi-property`, `--bidirectional`,
 `--show-cex` or `--k-induction-parallel`
 ([#13763](https://github.com/esbmc/esbmc/issues/13763)).

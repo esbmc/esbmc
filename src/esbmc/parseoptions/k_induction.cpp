@@ -1005,15 +1005,16 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
     bmc.loop_invariants = reachable_state_invariants;
     const smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
     options.set_option("abstract-nonlinear", false);
-    return std::make_pair(res, bmc.abstracted_nonlinear.load());
+    return std::make_pair(res, bmc.abstracted_division.load());
   };
 
   log_progress("Checking inductive step, k = {:d}", k_step);
-  auto [res, abstracted] = run(may_abstract_nonlinear(options));
+  auto [res, abstracted_division] = run(may_abstract_nonlinear(options));
 
-  // An operation the abstraction leaves open says nothing about the program.
+  // A failed abstract step proves nothing. Retry it only if a division was
+  // abstracted: exact products can keep the solver busy until the timeout.
   if (
-    abstracted && res != P_UNSATISFIABLE &&
+    abstracted_division && res != P_UNSATISFIABLE &&
     !options.get_bool_option("disable-inductive-step"))
   {
     log_progress(

@@ -1267,15 +1267,16 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
   keep_loops = False
-  witness_flags = ""
+  # Exact products can hold the inductive step until the timeout (#13763).
+  mode_flags = "--abstract-nonlinear-step " if prop == Property.reach else ""
   if witness_path:
     violation = validate_mode == "violation"
     keep_loops = violation or has_invariants(witness_path)
+    mode_flags = "--validate-" + validate_mode + "-witness --witness " + witness_path + " "
     if violation:
       strat = "incr"
-    witness_flags = f"--validate-{validate_mode}-witness --witness {witness_path} "
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
-  esbmc_command_line += witness_flags
+  esbmc_command_line += mode_flags
 
   started = time.monotonic()
   result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,

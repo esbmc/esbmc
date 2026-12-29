@@ -2,3 +2,5 @@ regression/esbmc/github_13763
 regression/esbmc/github_13763_div
 regression/esbmc/github_13763_exact
 regression/esbmc/github_13763_fail
+regression/esbmc/github_13763_product
+regression/esbmc/github_13763_exact_rem

@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --abstract-nonlinear-step --max-k-step 3
+^VERIFICATION UNKNOWN$

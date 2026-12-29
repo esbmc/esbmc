@@ -1550,6 +1550,10 @@ class ReachValidationUnwindTest(unittest.TestCase):
     def test_violation_validation_keeps_loops(self):
         self.assertNotIn("--goto-unwind", self.command(self.ESBMC, "violation"))
 
+    def test_only_verification_abstracts_products(self):
+        self.assertIn("--abstract-nonlinear-step", dry_run(UNREACH_CALL))
+        self.assertNotIn("--abstract-nonlinear-step", self.command(self.ESBMC, "correctness"))
+
 
 class PthreadDetectionTest(unittest.TestCase):
     """Only a call to pthread_create makes a task concurrent (#9971)."""
