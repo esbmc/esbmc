@@ -657,9 +657,9 @@ static bool split_shared_call(
   std::vector<expr2tc> operands = call.operands;
   for (expr2tc &operand : operands)
   {
-    rw_sett read(ns, call_it, &shared_locals);
-    read.read_rec(operand);
-    if (read.entries.empty())
+    rw_sett accesses(ns, call_it, &shared_locals);
+    accesses.read_rec(operand);
+    if (accesses.entries.empty())
       continue;
     const expr2tc tmp = local(operand->type, "call_argument$");
     const expr2tc load = code_assign2tc(tmp, operand);
