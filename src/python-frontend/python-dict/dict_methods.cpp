@@ -165,7 +165,7 @@ exprt python_dict_handler::handle_dict_get(
   if (args.empty())
     throw std::runtime_error("get() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_key_expr(args[0]);
 
   // Determine the default value
   exprt default_value;
@@ -412,7 +412,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   if (args.empty())
     throw std::runtime_error("setdefault() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_key_expr(args[0]);
 
   // Determine the default value
   bool has_explicit_default = args.size() >= 2;
@@ -823,7 +823,7 @@ exprt python_dict_handler::handle_dict_pop(
   if (args.empty())
     throw std::runtime_error("pop() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_key_expr(args[0]);
   const bool has_default = (args.size() >= 2);
 
   exprt default_value;

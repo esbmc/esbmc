@@ -6,7 +6,33 @@ using namespace python_expr;
 
 exprt python_dict_handler::get_key_expr(const nlohmann::json &slice_node)
 {
-  return converter_.get_expr(slice_node);
+  return intern_tuple_key(
+    converter_.get_expr(slice_node),
+    converter_.get_location_from_decl(slice_node));
+}
+
+exprt python_dict_handler::intern_tuple_key(
+  const exprt &key,
+  const locationt &location)
+{
+  if (!type_handler::is_list_type(key.type()))
+    return key;
+  // A list key is a tuple stored as a marked list: use the pooled one equal
+  // to it, so keys of one value share one pointer.
+  const symbolt *intern =
+    symbol_table_.find_symbol("c:@F@__ESBMC_tuple_key_intern");
+  assert(intern);
+  symbolt &pooled =
+    converter_.create_tmp_symbol(location, "$tuple_key$", key.type(), exprt());
+  converter_.add_instruction(code_declt(build_symbol(pooled)));
+  code_function_callt call;
+  call.function() = build_symbol(*intern);
+  call.lhs() = build_symbol(pooled);
+  call.arguments() = {key};
+  call.type() = key.type();
+  call.location() = location;
+  converter_.add_instruction(call);
+  return build_symbol(pooled);
 }
 
 void python_dict_handler::check_value_type(
@@ -997,10 +1023,11 @@ exprt python_dict_handler::handle_dict_membership(
 {
   typet list_type = type_handler_.get_list_type();
   exprt keys_member = build_member(dict_expr, "keys", list_type);
+  const exprt key = intern_tuple_key(key_expr, key_expr.location());
 
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result = contains_key(key_expr, keys_member);
+  exprt contains_result = contains_key(key, keys_member);
 
   if (negated)
   {
