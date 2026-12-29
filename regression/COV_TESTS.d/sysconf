@@ -1,0 +1,2 @@
+regression/esbmc-unix/sysconf
+regression/esbmc-unix/sysconf_fail
