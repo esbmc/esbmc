@@ -1,0 +1,6 @@
+CORE
+main.cpp
+--unwind 6 --no-abstracted-cpp-includes
+REQUIRES host_cxx_headers
+^  FAILED .*main\.assertion\.1.*wcsstr$
+^VERIFICATION FAILED$
