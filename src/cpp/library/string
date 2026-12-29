@@ -1022,6 +1022,26 @@ public:
 private:
 };
 
+#if __cplusplus >= 202002L
+template <class CharT, class Traits, class Alloc, class Pred>
+size_t erase_if(basic_string<CharT, Traits, Alloc> &c, Pred pred)
+{
+  basic_string<CharT, Traits, Alloc> kept;
+  for (size_t i = 0; i < c.size(); ++i)
+    if (!pred(c[i]))
+      kept += c[i];
+  size_t n = c.size() - kept.size();
+  c = kept;
+  return n;
+}
+
+template <class CharT, class Traits, class Alloc, class U>
+size_t erase(basic_string<CharT, Traits, Alloc> &c, const U &value)
+{
+  return erase_if(c, [&](CharT x) { return x == value; });
+}
+#endif
+
 typedef basic_string<char> string;
 // Declaration-level model: the underlying storage is char-based, which is
 // enough to parse interfaces taking std::wstring (github #6063); wide-string
