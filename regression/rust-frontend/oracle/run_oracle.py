@@ -401,9 +401,26 @@ EXTERN_BLOCK = re.compile(r'extern\s+"(?:C|system)"\s*\{([^}]*)\}')
 EXTERN_STATIC = re.compile(
     r"\bstatic\s+(?:mut\s+)?(\w+)\s*:\s*(bool|[iu](?:8|16|32|64|128|size)|f32|f64)\s*;")
 EXTERN_FN = re.compile(
-    r'(?:#\[link_name = "(\w+)"\]\s*)?\b((?:safe )?fn (\w+)\(([^)]*)\)(?: -> (\w+))?);')
+    r'(?:#\[link_name = "(\w+)"\]\s*)?\b((?:safe )?fn (\w+)(?:<\'a>)?\(([^)]*)\)'
+    r'(?: -> (\w+))?);')
 ZERO = {t: ("false" if t == "bool" else "0.0" if t[0] == "f" else "0")
         for t in "bool f32 f64 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize".split()}
+
+
+def any_value(t, text):
+    """An expression for any value of type `t`, drawn field by field in the order
+    ESBMC draws them; a struct is one that `text` defines."""
+    if t in ZERO:
+        return f"esbmc::any_{t}()"
+    if array := re.fullmatch(r"\[(.+); (\d+)\]", t):
+        return f"std::array::from_fn::<_, {array[2]}, _>(|_| {any_value(array[1], text)})"
+    if cell := re.fullmatch(r"Cell<(.+)>", t):
+        return f"Cell::new({any_value(cell[1], text)})"
+    struct = re.search(rf"\bstruct {re.escape(t)} \{{([^}}]*)\}}", text)
+    if not struct:
+        raise RuntimeError(f"the oracle has no value of type {t}")
+    fields = re.findall(r"(\w+): ([^,]+),", struct[1])
+    return t + " { " + ", ".join(f"{f}: {any_value(u, text)}" for f, u in fields) + " }"
 
 
 def parse_desc(path):
@@ -465,10 +482,10 @@ class Fixture:
     @staticmethod
     def extern_functions(text, kani):
         """A definition of each `extern` function, which reads what its
-        reference arguments point to, assigns the next input to every `extern`
-        `static mut` and returns another. The declaration stays, so that a native
-        call goes through the linker; Kani does not resolve it to a definition in
-        the crate, so there it is replaced."""
+        reference arguments point to, assigns the next inputs to what its `&mut`
+        ones do and to every `extern` `static mut`, and returns another. The
+        declaration stays, so that a native call goes through the linker; Kani
+        does not resolve it to a definition in the crate, so there it is replaced."""
         blocks = "".join(EXTERN_BLOCK.findall(text))
         writes = "".join(f"{n} = esbmc::any_{t}(); "
                          for n, t in dict.fromkeys(EXTERN_STATIC.findall(blocks))
@@ -477,8 +494,11 @@ class Fixture:
             raise RuntimeError("an `extern` function has a declaration the oracle cannot define")
         defs = ""
         for link_name, declaration, name, params, result in EXTERN_FN.findall(blocks):
+            params = params.replace("'a ", "")
             reads = "".join(f"std::ptr::read({n}); " for n in re.findall(r"(\w+): &", params))
-            body = f"unsafe {{ {reads}{writes}}} " if reads or writes else ""
+            fills = "".join(f"*{n} = {any_value(t, text)}; "
+                            for n, t in re.findall(r"(\w+): &mut ([^,]+)", params))
+            body = f"unsafe {{ {reads}{fills}{writes}}} " if reads or writes else ""
             body += f"esbmc::any_{result}()" if result else ""
             returns = f" -> {result}" if result else ""
             # C's calling convention lets a definition ignore variadic arguments.
