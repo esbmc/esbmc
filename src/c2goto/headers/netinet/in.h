@@ -14,6 +14,9 @@ struct in_addr {
 
 /* IPv4 socket address */
 struct sockaddr_in {
+#ifdef __APPLE__
+    unsigned char  sin_len; // cppcheck-suppress unusedStructMember
+#endif
     sa_family_t    sin_family;
     in_port_t      sin_port; // cppcheck-suppress unusedStructMember
     struct in_addr sin_addr; // cppcheck-suppress unusedStructMember
@@ -31,6 +34,9 @@ struct in6_addr {
 
 /* IPv6 socket address */
 struct sockaddr_in6 {
+#ifdef __APPLE__
+    unsigned char  sin6_len; // cppcheck-suppress unusedStructMember
+#endif
     sa_family_t     sin6_family;
     in_port_t       sin6_port; // cppcheck-suppress unusedStructMember
     uint32_t        sin6_flowinfo; // cppcheck-suppress unusedStructMember

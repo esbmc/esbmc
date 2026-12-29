@@ -63,14 +63,29 @@ typedef __PTRDIFF_TYPE__ ssize_t;
 typedef unsigned int socklen_t;
 
 /* Generic socket address */
+#ifdef __APPLE__
+/* The size of an address comes first, and both take one byte. The guard is that
+ * of sys/_types/_sa_family_t.h, which <sys/un.h> includes. */
+#ifndef _SA_FAMILY_T
+#define _SA_FAMILY_T
+typedef unsigned char sa_family_t;
+#endif
+#else
 typedef unsigned short sa_family_t;
+#endif
 
 struct sockaddr {
+#ifdef __APPLE__
+    unsigned char  sa_len; // cppcheck-suppress unusedStructMember
+#endif
     sa_family_t sa_family; // cppcheck-suppress unusedStructMember
     char        sa_data[14]; // cppcheck-suppress unusedStructMember
 };
 
 struct sockaddr_storage {
+#ifdef __APPLE__
+    unsigned char  ss_len; // cppcheck-suppress unusedStructMember
+#endif
     sa_family_t ss_family; // cppcheck-suppress unusedStructMember
     char        __ss_pad1[6]; // cppcheck-suppress unusedStructMember
     int64_t     __ss_align; // cppcheck-suppress unusedStructMember
