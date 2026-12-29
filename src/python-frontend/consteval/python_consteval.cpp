@@ -1676,9 +1676,6 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return std::nullopt;
         const auto &args_arr = node["args"];
         const bool str_ws = !recv->from_bytes;
-        const auto is_space = [str_ws](unsigned char c) {
-          return python_char_utils::is_space(c, str_ws);
-        };
 
         auto unary = [&](auto &&op) -> std::optional<PyConstValue> {
           if (!args_arr.empty())
@@ -1778,7 +1775,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return pred_all(
             [](unsigned char c) { return std::isalnum(c) != 0; }, false);
         if (m == "isspace")
-          return pred_all(is_space, false);
+        {
+          if (!args_arr.empty())
+            return std::nullopt;
+          return PyConstValue::make_bool(
+            !s.empty() &&
+            python_char_utils::skip_spaces(s, 0, str_ws) == s.size());
+        }
         // isascii/isprintable return True on the empty string (unlike the
         // other predicates); isdecimal returns False. Over byte strings the
         // ASCII range coincides with CPython for isdecimal (the '0'..'9'
@@ -1915,11 +1918,10 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           size_t lo = 0;
           size_t hi = s.size();
           if (m != "rstrip")
-            while (lo < hi && is_space(static_cast<unsigned char>(s[lo])))
-              ++lo;
+            lo = python_char_utils::skip_spaces(s, 0, str_ws);
           if (m != "lstrip")
-            while (hi > lo && is_space(static_cast<unsigned char>(s[hi - 1])))
-              --hi;
+            hi = std::max(
+              lo, python_char_utils::skip_spaces_back(s, s.size(), str_ws));
           auto stripped = PyConstValue::make_string(s.substr(lo, hi - lo));
           stripped.from_bytes = recv->from_bytes;
           return stripped;

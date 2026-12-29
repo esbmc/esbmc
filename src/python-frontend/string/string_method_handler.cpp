@@ -2056,6 +2056,27 @@ exprt string_handler::handle_char_isspace(
   return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
 }
 
+// `chars`, the constant bytes of a str or bytes value, without the whitespace
+// at its front and at its back.
+static std::vector<exprt> strip_spaces(
+  const std::vector<exprt> &chars,
+  bool str_ws,
+  bool front,
+  bool back)
+{
+  std::string text;
+  for (const exprt &ch : chars)
+    text += static_cast<char>(constant_int_value(ch).to_int64());
+  size_t begin = 0;
+  size_t end = text.size();
+  if (front)
+    begin = python_char_utils::skip_spaces(text, begin, str_ws);
+  if (back)
+    end =
+      std::max(begin, python_char_utils::skip_spaces_back(text, end, str_ws));
+  return {chars.begin() + begin, chars.begin() + end};
+}
+
 exprt string_handler::handle_string_lstrip(
   const exprt &str_expr,
   const exprt &chars_arg,
@@ -2096,16 +2117,8 @@ exprt string_handler::handle_string_lstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, false));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2269,19 +2282,8 @@ exprt string_handler::handle_string_strip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2424,16 +2426,8 @@ exprt string_handler::handle_string_rstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, false, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
