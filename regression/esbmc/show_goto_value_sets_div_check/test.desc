@@ -1,0 +1,4 @@
+CORE
+main.c
+--show-goto-value-sets
+@F@quot@q = \{ <x, 0, 1, signed int> \}

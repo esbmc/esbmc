@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust pointer to an extern function at .*main\.rs:6:
+unsupported Rust pointer to a variadic extern function at .*main\.rs:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
