@@ -757,6 +757,11 @@ public:
     const exprt &string_obj,
     const locationt &location);
 
+  /// Runs the arguments of str.format() for their effects: the text of the
+  /// result is folded or arbitrary, which drops an exception they raise
+  /// (#13732).
+  void evaluate_format_arguments(const nlohmann::json &call);
+
   /**
    * @brief Handle str.partition() method (constant-only support)
    */
