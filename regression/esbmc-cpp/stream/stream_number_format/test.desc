@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--unwind 24
+^VERIFICATION SUCCESSFUL$

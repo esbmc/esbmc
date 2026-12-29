@@ -3279,25 +3279,22 @@ std::string to_string(unsigned long value)
   return to_string((unsigned long long)value);
 }
 
-std::string to_string(float value)
+// The same for a floating-point value, which is as printf's %f.
+std::string to_string(double value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
+  char buffer[OSTREAM_CAPACITY];
+  _ostream_ftoa(value, 6, ios_base::fixed, buffer);
   return string(buffer);
 }
 
-std::string to_string(double value)
+std::string to_string(float value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
-  return string(buffer);
+  return to_string((double)value);
 }
 
 std::string to_string(long double value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
-  return string(buffer);
+  return to_string((double)value);
 }
 
 /* [string.conversions]/4: there is nothing to convert, or the type cannot hold
