@@ -581,7 +581,47 @@ public:
     size_type count(const Key& key) const {
         return find_index(key) != MAX_SIZE ? 1 : 0;
     }
-    
+
+    // [unord.req.general]: moves over each element whose key is not here yet.
+    // Any unordered container with the same nodes will do.
+    template <typename Source>
+    void merge(Source &&source)
+    {
+      for (auto it = source.begin(); it != source.end();)
+      {
+        if (insert(*it).second)
+        {
+          it = source.erase(it);
+        }
+        else
+        {
+          ++it;
+        }
+      }
+    }
+
+    std::pair<iterator, iterator> equal_range(const Key &key)
+    {
+      size_type idx = find_index(key);
+      if (idx == MAX_SIZE)
+      {
+        return std::pair<iterator, iterator>(end(), end());
+      }
+      return std::pair<iterator, iterator>(
+        make_iterator(idx), make_iterator(first_live(idx + 1)));
+    }
+
+    std::pair<const_iterator, const_iterator> equal_range(const Key &key) const
+    {
+      size_type idx = find_index(key);
+      if (idx == MAX_SIZE)
+      {
+        return std::pair<const_iterator, const_iterator>(end(), end());
+      }
+      return std::pair<const_iterator, const_iterator>(
+        make_iterator(idx), make_iterator(first_live(idx + 1)));
+    }
+
     // Check if key exists (C++20)
     bool contains(const Key& key) const {
         return find_index(key) != MAX_SIZE;
