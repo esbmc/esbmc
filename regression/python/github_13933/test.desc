@@ -1,0 +1,4 @@
+THOROUGH
+main.py
+--z3 --timeout=5s
+^ERROR: Timed out$
