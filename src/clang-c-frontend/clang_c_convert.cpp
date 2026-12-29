@@ -446,6 +446,10 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
       sym->set_type(std::move(t));
       return true;
     }
+    /* Converting the methods can complete this record too, by way of a class
+     * derived from it. */
+    if (!holds_incomplete_record(sym->get_type()))
+      return false;
     // Struct is complete
     t.remove(irept::a_incomplete);
     sym->set_type(std::move(t));

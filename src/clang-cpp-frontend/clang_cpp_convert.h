@@ -537,6 +537,8 @@ protected:
   bool annotate_virtual_overriding_methods(
     const clang::CXXMethodDecl &md,
     struct_typet::componentt &comp);
+  /* Whether the conversion of the class with this type has finished. */
+  bool is_complete_class(const struct_typet &type) const;
   /*
    * Check the existence of virtual table type symbol.
    * If it exists, return its pointer. Otherwise, return nullptr.
