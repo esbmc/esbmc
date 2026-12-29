@@ -74,9 +74,10 @@ __ESBMC_HIDE:;
     len = nondet_ulong();
     __ESBMC_assume(len <= PTRDIFF_MAX);
   }
-  // C17 7.24.4.5p3: if it does not fit, the contents are indeterminate.
+  // C17 7.24.4.5p3: if it does not fit, the contents are indeterminate. All N
+  // bytes, as writing an array of that size needs no loop.
   if (n)
-    __VERIFIER_nondet_memory(dst, len < n ? len + 1 : n);
+    __VERIFIER_nondet_memory(dst, n);
   if (len < n)
     dst[len] = '\0';
   return len;
