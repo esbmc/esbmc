@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cassert>
+#include <tuple>
 #include <goto-programs/destructor.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
@@ -6,6 +8,7 @@
 #include <util/irep/migrate.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/base/i2string.h>
 #include <util/base/prefix.h>
@@ -37,7 +40,120 @@ void goto_convert_functionst::goto_convert()
     migrate_type_back_cache_clear();
   }
 
+  add_allocator_bodies();
   functions.compute_location_numbers();
+}
+
+static bool names_symbol(const expr2tc &expr, const irep_idt &id)
+{
+  if (is_nil_expr(expr))
+    return false;
+  if (is_symbol2t(expr) && to_symbol2t(expr).thename == id)
+    return true;
+  bool found = false;
+  expr->foreach_operand([&found, &id](const expr2tc &op) {
+    found = found || names_symbol(op, id);
+  });
+  return found;
+}
+
+// Calls by name are already lowered, so a body that still names an allocator
+// takes its address.
+static bool
+is_address_taken(const goto_functionst &functions, const irep_idt &id)
+{
+  forall_goto_functions (it, functions)
+    for (const auto &instruction : it->second.body.instructions)
+      if (
+        names_symbol(instruction.code, id) ||
+        names_symbol(instruction.guard, id))
+        return true;
+  return false;
+}
+
+void goto_convert_functionst::add_allocator_bodies()
+{
+  // The C that --goto2c prints links the C library's allocators.
+  if (options.get_bool_option("goto2c"))
+    return;
+
+  using type_ids = std::vector<type2t::type_ids>;
+  static const std::vector<std::tuple<irep_idt, type2t::type_ids, type_ids>>
+    allocators = {
+      {"c:@F@malloc", type2t::pointer_id, {type2t::unsignedbv_id}},
+      {"c:@F@realloc",
+       type2t::pointer_id,
+       {type2t::pointer_id, type2t::unsignedbv_id}},
+      {"c:@F@free", type2t::empty_id, {type2t::pointer_id}}};
+
+  for (const auto &[id, return_id, parameter_ids] : allocators)
+  {
+    const auto entry = functions.function_map.find(id);
+    if (entry == functions.function_map.end() || entry->second.body_available)
+      continue;
+
+    goto_functiont &f = entry->second;
+    code_type2t type = to_code_type(f.type);
+    if (
+      type.ret_type->type_id != return_id ||
+      !std::equal(
+        type.arguments.begin(),
+        type.arguments.end(),
+        parameter_ids.begin(),
+        parameter_ids.end(),
+        [](const type2tc &t, type2t::type_ids i) { return t->type_id == i; }) ||
+      !is_address_taken(functions, id))
+      continue;
+
+    symbolt &symbol = *context.find_symbol(id);
+    tmp_symbol = symbol_generator(id2string(id) + "::");
+
+    // A prototype's parameters have no symbols.
+    exprt::operandst arguments;
+    for (std::size_t i = 0; i < type.arguments.size(); ++i)
+    {
+      const symbolt &parameter =
+        tmp_symbol.new_symbol(context, type.arguments[i], "arg");
+      type.argument_names[i] = parameter.id;
+      arguments.push_back(symbol_expr(parameter));
+    }
+    f.type = type2tc(type.clone());
+    // A goto binary keeps the signature on the symbol only.
+    symbol.set_type(f.type);
+
+    locationt location = symbol.location;
+    location.function(symbol.name);
+    exprt function = symbol_expr(symbol);
+    function.location() = location;
+    exprt result = nil_exprt();
+    if (!is_empty_type(type.ret_type))
+    {
+      result = symbol_expr(
+        tmp_symbol.new_symbol(context, type.ret_type, "return_value$"));
+      code_declt declaration(result);
+      declaration.location() = location;
+      copy(declaration, DECL, f.body);
+    }
+
+    do_function_call_symbol(result, function, arguments, f.body);
+
+    if (result.is_not_nil())
+    {
+      goto_programt::targett t = f.body.add_instruction();
+      t->make_return();
+      t->location = location;
+      expr2tc value;
+      migrate_expr(result, value);
+      t->code = code_return2tc(value);
+    }
+
+    goto_programt::targett end = f.body.add_instruction(END_FUNCTION);
+    end->location = location;
+    f.update_instructions_function(id);
+    f.body.update();
+    f.body.hide = true;
+    f.body_available = true;
+  }
 }
 
 bool goto_convert_functionst::hide(const goto_programt &goto_program)
