@@ -4,28 +4,21 @@
 /** @file irep2.h
  *  Classes and definitions for non-stringy internal representation.
  *
- *  Threading contract: irep2 nodes (type2t, expr2t) are designed for
- *  single-writer / thread-confined construction and rewriting.
+ *  Threading contract: irep2 nodes (type2t, expr2t) are built and rewritten
+ *  by one thread at a time. Publish a tree to other threads only once mutation
+ *  is complete, and only for reading.
  *
- *  Ownership is handled by an intrusive atomic refcount sitting on
- *  every node (irep2t::refcount); irep_container is a raw pointer
- *  that increments on copy, decrements on destruction, and deletes
- *  the pointee when the count drops to zero. The refcount is atomic
- *  so two containers holding the same node can be dropped from
- *  different threads safely, but the *pointee's* state is not — only
- *  one thread at a time may obtain a mutable view (the non-const
- *  irep_container::get() / operator-> / operator*, which detach if
- *  refcount > 1 and otherwise hand back the underlying object).
+ *  Every node carries an intrusive atomic refcount (irep2t::refcount), managed
+ *  by irep_container. Two containers holding the same node can therefore be
+ *  dropped from different threads safely, but the *pointee's* state is not
+ *  protected: only one thread at a time may obtain a mutable view (the
+ *  non-const irep_container::get() / operator-> / operator*, which detach if
+ *  refcount > 1).
  *
- *  The CRC cache (irep2t::crc_val) is a single std::atomic<size_t>
- *  with 0 meaning "not yet computed". Readers do an acquire load,
- *  producers compute on a stack local and release-store the result,
- *  so concurrent readers see either 0 (and recompute, getting the
- *  same value) or the final cache entry — never a half-mixed state.
- *
- *  Treat an irep2 tree as owned by a single rewriter at a time;
- *  publish to other threads only once mutation is complete and only
- *  for read-only consumption.
+ *  The CRC cache (irep2t::crc_val) is a std::atomic<size_t> with 0 meaning
+ *  "not yet computed". Producers compute on a local and release-store the
+ *  result, so concurrent acquire-loads see either 0 (and recompute the same
+ *  value) or the final value.
  */
 
 #include <big-int/bigint.hh>
@@ -51,15 +44,10 @@
 
 namespace esbmct
 {
-/** Type-erased callable reference: non-owning, two pointers wide, no
- *  heap allocation. Replaces the historic `std::function` delegates
- *  used by foreach_operand / foreach_subtype. The contract is a
- *  borrowed reference to the underlying callable — the function_ref
- *  must not outlive whatever it was constructed from.
+/** Type-erased, non-owning callable reference: two pointers wide, no heap
+ *  allocation. It must not outlive the callable it was constructed from.
  *
- *  The unparenthesised primary template is left undefined; only the
- *  R(Args...) specialisation is usable, matching the std::function
- *  surface we are replacing.
+ *  Only the R(Args...) specialisation is defined, as for std::function.
  */
 template <typename Signature>
 class function_ref;
@@ -101,12 +89,9 @@ private:
   void *ctx_;
 };
 
-/** Mix a value into a running hash seed.
- *
- *  Traditional golden-ratio magic + shift mix. std::hash is used as
- *  the per-type hasher. There is no std::hash_combine in the standard
- *  library (yet — see WG21 proposals); this 3-line inline helper is
- *  the stdlib-equivalent.
+/** Mix a value into a running hash seed, using std::hash and the usual
+ *  golden-ratio constant and shifts. The standard library has no
+ *  std::hash_combine.
  */
 template <class T>
 inline void hash_combine(std::size_t &seed, const T &v)
@@ -120,35 +105,28 @@ class expr2t;
 
 /** Reference counted container for irep2 nodes.
  *
- *  Holds a raw `T *` to an irep2-derived node and manages its intrusive
- *  refcount: construction increments, destruction decrements, the
- *  pointee is deleted when the count reaches zero. Single allocation
- *  per node — no separate control block, no `shared_ptr` indirection.
+ *  Holds a raw `T *` and manages the node's intrusive refcount; the node is
+ *  deleted when the count reaches zero. One allocation per node, with no
+ *  separate control block.
  *
- *  The container also implements the historic copy-on-write contract:
- *  the only way to obtain a non-const `T *` / `T &` is via the
- *  non-const `get()` / `operator*` / `operator->`, all of which call
- *  `detach()` first. If the underlying node is shared (refcount > 1),
- *  `detach()` allocates a fresh copy via `T::clone()` and rebinds the
- *  container to that copy; the other holders keep observing the
- *  original. This preserves the value semantics of the legacy
- *  string-irep `irept` while letting most subtree copies be cheap.
+ *  Copy-on-write: a non-const `T *` / `T &` is available only through the
+ *  non-const `get()` / `operator*` / `operator->`, which call `detach()`
+ *  first. If the node is shared (refcount > 1), `detach()` rebinds this
+ *  container to a fresh `T::clone()` and the other holders keep the original.
+ *  This preserves the value semantics of the legacy `irept` while keeping most
+ *  subtree copies cheap.
  *
- *  Threading. See irep2.h's preamble. The refcount is atomic
- *  (acq/rel on release/destruction, relaxed on construction copy)
- *  but the container is *not* designed for concurrent mutation: under
- *  the single-writer contract there is at most one mutator at a time,
- *  while readers may share the same node.
+ *  The refcount is atomic (release on decrement, relaxed on copy), but the
+ *  container does not support concurrent mutation: see the threading contract
+ *  at the top of this file.
  */
 template <class T>
 class irep_container
 {
 private:
-  // Private tag gate for the raw-pointer adopt constructor. Only
-  // `make_irep` and other befriended factories can construct one,
-  // which means user code cannot do `expr2tc(new foo2t(...))` — the
-  // canonical idiom is the per-kind `foo2tc(...)` factory (itself a
-  // thin wrapper over make_irep). The tag carries no state.
+  // Gate for the raw-pointer adopting constructor: only `make_irep` and other
+  // friends can construct a tag, so user code cannot write
+  // `expr2tc(new foo2t(...))` and must use the `foo2tc(...)` factories.
   struct make_tag
   {
     explicit make_tag() = default;
@@ -192,15 +170,11 @@ public:
   {
     if (this != &ref)
     {
-      // Snapshot ref.ptr_ before calling release().  ref may alias a
-      // member of an object that release() destroys (e.g.
-      // `x = to_array_type(x).subtype` where x holds the only reference
-      // to the array): after release() runs, that storage is gone and
-      // any further access to ref is use-after-free.  Reading the
-      // pointer up-front and then working off the local copy keeps us
-      // correct regardless of whether the compiler caches or reloads
-      // ref.ptr_ (gcc on Linux happens to cache it, AppleClang on macOS
-      // reloads and crashes).
+      // Snapshot ref.ptr_ before release(): ref may be a member of an object
+      // that release() destroys (e.g. `x = to_array_type(x).subtype` where x
+      // holds the only reference to the array), and reading it afterwards is
+      // use-after-free. This did crash with AppleClang, which reloads
+      // ref.ptr_; gcc happened to cache it.
       T *new_ptr = ref.ptr_;
       if (new_ptr)
         counter_add(new_ptr->refcount, 1u, std::memory_order_relaxed);
@@ -243,12 +217,10 @@ public:
     return ptr_;
   }
 
-  // Non-const accessors detach: if the pointee is shared (refcount > 1)
-  // we clone into a fresh refcount-1 object and rebind, then invalidate
-  // the CRC cache on the (now uniquely-owned) copy. **WARNING:** even
-  // when no actual mutation follows, calling these allocates+copies on
-  // every shared node touch — favour the const overloads above when a
-  // read is enough.
+  // Non-const accessors detach: a shared pointee (refcount > 1) is cloned and
+  // rebound, and the CRC cache of the now uniquely-owned node is invalidated.
+  // **WARNING:** the clone happens even if no mutation follows, so use the
+  // const overloads above when a read is enough.
   T *get()
   {
     if (!ptr_)
@@ -331,15 +303,11 @@ public:
     return foo->crc();
   }
 
-  /* Provide comparison operators here as inline friends so they don't pollute
-   * the outer namespace; this reduces clutter when there are error messages
-   * about these infix operators. It also means that no user-defined
-   * conversions are considered unless at least one operand has the type of
-   * this class or is derived from it. This is usually wanted since supplying
-   * those conversions means someone else has to care about comparing whatever
-   * values they potentially convert...
+  /* Inline friends, so that these operators are found only when an operand is
+   * (or derives from) this class: unrelated types get no implicit conversions
+   * and shorter error messages.
    *
-   * This implementation assumes that the type T is totally ordered.
+   * Assumes that T is totally ordered.
    *
    * TODO: when switching to >= C++20, replace these with only operator== and
    * operator<=>
@@ -419,10 +387,8 @@ private:
 #ifndef NDEBUG
     else if (prev == 2)
     {
-      // We were one of exactly two owners and just dropped out; the
-      // remaining sole owner is free to mutate. Clear the writer
-      // stamp so they get a clean slate (the next non-const get()
-      // will re-stamp).
+      // One owner remains and may now mutate the node. Clear the writer stamp;
+      // its next non-const get() stamps it again.
       ptr_->clear_writer();
     }
 #endif
@@ -434,22 +400,12 @@ private:
 typedef irep_container<type2t> type2tc;
 typedef irep_container<expr2t> expr2tc;
 
-/** Allocate a fresh irep2 node and adopt it into an `irep_container`.
+/** Allocate an irep2 node and adopt it into an `irep_container`. This is the
+ *  only place that should call `new` on a node.
  *
- *  The single canonical construction path for the intrusive refcount
- *  scheme. `T` must derive from an irep2 base (`type2t` / `expr2t`)
- *  that exposes `base_type` as its method-side base; the returned
- *  container is `irep_container<T::base_type>` (i.e. `type2tc` or
- *  `expr2tc`).
- *
- *  Single allocation, no separate control block, exception-safe (if
- *  any argument constructor throws, the `new` hasn't run yet; if the
- *  `new` itself throws, no leak; the only ordering between `new`
- *  succeeding and the container adopting it is straight-line code
- *  inside this function).
- *
- *  Callers should prefer this helper over a raw `new`-into-container
- *  so the allocation site stays in one place.
+ *  `T` must derive from an irep2 base (`type2t` / `expr2t`) that exposes
+ *  `base_type`; the result is an `irep_container<T::base_type>` (i.e.
+ *  `type2tc` or `expr2tc`). Nothing leaks if a constructor throws.
  */
 template <class T, class... Args>
 inline irep_container<typename T::base_type> make_irep(Args &&...args)
@@ -462,11 +418,8 @@ inline irep_container<typename T::base_type> make_irep(Args &&...args)
 typedef std::pair<std::string, std::string> member_entryt;
 typedef std::list<member_entryt> list_of_memberst;
 
-/** Base class for every irep2 node. Carries the intrusive refcount
- *  used by irep_container; the cell sits inside the node itself.
- *  Container construction increments; container destruction
- *  decrements and deletes when the count reaches zero. See irep2.h's
- *  threading-contract preamble for the ordering rules.
+/** Base class for every irep2 node. Carries the intrusive refcount used by
+ *  irep_container; see the threading contract at the top of this file.
  */
 class irep2t
 {
@@ -479,10 +432,8 @@ public:
 #endif
   {
   }
-  // Copy constructor must NOT propagate the refcount: a fresh copy is
-  // a brand new object that no container has yet adopted. The single
-  // copy site that matters is clone(), which always wraps the result
-  // in an irep_container immediately afterwards.
+  // Do NOT copy the refcount: no container has adopted the copy yet. clone()
+  // wraps its result in an irep_container straight away.
   irep2t(const irep2t &) noexcept
     : refcount(0)
 #ifndef NDEBUG
@@ -499,18 +450,13 @@ public:
   mutable std::atomic<unsigned int> refcount;
 
 #ifndef NDEBUG
-  // Debug-only writer-thread stamp. The threading contract says irep2
-  // nodes are single-writer; on the first mutable access through an
-  // irep_container, the container stamps this slot with a hash of the
-  // current thread id (0 means "no writer"). Subsequent mutable
-  // accesses compare — a mismatch means two threads are trying to
-  // mutate the same uniquely-owned node, which is the contract
-  // violation we want to catch. The stamp clears when the refcount
-  // drops back to 1 in release(), so a single-owner-handoff across
-  // threads (publish, then a new owner mutates) works correctly.
-  // Compiled out entirely under NDEBUG. uintptr_t is used (rather
-  // than std::thread::id directly) so the atomic is guaranteed
-  // lock-free on every platform we target.
+  // Debug-only check of the single-writer contract. The first mutable access
+  // through an irep_container stamps this slot with a hash of the thread id
+  // (0 means "no writer"); a later mutable access from another thread is a
+  // violation. release() clears the stamp when the refcount drops back to 1,
+  // so handing a node over to a new sole owner on another thread is allowed.
+  // A uintptr_t, unlike std::thread::id, makes the atomic lock-free on every
+  // platform we target.
   mutable std::atomic<std::uintptr_t> writer_thread;
 
   static std::uintptr_t current_thread_tag() noexcept
@@ -581,11 +527,7 @@ public:
     }
   };
 
-  // Non-owning callable references. The historic typedefs were
-  // std::function<void(...)>, which allocated for any non-trivially-
-  // copyable lambda capture and indirected through the std::function
-  // type-erasure. function_ref is two pointers wide and inlines into
-  // the caller's stack frame.
+  // Non-owning callable references: no allocation, unlike std::function.
   typedef esbmct::function_ref<void(const type2tc &)> const_subtype_delegate;
   typedef esbmct::function_ref<void(type2tc &)> subtype_delegate;
 
@@ -608,19 +550,13 @@ public:
 
   virtual ~type2t() = default;
 
-  /** Fetch bit width of this type.
-   *  For a particular type, calculate its size in a bit representation of
-   *  itself. May throw various exceptions depending on whether this operation
-   *  is viable - for example, for symbol types, infinite sized or dynamically
-   *  sized arrays.
-   *
-   *  Note that the bit width is _not_ the same as the ansi-c byte model
-   *  representation of this type.
+  /** Fetch the width of this type's bit representation. This is _not_ the
+   *  same as its width in the ANSI-C byte model.
    *
    *  @throws symbolic_type_excp
    *  @throws array_type2t::inf_sized_array_excp
    *  @throws array_type2t::dyn_sized_array_excp
-   *  @return Size of types byte representation, in bits
+   *  @return Width in bits
    */
   unsigned int get_width() const;
 
@@ -634,18 +570,13 @@ public:
    */
   std::string pretty(unsigned int indent = 0) const;
 
-  /** Dump object string representation to stdout.
-   *  This take the output of the pretty method, and dumps it to stdout. To be
-   *  used for debugging and when single stepping in gdb.
+  /** Print the output of pretty() to stdout, for debugging and gdb.
    *  @see pretty
    */
   DUMP_METHOD void dump() const;
 
-  /** Produce a checksum/hash of the current object.
-   *  Takes current object and produces a lossy digest of it. Originally used
-   *  crc32, now uses a more hacky but faster hash function. For use in hash
-   *  objects.
-   *  @see do_crc
+  /** Hash of this type, for use in hash containers. No longer a crc32,
+   *  despite the name.
    *  @return Digest of the current type.
    */
   size_t crc() const;
@@ -696,12 +627,9 @@ public:
   /** Instance of type_ids recording this types type. */
   const type_ids type_id;
 
-  // CRC cache: 0 means "not yet computed". Atomic so concurrent readers
-  // see either the prior value or the fresh one — never a torn read.
-  // Writers respect the single-writer contract documented at the top of
-  // this header; the cache is therefore safe to set without a lock as
-  // long as readers and the (single) writer share happens-before via the
-  // atomic.
+  // CRC cache: 0 means "not yet computed". Atomic so that concurrent readers
+  // never see a torn value; see the threading contract at the top of this
+  // file.
   mutable std::atomic<size_t> crc_val;
 };
 
@@ -766,27 +694,23 @@ public:
 
   expr2tc clone() const;
 
-  /** Build a fresh expression of the same kind and field values as this
-   *  one, but with a different type. Assumes every kind's primary
-   *  constructor takes (type, fields...) matching its K::fields tuple
-   *  in order. */
+  /** Build a fresh expression of the same kind and field values as this one,
+   *  but with a different type. Aborts for kinds that derive their type from
+   *  their operands (e.g. relations); see supports_with_type_v in
+   *  irep2_expr.cpp. */
   expr2tc with_type(const type2tc &new_type) const;
 
   bool operator==(const expr2t &ref) const;
   bool operator<(const expr2t &ref) const;
   bool operator!=(const expr2t &ref) const;
 
-  /** Produce textual representation of this expr.
-   *  Takes the current object and produces a textual representation that
-   *  can be read by a human to understand what's going on.
+  /** Produce a human-readable representation of this expr.
    *  @param indent Number of spaces to indent the output string lines by
    *  @return String object containing textual expr representation.
    */
   std::string pretty(unsigned int indent = 0) const;
 
-  /** Write textual representation of this object to stdout.
-   *  For use in debugging - dumps the output of the pretty method to stdout.
-   *  Can either be used in portion of code, or more commonly called from gdb.
+  /** Print the output of pretty() to stdout, for debugging and gdb.
    */
   DUMP_METHOD void dump() const;
 
@@ -813,13 +737,10 @@ public:
    */
   int lt(const expr2t &ref) const;
 
-  /** Convert fields of subclasses to a string representation.
-   *  Used internally by the pretty method - creates a list of pairs
-   *  representing the fields in the subclass. Each pair is a pair of strings
-   *  of the form fieldname : value. The value may be multiline, in which case
-   *  the new line will have at least indent number of indenting spaces.
-   *  @param indent Number of spaces to indent multiline output by
-   *  @return list of string pairs, of form fieldname:value
+  /** Convert the fields of this expr to strings, for pretty().
+   *  @param indent Number of spaces to indent continuation lines of multiline
+   *         values by
+   *  @return list of (field name, value) pairs
    */
   list_of_memberst tostring(unsigned int indent) const;
 
@@ -841,54 +762,32 @@ public:
   expr2tc simplify() const;
 
   /** Simplify with reassociation suppression.
-   *  When @p suppress_reassoc is true, the chain-root reassociation step
-   *  is skipped throughout the subtree (the flag propagates to every
-   *  descendant, including those reached through non-chain ops like
-   *  modulus). Used by simplify_no_reassoc to walk a subtree with
-   *  peepholes only, e.g. on a freshly-rebuilt chain.
+   *  When @p suppress_reassoc is true, chain-root reassociation is skipped
+   *  throughout the subtree, including below non-chain ops like modulus, so
+   *  only peepholes run (e.g. on a freshly-rebuilt chain).
    *  External callers should prefer simplify_no_reassoc in
-   *  @c util/expr_reassociate.h over calling this overload directly. */
+   *  @c util/expr/expr_reassociate.h over calling this overload directly. */
   expr2tc simplify(bool suppress_reassoc) const;
 
-  /** expr-specific simplification methods.
-   *  By default, an expression can't be simplified, and this method returns
-   *  a nil expression to show that. However if simplification is possible, the
-   *  subclass overrides this and if it can simplify its operands, returns a
-   *  new simplified expression. It should attempt to modify itself (it's
-   *  const).
+  /** Node-local, expr-specific simplification. Subclasses that can be
+   *  simplified override this; the default returns nil.
    *
-   *  If simplification failed the first time around, the simplify method will
-   *  simplify this expressions individual operands,
-   *  and will then call an expr with the simplified operands to see if it's now
-   *  become simplifiable. This call occurs whether or not any operands were
-   *  actually simplified, see below.
-   *
-   *  The 'second' parameter can be used to avoid invoking expensive attempts
-   *  to simplify an expression more than once - on the first call to
-   *  do_simplify this parameter will be false, then on the second it's be true,
-   *  allowing method implementation to save the expensive stuff until all of
-   *  its operands have certainly been simplified.
-   *
-   *  Currently simplification does some things that it shouldn't: pointer
-   *  arithmetic for example. I'm not sure where this can be relocated to
-   *  though.
-   *  @return expr2tc A nil expression if no simplifcation could occur, or a new
-   *          simplified object if it can.
+   *  simplify() normally calls this once the operands are simplified, so
+   *  implementations need not recurse into them. The exceptions are and2t, or2t
+   *  and if2t, for which it is also tried first on the original operands, and
+   *  overflow2t, whose operand is never simplified beforehand.
+   *  @return expr2tc A nil expression if no simplification applies, or a new
+   *          simplified object if one does.
    */
   [[nodiscard]] virtual expr2tc do_simplify() const;
 
-  /** Indirect, abstract operand iteration.
+  /** Call a delegate on every expr2tc field of this expression, in K::fields
+   *  order, and once per element of a vector<expr2tc> field. Any callable
+   *  works; it is passed by non-owning `function_ref`, without allocation.
    *
-   *  Lambda-based accessor: the delegate is called on every expr2tc field
-   *  in this expression, in K::fields order. For a vector<expr2tc> field,
-   *  the delegate is called once per element. Delegates are wrapped in a
-   *  non-owning `function_ref` so any callable (lambda, free function,
-   *  member-pointer-with-bound-instance) flows through without dynamic
-   *  allocation.
-   *
-   *  The lowercase version is const; the capitalised version is non-const
-   *  (and so one needs to .get() a mutable expr2t pointer when calling).
-   *  When modifying operands, preserving type correctness is imperative.
+   *  The lowercase version is const; the capitalised version is non-const, so
+   *  it needs a mutable expr2t pointer from .get(). When modifying operands,
+   *  preserving type correctness is imperative.
    *
    *  @param t A delegate to be called for each expression operand; must have
    *           a type of void f(const expr2tc &)
@@ -907,7 +806,7 @@ public:
     foreach_operand_impl(wrapped);
   }
 
-  /** Instance of expr_ids recording tihs exprs type. */
+  /** Instance of expr_ids recording this expr's kind. */
   const expr_ids expr_id;
 
   /** Type of this expr. All exprs have a type. */
@@ -922,16 +821,10 @@ inline bool is_nil_expr(const expr2tc &exp)
   return exp.get() == nullptr;
 }
 
-/** Node-identity test: true iff `a` and `b` refer to the very same
- *  hash-consed node. This is *not* a value comparison — use `operator==`
- *  for structural equality, which additionally walks the trees when the
- *  pointers differ (two distinct nodes can still be structurally equal if
- *  hash-consing did not unify them). `same_pointer` is the O(1) identity
- *  check; reach for it only when you specifically want "is this literally
- *  the same object", e.g. fast-path short-circuits over hash-consed
- *  conjuncts. The underlying pointer is already public via get(); this
- *  just names the comparison so call sites stop hand-rolling
- *  `a.get() == b.get()`. */
+/** Node-identity test: true iff `a` and `b` refer to the very same node. This
+ *  is *not* a value comparison: nodes are not interned, so distinct nodes can
+ *  be structurally equal. Use it only for O(1) short-circuits where a false
+ *  result is allowed for equal values; use `operator==` for equality. */
 template <class T>
 inline bool same_pointer(const irep_container<T> &a, const irep_container<T> &b)
 {
@@ -972,33 +865,21 @@ static inline std::string get_expr_id(const expr2tc &expr)
  *    static constexpr auto fields = std::make_tuple(&Kind::field1, ...);
  *    static std::string field_names[num_type_fields];
  *
- *  The generic_*<K> helpers in `irep2_dispatch.h` walk that tuple via
- *  std::apply to implement clone/cmp/lt/crc/hash/tostring and operand
- *  iteration. The switch-on-id dispatchers on `expr2t` / `type2t`
- *  select the right K per kind from the X-macro manifests
- *  (`expr_kinds.inc`, `type_kinds.inc`).
+ *  The generic_*<K> helpers in `irep2_dispatch.h` walk that tuple to implement
+ *  the per-kind operations. The switch-on-id dispatchers on `expr2t` /
+ *  `type2t` select K from the X-macro manifests (`expr_kinds.inc`,
+ *  `type_kinds.inc`).
  *
- *  Each kind also has a container alias `<kind>2tc` (alias for
- *  `irep_container<expr2t>` / `irep_container<type2t>`) and a factory
- *  `<kind>2tc(args...)` that wraps `make_irep<T>(args...)`. Containers
- *  behave like value types via copy-on-write: const access shares the
- *  pointee, non-const `get()` / `operator->` / `operator*` calls
- *  `detach()` first (clones into a fresh refcount=1 object when shared).
- *
- *  Identification and downcasting helpers `is_<kind>2t(expr)`,
- *  `to_<kind>2t(expr)`, `try_to_<kind>2t(expr)` are macro-generated by
- *  `irep2_expr.h` / `irep2_type.h` from the same manifests. `to_*`
- *  throws `irep2_cast_error` on a kind mismatch; `try_to_*` returns
- *  `nullptr`. The non-const downcast goes through the non-const
- *  container accessor, so it triggers detach automatically.
+ *  Each kind also has a factory `<kind>2tc(args...)` that wraps
+ *  `make_irep<T>(args...)`, and the generated helpers `is_<kind>2t(expr)`,
+ *  `to_<kind>2t(expr)` and `try_to_<kind>2t(expr)`. On a kind mismatch `to_*`
+ *  throws `irep2_cast_error` and `try_to_*` returns `nullptr`. The non-const
+ *  downcasts detach, like every mutable access to an irep_container.
  */
 namespace esbmct
 {
-/** Maximum number of fields to support in expr2t subclasses. This value
- *  controls the types of any arrays that need to consider the number of
- *  fields.
- *  I've yet to find a way of making this play nice with the new variardic
- *  way of defining ireps. */
+/** Maximum number of fields in an expr2t / type2t subclass; sizes the
+ *  field_names[] arrays. */
 const unsigned int num_type_fields = 6;
 
 // ---------------------------------------------------------------------------
@@ -1079,18 +960,12 @@ constexpr std::size_t count_derived_field_entries(std::index_sequence<Is...>)
     ... + std::size_t{0});
 }
 
-// A kind may *intentionally* hold a member that is excluded from
-// cmp/crc/hash/tostring — i.e. deliberately not listed in `fields`. Such a
-// kind declares `static constexpr std::size_t excluded_field_bytes = ...;`
-// giving the byte size of those excluded members, so `fields_cover_class`
-// stops counting them as "missed". The excluded members are the non-reflected
-// source `locationt`s carried by many code/if kinds (esbmc/esbmc#4715) — the
-// V.4 structured-CF kinds carry a `location`, code_block2t also carries an
-// `end_location`, and if2t (an expression) carries the ternary position — plus
-// the per-loop `pragma_unroll_count` on the loop kinds. Source locations must
-// travel with the statement for goto_convert, but must not enter value
-// identity (matching how a goto instructiont stores its locationt separately
-// from its IREP2 code). Kinds without such members get 0.
+// Byte size of the members a kind *intentionally* leaves out of `fields`, and
+// so out of cmp/crc/hash/tostring, declared by the kind as
+// `static constexpr std::size_t excluded_field_bytes = ...;`. This stops
+// `fields_cover_class` from reporting them as missed. Typical cases are source
+// `locationt`s (esbmc/esbmc#4715) and `pragma_unroll_count`: they must travel
+// with the node but not enter value identity. 0 for kinds without any.
 template <class K, class = void>
 struct kind_excluded_field_bytes
 {
@@ -1177,12 +1052,10 @@ struct type2_hash
   }
 };
 
-// Exception thrown by irep2_checked_type_cast / irep2_checked_expr_cast when
-// the runtime id does not match the requested derived type. A bad to_*2t /
-// to_*_type was always a logic bug — surfacing it as an exception keeps the
-// failure deterministic in every build mode (rather than the undefined
-// behaviour the previous NDEBUG dynamic_cast→static_cast redefine produced)
-// while staying recoverable for callers that want to handle it.
+// Thrown by irep2_checked_type_cast / irep2_checked_expr_cast when the runtime
+// id does not match the requested derived type. A bad to_*2t / to_*_type is
+// always a logic bug; an exception makes it fail deterministically in every
+// build mode and lets callers recover.
 class irep2_cast_error : public std::logic_error
 {
 public:
@@ -1198,10 +1071,8 @@ irep2_bad_type_cast(unsigned actual, unsigned expected, const char *target);
 irep2_bad_expr_cast(unsigned actual, unsigned expected, const char *target);
 [[noreturn]] void irep2_bad_family_cast(unsigned actual, const char *accessor);
 
-// Checked downcast for type2t / expr2t hierarchies. The is_*_type / is_*2t
-// predicates already do a single enum compare; these helpers do the same
-// check before a static_cast, so a bad to_*2t throws irep2_cast_error in
-// every build mode rather than invoking undefined behaviour under NDEBUG.
+// Checked downcasts for the type2t / expr2t hierarchies: one enum compare
+// before the static_cast, in every build mode including NDEBUG.
 template <typename Derived>
 inline Derived &irep2_checked_type_cast(
   type2t &t,

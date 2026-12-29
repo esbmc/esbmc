@@ -1,21 +1,17 @@
 // Single source of truth for irep2 expression kinds.
 //
-// Includers must `#define IREP2_EXPR(kind, pretty_name)` before
-// including this file and `#undef IREP2_EXPR` after. The macro is
-// invoked once per kind in declaration order; the order matches the
-// `expr2t::expr_ids` enum exactly. Adding a new expression kind is
-// a single line here.
+// Includers must `#define IREP2_EXPR(kind, pretty_name)` before including this
+// file and `#undef IREP2_EXPR` after. The order of the entries is the order of
+// the `expr2t::expr_ids` enum.
 //
 // Arguments:
-//   kind         — bare identifier (e.g. `add`). The generators
+//   kind         — bare identifier (e.g. `add`), from which the generators
 //                  derive `<kind>2t`, `<kind>_id`, `is_<kind>2t`,
-//                  `to_<kind>2t`, `try_to_<kind>2t` from it.
-//   pretty_name  — string literal printed by pretty() / used by
-//                  irep2_bad_expr_cast for diagnostics. Most match
-//                  `#kind` exactly, but a few are intentionally
-//                  reshaped (e.g. `null_object` prints as
-//                  "NULL-object", `code_cpp_*` print without the
-//                  `code_` prefix).
+//                  `to_<kind>2t` and `try_to_<kind>2t`.
+//   pretty_name  — string literal used by pretty() and in diagnostics. Most
+//                  match `kind`, but a few differ on purpose (e.g.
+//                  `null_object` prints as "NULL-object", `code_cpp_*` print
+//                  without the `code_` prefix).
 
 IREP2_EXPR(constant_int,          "constant_int")
 IREP2_EXPR(constant_fixedbv,      "constant_fixedbv")
@@ -137,10 +133,9 @@ IREP2_EXPR(code_label,            "code_label")
 IREP2_EXPR(code_switch_case,      "code_switch_case")
 IREP2_EXPR(code_assert,           "code_assert")
 IREP2_EXPR(code_assume,           "code_assume")
-// Assignment side-effects (sideeffect("assign"), "assign+", etc.) used in the
-// C frontend as expression-level assignments and compound-assignment operators.
-// Encoded as a single IREP2 kind carrying the operator string so that every
-// variant round-trips exactly without requiring one enum entry per operator.
+// Expression-level assignments from the C frontend (sideeffect("assign"),
+// "assign+", etc.). One kind carries the operator string, so every variant
+// round-trips exactly without an enum entry per operator.
 IREP2_EXPR(sideeffect_assign,     "sideeffect_assign")
 // C++ constructor "this" placeholder: exprt("new_object") in the legacy IR.
 // Appears in temporary_object initializers; replaced by replace_new_object
