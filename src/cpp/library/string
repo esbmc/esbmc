@@ -757,7 +757,7 @@ public:
   basic_string<CharT, Traits, Alloc> &erase(size_t pos, size_t n, char *tmp);
   // [string.erase]: these return the iterator after what is erased, and an
   // empty range may be at the end.
-  iterator erase(iterator it)
+  iterator erase(const_iterator it)
   {
     size_t pos = it.pos;
     __ESBMC_assert(
@@ -766,7 +766,7 @@ public:
     return this->begin() + pos;
   }
 
-  iterator erase(iterator first, iterator last)
+  iterator erase(const_iterator first, const_iterator last)
   {
     size_t pos = first.pos;
     __ESBMC_assert(

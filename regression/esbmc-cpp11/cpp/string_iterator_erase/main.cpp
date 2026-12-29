@@ -21,4 +21,12 @@ int main()
   std::string t = "abcd";
   std::string::iterator it = t.erase(t.begin() + 1, t.begin() + 3);
   assert(*it == 'd' && t == "ad");
+
+  std::string::const_iterator first = t.begin();
+  it = t.erase(first);
+  assert(*it == 'd' && t == "d");
+  first = t.begin();
+  std::string::const_iterator last = t.end();
+  t.erase(first, last);
+  assert(t.empty());
 }
