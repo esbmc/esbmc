@@ -4707,10 +4707,10 @@ static void narrow_by_relation(
   }
 }
 
-/// Add to \p excluded each constant that \p cond, a disequality or a
-/// conjunction of them, says \p e, or an integer cast of it, differs from. No
-/// width check: a constant of the cast's type that \p e equals converts to
-/// itself.
+/// Add to \p excluded each constant that \p cond says \p e, or an integer cast
+/// of it, differs from: \p cond is a disequality, a conjunction of them, or a
+/// negation or a cast of a condition that amounts to one. No width check: a
+/// constant of the cast's type that \p e equals converts to itself.
 static void collect_excluded(
   const expr2tc &cond,
   const expr2tc &e,
@@ -4720,6 +4720,16 @@ static void collect_excluded(
   {
     collect_excluded(to_and2t(cond).side_1, e, excluded);
     collect_excluded(to_and2t(cond).side_2, e, excluded);
+  }
+  bool holds;
+  const expr2tc *tested = tested_value(cond, holds);
+  if (tested && is_typecast2t(*tested))
+    collect_excluded(arm_condition(*tested, holds), e, excluded);
+  else if (is_not2t(cond))
+  {
+    // One level only, see narrow_by_condition.
+    if (const expr2tc pushed = cond->do_simplify())
+      collect_excluded(pushed, e, excluded);
   }
   if (!is_notequal2t(cond))
     return;

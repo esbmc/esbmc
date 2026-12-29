@@ -1,0 +1,6 @@
+regression/esbmc/q6_negated_test
+regression/esbmc/q6_negated_test_fail
+regression/esbmc/q6_negated_test_equal_fail
+regression/esbmc/q6_negated_test_either_fail
+regression/esbmc/q6_negated_test_formula
+regression/esbmc/q6_negated_test_held_fail
