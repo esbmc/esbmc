@@ -2030,6 +2030,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
                         || slice_join_item(tcx, def)
+                        || str_builder_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -3020,6 +3021,24 @@ fn slice_join_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "<[V] as std::slice::Join<&[T]>>::join"
             ))
 }
+// The methods of `str` and slices that build a changed or repeated copy, and the
+// function and closure behind `replace` of one ASCII character by another.
+fn str_builder_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let def = tcx.typeck_root_def_id(def);
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::str::<impl str>::replace"
+                | "std::str::<impl str>::replacen"
+                | "std::str::<impl str>::repeat"
+                | "std::str::<impl str>::to_ascii_uppercase"
+                | "std::str::<impl str>::to_ascii_lowercase"
+                | "std::str::replace_ascii"
+                | "std::slice::<impl [T]>::repeat"
+                | "std::slice::<impl [u8]>::to_ascii_uppercase"
+                | "std::slice::<impl [u8]>::to_ascii_lowercase"
+        )
+}
 // An item of core's `slice::sort`, the sorts themselves.
 fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -3899,7 +3918,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
 // `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
@@ -3928,6 +3947,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
             | "std::vec::Vec::<T, A>::split_off"
+            | "std::slice::<impl [T]>::repeat"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
@@ -7198,6 +7218,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(o)?;
                 s.rhs = FfiOperand::bits(Type::U8, base.into());
                 s.variant = untagged;
+            }
+            // `ascii::Char::from_u8_unchecked`, which core calls after checking the
+            // range (a crate cannot: `ascii_char` is not an allowed feature): the
+            // discriminant is the value.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.u8
+                    && matches!(to.kind(), ty::Adt(def, _)
+                        if self.tcx.def_path_str(def.did()) == "std::ascii::Char") =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                projection.push(Projection::Field(0));
+                s.dst = self.slot(id, projection);
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
             }
             // core's char::from_u32 after its range check; the C++ side
             // asserts the result is a valid char.
