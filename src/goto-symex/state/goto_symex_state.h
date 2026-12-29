@@ -421,9 +421,9 @@ public:
 
   /**
    *  Re-offer the `with` updates of @p rhs that constant_propagation refuses
-   *  as reads of @p l2_lhs, the name the assignment has just defined, so a
-   *  symbolic member write no longer drops the sibling members with it
-   *  (#7597).
+   *  as reads of @p l2_lhs, the name the assignment has just defined or a
+   *  read out of it, so a symbolic member write no longer drops the sibling
+   *  members with it (#7597).
    *  @return The propagatable rebuild, or nil when nothing was pinned or the
    *          rebuild is still refused.
    */
