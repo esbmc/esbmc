@@ -9,7 +9,6 @@
   <option name="-s">kinduction</option>
 
   <rundefinition name="SV-COMP27_unreach-call">
-    <option name="--partial-order"/>
     <tasks name="C.unreach-call.Concurrency">
       <includesfile>$HOME/sv-benchmarks/c/Concurrency.set</includesfile>
       <propertyfile>$HOME/sv-benchmarks/c/properties/unreach-call.prp</propertyfile>

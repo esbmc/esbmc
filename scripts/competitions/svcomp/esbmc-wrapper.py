@@ -1235,7 +1235,7 @@ def statically_race_free(prop, arch, benchmark, witness_path):
 
 
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
-           partial_order=False, time_limit=DEFAULT_TIME_LIMIT):
+           partial_order=True, time_limit=DEFAULT_TIME_LIMIT):
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
@@ -1536,10 +1536,10 @@ if __name__ == "__main__":
                       help="Validate a correctness witness (use with --witness)")
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
-  parser.add_argument("--partial-order", action='store_true',
+  parser.add_argument("--partial-order", action=argparse.BooleanOptionalAction, default=True,
                       help="verify a threaded unreach-call task with ESBMC's "
                       "--partial-order, falling back to the default when it reaches no verdict "
-                      "within half of the time limit")
+                      "within half of the time limit (default: on)")
   parser.add_argument("--time-limit", type=int, default=DEFAULT_TIME_LIMIT,
                       help="the run's CPU time limit in seconds (default: %(default)s)")
 
