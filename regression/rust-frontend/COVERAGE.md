@@ -7564,7 +7564,8 @@ no C++ change and no shared code.
 - Fixtures (new, 24): 17 `extern_fn_pointer_*`, 7 `unsupported_extern_fn_pointer_*`. Removed: `unsupported_extern_fn_{value,const}`, which now lower.
 - GOTO (`extern_fn_pointer_mut_fail`, `rust::fill`): `ASSIGN const#2=_1`, `ASSIGN const#3=*const#2`, `ASSIGN const#4=NONDET(unsigned int)`,
   `ASSIGN *const#2=const#4`.
-- Rust fixtures: the 24 new ones pass under Bitwuzla 0.9.0 and Z3 4.13.3; the full run is pending. Unit tests: 1013/1013. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3290/3290, Z3 4.13.3 3270/3270; 20 are pinned to
+  Bitwuzla. Unit tests: 1013/1013. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `964de7b23` for the other 3266 fixtures, or the same rejection.
 - Native oracle: 15/17 agree. The other 2, `extern_fn_pointer_{freed,uninit}_ref_fail`, are undefined behaviour without a panic; Miri
   (nightly-2026-05-01) reports both and accepts their `_pass` fixtures.
