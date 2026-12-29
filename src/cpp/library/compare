@@ -389,10 +389,11 @@ constexpr auto __synth_three_way(const T &t, const U &u)
            : u < t ? weak_ordering::greater
                    : weak_ordering::equivalent;
 }
+// declval<T &>() and declval<U &>(), as T and U may be references.
 template <class T, class U = T>
 using __synth_three_way_result = decltype(std::__synth_three_way(
-  *static_cast<const T *>(nullptr),
-  *static_cast<const U *>(nullptr)));
+  static_cast<T &(*)()>(nullptr)(),
+  static_cast<U &(*)()>(nullptr)()));
 
 } // namespace std
 
