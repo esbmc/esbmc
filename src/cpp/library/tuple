@@ -21,21 +21,171 @@ public:
   }
 };
 
-template <typename Head, typename... Tail>
-class tuple<Head, Tail...>
+namespace __tuple_detail
 {
-public:
-  Head head;
-  tuple<Tail...> tail;
+template <class T, T...>
+struct __indices
+{
+};
 
+template <std::size_t I, typename T>
+struct __leaf
+{
+  T __elem;
+
+  constexpr __leaf() : __elem()
+  {
+  }
+
+  template <typename U>
+  constexpr __leaf(int, U &&v) : __elem(std::forward<U>(v))
+  {
+  }
+};
+
+template <typename Indices, typename... Types>
+struct __storage;
+
+// The members expand packs in a braced list, which is evaluated in order
+// ([dcl.init.list]/4). A fold expression is limited to 256 operands by clang.
+template <std::size_t... I, typename... Types>
+struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
+{
+  constexpr __storage() : __leaf<I, Types>()...
+  {
+  }
+
+  template <typename... U>
+  constexpr __storage(int, U &&...args)
+    : __leaf<I, Types>(0, std::forward<U>(args))...
+  {
+  }
+
+  template <typename... U>
+  constexpr __storage(
+    const __storage<__indices<std::size_t, I...>, U...> &other)
+    : __leaf<I, Types>(0, static_cast<const __leaf<I, U> &>(other).__elem)...
+  {
+  }
+
+  template <typename... U>
+  void __assign(const __storage<__indices<std::size_t, I...>, U...> &other)
+  {
+    const int order[] = {
+      (__assign_leaf(
+         static_cast<__leaf<I, Types> &>(*this).__elem,
+         static_cast<const __leaf<I, U> &>(other).__elem),
+       0)...};
+    (void)order;
+  }
+
+  void __move_assign(__storage &other)
+  {
+    const int order[] = {
+      (__assign_leaf(
+         static_cast<__leaf<I, Types> &>(*this).__elem,
+         std::forward<Types>(static_cast<__leaf<I, Types> &>(other).__elem)),
+       0)...};
+    (void)order;
+  }
+
+  // A function per element, so that a temporary made by a conversion dies
+  // before the next element is assigned.
+  template <typename T, typename U>
+  static void __assign_leaf(T &a, U &&b)
+  {
+    a = std::forward<U>(b);
+  }
+
+  void __swap(__storage &other)
+  {
+    const int order[] = {
+      (__swap_leaf<Types>(
+         static_cast<__leaf<I, Types> &>(*this).__elem,
+         static_cast<__leaf<I, Types> &>(other).__elem),
+       0)...};
+    (void)order;
+  }
+
+  template <typename T>
+  static void __swap_leaf(T &a, T &b)
+  {
+    typename std::remove_reference<T>::type temp = a;
+    a = b;
+    b = temp;
+  }
+
+  template <typename... U>
+  constexpr bool
+  __equal(const __storage<__indices<std::size_t, I...>, U...> &other) const
+  {
+    bool equal = true;
+    const int order[] = {
+      (equal = equal && static_cast<bool>(
+                          static_cast<const __leaf<I, Types> &>(*this).__elem ==
+                          static_cast<const __leaf<I, U> &>(other).__elem),
+       0)...};
+    (void)order;
+    return equal;
+  }
+
+  template <typename... U>
+  constexpr bool
+  __less(const __storage<__indices<std::size_t, I...>, U...> &other) const
+  {
+    bool less = false, decided = false;
+    const int order[] = {
+      (decided =
+         decided || __decide_leaf(
+                      static_cast<const __leaf<I, Types> &>(*this).__elem,
+                      static_cast<const __leaf<I, U> &>(other).__elem,
+                      less),
+       0)...};
+    (void)order;
+    return less;
+  }
+
+  template <typename T, typename U>
+  static constexpr bool __decide_leaf(const T &a, const U &b, bool &less)
+  {
+    if (a < b)
+      return less = true;
+    return static_cast<bool>(b < a);
+  }
+};
+
+template <typename... Types>
+using __storage_for = __storage<
+  __make_integer_seq<__indices, std::size_t, sizeof...(Types)>,
+  Types...>;
+
+template <std::size_t I, typename T>
+constexpr T &__value(__leaf<I, T> &leaf) noexcept
+{
+  return leaf.__elem;
+}
+
+template <std::size_t I, typename T>
+constexpr const T &__value(const __leaf<I, T> &leaf) noexcept
+{
+  return leaf.__elem;
+}
+} // namespace __tuple_detail
+
+template <typename Head, typename... Tail>
+class tuple<Head, Tail...> : public __tuple_detail::__storage_for<Head, Tail...>
+{
+  using __base = __tuple_detail::__storage_for<Head, Tail...>;
+
+public:
   // Value-initialize each element ([tuple.cnstr]); `= default` would leave a
   // scalar element uninitialized (#13290).
-  constexpr tuple() : head(), tail()
+  constexpr tuple() : __base()
   {
   }
 
   constexpr tuple(const Head &head, const Tail &...tail)
-    : head(head), tail(tail...)
+    : __base(0, head, tail...)
   {
   }
 
@@ -52,16 +202,16 @@ public:
       (sizeof...(Tail) != 0 ||
        !std::is_same<std::remove_cvref_t<UHead>, tuple>::value)>>
   constexpr tuple(UHead &&h, UTail &&...t)
-    : head(std::forward<UHead>(h)), tail(std::forward<UTail>(t)...)
+    : __base(0, std::forward<UHead>(h), std::forward<UTail>(t)...)
   {
   }
 
-  constexpr tuple(const tuple &other) : head(other.head), tail(other.tail)
+  constexpr tuple(const tuple &other)
+    : __base(static_cast<const __base &>(other))
   {
   }
 
-  constexpr tuple(tuple &&other)
-    : head(std::forward<Head>(other.head)), tail(std::move(other.tail))
+  constexpr tuple(tuple &&other) : __base(static_cast<__base &&>(other))
   {
   }
 
@@ -78,21 +228,21 @@ public:
          std::is_constructible<Head, const tuple<UHead> &>::value ||
          std::is_same<Head, UHead>::value))>>
   constexpr tuple(const tuple<UHead, UTail...> &other)
-    : head(other.head), tail(other.tail)
+    : __base(
+        static_cast<const __tuple_detail::__storage_for<UHead, UTail...> &>(
+          other))
   {
   }
 
   tuple &operator=(const tuple &other)
   {
-    head = other.head;
-    tail = other.tail;
+    this->__assign(static_cast<const __base &>(other));
     return *this;
   }
 
   tuple &operator=(tuple &&other)
   {
-    head = std::forward<Head>(other.head);
-    tail = std::move(other.tail);
+    this->__move_assign(other);
     return *this;
   }
 
@@ -102,17 +252,15 @@ public:
   template <typename UHead, typename... UTail>
   tuple &operator=(const tuple<UHead, UTail...> &other)
   {
-    head = other.head;
-    tail = other.tail;
+    this->__assign(
+      static_cast<const __tuple_detail::__storage_for<UHead, UTail...> &>(
+        other));
     return *this;
   }
 
   void swap(tuple &other)
   {
-    typename std::remove_reference<Head>::type temp = this->head;
-    this->head = other.head;
-    other.head = temp;
-    this->tail.swap(other.tail);
+    this->__swap(other);
   }
 };
 
@@ -162,20 +310,14 @@ template <std::size_t I, typename... Types>
 constexpr typename tuple_element<I, tuple<Types...>>::type &
 get(tuple<Types...> &t) noexcept
 {
-  if constexpr (I == 0)
-    return t.head;
-  else
-    return get<I - 1>(t.tail);
+  return __tuple_detail::__value<I>(t);
 }
 
 template <std::size_t I, typename... Types>
 constexpr const typename tuple_element<I, tuple<Types...>>::type &
 get(const tuple<Types...> &t) noexcept
 {
-  if constexpr (I == 0)
-    return t.head;
-  else
-    return get<I - 1>(t.tail);
+  return __tuple_detail::__value<I>(t);
 }
 
 // Rvalue overloads. A by-value structured binding (auto [a, b] = t) binds each
@@ -187,27 +329,24 @@ template <std::size_t I, typename... Types>
 constexpr typename tuple_element<I, tuple<Types...>>::type &&
 get(tuple<Types...> &&t) noexcept
 {
-  if constexpr (I == 0)
-    return std::forward<tuple_element_t<I, tuple<Types...>>>(t.head);
-  else
-    return get<I - 1>(std::move(t.tail));
+  return std::forward<tuple_element_t<I, tuple<Types...>>>(
+    __tuple_detail::__value<I>(t));
 }
 
 template <std::size_t I, typename... Types>
 constexpr const typename tuple_element<I, tuple<Types...>>::type &&
 get(const tuple<Types...> &&t) noexcept
 {
-  if constexpr (I == 0)
-    return std::forward<const tuple_element_t<I, tuple<Types...>>>(t.head);
-  else
-    return get<I - 1>(std::move(t.tail));
+  return std::forward<const tuple_element_t<I, tuple<Types...>>>(
+    __tuple_detail::__value<I>(t));
 }
 
 // operator==
 template <typename... T1, typename... T2>
 constexpr bool operator==(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
 {
-  return (std::get<0>(lhs) == std::get<0>(rhs)) && (lhs.tail == rhs.tail);
+  return static_cast<const __tuple_detail::__storage_for<T1...> &>(lhs).__equal(
+    static_cast<const __tuple_detail::__storage_for<T2...> &>(rhs));
 }
 
 template <>
@@ -227,11 +366,8 @@ constexpr bool operator!=(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
 template <typename... T1, typename... T2>
 constexpr bool operator<(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
 {
-  if (std::get<0>(lhs) < std::get<0>(rhs))
-    return true;
-  if (std::get<0>(rhs) < std::get<0>(lhs))
-    return false;
-  return lhs.tail < rhs.tail;
+  return static_cast<const __tuple_detail::__storage_for<T1...> &>(lhs).__less(
+    static_cast<const __tuple_detail::__storage_for<T2...> &>(rhs));
 }
 
 template <>

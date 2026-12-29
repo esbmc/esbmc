@@ -1,0 +1,6 @@
+regression/esbmc-cpp/cpp/tuple_elements
+regression/esbmc-cpp/cpp/tuple_elements_fail
+regression/esbmc-cpp/cpp/tuple_element_bool
+regression/esbmc-cpp/cpp/tuple_element_bool_fail
+regression/esbmc-cpp/cpp/tuple_257_elements
+regression/esbmc-cpp/cpp/tuple_257_elements_fail
