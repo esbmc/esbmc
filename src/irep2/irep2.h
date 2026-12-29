@@ -53,7 +53,7 @@ namespace esbmct
 {
 /** Type-erased callable reference: non-owning, two pointers wide, no
  *  heap allocation. Replaces the historic `std::function` delegates
- *  used by foreach_operand / foreach_subtype. The contract is a
+ *  used by foreach_operand / Foreach_subtype. The contract is a
  *  borrowed reference to the underlying callable — the function_ref
  *  must not outlive whatever it was constructed from.
  *
@@ -586,7 +586,6 @@ public:
   // copyable lambda capture and indirected through the std::function
   // type-erasure. function_ref is two pointers wide and inlines into
   // the caller's stack frame.
-  typedef esbmct::function_ref<void(const type2tc &)> const_subtype_delegate;
   typedef esbmct::function_ref<void(type2tc &)> subtype_delegate;
 
 protected:
@@ -598,7 +597,6 @@ protected:
   /** Copy constructor */
   type2t(const type2t &ref);
 
-  void foreach_subtype_impl_const(const_subtype_delegate &t) const;
   void foreach_subtype_impl(subtype_delegate &t);
 
 public:
@@ -679,13 +677,6 @@ public:
   type2tc clone() const;
 
   // Please see the equivalent methods in expr2t for documentation
-  template <typename T>
-  void foreach_subtype(T &&t) const
-  {
-    const_subtype_delegate wrapped(t);
-    foreach_subtype_impl_const(wrapped);
-  }
-
   template <typename T>
   void Foreach_subtype(T &&t)
   {
