@@ -2597,7 +2597,9 @@ bool __ESBMC_set_add(
   if (__ESBMC_list_contains(s, item, item_type_id, item_size))
     return false;
 
-  return __ESBMC_list_push(s, item, item_type_id, item_size, 0, 0);
+  // A float gets its own __ESBMC_float_buf entry, which a read goes through.
+  return __ESBMC_list_push(
+    s, item, item_type_id, item_size, __ESBMC_float_type_id, 0);
 }
 
 /* set.discard(elem) — like list.remove but silent when the element is
