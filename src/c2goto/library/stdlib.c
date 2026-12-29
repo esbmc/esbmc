@@ -754,9 +754,13 @@ __ESBMC_HIDE:;
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
 // Sets errno to any positive value (io.c).
 void __ESBMC_fail_errno(void);
-void __VERIFIER_nondet_memory(void *mem, size_t size);
 
-/* Any absolute path. 4096 is PATH_MAX on Linux. */
+struct __esbmc_path
+{
+  char text[PATH_MAX];
+};
+
+/* Any absolute path. A buffer has PATH_MAX bytes at least (POSIX). */
 #  undef realpath
 char *realpath(const char *__restrict path, char *__restrict resolved)
 {
@@ -767,7 +771,7 @@ __ESBMC_HIDE:;
     return NULL;
   }
   size_t len = nondet_ulong();
-  __ESBMC_assume(len >= 1 && len < 4096);
+  __ESBMC_assume(len >= 1 && len < PATH_MAX);
   if (!resolved)
   {
     // A new object holds any bytes.
@@ -775,14 +779,12 @@ __ESBMC_HIDE:;
     if (!resolved)
       return NULL;
   }
-  else if (
-    __ESBMC_POINTER_OFFSET(resolved) == 0 &&
-    __builtin_object_size(resolved, 0) <= 4097)
-    // Without a loop, as the usual buffer of PATH_MAX bytes would unwind it
-    // far.
-    __ESBMC_havoc_object(resolved);
   else
-    __VERIFIER_nondet_memory(resolved, len);
+  {
+    // In one step, as a loop would have to be unwound far.
+    struct __esbmc_path any;
+    *(struct __esbmc_path *)resolved = any;
+  }
   resolved[0] = '/';
   resolved[len] = '\0';
   return resolved;
