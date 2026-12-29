@@ -8,6 +8,8 @@ regression/esbmc-unix/github_13723_memcpy_fail
 regression/esbmc-unix/github_13723_memmove_fail
 regression/esbmc-unix/github_13723_memset_fail
 regression/esbmc-unix/github_13723_printf_fail
+regression/esbmc-unix/github_13723_shared_length
+regression/esbmc-unix/github_13723_shared_length_fail
 regression/esbmc-unix/github_13723_snprintf_fail
 regression/esbmc-unix/github_13723_snprintf_result_fail
 regression/esbmc-unix/github_13723_sprintf_fail
