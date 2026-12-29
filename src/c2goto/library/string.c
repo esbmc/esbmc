@@ -20,6 +20,7 @@
 #undef strpbrk
 #undef strstr
 #undef strtok
+#undef strtok_r
 #undef memchr
 #undef memcmp
 #undef memset
@@ -303,20 +304,29 @@ __ESBMC_HIDE:;
   return NULL;
 }
 
+/* As in glibc, *saveptr is left at the end of the string after the last token.
+ */
+char *strtok_r(char *str, const char *delim, char **saveptr)
+{
+__ESBMC_HIDE:;
+  if (!str)
+    str = *saveptr;
+  str += strspn(str, delim);
+  char *end = str + strcspn(str, delim);
+  *saveptr = *end ? end + 1 : end;
+  if (end == str)
+    return NULL;
+  *end = '\0';
+  return str;
+}
+
 char *strtok(char *str, const char *delim)
 {
 __ESBMC_HIDE:;
   static char *p = 0;
-  if (str)
-    p = str;
-  else if (!p)
+  if (!str && !p)
     return 0;
-  str = p + strspn(p, delim);
-  p = str + strcspn(str, delim);
-  if (p == str)
-    return p = 0;
-  p = *p ? *p = 0, p + 1 : 0;
-  return str;
+  return strtok_r(str, delim, &p);
 }
 
 char *strsep(char **stringp, const char *delim)
