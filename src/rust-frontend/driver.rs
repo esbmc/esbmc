@@ -5357,16 +5357,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can write one through a pointer. A type that is not laid out
-    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
+    // `unsafe` code can write one through a pointer to the value or, whatever
+    // the layout of the value's type, to a field of it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        let t = p.ty(self.body, self.tcx).ty;
-        let checked = if p.is_indirect() {
-            rust_layout(self.tcx, t, 0)
-        } else {
-            self.borrowed[p.local.as_usize()]
-        };
-        if checked {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+            let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -9922,7 +9917,7 @@ fn lower<'tcx>(
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
                         let read = destination.ty(&body.local_decls, tcx).ty;
-                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                        if rest.is_empty() {
                             ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
