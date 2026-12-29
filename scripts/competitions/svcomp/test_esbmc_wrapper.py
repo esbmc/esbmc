@@ -1608,6 +1608,15 @@ class PartialOrderCommandLineTest(unittest.TestCase):
             for rejected in ("--k-induction", "--falsification", "--state-hashing"):
                 self.assertNotIn(rejected, words)
 
+    def test_datarace_keeps_the_race_check(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.datarace)
+            for kept in ("--partial-order", "--incremental-bmc", "--data-races-check-only",
+                         "--no-assertions"):
+                self.assertIn(kept, words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
     def test_missing_strategy_flags_give_no_command(self):
         self.assertIsNone(
             wrapper.partial_order_command_line("./esbmc task.c --no-assertions ", "kinduction"))
@@ -1719,21 +1728,21 @@ class PartialOrderScopeTest(unittest.TestCase):
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
                                                            f.name, None, 900))
 
-    def test_only_reach_runs_partial_order(self):
+    def test_reach_and_datarace_run_partial_order(self):
         with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
                 mock.patch.object(wrapper, "run",
                                   return_value=b"VERIFICATION SUCCESSFUL\n") as esbmc:
             f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
             f.flush()
             self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
-                                                           "incr", wrapper.Property.datarace,
+                                                           "incr", wrapper.Property.overflow,
                                                            f.name, None, 900))
             esbmc.assert_not_called()
-            self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
-                                                          "incr", wrapper.Property.reach,
-                                                          f.name, None, 900),
-                             wrapper.Result.success)
-            esbmc.assert_called_once()
+            for prop in (wrapper.Property.reach, wrapper.Property.datarace):
+                self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                              "incr", prop, f.name, None, 900),
+                                 wrapper.Result.success)
+            self.assertEqual(esbmc.call_count, 2)
 
 
 class PointerArithCheckTest(unittest.TestCase):

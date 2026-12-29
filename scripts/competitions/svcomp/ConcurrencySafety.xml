@@ -17,6 +17,7 @@
   </rundefinition>
 
   <rundefinition name="SV-COMP27_no-data-race">
+    <option name="--partial-order"/>
     <tasks name="C.no-data-race.Concurrency">
       <includesfile>$HOME/sv-benchmarks/c/Concurrency.set</includesfile>
       <propertyfile>$HOME/sv-benchmarks/c/properties/no-data-race.prp</propertyfile>

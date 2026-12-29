@@ -496,9 +496,7 @@ def strategy_flags(strat):
   exit(1)
 
 
-# Not no-data-race: a 900 s run found false races on heap objects (#11730), and
-# no-data-race has not been re-measured since the fixes that followed.
-PARTIAL_ORDER_PROPERTIES = (Property.reach,)
+PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
 
 
 def partial_order_command_line(command_line, strat):
@@ -1537,7 +1535,7 @@ if __name__ == "__main__":
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
   parser.add_argument("--partial-order", action='store_true',
-                      help="verify a threaded unreach-call task with ESBMC's "
+                      help="verify a threaded unreach-call or no-data-race task with ESBMC's "
                       "--partial-order, falling back to the default when it reaches no verdict "
                       "within half of the time limit")
   parser.add_argument("--time-limit", type=int, default=DEFAULT_TIME_LIMIT,
