@@ -1,6 +1,6 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2026-12-29:** plan, no step started. Parent record:
+**Status at 2026-12-29:** step 1 done; steps 2 and 3 are open, steps 4-8 wait. Parent record:
 [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
@@ -8,7 +8,7 @@
 **Goal.** No `exprt`, `typet`, `irept`, `get_type()` or `migrate_*` in the directory, with the same GOTO programs, verdicts and goto-binary format.
 
 ## Steps, one PR each
-1. **Remove dead code.** `has_failed_symbol` has two overrides and no caller, and nothing sets `#failed_symbol`. Drop both overrides, the virtual, the `irept` accessors and unused legacy includes.
+1. **Remove dead code.** `has_failed_symbol` has two overrides and no caller, and nothing sets `#failed_symbol`. Drop both overrides, the virtual, the `irept` accessors and unused legacy includes. The constant `a_failed_symbol` stays: removing it renumbers the interned strings, which reorders hash-ordered output, e.g. the loop-invariant havocs.
 2. **Build failed symbols natively.** `make_failed_symbol` (`dereference.cpp:934`) goes through `symbol_expr` + `migrate_expr` and swaps `migrate_namespace_lookup`. Build a `symbol2tc` instead, after checking that name and level match.
 3. **Port `value_set_analysist`.** Move `get_entries_rec` and `check_type` to `type2tc`, reading `get_type2()`. `symex_main.cpp:1827,1843` also uses this class.
 4. **Carry alignment in IREP2.** `struct_type2t` has `alignment`; unions lack it, and `max_field_alignment` (`#pragma pack`) and `#exact_alignment` do not cross. Add them as unreflected fields, like `struct_type2t::alignment`, and fill them in `migrate.cpp` both ways.

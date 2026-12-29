@@ -291,11 +291,6 @@ public:
     return get(a_to);
   }
 
-  inline const irep_idt &failed_symbol() const
-  {
-    return get(a_failed_symbol);
-  }
-
   inline const irep_idt &type_id() const
   {
     return get(a_type_id);
@@ -815,11 +810,6 @@ public:
   inline void event(const irep_idt &val)
   {
     set(a_event, val);
-  }
-
-  inline void failed_symbol(const irep_idt val)
-  {
-    set(a_failed_symbol, val);
   }
 
   inline void file(const irep_idt val)
