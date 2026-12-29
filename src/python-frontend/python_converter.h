@@ -4459,6 +4459,7 @@ private:
     const std::string &op,
     exprt &operand,
     const locationt &loc);
+  exprt str_dunder_call(const exprt &value, const locationt &loc);
   bool try_dispatch_dunder_setitem(
     const nlohmann::json &target,
     const nlohmann::json &ast_node,
