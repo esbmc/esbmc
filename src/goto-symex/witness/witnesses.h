@@ -299,6 +299,8 @@ struct collected_nondet_value
   expr2tc symbol_expr;     // The (renamed) symbol2tc as it appears in the SSA
   expr2tc value_expr;      // The concrete value expression
   type2tc type;            // The type
+  // Whether the run depends on padding, so that inputs may differ there only.
+  bool padding_read = false;
 };
 
 /// Collect all nondet values from SSA. `harness_inputs_only` drops the

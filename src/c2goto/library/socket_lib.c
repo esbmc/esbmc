@@ -15,6 +15,8 @@
  *   - send() returns a non-deterministic count of bytes "sent" (0 to len).
  *   - select()/poll() return non-deterministic readiness, preserving the
  *     contract that at least one fd is ready when the return value > 0.
+ *   - A failing call sets errno to a non-deterministic positive value: POSIX
+ *     lists several errors per function and lets a system add others.
  *   - All models include __ESBMC_assert checks for null-pointer and
  *     invalid-argument preconditions.
  *
@@ -34,6 +36,9 @@ extern size_t __VERIFIER_nondet_size_t(void);
 extern uint8_t __VERIFIER_nondet_uchar(void);
 extern unsigned long __VERIFIER_nondet_ulong(void);
 
+/* Defined in io.c */
+void __ESBMC_fail_errno(void);
+
 /* ============================================================
  *  socket()
  *  Returns a non-deterministic file descriptor >= 0 on success,
@@ -47,7 +52,7 @@ __ESBMC_HIDE:;
 
   if (fd < 0)
   {
-    errno = EACCES;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -69,7 +74,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = EADDRINUSE;
+    __ESBMC_fail_errno();
     return -1;
   }
   return 0;
@@ -86,7 +91,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = EADDRINUSE;
+    __ESBMC_fail_errno();
     return -1;
   }
   return 0;
@@ -105,7 +110,7 @@ __ESBMC_HIDE:;
 
   if (fd < 0)
   {
-    errno = EAGAIN;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -142,7 +147,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = ECONNREFUSED;
+    __ESBMC_fail_errno();
     return -1;
   }
   return 0;
@@ -171,7 +176,7 @@ __ESBMC_HIDE:;
   /* Error case */
   if (result < 0)
   {
-    errno = ECONNRESET;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -202,7 +207,7 @@ __ESBMC_HIDE:;
 
   if (result < 0)
   {
-    errno = EPIPE;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -230,7 +235,7 @@ __ESBMC_HIDE:;
 
   if (result < 0)
   {
-    errno = ECONNRESET;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -281,7 +286,7 @@ __ESBMC_HIDE:;
 
   if (result < 0)
   {
-    errno = EPIPE;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -306,7 +311,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = ENOPROTOOPT;
+    __ESBMC_fail_errno();
     return -1;
   }
   return 0;
@@ -324,7 +329,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = ENOPROTOOPT;
+    __ESBMC_fail_errno();
     return -1;
   }
   if (optval != (void *)0)
@@ -348,7 +353,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = EBADF;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -375,7 +380,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = ENOTCONN;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -402,7 +407,7 @@ __ESBMC_HIDE:;
   int result = __VERIFIER_nondet_int();
   if (result != 0)
   {
-    errno = ENOTCONN;
+    __ESBMC_fail_errno();
     return -1;
   }
   return 0;
@@ -441,7 +446,7 @@ __ESBMC_HIDE:;
 
   if (result < 0)
   {
-    errno = EINTR;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -473,7 +478,7 @@ __ESBMC_HIDE:;
 
   if (result < 0)
   {
-    errno = EINTR;
+    __ESBMC_fail_errno();
     return -1;
   }
 
@@ -526,6 +531,9 @@ __ESBMC_HIDE:;
 
   int result = __VERIFIER_nondet_int();
   __ESBMC_assume(result >= -1 && result <= 1);
+
+  if (result == -1)
+    errno = EAFNOSUPPORT;
 
   if (result == 1)
   {

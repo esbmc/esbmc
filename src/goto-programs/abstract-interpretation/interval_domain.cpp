@@ -1,6 +1,7 @@
 /// \file
 /// Interval Domain
 // TODO: Ternary operators, lessthan into lessthanequal for integers
+#include <algorithm>
 #include <goto-programs/abstract-interpretation/interval_domain.h>
 #include <goto-programs/abstract-interpretation/bitwise_bounds.h>
 #include <util/arith/arith_tools.h>
@@ -941,6 +942,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
   assert(is_code_type(call.function->type));
   const code_type2t &function = to_code_type(call.function->type);
 
+  std::unordered_set<irep_idt, irep_id_hash> assigned;
   for (size_t i = 0; i < function.arguments.size(); i++)
   {
     // Only a prototype with no definition leaves a parameter unnamed, and
@@ -956,6 +958,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     if (i >= call.operands.size() || is_nil_expr(call.operands[i]))
     {
       havoc_rec(arg_symbol);
+      assigned.insert(function.argument_names[i]);
       continue;
     }
 
@@ -964,6 +967,18 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     // Are we dealing with a recursive function?
     std::unordered_set<expr2tc, irep2_hash> symbols;
     get_symbols(arg_value, symbols);
+
+    // f(b, a) inside f(a, b) reads the a of before the call.
+    const bool overwritten =
+      std::any_of(symbols.begin(), symbols.end(), [&](const expr2tc &symbol) {
+        return assigned.count(to_symbol2t(symbol).thename);
+      });
+    assigned.insert(function.argument_names[i]);
+    if (overwritten)
+    {
+      havoc_rec(arg_symbol);
+      continue;
+    }
 
     bool is_recursive_arg = symbols.count(arg_symbol);
     assign(code_assign2tc(arg_symbol, arg_value), is_recursive_arg);
@@ -977,6 +992,7 @@ void interval_domaint::transform(
   const namespacet &ns)
 {
   (void)ns;
+  left_call_cycle = false;
 
   const goto_programt::instructiont &instruction = *from;
 
@@ -1108,6 +1124,7 @@ void interval_domaint::apply_return(
   // caller's own locals.
   if (const std::vector<expr2tc> *locals = ai.reentered_locals(caller, callee))
   {
+    left_call_cycle = true;
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
     havoc_arguments(caller, ns);
@@ -1328,11 +1345,11 @@ bool interval_domaint::join(
   copy_if_needed();
 
   // Widen only where a cycle closes: a loop's back edge, or a call into a
-  // function's entry (recursion). Widening at a guard inside the body would
-  // throw away the bound the loop condition just gave.
+  // function's entry or a return from it (recursion). Widening at a guard
+  // inside the body would throw away the bound the loop condition just gave.
   const bool closes_cycle =
     (from->is_goto() && to->location_number <= from->location_number) ||
-    (from->is_function_call() && std::next(from) != to);
+    (from->is_function_call() && std::next(from) != to) || b.left_call_cycle;
 
   // A recursive call also closes one where it returns. Most calls that return
   // are not recursive, so they must not use up the limit of a loop head.
@@ -1735,27 +1752,11 @@ void interval_domaint::assume_rec(const expr2tc &cond, bool negation)
   {
     assert(cond->get_num_sub_exprs() == 2);
 
-    if (negation) // !x<y  ---> x>=y
+    if (negation)
     {
-      if (is_lessthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_lessthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthan_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::lessthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0), expr2t::lessthan_id, *cond->get_sub_expr(1));
-      else if (is_equality2t(cond))
+      // simplify() rewrites !(x<y) to x>=y for integers. For floats neither
+      // holds when an operand is NaN, so nothing is assumed.
+      if (is_equality2t(cond))
         assume_rec(
           *cond->get_sub_expr(0), expr2t::notequal_id, *cond->get_sub_expr(1));
       else if (is_notequal2t(cond))
