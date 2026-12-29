@@ -1,0 +1,3 @@
+regression/esbmc/github_13754
+regression/esbmc/github_13754_fail
+regression/esbmc/github_13754_loop_fail
