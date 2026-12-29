@@ -48,6 +48,10 @@ protected:
 
   static bool hide(const goto_programt &goto_program);
 
+  /// Gives malloc, realloc and free a body when their address is taken.
+  /// A direct call is lowered at the call site and never runs it.
+  void add_allocator_bodies();
+
   //
   // function calls
   //
