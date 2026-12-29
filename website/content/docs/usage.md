@@ -615,7 +615,9 @@ iterations is a constant, such as `for (int i = 0; i < 10; i++)`, so symbolic
 execution runs straight-line code and prints no `Unwinding loop` lines. It
 unrolls a loop of at most 1000 iterations and leaves a longer one to symbolic
 execution; `--unlimited-goto-unwind` lifts that limit, and does nothing without
-`--goto-unwind`. Both are ignored when `--unwind` is given.
+`--goto-unwind`. Both are ignored when `--unwind` is given. The bound may also
+be a parameter that the function never changes, if every call passes it the same
+constant and the function is never called through a pointer.
 
 ```c
 #include <assert.h>

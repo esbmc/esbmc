@@ -144,19 +144,139 @@ static bool only_back_edge_repeats(
   return true;
 }
 
+/// Insert every symbol in e. Unlike get_symbols, this keeps the names that
+/// contain __ESBMC_.
+static void insert_symbols(
+  const expr2tc &e,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+    symbols.insert(to_symbol2t(e).thename);
+  e->foreach_operand([&](const expr2tc &op) { insert_symbols(op, symbols); });
+}
+
+/// Insert the variable that lvalue is part of, or every symbol in it if that is
+/// not a single variable, as in `(c ? a : b) = 0`.
+static void insert_written(
+  const expr2tc &lvalue,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (!is_nil_expr(lvalue))
+    insert_symbols(get_base_object(lvalue), symbols);
+}
+
+/// Insert the variables whose address e takes and the functions it uses as a
+/// value.
+static void insert_escaping(
+  const expr2tc &e,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_address_of2t(e))
+    insert_written(e, symbols);
+  else if (is_symbol2t(e) && is_code_type(e))
+    symbols.insert(to_symbol2t(e).thename);
+  e->foreach_operand([&](const expr2tc &op) { insert_escaping(op, symbols); });
+}
+
+/// Record in constants the constant call passes for each parameter of callee,
+/// and in unknown each parameter it passes anything else.
+static void record_arguments(
+  const code_function_call2t &call,
+  const code_type2t &callee,
+  std::unordered_map<irep_idt, BigInt, irep_id_hash> &constants,
+  std::unordered_set<irep_idt, irep_id_hash> &unknown)
+{
+  for (std::size_t n = 0; n < callee.argument_names.size(); ++n)
+  {
+    const irep_idt &param = callee.argument_names[n];
+    expr2tc value = n < call.operands.size() ? call.operands[n] : expr2tc();
+    if (!is_nil_expr(value))
+      simplify(value);
+    if (
+      is_nil_expr(value) || !is_constant_int2t(value) ||
+      value->type != callee.arguments[n])
+    {
+      unknown.insert(param);
+      continue;
+    }
+    const BigInt &c = to_constant_int2t(value).value;
+    if (constants.emplace(param, c).first->second != c)
+      unknown.insert(param);
+  }
+}
+
+bool bounded_loop_unroller::runOnProgram(goto_functionst &goto_functions)
+{
+  constant_params.clear();
+
+  // Variables that may be written or aliased, by any function since a Python
+  // nonlocal is written by name, and functions that may be called indirectly.
+  std::unordered_set<irep_idt, irep_id_hash> unknown;
+  forall_goto_functions (f_it, goto_functions)
+    for (const auto &i : f_it->second.body.instructions)
+    {
+      insert_escaping(i.guard, unknown);
+      if (i.is_assign())
+        insert_written(to_code_assign2t(i.code).target, unknown);
+      if (!i.is_function_call())
+      {
+        insert_escaping(i.code, unknown);
+        continue;
+      }
+
+      const code_function_call2t &call = to_code_function_call2t(i.code);
+      insert_written(call.ret, unknown);
+      insert_escaping(call.ret, unknown);
+      for (const expr2tc &operand : call.operands)
+        insert_escaping(operand, unknown);
+      if (!is_symbol2t(call.function))
+      {
+        insert_escaping(call.function, unknown);
+        continue;
+      }
+      const auto callee =
+        goto_functions.function_map.find(to_symbol2t(call.function).thename);
+      if (
+        callee != goto_functions.function_map.end() &&
+        !is_nil_type(callee->second.type))
+        record_arguments(
+          call, to_code_type(callee->second.type), constant_params, unknown);
+    }
+
+  forall_goto_functions (f_it, goto_functions)
+    if (unknown.count(f_it->first) && !is_nil_type(f_it->second.type))
+      for (const irep_idt &param :
+           to_code_type(f_it->second.type).argument_names)
+        unknown.insert(param);
+  std::erase_if(constant_params, [&](const auto &param) {
+    return unknown.count(param.first) != 0;
+  });
+  return false;
+}
+
 /// The value the loop's limit has at its head: the limit itself if it is a
-/// constant, or c if it is a local whose only assignment in the function is
-/// `limit = c` and that assignment reaches the head along a path no jump can
-/// enter (#1031).
+/// constant, its value if it is in constant_params, or c if it is a local whose
+/// only assignment in the function is `limit = c` and that assignment reaches
+/// the head along a path no jump can enter (#1031).
 static std::optional<BigInt> loop_limit(
   const expr2tc &limit,
   goto_programt::const_targett head,
   goto_programt::const_targett back_edge,
-  const goto_programt &goto_program)
+  const goto_programt &goto_program,
+  const std::unordered_map<irep_idt, BigInt, irep_id_hash> &constant_params)
 {
   if (is_constant_int2t(limit))
     return to_constant_int2t(limit).value;
-  if (!is_symbol2t(limit) || !is_unaliased_local(limit, goto_program))
+  if (!is_symbol2t(limit))
+    return std::nullopt;
+  const auto param = constant_params.find(to_symbol2t(limit).thename);
+  if (param != constant_params.end())
+    return param->second;
+  if (!is_unaliased_local(limit, goto_program))
     return std::nullopt;
 
   // Walk back from the head to the nearest write of limit. No instruction in
@@ -222,7 +342,8 @@ int bounded_loop_unroller::get_loop_bounds(
       *cond->get_sub_expr(1),
       loop.get_original_loop_head(),
       loop.get_original_loop_exit(),
-      goto_program);
+      goto_program,
+      constant_params);
     if (!is_symbol2t(*cond->get_sub_expr(0)) || !limit)
       return -1;
 
