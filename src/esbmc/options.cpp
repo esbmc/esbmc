@@ -1140,6 +1140,10 @@ const struct group_opt_templ all_cmd_options[] = {
      "Enable interval analysis for integer and float variables and add "
      "assumes to the "
      "program"},
+    {"check-interval-bounds",
+     NULL,
+     "With --k-induction, prove each bound that --interval-analysis adds to "
+     "the inductive step before the step assumes it, and drop the others"},
     {"interval-analysis-dump",
      NULL,
      "Dump resulting intervals for the analysis"},
@@ -1183,6 +1187,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Number of times a loop head may change before it is widened (default "
      "is 3)"},
+    {"interval-analysis-extrapolate-return-limit",
+     boost::program_options::value<int>()->default_value(10000)->value_name(
+       "nr"),
+     "Number of times the point where a call returns may change before it is "
+     "widened (default is 10000)"},
     {"interval-analysis-extrapolate-under-approximate",
      NULL,
      "Assume integers will not overflow (Integers)"},

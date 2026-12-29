@@ -324,6 +324,46 @@ static bool is_immutable_address(const expr2tc &e)
   return true;
 }
 
+/// An immutable address, or an integer or NULL constant, under casts and
+/// constant offsets.
+static bool is_fixed_address(const expr2tc &e)
+{
+  const expr2tc b = strip_typecasts(e);
+  if (is_add2t(b))
+    return is_fixed_address(to_add2t(b).side_1) &&
+           is_fixed_address(to_add2t(b).side_2);
+  return is_immutable_address(b) || is_constant_int2t(b) ||
+         (is_symbol2t(b) && to_symbol2t(b).thename == "NULL");
+}
+
+/// `==` or `!=` between level2 symbols and fixed addresses or integers.
+static bool is_immutable_comparison(const expr2tc &e)
+{
+  if (!is_equality2t(e) && !is_notequal2t(e))
+    return false;
+  const auto is_fixed = [](const expr2tc &side) {
+    const expr2tc b = strip_typecasts(side);
+    return is_fixed_address(b) ||
+           (is_symbol2t(b) &&
+            (to_symbol2t(b).rlevel == symbol_renaming_level::level2 ||
+             to_symbol2t(b).rlevel == symbol_renaming_level::level2_global));
+  };
+  return is_fixed(*e->get_sub_expr(0)) && is_fixed(*e->get_sub_expr(1));
+}
+
+/// What `&p->m` is for a p that may be NULL (#13307). The arms name their
+/// objects, so value_sett consults no moved-on points-to set. A nested
+/// conditional is refused, which bounds the carried size.
+static bool is_immutable_conditional_address(const expr2tc &e)
+{
+  if (!is_if2t(e) || !is_pointer_type(e))
+    return false;
+  const if2t &choice = to_if2t(e);
+  return is_immutable_comparison(choice.cond) &&
+         is_fixed_address(choice.true_value) &&
+         is_fixed_address(choice.false_value);
+}
+
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
@@ -332,6 +372,9 @@ static bool is_immutable_value(const expr2tc &expr)
 
   if (is_address_of2t(*b))
     return is_immutable_address(*b);
+
+  if (is_immutable_conditional_address(*b))
+    return true;
 
   if (!immutable_read_type(*b))
     return false;

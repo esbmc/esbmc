@@ -1,0 +1,6 @@
+regression/termination/github_13764
+regression/termination/github_13764_lex
+regression/termination/github_13764_weights
+regression/termination/github_13764_threads
+regression/termination/ranking_nested_monotone_inner_unsafe
+regression/termination/termination10

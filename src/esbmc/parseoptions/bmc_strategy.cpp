@@ -776,6 +776,8 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // verdict.
   bool any_violation_found = false;
 
+  drop_unproved_interval_bounds(options, goto_functions);
+
   // One property table for the whole run, rather than one per k step with the
   // ids renumbered per equation. The calls to
   // report_k_step_property_table below print it where the k steps run out,
