@@ -43,6 +43,21 @@ struct __leaf
   }
 };
 
+template <std::size_t N>
+using __index = std::integral_constant<std::size_t, N>;
+
+template <std::size_t I, typename T>
+constexpr T &__value(__leaf<I, T> &leaf) noexcept
+{
+  return leaf.__elem;
+}
+
+template <std::size_t I, typename T>
+constexpr const T &__value(const __leaf<I, T> &leaf) noexcept
+{
+  return leaf.__elem;
+}
+
 template <typename Indices, typename... Types>
 struct __storage;
 
@@ -115,6 +130,7 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
     b = temp;
   }
 
+#if __cplusplus >= 201402L
   template <typename... U>
   constexpr bool
   __equal(const __storage<__indices<std::size_t, I...>, U...> &other) const
@@ -152,24 +168,65 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
       return less = true;
     return static_cast<bool>(b < a);
   }
+#else
+  // A C++11 constant expression cannot assign to a local ([expr.const]/2), so
+  // the comparisons recurse on the index there.
+  template <std::size_t N, typename Other>
+  static constexpr bool
+  __equal_from(const __storage &a, const Other &b, __index<N>)
+  {
+    return static_cast<bool>(__value<N>(a) == __value<N>(b)) &&
+           __equal_from(a, b, __index<N + 1>{});
+  }
+
+  template <typename Other>
+  static constexpr bool
+  __equal_from(const __storage &, const Other &, __index<sizeof...(Types)>)
+  {
+    return true;
+  }
+
+  template <typename Other>
+  constexpr bool __equal(const Other &other) const
+  {
+    return __equal_from(*this, other, __index<0>{});
+  }
+
+  // A function per comparison, so that its temporaries die before the next one.
+  template <typename T, typename U>
+  static constexpr bool __less_leaf(T &a, U &b)
+  {
+    return static_cast<bool>(a < b);
+  }
+
+  template <std::size_t N, typename Other>
+  static constexpr bool
+  __less_from(const __storage &a, const Other &b, __index<N>)
+  {
+    return __less_leaf(__value<N>(a), __value<N>(b)) ||
+           (!__less_leaf(__value<N>(b), __value<N>(a)) &&
+            __less_from(a, b, __index<N + 1>{}));
+  }
+
+  template <typename Other>
+  static constexpr bool
+  __less_from(const __storage &, const Other &, __index<sizeof...(Types)>)
+  {
+    return false;
+  }
+
+  template <typename Other>
+  constexpr bool __less(const Other &other) const
+  {
+    return __less_from(*this, other, __index<0>{});
+  }
+#endif
 };
 
 template <typename... Types>
 using __storage_for = __storage<
   __make_integer_seq<__indices, std::size_t, sizeof...(Types)>,
   Types...>;
-
-template <std::size_t I, typename T>
-constexpr T &__value(__leaf<I, T> &leaf) noexcept
-{
-  return leaf.__elem;
-}
-
-template <std::size_t I, typename T>
-constexpr const T &__value(const __leaf<I, T> &leaf) noexcept
-{
-  return leaf.__elem;
-}
 } // namespace __tuple_detail
 
 template <typename Head, typename... Tail>
