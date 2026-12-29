@@ -119,6 +119,12 @@ class queue
   size_t tail;
 
 public:
+  typedef Container container_type;
+  typedef T value_type;
+  typedef size_t size_type;
+  typedef T &reference;
+  typedef const T &const_reference;
+
   queue() : _size(0), head(0), tail(0)
   {
   }
@@ -145,6 +151,41 @@ public:
       tail++;
   }
 
+#if __cplusplus >= 201103L
+  template <class... Args>
+  void emplace(Args &&...args)
+  {
+    push(T(std::forward<Args>(args)...));
+  }
+#endif
+
+  void swap(queue &o)
+  {
+    std::swap(*this, o);
+  }
+
+  bool __equal(const queue &o) const
+  {
+    if (_size != o._size)
+      return false;
+    for (size_t i = 0; i < _size; i++)
+      if (!(buf[head + i] == o.buf[o.head + i]))
+        return false;
+    return true;
+  }
+
+  bool __less(const queue &o) const
+  {
+    for (size_t i = 0; i < _size && i < o._size; i++)
+    {
+      if (buf[head + i] < o.buf[o.head + i])
+        return true;
+      if (o.buf[o.head + i] < buf[head + i])
+        return false;
+    }
+    return _size < o._size;
+  }
+
   bool empty() const
   {
     if (head == tail)
@@ -154,6 +195,12 @@ public:
   }
 
   T &front()
+  {
+    assert(!empty());
+    return buf[head];
+  }
+
+  const T &front() const
   {
     assert(!empty());
     return buf[head];
@@ -180,7 +227,57 @@ public:
     assert(!empty());
     return buf[tail - 1];
   }
+
+  const T &back() const
+  {
+    assert(!empty());
+    return buf[tail - 1];
+  }
 };
+
+template <class T, class Container>
+bool operator==(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return a.__equal(b);
+}
+
+template <class T, class Container>
+bool operator!=(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return !(a == b);
+}
+
+template <class T, class Container>
+bool operator<(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return a.__less(b);
+}
+
+template <class T, class Container>
+bool operator>(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return b < a;
+}
+
+template <class T, class Container>
+bool operator<=(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return !(b < a);
+}
+
+template <class T, class Container>
+bool operator>=(const queue<T, Container> &a, const queue<T, Container> &b)
+{
+  return !(a < b);
+}
+
+template <class T, class Container>
+void swap(queue<T, Container> &a, queue<T, Container> &b)
+{
+  queue<T, Container> c(a);
+  a = b;
+  b = c;
+}
 
 } // namespace std
 
