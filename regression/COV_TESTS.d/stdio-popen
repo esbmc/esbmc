@@ -1,0 +1,2 @@
+regression/esbmc-unix/stdio_popen
+regression/esbmc-unix/stdio_popen_fail

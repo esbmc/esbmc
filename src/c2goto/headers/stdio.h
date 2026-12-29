@@ -38,6 +38,7 @@ extern FILE *stderr;
 #define FILENAME_MAX 4096
 #define FOPEN_MAX 16
 #define L_tmpnam 20
+#define TMP_MAX 238328
 
 /* setvbuf buffering modes, C17 7.21.1 */
 #define _IOFBF 0
@@ -168,5 +169,18 @@ int setvbuf(
   char *__ESBMC_restrict buf,
   int mode,
   size_t size);
+
+#ifndef _WIN32
+/* POSIX.1-2008 */
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
+int getc_unlocked(FILE *stream);
+int getchar_unlocked(void);
+int putc_unlocked(int c, FILE *stream);
+int putchar_unlocked(int c);
+void flockfile(FILE *stream);
+int ftrylockfile(FILE *stream);
+void funlockfile(FILE *stream);
+#endif
 
 __ESBMC_C_CPP_END

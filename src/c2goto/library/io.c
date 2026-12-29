@@ -26,6 +26,10 @@ _Bool __ESBMC_sv_comp(void);
 #undef feof
 #undef ferror
 #undef fileno
+#undef getc_unlocked
+#undef getchar_unlocked
+#undef putc_unlocked
+#undef putchar_unlocked
 #undef getchar
 #undef clearerr
 #undef ferror_unlocked
@@ -346,6 +350,62 @@ __ESBMC_HIDE:;
   __ESBMC_assume(ret >= 0);
   return ret;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+FILE *popen(const char *command, const char *mode)
+{
+__ESBMC_HIDE:;
+  return fopen(command, mode);
+}
+
+/* The exit status of the command is any number. */
+int pclose(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fclose(stream);
+}
+
+int getc_unlocked(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return getc(stream);
+}
+
+int getchar_unlocked(void)
+{
+__ESBMC_HIDE:;
+  return getchar();
+}
+
+int putc_unlocked(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc(c, stream);
+}
+
+int putchar_unlocked(int c)
+{
+__ESBMC_HIDE:;
+  return putchar(c);
+}
+
+/* The other models do not lock a stream, so no thread waits for one. */
+void flockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+}
+
+int ftrylockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return nondet_int();
+}
+
+void funlockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+}
+#endif
 
 int fflush(FILE *stream)
 {
