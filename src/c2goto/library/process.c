@@ -1,4 +1,5 @@
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+#  include <errno.h>
 #  include <unistd.h>
 
 // Sets errno to any positive value (io.c).
@@ -53,9 +54,14 @@ __ESBMC_HIDE:;
 int getgroups(int size, gid_t groups[])
 {
 __ESBMC_HIDE:;
+  if (size < 0)
+  {
+    errno = EINVAL;
+    return -1;
+  }
   int count = nondet_int();
   __ESBMC_assume(count >= -1 && (size == 0 || count <= size));
-  if (count == -1 || size < 0)
+  if (count == -1)
   {
     __ESBMC_fail_errno();
     return -1;

@@ -10,6 +10,7 @@ int main(void)
   gid_t g[2];
   int n = getgroups(2, g);
   assert(n >= -1 && n <= 2);
+  assert(getgroups(-5, g) == -1 && errno == EINVAL);
 
   pid_t child = fork();
   if (child == -1)

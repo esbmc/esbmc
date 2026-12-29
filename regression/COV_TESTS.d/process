@@ -1,3 +1,4 @@
 regression/esbmc-unix/process_calls
 regression/esbmc-unix/process_calls_fail
 regression/esbmc-unix/getgroups_fail
+regression/esbmc-unix/getgroups_negative_fail
