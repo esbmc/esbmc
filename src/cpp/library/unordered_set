@@ -166,6 +166,9 @@ private:
     // [unord.req.general]: rehashing invalidates iterators, not references, so
     // the elements stay put and each iterator records the count it was made at.
     size_type rehashes_ = 0;
+    // The buckets asked for. An insert may rehash once there are more elements
+    // than buckets, at a max_load_factor() of 1.
+    size_type buckets_ = 1;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -197,6 +200,11 @@ private:
 
     void occupy(size_type slot) {
         if (slot == size_) {
+            // No slot is erased, so size_ is the most elements held so far,
+            // and there are at least that many buckets.
+            if (size_ >= buckets_) {
+                ++rehashes_;
+            }
             ++size_;
         } else {
             dead_ &= ~(1ULL << slot);
@@ -217,6 +225,7 @@ private:
         size_ = other.size_;
         erased_ = other.erased_;
         dead_ = other.dead_;
+        buckets_ = other.buckets_;
         for (size_type i = 0; i < size_; ++i) {
             data_[i] = other.data_[i];
         }
@@ -228,8 +237,8 @@ public:
 
     ~unordered_set() { size_ = 0; }
 
-    explicit unordered_set(size_type /*bucket_count*/)
-        : size_(0), erased_(0), dead_(0) {}
+    explicit unordered_set(size_type count)
+        : size_(0), erased_(0), dead_(0), buckets_(count) {}
 
     unordered_set(std::initializer_list<value_type> init)
         : size_(0), erased_(0), dead_(0) {
@@ -454,7 +463,8 @@ public:
         rehash(count);
     }
 
-    void rehash(size_type /*count*/) {
+    void rehash(size_type count) {
+        buckets_ = count;
         ++rehashes_;
     }
 
@@ -522,6 +532,9 @@ private:
     // [unord.req.general]: rehashing invalidates iterators, not references, so
     // the elements stay put and each iterator records the count it was made at.
     size_type rehashes_ = 0;
+    // The buckets asked for. An insert may rehash once there are more elements
+    // than buckets, at a max_load_factor() of 1.
+    size_type buckets_ = 1;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -552,6 +565,11 @@ private:
 
     void occupy(size_type slot) {
         if (slot == size_) {
+            // No slot is erased, so size_ is the most elements held so far,
+            // and there are at least that many buckets.
+            if (size_ >= buckets_) {
+                ++rehashes_;
+            }
             ++size_;
         } else {
             dead_ &= ~(1ULL << slot);
@@ -572,6 +590,7 @@ private:
         size_ = other.size_;
         erased_ = other.erased_;
         dead_ = other.dead_;
+        buckets_ = other.buckets_;
         for (size_type i = 0; i < size_; ++i) {
             data_[i] = other.data_[i];
         }
@@ -582,8 +601,8 @@ public:
 
     ~unordered_multiset() { size_ = 0; }
 
-    explicit unordered_multiset(size_type /*bucket_count*/)
-        : size_(0), erased_(0), dead_(0) {}
+    explicit unordered_multiset(size_type count)
+        : size_(0), erased_(0), dead_(0), buckets_(count) {}
 
     unordered_multiset(std::initializer_list<value_type> init)
         : size_(0), erased_(0), dead_(0) {
@@ -682,7 +701,8 @@ public:
         return find_index(key) != MAX_SIZE;
     }
 
-    void rehash(size_type /*count*/) {
+    void rehash(size_type count) {
+        buckets_ = count;
         ++rehashes_;
     }
 
