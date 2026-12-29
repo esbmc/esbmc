@@ -159,6 +159,46 @@ static void collect_same_loop_invariants(
   }
 }
 
+/// Whether a jump to \p target reaches \p head over nothing but k-induction's
+/// instrumentation of the loops there (#11081).
+static bool lands_on_head(
+  goto_programt::const_targett target,
+  goto_programt::const_targett head,
+  const goto_programt::instructionst &body)
+{
+  while (target != head)
+    if (head == body.begin() || !(--head)->inductive_step_instruction)
+      return false;
+  return true;
+}
+
+/// Where the backward search for \p loop's invariant ends: the nearest head
+/// of another loop of \p loops before it, or else the start of \p body. What
+/// precedes that head annotates the other loop (#13950). A head that only
+/// k-induction's instrumentation separates from \p loop's is shared (#11085).
+static goto_programt::targett invariant_search_begin(
+  goto_programt &body,
+  const std::list<loopst> &loops,
+  const loopst &loop)
+{
+  const goto_programt::targett head = loop.get_original_loop_head();
+  goto_programt::targett it = head;
+  while (it != body.instructions.begin())
+  {
+    --it;
+    if (
+      std::any_of(
+        loops.begin(),
+        loops.end(),
+        [&it](const loopst &other) {
+          return other.get_original_loop_head() == it;
+        }) &&
+      !lands_on_head(it, head, body.instructions))
+      break;
+  }
+  return it;
+}
+
 /// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
 /// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
 /// Multiple conjuncts are folded into a single and2tc.  Returns an empty
@@ -317,7 +357,9 @@ warn_unattached_invariants(goto_programt &body, const std::list<loopst> &loops)
   std::unordered_set<const goto_programt::instructiont *> used;
   for (const loopst &loop : loops)
     extract_invariants_near(
-      loop.get_original_loop_head(), body.instructions.begin(), &used);
+      loop.get_original_loop_head(),
+      invariant_search_begin(body, loops, loop),
+      &used);
   for (const goto_programt::instructiont &instr : body.instructions)
     if (
       instr.is_loop_invariant() && !is_tool_placed_invariant(instr) &&
@@ -364,19 +406,6 @@ static goto_programt::targett find_loop_invariant_before(
   return it;
 }
 
-/// Whether a jump to \p target reaches \p head over nothing but k-induction's
-/// instrumentation of the loops there (#11081).
-static bool lands_on_head(
-  goto_programt::const_targett target,
-  goto_programt::const_targett head,
-  const goto_programt::instructionst &body)
-{
-  while (target != head)
-    if (head == body.begin() || !(--head)->inductive_step_instruction)
-      return false;
-  return true;
-}
-
 /// Whether a jump from outside \p loop lands inside it past its head. The base
 /// case and the havoc sit at the head, so under --loop-invariant-check such an
 /// entry runs one concrete iteration to the back edge, where the inductive step
@@ -415,11 +444,12 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
 /// from outside enters the loop past its head.
 static std::vector<expr2tc> combined_invariants(
   goto_programt &body,
-  const loopst &loop,
-  goto_programt::targett loop_head)
+  const std::list<loopst> &loops,
+  const loopst &loop)
 {
-  std::vector<expr2tc> invariants =
-    extract_invariants_near(loop_head, body.instructions.begin());
+  const goto_programt::targett loop_head = loop.get_original_loop_head();
+  std::vector<expr2tc> invariants = extract_invariants_near(
+    loop_head, invariant_search_begin(body, loops, loop));
   if (!invariants.empty() && entered_past_head(body, loop))
   {
     log_warning(
@@ -684,7 +714,8 @@ std::vector<expr2tc>
 goto_loop_invariantt::extract_loop_invariants(const loopst &loop)
 {
   return extract_invariants_near(
-    loop.get_original_loop_head(), goto_function.body.instructions.begin());
+    loop.get_original_loop_head(),
+    invariant_search_begin(goto_function.body, function_loops, loop));
 }
 
 std::vector<expr2tc>
@@ -1904,7 +1935,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // ── 1. Collect invariant expressions ──────────────────────────────────────
   std::vector<expr2tc> invariants =
-    combined_invariants(goto_function.body, loop, loop_head);
+    combined_invariants(goto_function.body, function_loops, loop);
 
   if (invariants.empty())
     return;

@@ -1,0 +1,7 @@
+CORE
+main.c
+--loop-invariant-check --multi-property
+^  PASSED .*  line  6  loop invariant inductive step$
+^  FAILED .*  end$
+^\*\* 1 of 3 properties failed, 2 passed$
+^VERIFICATION FAILED$
