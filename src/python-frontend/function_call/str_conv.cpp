@@ -405,6 +405,21 @@ exprt function_call_expr::handle_int_to_str(nlohmann::json &arg) const
     std::vector<uint8_t>(str_val.begin(), str_val.end()), t);
 }
 
+// Raises OverflowError where @p value does not fit in @p length bytes, unless
+// @p signed_arg, the value passed as `signed`, is not a constant.
+static exprt guard_to_bytes_range(
+  python_converter &converter,
+  const exprt &value,
+  std::size_t length,
+  const nlohmann::json *signed_arg,
+  const nlohmann::json &call)
+{
+  if (signed_arg && (*signed_arg)["_type"] != "Constant")
+    return value;
+  const bool is_signed = signed_arg && (*signed_arg)["value"] == true;
+  return converter.guard_int_fits_bytes(value, length, is_signed, call);
+}
+
 exprt function_call_expr::handle_int_to_bytes() const
 {
   const auto &args = call_["args"];
@@ -476,6 +491,9 @@ exprt function_call_expr::handle_int_to_bytes() const
       throw std::runtime_error(
         "int.to_bytes() currently expects a constant byteorder");
   }
+
+  value =
+    guard_to_bytes_range(converter_, value, length, keyword("signed"), call_);
 
   const typet bytes_type = type_handler_.get_typet("bytes", length);
   exprt result = gen_zero(bytes_type);

@@ -651,6 +651,14 @@ public:
     const std::vector<bool> &converted,
     const nlohmann::json &element);
 
+  /// Raises OverflowError when the int @p operand does not fit in @p length
+  /// bytes, two's complement if @p is_signed; returns the operand to convert.
+  exprt guard_int_fits_bytes(
+    exprt operand,
+    std::size_t length,
+    bool is_signed,
+    const nlohmann::json &element);
+
   // Raises TypeError with @p message before a None-typed @p operand of
   // float() is converted, when it holds None.
   exprt guard_none_conversion(
