@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: f\.precision\(\) == Some\(1\) && f\.width\(\)\.is_none\(\)
+^VERIFICATION FAILED$
