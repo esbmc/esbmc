@@ -258,10 +258,10 @@ inline istream &__extract_word(istream &is, char *s, streamsize n)
 }
 
 #if __cplusplus > 201703L
-template <size_t N>
-istream &operator>>(istream &is, char (&s)[N])
+template <size_t _Np>
+istream &operator>>(istream &is, char (&s)[_Np])
 {
-  streamsize size = N;
+  streamsize size = _Np;
   return __extract_word(
     is, s, is.width() > 0 && is.width() < size ? is.width() : size);
 }
