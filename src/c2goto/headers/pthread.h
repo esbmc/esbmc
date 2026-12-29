@@ -59,6 +59,10 @@ typedef struct
   /* The owner's nesting depth, which only a recursive mutex takes above 1. */
   unsigned int __depth;
 } pthread_mutex_t;
+#ifdef __APPLE__
+/* <dirent.h> has a member of this type. */
+typedef pthread_mutex_t __darwin_pthread_mutex_t;
+#endif
 
 /* Mutex initializer. PTHREAD_MUTEX_NORMAL is 0, so a statically initialised
    mutex gets the default kind. */
