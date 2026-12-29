@@ -1,2 +1,3 @@
 regression/esbmc-cpp20/cpp/span_containers
 regression/esbmc-cpp20/cpp/span_containers_fail
+regression/esbmc-cpp20/cpp/span_fixed_extent_fail

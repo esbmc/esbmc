@@ -29,11 +29,17 @@ inline constexpr bool __is_array_or_span<array<T, _Np>> = true;
 template <class T, size_t Extent>
 inline constexpr bool __is_array_or_span<span<T, Extent>> = true;
 
+// A container that is an rvalue only converts if the span cannot write to it,
+// as this library marks no container as a borrowed range.
 template <class C, class T>
-concept __spannable = !__is_array_or_span<remove_cvref_t<C>> && requires(C &c) {
-  requires is_convertible_v<remove_pointer_t<decltype(c.data())>(*)[], T(*)[]>;
-  c.size();
-};
+concept __spannable =
+  !__is_array_or_span<remove_cvref_t<C>> &&
+  (is_lvalue_reference_v<C> || is_const_v<T>) && requires(C &c) {
+    requires is_convertible_v<
+      remove_pointer_t<decltype(c.data())>(*)[],
+      T(*)[]>;
+    c.size();
+  };
 
 /* [span.iterators]: dereferencing end(), or an iterator of a subspan outside
  * that subspan, is undefined even when the address is inside the underlying
@@ -113,6 +119,13 @@ class span
   T *data_;
   size_t size_;
 
+  constexpr void __check_extent() const
+  {
+    __ESBMC_assert(
+      Extent == dynamic_extent || size_ == Extent,
+      "span: the size differs from the extent");
+  }
+
 public:
   using element_type = T;
   using value_type = typename std::remove_cv<T>::type;
@@ -160,15 +173,21 @@ public:
   }
 
   template <__spannable<T> C>
-  constexpr span(C &&c) : data_(c.data()), size_(c.size())
+  constexpr explicit(Extent != dynamic_extent) span(C &&c)
+    : data_(c.data()), size_(c.size())
   {
+    __check_extent();
   }
 
   template <class U, size_t E>
-    requires(!is_same_v<U, T> && is_convertible_v<U (*)[], T (*)[]>)
-  constexpr span(const span<U, E> &s) noexcept
+    requires(!is_same_v<span<U, E>, span> &&
+             is_convertible_v<U (*)[], T (*)[]> &&
+             (Extent == dynamic_extent || E == dynamic_extent || Extent == E))
+  constexpr explicit(Extent != dynamic_extent && E == dynamic_extent)
+    span(const span<U, E> &s) noexcept
     : data_(s.data()), size_(s.size())
   {
+    __check_extent();
   }
 
   constexpr span(const span &) noexcept = default;

@@ -1,6 +1,7 @@
 #include <array>
 #include <cassert>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 int sum(std::span<const int> s)
@@ -25,6 +26,12 @@ int main()
 
   std::span d(w);
   assert(d.size() == 2 && d[1] == 4);
+
+  using V = std::vector<int>;
+  static_assert(!std::is_constructible_v<std::span<int>, V>);
+  static_assert(std::is_constructible_v<std::span<const int>, V>);
+  static_assert(!std::is_convertible_v<V &, std::span<int, 3>>);
+  assert((std::span<int, 3>(v)[2] == 3));
 
   std::array<int, 3> a{1, 2, 3};
   std::span<int, 3> t(a);
