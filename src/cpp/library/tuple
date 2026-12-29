@@ -422,72 +422,65 @@ constexpr T make_from_tuple_impl(Tuple &&t, std::index_sequence<I...>)
 }
 } // namespace __apply_detail
 
-// tuple_cat takes the elements of its first argument, then those of the
-// others, and builds the result in one step from references to all of them.
+// tuple_cat builds the result in one step: each element is read straight from
+// the argument that holds it.
 namespace __tuple_cat_detail
 {
 template <class Tuple>
-using indices = std::make_index_sequence<
-  std::tuple_size<std::remove_cv_t<std::remove_reference_t<Tuple>>>::value>;
+using plain = std::remove_cv_t<std::remove_reference_t<Tuple>>;
 
-template <class... Types>
-struct pack
+struct position
 {
-  template <class Refs, std::size_t... I>
-  static constexpr tuple<Types...> make(Refs &&refs, std::index_sequence<I...>)
-  {
-    return tuple<Types...>(std::get<I>(std::forward<Refs>(refs))...);
-  }
-
-  template <class Refs>
-  static constexpr tuple<Types...> cat(Refs &&refs)
-  {
-    return make(std::forward<Refs>(refs), indices<Refs>{});
-  }
-
-  template <class Refs, class First, class... Rest>
-  static constexpr auto cat(Refs &&refs, First &&first, Rest &&...rest)
-  {
-    return add(
-      std::forward<Refs>(refs),
-      indices<Refs>{},
-      std::forward<First>(first),
-      indices<First>{},
-      std::forward<Rest>(rest)...);
-  }
-
-  template <
-    class Refs,
-    std::size_t... I,
-    class First,
-    std::size_t... J,
-    class... Rest>
-  static constexpr auto add(
-    Refs &&refs,
-    std::index_sequence<I...>,
-    First &&first,
-    std::index_sequence<J...>,
-    Rest &&...rest)
-  {
-    return pack<
-      Types...,
-      std::tuple_element_t<
-        J,
-        std::remove_cv_t<std::remove_reference_t<First>>>...>::
-      cat(
-        std::forward_as_tuple(
-          std::get<I>(std::forward<Refs>(refs))...,
-          std::get<J>(std::forward<First>(first))...),
-        std::forward<Rest>(rest)...);
-  }
+  std::size_t argument;
+  std::size_t element;
 };
+
+// Where the I-th element of the result comes from.
+template <std::size_t I, class... Tuples>
+constexpr position locate()
+{
+  constexpr std::size_t sizes[] = {std::tuple_size<plain<Tuples>>::value...};
+  position p{0, I};
+  for (std::size_t size : sizes)
+  {
+    if (p.element < size)
+      break;
+    p.element -= size;
+    ++p.argument;
+  }
+  return p;
+}
+
+// A loop, because clang limits a fold expression to 256 operands.
+template <class... Tuples>
+constexpr std::size_t size()
+{
+  constexpr std::size_t sizes[] = {0, std::tuple_size<plain<Tuples>>::value...};
+  std::size_t total = 0;
+  for (std::size_t n : sizes)
+    total += n;
+  return total;
+}
+
+template <class... Tuples, std::size_t... I>
+constexpr auto cat(tuple<Tuples &&...> &&args, std::index_sequence<I...>)
+{
+  return tuple<std::tuple_element_t<
+    locate<I, Tuples...>().element,
+    std::tuple_element_t<
+      locate<I, Tuples...>().argument,
+      tuple<plain<Tuples>...>>>...>(
+    std::get<locate<I, Tuples...>().element>(
+      std::get<locate<I, Tuples...>().argument>(std::move(args)))...);
+}
 } // namespace __tuple_cat_detail
 
 template <class... Tuples>
 constexpr auto tuple_cat(Tuples &&...tuples)
 {
-  return __tuple_cat_detail::pack<>::cat(
-    tuple<>(), std::forward<Tuples>(tuples)...);
+  return __tuple_cat_detail::cat<Tuples...>(
+    std::forward_as_tuple(std::forward<Tuples>(tuples)...),
+    std::make_index_sequence<__tuple_cat_detail::size<Tuples...>()>{});
 }
 
 template <class F, class Tuple>
