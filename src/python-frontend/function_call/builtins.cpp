@@ -1876,8 +1876,10 @@ static bool defines_method(const nlohmann::json &cls, const std::string &name)
 
 /// `cls` and the classes it inherits, explicitly or implicitly, nearest
 /// first. For single inheritance this is the method resolution order.
-static std::vector<std::string>
-class_ancestors(const std::string &cls, const nlohmann::json &ast)
+static std::vector<std::string> class_ancestors(
+  const std::string &cls,
+  const nlohmann::json &ast,
+  const namespacet &ns)
 {
   std::vector<std::string> ancestors;
   std::vector<std::string> work{cls};
@@ -1903,6 +1905,10 @@ class_ancestors(const std::string &cls, const nlohmann::json &ast)
           work.push_back(key);
       }
     }
+    // A builtin exception is a class of a model, not of the program
+    else if (const symbolt *tag = ns.lookup("tag-" + c))
+      forall_irep (it, tag->get_type().find("bases").get_sub())
+        work.push_back(it->id_string().substr(4));
   }
   return ancestors;
 }
@@ -1998,7 +2004,8 @@ exprt function_call_expr::handle_issubclass() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "issubclass() arg 2 must be a class or tuple of classes");
 
-  const std::vector<std::string> ancestors = class_ancestors(cls, ast);
+  const std::vector<std::string> ancestors =
+    class_ancestors(cls, ast, converter_.ns);
   for (const std::string &t : targets)
     if (is_subclass(ancestors, t, ast))
       return true_exprt();
