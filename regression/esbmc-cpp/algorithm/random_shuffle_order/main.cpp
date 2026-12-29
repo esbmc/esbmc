@@ -10,6 +10,14 @@ int pick(int n)
   return n - 1;
 }
 
+struct Pick
+{
+  int operator()(int n)
+  {
+    return pick(n);
+  }
+};
+
 int main()
 {
   int a[3] = {1, 2, 4};
@@ -18,6 +26,8 @@ int main()
 
   std::random_shuffle(a, a + 3, pick);
   assert(calls == 2);
+  std::random_shuffle(a, a + 3, Pick());
+  assert(calls == 4);
 
   std::mt19937 generator(1);
   std::shuffle(a, a + 3, generator);

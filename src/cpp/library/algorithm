@@ -889,7 +889,11 @@ void random_shuffle(RanIt first, RanIt last)
 }
 
 template <class RanIt, class Fn1>
+#if __cplusplus >= 201103L
+void random_shuffle(RanIt first, RanIt last, Fn1 &&func)
+#else
 void random_shuffle(RanIt first, RanIt last, Fn1 &func)
+#endif
 {
   // What the values of func lead to differs between standard libraries.
   for (size_t n = last - first; n > 1; --n)
