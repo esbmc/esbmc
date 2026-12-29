@@ -998,6 +998,32 @@ typedef basic_string<wchar_t> wstring;
 #if __cplusplus >= 201103L
 typedef basic_string<char16_t> u16string;
 typedef basic_string<char32_t> u32string;
+
+#  if __cplusplus >= 201402L
+// [basic.string.literals]
+inline namespace literals
+{
+inline namespace string_literals
+{
+inline string operator""s(const char *s, size_t n)
+{
+  return string(s, n);
+}
+inline wstring operator""s(const wchar_t *s, size_t n)
+{
+  return wstring(s, n);
+}
+inline u16string operator""s(const char16_t *s, size_t n)
+{
+  return u16string(s, n);
+}
+inline u32string operator""s(const char32_t *s, size_t n)
+{
+  return u32string(s, n);
+}
+} // namespace string_literals
+} // namespace literals
+#  endif
 #endif
 } // namespace std
 
