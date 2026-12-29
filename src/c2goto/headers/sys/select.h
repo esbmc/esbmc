@@ -4,31 +4,50 @@
 
 __ESBMC_C_CPP_BEGIN
 
+/* On macOS, <sys/types.h> defines fd_set and these macros too. Agree with it on
+ * the type, and use its guard (sys/_types/_fd_def.h), so that either header can
+ * come first. */
+#ifdef __APPLE__
+typedef int __ESBMC_fd_mask;
+#else
+typedef unsigned long __ESBMC_fd_mask;
+#endif
+
+#undef FD_SETSIZE
+#undef FD_ZERO
+#undef FD_SET
+#undef FD_CLR
+#undef FD_ISSET
+
 /* Number of file descriptors that fit in fd_set */
 #define FD_SETSIZE 1024
+#define __ESBMC_FD_BITS (8 * sizeof(__ESBMC_fd_mask))
 
-typedef struct {
-    unsigned long fds_bits[FD_SETSIZE / (8 * sizeof(unsigned long))];
+#ifndef _FD_SET
+#define _FD_SET
+typedef struct fd_set {
+    __ESBMC_fd_mask fds_bits[FD_SETSIZE / __ESBMC_FD_BITS];
 } fd_set;
+#endif
 
 #define FD_ZERO(set) \
     do { \
         unsigned int __i; \
-        for (__i = 0; __i < sizeof(fd_set) / sizeof(unsigned long); __i++) \
+        for (__i = 0; __i < sizeof(fd_set) / sizeof(__ESBMC_fd_mask); __i++) \
             ((fd_set *)(set))->fds_bits[__i] = 0; \
     } while (0)
 
 #define FD_SET(fd, set) \
-    ((fd_set *)(set))->fds_bits[(fd) / (8 * sizeof(unsigned long))] \
-        |= (1UL << ((fd) % (8 * sizeof(unsigned long))))
+    ((fd_set *)(set))->fds_bits[(fd) / __ESBMC_FD_BITS] \
+        |= (1UL << ((fd) % __ESBMC_FD_BITS))
 
 #define FD_CLR(fd, set) \
-    ((fd_set *)(set))->fds_bits[(fd) / (8 * sizeof(unsigned long))] \
-        &= ~(1UL << ((fd) % (8 * sizeof(unsigned long))))
+    ((fd_set *)(set))->fds_bits[(fd) / __ESBMC_FD_BITS] \
+        &= ~(1UL << ((fd) % __ESBMC_FD_BITS))
 
 #define FD_ISSET(fd, set) \
-    (((fd_set *)(set))->fds_bits[(fd) / (8 * sizeof(unsigned long))] \
-        & (1UL << ((fd) % (8 * sizeof(unsigned long)))))
+    (((fd_set *)(set))->fds_bits[(fd) / __ESBMC_FD_BITS] \
+        & (1UL << ((fd) % __ESBMC_FD_BITS)))
 
 /* Guard with the macros both libcs use -- glibc's __timeval_defined
  * (bits/types/struct_timeval.h) and Apple's _STRUCT_TIMEVAL
