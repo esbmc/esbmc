@@ -309,23 +309,6 @@ list_of_memberst type2t::tostring(unsigned int indent) const
   std::unreachable();
 }
 
-void type2t::foreach_subtype_impl_const(const_subtype_delegate &f) const
-{
-  switch (type_id)
-  {
-#define IREP2_TYPE(kind, _)                                                    \
-  case kind##_id:                                                              \
-    esbmct::generic_foreach_subtype_const(                                     \
-      static_cast<const kind##_type2t &>(*this), f);                           \
-    return;
-#include <irep2/type_kinds.inc>
-#undef IREP2_TYPE
-  case end_type_id:
-    break;
-  }
-  std::unreachable();
-}
-
 void type2t::foreach_subtype_impl(subtype_delegate &f)
 {
   switch (type_id)

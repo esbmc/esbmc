@@ -10776,9 +10776,9 @@ exprt python_converter::apply_string_truthiness(
   expr2tc strlen_arg2;
   migrate_expr(string_handler_.get_array_base_address(str), strlen_arg2);
   expr2tc strlen_call2 = side_effect_function_call2tc(
-    migrate_type(size_type()), symbol_expr2tc(*strlen_sym), {strlen_arg2});
-  exprt cond = migrate_expr_back(
-    notequal2tc(strlen_call2, gen_zero(migrate_type(size_type()))));
+    size_type2(), symbol_expr2tc(*strlen_sym), {strlen_arg2});
+  exprt cond =
+    migrate_expr_back(notequal2tc(strlen_call2, gen_zero(size_type2())));
   cond.location() = location;
   cond.op0().location() = location;
   // An Optional[str] holding None is a null pointer, which strlen must not
@@ -11303,9 +11303,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     const expr2tc size_arg2 =
       member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
-      migrate_type(size_type()), symbol_expr2tc(*size_func), {size_arg2});
-    exprt cond = migrate_expr_back(
-      notequal2tc(size_call2, gen_zero(migrate_type(size_type()))));
+      size_type2(), symbol_expr2tc(*size_func), {size_arg2});
+    exprt cond =
+      migrate_expr_back(notequal2tc(size_call2, gen_zero(size_type2())));
     cond.location() = location;
     cond.op0().location() = location;
     return cond;

@@ -18,9 +18,10 @@ exprt python_list::build_set_membership_call(
     elem.type(), "set or dict hashing", elem_info.location);
 
   exprt element_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));

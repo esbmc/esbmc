@@ -504,8 +504,8 @@ exprt python_set::get_from_iterable(
       // Break if we hit the null terminator (V.3: built in IREP2).
       expr2tc elem2;
       migrate_expr(elem_expr, elem2);
-      exprt is_zero = migrate_expr_back(
-        equality2tc(elem2, gen_zero(migrate_type(char_type()))));
+      exprt is_zero =
+        migrate_expr_back(equality2tc(elem2, gen_zero(char_type2())));
       code_breakt brk;
       code_ifthenelset break_if;
       break_if.cond() = is_zero;

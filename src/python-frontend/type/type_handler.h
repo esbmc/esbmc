@@ -103,7 +103,7 @@ inline bool is_complex64_type(const typet &type)
 /// A component of the complex value @p value, as a double.
 inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
-  const type2tc wide = migrate_type(cached_double_type());
+  const type2tc wide = double_type2();
   if (is_complex64_struct(value->type))
     return typecast2tc(
       wide, member2tc(migrate_type(build_float_type(32)), value, component));
@@ -156,7 +156,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
 inline exprt
 complex_as_element(const exprt &real, const exprt &imag, const typet &type)
 {
-  const type2tc dt = migrate_type(cached_double_type());
+  const type2tc dt = double_type2();
   const type2tc element = migrate_type(type);
   const auto component = [&](const exprt &part) -> expr2tc {
     expr2tc value;

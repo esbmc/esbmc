@@ -392,7 +392,7 @@ exprt python_converter::handle_string_comparison(
         expr2tc expr2, index2;
         migrate_expr(expr, expr2);
         migrate_expr(index, index2);
-        return index2tc(migrate_type(char_type()), expr2, index2);
+        return index2tc(char_type2(), expr2, index2);
       }
 
       // Pointer path: build the pointer-plus-index arithmetic and the
@@ -1136,7 +1136,7 @@ void python_converter::refuse_uncached_int_identity(
   const nlohmann::json &right)
 {
   const bool python_int =
-    lhs->type == migrate_type(long_long_int_type()) ||
+    lhs->type == long_long_int_type2() ||
     lhs->type == migrate_type(type_handler::python_int_typet());
   const bool same_name = left.value("_type", "") == "Name" &&
                          right.value("_type", "") == "Name" &&

@@ -1880,7 +1880,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
     is_array_type(symbol_type) &&
-    to_array_type(symbol_type).subtype == migrate_type(char_type()))
+    to_array_type(symbol_type).subtype == char_type2())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())

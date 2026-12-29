@@ -10,7 +10,9 @@ Author: Rafael Sá Menezes
 #include <util/base/filesystem.h>
 #include <boost/filesystem.hpp>
 #ifndef _WIN32
+#  include <csignal>
 #  include <fcntl.h>
+#  include <pthread.h>
 #  include <sys/file.h>
 #  include <unistd.h>
 #endif
@@ -464,4 +466,32 @@ TEST_CASE(
 
   file_operations::cleanup_registered_tmps();
 }
+
+#  if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+static volatile sig_atomic_t atfork_handler_runs = 0;
+
+TEST_CASE(
+  "signal-safe cleanup runs no pthread_atfork handler",
+  "[core][util][filesystem]")
+{
+  // Z3's handler waits for a thread the signal may have interrupted (#13933).
+  REQUIRE(
+    pthread_atfork(
+      [] { atfork_handler_runs = atfork_handler_runs + 1; },
+      nullptr,
+      nullptr) == 0);
+
+  const std::string root =
+    file_operations::get_unique_tmp_path("esbmc-test-atfork-%%%%-%%%%");
+  file_operations::register_tmp_for_cleanup(root);
+  file_operations::remove_registered_tmps_from_signal();
+  REQUIRE(atfork_handler_runs == 0);
+
+  for (int i = 0; i < 200 && boost::filesystem::exists(root); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  REQUIRE(!boost::filesystem::exists(root));
+
+  file_operations::cleanup_registered_tmps();
+}
+#  endif
 #endif
