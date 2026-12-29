@@ -509,10 +509,9 @@ public:
   }
 #endif
   basic_string(
-    const basic_string<CharT, Traits, Alloc> &str,
+    const basic_string<CharT, Traits, Alloc> &s,
     size_t pos,
-    size_t n);
-  basic_string(basic_string<CharT, Traits, Alloc> &s, size_t n);
+    size_t n = npos);
   basic_string(size_t n, char c);
   explicit basic_string(int len);
 
@@ -1104,22 +1103,19 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc>::basic_string(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
+  size_t pos,
   size_t n)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(n < s.length(), "basic_string overflow");
-  __ESBMC_assert(s.str != NULL, "invalid basic_string");
-  int i, j;
+  // [string.cons]: as substr, out_of_range only if pos > size()
+  if (pos > s._size)
+    throw std::out_of_range();
 
-  // Avoid allocating a negative amount.
-  int sz = s._size - n + 1;
-  if (sz < 0)
-    sz = 0;
-  this->_size = s._size - n;
-  for (i = n, j = 0; s.str[i] != '\0'; i++, j++)
-    this->str[j] = s.str[i];
-  str[j] = '\0';
+  _size = n < s._size - pos ? n : s._size - pos;
+  for (size_t i = 0; i < _size; i++)
+    str[i] = s.str[pos + i];
+  str[_size] = '\0';
 }
 
 template <typename CharT, typename Traits, typename Alloc>
