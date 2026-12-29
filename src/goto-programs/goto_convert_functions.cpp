@@ -2039,6 +2039,36 @@ bool goto_convert_functionst::try_convert_body_native(
   return true;
 }
 
+/// A function destroys the classes it takes by value when it returns
+/// ([expr.call]/6); see goto_convertt::transfer_arguments for the caller.
+void goto_convert_functionst::schedule_parameter_destructors(
+  const code_typet &type)
+{
+  for (const code_typet::argumentt &parameter : type.arguments())
+  {
+    const irep_idt &id = parameter.get_identifier();
+    const symbolt *s = id.empty() ? nullptr : context.find_symbol(id);
+    code_function_callt destructor;
+    if (!s || !get_destructor(ns, s->get_type(), destructor))
+      continue;
+    destructor.arguments().push_back(
+      address_of_exprt(symbol_exprt(s->id, s->get_type())));
+    targets.destructor_stack.push_back(destructor);
+  }
+}
+
+/// Destroy the parameters where control reaches the end of \p body. A `return`
+/// there has destroyed them already.
+void goto_convert_functionst::destroy_parameters(
+  const locationt &end_location,
+  goto_programt &body)
+{
+  if (
+    body.instructions.empty() || !body.instructions.back().is_goto() ||
+    !is_true(body.instructions.back().guard))
+    unwind_destructor_stack(end_location, 0, body);
+}
+
 void goto_convert_functionst::convert_function(symbolt &symbol)
 {
   irep_idt identifier = symbol.id;
@@ -2097,6 +2127,8 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
   targets.has_return_value =
     to_code_type(f.type).ret_type->type_id != type2t::empty_id;
 
+  schedule_parameter_destructors(to_code_type(symbol.get_type()));
+
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
   // dispatcher, which consumes code_*2t directly and inherits statement
   // locations onto value operands. The dispatcher aborts on a construct it
@@ -2109,6 +2141,8 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
       id2string(identifier));
     abort();
   }
+
+  destroy_parameters(end_location, f.body);
 
   // add non-det return value, if needed
   if (targets.has_return_value)

@@ -3580,9 +3580,13 @@ void clang_cpp_convertert::name_param_and_continue(
    * not implicit — with an unnamed parameter, so their synthesised body read
    * from an unbound operand (github #4377). Matching CXXMethodDecl alone left
    * the same hole for a defaulted comparison declared as a friend, which is a
-   * plain FunctionDecl taking both operands as parameters (github #6578). */
+   * plain FunctionDecl taking both operands as parameters (github #6578).
+   * A function also destroys a class it takes by value, named or not. */
   const auto *fd = llvm::dyn_cast_or_null<clang::FunctionDecl>(dcxt);
-  if (!fd || !(fd->isImplicit() || fd->isDefaulted()))
+  if (
+    !fd ||
+    !(fd->isImplicit() || fd->isDefaulted() ||
+      pd.getType().isDestructedType() == clang::QualType::DK_cxx_destructor))
     return;
 
   get_decl_name(*fd, name, id);
