@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--enforce-contract parse_or_zero --enforce-contract parse_valid
+^VERIFICATION SUCCESSFUL$

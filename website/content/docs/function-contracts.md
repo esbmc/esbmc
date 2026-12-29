@@ -278,7 +278,8 @@ ESBMC builds a checking harness:
 1. Allocates fresh, unconstrained values for all parameters and globals.
 2. **Assumes** the `requires` clause (restricts the space of inputs).
 3. Runs the function body symbolically.
-4. **Asserts** the `ensures` clause and assigns compliance.
+4. **Asserts** that no exception leaves the function, the `ensures` clause and
+   assigns compliance.
 
 Step 1 is unconstrained in the extent of pointer parameters too, **in
 entry-harness mode only**. That is, when the enforced function is also the
@@ -306,6 +307,12 @@ If every path through the body satisfies the postcondition and the assigns
 frame, the result is `VERIFICATION SUCCESSFUL`. Otherwise, ESBMC reports a
 counterexample showing which input values and which execution path caused a
 violation.
+
+A contract describes a normal return, and a replaced call always returns. An
+exception that leaves the function is therefore reported as
+`contract returns without an exception`, in C++ and in Python, also when the
+caller catches it. If the function throws for some arguments, exclude them in
+the `requires` clause.
 
 Loops in the body are unwound as in any BMC run. A loop whose bound depends on
 an input needs `--unwind` (without it, symbolic execution keeps unrolling), and

@@ -1,0 +1,4 @@
+regression/function_contract/github_14077
+regression/function_contract/github_14077_fail
+regression/python-contracts/github_14077_raise
+regression/python-contracts/github_14077_raise_fail

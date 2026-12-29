@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--enforce-contract f
+^.*contract returns without an exception.*$
+^VERIFICATION FAILED$

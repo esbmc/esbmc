@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <map>
 #include <goto-programs/contracts/contracts.h>
+#include <goto-programs/exception_globals.h>
 #include <util/config/config.h>
 #include <util/expr/type_byte_size.h>
 #include <goto-programs/goto_loops.h>
@@ -1480,6 +1481,27 @@ static bool reads_old(const expr2tc &expr)
   return found;
 }
 
+/// A replaced call always returns, so the body must not leave by an exception
+/// either (#14077).
+static void check_normal_return(
+  goto_programt &wrapper,
+  const contextt &context,
+  const locationt &location)
+{
+  if (!context.find_symbol(exception_globals::thrown_id))
+    return;
+
+  const expr2tc returns =
+    not2tc(symbol2tc(get_bool_type(), exception_globals::thrown_id));
+  for (const auto type : {ASSERT, ASSUME})
+  {
+    goto_programt::targett t = wrapper.add_instruction(type);
+    t->guard = returns;
+    t->location = location;
+    t->location.comment("contract returns without an exception");
+  }
+}
+
 goto_programt code_contractst::generate_checking_wrapper(
   const symbolt &original_func,
   const expr2tc &requires_clause,
@@ -1997,6 +2019,8 @@ goto_programt code_contractst::generate_checking_wrapper(
     call_inst->location = location;
     call_inst->location.comment("contract call original function");
   }
+
+  check_normal_return(wrapper, context, location);
 
   // 3c. Assert assigns compliance (after function call, before ensures)
   if (check_assigns_compliance && declares_frame)
