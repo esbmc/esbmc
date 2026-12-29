@@ -309,7 +309,8 @@ int istream::peek()
   // The next character as an unsigned char, or EOF.
   if (good() && nondet_bool())
     return nondet_uchar();
-  setstate(eofbit);
+  // [istream.sentry]: a stream that is not good fails.
+  setstate(good() ? eofbit : failbit);
   return EOF;
 }
 

@@ -11,4 +11,7 @@ int main()
     assert(std::cin.eof() && std::cin.fail() && std::cin.gcount() == 0);
   else
     assert(std::cin.good() && std::cin.gcount() == 1);
+
+  std::cin.clear(std::ios::failbit);
+  assert(std::cin.peek() == EOF && !std::cin.eof());
 }
