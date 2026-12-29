@@ -168,8 +168,6 @@ public:
     // for k-induction
     bool inductive_step_instruction;
 
-    bool inductive_assertion;
-
     // Set by optimize_guarded_gotos when "IF !cond GOTO skip; GOTO target" is
     // folded into "IF cond GOTO target". The guard is then the positive source
     // condition, so GOTO-taken means the branch body (original target) IS
@@ -227,7 +225,6 @@ public:
       code = expr2tc();
       loop_contract_data.reset();
       inductive_step_instruction = false;
-      inductive_assertion = false;
       flipped_guard = false;
       loop_invariant_havoc = false;
       exits_at_bound = false;
@@ -410,7 +407,6 @@ public:
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(NO_INSTRUCTION_TYPE),
         inductive_step_instruction(false),
-        inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
@@ -427,7 +423,6 @@ public:
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(_type),
         inductive_step_instruction(false),
-        inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
@@ -456,7 +451,6 @@ public:
         targets(other.targets),
         labels(other.labels),
         inductive_step_instruction(other.inductive_step_instruction),
-        inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
@@ -491,7 +485,6 @@ public:
         targets(std::move(other.targets)),
         labels(std::move(other.labels)),
         inductive_step_instruction(other.inductive_step_instruction),
-        inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
@@ -533,7 +526,6 @@ public:
       instruction.function.swap(function);
       std::swap(
         inductive_step_instruction, instruction.inductive_step_instruction);
-      std::swap(inductive_assertion, instruction.inductive_assertion);
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
       std::swap(exits_at_bound, instruction.exits_at_bound);

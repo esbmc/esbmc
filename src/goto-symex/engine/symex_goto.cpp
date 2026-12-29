@@ -499,7 +499,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     ++unwind;
     ++cur_state->top().unwinds[instruction.loop_number];
 
-    if (get_unwind(cur_state->source, unwind))
+    if (get_unwind(cur_state->source, unwind, new_guard))
     {
       loop_bound_exceeded(new_guard);
 
@@ -1039,12 +1039,32 @@ BigInt goto_symext::loop_unwind_bound(unsigned id)
 
 bool goto_symext::get_unwind(
   const symex_targett::sourcet &source,
-  const BigInt &unwind)
+  const BigInt &unwind,
+  const expr2tc &back_guard)
 {
   const BigInt this_loop_max_unwind = loop_unwind_bound(source.pc->loop_number);
 
   bool stop_unwind =
     this_loop_max_unwind != 0 && unwind >= this_loop_max_unwind;
+  if (match_loop && unwind_set.empty() && unwind_func_set.empty())
+  {
+    if (unwind == 1 && source.pc->loop_number == replay_loop)
+      replay_until = 0;
+    if (unwind == this_loop_max_unwind)
+    {
+      // Induction still needs the cut at the original bound.
+      record_base_case_cut(source.pc->loop_number);
+      const auto until =
+        match_loop(*cur_state, *target, back_guard, unwind.to_uint64());
+      if (until)
+      {
+        replay_loop = source.pc->loop_number;
+        replay_until = until;
+      }
+    }
+    if (source.pc->loop_number == replay_loop && unwind < replay_until)
+      stop_unwind = false;
+  }
   if (!options.get_bool_option("quiet"))
   {
     log_status(

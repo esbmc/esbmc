@@ -706,7 +706,7 @@ const struct group_opt_templ all_cmd_options[] = {
     {"cex-only", NULL, "Do not print the state trace"},
     {"bidirectional",
      NULL,
-     "Search the inductive step counterexample for assignments"},
+     "Replay inductive counterexamples from matching base-case loop states"},
     {"unlimited-k-steps",
      NULL,
      "Remove the upper bound on the number of k-induction steps"},

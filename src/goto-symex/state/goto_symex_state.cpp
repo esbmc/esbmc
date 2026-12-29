@@ -1879,7 +1879,6 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
 
 std::string goto_symex_statet::instance_key() const
 {
-  // Addresses, not location numbers: --bidirectional renumbers mid-run.
   std::ostringstream key;
   key << spawn_site;
   for (const framet &frame : call_stack)

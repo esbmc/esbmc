@@ -683,14 +683,30 @@ raises it by at most N; after any other base case k grows by `--k-step`. With
 is still found at k = 2. The limit N is there because memory use grows with k
 ([#13762](https://github.com/esbmc/esbmc/issues/13762)).
 
-Under `--k-induction`, `--bidirectional` carries each failed inductive step
-into the next. When the step's counterexample violates an assertion inside a
-loop, ESBMC reads the value each of the loop's variables had where the
-counterexample entered the loop, and inserts before the loop's back edge an
-assertion that the loop does not reach that state. Only the inductive step
-checks it, so it is never reported as a property of the program
-([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
-when one of those variables is an array or a pointer.
+Under `--k-induction`, `--bidirectional` uses a failed inductive step to
+guide the next base case. ESBMC records the symbolic values and path guard
+at each loop head. At the base-case bound it asks the solver whether a
+reachable state can start a suffix leading to the failed assertion. It
+compares the first backward checkpoint with forward checkpoints and the
+latest forward checkpoint with the other backward checkpoints.
+
+A match lets the base case continue through the original loop for the
+remaining suffix length. Only a violation on an execution from the
+program's initial state establishes a bug. Use `--no-slice` to retain
+intermediate assignments in the trace.
+
+For example, a ten-iteration prefix can match a ten-iteration suffix in
+round 11. `--max-k-step` limits the rounds, so a replay can yield a trace
+longer than the reported k. To reproduce that example with plain BMC,
+use `--unwind 20 --no-unwinding-assertions`: add the starting iteration
+and replay length from the `Bi-KIND: replaying` message.
+
+Matching supports integer and Boolean loop
+state, including conditional updates and multiple assignments per iteration.
+It tracks one invocation of a single-loop function. Calling that function
+again can discard an earlier match. Unsupported state,
+explicit per-loop bounds, `--multi-property`, `--smt-during-symex` and the
+SMT-LIB backend fall back to ordinary k-induction.
 
 `--abstract-nonlinear-step` runs each inductive step first with every product,
 quotient and remainder of two non-constant integers as an uninterpreted

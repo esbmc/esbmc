@@ -410,6 +410,16 @@ protected:
   void symex_assert();
 
 public:
+  /// Optional Bi-KIND observers. The bound hook can request extra base
+  /// iterations; neither observer adds claims to the program.
+  std::function<void(goto_symex_statet &, const symex_targett &)> mark_loop;
+  std::function<uint64_t(
+    goto_symex_statet &,
+    const symex_targett &,
+    const expr2tc &,
+    uint64_t)>
+    match_loop;
+
   /// The message of the claim an ASSERT instruction raises for itself, as
   /// opposed to a check symex raises while evaluating its guard.
   static std::string
@@ -570,7 +580,10 @@ protected:
    *  @param unwind Number of unwinds that have already occured.
    *  @return True if we've unwound past the unwinding limit.
    */
-  bool get_unwind(const symex_targett::sourcet &source, const BigInt &unwind);
+  bool get_unwind(
+    const symex_targett::sourcet &source,
+    const BigInt &unwind,
+    const expr2tc &back_guard);
 
   /// The unwinding bound of \p loop: --unwindset, else the per-function
   /// bound, else max_unwind. 0 means unbounded.
@@ -2210,6 +2223,8 @@ protected:
   std::map<unsigned, std::pair<std::string, unsigned>> loop_id_to_func_index;
   /** Global maximum number of unwinds. */
   BigInt max_unwind;
+  BigInt replay_until = 0;
+  unsigned replay_loop = 0;
   /** Online interval domain: guard pruning is on by default (disable with
    *  --no-interval-symex-guard); assertion pruning via --interval-symex-assert
    *  discharges claims proven TRUE. */

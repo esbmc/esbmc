@@ -358,6 +358,9 @@ void execution_statet::symex_step(reachability_treet &art)
 
   merge_gotos();
 
+  if (mark_loop)
+    mark_loop(state, *target);
+
   // If current state guard is false, it shouldn't perform further context
   // switch.
   if (

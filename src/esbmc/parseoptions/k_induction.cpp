@@ -794,6 +794,11 @@ tvt esbmc_parseoptionst::is_base_case_violated(
 
   bmct bmc(goto_functions, options, context);
 
+  if (options.get_bool_option("bidirectional"))
+  {
+    bmc.suffix = std::move(induction_suffix);
+    induction_suffix = {};
+  }
   log_progress("Checking base case, k = {:d}", k_step);
   switch (do_bmc(bmc))
   {
@@ -1004,6 +1009,10 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
     bmct bmc(goto_functions, options, context);
     bmc.loop_invariants = reachable_state_invariants;
     const smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
+    if (
+      !is_nil_expr(bmc.suffix.violation) &&
+      !options.get_bool_option("disable-inductive-step"))
+      induction_suffix = std::move(bmc.suffix);
     options.set_option("abstract-nonlinear", false);
     return std::make_pair(res, bmc.abstracted_division.load());
   };

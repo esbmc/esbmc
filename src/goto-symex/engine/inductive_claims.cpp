@@ -171,7 +171,7 @@ void goto_symext::record_base_case_inside_loop(const expr2tc &guard)
 
 bool goto_symext::claim_is_induction_hypothesis()
 {
-  if (!base_case_cut_loops || cur_state->source.pc->inductive_assertion)
+  if (!base_case_cut_loops)
     return false;
 
   // The claim's loop L is the outermost loop around it, possibly through the
@@ -208,9 +208,7 @@ bool goto_symext::claim_strengthens_inductive_step()
 {
   // Where the claim cannot be the hypothesis, it is still assumed after being
   // asserted on all but the last unwinding: this strengthens the step without
-  // dropping the obligation (#2328). Claims from the bidirectional search
-  // are left alone.
+  // dropping the obligation (#2328).
   return inductive_step && first_loop &&
-         !cur_state->source.pc->inductive_assertion &&
          cur_state->loop_iterations[first_loop] < max_unwind - 1;
 }

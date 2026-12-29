@@ -753,12 +753,6 @@ void goto_symext::symex_assert()
 
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
 
-  // A --bidirectional block asserts, before the loop's back-edge, that an
-  // inductive-step start state is unreachable. It is not a program property,
-  // so a violation of it outside the inductive step is no bug (#10128).
-  if (instruction.inductive_assertion && !inductive_step)
-    return;
-
   // --check-vacuity can only report a user claim that reaches the equation,
   // so keep one that symex knows is dead or true (#11368).
   const bool probed =
