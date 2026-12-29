@@ -1,0 +1,3 @@
+regression/esbmc/strcoll_strxfrm
+regression/esbmc/strcoll_strxfrm_fail
+regression/esbmc/strcoll_locale_fail
