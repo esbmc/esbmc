@@ -96,7 +96,7 @@ PROPERTY = re.compile(
 
 PRINT = re.compile(r"\be?print(?:ln)?!")
 # Enough for the formatting loops of the fixtures that print.
-KANI_PRINT_UNWIND = 12
+KANI_PRINT_UNWIND = 20
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
     "box_error_from_send_sync_pass": 3,

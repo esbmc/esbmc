@@ -7444,3 +7444,46 @@ shared code.
 - Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
 - Limitations: those in the matrix row.
 - Next run: a precision and floats in `format!` (esbmc#13627).
+
+## `print!` of the types `format!` takes increment
+
+Chosen over a precision and floats in `format!` (esbmc#13627), which the last increments name next: it needs only what
+`format!` already has, and stops more ordinary programs. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 34): those in the matrix row. Removed: `unsupported_print_debug_list`, `unsupported_print_user_display` and
+  `unsupported_linked_list_debug`, which now lower.
+- GOTO (`print_user_display_fail`): `println!` calls `display::<P>` on a `Vec<u8>`, then `printed`: `_3=Result::is_err(_4)`,
+  `IF _3 == 0 THEN GOTO 1`, `ASSERT 0 // a formatting trait implementation returned an error when the underlying stream did not`,
+  `1: drop_in_place::<Vec<u8>>(const#6)`. A read (`print_uninit_fail`): `ASSIGN _28=*_27`, `ASSIGN _29=*_28`,
+  `ASSERT !(rust_uninit && ..) // read of uninitialised memory`, `ASSIGN _30=*_29`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3203/3203, Z3 4.8.12 3183/3183; 20 are pinned
+  to Bitwuzla. `hash_map_clone_from_fail`, whose MIR is master's, got no answer from Z3 once beside other jobs and passes alone in 14 s.
+  Unit tests: 997/997. Built with LLVM 18.1.3.
+- The driver writes the same output as master `debe40132` for 3165 of the 3169 older fixtures (2980 lower, 185 are rejected). The
+  other 4 are `print_macros_*`, whose prints are now jumps made by `expand_format`.
+- Master verifies `print_invalid_scalar_fail`, `print_uninit_fail` and `print_dangling_str_fail`, which are undefined behaviour.
+- Native oracle, the 34 `print_*`: 30 agree, with the counterexamples of either solver. The other 4, those 3 and
+  `print_invalid_bool_fail`, do not panic; Miri (nightly-2026-05-01) reports all 4 and accepts their `_pass` fixtures.
+- Kani 0.69.0 does not run the impls that a print calls unless `-Zprint-formatting` is given, which `run_oracle.py` now does
+  (`unwind(20)`): 25/34 agree. 2 fail the same check at a line inside the library (`print_dangling_str_fail`,
+  `print_user_error_fail`), 2 time out (`print_symbolic_length_*`, 120 s), Kani's compiler panics on the `RandomState` of 2
+  (`print_derived_*`), and it does not check the other 3 above.
+- Mutation (both solvers): each of 14 mutants fails a fixture: every argument skipped; `#[automatically_derived]` or any impl
+  taken for a derived one; the fields, elements or type arguments not looked at; values skipped in a crate with `unsafe` code;
+  no read, or only of the outer reference; an `Err` ignored; and others that reject too much.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses). `Print/arg_not_moved` and
+  `FunctionSymbols/fn_item_address` (`check_print_address`) now lower, and match Kani's verdict under both solvers.
+  Conversion only:
+
+| Outcome (per harness) | master `debe40132` | this PR |
+|---|---|---|
+| lowered | 348 (43.0%) | 350 (43.3%) |
+| rejected by the frontend | 28 (3.5%) | 26 (3.2%) |
+| rejected by rustc | 433 (53.5%) | 433 (53.5%) |
+
+- The rejected ones by first diagnostic: call 7, transmute in the crate 5, `unsafe` call 2, local type 2, pointer to an `extern`
+  function 2, argument of an `extern` function 2, `fn` pointer comparison 2, constant 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `dbg!`, whose `&dyn Debug` argument `expand_debug` could undo as it does for the builders; then a precision and floats in
+  `format!` (esbmc#13627).
