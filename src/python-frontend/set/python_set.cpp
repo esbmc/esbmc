@@ -998,8 +998,11 @@ exprt python_set::build_set_method_call(
   }
 
   if (method_name == "symmetric_difference")
+    // Another iterable may repeat an element.
     return build_set_symmetric_difference_call(
-      build_symbol(self), other, element);
+      build_symbol(self),
+      build_set_union_call(build_symbol(create_set_list()), other, element),
+      element);
 
   // The non-mutating union/intersection/difference methods reuse the same
   // builders as the |, & and - operators; each returns a fresh set and leaves
