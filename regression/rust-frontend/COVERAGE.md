@@ -7665,8 +7665,9 @@ of the Kani suite. No irep2 extension, no FFI change, no C++ change and no share
   `10: IF const#100 >= count THEN GOTO 11`, `ASSIGN dst[const#100]=src[const#100]`. `str_replace_ascii_fail`, after `char::is_ascii`:
   `ASSIGN b=(unsigned char)c`, `ASSIGN _56.discriminant=b`, and `to_u8` reads `_60=(unsigned char)ascii_char.discriminant`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3336/3336, Z3 4.13.3 3316/3316; 20 are
-  pinned to Bitwuzla. `str_replace_branch_pass`, added after that run, passes under both. Unit tests: 1017/1017. Built with LLVM 18.1.3.
-- The driver writes the same output as master `ee53a8c16` for the other 3314 fixtures: 3102 lower and 212 are rejected.
+  pinned to Bitwuzla. `str_replace_branch_pass`, added after that run, passes under both. With
+  master `482f1bc44` merged, the new fixtures and those of `format!` precision, `concat` and `join` ran again: 68/68 under each. Unit tests: 1017/1017. Built with LLVM 18.1.3.
+- The driver writes the same output as master `482f1bc44` for the other 3335 fixtures: 3124 lower and 211 are rejected.
 - Native oracle: 19/21 agree. `str_repeat_overflow_fail` panics with the same message at a line of alloc, as `repeat` is not
   `#[track_caller]`. `slice_repeat_uninit_fail` is undefined behaviour without a panic; Miri (nightly-2026-05-01) reports it at the same line
   and accepts `slice_repeat_uninit_pass`.
