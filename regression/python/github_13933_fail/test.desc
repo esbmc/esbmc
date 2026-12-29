@@ -1,0 +1,5 @@
+THOROUGH
+main.py
+--z3 --timeout=5s --multi-property
+^ERROR: Timed out$
+^VERIFICATION FAILED$

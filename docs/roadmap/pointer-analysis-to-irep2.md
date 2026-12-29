@@ -1,0 +1,35 @@
+# Finish moving the pointer analysis to IREP2
+
+**Status at 2026-12-29:** steps 1-3 done; steps 4-8 wait. Parent record:
+[`irep2-migration.md`](irep2-migration.md).
+
+**Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
+
+**Goal.** No `exprt`, `typet`, `irept`, `get_type()` or `migrate_*` in the directory, with the same GOTO programs, verdicts and goto-binary format.
+
+## Steps, one PR each
+1. **Remove dead code.** `has_failed_symbol` has two overrides and no caller, and nothing sets `#failed_symbol`. Drop both overrides, the virtual, the `irept` accessors and unused legacy includes. The constant `a_failed_symbol` stays: removing it renumbers the interned strings, which reorders hash-ordered output, e.g. the loop-invariant havocs.
+2. **Build failed symbols natively.** `make_failed_symbol` (`dereference.cpp:934`) went through `symbol_expr` + `migrate_expr` and swapped `migrate_namespace_lookup`. It now calls `symbol_expr2tc`, which gives the same type, name and level.
+3. **Port `value_set_analysist`.** `get_entries_rec` and `check_type` take `type2tc`, reading `get_type2()`, and the leak check (`symex_main.cpp`) passes its `type2tc` without migrating back. `migrate_type` maps `c_enum`, which only the CBMC reader produces, to an integer of `int` width, so on 32-bit targets such a global now counts as able to hold an address, as an enum from Clang does.
+4. **Carry alignment in IREP2.** `struct_type2t` has `alignment`; unions lack it, and `max_field_alignment` (`#pragma pack`) and `#exact_alignment` do not cross. Add them as unreflected fields, like `struct_type2t::alignment`, and fill them in `migrate.cpp` both ways.
+5. **Add `type2tc` overloads** of `alignment()` and `object_base_alignment()` in `type_byte_size.cpp`. Assert in a debug build that they agree with the legacy ones across the regression suite.
+6. **Switch the alignment sites** (`dereference.cpp:600, 1170, 2743, 3518, 3533, 4361`). Switch the other callers of `object_base_alignment` in the same PR, the solver (`smt_memspace.cpp:857`) and the simplifier (`expr_simplifier.cpp:5138`): all three must get the same number.
+7. **Move object attributes off the type.** `alignment` (`value_set.cpp:1631`), `#constant` (`dereference.h:876`) and `#immutable_binding` (`dereference.cpp:4050`) describe the object, so expose them through `symbolt` accessors.
+8. **Lock it in.** Add a CI grep that fails on new legacy uses here; update the module README and `irep2-migration.md`.
+
+## Risks
+- **Missed or false alignment bugs** (steps 4-7): a lost `packed` or `pack(n)` changes verdicts without a crash.
+- **New aborts** (step 3): `get_type2()` migrates symbols that nothing reads in IREP2 today, and incomplete types may assert.
+- **Type identity** (step 4): new fields must stay out of equality and hashing, or equal types stop matching.
+
+## Checks for every PR
+- `scripts/irep2-migration/diff_goto_baseline.sh` shows no drift, and `migrate_census.sh src/pointer-analysis` never rises.
+- Regression and unit tests pass under Bitwuzla and Z3; steps 4-7 add passing/failing test pairs for packed, `pack(n)`, `_Alignas`, union and Rust array cases.
+- Mode C for removed branches, the Mode B coverage gate, and an SV-COMP run for steps 3-7.
+
+## Out of scope
+- Legacy types in `goto-symex` (`memory_alloc.cpp` writes `alignment`), the frontends, the goto-binary format and `symbolt`'s legacy caches.
+
+## Decisions
+- Step 7 uses `symbolt` accessors, not unreflected fields on every type kind.
+- Steps 1-3 can start now. Steps 4-7 wait until #13778 and its split PRs (#13896, #13897, #13898, #13899) merge; step 8 comes last.

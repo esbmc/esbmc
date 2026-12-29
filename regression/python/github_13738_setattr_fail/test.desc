@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*a class that defines __setattr__ is not supported$

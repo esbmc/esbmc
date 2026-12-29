@@ -24,7 +24,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Only check specific claims"},
     {"instruction",
      boost::program_options::value<int>()->value_name("nr"),
-     "Limit the number of instructions executed during symbolic execution"},
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"git-hash", NULL, "Show ESBMC version with git hash and exit"},
     {"version", NULL, "Show current ESBMC version and exit"},
     {"verbosity",
@@ -50,7 +50,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"ssa-symbol-table", NULL, "Show symbol table along with SSA"},
     {"ssa-guards", NULL, "Print guard expressions in SSA output"},
     {"ssa-sliced", NULL, "Print the sliced SSAs"},
-    {"ssa-no-location", NULL, "Omit location info from SSA output"},
+    {"ssa-no-location",
+     NULL,
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"smt-formula-only",
      NULL,
      "Only show SMT formula (not supported by all solvers)"},
@@ -186,7 +188,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Don't crash on unsupported extensions"},
     {"old-frontend",
      NULL,
-     "Parse source files using the old frontend (deprecated)"},
+     "Deprecated: always an error, since no frontend has an old version now"},
     {"funsigned-char", NULL, "Make \"char\" unsigned by default"},
     {"fms-extensions", NULL, "Enable microsoft C extensions"},
     {"argv-max-args",
@@ -688,6 +690,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->default_value(1)->value_name("nr"),
      "Multiply k by nr before adding --k-step (default is 1); with 2 and "
      "--k-step 1, k is 1, 3, 7, 15, ..."},
+    {"k-step-max-jump",
+     boost::program_options::value<int>()->default_value(0)->value_name("nr"),
+     "Apply --k-step-factor only after a base case that ended with every path "
+     "still inside a loop, and raise k by at most nr (default is 0: always, "
+     "by any amount)"},
     {"max-k-step",
      boost::program_options::value<int>()->default_value(50)->value_name("nr"),
      "Set max number of iteration (default is 50)"},
@@ -709,7 +716,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Try each inductive step first with products, quotients and remainders of "
      "two non-constant integers as uninterpreted functions, and exactly only "
-     "if that proves nothing"},
+     "if that proves nothing and a quotient or remainder was replaced"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},
@@ -1135,6 +1142,10 @@ const struct group_opt_templ all_cmd_options[] = {
      "Enable interval analysis for integer and float variables and add "
      "assumes to the "
      "program"},
+    {"check-interval-bounds",
+     NULL,
+     "With --k-induction, prove each bound that --interval-analysis adds to "
+     "the inductive step before the step assumes it, and drop the others"},
     {"interval-analysis-dump",
      NULL,
      "Dump resulting intervals for the analysis"},
@@ -1178,6 +1189,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Number of times a loop head may change before it is widened (default "
      "is 3)"},
+    {"interval-analysis-extrapolate-return-limit",
+     boost::program_options::value<int>()->default_value(10000)->value_name(
+       "nr"),
+     "Number of times the point where a call returns may change before it is "
+     "widened (default is 10000)"},
     {"interval-analysis-extrapolate-under-approximate",
      NULL,
      "Assume integers will not overflow (Integers)"},

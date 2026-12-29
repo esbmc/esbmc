@@ -1,0 +1,6 @@
+regression/python/set_add_float_loop
+regression/python/set_add_float_loop_fail
+regression/python/set_add_to_empty_float_loop
+regression/python/set_add_to_empty_float_loop_fail
+regression/python/set_add_discard_float_loop
+regression/python/set_add_discard_float_loop_fail

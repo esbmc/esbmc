@@ -152,11 +152,23 @@ void file_operations::kill_registered_pgroups_from_signal()
   }
 }
 
+/* fork() runs pthread_atfork() handlers, and Z3's waits for its timer thread,
+ * which never finishes if the signal interrupted the solver (#13933). _Fork()
+ * runs none; macOS and glibc before 2.34 do not have it. */
+static pid_t fork_from_signal()
+{
+#  if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+  return _Fork();
+#  else
+  return fork();
+#  endif
+}
+
 void file_operations::remove_registered_tmps_from_signal()
 {
   /* The temporaries are directory trees, and no async-signal-safe call removes
-   * one. fork() is safe, and a child that does nothing but execve() is too, so
-   * hand each tree to rm(1): the child never touches the inherited heap.
+   * one. A child that does nothing but execve() is safe, so hand each tree to
+   * rm(1): the child never touches the inherited heap.
    * argv is built here from static storage only. Best effort — if rm is
    * missing the tree is simply left for /tmp ageing, as it would have been
    * with no cleanup at all. */
@@ -169,7 +181,7 @@ void file_operations::remove_registered_tmps_from_signal()
     if (sig_tmp_paths[i][0] == '\0')
       continue;
 
-    pid_t pid = fork();
+    pid_t pid = fork_from_signal();
     if (pid != 0)
       continue;
 

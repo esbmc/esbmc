@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: \[b\]\.to_ascii_lowercase\(\)\[0\] == \(b \| 32\)$
+^VERIFICATION FAILED$

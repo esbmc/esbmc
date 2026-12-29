@@ -417,13 +417,10 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Array type.
- *  Comes with a subtype of the array and a size that might be constant, might
- *  be nondeterministic, might be infinite. These facts are recorded in the
- *  array_size and size_is_infinite fields.
+/** Array type. The size may be constant, nondeterministic or infinite.
  *
- *  If size_is_infinite is true, array_size will be null. If array_size is
- *  not a constant number, then it's a dynamically sized array.
+ *  If size_is_infinite is true, array_size is nil. Otherwise a non-constant
+ *  array_size means a dynamically sized array.
  */
 class array_type2t : public type2t
 {
@@ -439,12 +436,10 @@ public:
       array_size(size),
       size_is_infinite(inf)
   {
-    // Constant-fold the size expression so identical array types compare
-    // equal regardless of how their size was constructed. Skip the work
-    // when the size is already a constant_int (the common case from the
-    // frontend) — simplify() would just return nil for it but the walk
-    // still costs a few cycles. Long-term fix is to normalise sizes at
-    // the frontend / migration boundary instead.
+    // Fold the size so that identical array types compare equal however the
+    // size was built. A constant_int (the common case) needs no folding.
+    // Long-term, sizes should be normalised at the frontend / migration
+    // boundary instead.
     if (!is_nil_expr(size))
     {
       assert(
@@ -464,12 +459,9 @@ public:
 
   unsigned int get_width() const;
 
-  /** Common base for the two array-sizing exceptions thrown by
-   *  array_type2t::get_width (and friends). Lets callers `catch (const
-   *  array_size_excp &)` for unified handling, or one of the concrete
-   *  subclasses below when they need to distinguish infinite from
-   *  dynamic. Derives from std::exception so generic exception
-   *  machinery (e.g. catch(std::exception &)) sees them too. */
+  /** Common base of the two array-sizing exceptions below, thrown by
+   *  array_type2t::get_width and others. Catch a subclass to tell infinite
+   *  from dynamic sizes. */
   class array_size_excp : public std::exception
   {
   public:
@@ -699,11 +691,9 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-// Generate "is_<name>_type" predicates and "to_<name>_type" downcasts. The
-// downcasts route through irep2_checked_type_cast so a bad to_*_type throws
-// irep2_cast_error in every build mode rather than invoking undefined
-// behaviour under NDEBUG (the previous design redefined dynamic_cast as
-// static_cast in release).
+// Generate the is_<name>_type predicates and to_<name>_type downcasts. The
+// downcasts go through irep2_checked_type_cast, so a bad one throws
+// irep2_cast_error in every build mode.
 #define type_macros(name)                                                      \
   inline bool is_##name##_type(const expr2tc &e)                               \
   {                                                                            \
@@ -735,20 +725,14 @@ public:
 #undef IREP2_TYPE
 #undef type_macros
 
-// struct_type2t and union_type2t each own a 5-field block
-// (members / member_names / member_pretty_names / name / packed);
-// complex_type2t stores only its element type but the SMT tuple
-// lowering treats it as a (real, imag) 2-tuple of that type. The
-// helpers below give callers a uniform "tuple view" of all three
-// without forcing them to dispatch by hand: for struct/union they
-// copy the kind's stored vectors, for complex they synthesise the
-// 2-element view from the subtype. Return-by-value lets the helper
-// be uniform; callers bind to `const auto &x = ...` and rely on
-// temporary lifetime extension.
+// Uniform "tuple view" of struct_type2t, union_type2t and complex_type2t. For
+// struct/union the helpers copy the stored members / member_names / name /
+// packed; for complex, which stores only its element type, they synthesise the
+// (real, imag) pair the SMT tuple lowering uses. They return by value, so
+// callers can bind the result to a const reference.
 //
-// Small per-call copies in exchange for a single point of truth per
-// field. Direct mutation goes via the mutating overload below (or via
-// the concrete kind, e.g. `to_struct_type(t).members`).
+// To mutate, use the overload below or the concrete kind
+// (`to_struct_type(t).members`).
 std::vector<type2tc> struct_union_members(const type2tc &t);
 std::vector<irep_idt> struct_union_member_names(const type2tc &t);
 irep_idt struct_union_name(const type2tc &t);
@@ -759,12 +743,10 @@ bool struct_union_packed(const type2tc &t);
  *  (C17 6.2.5p13). Unlike the views above it copies nothing for a struct. */
 type2tc struct_layout(const type2tc &t);
 
-/** Mutating reference to a struct/union's members vector. Unlike the
- *  read-only overload this does NOT synthesise a view for complex_type
- *  (which has no members vector), so it is restricted to struct_id and
- *  union_id; passing anything else aborts. Detaches @p t first via the
- *  non-const `to_*_type` accessor, so the returned reference is safe to
- *  mutate. */
+/** Mutable reference to a struct/union's members. Throws irep2_cast_error on
+ *  any other type, including complex_type, which has no members vector. Goes
+ *  through the non-const `to_*_type` accessor, which detaches @p t, so the
+ *  reference is safe to mutate. */
 std::vector<type2tc> &struct_union_members(type2tc &t);
 
 /** Index of @p comp in struct/union/complex member_names, or nullopt

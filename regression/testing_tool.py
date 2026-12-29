@@ -382,6 +382,11 @@ DYNAMIC_CAPABILITY_PROBES = {
         "suffix": ".cpp",
         "args": ["--no-abstracted-cpp-includes"],
     },
+    # Boost is on clang's default search path; Homebrew installs it elsewhere.
+    "boost_headers": {
+        "source": "#include <boost/version.hpp>\nint main() { return 0; }\n",
+        "suffix": ".cpp",
+    },
 }
 
 KNOWN_CAPABILITIES = STATIC_CAPABILITIES | set(DYNAMIC_CAPABILITY_PROBES)

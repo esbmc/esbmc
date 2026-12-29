@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+invalidated dynamic object
+^VERIFICATION FAILED$

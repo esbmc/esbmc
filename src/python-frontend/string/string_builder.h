@@ -90,8 +90,11 @@ public:
   exprt build_str_join_chars_call(const exprt &separator, const exprt &str);
 
   /// A call to the `__python_list_repr` model: repr() of the list
-  /// `list_expr`, which is also its str().
-  exprt build_runtime_list_repr_call(const exprt &list_expr);
+  /// `list_expr`, which is also its str(). For a set, @p model is
+  /// `__python_set_repr`.
+  exprt build_runtime_list_repr_call(
+    const exprt &list_expr,
+    const std::string &model = "__python_list_repr");
 
 private:
   python_converter &converter_;

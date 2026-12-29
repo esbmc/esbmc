@@ -74,6 +74,25 @@ struct numpy_param_call_site
   std::string enclosing_function;
 };
 
+// Sets @p var to @p value for the lifetime of this object.
+template <typename T>
+class restore_on_exit
+{
+public:
+  restore_on_exit(T &var, T value)
+    : var_(var), saved_(std::exchange(var, std::move(value)))
+  {
+  }
+  ~restore_on_exit()
+  {
+    var_ = std::move(saved_);
+  }
+
+private:
+  T &var_;
+  T saved_;
+};
+
 /**
  * @class python_converter
  * @brief Main converter for transforming Python AST into ESBMC's intermediate
@@ -609,6 +628,23 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  bool lacks_list_operator(
+    const std::string &op,
+    const nlohmann::json &left,
+    const nlohmann::json &right) const;
+  exprt operator_type_error(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
+  std::optional<exprt> cross_type_result(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right,
+    const nlohmann::json &element);
   std::optional<exprt> cross_type_comparison(
     const std::string &op,
     const exprt &lhs,
@@ -649,6 +685,14 @@ public:
   void guard_ints_to_float(
     exprt::operandst &args,
     const std::vector<bool> &converted,
+    const nlohmann::json &element);
+
+  /// Raises OverflowError when the int @p operand does not fit in @p length
+  /// bytes, two's complement if @p is_signed; returns the operand to convert.
+  exprt guard_int_fits_bytes(
+    exprt operand,
+    std::size_t length,
+    bool is_signed,
     const nlohmann::json &element);
 
   // Raises TypeError with @p message before a None-typed @p operand of
@@ -1066,7 +1110,7 @@ private:
 
   /// Moves the declaration of each local first assigned in a nested block of
   /// @p body to the top, as a Python local belongs to its whole function.
-  static exprt hoist_local_declarations(exprt body);
+  exprt hoist_local_declarations(exprt body) const;
 
   bool function_may_be_called(const nlohmann::json &function_node) const;
 
@@ -1427,6 +1471,9 @@ private:
     const typet &t,
     const std::string &operation,
     const locationt &loc);
+  // Raise TypeError where @p key, which a set, a dict or hash() hashes, is sure
+  // to be a list, a set or a dict, or a tuple that holds one.
+  void raise_if_unhashable(const nlohmann::json &key);
   // The same for the element types recorded for the container @p id.
   bool refuse_skipped_element_dunder(
     const std::string &id,
@@ -1508,6 +1555,8 @@ private:
     const nlohmann::json &node,
     const std::string &name,
     const typet &type);
+  const nlohmann::json &scope_statements(const symbolt &symbol) const;
+  bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
   exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
@@ -2402,6 +2451,8 @@ private:
   exprt get_class_dunder_attribute(const nlohmann::json &element);
   exprt get_class_attribute(const nlohmann::json &element);
   exprt get_class_name(const nlohmann::json &value);
+  bool is_hoisted_class(const std::string &name) const;
+  exprt caught_class_name(const nlohmann::json &value);
   exprt get_function_name(const nlohmann::json &value);
   exprt
   get_module_member(const std::string &var_name, const nlohmann::json &element);
@@ -2646,6 +2697,11 @@ private:
 
   void set_assigned_value(symbolt &symbol, const exprt &rhs);
   void retype_resized_str(symbolt &symbol, exprt &lhs, exprt &rhs);
+  void read_str_variable(
+    const nlohmann::json &ast_node,
+    symbolt &symbol,
+    exprt &lhs,
+    exprt &rhs);
   bool store_optional_str(symbolt *lhs_symbol, const exprt &lhs, exprt &rhs);
 
   /// True when an assignment's annotation is only a guess that the rhs type
@@ -3150,6 +3206,13 @@ private:
     const exprt &rhs,
     const symbol_id &sid,
     const nlohmann::json &stmt) const;
+  /// Whether the body of \p if_node, whose test is \p test, always runs on
+  /// the spine of a function; it is then recorded in spine_arms_.
+  bool always_runs_on_spine(const nlohmann::json &if_node, const exprt &test);
+  /// Whether \p try_node, on the spine of a function and with no else or
+  /// finally, binds a list to a number parameter in its body; the body is
+  /// then recorded in spine_arms_.
+  bool try_body_on_spine(const nlohmann::json &try_node);
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
@@ -4102,8 +4165,11 @@ private:
   /// n times over (#13385); nil_exprt otherwise.
   exprt build_bytes_repeat(const exprt &bytes, const exprt &count);
   /// `bytes + bytes` or a bytes repetition; nil_exprt for any other operands.
-  exprt
-  bytes_operation(const std::string &op, const exprt &lhs, const exprt &rhs);
+  exprt bytes_operation(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
 
   // A right operand of list + that is never a list: a scalar, a str, or a
   // tuple outside `+=` (which extends the list).
@@ -4433,6 +4499,14 @@ private:
   bool has_dunder_method(
     const nlohmann::json &value_node,
     const std::string &dunder_name);
+  std::string new_instance_class(const exprt &operand) const;
+  /// `C() == C()` for classes that define no equality: each call makes an
+  /// object of its own, so equal fields do not make them equal (#13737). Nil
+  /// for any other operator or operands.
+  exprt compare_new_instances(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs);
   exprt dispatch_dunder_operator(
     const std::string &op,
     exprt &lhs,
@@ -4442,6 +4516,7 @@ private:
     const std::string &op,
     exprt &operand,
     const locationt &loc);
+  exprt str_dunder_call(const exprt &value, const locationt &loc);
   bool try_dispatch_dunder_setitem(
     const nlohmann::json &target,
     const nlohmann::json &ast_node,
@@ -5074,6 +5149,14 @@ private:
   /// block_nesting_ == 1 (an unconditional top-level statement), where there is
   /// no control-flow join that could make the runtime type ambiguous.
   std::unordered_map<std::string, std::string> retype_aliases_;
+
+  /// The bodies of the `if` statements whose test is always true: each runs
+  /// on the spine of its function.
+  std::unordered_set<const nlohmann::json *> spine_arms_;
+  /// How many of spine_arms_ are being converted, and the retype slots made
+  /// in them: such a slot outlives its arm, so its declaration is hoisted.
+  unsigned spine_arm_depth_ = 0;
+  std::unordered_set<std::string> spine_slots_;
   /// The symbol holding @p symbol's current value after a retype, else
   /// @p symbol itself, which may be null.
   symbolt *follow_retype_alias(symbolt *symbol) const;
@@ -5100,6 +5183,8 @@ private:
   std::unordered_map<std::string, std::string> call_temp_callees_;
   /// Symbols whose stored value is a str literal; see str_value_scope_guard.
   std::unordered_set<std::string> str_valued_symbols_;
+  /// The answers of rebound_across_scopes, by symbol.
+  std::unordered_map<std::string, bool> rebound_across_scopes_;
   /// Symbols ever assigned a str literal; see retype_resized_str.
   std::unordered_set<std::string> str_assigned_symbols_;
   /// Locals declared directly in a nested body that has been closed.

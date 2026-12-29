@@ -1,0 +1,7 @@
+regression/esbmc/all_witnesses_padding
+regression/esbmc/all_witnesses_padding_copy_fail
+regression/esbmc/all_witnesses_padding_fail
+regression/esbmc/all_witnesses_padding_index_fail
+regression/esbmc/all_witnesses_padding_read_fail
+regression/esbmc/all_witnesses_padding_store_fail
+regression/esbmc/all_witnesses_padding_union_fail

@@ -488,7 +488,7 @@ typet type_handler::build_array(const typet &sub_type, const size_t size) const
   // the size is a constant of the platform word-width unsignedbv (`size_type`),
   // matching the legacy `constant_exprt` byte-for-byte after back-migration.
   const type2tc subtype = migrate_type(sub_type);
-  const type2tc size_t_type = migrate_type(size_type());
+  const type2tc size_t_type = size_type2();
   const expr2tc array_size = constant_int2tc(size_t_type, BigInt(size));
   return lower_to_seam(array_type2tc(subtype, array_size, false));
 }
