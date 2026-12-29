@@ -7,3 +7,4 @@ regression/python/tuple_slice_symbolic_lower_fail
 regression/python/tuple_slice_symbolic_bounds_fail
 regression/python/tuple_slice_symbolic_upper_loop_fail
 regression/python/tuple_slice_symbolic_step_refused
+regression/python/tuple_slice_symbolic_mixed_refused
