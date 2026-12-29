@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 70 --no-unwinding-assertions
+array bounds violated
+^VERIFICATION FAILED$
