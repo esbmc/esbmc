@@ -1,7 +1,9 @@
 #ifndef STL_MUTEX
 #define STL_MUTEX
 
+#include <functional> /* std::invoke */
 #include <pthread.h>
+#include <utility>
 #include "OM_compiler_defs.h"
 
 // Model of <mutex> (github #6319) over ESBMC's pthread model, so the C++
@@ -9,14 +11,67 @@
 // double-unlock checks -- that pthread_mutex_* already implement.
 //
 // Not modelled: timed_mutex/shared_mutex and the timed try_lock_for/_until
-// members (ESBMC has no clock to block against), std::lock/std::try_lock
-// (free-function templates, whose instantiated bodies the frontend does not
-// convert -- calls would return nondet), and once_flag/call_once.
+// members (ESBMC has no clock to block against).
 
 #if __cplusplus >= 201103L
 
 namespace std
 {
+class once_flag
+{
+  enum
+  {
+    __idle,
+    __running,
+    __done
+  } __state;
+
+  // The call that settles the flag; one that throws leaves it for the next.
+  struct __active
+  {
+    once_flag &__flag;
+    bool __returned;
+
+    ~__active()
+    {
+      __flag.__state = __returned ? __done : __idle;
+    }
+  };
+
+  // Waits for an active call, then tells whether this one has to run.
+  bool __claim()
+  {
+    __ESBMC_atomic_begin();
+    __ESBMC_assume(__state != __running);
+    bool first = __state == __idle;
+    if (first)
+      __state = __running;
+    __ESBMC_atomic_end();
+    return first;
+  }
+
+  template <class F, class... Args>
+  friend void call_once(once_flag &flag, F &&f, Args &&...args);
+
+public:
+  constexpr once_flag() noexcept : __state(__idle)
+  {
+  }
+  once_flag(const once_flag &) = delete;
+  once_flag &operator=(const once_flag &) = delete;
+};
+
+// [thread.once.callonce]
+template <class F, class... Args>
+void call_once(once_flag &flag, F &&f, Args &&...args)
+{
+  if (!flag.__claim())
+    return;
+  once_flag::__active active{flag, false};
+  std::invoke(std::forward<F>(f), std::forward<Args>(args)...);
+  active.__returned = true;
+}
+
 struct defer_lock_t
 {
 };
@@ -184,6 +239,126 @@ public:
     return __m;
   }
 };
+
+// Lock every argument without waiting; returns the index of the one that was
+// taken, or -1. The base case has nothing left to lock.
+inline int __try_lock_from(int)
+{
+  return -1;
+}
+
+template <class L, class... Ls>
+int __try_lock_from(int index, L &l, Ls &...ls)
+{
+  if (!l.try_lock())
+    return index;
+  int taken = std::__try_lock_from(index + 1, ls...);
+  if (taken != -1)
+    l.unlock();
+  return taken;
+}
+
+inline void __wait_until_free(int)
+{
+}
+
+template <class L, class... Ls>
+void __wait_until_free(int index, L &l, Ls &...ls)
+{
+  if (index != 0)
+    return std::__wait_until_free(index - 1, ls...);
+  l.lock();
+  l.unlock();
+}
+
+// [thread.lock.algorithm]. One step for the other threads: a lock that is taken
+// and released again could only make their try_lock fail, which it may anyway.
+template <class L1, class L2, class... Ls>
+int try_lock(L1 &l1, L2 &l2, Ls &...ls)
+{
+  __ESBMC_atomic_begin();
+  int taken = std::__try_lock_from(0, l1, l2, ls...);
+  __ESBMC_atomic_end();
+  return taken;
+}
+
+// Holds no lock while it waits, so it takes no part in a deadlock. A second
+// failure is as if this thread had started to wait later: other schedules
+// cover that.
+template <class L1, class L2, class... Ls>
+void lock(L1 &l1, L2 &l2, Ls &...ls)
+{
+  int taken = std::try_lock(l1, l2, ls...);
+  if (taken == -1)
+    return;
+  std::__wait_until_free(taken, l1, l2, ls...);
+  taken = std::try_lock(l1, l2, ls...);
+  __ESBMC_assume(taken == -1);
+}
+
+#  if __cplusplus >= 201703L
+template <class... Ms>
+class scoped_lock;
+
+template <>
+class scoped_lock<>
+{
+public:
+  explicit scoped_lock() = default;
+  explicit scoped_lock(adopt_lock_t)
+  {
+  }
+  scoped_lock(const scoped_lock &) = delete;
+  scoped_lock &operator=(const scoped_lock &) = delete;
+};
+
+template <class M>
+class scoped_lock<M>
+{
+  M &__m;
+
+public:
+  typedef M mutex_type;
+
+  explicit scoped_lock(M &m) : __m(m)
+  {
+    __m.lock();
+  }
+  explicit scoped_lock(adopt_lock_t, M &m) : __m(m)
+  {
+  }
+  scoped_lock(const scoped_lock &) = delete;
+  scoped_lock &operator=(const scoped_lock &) = delete;
+
+  ~scoped_lock()
+  {
+    __m.unlock();
+  }
+};
+
+template <class M1, class M2, class... Ms>
+class scoped_lock<M1, M2, Ms...>
+{
+  scoped_lock<M2, Ms...> __rest;
+  scoped_lock<M1> __first;
+
+public:
+  explicit scoped_lock(M1 &m1, M2 &m2, Ms &...ms)
+    : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)
+  {
+    std::lock(m1, m2, ms...);
+  }
+  explicit scoped_lock(adopt_lock_t, M1 &m1, M2 &m2, Ms &...ms)
+    : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)
+  {
+  }
+};
+
+template <class... Ms>
+scoped_lock(Ms &...) -> scoped_lock<Ms...>;
+template <class... Ms>
+scoped_lock(adopt_lock_t, Ms &...) -> scoped_lock<Ms...>;
+#  endif
 
 } // namespace std
 
