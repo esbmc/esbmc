@@ -138,9 +138,12 @@ public:
 
   void swap(tuple &other)
   {
-    typename std::remove_reference<Head>::type temp = this->head;
-    this->head = other.head;
-    other.head = temp;
+    // [tuple.swap] swaps element by element: temp ends before the next swap.
+    {
+      typename std::remove_reference<Head>::type temp = this->head;
+      this->head = other.head;
+      other.head = temp;
+    }
     this->tail.swap(other.tail);
   }
 };
