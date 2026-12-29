@@ -1,0 +1,2 @@
+regression/esbmc-unix/pread_pwrite
+regression/esbmc-unix/pread_pwrite_fail

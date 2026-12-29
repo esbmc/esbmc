@@ -629,6 +629,33 @@ __ESBMC_HIDE:;
   return written;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+/* POSIX.1-2017 pread, pwrite: neither works on a pipe or before the start. */
+static _Bool __esbmc_bad_position(int fd, off_t offset)
+{
+__ESBMC_HIDE:;
+  if (offset < 0)
+    __esbmc_errno = 22; // EINVAL
+  else if (fd >= 0 && (fd == __esbmc_pipe_fds[0] || fd == __esbmc_pipe_fds[1]))
+    __esbmc_errno = 29; // ESPIPE
+  else
+    return 0;
+  return 1;
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+__ESBMC_HIDE:;
+  return __esbmc_bad_position(fd, offset) ? -1 : read(fd, buf, count);
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+{
+__ESBMC_HIDE:;
+  return __esbmc_bad_position(fd, offset) ? -1 : write(fd, buf, count);
+}
+#endif
+
 int close(int fd)
 {
 __ESBMC_HIDE:;
