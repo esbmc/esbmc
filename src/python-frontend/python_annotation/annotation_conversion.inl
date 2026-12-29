@@ -3049,15 +3049,11 @@ std::string python_annotation<Json>::get_function_return_type(
   // Add function to set before analysis
   functions_in_analysis_.insert(func_name);
 
-  // Get type from nondet_<type> functions
-  if (func_name.find("nondet_") == 0)
+  const std::string nondet_type = type_utils::nondet_call_type(func_name);
+  if (!nondet_type.empty())
   {
-    size_t last_underscore_pos = func_name.find_last_of('_');
-    if (last_underscore_pos != std::string::npos)
-    {
-      functions_in_analysis_.erase(func_name);
-      return func_name.substr(last_underscore_pos + 1);
-    }
+    functions_in_analysis_.erase(func_name);
+    return nondet_type;
   }
 
   // Check override flag
