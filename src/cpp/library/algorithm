@@ -7,6 +7,8 @@
 #include "min_max.h"
 #include <utility>
 
+extern unsigned long nondet_ulong();
+
 typedef bool(function)(int arg1, int arg2);
 
 namespace std
@@ -873,25 +875,27 @@ OutIt rotate_copy(FwdIt *first, FwdIt *mid, FwdIt *last, OutIt dest)
   return dest;
 }
 
-template <class T>
-T rand(T rand)
-{
-  return ((rand % 32767) + 1);
-}
-
+// Any order can result.
 template <class RanIt>
 void random_shuffle(RanIt first, RanIt last)
 {
-#if 0
-	RanIt i, n;
-	n = (last - first);
-	for (i = n - 1; i > 0; --i)
-		swap(first+i, first+rand(i + 1));
-#endif
+  size_t n = last - first;
+  for (size_t i = 1; i < n; ++i)
+  {
+    size_t j = nondet_ulong();
+    __ESBMC_assume(j <= i);
+    iter_swap(first + i, first + j);
+  }
 }
 
 template <class RanIt, class Fn1>
-void random_shuffle(RanIt first, RanIt last, Fn1 &func);
+void random_shuffle(RanIt first, RanIt last, Fn1 &func)
+{
+  // What the values of func lead to differs between standard libraries.
+  for (size_t n = last - first; n > 1; --n)
+    func(n);
+  random_shuffle(first, last);
+}
 
 template <class BidIt, class Pr>
 BidIt partition(BidIt first, BidIt last, Pr pred)
@@ -2562,6 +2566,12 @@ bool prev_permutation(BidIt first, BidIt last, Pr pred);
 /* The C++11 additions to <algorithm>. Naming any of these was a parse error;
  * they are all linear, matching the style of the algorithms already here. */
 #if __cplusplus >= 201103L
+template <class RanIt, class Generator>
+void shuffle(RanIt first, RanIt last, Generator &&)
+{
+  random_shuffle(first, last);
+}
+
 template <class InIt, class Pr>
 bool all_of(InIt first, InIt last, Pr pred)
 {
