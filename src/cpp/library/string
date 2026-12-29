@@ -982,6 +982,106 @@ public:
   }
 #endif
 
+#if __cplusplus >= 201703L
+  /* The members that take anything that converts to a string_view, unless it
+   * converts to const CharT * too. */
+  typedef basic_string_view<CharT, Traits> __view;
+  template <class T>
+  using __if_view = typename enable_if<
+    is_convertible<const T &, __view>::value &&
+    !is_convertible<const T &, const CharT *>::value>::type;
+
+  template <class T, class = __if_view<T>>
+  basic_string(const T &t, size_t pos, size_t n)
+    : basic_string(__view(t).substr(pos, n))
+  {
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &operator=(const T &t)
+  {
+    return *this = basic_string(__view(t));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &operator+=(const T &t)
+  {
+    return *this += basic_string(__view(t));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &assign(const T &t)
+  {
+    return assign(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &
+  assign(const T &t, size_t pos, size_t n = npos)
+  {
+    return assign(basic_string(__view(t).substr(pos, n)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &append(const T &t)
+  {
+    return append(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &
+  append(const T &t, size_t pos, size_t n = npos)
+  {
+    return append(basic_string(__view(t).substr(pos, n)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &insert(size_t pos, const T &t)
+  {
+    return insert(pos, basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &replace(size_t pos, size_t n, const T &t)
+  {
+    return replace(pos, n, basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  size_t find(const T &t, size_t pos = 0) const
+  {
+    __view v = t;
+    return find(v.data(), pos, v.size());
+  }
+  template <class T, class = __if_view<T>>
+  size_t rfind(const T &t, size_t pos = npos) const
+  {
+    __view v = t;
+    return rfind(v.data(), pos, v.size());
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_first_of(const T &t, size_t pos = 0) const
+  {
+    return find_first_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_last_of(const T &t, size_t pos = npos) const
+  {
+    return find_last_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_first_not_of(const T &t, size_t pos = 0) const
+  {
+    return find_first_not_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_last_not_of(const T &t, size_t pos = npos) const
+  {
+    return find_last_not_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  int compare(const T &t) const
+  {
+    return compare(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  int compare(size_t pos, size_t n, const T &t) const
+  {
+    return substr(pos, n).compare(t);
+  }
+#endif
+
 private:
 };
 
