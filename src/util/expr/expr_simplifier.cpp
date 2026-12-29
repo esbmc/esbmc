@@ -3121,6 +3121,91 @@ expr2tc implies2t::do_simplify() const
   return simplify_logic_2ops<Impliestor, implies2t>(type, side_1, side_2);
 }
 
+/// The low WIDTH bits of VALUE in two's complement, as an unsigned number.
+static BigInt unsigned_bits(const BigInt &value, unsigned width)
+{
+  const BigInt modulus = BigInt::power2(width);
+  BigInt bits = value % modulus;
+  if (bits.is_negative())
+    bits += modulus;
+  return bits;
+}
+
+/// Shift a constant of a type with more than 64 bits.
+template <typename constructor>
+static expr2tc
+fold_wide_shift(const type2tc &type, const BigInt &value, const BigInt &amount)
+{
+  const unsigned width = type->get_width();
+  if (amount.is_negative() || amount >= width)
+    return expr2tc();
+
+  const BigInt factor = BigInt::power2(amount.to_uint64());
+  if constexpr (std::is_same_v<constructor, shl2t>)
+  {
+    const BigInt res = value * factor;
+    return int_encoding_fold_wraps(res, type) ? expr2tc()
+                                              : from_integer(res, type);
+  }
+  else if constexpr (std::is_same_v<constructor, lshr2t>)
+    return from_integer(unsigned_bits(value, width) / factor, type);
+  else
+  {
+    if (!is_signedbv_type(type))
+      return expr2tc();
+    // The shift rounds down, and the division towards zero.
+    BigInt res = value / factor;
+    if (value.is_negative() && res * factor != value)
+      res -= 1;
+    return from_integer(res, type);
+  }
+}
+
+/// Apply a bitwise OPFUNC to constants of a type with more than 64 bits.
+template <typename U64Op>
+static expr2tc fold_wide_bitwise(
+  U64Op opfunc,
+  const type2tc &type,
+  const BigInt &value_1,
+  const BigInt &value_2)
+{
+  const unsigned width = type->get_width();
+  const BigInt bits_1 = unsigned_bits(value_1, width);
+  const BigInt bits_2 = unsigned_bits(value_2, width);
+  BigInt res = 0;
+  for (unsigned i = 0; i < width; i += 64)
+  {
+    const BigInt place = BigInt::power2(i);
+    res += place * BigInt(opfunc(
+                     unsigned_bits(bits_1 / place, 64).to_uint64(),
+                     unsigned_bits(bits_2 / place, 64).to_uint64()));
+  }
+  return from_integer(res, type);
+}
+
+/// Constant bit operations and shifts on a type with more than 64 bits.
+template <typename constructor, typename U64Op>
+static expr2tc fold_wide_bit_operation(
+  U64Op opfunc,
+  const type2tc &type,
+  const expr2tc &side_1,
+  const expr2tc &side_2)
+{
+  if (
+    !is_constant_int2t(side_1) || !is_constant_int2t(side_2) ||
+    !is_bv_type(type) || type->get_width() <= 64 ||
+    side_1->type->get_width() != type->get_width())
+    return expr2tc();
+  const BigInt &value_1 = to_constant_int2t(side_1).value;
+  const BigInt &value_2 = to_constant_int2t(side_2).value;
+  if constexpr (
+    std::is_same_v<constructor, shl2t> || std::is_same_v<constructor, lshr2t> ||
+    std::is_same_v<constructor, ashr2t>)
+    return fold_wide_shift<constructor>(type, value_1, value_2);
+  else
+    return fold_wide_bitwise(opfunc, type, value_1, value_2);
+}
+
 template <typename constructor, typename U64Op>
 static expr2tc do_bit_munge_operation(
   U64Op opfunc,
@@ -3225,7 +3310,7 @@ static expr2tc do_bit_munge_operation(
     }
   }
 
-  return expr2tc();
+  return fold_wide_bit_operation<constructor>(opfunc, type, side_1, side_2);
 }
 
 expr2tc bitand2t::do_simplify() const
