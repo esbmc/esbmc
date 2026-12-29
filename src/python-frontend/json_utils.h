@@ -1328,6 +1328,35 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
   return n;
 }
 
+// Counts the global and nonlocal declarations of `name` under `node`.
+inline std::size_t
+count_outer_declarations(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "Global" || kind == "Nonlocal")
+    return binds_by_field(node, kind, name);
+  std::size_t n = 0;
+  for (const auto &child : node)
+    if (child.is_structured())
+      n += count_outer_declarations(child, name);
+  return n;
+}
+
+// Whether a function under `node` binds the `name` of a scope around it.
+inline bool rebinds_outer(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "FunctionDef" || kind == "AsyncFunctionDef")
+  {
+    const std::size_t declared = count_outer_declarations(node, name);
+    return declared != 0 && count_name_bindings(node, name) > declared;
+  }
+  return std::any_of(
+    node.begin(), node.end(), [&](const nlohmann::json &child) {
+      return child.is_structured() && rebinds_outer(child, name);
+    });
+}
+
 // Counts every Name node under `node` that is `name`, read or bound.
 inline std::size_t
 count_name_nodes(const nlohmann::json &node, const std::string &name)
@@ -1423,9 +1452,13 @@ bool has_multiple_assignments_in_block(
       if ((is_ann || is_assign || is_aug) && ++count > 1)
         return true;
 
-      // Avoid descending into new scopes
+      // A new scope binds the name only through global or nonlocal, whenever
+      // it runs
       if (t == "FunctionDef" || t == "ClassDef" || t == "Lambda")
+      {
+        count += 2 * rebinds_outer(element, var_name);
         continue;
+      }
 
       // Recurse into nested blocks
       for (const auto &key : {"body", "orelse", "finalbody"})
@@ -1448,7 +1481,7 @@ bool has_multiple_assignments_in_block(
             c.contains("body") && c["body"].is_array() && self(c["body"], self))
             return true;
     }
-    return false;
+    return count > 1;
   };
   return block.contains("body") && block["body"].is_array() &&
          visit(block["body"], visit);

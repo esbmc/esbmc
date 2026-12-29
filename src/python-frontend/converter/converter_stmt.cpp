@@ -1342,16 +1342,51 @@ void python_converter::retype_resized_str(
   const bool may_join = block_nesting_ != function_body_depth_ + 1 ||
                         !symbol.get_value().is_constant();
   if (
-    may_join && rhs.is_constant() && !is_class_object(rhs) &&
-    is_char_array(rhs.type()) && is_char_array(symbol.get_type()) &&
-    rhs.type() != symbol.get_type() &&
-    str_assigned_symbols_.count(symbol.id.as_string()))
+    !rhs.is_constant() || is_class_object(rhs) || !is_char_array(rhs.type()) ||
+    !is_char_array(symbol.get_type()))
+    return;
+  // A read in another scope may be converted before the literal that resizes
+  // the array.
+  if (
+    (may_join && rhs.type() != symbol.get_type() &&
+     str_assigned_symbols_.count(symbol.id.as_string())) ||
+    (rebound_across_scopes(symbol) &&
+     !binds_only_literals(
+       scope_statements(symbol), symbol.name.as_string(), rhs.type())))
   {
     symbol.set_type(gen_pointer_type(char_type()));
     symbol.set_value(nil_exprt());
     lhs.type() = symbol.get_type();
     rhs = string_handler_.get_array_base_address(rhs);
   }
+}
+
+/// Assigns the str variable \p rhs: the literal it holds, if only that.
+void python_converter::read_str_variable(
+  const nlohmann::json &ast_node,
+  symbolt &symbol,
+  exprt &lhs,
+  exprt &rhs)
+{
+  const symbolt *source = symbol_table_.find_symbol(rhs.identifier());
+  if (!source)
+    return;
+  const bool decays = lhs.type().is_pointer() && rebound_across_scopes(symbol);
+  const exprt &value = source->get_value();
+  if (value.is_constant() && value.type().is_array())
+  {
+    rhs = value;
+    // An attribute keeps its class's char * field, to which the store decays
+    // the literal (#13046).
+    if (!decays && lhs.id() != "member")
+    {
+      symbol.set_type(migrate_type(rhs.type()));
+      lhs.type() = rhs.type();
+    }
+  }
+  if (decays && rhs.type().is_array())
+    rhs =
+      string_handler_.get_array_base_address(detach_argument(ast_node, rhs));
 }
 
 // Retyping a str that may be None to char* would lose the NULL that stands
@@ -1687,22 +1722,7 @@ void python_converter::handle_assignment_type_adjustments(
     retype_resized_str(*lhs_symbol, lhs, rhs);
     // Handle string-to-string variable assignments
     if (lhs_type == "str" && rhs.is_symbol())
-    {
-      symbolt *rhs_symbol = symbol_table_.find_symbol(rhs.identifier());
-      if (
-        rhs_symbol && rhs_symbol->get_value().is_constant() &&
-        rhs_symbol->get_value().type().is_array())
-      {
-        rhs = rhs_symbol->get_value();
-        // An attribute keeps its class's char * field, to which the store
-        // decays the literal (#13046).
-        if (lhs.id() != "member")
-        {
-          lhs_symbol->set_type(migrate_type(rhs.type()));
-          lhs.type() = rhs.type();
-        }
-      }
-    }
+      read_str_variable(ast_node, *lhs_symbol, lhs, rhs);
     // Array to pointer decay
     else if (lhs.type().id().empty() && rhs.type().is_array())
     {
@@ -1914,10 +1934,10 @@ bool python_converter::binds_runtime_class(
 
 void python_converter::set_assigned_value(symbolt &symbol, const exprt &rhs)
 {
-  symbol.set_value(rhs);
-  if (
-    rhs.is_constant() && type_utils::is_string_type(rhs.type()) &&
-    !is_class_object(rhs))
+  const bool literal = rhs.is_constant() && !is_class_object(rhs);
+  symbol.set_value(
+    literal && rebound_across_scopes(symbol) ? nil_exprt() : rhs);
+  if (literal && type_utils::is_string_type(rhs.type()))
   {
     str_valued_symbols_.insert(symbol.id.as_string());
     str_assigned_symbols_.insert(symbol.id.as_string());
