@@ -301,6 +301,21 @@ __ESBMC_HIDE:;
   return p[n];
 }
 
+/* value * 10^exp, with one factor for each bit of exp, so that only the result
+ * can overflow or underflow. */
+static double __ESBMC_scale_pow10(double value, int exp)
+{
+__ESBMC_HIDE:;
+  const double p[9] = {1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256};
+  int n = exp < 0 ? -exp : exp;
+  if (n > 511) /* out of range for any value from 1 to 2^64 */
+    n = 511;
+  for (int i = 0; i < 9; i++)
+    if (n >> i & 1)
+      value = exp < 0 ? value / p[i] : value * p[i];
+  return value;
+}
+
 /* Adds the digits at str to mant * 2^exp or mant * 10^exp, dropping those a
  * significand of 64 bits has no room for, and returns the end of them. */
 static const char *__ESBMC_scan_digits(
@@ -429,7 +444,8 @@ __ESBMC_HIDE:;
         result = exp < 0 ? result / p : result * p;                            \
       }                                                                        \
       else if (mant != 0 && exp != 0)                                          \
-        result *= pow(base == 16 ? 2 : 10, exp);                               \
+        result =                                                               \
+          base == 16 ? ldexp(mant, exp) : __ESBMC_scale_pow10(mant, exp);      \
       /* C11 7.22.1.3p10: the value overflows or underflows. */                \
       if (mant != 0 && (isinf(result) || result == 0))                         \
         __ESBMC_set_errno(ERANGE);                                             \

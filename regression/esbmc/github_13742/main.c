@@ -16,5 +16,9 @@ int main(void)
   assert(isnan(strtod("nan(1)", &end)) && *end == '\0');
   errno = 0;
   assert(strtod("-2.5e1", NULL) == -25 && errno == 0);
+  // 10^-325 is less than any double, but the number is not.
+  double tiny = strtod("1000000000000000000e-325", NULL);
+  assert(tiny > 0.9e-307 && tiny < 1.1e-307 && errno == 0);
+  assert(strtod("0x3p-1074", NULL) == 0x1.8p-1073 && errno == 0);
   assert(strtod("-1e999", NULL) == -HUGE_VAL && errno == ERANGE);
 }
