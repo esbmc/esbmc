@@ -762,14 +762,17 @@ class CoreVisitorsMixin:
             if isinstance(value, ast.Name):
                 store.pop(value.id, None)
 
+    def _holds_only_constants(self, node):
+        """Whether @p node is a name tracked as a list of constants, none of
+        which can change."""
+        literal = self.list_literal_values.get(node.id) if isinstance(node, ast.Name) else None
+        return literal is not None and all(
+            isinstance(e, (ast.Constant, ast.UnaryOp)) for e in literal.elts)
+
     def _unpacks_constants(self, node):
-        """Whether @p node unpacks a name tracked as a list of constants, which
-        gives none of the targets anything that can change."""
-        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Name):
-            return False
-        literal = self.list_literal_values.get(node.value.id)
-        return (literal is not None
-                and all(isinstance(e, (ast.Constant, ast.UnaryOp)) for e in literal.elts)
+        """Whether @p node unpacks a list of constants, which gives none of the
+        targets anything that can change."""
+        return (isinstance(node, ast.Assign) and self._holds_only_constants(node.value)
                 and all(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets))
 
     def _names_shared_by(self, node):
@@ -792,8 +795,12 @@ class CoreVisitorsMixin:
         changes or shares."""
         changed = None
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr not in self._PURE_CONTAINER_METHODS:
-                changed = node.func.value
+            changed = node.func.value
+            # A method of an element that is a constant changes nothing (#6264)
+            if (node.func.attr in self._PURE_CONTAINER_METHODS
+                    or isinstance(changed, ast.Subscript)
+                    and self._holds_only_constants(changed.value)):
+                changed = None
         elif isinstance(node, (ast.Name, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
             changed = node
         while isinstance(changed, ast.Subscript):
