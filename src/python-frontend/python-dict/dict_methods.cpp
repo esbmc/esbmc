@@ -10,10 +10,10 @@ exprt build_key_found(const symbolt &index_var)
 {
   const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
   const constant_exprt size_max(size_max_val, size_type());
-  expr2tc idx2, max2;
-  migrate_expr(build_symbol(index_var), idx2);
+  expr2tc max2;
   migrate_expr(size_max, max2);
-  return migrate_expr_back(not2tc(equality2tc(idx2, max2)));
+  return migrate_expr_back(
+    not2tc(equality2tc(symbol_expr2tc(index_var), max2)));
 }
 
 /// The Python name of @p t when it is None, a str or a number, else "".
@@ -1138,8 +1138,7 @@ exprt python_dict_handler::handle_dict_popitem(
   converter_.add_instruction(size_call);
 
   // Empty dict → raise KeyError (V.3: build the check in IREP2).
-  expr2tc size2;
-  migrate_expr(build_symbol(size_var), size2);
+  const expr2tc size2 = symbol_expr2tc(size_var);
   exprt is_empty = migrate_expr_back(equality2tc(size2, gen_zero(size2->type)));
 
   code_blockt empty_block;

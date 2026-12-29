@@ -537,9 +537,8 @@ exprt python_set::get_from_iterable(
       loop_body.copy_to_operands(contains_call);
 
       // V.3: build the "not contained" guard in IREP2.
-      expr2tc cr2;
-      migrate_expr(build_symbol(contains_result), cr2);
-      exprt not_contains = migrate_expr_back(not2tc(cr2));
+      exprt not_contains =
+        migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
       code_blockt push_block;
       exprt push_call = build_call_expr(
@@ -740,9 +739,8 @@ exprt python_set::build_set_union_call(
   then_block.copy_to_operands(converter_.convert_expression_to_code(push_call));
 
   // V.3: build the "not contained" guard in IREP2.
-  expr2tc cr2;
-  migrate_expr(build_symbol(contains_result), cr2);
-  exprt not_contains = migrate_expr_back(not2tc(cr2));
+  exprt not_contains =
+    migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
   codet if_stmt;
   if_stmt.set_statement("ifthenelse");
