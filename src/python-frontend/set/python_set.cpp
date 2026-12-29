@@ -1,6 +1,7 @@
 #include <python-frontend/set/python_set.h>
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/expr.h>
+#include <python-frontend/json_utils.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
@@ -16,6 +17,7 @@
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
 #include <algorithm>
+#include <set>
 
 using namespace python_expr;
 
@@ -38,8 +40,10 @@ bool records_number(python_converter &converter, const exprt &e)
          registry.mixes_str_and_number(id);
 }
 
-// Records on @p result the one numeric element type @p a and @p b both
-// record, so a set operation on @p result also compares numbers by value.
+// Records on @p result the element types of @p a and @p b when both record a
+// number, so a set operation on @p result also compares numbers by value. The
+// entries are copied rather than joined: a single double would claim that an
+// int element of a mixed set is a float.
 void record_shared_number(
   python_converter &converter,
   const symbolt &result,
@@ -49,11 +53,15 @@ void record_shared_number(
   if (!a.is_symbol() || !b.is_symbol())
     return;
   auto &registry = converter.get_element_type_registry();
-  const typet type = registry.numeric_element_type(a.identifier().as_string());
+  const std::string &a_id = a.identifier().as_string();
+  const std::string &b_id = b.identifier().as_string();
   if (
-    type != typet() &&
-    type == registry.numeric_element_type(b.identifier().as_string()))
-    registry.assign(result.id.as_string(), type);
+    registry.numeric_element_type(a_id) == typet() ||
+    registry.numeric_element_type(b_id) == typet())
+    return;
+  registry.assign_from(a_id, result.id.as_string());
+  if (b_id != a_id)
+    registry.append_from(b_id, result.id.as_string());
 }
 
 // The function of `elem in set` for a PyObject *elem, and its arguments after
@@ -87,6 +95,21 @@ void set_contains_args(
   call.arguments().push_back(th.tagged_scalar_type_id(long_long_int_type()));
   call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
   call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
+}
+
+// Whether @p node names frozenset: `frozenset` or `FrozenSet`, subscripted,
+// reached as an attribute or called.
+bool names_frozenset(const nlohmann::json &node)
+{
+  if (!node.is_object())
+    return false;
+  const std::string kind = node.value("_type", "");
+  if (kind == "Subscript" || kind == "Call")
+    return names_frozenset(
+      node.value(kind == "Call" ? "func" : "value", nlohmann::json()));
+  const std::string name =
+    kind == "Attribute" ? node.value("attr", "") : node.value("id", "");
+  return name == "frozenset" || name == "FrozenSet";
 }
 } // namespace
 
@@ -1045,6 +1068,8 @@ exprt python_set::handle_operations(
   resolve_list_call(rhs);
 
   python_set set_handler(converter, element);
+  if (const symbolt *target = set_handler.in_place_target(op, lhs))
+    return set_handler.update_in_place(*target, op, lhs, rhs);
 
   // Map Python set operations to internal functions
   if (op == "Sub") // Set difference: a - b
@@ -1057,6 +1082,55 @@ exprt python_set::handle_operations(
     return set_handler.build_set_symmetric_difference_call(lhs, rhs, element);
 
   return nil_exprt();
+}
+
+const symbolt *
+python_set::in_place_target(const std::string &op, const exprt &lhs)
+{
+  static const std::set<std::string> set_ops = {
+    "BitOr", "BitAnd", "Sub", "BitXor"};
+  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.count(op))
+    return nullptr;
+  // A frozenset has no in-place operators: `fs |= t` binds fs to a new
+  // frozenset and leaves an alias of the old one unchanged.
+  const nlohmann::json &target = set_value_["target"];
+  if (target.value("_type", "") == "Name")
+  {
+    const nlohmann::json decl = json_utils::find_var_decl(
+      target.value("id", ""),
+      converter_.current_function_name(),
+      converter_.ast());
+    if (
+      decl.is_object() &&
+      (names_frozenset(decl.value("annotation", nlohmann::json())) ||
+       names_frozenset(decl.value("value", nlohmann::json()))))
+      return nullptr;
+  }
+  return python_list(converter_, set_value_).in_place_target(lhs, set_value_);
+}
+
+exprt python_set::update_in_place(
+  const symbolt &target,
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const exprt self = build_symbol(target);
+  // As set.update: push each element of rhs that self lacks.
+  if (op == "BitOr")
+    emit_filtered_extend(converter_, rhs, self, target, false, set_value_);
+  else
+  {
+    // The result is built apart first, so rhs may be self.
+    const exprt result =
+      op == "Sub" ? build_set_difference_call(self, rhs, set_value_)
+      : op == "BitAnd"
+        ? build_set_intersection_call(self, rhs, set_value_)
+        : build_set_symmetric_difference_call(self, rhs, set_value_);
+    python_list(converter_, set_value_)
+      .replace_items(target, result, set_value_);
+  }
+  return lhs;
 }
 
 exprt python_set::build_set_symmetric_difference_call(

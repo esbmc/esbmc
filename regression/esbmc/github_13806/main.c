@@ -1,16 +1,8 @@
+/* C17 6.7.9p4: x has its initial value before main runs. */
 #include <assert.h>
-
+struct point { int a, b; };
 extern int x;
-int y;
-extern const int *const tab;
-
-int main(void)
-{
-  assert(x == 42);
-  assert(y == 7);
-  assert(tab[1] == 5);
-}
-
+extern struct point p;
+int main(void) { assert(x == 42 && p.b == 2); }
 int x = (int){42};
-int y = (int){7};
-const int *const tab = (const int[]){4, 5};
+struct point p = (struct point){1, 2};

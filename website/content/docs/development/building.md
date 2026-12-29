@@ -313,6 +313,27 @@ built with `-fsanitize-recover=address`, so — combined with
 aborting on the first. The older `-DCMAKE_BUILD_TYPE=Sanitizer` with
 `-DSANITIZER_TYPE=ASAN`, and `scripts/build.sh -s ASAN`, still work.
 
+## Building with profile-guided optimization
+
+With Clang or AppleClang, `-DESBMC_PGO=generate` builds an instrumented
+`esbmc` that writes a profile on every run, and `-DESBMC_PGO=use` rebuilds
+it with those profiles merged. Train it on programs like the ones you verify:
+
+```sh
+cmake -GNinja -Bbuild-gen -S . <your options> -DESBMC_PGO=generate
+ninja -C build-gen esbmc
+LLVM_PROFILE_FILE=$PWD/prof/esbmc-%p.profraw build-gen/src/esbmc/esbmc file.c
+llvm-profdata merge -o esbmc.profdata prof/*.profraw
+cmake -GNinja -Bbuild -S . <your options> -DESBMC_PGO=use \
+  -DESBMC_PGO_PROFILE=$PWD/esbmc.profdata
+ninja -C build esbmc
+```
+
+Use the `llvm-profdata` that matches the compiler (`xcrun llvm-profdata` with
+AppleClang). `ESBMC_PGO` cannot be combined with `ENABLE_COVERAGE`, and other
+compilers build without it, with a warning. How much it helps depends on how
+closely the training runs match the programs you verify.
+
 ## Optional frontends
 
 These are extra CMake flags added to the configure step in any platform tab
@@ -365,6 +386,11 @@ glibc at least as new as the build machine's.
 ```sh
 cmake -GNinja -Bbuild -DENABLE_GOTO_CONTRACTOR=ON -DIBEX_DIR=path-to-ibex
 ```
+
+With `-DDOWNLOAD_DEPENDENCIES=On` and no `IBEX_DIR`, CMake downloads and builds
+IBEX 2.9.1 itself. That works on Linux x86_64 and macOS arm64, where
+`scripts/build.sh` turns the contractor on; IBEX's bundled math library does not
+support Linux ARM64 or Intel macOS.
 
 {{% /details %}}
 

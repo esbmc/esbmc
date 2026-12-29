@@ -1,6 +1,5 @@
 CORE
 main.c
---std c17 --multi-property
-^  PASSED .* assertion x == 42$
-^  FAILED .* assertion x != 42$
+
+^  assertion x == 0$
 ^VERIFICATION FAILED$

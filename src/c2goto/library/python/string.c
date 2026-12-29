@@ -2262,7 +2262,10 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
-char *__python_decimal_with_width(long long v, size_t width, char fill)
+// format(v, "<fill><align><width>d"): '<', '^' and '>' put the padding after,
+// around (the larger half after) and before the text, '=' between the sign
+// and the digits.
+char *__python_decimal_aligned(long long v, size_t width, char fill, char align)
 {
 __ESBMC_HIDE:;
   __python_require_int64(v);
@@ -2273,15 +2276,18 @@ __ESBMC_HIDE:;
   size_t n = __python_emit_decimal(digits, mag);
   size_t len = n + negative;
   size_t pad = width > len ? width - len : 0;
+  size_t left = align == '<' ? 0 : align == '^' ? pad / 2 : pad;
   char *buffer = __ESBMC_alloca(width + sizeof digits + 2);
 
-  size_t prefix = negative && fill == '0';
-  for (size_t i = 0; i < width && i < pad; ++i)
+  size_t prefix = negative && align == '=';
+  for (size_t i = 0; i < width && i < left; ++i)
     buffer[prefix + i] = fill;
   if (negative)
-    buffer[prefix ? 0 : pad] = '-';
+    buffer[prefix ? 0 : left] = '-';
   for (size_t i = 0; i < sizeof digits && i < n; ++i)
-    buffer[pad + negative + i] = digits[i];
+    buffer[left + negative + i] = digits[i];
+  for (size_t i = 0; i < width && i < pad - left; ++i)
+    buffer[left + len + i] = fill;
   buffer[pad + len] = '\0';
   return buffer;
 }
@@ -2341,7 +2347,8 @@ char *__python_wide_int_to_base(
 __ESBMC_HIDE:;
   if (!__builtin_constant_p(v))
     return shift ? __python_int_to_base(v, shift, prefix, upper, width, fill)
-                 : __python_decimal_with_width(v, width, fill);
+                 : __python_decimal_aligned(
+                     v, width, fill, fill == '0' ? '=' : '>');
 
   char digits[512];
   char *buffer = __ESBMC_alloca(width + sizeof digits + 4);

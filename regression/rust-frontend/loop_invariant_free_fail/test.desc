@@ -1,0 +1,5 @@
+CORE
+main.rs
+--loop-invariant-check
+invalidated dynamic object
+^VERIFICATION FAILED$

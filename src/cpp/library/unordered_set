@@ -95,11 +95,11 @@ public:
 
     // Increment operators
     esbmc_unordered_set_iterator& operator++() {
-        if (pos_ < size_) {
+        __ESBMC_assert(is_valid(),
+                       "increment of an invalidated unordered_set iterator");
+        ++pos_;
+        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
-            while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
-                ++pos_;
-            }
         }
         return *this;
     }

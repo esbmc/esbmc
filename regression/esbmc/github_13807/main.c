@@ -1,18 +1,9 @@
+/* A tentative definition takes its size from the later one (C17 6.2.7p4); a
+ * static one without a size is an extension of GCC and clang. */
 #include <assert.h>
-
-struct entry
-{
-  int off;
-};
+struct entry { int off; };
 static const struct entry table[];
-int a[];
-int *p = &a[1];
-
-int main(void)
-{
-  assert(table[1].off == 7);
-  assert(a[1] == 9 && *p == 9);
-}
-
+int zeroed[];
+int main(void) { assert(table[1].off == 7 && zeroed[2] == 0); }
 static const struct entry table[] = {{3}, {7}};
-int a[] = {8, 9};
+int zeroed[3];

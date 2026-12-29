@@ -1,0 +1,5 @@
+CORE
+main.c
+--std c17
+^  assertion table\[1\]\.off == 3$
+^VERIFICATION FAILED$

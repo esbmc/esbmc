@@ -1,5 +1,7 @@
 #include <langapi/language_util.h>
 #include <pointer-analysis/value_set_analysis.h>
+#include <util/arith/bitvector.h>
+#include <util/config/config.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/prefix.h>
 #include <util/irep/xml_irep.h>
@@ -142,6 +144,8 @@ bool value_set_analysist::check_type(const typet &type)
 {
   if (type.id() == "pointer")
     return true;
+  if (type.id() == "unsignedbv" || type.id() == "signedbv")
+    return integers && bv_width(type) == config.ansi_c.pointer_width();
   if (type.id() == "struct" || type.id() == "union")
   {
     const struct_typet &struct_type = to_struct_type(type);
