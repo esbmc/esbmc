@@ -2797,9 +2797,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   prepare_property_verdicts(options);
   report_incomplete = false;
 
-  if (options.get_bool_option("schedule"))
-    return run_thread(eq);
-
   // Under --multi-property a violation no longer ends the run: a property
   // after the violated one may only be reachable in a later interleaving, and
   // stopping here leaves it unreported (discussion #6391). Keep exploring
@@ -3102,8 +3099,6 @@ next_formula(reachability_treet &symex, const optionst &options)
 {
   if (options.get_bool_option("partial-order"))
     return symex.generate_partial_order_formula();
-  if (options.get_bool_option("schedule"))
-    return symex.generate_schedule_formula();
   return symex.get_next_formula();
 }
 
@@ -3749,9 +3744,7 @@ smt_resultt bmct::multi_property_check(
 
   // A bounded loop cut off without an unwinding assertion leaves no other
   // trace, and the goals past the bound were never emitted, so a percentage
-  // measured here is a lower bound (issue #6387). Taken from the symex result
-  // rather than live exploration state, which --schedule has already
-  // invalidated by now (issue #6423).
+  // measured here is a lower bound (issue #6387).
   if (options.get_bool_option("coverage-measurement") && truncated_loops > 0)
     note_cov_incomplete(
       fmt::format(

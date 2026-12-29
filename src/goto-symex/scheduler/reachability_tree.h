@@ -55,10 +55,9 @@ inline bool is_esbmc_internal_symbol(const std::string &n)
  *    -# In the new top frame, switch to the chosen thread and continue
  *       symbolic execution from there. Fin.
  *
- *  There are various scheduling possibilities. The default is depth-first
- *  search, where we just follow the algorithm above and return all the
- *  traces to the caller. The "schedule" way combines all paths into one
- *  trace, which is then solved once.
+ *  The default is depth-first search, where we just follow the algorithm
+ *  above and return all the traces to the caller. --partial-order instead
+ *  runs each thread once and lets the solver order the shared accesses.
  *
  *  Some kind of scheduling interface/api would be good for the future.
  */
@@ -100,10 +99,6 @@ public:
    *  Return current execution_statet being explored / symex'd.
    *  @return Current execution_statet being explored.
    *  Only valid while exploration_frames is non-empty.
-   * generate_schedule_formula() drains exploration_frames completely before
-   * returning, leaving cur_frame_it at exploration_frames.end() — do not call
-   * this (or get_cur_scheduler_frame()) after that point without first
-   * re-establishing a frame via setup_for_new_explore().
    */
   execution_statet &get_cur_state();
   const execution_statet &get_cur_state() const;
@@ -228,16 +223,6 @@ public:
   bool is_has_complete_formula();
 
   /**
-   *  Advance to the next exploration frame, draining if we're at the top.
-   *  If there's already an exploration frame after the current one (we're
-   *  in the middle of an existing interleaving), step onto it. Otherwise
-   *  we're at the top of the stack: drain fully-explored frames via
-   *  drain_to_unexplored, adding memory-leak checks on the very last
-   *  frame before erasing it. Used by --schedule exploration.
-   */
-  void go_next_state();
-
-  /**
    *  Switch into just-generated execution state.
    *  Run after a context switch has just been generated, switches current
    *  state to the newest one. Optionally generates more states if we were
@@ -253,14 +238,6 @@ public:
    *  @return A symex_resultt recording the trace that we just generated.
    */
   goto_symext::symex_resultt get_next_formula();
-
-  /**
-   *  Run threads in --schedule manner.
-   *  Run all threads to explore all interleavings, and encode it into a single
-   *  trace.
-   *  @return Symex result representing all interleavings
-   */
-  goto_symext::symex_resultt generate_schedule_formula();
 
   /**
    *  Run threads in --partial-order manner (#10990): each thread runs to
@@ -327,8 +304,7 @@ public:
     /** Largest thread count any explored state reached, main included. Also
      *  what decides whether the run is worth reporting on at all. */
     unsigned long peak_threads = 1;
-    /** Formulas handed to the caller. One per schedule under the default DFS;
-     *  --schedule folds every interleaving into one, so it reports 1.
+    /** Formulas handed to the caller, one per schedule.
      *
      *  Not all of them ran to the end of a schedule: an MPOR or hash prune cuts
      *  the prefix and get_next_formula still returns a formula for it, so under
@@ -431,11 +407,9 @@ protected:
 
   /** Drain fully-explored frames from the top of exploration_frames
    *  until step_next_state finds an unexplored switch (or the stack
-   *  empties). If add_leak_checks is true, add memory-leak checks on
-   *  the very last remaining frame before erasing it. On return,
-   *  cur_frame_it points at the newly pushed top frame (the unexplored
-   *  switch) when exploration_frames is non-empty. */
-  void drain_to_unexplored(bool add_leak_checks);
+   *  empties). On return, cur_frame_it points at the newly pushed top
+   *  frame (the unexplored switch) when exploration_frames is non-empty. */
+  void drain_to_unexplored();
 
   /** Stack of exploration frames representing the current interleaving.
    *  Each frame owns one execution state plus the scheduler bookkeeping for
@@ -447,8 +421,6 @@ protected:
   std::list<exploration_framet> exploration_frames;
   /** Iterator recording the exploration frame we're operating on. */
   std::list<exploration_framet>::iterator cur_frame_it;
-  /** "Global" symex target for output from --schedule exploration */
-  std::shared_ptr<symex_targett> schedule_target;
   /** Target template; from which all targets are cloned.
    *  This allows for the use of a non-concrete target class throughout
    *  exploration */
@@ -457,14 +429,6 @@ protected:
   int CS_bound;
   /** Timeslice limit read from the "time-slice" option; currently unused. */
   int TS_slice;
-  /** Number of claims in current --schedule exploration */
-  unsigned int schedule_total_claims;
-  /** Number of remaining claims in current --schedule exploration */
-  unsigned int schedule_remaining_claims;
-  /** Number of trivial claims in current --schedule exploration */
-  unsigned int schedule_simplified_claims;
-  /** Loops cut off at the unwinding bound in current --schedule exploration */
-  unsigned int schedule_bounded_loop_truncations;
   /** Next thread ID to switch to, decided by analyse_* routines */
   unsigned int next_thread_id;
   /** Whether partial-order-reduction is enabled */
@@ -479,8 +443,6 @@ protected:
   /** Flag as to whether we're picking interleaving directions explicitly.
    *  Corresponds to the --interactive-ileaves option. */
   bool interactive_ileaves;
-  /** Are we using the --schedule scheduling method? */
-  bool schedule;
   /** Are we using the --smt-during-symex method? */
   bool smt_during_symex;
 

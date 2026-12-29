@@ -32,18 +32,16 @@ reachability_treet::reachability_treet(
   state_hashing = options.get_bool_option("state-hashing");
   directed_interleavings = options.get_bool_option("direct-interleavings");
   interactive_ileaves = options.get_bool_option("interactive-ileaves");
-  schedule = options.get_bool_option("schedule");
   smt_during_symex = options.get_bool_option("smt-during-symex");
   por = !options.get_bool_option("no-por");
-  // --schedule and --direct-interleavings keep the pruning half of sleep sets
+  // --direct-interleavings keeps the pruning half of sleep sets
   // (dfs_explore_thread and erase_current_frame are shared) without the waking
-  // half: generate_schedule_formula has no wake filter, and
-  // --direct-interleavings drives the search by hand, so every frame looks
-  // exhaustive. --data-races-check-only makes get_expr_globals record nothing,
-  // so every footprint is empty and a sleeping thread could never wake.
+  // half: it drives the search by hand, so every frame looks exhaustive.
+  // --data-races-check-only makes get_expr_globals record nothing, so every
+  // footprint is empty and a sleeping thread could never wake.
   // --interactive-ileaves aborts when the search declines the user's thread,
   // which a sleep set is now a reason to do.
-  sleep_sets = options.get_bool_option("sleep-sets") && !schedule &&
+  sleep_sets = options.get_bool_option("sleep-sets") &&
                !directed_interleavings && !interactive_ileaves &&
                !options.get_bool_option("data-races-check-only");
   cs_bound_pruned = false;
@@ -383,30 +381,9 @@ void reachability_treet::setup_for_new_explore()
 
   has_complete_formula = false;
 
-  execution_statet *s;
-  if (schedule)
-  {
-    schedule_target = target_template->clone();
-    targ = schedule_target;
-    s = reinterpret_cast<execution_statet *>(new schedule_execution_statet(
-      goto_functions,
-      ns,
-      this,
-      schedule_target,
-      permanent_context,
-      options,
-      &schedule_total_claims,
-      &schedule_remaining_claims,
-      &schedule_simplified_claims,
-      &schedule_bounded_loop_truncations));
-  }
-  else
-  {
-    targ = target_template->clone();
-    s = reinterpret_cast<execution_statet *>(new dfs_execution_statet(
-      goto_functions, ns, this, targ, permanent_context, options));
-    schedule_target = nullptr;
-  }
+  targ = target_template->clone();
+  execution_statet *s = new dfs_execution_statet(
+    goto_functions, ns, this, targ, permanent_context, options);
 
   exploration_framet frame;
   frame.state = std::shared_ptr<execution_statet>(s);
@@ -665,23 +642,10 @@ void reachability_treet::switch_to_next_execution_state()
   }
 }
 
-void reachability_treet::drain_to_unexplored(bool add_leak_checks)
+void reachability_treet::drain_to_unexplored()
 {
-  // Only the first frame drained ends a schedule; the rest are its ancestors.
-  bool at_leaf = add_leak_checks;
   while (exploration_frames.size() > 0 && !step_next_state())
-  {
-    // Only fire the leak walker when every thread has reached a terminal
-    // state — otherwise a still-running spawned thread may hold the only live
-    // reference to a dynamic object via its stack frame, which the
-    // globals-rooted reachability constraint misses and spuriously reports as
-    // forgotten. See #4634.
-    if (at_leaf && cur_frame_it->state->all_threads_terminal())
-      cur_frame_it->state->add_memory_leak_checks();
-    at_leaf = false;
-
     erase_current_frame();
-  }
 
   if (exploration_frames.size() > 0)
     cur_frame_it++;
@@ -698,7 +662,7 @@ bool reachability_treet::reset_to_unexplored_state()
   // all depths from the current execution state are explored, so delete it.
 
   erase_current_frame();
-  drain_to_unexplored(/*add_leak_checks=*/false);
+  drain_to_unexplored();
 
   if (exploration_frames.size() && !smt_during_symex)
   {
@@ -717,16 +681,6 @@ bool reachability_treet::reset_to_unexplored_state()
   }
 
   return exploration_frames.size();
-}
-
-void reachability_treet::go_next_state()
-{
-  auto it = cur_frame_it;
-  it++;
-  if (it != exploration_frames.end())
-    cur_frame_it++;
-  else
-    drain_to_unexplored(/*add_leak_checks=*/true);
 }
 
 void reachability_treet::print_ileave_trace() const
@@ -946,48 +900,6 @@ void reachability_treet::report_reduction_stats() const
 bool reachability_treet::setup_next_formula()
 {
   return reset_to_unexplored_state();
-}
-
-goto_symext::symex_resultt reachability_treet::generate_schedule_formula()
-{
-  while (has_more_states())
-  {
-    while ((!get_cur_state().has_cswitch_point_occured() ||
-            get_cur_state().check_if_ileaves_blocked()) &&
-           get_cur_state().can_execution_continue())
-    {
-      get_cur_state().symex_step(*this);
-    }
-
-    if (state_hashing)
-    {
-      if (check_for_hash_collision())
-      {
-        ++reduction_stats.pruned_by_hash;
-        post_hash_collision_cleanup();
-        mark_search_truncated();
-        go_next_state();
-        continue;
-      }
-
-      update_hash_collision_set();
-    }
-
-    next_thread_id = decide_ileave_direction(get_cur_state());
-
-    create_next_state();
-
-    go_next_state();
-  }
-
-  ++reduction_stats.schedules_explored;
-
-  return goto_symext::symex_resultt(
-    schedule_target,
-    schedule_total_claims,
-    schedule_remaining_claims,
-    schedule_simplified_claims,
-    schedule_bounded_loop_truncations);
 }
 
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
