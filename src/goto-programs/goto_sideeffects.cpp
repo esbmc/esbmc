@@ -2678,9 +2678,18 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
   new_symbol.mode = expr.mode();
 
   // declare this symbol first
+  destructor_stackt &stack = targets.destructor_stack;
+  const std::size_t stack_size = stack.size();
   code_declt decl(symbol_expr(new_symbol));
   decl.location() = expr.location();
   convert_decl(decl, dest);
+
+  // An exception that leaves the initializer finds no object to destroy, so
+  // its destructor calls have to wait until it is there ([except.ctor]/3).
+  const auto own =
+    std::find_if(stack.begin() + stack_size, stack.end(), is_destructor_entry);
+  const destructor_stackt destructors(own, stack.end());
+  stack.erase(own, stack.end());
 
   if (expr.operands().size() == 1)
   {
@@ -2707,6 +2716,8 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
     convert(to_code(initializer), tmp_program);
     dest.destructive_append(tmp_program);
   }
+
+  stack.insert(stack.end(), destructors.begin(), destructors.end());
 
   const locationt loc = expr.location();
   expr = symbol_expr(new_symbol);
