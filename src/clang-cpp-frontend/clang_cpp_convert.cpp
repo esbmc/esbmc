@@ -4679,9 +4679,8 @@ bool clang_cpp_convertert::names_aggregate(const clang::CXXThisExpr &e) const
 
   const auto *ctor =
     llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(current_functionDecl);
-  return !ctor || !ASTContext->hasSameUnqualifiedType(
-                    e.getType()->getPointeeType(),
-                    ASTContext->getRecordType(ctor->getParent()));
+  return !ctor || !clang::declaresSameEntity(
+                    e.getType()->getPointeeCXXRecordDecl(), ctor->getParent());
 }
 
 /// Whether @p e reads a member of the object of type @p t that it is part of
