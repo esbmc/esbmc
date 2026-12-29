@@ -10,6 +10,7 @@ class Point:
 
 
 class Counter:
+
     def __init__(self) -> None:
         self.x = 1
 
