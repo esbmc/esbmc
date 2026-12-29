@@ -1,10 +1,10 @@
-// The body of the modules `collections` and `moving_collections` of `runtime.rs`,
-// which define `Place`, `place` and `ENTRIES_MOVE`.
+// The body of the modules `collections`, `moving_collections`, `hashed_collections`
+// and `moving_hashed_collections` of `runtime.rs`.
 
 use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::fmt;
-use std::hash::RandomState;
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::marker::PhantomData;
 use std::ops::Index;
 
@@ -22,7 +22,7 @@ impl<K, V> Slot<K, V> {
     }
 }
 pub struct Node<K, V> {
-    slot: Place<K, V>,
+    slot: Place<Slot<K, V>>,
     next: Link<K, V>,
 }
 impl<K, V> Node<K, V> {
@@ -127,14 +127,26 @@ pub struct HashMap<K, V, S> {
     // std iterates in an order that depends on random keys. Here it is
     // arbitrary, chosen at the first iteration after a change: the positions
     // of the full nodes first, then arbitrary ones.
-    order: OnceCell<Vec<usize>>,
+    order: OnceCell<Order>,
     table: Table,
-    hasher: PhantomData<S>,
+    // Only for its size.
+    #[allow(dead_code)]
+    hasher: State<S>,
 }
 // rustc lays out a type that holds a map by the size of std's.
 const _: () = assert!(
     size_of::<HashMap<u8, u8, RandomState>>() == size_of::<std::collections::HashMap<u8, u8>>()
+        && (!HASHES
+            || size_of::<HashMap<u8, u8, ()>>()
+                == size_of::<std::collections::HashMap<u8, u8, ()>>())
 );
+
+// Runs the hasher on `k` as std does. The driver replaces a call by one of `skip_hash`
+// if the hasher is std's own.
+pub fn hash<Q: Hash + ?Sized, S: BuildHasher + Default>(k: &Q) {
+    S::default().hash_one(k);
+}
+pub fn skip_hash<Q: ?Sized, S>(_k: &Q) {}
 
 // hashbrown's panic for a table of `capacity` entries that is too large: seven
 // of eight buckets are used, and each takes a control byte.
@@ -187,6 +199,17 @@ impl<K, V> HashMap<K, V, RandomState> {
         Self::default()
     }
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::sized(capacity)
+    }
+}
+impl<K, V, S> HashMap<K, V, S> {
+    pub fn with_hasher(_hash_builder: S) -> Self {
+        Self::default()
+    }
+    pub fn with_capacity_and_hasher(capacity: usize, _hash_builder: S) -> Self {
+        Self::sized(capacity)
+    }
+    fn sized(capacity: usize) -> Self {
         check_capacity::<(K, V)>(Some(capacity));
         let mut map = Self::default();
         if ENTRIES_MOVE {
@@ -194,8 +217,6 @@ impl<K, V> HashMap<K, V, RandomState> {
         }
         map
     }
-}
-impl<K, V, S> HashMap<K, V, S> {
     fn push(&mut self, slot: Slot<K, V>) {
         let next = self.head.take();
         self.head = Some(Box::new(Node {
@@ -266,7 +287,7 @@ impl<K, V, S> HashMap<K, V, S> {
     }
     fn order(&self) -> &[usize] {
         if self.order.get().is_none() {
-            let _ = self.order.set(self.arbitrary_order());
+            let _ = self.order.set(stored!(self.arbitrary_order()));
         }
         match self.order.get() {
             Some(order) => order,
@@ -304,7 +325,7 @@ impl<K, V, S> HashMap<K, V, S> {
         // The rest of `arranged` is dropped as an empty map.
         arranged.nodes = 0;
         self.head = arranged.head.take();
-        let _ = self.order.set(order);
+        let _ = self.order.set(stored!(order));
     }
     fn take(&mut self) -> IntoIter<K, V> {
         self.arrange();
@@ -414,16 +435,7 @@ impl<K, V, S> HashMap<K, V, S> {
             self.relocate(moved, false);
         }
     }
-    pub fn get<Q: Eq + ?Sized>(&self, k: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-    {
-        match self.get_key_value(k) {
-            Some((_, v)) => Some(v),
-            None => None,
-        }
-    }
-    pub fn get_key_value<Q: Eq + ?Sized>(&self, k: &Q) -> Option<(&K, &V)>
+    fn look_up<Q: Eq + ?Sized>(&self, k: &Q) -> Option<(&K, &V)>
     where
         K: Borrow<Q>,
     {
@@ -438,25 +450,52 @@ impl<K, V, S> HashMap<K, V, S> {
         }
         None
     }
-    pub fn get_mut<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<&mut V>
+}
+// hashbrown hashes the key of a lookup only if the map is not empty.
+impl<K: Eq + Hash, V, S: BuildHasher + Default> HashMap<K, V, S> {
+    pub fn get<Q: Eq + Hash + ?Sized>(&self, k: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
+        match self.get_key_value(k) {
+            Some((_, v)) => Some(v),
+            None => None,
+        }
+    }
+    pub fn get_key_value<Q: Eq + Hash + ?Sized>(&self, k: &Q) -> Option<(&K, &V)>
+    where
+        K: Borrow<Q>,
+    {
+        if HASHES && !self.is_empty() {
+            hash::<Q, S>(k);
+        }
+        self.look_up(k)
+    }
+    pub fn get_mut<Q: Eq + Hash + ?Sized>(&mut self, k: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+    {
+        if HASHES && !self.is_empty() {
+            hash::<Q, S>(k);
+        }
         match find(&mut self.head, k)? {
             Slot::Full(_, v) => Some(v),
             Slot::Empty => None,
         }
     }
-    pub fn contains_key<Q: Eq + ?Sized>(&self, k: &Q) -> bool
+    pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, k: &Q) -> bool
     where
         K: Borrow<Q>,
     {
         self.get_key_value(k).is_some()
     }
-    pub fn remove_entry<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<(K, V)>
+    pub fn remove_entry<Q: Eq + Hash + ?Sized>(&mut self, k: &Q) -> Option<(K, V)>
     where
         K: Borrow<Q>,
     {
+        if HASHES {
+            hash::<Q, S>(k);
+        }
         self.order = OnceCell::new();
         let entry = find(&mut self.head, k)?.take();
         if ENTRIES_MOVE && entry.is_some() {
@@ -464,7 +503,7 @@ impl<K, V, S> HashMap<K, V, S> {
         }
         entry
     }
-    pub fn remove<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<V>
+    pub fn remove<Q: Eq + Hash + ?Sized>(&mut self, k: &Q) -> Option<V>
     where
         K: Borrow<Q>,
     {
@@ -476,9 +515,12 @@ impl<K, V, S> HashMap<K, V, S> {
 }
 // `insert` makes room before it looks for the key, so it changes the order even
 // if the key is present; `entry` only if the key is not.
-impl<K: Eq, V, S> HashMap<K, V, S> {
+impl<K: Eq + Hash, V, S: BuildHasher + Default> HashMap<K, V, S> {
     pub fn insert(&mut self, k: K, v: V) -> Option<V> {
-        let new = ENTRIES_MOVE && !self.contains_key(&k);
+        if HASHES {
+            hash::<K, S>(&k);
+        }
+        let new = ENTRIES_MOVE && self.look_up(&k).is_none();
         let len = self.grow(true, 1, new);
         match self.find_entry(k, len) {
             Entry::Occupied(mut entry) => Some(entry.insert(v)),
@@ -492,13 +534,16 @@ impl<K: Eq, V, S> HashMap<K, V, S> {
         let len = self.make_room(&key);
         self.find_entry(key, len)
     }
-    // Makes room for `key` if it is not present. Returns the number of entries
-    // if they move.
+    // Hashes `key` and makes room for it if it is not present. Returns the number of
+    // entries if they move.
     fn make_room(&mut self, key: &K) -> usize {
+        if HASHES {
+            hash::<K, S>(key);
+        }
         if !ENTRIES_MOVE {
             return 0;
         }
-        let new = !self.contains_key(key);
+        let new = self.look_up(key).is_none();
         self.grow(new, 1, new)
     }
     fn find_entry(&mut self, key: K, len: usize) -> Entry<'_, K, V> {
@@ -558,8 +603,8 @@ impl<K: Eq, V: PartialEq, S> PartialEq for HashMap<K, V, S> {
         while let Some(node) = link {
             if let Slot::Full(k, v) = node.slot() {
                 same = same
-                    && match other.get(k) {
-                        Some(w) => *v == *w,
+                    && match other.look_up(k) {
+                        Some((_, w)) => *v == *w,
                         None => false,
                     };
             }
@@ -583,11 +628,13 @@ impl<K, V, S> Default for HashMap<K, V, S> {
                 capacity: 0,
                 left: 0,
             },
-            hasher: PhantomData,
+            hasher: state!(),
         }
     }
 }
-impl<K: Eq + Borrow<Q>, Q: Eq + ?Sized, V, S> Index<&Q> for HashMap<K, V, S> {
+impl<K: Eq + Hash + Borrow<Q>, Q: Eq + Hash + ?Sized, V, S: BuildHasher + Default> Index<&Q>
+    for HashMap<K, V, S>
+{
     type Output = V;
     fn index(&self, key: &Q) -> &V {
         match self.get(key) {
@@ -596,7 +643,7 @@ impl<K: Eq + Borrow<Q>, Q: Eq + ?Sized, V, S> Index<&Q> for HashMap<K, V, S> {
         }
     }
 }
-impl<K: Eq, V, S> Extend<(K, V)> for HashMap<K, V, S> {
+impl<K: Eq + Hash, V, S: BuildHasher + Default> Extend<(K, V)> for HashMap<K, V, S> {
     fn extend<T: IntoIterator<Item = (K, V)>>(&mut self, iter: T) {
         let iter = iter.into_iter();
         self.reserve_for(&iter);
@@ -605,7 +652,9 @@ impl<K: Eq, V, S> Extend<(K, V)> for HashMap<K, V, S> {
         }
     }
 }
-impl<'a, K: Eq + Copy, V: Copy, S> Extend<(&'a K, &'a V)> for HashMap<K, V, S> {
+impl<'a, K: Eq + Hash + Copy, V: Copy, S: BuildHasher + Default> Extend<(&'a K, &'a V)>
+    for HashMap<K, V, S>
+{
     fn extend<T: IntoIterator<Item = (&'a K, &'a V)>>(&mut self, iter: T) {
         let iter = iter.into_iter();
         self.reserve_for(&iter);
@@ -614,14 +663,14 @@ impl<'a, K: Eq + Copy, V: Copy, S> Extend<(&'a K, &'a V)> for HashMap<K, V, S> {
         }
     }
 }
-impl<K: Eq, V, S> FromIterator<(K, V)> for HashMap<K, V, S> {
+impl<K: Eq + Hash, V, S: BuildHasher + Default> FromIterator<(K, V)> for HashMap<K, V, S> {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let mut map = Self::default();
         map.extend(iter);
         map
     }
 }
-impl<K: Eq, V, const N: usize> From<[(K, V); N]> for HashMap<K, V, RandomState> {
+impl<K: Eq + Hash, V, const N: usize> From<[(K, V); N]> for HashMap<K, V, RandomState> {
     fn from(arr: [(K, V); N]) -> Self {
         Self::from_iter(arr)
     }
@@ -951,7 +1000,7 @@ pub mod set {
     use std::borrow::Borrow;
     use std::cell::OnceCell;
     use std::fmt;
-    use std::hash::RandomState;
+    use std::hash::{BuildHasher, Hash, RandomState};
     use std::ops::{BitAnd, BitOr, BitXor, Sub};
 
     pub struct HashSet<T, S> {
@@ -969,6 +1018,16 @@ pub mod set {
         }
     }
     impl<T, S> HashSet<T, S> {
+        pub fn with_hasher(hasher: S) -> Self {
+            HashSet {
+                map: HashMap::with_hasher(hasher),
+            }
+        }
+        pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> Self {
+            HashSet {
+                map: HashMap::with_capacity_and_hasher(capacity, hasher),
+            }
+        }
         pub fn len(&self) -> usize {
             self.map.len()
         }
@@ -1000,13 +1059,15 @@ pub mod set {
         pub fn shrink_to_fit(&mut self) {
             self.map.shrink_to_fit();
         }
-        pub fn contains<Q: Eq + ?Sized>(&self, value: &Q) -> bool
+    }
+    impl<T: Eq + Hash, S: BuildHasher + Default> HashSet<T, S> {
+        pub fn contains<Q: Eq + Hash + ?Sized>(&self, value: &Q) -> bool
         where
             T: Borrow<Q>,
         {
             self.map.contains_key(value)
         }
-        pub fn get<Q: Eq + ?Sized>(&self, value: &Q) -> Option<&T>
+        pub fn get<Q: Eq + Hash + ?Sized>(&self, value: &Q) -> Option<&T>
         where
             T: Borrow<Q>,
         {
@@ -1015,13 +1076,13 @@ pub mod set {
                 None => None,
             }
         }
-        pub fn remove<Q: Eq + ?Sized>(&mut self, value: &Q) -> bool
+        pub fn remove<Q: Eq + Hash + ?Sized>(&mut self, value: &Q) -> bool
         where
             T: Borrow<Q>,
         {
             self.map.remove(value).is_some()
         }
-        pub fn take<Q: Eq + ?Sized>(&mut self, value: &Q) -> Option<T>
+        pub fn take<Q: Eq + Hash + ?Sized>(&mut self, value: &Q) -> Option<T>
         where
             T: Borrow<Q>,
         {
@@ -1030,8 +1091,6 @@ pub mod set {
                 None => None,
             }
         }
-    }
-    impl<T: Eq, S> HashSet<T, S> {
         pub fn insert(&mut self, value: T) -> bool {
             self.map.insert(value, ()).is_none()
         }
@@ -1053,6 +1112,8 @@ pub mod set {
                 }
             }
         }
+    }
+    impl<T: Eq, S> HashSet<T, S> {
         // The slot with an element equal to that of `slot`, an empty one if
         // there is none.
         fn equal(&self, slot: &Slot<T, ()>) -> &Slot<T, ()> {
@@ -1178,24 +1239,24 @@ pub mod set {
             }
         }
     }
-    impl<T: Eq, S> Extend<T> for HashSet<T, S> {
+    impl<T: Eq + Hash, S: BuildHasher + Default> Extend<T> for HashSet<T, S> {
         fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
             self.map.extend(iter.into_iter().map(|k| (k, ())));
         }
     }
-    impl<'a, T: Eq + Copy, S> Extend<&'a T> for HashSet<T, S> {
+    impl<'a, T: Eq + Hash + Copy, S: BuildHasher + Default> Extend<&'a T> for HashSet<T, S> {
         fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
             self.extend(iter.into_iter().cloned());
         }
     }
-    impl<T: Eq, S> FromIterator<T> for HashSet<T, S> {
+    impl<T: Eq + Hash, S: BuildHasher + Default> FromIterator<T> for HashSet<T, S> {
         fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
             let mut set = Self::default();
             set.extend(iter);
             set
         }
     }
-    impl<T: Eq, const N: usize> From<[T; N]> for HashSet<T, RandomState> {
+    impl<T: Eq + Hash, const N: usize> From<[T; N]> for HashSet<T, RandomState> {
         fn from(arr: [T; N]) -> Self {
             Self::from_iter(arr)
         }

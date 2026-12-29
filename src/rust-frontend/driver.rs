@@ -1580,6 +1580,207 @@ fn entries_move(tcx: TyCtxt<'_>) -> bool {
     static MOVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MOVE.get_or_init(|| crate_unsafe(tcx) || crate_raw_pointers(tcx))
 }
+// Whether `t` is `BuildHasherDefault`, whose hasher it returns.
+fn default_hasher<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    match t.kind() {
+        ty::Adt(def, args)
+            if tcx.crate_name(def.did().krate).as_str() == "core"
+                && tcx.item_name(def.did()).as_str() == "BuildHasherDefault" =>
+        {
+            Some(args.type_at(0))
+        }
+        _ => None,
+    }
+}
+// Whether an expression or binding of the crate has a type with `BuildHasherDefault`
+// in it. One named only through an associated type is not found, and
+// `model_instance` rejects a map with it.
+fn names_hasher(tcx: TyCtxt<'_>) -> bool {
+    static NAMES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NAMES.get_or_init(|| {
+        tcx.hir_body_owners().any(|id| {
+            let types = tcx.typeck(id).node_types().items_in_stable_order();
+            types.iter().any(|(_, t)| {
+                t.walk()
+                    .filter_map(|arg| arg.as_type())
+                    .any(|t| default_hasher(tcx, t).is_some())
+            })
+        })
+    })
+}
+// Whether a call of `root` always has the same outcome for equal arguments and leaves
+// no trace: it reads no static that can change, no address and no unknown value.
+fn pure_call<'tcx>(tcx: TyCtxt<'tcx>, root: ty::Instance<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let pointer = |t: Ty<'tcx>| t.is_any_ptr();
+    let leads = |t: Ty<'tcx>| pointer(t) || reaches(tcx, t, pointer) != Some(false);
+    let shared = |t: Ty<'tcx>| {
+        let cell = |t: Ty<'tcx>| matches!(t.kind(), ty::Adt(def, _) if def.is_unsafe_cell());
+        cell(t) || reaches(tcx, t, cell) != Some(false)
+    };
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut work = vec![root];
+    while let Some(instance) = work.pop() {
+        if matches!(instance.def, ty::InstanceKind::Intrinsic(_)) {
+            // Its arguments are functions that it calls.
+            if tcx.item_name(instance.def_id()).as_str() == "const_eval_select" {
+                return false;
+            }
+            continue;
+        }
+        // The iterator of a slice compares pointers into that slice, and keeps a count
+        // instead of its end if the elements are zero-sized.
+        let iterates = tcx.crate_name(instance.def_id().krate).as_str() == "core"
+            && tcx
+                .def_path(instance.def_id())
+                .to_string_no_crate_verbose()
+                .starts_with("::slice::iter::");
+        // The `any_*` functions return a constant in `runtime.rs`.
+        if matches!(instance.def, ty::InstanceKind::Virtual(..))
+            || tcx.crate_name(instance.def_id().krate).as_str() == "esbmc"
+            || matches!(instance.def, ty::InstanceKind::Item(def) if !tcx.is_mir_available(def))
+        {
+            return false;
+        }
+        let body = instance.instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            env,
+            ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+        );
+        if body.local_decls.iter().any(|decl| shared(decl.ty)) {
+            return false;
+        }
+        let ty_of = |op: &Operand<'tcx>| op.ty(&body.local_decls, tcx);
+        for block in body.basic_blocks.iter() {
+            for statement in &block.statements {
+                let StatementKind::Assign(assignment) = &statement.kind else {
+                    continue;
+                };
+                let known = match &assignment.1 {
+                    Rvalue::Cast(CastKind::PointerExposeProvenance, ..)
+                    | Rvalue::ThreadLocalRef(_) => false,
+                    Rvalue::Cast(CastKind::Transmute, op, to) => {
+                        iterates || !leads(ty_of(op)) || leads(*to)
+                    }
+                    // The bytes of a pointer hold its address.
+                    Rvalue::Cast(CastKind::PtrToPtr, op, to) => {
+                        let pointee = |t: Ty<'tcx>| t.builtin_deref(true).is_some_and(leads);
+                        !pointee(ty_of(op)) || pointee(*to)
+                    }
+                    Rvalue::BinaryOp(op, operands) => {
+                        iterates || *op == BinOp::Offset || !pointer(ty_of(&operands.0))
+                    }
+                    _ => true,
+                };
+                if !known {
+                    return false;
+                }
+            }
+            let next = match &block.terminator().kind {
+                TerminatorKind::InlineAsm { .. } => return false,
+                TerminatorKind::Drop { place, .. } => {
+                    let t = place.ty(&body.local_decls, tcx).ty;
+                    if !t.needs_drop(tcx, env) {
+                        continue;
+                    }
+                    ty::Instance::resolve_drop_in_place(tcx, t)
+                }
+                TerminatorKind::Call { func, target, .. } => {
+                    let &ty::FnDef(def, args) = ty_of(func).kind() else {
+                        return false;
+                    };
+                    // A panic ends the run. core's checks of its preconditions look at
+                    // addresses, but only to decide whether to panic.
+                    if target.is_none() && !def.is_local()
+                        || !def.is_local() && tcx.item_name(def).as_str() == "precondition_check"
+                    {
+                        continue;
+                    }
+                    match ty::Instance::try_resolve(tcx, env, def, args) {
+                        Ok(Some(callee)) => callee,
+                        _ => return false,
+                    }
+                }
+                _ => continue,
+            };
+            if seen.insert(next) {
+                work.push(next);
+            }
+        }
+        let mut constants = PureConstants { tcx, pure: true };
+        rustc_middle::mir::visit::Visitor::visit_body(&mut constants, &body);
+        if !constants.pure {
+            return false;
+        }
+    }
+    true
+}
+// Finds constants that are or may hold the address of a static whose value can change.
+struct PureConstants<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    pure: bool,
+}
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for PureConstants<'tcx> {
+    fn visit_const_operand(
+        &mut self,
+        constant: &rustc_middle::mir::ConstOperand<'tcx>,
+        _: rustc_middle::mir::Location,
+    ) {
+        let tcx = self.tcx;
+        let holds_raw = |t: Ty<'tcx>| {
+            t.is_raw_ptr() || reaches(tcx, t, |t| t.is_raw_ptr()) != Some(false)
+        };
+        self.pure &= match constant.check_static_ptr(tcx) {
+            Some(id) => {
+                let env = ty::TypingEnv::fully_monomorphized();
+                let t = tcx.type_of(id).instantiate_identity().skip_normalization();
+                !tcx.is_mutable_static(id)
+                    && !tcx.is_foreign_item(id)
+                    && t.is_freeze(tcx, env)
+                    && !holds_raw(t)
+            }
+            None => {
+                let t = constant.const_.ty();
+                matches!(t.kind(), ty::FnDef(..)) || !holds_raw(t)
+            }
+        };
+    }
+}
+// Whether the model of a map may have the hasher `s` for keys and lookups of the types
+// `keys`: `RandomState`, or `BuildHasherDefault` of std's hasher or of one
+// of the crate that gives equal keys the same hash. How often it runs must not be
+// observable either, as the model does not run it when std moves the entries.
+fn models_hasher<'tcx>(tcx: TyCtxt<'tcx>, s: Ty<'tcx>, keys: &[Ty<'tcx>]) -> bool {
+    if std_hasher(tcx, s) {
+        return default_hasher(tcx, s).is_none() || names_hasher(tcx);
+    }
+    let Some(hash_one) = names_hasher(tcx)
+        .then(|| tcx.get_diagnostic_item(rustc_span::sym::BuildHasher))
+        .flatten()
+        .and_then(|t| {
+            let mut items = tcx.associated_items(t).in_definition_order();
+            let hash_one = items.find(|item| item.name().as_str() == "hash_one")?;
+            Some(hash_one.def_id)
+        })
+    else {
+        return false;
+    };
+    default_hasher(tcx, s).is_some()
+        && keys.iter().all(|&key| {
+            let key = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, key);
+            let args = tcx.mk_args(&[s.into(), key.into()]);
+            pure_call(tcx, ty::Instance::new_raw(hash_one, args))
+        })
+}
+// Whether `s` is `RandomState`, or `BuildHasherDefault` of std's hasher. Neither panics.
+fn std_hasher<'tcx>(tcx: TyCtxt<'tcx>, s: Ty<'tcx>) -> bool {
+    let named = |t: Ty<'tcx>, name| {
+        matches!(t.kind(), ty::Adt(def, _)
+            if tcx.def_path_str(def.did()) == name)
+    };
+    named(s, "std::hash::RandomState")
+        || default_hasher(tcx, s).is_some_and(|h| named(h, "std::hash::DefaultHasher"))
+}
 // The size of a local, static or box of type t, or 0 if a pointer into it may
 // lie at another offset than in Rust, or if it is zero-sized.
 fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
@@ -1828,6 +2029,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || string_drain_method(tcx, def, &["next", "next_back", "last"])
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
+                        || slice_join_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -1847,11 +2049,18 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
         child.res.opt_def_id()
     })
 }
+// The modules of `runtime.rs` that model hash tables, each with that of its sets.
+const HASH_MODELS: [[&str; 2]; 4] = [
+    ["collections", "set"],
+    ["moving_collections", "set"],
+    ["hashed_collections", "set"],
+    ["moving_hashed_collections", "set"],
+];
 // Whether `def` is the enum that stands for a bucket of a hash table.
 fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    ["collections", "moving_collections"]
+    HASH_MODELS
         .iter()
-        .any(|module| runtime_item(tcx, &[module, "Slot"]) == Some(def))
+        .any(|[module, _]| runtime_item(tcx, &[module, "Slot"]) == Some(def))
 }
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -1860,6 +2069,9 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::format::",
         "::collections::",
         "::moving_collections::",
+        "::hashed_collections::",
+        "::moving_hashed_collections::",
+        "::tables::",
         "::utf16::",
         "::locks::",
     ]
@@ -1894,21 +2106,15 @@ fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
         return None;
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    if path.starts_with("::collections::hash::map::") {
-        Some(if entries_move(tcx) {
-            &["moving_collections"]
-        } else {
-            &["collections"]
-        })
+    let depth = if path.starts_with("::collections::hash::map::") {
+        1
     } else if path.starts_with("::collections::hash::set::") {
-        Some(if entries_move(tcx) {
-            &["moving_collections", "set"]
-        } else {
-            &["collections", "set"]
-        })
+        2
     } else {
-        None
-    }
+        return None;
+    };
+    let index = usize::from(entries_move(tcx)) + 2 * usize::from(names_hasher(tcx));
+    Some(&HASH_MODELS[index][..depth])
 }
 // core's `Formatter`, whose model in `runtime.rs` writes to the buffer of a `String`.
 fn is_formatter(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -2084,6 +2290,14 @@ fn model_instance<'tcx>(
 ) -> Option<ty::Instance<'tcx>> {
     let env = ty::TypingEnv::fully_monomorphized();
     let def = callee.def_id();
+    for [module, _] in HASH_MODELS {
+        if runtime_item(tcx, &[module, "hash"]) == Some(def)
+            && std_hasher(tcx, callee.args.type_at(1))
+        {
+            let skip = runtime_item(tcx, &[module, "skip_hash"])?;
+            return Some(ty::Instance::new_raw(skip, callee.args));
+        }
+    }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
     }
@@ -2092,10 +2306,6 @@ fn model_instance<'tcx>(
         (0..generics.count())
             .find(|&i| generics.param_at(i, tcx).name.as_str() == name)
             .and_then(|i| callee.args[i].as_type())
-    };
-    let random = |s: Ty<'tcx>| {
-        matches!(s.kind(), ty::Adt(state, _)
-            if tcx.def_path_str(state.did()) == "std::hash::RandomState")
     };
     // `K: Borrow<Q>` written in the crate may give keys and queries that are
     // equal but hash differently.
@@ -2110,8 +2320,8 @@ fn model_instance<'tcx>(
     let key = generic("K").or_else(|| generic("T"))?;
     let equal = tcx.lang_items().eq_trait();
     let hash = tcx.get_diagnostic_item(rustc_span::sym::Hash);
-    // The model never hashes a key, and clones and compares the entries in its own
-    // order, which code of the crate could observe.
+    // The model finds a key by `==` alone, and clones and compares the entries in its
+    // own order, which code of the crate could observe.
     let observed = match tcx.item_name(def).as_str() {
         "clone" | "clone_from" | "bitor" | "bitand" | "bitxor" | "sub" => {
             tcx.lang_items().clone_trait()
@@ -2121,8 +2331,8 @@ fn model_instance<'tcx>(
     };
     if implements(tcx, key, &[equal, hash, observed])
         || generic("V").is_some_and(|v| observed.is_some() && implements(tcx, v, &[observed]))
-        || !generic("S").is_none_or(random)
         || !generic("Q").is_none_or(|q| borrows(key, q) == Some(true))
+        || !generic("S").is_none_or(|s| models_hasher(tcx, s, &[key, generic("Q").unwrap_or(key)]))
     {
         return None;
     }
@@ -2791,6 +3001,23 @@ fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 "std::slice::<impl [T]>::sort"
                     | "std::slice::<impl [T]>::sort_by"
                     | "std::slice::<impl [T]>::sort_by_key"
+            ))
+}
+// `concat` and `join` of a slice, alloc's impls for slices of strings and of
+// slices, the function the former share, and their closures.
+fn slice_join_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let def = tcx.typeck_root_def_id(def);
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (tcx.def_path(def).to_string_no_crate_verbose() == "::str::join_generic_copy"
+            || matches!(
+                tcx.def_path_str(def).as_str(),
+                "std::slice::<impl [T]>::concat"
+                    | "std::slice::<impl [T]>::join"
+                    | "std::str::<impl std::slice::Concat<str> for [S]>::concat"
+                    | "std::str::<impl std::slice::Join<&str> for [S]>::join"
+                    | "<[V] as std::slice::Concat<T>>::concat"
+                    | "<[V] as std::slice::Join<&T>>::join"
+                    | "<[V] as std::slice::Join<&[T]>>::join"
             ))
 }
 // An item of core's `slice::sort`, the sorts themselves.
@@ -3670,13 +3897,23 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
+// or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
+// `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
 // `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
-    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let owner = body.source.def_id();
+    let copy_from_slice =
+        || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl";
+    let integer = |t: &Ty<'tcx>| {
+        matches!(t.kind(), ty::RawPtr(p, _) if match p.kind() {
+            ty::Adt(_, args) if maybe_uninit(tcx, *p) => {
+                copy_from_slice() && args.type_at(0).is_integral()
+            }
+            _ => p.is_integral(),
+        })
+    };
     let in_vec_deque = || {
         tcx.def_path(owner).data.iter().any(|d| {
             d.data
@@ -3896,29 +4133,80 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         _ => false,
     }
 }
-// Whether every `fmt::rt::Argument` the body builds formats a type whose
-// `Display` and `Debug` impls neither panic nor diverge.
-fn plain_format_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> bool {
-    fn plain(t: Ty<'_>) -> bool {
+// Whether formatting a `t` with the trait of `format`, the name in `fmt::Argument::new_*`, runs
+// only code of the library and of derived `Debug` impls. That returns `Ok`, and has no effect
+// but its output. In a crate with `unsafe` code it may read invalid memory.
+fn formats_silently<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+    let plain = |t: Ty<'tcx>| t.is_primitive() || t.is_str();
+    if plain(t.peel_refs()) || (format == "pointer" && t.is_any_ptr()) {
+        return true;
+    }
+    if crate_unsafe(tcx) || !matches!(format, "display" | "debug") {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut left = vec![t];
+    while let Some(t) = left.pop() {
+        if plain(t) || !seen.insert(t) {
+            continue;
+        }
         match t.kind() {
-            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Str => true,
-            ty::Ref(_, inner, _) => plain(*inner),
-            _ => false,
+            _ if seen.len() > COMPONENT_LEVELS => return false,
+            ty::Ref(..) => left.extend(components(tcx, t)),
+            ty::Adt(def, args) if library_format(tcx, format, def.did()) => {
+                let generics = tcx.generics_of(def.did());
+                let shown = args.iter().enumerate().filter(|(i, _)| {
+                    // Not the allocator or the hasher.
+                    !matches!(generics.param_at(*i, tcx).name.as_str(), "A" | "S")
+                });
+                left.extend(shown.filter_map(|(_, arg)| arg.as_type()));
+            }
+            ty::Array(..) | ty::Slice(_) | ty::Tuple(_) if format == "debug" => {
+                left.extend(components(tcx, t))
+            }
+            ty::Adt(..) if format == "debug" && derives_debug(tcx, t) => {
+                left.extend(components(tcx, t))
+            }
+            _ => return false,
         }
     }
-    body.basic_blocks.iter().all(|block| {
-        let TerminatorKind::Call { func, .. } = &block.terminator().kind else {
-            return true;
-        };
-        let &ty::FnDef(id, args) = func.ty(&body.local_decls, tcx).kind() else {
-            return true;
-        };
-        let builds_argument = tcx.impl_of_assoc(id).is_some_and(|i| {
-            matches!(tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
-                ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::FormatArgument))
-        });
-        !builds_argument || args.types().next().is_some_and(plain)
-    })
+    true
+}
+// Whether the library's impl for the type `def` of the trait of `format` only formats the values
+// of its type arguments. `Cell` and `RefCell` are left out: through them a value may hold itself,
+// and formatting it never ends.
+fn library_format(tcx: TyCtxt<'_>, format: &str, def: DefId) -> bool {
+    let path = tcx.def_path_str(def);
+    let forwards = matches!(
+        path.as_str(),
+        "std::boxed::Box" | "std::rc::Rc" | "std::string::String" | "std::sync::Arc"
+    );
+    let shows_contents = matches!(
+        path.as_str(),
+        "std::collections::BTreeMap"
+            | "std::collections::BTreeSet"
+            | "std::collections::BinaryHeap"
+            | "std::collections::HashMap"
+            | "std::collections::HashSet"
+            | "std::collections::LinkedList"
+            | "std::collections::VecDeque"
+            | "std::option::Option"
+            | "std::result::Result"
+            | "std::vec::Vec"
+    );
+    !def.is_local() && (forwards || format == "debug" && shows_contents)
+}
+// Whether the `Debug` impl for `t` is that of the standard `derive(Debug)`.
+fn derives_debug<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let resolve = |debug| {
+        let method = tcx.associated_item_def_ids(debug)[0];
+        ty::Instance::try_resolve(tcx, env, method, tcx.mk_args(&[t.into()])).ok()?
+    };
+    tcx.get_diagnostic_item(rustc_span::sym::Debug)
+        .and_then(resolve)
+        .and_then(|callee| tcx.impl_of_assoc(callee.def_id()))
+        .is_some_and(|i| tcx.is_builtin_derived(i))
 }
 // The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
 // `unwrap_failed`, which only formats it into the panic message.
@@ -4168,6 +4456,11 @@ fn assigning_call<'a, 'tcx>(
 // function `format`.
 enum FormatStep<'tcx> {
     Text(String),
+    // A `print!` of a scalar or text only reads it.
+    Read {
+        block: BasicBlock,
+        t: Ty<'tcx>,
+    },
     Argument {
         block: BasicBlock,
         t: Ty<'tcx>,
@@ -4211,15 +4504,20 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     })
 }
 // The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
-// capacity `format!` starts with. None if the runtime does not format one of them.
+// capacity `format!` starts with. If it is `printed`, only those with an effect beside the
+// output. None if the runtime does not format one of them.
 fn format_steps<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     arguments: &Operand<'tcx>,
+    printed: bool,
 ) -> Option<(usize, Vec<FormatStep<'tcx>>)> {
     let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
+            if printed {
+                return Some((0, vec![]));
+            }
             let text = constant_str(tcx, text)?;
             return Some((text.len(), vec![FormatStep::Text(text)]));
         }
@@ -4240,33 +4538,38 @@ fn format_steps<'tcx>(
     };
     let step = |piece| {
         let (index, options) = match piece {
-            Piece::Text(text) => return Some(FormatStep::Text(text)),
-            Piece::Argument { index, options } => (index, options?),
+            Piece::Text(_) if printed => return Some(None),
+            Piece::Text(text) => return Some(Some(FormatStep::Text(text))),
+            Piece::Argument { index, options } => (index, options),
         };
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
         let t = generics.types().next()?;
         let constructor = tcx.item_name(constructor);
         let name = constructor.as_str().strip_prefix("new_")?;
+        if printed && formats_silently(tcx, name, t) {
+            let read = crate_unsafe(tcx) && name != "pointer";
+            return Some(read.then_some(FormatStep::Read { block, t }));
+        }
         let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
         let style = appends(tcx, t.peel_refs()).then_some(style);
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
-        let (flags, width) = options;
-        Some(FormatStep::Argument {
+        let (flags, width) = options?;
+        Some(Some(FormatStep::Argument {
             block,
             t,
             format,
             style,
             flags,
             width,
-        })
+        }))
     };
     let pieces = format_pieces(tcx, body, template)?;
     let capacity = estimated_capacity(&pieces);
-    let steps = pieces.into_iter().map(step).collect::<Option<_>>()?;
-    Some((capacity, steps))
+    let steps = pieces.into_iter().map(step).collect::<Option<Vec<_>>>()?;
+    Some((capacity, steps.into_iter().flatten().collect()))
 }
 // Copies the reference of each argument where `Argument` captured it, which may be
 // before its local's scope ends.
@@ -4276,7 +4579,7 @@ fn capture_arguments<'tcx>(
     steps: &[FormatStep<'tcx>],
 ) -> Vec<Option<Place<'tcx>>> {
     let capture = |step: &FormatStep<'tcx>| {
-        let &FormatStep::Argument { block, t, .. } = step else {
+        let (&FormatStep::Argument { block, t, .. } | &FormatStep::Read { block, t }) = step else {
             return None;
         };
         let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind else {
@@ -4291,6 +4594,18 @@ fn capture_arguments<'tcx>(
         Some(value)
     };
     steps.iter().map(capture).collect()
+}
+// Reads the scalar or `&str` of type `t` behind the reference in `value`, which checks it.
+fn read_argument<'tcx>(new: &mut BodyBuilder<'tcx>, t: Ty<'tcx>, value: Place<'tcx>) {
+    let (mut t, mut value) = (t, value);
+    while !t.is_str() {
+        let pointee = Operand::Copy(new.tcx.mk_place_deref(value));
+        value = new.assign(t, Rvalue::Use(pointee));
+        let &ty::Ref(_, inner, _) = t.kind() else {
+            return;
+        };
+        t = inner;
+    }
 }
 // Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`. An
 // impl that the runtime does not replace assigns `result`, and the rest is skipped if that is an `Err`.
@@ -4310,6 +4625,7 @@ fn write_steps<'tcx>(
         let unit = new.local(tcx.types.unit);
         let out = new.borrow(output, Mutability::Mut, out);
         match step {
+            &FormatStep::Read { t, .. } => read_argument(new, t, value.unwrap()),
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
                 let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, u8s);
@@ -4383,6 +4699,8 @@ fn write_steps<'tcx>(
 //     let mut result = Ok(());
 //     bytes.write(b"text"); // or result = display(argument, &mut bytes, ..);
 //     finish(bytes, result)
+// The output of `std::io::_print` and `_eprint` is not modelled: they are a `format!` whose
+// `String` is dropped, without the arguments that have no other effect.
 fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for id in body.basic_blocks.indices() {
         let terminator = body.basic_blocks[id].terminator();
@@ -4401,8 +4719,12 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let &ty::FnDef(callee, _) = func.ty(&body.local_decls, tcx).kind() else {
             continue;
         };
-        let (written, arguments) = match (tcx.def_path_str(callee).as_str(), &args[..]) {
+        let path = tcx.def_path_str(callee);
+        let printed =
+            !callee.is_local() && matches!(path.as_str(), "std::io::_print" | "std::io::_eprint");
+        let (written, arguments) = match (path.as_str(), &args[..]) {
             ("std::fmt::format", [arguments]) => (None, arguments),
+            (_, [arguments]) if printed => (None, arguments),
             (
                 "std::fmt::Write::write_fmt" | "std::fmt::Formatter::<'a>::write_fmt",
                 [out, arguments],
@@ -4413,7 +4735,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             _ => continue,
         };
-        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node) else {
+        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node, printed) else {
             continue;
         };
         let mut new = BodyBuilder::extend(tcx, body, callee, id);
@@ -4421,6 +4743,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let item = |name| runtime_item(tcx, &["format", name]).unwrap();
         let calls_impl =
             |step: &FormatStep| matches!(step, FormatStep::Argument { style: None, .. });
+        let calls_format = |step: &FormatStep| matches!(step, FormatStep::Argument { .. });
         let ok = |new: &mut BodyBuilder<'tcx>, result: Place<'tcx>| {
             let unit = Operand::Constant(Box::new(ConstOperand {
                 span: source_info.span,
@@ -4446,8 +4769,14 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             ok(&mut new, result);
             write_steps(&mut new, &steps, &captured, vec, bytes, Some(result));
             new.assign_to(destination, Rvalue::Use(Operand::Move(result)));
-        } else if steps.iter().any(calls_impl) {
-            let finish = item("finish");
+        } else if printed && !steps.iter().any(calls_format) {
+            for (step, value) in steps.iter().zip(captured) {
+                if let (&FormatStep::Read { t, .. }, Some(value)) = (step, value) {
+                    read_argument(&mut new, t, value);
+                }
+            }
+        } else if printed || steps.iter().any(calls_impl) {
+            let finish = item(if printed { "printed" } else { "finish" });
             let sig = tcx.fn_sig(finish).instantiate_identity();
             let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
             let [bytes, result] = [0, 1].map(|i| new.local(sig.inputs()[i]));
@@ -4461,7 +4790,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         } else {
             let literal = steps.iter().map(|step| match step {
                 FormatStep::Text(text) => text.len(),
-                FormatStep::Argument { .. } => 0,
+                _ => 0,
             });
             let mut operands = [capacity, literal.sum()]
                 .map(|n| new.constant(tcx.types.usize, n as u128))
@@ -9092,26 +9421,12 @@ fn lower<'tcx>(
                         call_args.push(ctx.slot(index, vec![]));
                         t.target = target.as_usize();
                     }
-                    // Output is not modelled. Formatting a scalar or string
-                    // argument cannot panic or change state, unlike a user
-                    // `Display` or `Debug` impl.
-                    ("std", "std::io::_print" | "std::io::_eprint", [arguments], Some(target)) => {
-                        let Operand::Move(p) = &arguments.node else {
-                            return ctx.fail(term.source_info.span, "call");
-                        };
-                        let formatted = p.projection.is_empty()
-                            && ctx.locals[p.local.as_usize()].0 == METADATA
-                            && metadata[p.local.as_usize()].is_some();
-                        if !formatted || !plain_format_arguments(tcx, body) {
-                            return ctx.fail(term.source_info.span, "call");
-                        }
-                        t.op = Op::Goto;
-                        t.target = target.as_usize();
-                    }
                     (
                         "esbmc",
                         "esbmc::collections::drops_visibly"
-                        | "esbmc::moving_collections::drops_visibly",
+                        | "esbmc::moving_collections::drops_visibly"
+                        | "esbmc::hashed_collections::drops_visibly"
+                        | "esbmc::moving_hashed_collections::drops_visibly",
                         [],
                         Some(target),
                     ) => {
