@@ -3178,6 +3178,10 @@ private:
     const symbolt *symbol,
     const typet &type,
     const nlohmann::json &assignment) const;
+  void reject_number_to_str_retype_in_loop(
+    const symbolt *symbol,
+    const exprt &lhs,
+    const typet &type) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,

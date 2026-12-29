@@ -288,6 +288,14 @@ public:
    *  @return Result code of the call to the solver. */
   virtual smt_resultt dec_solve() = 0;
 
+  /** dec_solve, giving up with P_ERROR after @p ms milliseconds where the
+   *  backend can limit one solve (Bitwuzla and Z3); others have no limit. */
+  virtual smt_resultt dec_solve_within(unsigned ms)
+  {
+    (void)ms;
+    return dec_solve();
+  }
+
   /** Solve with each boolean ast in @p assumptions held true for this query
    *  only. Backends without support abort; check supports_assumptions(). */
   virtual smt_resultt dec_solve_assuming(const ast_vec &assumptions);

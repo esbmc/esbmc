@@ -10,8 +10,10 @@ class value_set_analysist : public value_setst,
                             public static_analysist<value_set_domaint>
 {
 public:
-  explicit value_set_analysist(const namespacet &_ns)
-    : static_analysist<value_set_domaint>(_ns)
+  /// With \p integers, the entries include each integer of pointer width: it
+  /// may hold an address (C11 7.20.1.4).
+  explicit value_set_analysist(const namespacet &_ns, bool integers = false)
+    : static_analysist<value_set_domaint>(_ns), integers(integers)
   {
   }
 
@@ -50,6 +52,8 @@ public:
     std::list<value_sett::entryt> &dest);
 
 protected:
+  const bool integers;
+
   bool check_type(const typet &type);
   void add_vars(const goto_functionst &goto_functions);
   void add_vars(const goto_programt &goto_programa);

@@ -560,13 +560,34 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
-// --k-step-factor scales k between steps (#13445).
+// --k-step-factor scales k between steps (#13445), and --k-step-max-jump
+// limits where and by how much (#13762).
 static void check_k_step_factor(const cmdlinet &cmdline)
 {
   const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
   if (factor < 1)
   {
     log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+  const long jump = strtol(cmdline.getval("k-step-max-jump"), nullptr, 10);
+  if (jump < 0 || (jump > 0 && factor == 1))
+  {
+    log_error(
+      "--k-step-max-jump ({}) must not be negative and needs --k-step-factor "
+      "above 1.",
+      jump);
+    exit(1);
+  }
+}
+
+static void check_probe_time_limit(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("smt-symex-probe-time-limit") &&
+    atoi(cmdline.getval("smt-symex-probe-time-limit")) < 1)
+  {
+    log_error("--smt-symex-probe-time-limit must be at least 1");
     exit(1);
   }
 }
@@ -689,6 +710,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
     options.set_option("smt-during-symex", false);
   }
+
+  check_probe_time_limit(cmdline);
 
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
   // "unlimited" (loop termination is gated on max_unwind != 0), so the base

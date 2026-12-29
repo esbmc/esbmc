@@ -789,6 +789,7 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("unwind", integer2string(k_step));
   options.set_option("kind-base-cut-loops", "");
   options.set_option("kind-base-cut-loops-running", "");
+  options.set_option("base-case-inside-loop", false);
 
   bmct bmc(goto_functions, options, context);
 
