@@ -349,6 +349,10 @@ public:
             insert(*it);
         }
     }
+
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
+    }
     
     // Emplace
     template<typename... Args>
@@ -678,6 +682,10 @@ public:
         for (InputIterator it = first; it != last; ++it) {
             insert(*it);
         }
+    }
+
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
     }
 
     template<typename... Args>

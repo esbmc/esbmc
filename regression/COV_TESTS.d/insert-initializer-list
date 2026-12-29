@@ -1,0 +1,8 @@
+regression/esbmc-cpp/vector/vector_insert_initializer_list
+regression/esbmc-cpp/vector/vector_insert_initializer_list_fail
+regression/esbmc-cpp/deque/deque_insert_initializer_list
+regression/esbmc-cpp/map/map_set_insert_initializer_list
+regression/esbmc-cpp/map/map_insert_initializer_list_fail
+regression/esbmc-cpp/multimap/multimap_multiset_insert_initializer_list
+regression/esbmc-cpp/unordered_map/unordered_insert_initializer_list
+regression/esbmc-cpp/unordered_multimap/unordered_multi_insert_initializer_list
