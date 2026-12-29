@@ -567,6 +567,15 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
       name.as_string());
 }
 
+/* The alignment of a struct or union in bytes, from its symbol's type: a
+ * union's `packed` and a record's `#pragma pack(n)` do not survive
+ * migrate_type_back(). */
+static BigInt record_alignment(const type2tc &type, const namespacet &ns)
+{
+  const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
+  return ::alignment(sym ? sym->get_type() : migrate_type_back(type), ns);
+}
+
 static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 {
   if (!is_member2t(expr))
@@ -585,18 +594,20 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 
   /* `#pragma pack(n)` leaves members at offsets that need not respect their own
    * type's alignment, and the compiler emits an unaligned access for those, so
-   * a direct member read is not a misalignment. Unions place every member at
-   * offset 0, so only structs can under-align one.
+   * a direct member read is not a misalignment. Neither does the record: one
+   * that is less aligned than a member can lie anywhere below that member.
    *
    * TODO: For a non-packed struct this holds only for non-padding members, as
    *       padding is not actually a member. We just treat it as one. */
-  if (!is_struct_type(structure->type))
-    return true;
-
   const member2t &member = to_member2t(expr);
-  const BigInt offset =
-    member_offset_bits(structure->type, member.member, &ns) / 8;
-  return offset % alignment(migrate_type_back(member.type), ns) == 0;
+  const BigInt align = alignment(migrate_type_back(member.type), ns);
+  if (record_alignment(structure->type, ns) < align)
+    return false;
+
+  // Unions place every member at offset 0.
+  return !is_struct_type(structure->type) ||
+         member_offset_bits(structure->type, member.member, &ns) / 8 % align ==
+           0;
 }
 
 /// Push member/index steps inside a conditional, so `(c ? a : b).f` becomes
@@ -1152,11 +1163,7 @@ static BigInt checked_access_bits(const type2tc &type, const namespacet &ns)
     return checked_access_bits(to_complex_type(type).subtype, ns);
   if (is_struct_type(type) || is_union_type(type))
   {
-    /* The symbol's type, as in object_base_alignment(): a union's `packed`
-     * and a record's `#pragma pack(n)` do not survive migrate_type_back(). */
-    const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
-    const typet legacy = sym ? sym->get_type() : migrate_type_back(type);
-    const BigInt bits = ::alignment(legacy, ns) * 8;
+    const BigInt bits = record_alignment(type, ns) * 8;
     return bits > 8 ? bits : BigInt(0);
   }
   if (!(is_scalar_type(type) || is_vector_type(type)))
