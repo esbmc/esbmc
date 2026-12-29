@@ -1,6 +1,7 @@
 #ifndef ESBMC_EXPECTED
 #define ESBMC_EXPECTED
 
+#include "functional"
 #include "type_traits"
 #include "utility"
 #include "exception"
@@ -15,8 +16,7 @@
 // destructors or non-trivial member layouts to worry about).
 //
 // Per [expected] in N4861/P0323. Out-of-scope for this OM:
-// monadic and_then / or_else / transform; in_place / unexpect tags;
-// and reference-typed expected<T&,E>.
+// expected<void,E> and reference-typed expected<T&,E>.
 
 // C++23 header: libstdc++ and libc++ both expand it to nothing in an
 // older language mode rather than erroring, so a translation unit that
@@ -281,6 +281,141 @@ public:
   constexpr T value_or(U &&def) &&
   {
     return __has_ ? std::move(__val_) : static_cast<T>(std::forward<U>(def));
+  }
+
+  template <class G = E>
+  constexpr E error_or(G &&def) const &
+  {
+    return __has_ ? static_cast<E>(std::forward<G>(def)) : __err_;
+  }
+  template <class G = E>
+  constexpr E error_or(G &&def) &&
+  {
+    return __has_ ? static_cast<E>(std::forward<G>(def)) : std::move(__err_);
+  }
+
+  // [expected.object.monadic]
+  template <class F>
+  constexpr auto and_then(F &&f) &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) const &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) const &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) &
+  {
+    return __or_else(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) const &
+  {
+    return __or_else(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) &&
+  {
+    return __or_else(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) const &&
+  {
+    return __or_else(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) const &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) const &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) &
+  {
+    return __transform_error(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) const &
+  {
+    return __transform_error(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) &&
+  {
+    return __transform_error(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) const &&
+  {
+    return __transform_error(std::move(*this), std::forward<F>(f));
+  }
+
+private:
+  template <class Self, class F>
+  static constexpr auto __and_then(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__val_))>;
+    if (self.__has_)
+      return std::invoke(std::forward<F>(f), std::forward<Self>(self).__val_);
+    return R(unexpect, std::forward<Self>(self).__err_);
+  }
+  template <class Self, class F>
+  static constexpr auto __or_else(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__err_))>;
+    if (!self.__has_)
+      return std::invoke(std::forward<F>(f), std::forward<Self>(self).__err_);
+    return R(in_place, std::forward<Self>(self).__val_);
+  }
+  template <class Self, class F>
+  static constexpr auto __transform(Self &&self, F &&f)
+  {
+    using U = remove_cv_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__val_))>;
+    if (self.__has_)
+      return expected<U, E>(
+        in_place,
+        std::invoke(std::forward<F>(f), std::forward<Self>(self).__val_));
+    return expected<U, E>(unexpect, std::forward<Self>(self).__err_);
+  }
+  template <class Self, class F>
+  static constexpr auto __transform_error(Self &&self, F &&f)
+  {
+    using G = remove_cv_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__err_))>;
+    if (!self.__has_)
+      return expected<T, G>(
+        unexpect,
+        std::invoke(std::forward<F>(f), std::forward<Self>(self).__err_));
+    return expected<T, G>(in_place, std::forward<Self>(self).__val_);
   }
 };
 
