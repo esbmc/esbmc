@@ -1,0 +1,3 @@
+regression/esbmc/shift_assign_bool
+regression/esbmc/shift_assign_bool_fail
+regression/esbmc-cpp/cpp/shift_assign_bool
