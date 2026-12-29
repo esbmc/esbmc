@@ -1100,7 +1100,7 @@ void stable_sort(BidIt begin, BidIt end)
   for (i = begin; i != end; i++)
   {
     j = i;
-    while (*j < *(j - 1) && j != begin)
+    while (j != begin && *j < *(j - 1))
     {
       swap(*j, *(j - 1));
       j--;
