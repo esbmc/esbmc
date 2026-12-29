@@ -343,6 +343,32 @@ public:
     return find_last_not_of(basic_string_view(&c, 1), pos);
   }
 
+  // The first n characters at s stand for the view of them.
+  size_t find(const CharT *s, size_t pos, size_t n) const
+  {
+    return find(basic_string_view(s, n), pos);
+  }
+  size_t rfind(const CharT *s, size_t pos, size_t n) const
+  {
+    return rfind(basic_string_view(s, n), pos);
+  }
+  size_t find_first_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_of(basic_string_view(s, n), pos);
+  }
+  size_t find_first_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_not_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_not_of(basic_string_view(s, n), pos);
+  }
+
   bool starts_with(CharT c) const
   {
     return len != 0 && Traits::eq(*str, c);
@@ -355,6 +381,19 @@ public:
   int compare(size_t pos, size_t count, basic_string_view sv) const
   {
     return substr(pos, count).compare(sv);
+  }
+  int compare(
+    size_t pos,
+    size_t count,
+    basic_string_view sv,
+    size_t sv_pos,
+    size_t sv_count) const
+  {
+    return substr(pos, count).compare(sv.substr(sv_pos, sv_count));
+  }
+  int compare(size_t pos, size_t count, const CharT *s, size_t n) const
+  {
+    return substr(pos, count).compare(basic_string_view(s, n));
   }
 
 private:
