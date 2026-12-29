@@ -960,12 +960,89 @@ struct negation : integral_constant<bool, !bool(B::value)>
 template <class...>
 using void_t = void;
 
+template <class T>
+class reference_wrapper; // defined in <functional>
+
+namespace detail
+{
+// The object that a pointer to a member of T is applied to: x itself, what a
+// reference_wrapper refers to, or *x for a pointer.
+template <
+  class T,
+  class X,
+  class D = typename decay<X>::type,
+  bool = is_base_of<T, D>::value>
+struct member_owner
+{
+  static auto get(X &&x) -> decltype(*static_cast<X &&>(x))
+  {
+    return *static_cast<X &&>(x);
+  }
+};
+
+template <class T, class X, class D>
+struct member_owner<T, X, D, true>
+{
+  static X &&get(X &&x)
+  {
+    return static_cast<X &&>(x);
+  }
+};
+
+template <class T, class X, class U>
+struct member_owner<T, X, reference_wrapper<U>, false>
+{
+  static U &get(const reference_wrapper<U> &x)
+  {
+    return x.get();
+  }
+};
+} // namespace detail
+
+// INVOKE of [func.require], for pointers to member functions, pointers to data
+// members, and everything else.
+template <
+  class _Mp,
+  class T,
+  class X,
+  class... Args,
+  typename enable_if<is_function<_Mp>::value, int>::type = 0>
+constexpr auto __invoke(_Mp T::*f, X &&x, Args &&...args)
+  -> decltype((detail::member_owner<T, X>::get(static_cast<X &&>(x)).*f)(
+    static_cast<Args &&>(args)...))
+{
+  return (detail::member_owner<T, X>::get(static_cast<X &&>(x)).*f)(
+    static_cast<Args &&>(args)...);
+}
+
+template <
+  class _Mp,
+  class T,
+  class X,
+  typename enable_if<!is_function<_Mp>::value, int>::type = 0>
+constexpr auto __invoke(_Mp T::*f, X &&x)
+  -> decltype((detail::member_owner<T, X>::get(static_cast<X &&>(x)).*f))
+{
+  return detail::member_owner<T, X>::get(static_cast<X &&>(x)).*f;
+}
+
+template <
+  class F,
+  class... Args,
+  typename enable_if<!is_member_pointer<typename decay<F>::type>::value, int>::
+    type = 0>
+constexpr auto __invoke(F &&f, Args &&...args)
+  -> decltype(static_cast<F &&>(f)(static_cast<Args &&>(args)...))
+{
+  return static_cast<F &&>(f)(static_cast<Args &&>(args)...);
+}
+
 namespace detail
 {
 // SFINAE helper for is_invocable: succeeds iff F(Args...) is a valid call.
 template <class F, class... Args>
 auto test_invocable(int)
-  -> decltype(declval<F>()(declval<Args>()...), true_type{});
+  -> decltype(std::__invoke(declval<F>(), declval<Args>()...), true_type{});
 
 template <class F, class... Args>
 false_type test_invocable(...);
@@ -974,9 +1051,7 @@ false_type test_invocable(...);
 // the result is (void-cast-) convertible to R.
 template <class R, class F, class... Args>
 auto test_invocable_r(int)
-  -> decltype(
-    (void)static_cast<R>(declval<F>()(declval<Args>()...)),
-    true_type{});
+  -> decltype((void)static_cast<R>(std::__invoke(declval<F>(), declval<Args>()...)), true_type{});
 
 template <class R, class F, class... Args>
 false_type test_invocable_r(...);
@@ -1006,16 +1081,15 @@ struct invoke_result_impl
 
 template <class F, class... Args>
 struct invoke_result_impl<
-  void_t<decltype(declval<F>()(declval<Args>()...))>,
+  void_t<decltype(std::__invoke(declval<F>(), declval<Args>()...))>,
   F,
   Args...>
 {
-  using type = decltype(declval<F>()(declval<Args>()...));
+  using type = decltype(std::__invoke(declval<F>(), declval<Args>()...));
 };
 } // namespace detail
 
-// invoke_result. Only the plain call form of INVOKE is modelled, matching
-// is_invocable above; pointer-to-member callables are out of scope.
+// invoke_result
 template <class F, class... Args>
 struct invoke_result : detail::invoke_result_impl<void, F, Args...>
 {
