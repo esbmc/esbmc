@@ -32,4 +32,10 @@ except TypeError:
     raised += 1
 assert raised == 4
 
+# The views of a dict have the operators of a set.
+table = {1: 2}
+assert len(table.keys() & [1]) == 1 and len(table.keys() - [1]) == 0
+keys = table.keys()
+assert len(keys - [1]) == 0
+
 assert "a" in text and 6 & 3 == 2 and {1} | {2} == {1, 2}

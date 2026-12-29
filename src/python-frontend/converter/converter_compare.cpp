@@ -686,6 +686,29 @@ void python_converter::set_none_flag(
   target_block.copy_to_operands(assign);
 }
 
+/// Whether \p node, or the call that \p node names the result of, gives the
+/// keys or items view of a dict. A view has the operators of a set, and they
+/// take any iterable.
+static bool is_set_like_view(
+  const nlohmann::json &node,
+  const std::string &function,
+  const nlohmann::json &ast)
+{
+  if (node.value("_type", "") == "Name")
+  {
+    const nlohmann::json decl =
+      json_utils::find_var_decl(node.value("id", ""), function, ast);
+    return decl.is_object() && decl.contains("value") &&
+           decl["value"].is_object() &&
+           decl["value"].value("_type", "") == "Call" &&
+           is_set_like_view(decl["value"], function, ast);
+  }
+  if (node.value("_type", "") != "Call")
+    return false;
+  const std::string attribute = node["func"].value("attr", "");
+  return attribute == "keys" || attribute == "items";
+}
+
 /// Whether an operand does not have \p op although lists do: a set and a range
 /// are modelled as lists, but a list has only `+` and `*`, and a range has
 /// neither. The expression that builds the operand tells them apart.
@@ -696,6 +719,12 @@ bool python_converter::lacks_list_operator(
 {
   static const std::set<std::string> set_operators = {
     "BitAnd", "BitOr", "BitXor", "Sub"};
+  if (
+    set_operators.count(op) &&
+    (is_set_like_view(left, current_function_name(), ast()) ||
+     is_set_like_view(right, current_function_name(), ast())))
+    return false;
+
   const auto lacks = [&](const nlohmann::json &node) {
     const std::string kind = node.value("_type", "");
     if (kind == "List" || kind == "ListComp")
