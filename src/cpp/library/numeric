@@ -2,6 +2,7 @@
 #define __STL_NUMERIC
 
 #include <iterator>
+#include <type_traits>
 
 namespace std
 {
@@ -177,6 +178,153 @@ T reduce(InputIterator first, InputIterator last, T init, BinaryOperation op)
   for (; first != last; ++first)
     init = op(init, *first);
   return init;
+}
+
+template <class InputIterator>
+typename iterator_traits<InputIterator>::value_type
+reduce(InputIterator first, InputIterator last)
+{
+  return reduce(
+    first, last, typename iterator_traits<InputIterator>::value_type());
+}
+
+// [transform.reduce]
+template <class InputIterator1, class InputIterator2, class T>
+T transform_reduce(
+  InputIterator1 first1,
+  InputIterator1 last1,
+  InputIterator2 first2,
+  T init)
+{
+  return inner_product(first1, last1, first2, init);
+}
+
+template <
+  class InputIterator1,
+  class InputIterator2,
+  class T,
+  class BinaryOperation1,
+  class BinaryOperation2>
+T transform_reduce(
+  InputIterator1 first1,
+  InputIterator1 last1,
+  InputIterator2 first2,
+  T init,
+  BinaryOperation1 reduce_op,
+  BinaryOperation2 transform_op)
+{
+  return inner_product(first1, last1, first2, init, reduce_op, transform_op);
+}
+
+template <
+  class InputIterator,
+  class T,
+  class BinaryOperation,
+  class UnaryOperation>
+T transform_reduce(
+  InputIterator first,
+  InputIterator last,
+  T init,
+  BinaryOperation reduce_op,
+  UnaryOperation transform_op)
+{
+  for (; first != last; ++first)
+    init = reduce_op(init, transform_op(*first));
+  return init;
+}
+
+// [inclusive.scan], [exclusive.scan]: result may equal first, so each element
+// is read before its sum is written.
+template <class InputIterator, class OutputIterator, class BinaryOperation>
+OutputIterator inclusive_scan(
+  InputIterator first,
+  InputIterator last,
+  OutputIterator result,
+  BinaryOperation op)
+{
+  return first == last ? result : partial_sum(first, last, result, op);
+}
+
+template <class InputIterator, class OutputIterator>
+OutputIterator
+inclusive_scan(InputIterator first, InputIterator last, OutputIterator result)
+{
+  return first == last ? result : partial_sum(first, last, result);
+}
+
+template <
+  class InputIterator,
+  class OutputIterator,
+  class BinaryOperation,
+  class T>
+OutputIterator inclusive_scan(
+  InputIterator first,
+  InputIterator last,
+  OutputIterator result,
+  BinaryOperation op,
+  T init)
+{
+  for (; first != last; ++first, ++result)
+    *result = init = op(init, *first);
+  return result;
+}
+
+template <
+  class InputIterator,
+  class OutputIterator,
+  class T,
+  class BinaryOperation>
+OutputIterator exclusive_scan(
+  InputIterator first,
+  InputIterator last,
+  OutputIterator result,
+  T init,
+  BinaryOperation op)
+{
+  for (; first != last; ++first, ++result)
+  {
+    T next = op(init, *first);
+    *result = init;
+    init = next;
+  }
+  return result;
+}
+
+template <class InputIterator, class OutputIterator, class T>
+OutputIterator exclusive_scan(
+  InputIterator first,
+  InputIterator last,
+  OutputIterator result,
+  T init)
+{
+  for (; first != last; ++first, ++result)
+  {
+    T next = init + *first;
+    *result = init;
+    init = next;
+  }
+  return result;
+}
+#endif
+
+#if __cplusplus >= 202002L
+// [numeric.ops.midpoint]: rounds towards a, and a + b must not overflow.
+template <class T>
+constexpr T midpoint(T a, T b) noexcept
+{
+  if constexpr (T(1) / 2 != 0)
+    return a / 2 + b / 2;
+  else
+  {
+    typedef make_unsigned_t<T> U;
+    return a <= b ? T(a + T(U(U(b) - U(a)) / 2)) : T(a - T(U(U(a) - U(b)) / 2));
+  }
+}
+
+template <class T>
+constexpr T *midpoint(T *a, T *b)
+{
+  return a + (b - a) / 2;
 }
 #endif
 
