@@ -2,6 +2,7 @@
 #define STL_MUTEX
 
 #include <pthread.h>
+#include <utility>
 #include "OM_compiler_defs.h"
 
 // Model of <mutex> (github #6319) over ESBMC's pthread model, so the C++
@@ -135,6 +136,36 @@ public:
 
   unique_lock(M &m, adopt_lock_t) : __m(&m), __owns(true)
   {
+  }
+
+  unique_lock(unique_lock &&other) noexcept
+    : __m(other.__m), __owns(other.__owns)
+  {
+    other.__m = nullptr;
+    other.__owns = false;
+  }
+
+  // Releases the mutex that this object owns.
+  unique_lock &operator=(unique_lock &&other) noexcept
+  {
+    unique_lock tmp(static_cast<unique_lock &&>(other));
+    swap(tmp);
+    return *this;
+  }
+
+  void swap(unique_lock &other) noexcept
+  {
+    mutex_type *m = __m;
+    __m = other.__m;
+    other.__m = m;
+    bool owns = __owns;
+    __owns = other.__owns;
+    other.__owns = owns;
+  }
+
+  friend void swap(unique_lock &a, unique_lock &b) noexcept
+  {
+    a.swap(b);
   }
 
   ~unique_lock()

@@ -118,6 +118,36 @@ public:
   {
   }
 
+  shared_lock(shared_lock &&other) noexcept
+    : __m(other.__m), __owns(other.__owns)
+  {
+    other.__m = nullptr;
+    other.__owns = false;
+  }
+
+  // Releases the mutex that this object owns.
+  shared_lock &operator=(shared_lock &&other) noexcept
+  {
+    shared_lock tmp(static_cast<shared_lock &&>(other));
+    swap(tmp);
+    return *this;
+  }
+
+  void swap(shared_lock &other) noexcept
+  {
+    mutex_type *m = __m;
+    __m = other.__m;
+    other.__m = m;
+    bool owns = __owns;
+    __owns = other.__owns;
+    other.__owns = owns;
+  }
+
+  friend void swap(shared_lock &a, shared_lock &b) noexcept
+  {
+    a.swap(b);
+  }
+
   ~shared_lock()
   {
     if (__owns)
