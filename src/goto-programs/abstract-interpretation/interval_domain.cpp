@@ -1106,10 +1106,10 @@ void interval_domaint::transform(
   }
 }
 
-/// The edge from the callee's END_FUNCTION back to @p call. A body is entered
-/// only through a direct call (see ai_baset::do_function_call_rec), and the
-/// caller is the function holding @p call, which an inlined instruction's
-/// own `function` does not name (#9500).
+/// The edge from the callee's END_FUNCTION back to @p call. Only a direct
+/// call takes this edge (see ai_baset::do_function_call_rec), and the caller is
+/// the function holding @p call, which an inlined instruction's own `function`
+/// does not name (#9500).
 void interval_domaint::apply_return(
   goto_programt::const_targett call,
   const ai_baset &ai,
