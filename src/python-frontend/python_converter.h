@@ -74,6 +74,25 @@ struct numpy_param_call_site
   std::string enclosing_function;
 };
 
+// Sets @p var to @p value for the lifetime of this object.
+template <typename T>
+class restore_on_exit
+{
+public:
+  restore_on_exit(T &var, T value)
+    : var_(var), saved_(std::exchange(var, std::move(value)))
+  {
+  }
+  ~restore_on_exit()
+  {
+    var_ = std::move(saved_);
+  }
+
+private:
+  T &var_;
+  T saved_;
+};
+
 /**
  * @class python_converter
  * @brief Main converter for transforming Python AST into ESBMC's intermediate
@@ -1074,7 +1093,7 @@ private:
 
   /// Moves the declaration of each local first assigned in a nested block of
   /// @p body to the top, as a Python local belongs to its whole function.
-  static exprt hoist_local_declarations(exprt body);
+  exprt hoist_local_declarations(exprt body) const;
 
   bool function_may_be_called(const nlohmann::json &function_node) const;
 
@@ -3167,6 +3186,13 @@ private:
     const exprt &rhs,
     const symbol_id &sid,
     const nlohmann::json &stmt) const;
+  /// Whether the body of \p if_node, whose test is \p test, always runs on
+  /// the spine of a function; it is then recorded in spine_arms_.
+  bool always_runs_on_spine(const nlohmann::json &if_node, const exprt &test);
+  /// Whether \p try_node, on the spine of a function and with no else or
+  /// finally, binds a list to a number parameter in its body; the body is
+  /// then recorded in spine_arms_.
+  bool try_body_on_spine(const nlohmann::json &try_node);
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
@@ -5103,6 +5129,14 @@ private:
   /// block_nesting_ == 1 (an unconditional top-level statement), where there is
   /// no control-flow join that could make the runtime type ambiguous.
   std::unordered_map<std::string, std::string> retype_aliases_;
+
+  /// The bodies of the `if` statements whose test is always true: each runs
+  /// on the spine of its function.
+  std::unordered_set<const nlohmann::json *> spine_arms_;
+  /// How many of spine_arms_ are being converted, and the retype slots made
+  /// in them: such a slot outlives its arm, so its declaration is hoisted.
+  unsigned spine_arm_depth_ = 0;
+  std::unordered_set<std::string> spine_slots_;
   /// The symbol holding @p symbol's current value after a retype, else
   /// @p symbol itself, which may be null.
   symbolt *follow_retype_alias(symbolt *symbol) const;

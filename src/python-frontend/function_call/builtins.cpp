@@ -581,6 +581,11 @@ std::optional<exprt> function_call_expr::list_isinstance(
                                  obj.type().subtype().id() == "empty";
   if (!list_typed)
   {
+    // A number is never a tuple, whose type has no value to compare with.
+    if (type_name == "tuple")
+      return type_handler_.is_numeric_scalar_type(obj.type())
+               ? std::optional<exprt>(false_exprt())
+               : std::nullopt;
     if (type_name != "list")
       return std::nullopt;
     if (std::optional<exprt> item = isinstance_list_item(obj))
