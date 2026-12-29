@@ -2384,6 +2384,13 @@ __ESBMC_HIDE:;
   l->type = &__ESBMC_set_type;
 }
 
+/* l is a copy of `from`, so it is a set if that one is. */
+void __ESBMC_list_mark_like(PyListObject *l, const PyListObject *from)
+{
+__ESBMC_HIDE:;
+  l->type = from->type;
+}
+
 bool __ESBMC_list_is_set(const PyListObject *l)
 {
 __ESBMC_HIDE:;

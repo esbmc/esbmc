@@ -1013,6 +1013,10 @@ public:
   /// where it is read from an attribute or a container.
   void build_mark_set_call(const exprt &list);
 
+  /// Mark the object `copy` points to as a set if the one it was copied from,
+  /// `source`, is a set.
+  void build_mark_like_call(const exprt &copy, const exprt &source);
+
   /// Whether the object `list` points to is a set.
   exprt build_is_set_call(const exprt &list);
 

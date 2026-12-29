@@ -2071,24 +2071,30 @@ exprt python_list::build_tuple_copy_call(
 static void add_mark_call(
   python_converter &converter,
   const char *model,
-  const exprt &list,
+  const std::vector<exprt> &arguments,
   const nlohmann::json &element)
 {
   code_function_callt mark;
   mark.function() = build_symbol(list_model_function(converter, model));
-  mark.arguments().push_back(list);
+  mark.arguments() = arguments;
   mark.location() = converter.get_location_from_decl(element);
   converter.add_instruction(mark);
 }
 
 void python_list::build_mark_tuple_call(const exprt &list)
 {
-  add_mark_call(converter_, "__ESBMC_list_mark_tuple", list, list_value_);
+  add_mark_call(converter_, "__ESBMC_list_mark_tuple", {list}, list_value_);
 }
 
 void python_list::build_mark_set_call(const exprt &list)
 {
-  add_mark_call(converter_, "__ESBMC_list_mark_set", list, list_value_);
+  add_mark_call(converter_, "__ESBMC_list_mark_set", {list}, list_value_);
+}
+
+void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
+{
+  add_mark_call(
+    converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
