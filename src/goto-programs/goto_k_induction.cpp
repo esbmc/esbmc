@@ -1225,15 +1225,18 @@ struct rootst
 /// A loop's body, by location number, and the variables the inductive step's
 /// havoc of which nothing reads: every path from the head or an unconditional
 /// jump into the body assigns them whole before reading them, no loop nested
-/// in the body assigns them, and nothing outside the body reads them. None in
-/// a loop a conditional jump enters, which gets no havoc. Those hold what the
-/// body assigned them, provided a call writes no variable whose address is not
-/// taken.
+/// in the body assigns them, and no path from an exit reads them before
+/// assigning them. None in a loop a conditional jump enters, which gets no
+/// havoc. Those hold what the body assigned them, provided a call writes no
+/// variable whose address is not taken.
 struct iterationt
 {
   unsigned head = 0;
   unsigned back = 0;
   std::unordered_set<irep_idt, irep_id_hash> reassigned;
+  /// Whether no jump enters the body from outside [head, back], so that all an
+  /// iteration runs in the loop's function lies there.
+  bool closed = false;
 
   bool contains(unsigned location) const
   {
@@ -1343,6 +1346,8 @@ private:
     irep_idt callee;
     unsigned location;
     bool in_own_loop = false;
+    /// The function whose call passes the value to a parameter, if any.
+    irep_idt caller = {};
     // Borrowed from the preceding GOTO assignment, only for write footprints.
     const expr2tc *argument_source = nullptr;
   };
@@ -1567,6 +1572,7 @@ void derivationst::record(
       const expr2tc &arg = call.operands[i];
       auto &def =
         defs[names[i]].emplace_back(arg, irep_idt{}, instr.location_number);
+      def.caller = function;
       if (copy && copy->target == arg)
         def.argument_source = &copy->source;
     }
@@ -1969,15 +1975,20 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
   // What every assignment to it computes; for one the body reassigns, every
   // assignment in the body, and for one of the loop's function that no loop
   // assigns, what the function computed before the loop. A local never
-  // assigned holds no address symex resolves.
+  // assigned holds no address symex resolves. A parameter read in an iteration
+  // holds what a call of that iteration passed.
   const bool in_body = here && moves;
+  const auto other_iteration = [&](const deft &d) {
+    return (in_body ||
+            (q.iteration.closed && !q.outside && d.caller == q.function)) &&
+           !q.iteration.contains(d.location);
+  };
   const auto it = defs.find(name);
   return it == defs.end() ||
          trace_once(q, name, here && !moves, [&](queryt &sub) {
            return std::all_of(
              it->second.begin(), it->second.end(), [&](const deft &d) {
-               return (in_body && !q.iteration.contains(d.location)) ||
-                      trace_def(sub, d);
+               return other_iteration(d) || trace_def(sub, d);
              });
          });
 }
@@ -2162,14 +2173,12 @@ struct loop_bodyt
   }
 };
 
-/// Adds to \p entries where jumps from outside enter the body, and to
-/// \p excluded what the code outside the loop reads. Returns false on a
-/// conditional jump into the body, which the step does not havoc.
-bool outside_the_loop(
+/// Adds to \p entries where jumps from outside enter the body. Returns false
+/// on a conditional one, which the step does not havoc.
+bool entered_from_outside(
   const goto_functiont &function,
   const loop_bodyt &loop,
-  std::vector<size_t> &entries,
-  std::unordered_set<irep_idt, irep_id_hash> &excluded)
+  std::vector<size_t> &entries)
 {
   for (const auto &instr : function.body.instructions)
   {
@@ -2182,12 +2191,40 @@ bool outside_the_loop(
           return false;
         entries.push_back(*f);
       }
-    std::vector<irep_idt> reads;
-    irep_idt assigned;
-    reads_and_assigns(instr, reads, assigned);
-    excluded.insert(reads.begin(), reads.end());
   }
   return true;
+}
+
+/// Whether code outside the loop may read \p name on a path from an exit
+/// before assigning it whole.
+bool read_after_exit(
+  const goto_programt &program,
+  const loop_bodyt &loop,
+  const irep_idt &name)
+{
+  std::vector<goto_programt::const_targett> work = loop.body;
+  std::unordered_set<const instructiont *> seen;
+  for (const auto &it : work)
+    seen.insert(&*it);
+  while (!work.empty())
+  {
+    const goto_programt::const_targett it = work.back();
+    work.pop_back();
+    if (!loop.index.count(&*it))
+    {
+      std::vector<irep_idt> reads;
+      irep_idt assigned;
+      reads_and_assigns(*it, reads, assigned);
+      if (std::find(reads.begin(), reads.end(), name) != reads.end())
+        return true;
+      if (assigned == name)
+        continue;
+    }
+    for (const auto &next : successors_of(program, it))
+      if (seen.insert(&*next).second)
+        work.push_back(next);
+  }
+  return false;
 }
 
 /// Adds to \p excluded what a loop nested in the body assigns: it havocs that
@@ -2269,12 +2306,13 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
   const loop_bodyt body(loop);
 
   // A jump into the body starts an iteration too; a conditional one disables
-  // the inductive step (see collect_entry_jumps). Nothing a loop reads past its
-  // exit may be counted: the step can leave the loop right after the havoc.
+  // the inductive step (see collect_entry_jumps). Nothing that may be read past
+  // an exit with the value it left with may be counted: the step can leave the
+  // loop right after the havoc.
   std::vector<size_t> entries{0};
-  std::unordered_set<irep_idt, irep_id_hash> excluded;
-  if (!outside_the_loop(function, body, entries, excluded))
+  if (!entered_from_outside(function, body, entries))
     return iteration;
+  iteration.closed = entries.size() == 1;
 
   const size_t size = body.body.size();
   std::vector<std::vector<irep_idt>> reads(size);
@@ -2286,11 +2324,14 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
     if (!assigned[i].empty())
       vars.emplace(assigned[i], vars.size());
   }
+  std::unordered_set<irep_idt, irep_id_hash> excluded;
   exclude_nested_loops(body, assigned, excluded);
   const auto in = must_assigned(body, assigned, vars, entries);
 
   for (const auto &var : vars)
-    if (!excluded.count(var.first))
+    if (
+      !excluded.count(var.first) &&
+      !read_after_exit(function.body, body, var.first))
       iteration.reassigned.insert(var.first);
   for (size_t i = 0; i < size; ++i)
     for (const irep_idt &name : reads[i])

@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --no-pointer-check --no-bounds-check --force-malloc-success --goto-functions-only
+havoc_object\(\(void \*\)a\)\n.*\n *FUNCTION_CALL:  havoc_object\(\(void \*\)b\)\n(.*\n)*? +1: 

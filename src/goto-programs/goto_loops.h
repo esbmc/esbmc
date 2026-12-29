@@ -15,6 +15,11 @@
 /// reuse it when filtering value-set objects (issue #5230).
 bool check_var_name(const expr2tc &expr);
 
+/// The instructions that can follow \p from. A run may go on past a failed
+/// assertion (--multi-property, #7900).
+std::vector<goto_programt::const_targett>
+successors_of(const goto_programt &program, goto_programt::const_targett from);
+
 /// The instructions of the loop through \p head, whose back edge \p latch is
 /// one of: those on a path from the head back to it. Code on an exit path is
 /// not among them, wherever the program lays it out, and a body block laid out
