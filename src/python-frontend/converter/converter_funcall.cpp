@@ -1778,62 +1778,6 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
   return elements ? *elements : get_expr(arg);
 }
 
-// Append every value of a dict literal, or `value` itself when it is not one.
-static void
-push_dict_values(const nlohmann::json &value, std::vector<nlohmann::json> &out)
-{
-  if (value.is_object() && value.value("_type", "") == "Dict")
-    for (const auto &v : value["values"])
-      out.push_back(v);
-  else
-    out.push_back(value);
-}
-
-// The values a store statement puts into the dict `name`: `name = {...}`,
-// `name[k] = v`, `name.update({...})` and `name.setdefault(k, v)`.
-static void collect_dict_stores(
-  const nlohmann::json &node,
-  const std::string &name,
-  std::vector<nlohmann::json> &out)
-{
-  const std::string type = node.value("_type", "");
-  if (type == "Assign" || type == "AnnAssign")
-  {
-    const nlohmann::json targets = type == "Assign"
-                                     ? node["targets"]
-                                     : nlohmann::json::array({node["target"]});
-    for (const auto &t : targets)
-      if (is_name(t, name))
-        push_dict_values(node["value"], out);
-      else if (t.value("_type", "") == "Subscript" && is_name(t["value"], name))
-        out.push_back(node["value"]);
-    return;
-  }
-  if (
-    type != "Call" || node["func"].value("_type", "") != "Attribute" ||
-    !is_name(node["func"]["value"], name) || node["args"].empty())
-    return;
-  const std::string attr = node["func"].value("attr", "");
-  if (attr == "update")
-    push_dict_values(node["args"][0], out);
-  else if (attr == "setdefault" && node["args"].size() > 1)
-    out.push_back(node["args"][1]);
-}
-
-// Every value the program may store into the dict named `name`. Scoping is
-// ignored, so a same-named dict elsewhere only adds candidates.
-static void collect_dict_values(
-  const nlohmann::json &node,
-  const std::string &name,
-  std::vector<nlohmann::json> &out)
-{
-  if (node.is_object())
-    collect_dict_stores(node, name, out);
-  if (node.is_object() || node.is_array())
-    for (const auto &child : node)
-      collect_dict_values(child, name, out);
-}
-
 // The `return` statements of a function body, not of the defs nested in it.
 static void collect_own_returns(
   const nlohmann::json &node,
@@ -1898,9 +1842,9 @@ static bool returned_dict_values(
         return false;
     for (const auto &ret : returns)
       if (ret["value"]["_type"] == "Name")
-        collect_dict_values(module, ret["value"]["id"], out);
+        json_utils::collect_dict_values(module, ret["value"]["id"], out);
       else
-        push_dict_values(ret["value"], out);
+        json_utils::push_dict_values(ret["value"], out);
     return !returns.empty();
   }
   return false;
@@ -1932,7 +1876,7 @@ static void collect_nested_stores(
     {
       int d = 0;
       if (is_name(subscript_root(t, d), root["id"]) && d == depth)
-        push_dict_values(node["value"], out);
+        json_utils::push_dict_values(node["value"], out);
     }
   if (node.is_object() || node.is_array())
     for (const auto &child : node)
@@ -1948,11 +1892,11 @@ bool python_converter::dict_values(
 {
   const std::string type = container.value("_type", "");
   if (type == "Dict")
-    push_dict_values(container, out);
+    json_utils::push_dict_values(container, out);
   else if (type == "Name")
   {
     std::vector<nlohmann::json> stored;
-    collect_dict_values(*ast_json, container["id"], stored);
+    json_utils::collect_dict_values(*ast_json, container["id"], stored);
     for (const auto &v : stored)
     {
       // A nondet collection's elements are never functions (#8947).
@@ -1973,7 +1917,7 @@ bool python_converter::dict_values(
       {
         if (arg->value("_type", "") != "Dict")
           return false;
-        push_dict_values(*arg, out);
+        json_utils::push_dict_values(*arg, out);
       }
   }
   else if (type == "Subscript")
@@ -1985,7 +1929,7 @@ bool python_converter::dict_values(
     {
       if (v.value("_type", "") != "Dict")
         return false;
-      push_dict_values(v, out);
+      json_utils::push_dict_values(v, out);
     }
     collect_nested_stores(*ast_json, container, out);
   }
