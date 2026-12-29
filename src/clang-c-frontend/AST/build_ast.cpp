@@ -265,6 +265,17 @@ std::unique_ptr<clang::ASTUnit> buildASTs(
   return unit;
 }
 
+bool print_preprocessed(const std::vector<std::string> &compiler_args)
+{
+  llvm::IntrusiveRefCntPtr<clang::FileManager> Files(
+    new clang::FileManager(clang::FileSystemOptions(), esbmc_clang_vfs()));
+  clang::tooling::ToolInvocation Invocation(
+    compiler_args,
+    std::make_unique<clang::PrintPreprocessedAction>(),
+    Files.get());
+  return !Invocation.run();
+}
+
 static void log_import_error(llvm::Error Err)
 {
   llvm::errs() << "Error: " << Err << "\n";

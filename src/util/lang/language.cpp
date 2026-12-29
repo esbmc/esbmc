@@ -1,5 +1,6 @@
 #include <util/lang/c_expr2string.h>
 #include <util/lang/language.h>
+#include <util/message/message.h>
 
 unsigned languaget::default_flags(presentationt target) const
 {
@@ -14,6 +15,12 @@ unsigned languaget::default_flags(presentationt target) const
     break;
   }
   return f;
+}
+
+bool languaget::preprocess(const std::string &path)
+{
+  log_error("{}: only C and C++ files can be preprocessed", path);
+  return true;
 }
 
 bool languaget::from_expr(

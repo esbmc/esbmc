@@ -1301,6 +1301,13 @@ esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
 esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 ```
 
+`--preprocess` prints a C or C++ file as it looks after preprocessing, with
+these options applied, and stops. This shows what a macro or an `#if` became:
+
+```sh
+esbmc file.c -DBUF_SIZE=8 --preprocess
+```
+
 ## Library models, string literals and nested functions
 
 `--no-library` leaves out ESBMC's models of the C library, so a call to a

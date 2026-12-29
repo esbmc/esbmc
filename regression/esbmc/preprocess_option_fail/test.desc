@@ -1,0 +1,4 @@
+CORE
+main.c
+--preprocess
+^.*error: 'missing.h' file not found$

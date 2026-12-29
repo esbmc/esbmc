@@ -1,0 +1,3 @@
+regression/esbmc/preprocess_option
+regression/esbmc/preprocess_option_fail
+regression/esbmc-cpp/cpp/preprocess_option

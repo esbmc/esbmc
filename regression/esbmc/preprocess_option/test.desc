@@ -1,0 +1,6 @@
+CORE
+main.c
+--preprocess -DSIZE=5
+^int array\[5\];$
+^int value = \(\(3\) \+ \(3\)\);$
+\A(?!(.|\n)*VERIFICATION)

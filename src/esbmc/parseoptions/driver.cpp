@@ -836,23 +836,27 @@ static void default_rust_allocation(const cmdlinet &cmdline, optionst &options)
   options.set_option("force-realloc-success", true);
 }
 
+// Print the version to stdout, which --preprocess needs for the program.
+static void print_banner(const cmdlinet &cmdline)
+{
+  FILE *output_stream = messaget::state.out;
+  if (!cmdline.isset("preprocess"))
+    messaget::state.out = stdout;
+  log_status(
+    "ESBMC version {} {}-bit {} {}",
+    ESBMC_VERSION,
+    sizeof(void *) * 8,
+    config.this_architecture(),
+    config.this_operating_system());
+  messaget::state.out = output_stream;
+}
+
 int esbmc_parseoptionst::doit()
 {
   if (!redirect_output(cmdline))
     return 1;
 
-  // Print a banner with version info to stdout
-  {
-    FILE *output_stream = messaget::state.out;
-    messaget::state.out = stdout;
-    log_status(
-      "ESBMC version {} {}-bit {} {}",
-      ESBMC_VERSION,
-      sizeof(void *) * 8,
-      config.this_architecture(),
-      config.this_operating_system());
-    messaget::state.out = output_stream;
-  }
+  print_banner(cmdline);
 
   if (cmdline.isset("version"))
     return 0;
@@ -869,13 +873,8 @@ int esbmc_parseoptionst::doit()
   if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
-  // Preprocess the input program.
-  // (This will not have any effect if OLD_FRONTEND is not enabled.)
   if (cmdline.isset("preprocess"))
-  {
-    preprocessing();
-    return 0;
-  }
+    return preprocessing();
 
   // Initialize goto_functions algorithms
   {

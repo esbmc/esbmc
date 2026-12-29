@@ -15,7 +15,7 @@ class ASTUnit;
 class clang_c_languaget : public languaget
 {
 public:
-  virtual bool preprocess(const std::string &path, std::ostream &outstream);
+  bool preprocess(const std::string &path) override;
 
   bool parse(const std::string &path) override;
 

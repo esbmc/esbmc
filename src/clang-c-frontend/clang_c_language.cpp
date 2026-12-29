@@ -10,7 +10,6 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 CC_DIAGNOSTIC_POP()
 
 #include <AST/build_ast.h>
-#include <clang-c-frontend/c_preprocess.h>
 #include <boost/filesystem.hpp>
 #include <climits>
 #include <cstdio>
@@ -659,12 +658,6 @@ static std::optional<file_operations::tmp_file> inject_correctness_witness(
 
 bool clang_c_languaget::parse(const std::string &path)
 {
-  // preprocessing
-
-  std::ostringstream o_preprocessed;
-  if (preprocess(path, o_preprocessed))
-    return true;
-
   // Transform GCC nested functions (if any) into standard C
   std::optional<file_operations::tmp_file> nested_transformed;
   if (config.options.get_bool_option("gcc-nested-functions"))
@@ -815,9 +808,12 @@ void clang_c_languaget::show_parse(std::ostream &)
   AST->getASTContext().getTranslationUnitDecl()->dump();
 }
 
-bool clang_c_languaget::preprocess(const std::string &, std::ostream &)
+bool clang_c_languaget::preprocess(const std::string &path)
 {
-  return false;
+  std::vector<std::string> args = compiler_args("clang-tool");
+  args.push_back("-E");
+  args.push_back(path);
+  return print_preprocessed(args);
 }
 
 bool clang_c_languaget::final(contextt &context)

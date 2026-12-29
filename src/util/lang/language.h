@@ -18,6 +18,10 @@ public:
   // parse file
   virtual bool parse(const std::string &path) = 0;
 
+  /// Write the preprocessed form of \p path to the standard output. Returns
+  /// true on an error.
+  virtual bool preprocess(const std::string &path);
+
   // final adjustments, e.g., initialization and call to main()
   virtual bool final(contextt &)
   {

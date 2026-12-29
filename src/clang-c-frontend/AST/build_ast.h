@@ -18,6 +18,10 @@ std::unique_ptr<clang::ASTUnit> buildASTs(
   const std::string &intrinsics,
   const std::vector<std::string> &compiler_args);
 
+/// Write what the preprocessor makes of the file in \p compiler_args to the
+/// standard output. Returns true on an error, which clang reports.
+bool print_preprocessed(const std::vector<std::string> &compiler_args);
+
 void mergeASTs(
   const std::unique_ptr<clang::ASTUnit> &FromUnit,
   std::unique_ptr<clang::ASTUnit> &ToUnit);
