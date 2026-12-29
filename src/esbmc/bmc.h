@@ -199,8 +199,7 @@ protected:
   int ltl_run_thread(symex_target_equationt &equation);
 
   /// \param truncated_loops how many loops exploration cut off at the
-  ///   unwinding bound, carried in from the symex result rather than read back
-  ///   from live state, which --schedule has already invalidated (#6423).
+  ///   unwinding bound, carried in from the symex result.
   smt_resultt multi_property_check(
     const symex_target_equationt &eq,
     size_t remaining_claims,

@@ -1,4 +1,4 @@
 THOROUGH
 main.c
---unwind 1 --no-pointer-check --no-unwinding-assertions  --context-bound 3 --no-slice --schedule
+--unwind 1 --no-pointer-check --no-unwinding-assertions  --context-bound 3 --no-slice
 ^VERIFICATION FAILED$

@@ -580,7 +580,6 @@ adds_claims_or_output(const optionst &options, const cmdlinet &cmdline)
     "sarif-output",
     "generate-testcase",
     "generate-ctest-testcase",
-    "schedule",
     "ts-bmc",
     "ts-pdr"};
   // The stack limits default to -1, so their values say whether they are on.

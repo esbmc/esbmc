@@ -767,11 +767,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Disable the vacuity probe (overrides default-on behavior)."}}},
   {"Concurrency and Scheduling",
-   {{"schedule",
-     NULL,
-     "Encode every interleaving in one formula; it grows exponentially with "
-     "--context-bound and gets no partial-order reduction"},
-    {"partial-order",
+   {{"partial-order",
      NULL,
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
@@ -814,7 +810,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Prune schedules with sleep sets; only fires where the search is "
      "exhaustive, so pair it with --no-por and no context bound. Ignored under "
-     "--schedule, --direct-interleavings, --interactive-ileaves and "
+     "--direct-interleavings, --interactive-ileaves and "
      "--data-races-check-only (experimental, off by default)"},
     {"cswitch-skip-readonly-globals",
      NULL,
