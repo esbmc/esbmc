@@ -1454,10 +1454,12 @@ static bool is_library_allocation_function(const typet &type)
   const code_typet::argumentst &params = to_code_type(type).arguments();
   for (size_t i = 1; i < params.size(); i++)
   {
+    // Newer versions of Clang put the class-key in the tag.
     const typet &param = params[i].type();
     if (
       param.is_pointer() &&
-      param.subtype().identifier() != "tag-std::nothrow_t")
+      param.subtype().identifier() != "tag-std::nothrow_t" &&
+      param.subtype().identifier() != "tag-struct std::nothrow_t")
       return false;
   }
   return true;
