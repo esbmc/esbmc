@@ -920,6 +920,63 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/* An attribute object of a read-write lock or a condition variable keeps
+ * whether it is shared between processes in the lowest bit of __align, and the
+ * preferred side or the clock above it. */
+#define __ESBMC_attr_pshared(a) ((a)->__align & 1)
+#define __ESBMC_attr_other(a) ((a)->__align >> 1)
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t *attr)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PROCESS_PRIVATE and PTHREAD_RWLOCK_PREFER_READER_NP
+  attr->__align = 0;
+  return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_rwlockattr_getpshared(
+  const pthread_rwlockattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = __ESBMC_attr_other(attr) * 2 + pshared;
+  return 0;
+}
+
+int pthread_rwlockattr_getkind_np(
+  const pthread_rwlockattr_t *__restrict attr,
+  int *__restrict kind)
+{
+__ESBMC_HIDE:;
+  *kind = __ESBMC_attr_other(attr);
+  return 0;
+}
+
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *attr, int kind)
+{
+__ESBMC_HIDE:;
+  // glibc: the reader, the writer, or the writer without recursion
+  if (kind < 0 || kind > 2)
+    return EINVAL;
+  attr->__align = kind * 2 + __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
 // POSIX timed locks: a lock that can be taken at once is taken; otherwise the
 // wait either succeeds before the timeout or fails with ETIMEDOUT.
 int pthread_mutex_timedlock(
@@ -962,6 +1019,8 @@ __ESBMC_HIDE:;
 
 int pthread_barrierattr_init(pthread_barrierattr_t *attr)
 {
+__ESBMC_HIDE:;
+  attr->__align = PTHREAD_PROCESS_PRIVATE;
   return 0;
 }
 
@@ -975,12 +1034,16 @@ int pthread_barrierattr_getpshared(
   int *pshared)
 {
 __ESBMC_HIDE:;
-  *pshared = PTHREAD_PROCESS_PRIVATE;
+  *pshared = attr->__align;
   return 0;
 }
 
 int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared)
 {
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = pshared;
   return 0;
 }
 
@@ -1171,6 +1234,57 @@ __ESBMC_HIDE:;
   __ESBMC_cond_lock_field(*cond) = 0;
   __ESBMC_atomic_end();
 
+  return 0;
+}
+
+int pthread_condattr_init(pthread_condattr_t *attr)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PROCESS_PRIVATE and CLOCK_REALTIME
+  attr->__align = 0;
+  return 0;
+}
+
+int pthread_condattr_destroy(pthread_condattr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_condattr_getpshared(
+  const pthread_condattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
+int pthread_condattr_setpshared(pthread_condattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = __ESBMC_attr_other(attr) * 2 + pshared;
+  return 0;
+}
+
+int pthread_condattr_getclock(
+  const pthread_condattr_t *__restrict attr,
+  __clockid_t *__restrict clock)
+{
+__ESBMC_HIDE:;
+  *clock = __ESBMC_attr_other(attr);
+  return 0;
+}
+
+int pthread_condattr_setclock(pthread_condattr_t *attr, __clockid_t clock)
+{
+__ESBMC_HIDE:;
+  // glibc: no other clock, and none that measures CPU time
+  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
+    return EINVAL;
+  attr->__align = clock * 2 + __ESBMC_attr_pshared(attr);
   return 0;
 }
 

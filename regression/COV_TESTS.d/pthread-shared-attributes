@@ -1,0 +1,3 @@
+regression/esbmc-unix/pthread_shared_attributes
+regression/esbmc-unix/pthread_shared_attributes_fail
+regression/esbmc-unix/pthread_attribute_clock_kind
