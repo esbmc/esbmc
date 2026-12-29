@@ -27,6 +27,8 @@ _Bool __ESBMC_sv_comp(void);
 #undef ferror
 #undef fileno
 #undef getchar
+#undef putc
+#undef ungetc
 #undef clearerr
 #undef ferror_unlocked
 #undef fputs_unlocked
@@ -173,6 +175,30 @@ __ESBMC_HIDE:;
   if (result != 0)
     __ESBMC_fail_errno();
   return result;
+}
+
+FILE *tmpfile(void)
+{
+__ESBMC_HIDE:;
+  return fopen("", "w+b");
+}
+
+/* C17 7.21.5.4: a failure to close the old file is ignored, and the error
+ * indicator is cleared. */
+FILE *freopen(
+  const char *__restrict filename,
+  const char *__restrict mode,
+  FILE *__restrict stream)
+{
+__ESBMC_HIDE:;
+  clearerr(stream);
+  __esbmc_mem_stream[__ESBMC_POINTER_OBJECT(stream)] = 0;
+  if (nondet_bool())
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  return stream;
 }
 
 FILE *fdopen(int handle, const char *m)
@@ -451,6 +477,44 @@ __ESBMC_HIDE:;
   return result;
 }
 
+int fgetpos(FILE *__restrict stream, fpos_t *__restrict pos)
+{
+__ESBMC_HIDE:;
+  int result = nondet_int();
+  if (result != 0)
+  {
+    __ESBMC_fail_errno();
+    return result;
+  }
+  fpos_t any;
+  *pos = any;
+  return 0;
+}
+
+int fsetpos(FILE *stream, const fpos_t *pos)
+{
+__ESBMC_HIDE:;
+  return fseek(stream, 0, SEEK_SET);
+}
+
+int setvbuf(
+  FILE *__restrict stream,
+  char *__restrict buf,
+  int mode,
+  size_t size)
+{
+__ESBMC_HIDE:;
+  // C17 7.21.5.6p3: nonzero if the mode is none of these.
+  if (mode != _IOFBF && mode != _IOLBF && mode != _IONBF)
+    return EOF;
+  return nondet_bool() ? 0 : EOF;
+}
+
+void setbuf(FILE *__restrict stream, char *__restrict buf)
+{
+__ESBMC_HIDE:;
+}
+
 void rewind(FILE *stream)
 {
 __ESBMC_HIDE:;
@@ -546,6 +610,21 @@ __ESBMC_HIDE:;
     return EOF;
   }
   // C11 7.21.7.3p3: returns the character written, i.e. (unsigned char)c.
+  return (unsigned char)c;
+}
+
+int putc(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc(c, stream);
+}
+
+int ungetc(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  // C17 7.21.7.10p3: one character can be pushed back, more may fail.
+  if (c == EOF || nondet_bool())
+    return EOF;
   return (unsigned char)c;
 }
 

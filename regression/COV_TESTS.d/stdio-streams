@@ -1,0 +1,2 @@
+regression/esbmc-unix/stdio_streams
+regression/esbmc-unix/stdio_streams_fail
