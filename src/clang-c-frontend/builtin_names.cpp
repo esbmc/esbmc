@@ -45,6 +45,7 @@ ieee_float_builtin ieee_float_builtin_of(const irep_idt &identifier)
 bool is_name_matched_builtin(const irep_idt &identifier)
 {
   return is_abs_builtin_name(identifier) ||
+         compare_float_suffix(identifier, "sqrt") ||
          ieee_float_builtin_of(identifier) != ieee_float_builtin::none ||
          compare_unscore_builtin(identifier, "isnan") ||
          compare_unscore_builtin(identifier, "isinf") ||
