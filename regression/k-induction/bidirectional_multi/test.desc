@@ -1,0 +1,6 @@
+CORE
+../bidirectional_symbolic/main.c
+--k-induction --bidirectional --multi-property --max-k-step 11
+\A(?![\s\S]*Bi-KIND: replaying)[\s\S]*\Z
+^\*\* 0 of 1 properties failed, 1 passed$
+^VERIFICATION SUCCESSFUL$
