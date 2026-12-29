@@ -126,6 +126,10 @@ protected:
   int doit_k_induction_parallel();
   int build_k_induction_child_program(optionst &options);
 
+  void drop_unproved_interval_bounds(
+    const optionst &options,
+    goto_functionst &goto_functions);
+
   tvt is_base_case_violated(
     optionst &options,
     goto_functionst &goto_functions,
