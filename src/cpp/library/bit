@@ -103,6 +103,18 @@ constexpr int countr_zero(T x) noexcept
 }
 
 template <class T>
+constexpr int countl_one(T x) noexcept
+{
+  return countl_zero(static_cast<T>(~x));
+}
+
+template <class T>
+constexpr int countr_one(T x) noexcept
+{
+  return countr_zero(static_cast<T>(~x));
+}
+
+template <class T>
 constexpr int bit_width(T x) noexcept
 {
   return static_cast<int>(sizeof(T) * 8) - countl_zero(x);
@@ -144,6 +156,21 @@ constexpr T rotr(T x, int s) noexcept
   constexpr int N = static_cast<int>(sizeof(T) * 8);
   return rotl<T>(x, -(s % N));
 }
+
+#  if __cplusplus >= 202302L
+template <class T>
+constexpr T byteswap(T x) noexcept
+{
+  static_assert(is_integral<T>::value, "byteswap needs an integer type");
+  using U = make_unsigned_t<T>;
+  U from = static_cast<U>(x);
+  U to = 0;
+  for (size_t i = 0; i < sizeof(T); ++i)
+    to |= static_cast<U>(
+      static_cast<U>((from >> (8 * i)) & 0xff) << (8 * (sizeof(T) - 1 - i)));
+  return static_cast<T>(to);
+}
+#  endif
 
 enum class endian
 {
