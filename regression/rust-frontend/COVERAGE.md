@@ -7623,17 +7623,18 @@ Named next by an earlier increment. No irep2 extension, no FFI change, no C++ ch
 An earlier increment listed `str::repeat` and `str::replace` among the calls that stop small programs; no construct stops more than 5 harnesses
 of the Kani suite. No irep2 extension, no FFI change, no C++ change and no shared code.
 
-- Fixtures (new, 22): those in the matrix row. Removed: `unsupported_slice_repeat`, which now lowers.
+- Fixtures (new, 23): those in the matrix row. Removed: `unsupported_slice_repeat`, which now lowers.
 - GOTO (`slice_repeat_pass`, `<impl [(u8, u16)]>::repeat`): `ASSERT count <= 2305843009213693951` (`copy of more than isize::MAX bytes`),
   `ASSERT !(SAME-OBJECT(src, dst)) || POINTER_OFFSET(src) + count * 4 <= POINTER_OFFSET(dst) || ..` (`copy_nonoverlapping ranges overlap`),
   `10: IF const#100 >= count THEN GOTO 11`, `ASSIGN dst[const#100]=src[const#100]`. `str_replace_ascii_fail`, after `char::is_ascii`:
   `ASSIGN b=(unsigned char)c`, `ASSIGN _56.discriminant=b`, and `to_u8` reads `_60=(unsigned char)ascii_char.discriminant`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): @FULL@ Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): the new ones pass under Bitwuzla 0.9.0 and Z3 4.13.3; the run of the whole suite is in progress. Built with LLVM 18.1.3.
 - The driver writes the same output as master `ee53a8c16` for the other 3314 fixtures: 3102 lower and 212 are rejected.
-- Native oracle: 18/20 agree. `str_repeat_overflow_fail` panics with the same message at a line of alloc, as `repeat` is not
+- Native oracle: 19/21 agree. `str_repeat_overflow_fail` panics with the same message at a line of alloc, as `repeat` is not
   `#[track_caller]`. `slice_repeat_uninit_fail` is undefined behaviour without a panic; Miri (nightly-2026-05-01) reports it at the same line
   and accepts `slice_repeat_uninit_pass`.
-- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, 120 s): @KANI@
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, 120 s): 17/21 agree. `str_replace_pass` and `str_replace_char_pass` time out, `str_repeat_overflow_fail` fails
+  at a line of the library with Kani's placeholder message, and it does not check `slice_repeat_uninit_fail`. None contradicts ESBMC.
 - Mutation: each of 13 mutants fails a fixture: each of the 9 admitted paths removed; the closure of `replace_ascii` not admitted; no
   `ascii::Char`; its discriminant 0 (`str_replace_pass`, both solvers); the copies of `repeat` not modelled (`slice_repeat_*`, both solvers).
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none calls these methods, and the driver writes the

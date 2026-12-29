@@ -106,6 +106,7 @@ KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
 KANI_UNWIND = {
     "str_replace_pass": 8,
     "str_replace_fail": 6,
+    "str_replace_branch_pass": 6,
     "str_replace_ascii_fail": 5,
     "str_replace_char_pass": 5,
     "str_replace_char_fail": 5,

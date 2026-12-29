@@ -3918,7 +3918,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
 // `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
@@ -7186,7 +7186,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.variant = untagged;
             }
             // `ascii::Char::from_u8_unchecked`, which core calls after checking the
-            // range: the discriminant is the value.
+            // range (a crate cannot: `ascii_char` is not an allowed feature): the
+            // discriminant is the value.
             Rvalue::Cast(CastKind::Transmute, o, to)
                 if !self.body.source.def_id().is_local()
                     && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.u8

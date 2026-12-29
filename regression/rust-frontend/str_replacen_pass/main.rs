@@ -1,9 +1,8 @@
 fn main() {
-    let s = if esbmc::any_bool() {
-        "aba".replacen("a", "xy", 1)
+    if esbmc::any_bool() {
+        assert!("aba".replacen("a", "xy", 1) == "xyba");
     } else {
-        "aba".replacen("a", "xy", 0)
-    };
-    assert!(s == "xyba" || s == "aba");
+        assert!("aba".replacen("a", "xy", 0) == "aba");
+    }
     assert!("aba".replacen("a", "", usize::MAX) == "b");
 }
