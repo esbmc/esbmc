@@ -4,6 +4,7 @@
 #if __cplusplus >= 201103L
 
 #include <cstdint>
+#  include <limits>
 
 extern int nondet_int();
 extern unsigned int nondet_uint();
@@ -11,47 +12,19 @@ extern long nondet_long();
 extern unsigned long nondet_ulong();
 extern uint32_t nondet_uint32();
 extern uint64_t nondet_uint64();
+extern bool nondet_bool();
+extern double nondet_double();
 
 namespace nondet_util
 {
 // They are not part of the standard library and were added to simplify
 // the model.
 template <typename T>
-struct nondet_helper;
-
-template <>
-struct nondet_helper<int>
+struct nondet_helper
 {
-  static int get()
+  static T get()
   {
-    return nondet_int();
-  }
-};
-
-template <>
-struct nondet_helper<unsigned int>
-{
-  static unsigned int get()
-  {
-    return nondet_uint();
-  }
-};
-
-template <>
-struct nondet_helper<long>
-{
-  static long get()
-  {
-    return nondet_long();
-  }
-};
-
-template <>
-struct nondet_helper<uint64_t>
-{
-  static uint64_t get()
-  {
-    return nondet_uint64();
+    return static_cast<T>(nondet_uint64());
   }
 };
 
@@ -107,9 +80,19 @@ class mersenne_twister_engine
 public:
   using result_type = UIntType;
 
-  explicit mersenne_twister_engine(result_type seed = 5489u)
+  static constexpr result_type default_seed = 5489u;
+
+  explicit mersenne_twister_engine(result_type seed = default_seed)
   {
     // Ignoring seeds
+  }
+
+  void seed(result_type = default_seed)
+  {
+  }
+
+  void discard(unsigned long long)
+  {
   }
 
   result_type operator()()
@@ -147,36 +130,320 @@ typedef mersenne_twister_engine<
   1812433253>
   mt19937;
 
+typedef mersenne_twister_engine<
+  uint64_t,
+  64,
+  312,
+  156,
+  31,
+  0xb5026f5aa96619e9ULL,
+  29,
+  0x5555555555555555ULL,
+  17,
+  0x71d67fffeda60000ULL,
+  37,
+  0xfff7eee000000000ULL,
+  43,
+  6364136223846793005ULL>
+  mt19937_64;
+
+template <typename UIntType, UIntType a, UIntType c, UIntType m>
+class linear_congruential_engine
+{
+public:
+  using result_type = UIntType;
+
+  static constexpr result_type multiplier = a;
+  static constexpr result_type increment = c;
+  static constexpr result_type modulus = m;
+  static constexpr result_type default_seed = 1u;
+
+  explicit linear_congruential_engine(result_type = default_seed)
+  {
+    // Ignoring seeds
+  }
+
+  void seed(result_type = default_seed)
+  {
+  }
+
+  void discard(unsigned long long)
+  {
+  }
+
+  result_type operator()()
+  {
+    result_type val = nondet_util::nondet_helper<result_type>::get();
+    __ESBMC_assume(val >= min() && val <= max());
+    return val;
+  }
+
+  static constexpr result_type min()
+  {
+    return c == 0u ? 1u : 0u;
+  }
+
+  static constexpr result_type max()
+  {
+    return m - 1u;
+  }
+};
+
+typedef linear_congruential_engine<uint_fast32_t, 16807, 0, 2147483647>
+  minstd_rand0;
+typedef linear_congruential_engine<uint_fast32_t, 48271, 0, 2147483647>
+  minstd_rand;
+typedef minstd_rand default_random_engine;
+
+// The two bounds of a uniform distribution, which are also its param_type.
+template <typename T>
+class __uniform_bounds
+{
+public:
+  __uniform_bounds(T a, T b) : a_(a), b_(b)
+  {
+    __ESBMC_assert(a <= b, "uniform distribution with a > b");
+  }
+
+  T a() const
+  {
+    return a_;
+  }
+
+  T b() const
+  {
+    return b_;
+  }
+
+private:
+  T a_, b_;
+};
+
 template <typename IntType = int>
 class uniform_int_distribution
 {
 public:
   using result_type = IntType;
+  using param_type = __uniform_bounds<IntType>;
 
-  uniform_int_distribution(result_type a, result_type b) : a_(a), b_(b)
+  explicit uniform_int_distribution(
+    result_type a = 0,
+    result_type b = numeric_limits<result_type>::max())
+    : p_(a, b)
+  {
+  }
+
+  explicit uniform_int_distribution(const param_type &p) : p_(p)
+  {
+  }
+
+  void reset()
+  {
+  }
+
+  template <typename Generator>
+  result_type operator()(Generator &g) const
+  {
+    return (*this)(g, p_);
+  }
+
+  template <typename Generator>
+  result_type operator()(Generator &, const param_type &p) const
+  {
+    result_type val = nondet_util::nondet_helper<result_type>::get();
+    __ESBMC_assume(val >= p.a() && val <= p.b());
+    return val;
+  }
+
+  result_type a() const
+  {
+    return p_.a();
+  }
+
+  result_type b() const
+  {
+    return p_.b();
+  }
+
+  param_type param() const
+  {
+    return p_;
+  }
+
+  void param(const param_type &p)
+  {
+    p_ = p;
+  }
+
+  result_type min() const
+  {
+    return p_.a();
+  }
+
+  result_type max() const
+  {
+    return p_.b();
+  }
+
+private:
+  param_type p_;
+};
+
+template <typename RealType = double>
+class uniform_real_distribution
+{
+public:
+  using result_type = RealType;
+  using param_type = __uniform_bounds<RealType>;
+
+  explicit uniform_real_distribution(result_type a = 0, result_type b = 1)
+    : p_(a, b)
+  {
+  }
+
+  explicit uniform_real_distribution(const param_type &p) : p_(p)
+  {
+  }
+
+  void reset()
+  {
+  }
+
+  template <typename Generator>
+  result_type operator()(Generator &g) const
+  {
+    return (*this)(g, p_);
+  }
+
+  // The upper bound is not a result, unless it is also the lower one.
+  template <typename Generator>
+  result_type operator()(Generator &, const param_type &p) const
+  {
+    result_type val = static_cast<result_type>(nondet_double());
+    __ESBMC_assume(val == p.a() || (val > p.a() && val < p.b()));
+    return val;
+  }
+
+  result_type a() const
+  {
+    return p_.a();
+  }
+
+  result_type b() const
+  {
+    return p_.b();
+  }
+
+  param_type param() const
+  {
+    return p_;
+  }
+
+  void param(const param_type &p)
+  {
+    p_ = p;
+  }
+
+  result_type min() const
+  {
+    return p_.a();
+  }
+
+  result_type max() const
+  {
+    return p_.b();
+  }
+
+private:
+  param_type p_;
+};
+
+class bernoulli_distribution
+{
+public:
+  using result_type = bool;
+
+  explicit bernoulli_distribution(double p = 0.5) : p_(p)
+  {
+    __ESBMC_assert(0 <= p && p <= 1, "bernoulli_distribution with a bad p");
+  }
+
+  void reset()
+  {
+  }
+
+  template <typename Generator>
+  bool operator()(Generator &) const
+  {
+    return p_ == 1 || (p_ != 0 && nondet_bool());
+  }
+
+  double p() const
+  {
+    return p_;
+  }
+
+  bool min() const
+  {
+    return false;
+  }
+
+  bool max() const
+  {
+    return true;
+  }
+
+private:
+  double p_;
+};
+
+// Any finite value can result, whatever the mean and the deviation are.
+template <typename RealType = double>
+class normal_distribution
+{
+public:
+  using result_type = RealType;
+
+  explicit normal_distribution(result_type mean = 0, result_type stddev = 1)
+    : mean_(mean), stddev_(stddev)
+  {
+    __ESBMC_assert(stddev > 0, "normal_distribution with stddev <= 0");
+  }
+
+  void reset()
   {
   }
 
   template <typename Generator>
   result_type operator()(Generator &) const
   {
-    result_type val = nondet_util::nondet_helper<result_type>::get();
-    __ESBMC_assume(val >= a_ && val <= b_);
+    result_type val = static_cast<result_type>(nondet_double());
+    __ESBMC_assume(val >= min() && val <= max());
     return val;
+  }
+
+  result_type mean() const
+  {
+    return mean_;
+  }
+
+  result_type stddev() const
+  {
+    return stddev_;
   }
 
   result_type min() const
   {
-    return a_;
+    return numeric_limits<result_type>::lowest();
   }
 
   result_type max() const
   {
-    return b_;
+    return numeric_limits<result_type>::max();
   }
 
 private:
-  result_type a_, b_;
+  result_type mean_, stddev_;
 };
 
 } // namespace std

@@ -3,6 +3,7 @@
 // Post-C++03 header: inert in older modes, matching libstdc++/libc++ (#3387).
 #if __cplusplus >= 201103L
 
+#include <compare>
 #include <cstddef> /* size_t */
 #include <cstdint> /* SIZE_MAX */
 #include <cstring>
@@ -270,11 +271,22 @@ public:
 
   size_t find(basic_string_view sv, size_t pos = 0) const
   {
-    if (sv.len > len)
+    // pos may be npos, so pos + sv.len may wrap around.
+    if (sv.len > len || pos > len - sv.len)
       return npos;
     for (size_t i = pos; i + sv.len <= len; ++i)
       if (Traits::compare(str + i, sv.str, sv.len) == 0)
         return i;
+    return npos;
+  }
+
+  size_t rfind(basic_string_view sv, size_t pos = npos) const
+  {
+    if (sv.len > len)
+      return npos;
+    for (size_t i = __sv_detail::min(pos, len - sv.len) + 1; i > 0; --i)
+      if (Traits::compare(str + (i - 1), sv.str, sv.len) == 0)
+        return i - 1;
     return npos;
   }
 
@@ -304,6 +316,117 @@ public:
     return npos;
   }
 
+  size_t find_last_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  size_t find_last_not_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (!sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  // [string.view.find]: a character stands for the view of length one.
+  size_t find(CharT c, size_t pos = 0) const
+  {
+    return find(basic_string_view(&c, 1), pos);
+  }
+  size_t rfind(CharT c, size_t pos = npos) const
+  {
+    return rfind(basic_string_view(&c, 1), pos);
+  }
+  size_t find_first_of(CharT c, size_t pos = 0) const
+  {
+    return find(c, pos);
+  }
+  size_t find_last_of(CharT c, size_t pos = npos) const
+  {
+    return rfind(c, pos);
+  }
+  size_t find_first_not_of(CharT c, size_t pos = 0) const
+  {
+    return find_first_not_of(basic_string_view(&c, 1), pos);
+  }
+  size_t find_last_not_of(CharT c, size_t pos = npos) const
+  {
+    return find_last_not_of(basic_string_view(&c, 1), pos);
+  }
+
+  // The first n characters at s stand for the view of them.
+  size_t find(const CharT *s, size_t pos, size_t n) const
+  {
+    return find(basic_string_view(s, n), pos);
+  }
+  size_t rfind(const CharT *s, size_t pos, size_t n) const
+  {
+    return rfind(basic_string_view(s, n), pos);
+  }
+  size_t find_first_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_of(basic_string_view(s, n), pos);
+  }
+  size_t find_first_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_not_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_not_of(basic_string_view(s, n), pos);
+  }
+
+  bool starts_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(*str, c);
+  }
+  bool ends_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(str[len - 1], c);
+  }
+
+  int compare(size_t pos, size_t count, basic_string_view sv) const
+  {
+    return substr(pos, count).compare(sv);
+  }
+  int compare(
+    size_t pos,
+    size_t count,
+    basic_string_view sv,
+    size_t sv_pos,
+    size_t sv_count) const
+  {
+    return substr(pos, count).compare(sv.substr(sv_pos, sv_count));
+  }
+  int compare(size_t pos, size_t count, const CharT *s, size_t n) const
+  {
+    return substr(pos, count).compare(basic_string_view(s, n));
+  }
+
+private:
+  // The number of characters at or before pos.
+  size_t __prefix(size_t pos) const
+  {
+    return pos < len ? pos + 1 : len;
+  }
+
+  bool __contains(CharT c) const
+  {
+    for (size_t i = 0; i < len; ++i)
+      if (Traits::eq(str[i], c))
+        return true;
+    return false;
+  }
+
+public:
   // Non-member functions
   friend bool operator==(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) == 0; }
   friend bool operator!=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) != 0; }
@@ -311,6 +434,13 @@ public:
   friend bool operator<=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) <= 0; }
   friend bool operator>(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) > 0; }
   friend bool operator>=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) >= 0; }
+#  if __cplusplus >= 202002L
+  friend strong_ordering
+  operator<=>(basic_string_view lhs, basic_string_view rhs)
+  {
+    return lhs.compare(rhs) <=> 0;
+  }
+#  endif
 };
 
 typedef basic_string_view<char> string_view;

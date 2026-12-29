@@ -1,0 +1,3 @@
+regression/esbmc-cpp11/cpp/atomic_operations
+regression/esbmc-cpp11/cpp/atomic_free_functions_race
+regression/esbmc-cpp11/cpp/atomic_free_functions_race_fail

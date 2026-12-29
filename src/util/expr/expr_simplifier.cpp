@@ -4341,6 +4341,15 @@ static void raise_lower(const BigInt &v, BigInt &lo, bool &have_lo)
   have_lo = true;
 }
 
+/// Which bounds to take from a comparison with a non-constant.
+enum class relationst
+{
+  none,
+  lower,
+  upper,
+  both
+};
+
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4355,7 +4364,8 @@ static void narrow_by_relation(
   BigInt &lo,
   BigInt &hi,
   bool &have_lo,
-  bool &have_hi);
+  bool &have_hi,
+  relationst relations);
 
 static void narrow_by_condition(
   const expr2tc &cond,
@@ -4364,7 +4374,7 @@ static void narrow_by_condition(
   BigInt &hi,
   bool &have_lo,
   bool &have_hi,
-  bool relations);
+  relationst relations);
 
 /// The `?:`, or the cast of a boolean, that \p cond is, negates, or, as C does,
 /// compares with zero; null if there is none. \p holds is whether \p cond asks
@@ -4433,18 +4443,18 @@ static void narrow_by_arm(
   BigInt &hi,
   bool &have_lo,
   bool &have_hi,
-  bool relations)
+  relationst relations)
 {
   std::optional<simplify_assumptions> selected, holds;
   std::set<BigInt> excluded;
   if (!is_nil_expr(given) && !reads_choice(given))
   {
     collect_excluded(given, e, excluded);
-    if (relations)
+    if (relations != relationst::none)
       selected.emplace(given);
     narrow_by_condition(given, e, lo, hi, have_lo, have_hi, relations);
   }
-  if (relations && is_and2t(arm))
+  if (relations != relationst::none && is_and2t(arm))
     holds.emplace(arm);
   narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
   collect_excluded(arm, e, excluded);
@@ -4463,7 +4473,7 @@ static void narrow_by_either(
   BigInt &hi,
   bool &have_lo,
   bool &have_hi,
-  bool relations)
+  relationst relations)
 {
   if (is_false(arm_1) || is_false(arm_2))
   {
@@ -4516,7 +4526,7 @@ static expr2tc arm_condition(const expr2tc &value, bool holds)
 
 /// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
 /// arms; or a disjunction or a `?:`, by the range covering both. Comparisons
-/// with a non-constant count only if \p relations.
+/// with a non-constant count as \p relations says.
 static void narrow_by_condition(
   const expr2tc &cond,
   const expr2tc &e,
@@ -4524,7 +4534,7 @@ static void narrow_by_condition(
   BigInt &hi,
   bool &have_lo,
   bool &have_hi,
-  bool relations)
+  relationst relations)
 {
   bool holds;
   const expr2tc *tested = tested_value(cond, holds);
@@ -4546,8 +4556,8 @@ static void narrow_by_condition(
   if (is_comparison_expr(cond))
   {
     narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    if (relations)
-      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+    if (relations != relationst::none)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi, relations);
   }
   else if (is_not2t(cond))
   {
@@ -4614,6 +4624,7 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
 static void narrow_by_assumptions(
   const expr2tc &e,
+  relationst relations,
   BigInt &lo,
   BigInt &hi,
   bool &have_lo,
@@ -4633,26 +4644,31 @@ static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
     have_hi = have_lo || is_signedbv_type(e);
     if (have_hi)
       hi = power(2, e->type->get_width() - (have_lo ? 0 : 1)) - 1;
-    narrow_by_assumptions(e, lo, hi, have_lo, have_hi);
+    const relationst wanted = upper ? relationst::upper : relationst::lower;
+    narrow_by_assumptions(e, wanted, lo, hi, have_lo, have_hi);
   }
   v = upper ? hi : lo;
   return upper ? have_hi : have_lo;
 }
 
 /// The bound \p v that `side <= k + strict` gives \p e when \p upper, or that
-/// `side >= k + strict` does. False when bounds_operand rejects it.
+/// `side >= k + strict` does. False when bounds_operand rejects it, or when
+/// \p relations leaves it out; an upper bound on a cast can also show that e is
+/// not negative, so a lower one needs it.
 static bool related_bound(
   const expr2tc &side,
   const expr2tc &k,
   const expr2tc &e,
   bool upper,
+  relationst relations,
   const BigInt &strict,
   BigInt &v,
   bool &non_negative)
 {
-  if (
-    !bounds_operand(side, e, upper, 0, non_negative) ||
-    !operand_bound(k, upper, v))
+  if (!bounds_operand(side, e, upper, 0, non_negative))
+    return false;
+  const relationst other = upper ? relationst::lower : relationst::upper;
+  if ((relations == other && !non_negative) || !operand_bound(k, upper, v))
     return false;
   v += strict;
   return bounds_operand(side, e, upper, v, non_negative);
@@ -4666,7 +4682,8 @@ static void narrow_by_relation(
   BigInt &lo,
   BigInt &hi,
   bool &have_lo,
-  bool &have_hi)
+  bool &have_hi,
+  relationst relations)
 {
   for (const bool e_left : {true, false})
   {
@@ -4678,7 +4695,9 @@ static void narrow_by_relation(
       is_constant_int2t(k) || side->type != k->type ||
       !comparison_bound(cmp, e_left, 0, upper, strict))
       continue;
-    if (upper && related_bound(side, k, e, true, strict, v, non_negative))
+    if (
+      upper &&
+      related_bound(side, k, e, true, relations, strict, v, non_negative))
     {
       cut_upper(v, hi, have_hi);
       if (non_negative)
@@ -4686,7 +4705,7 @@ static void narrow_by_relation(
     }
     if (
       (!upper || is_equality2t(cmp)) &&
-      related_bound(side, k, e, false, strict, v, non_negative))
+      related_bound(side, k, e, false, relations, strict, v, non_negative))
       raise_lower(v, lo, have_lo);
   }
 }
@@ -4720,33 +4739,53 @@ static void collect_excluded(
 }
 
 /// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
-/// symbol \p e.
+/// symbol \p e. A bound \p relations leaves out may be looser than it could be.
 static void narrow_by_assumptions(
   const expr2tc &e,
+  relationst relations,
   BigInt &lo,
   BigInt &hi,
   bool &have_lo,
   bool &have_hi)
 {
-  // The symbols whose relations the query in progress follows. Each is followed
-  // once, so `i < n && n < i` ends; the limit bounds the scans of the
-  // conditions and the recursion on a long chain.
+  // The symbols whose relations the query in progress is following, so that
+  // `i < n && n < i` ends, and all it has followed. One is followed again once
+  // done, since another arm may say more of it. The limits bound the scans of
+  // the conditions, exponential in a chain of such symbols otherwise, and the
+  // recursion; repeats have their own, so that they do not use up the first.
+  static thread_local std::vector<expr2tc> following;
   static thread_local std::vector<expr2tc> followed;
-  constexpr size_t max_followed = 8;
-  const bool outermost = followed.empty();
+  static thread_local size_t repeats;
+  constexpr size_t limit = 8;
+  if (following.empty())
+  {
+    followed.clear();
+    repeats = 0;
+  }
+  const auto in = [&e](const std::vector<expr2tc> &symbols) {
+    return std::find(symbols.begin(), symbols.end(), e) != symbols.end();
+  };
+  const bool repeat = in(followed);
   const bool follow =
-    followed.size() < max_followed &&
-    std::find(followed.begin(), followed.end(), e) == followed.end();
-  if (follow)
-    followed.push_back(e);
+    !in(following) && (repeat ? repeats : followed.size()) < limit;
+  if (!follow)
+    relations = relationst::none;
+  else
+  {
+    following.push_back(e);
+    if (repeat)
+      ++repeats;
+    else
+      followed.push_back(e);
+  }
   std::set<BigInt> excluded;
   simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, follow);
+    narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, relations);
     collect_excluded(cond, e, excluded);
   });
   skip_excluded(excluded, lo, hi, have_lo, have_hi);
-  if (outermost)
-    followed.clear();
+  if (follow)
+    following.pop_back();
 }
 
 static bool
@@ -4772,7 +4811,7 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
     hi = vhi;
     have_lo = have_hi = true;
   }
-  narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
+  narrow_by_assumptions(key, relationst::both, lo, hi, have_lo, have_hi);
   return have_lo && have_hi && lo >= 0 && lo <= hi && hi <= max;
 }
 
