@@ -1148,8 +1148,8 @@ inline constexpr bool is_trivially_constructible_v =
   is_trivially_constructible<T, Args...>::value;
 template <class T>
 inline constexpr bool is_array_v = is_array<T>::value;
-template <class T>
-inline constexpr size_t extent_v = extent<T>::value;
+template <class T, size_t I = 0>
+inline constexpr size_t extent_v = extent<T, I>::value;
 template <class T>
 inline constexpr size_t rank_v = rank<T>::value;
 template <class T, class U>
@@ -1332,6 +1332,147 @@ template <class T>
 using remove_cvref_t = typename remove_cvref<T>::type;
 template <size_t Len, size_t Align = __BIGGEST_ALIGNMENT__>
 using aligned_storage_t = typename aligned_storage<Len, Align>::type;
+
+// [meta.unary.prop]: whether swap(a, b) works for two objects of type T, with
+// a swap found next to T or else with std::swap. The std::swap of this model
+// accepts every type, so what it needs from T is asked for separately.
+namespace __swap_adl
+{
+void swap() = delete;
+
+template <class T>
+auto test(int) -> integral_constant<
+  int,
+  noexcept(swap(declval<T &>(), declval<T &>())) ? 2 : 1>;
+template <class T>
+integral_constant<int, 0> test(...);
+} // namespace __swap_adl
+
+template <class T>
+struct is_swappable
+  : integral_constant<
+      bool,
+      (is_move_constructible<T>::value && is_move_assignable<T>::value) ||
+        decltype(__swap_adl::test<T>(0))::value != 0>
+{
+};
+template <class T, size_t _Np>
+struct is_swappable<T[_Np]> : is_swappable<T>
+{
+};
+
+template <class T>
+struct is_nothrow_swappable
+  : integral_constant<
+      bool,
+      decltype(__swap_adl::test<T>(0))::value == 2 ||
+        (decltype(__swap_adl::test<T>(0))::value == 0 &&
+         is_nothrow_move_constructible<T>::value &&
+         is_nothrow_move_assignable<T>::value)>
+{
+};
+template <class T, size_t _Np>
+struct is_nothrow_swappable<T[_Np]> : is_nothrow_swappable<T>
+{
+};
+
+template <class T>
+struct has_unique_object_representations
+  : integral_constant<bool, __has_unique_object_representations(T)>
+{
+};
+
+template <class T>
+struct is_literal_type : integral_constant<bool, __is_literal_type(T)>
+{
+};
+
+template <class T>
+struct is_pod : integral_constant<bool, __is_pod(T)>
+{
+};
+
+template <bool, class F, class... Args>
+struct __is_nothrow_call : false_type
+{
+};
+template <class F, class... Args>
+struct __is_nothrow_call<true, F, Args...>
+  : integral_constant<bool, noexcept(declval<F>()(declval<Args>()...))>
+{
+};
+
+template <class F, class... Args>
+struct is_nothrow_invocable
+  : __is_nothrow_call<is_invocable<F, Args...>::value, F, Args...>
+{
+};
+
+template <class T>
+struct is_bounded_array : false_type
+{
+};
+template <class T, size_t _Np>
+struct is_bounded_array<T[_Np]> : true_type
+{
+};
+
+template <class T>
+struct is_unbounded_array : false_type
+{
+};
+template <class T>
+struct is_unbounded_array<T[]> : true_type
+{
+};
+
+template <class T>
+inline constexpr bool is_union_v = is_union<T>::value;
+template <class T>
+inline constexpr bool is_abstract_v = is_abstract<T>::value;
+template <class T>
+inline constexpr bool is_empty_v = is_empty<T>::value;
+template <class T>
+inline constexpr bool is_final_v = is_final<T>::value;
+template <class T>
+inline constexpr bool is_reference_v = is_reference<T>::value;
+template <class T>
+inline constexpr bool is_lvalue_reference_v = is_lvalue_reference<T>::value;
+template <class T>
+inline constexpr bool is_rvalue_reference_v = is_rvalue_reference<T>::value;
+template <class T>
+inline constexpr bool is_trivially_copy_constructible_v =
+  is_trivially_copy_constructible<T>::value;
+template <class T>
+inline constexpr bool is_trivially_move_constructible_v =
+  is_trivially_move_constructible<T>::value;
+template <class T>
+inline constexpr bool is_trivially_copy_assignable_v =
+  is_trivially_copy_assignable<T>::value;
+template <class T>
+inline constexpr bool is_trivially_move_assignable_v =
+  is_trivially_move_assignable<T>::value;
+template <class T>
+inline constexpr bool is_swappable_v = is_swappable<T>::value;
+template <class T>
+inline constexpr bool is_nothrow_swappable_v = is_nothrow_swappable<T>::value;
+template <class T>
+inline constexpr bool has_unique_object_representations_v =
+  has_unique_object_representations<T>::value;
+template <class T>
+inline constexpr bool is_literal_type_v = is_literal_type<T>::value;
+template <class T>
+inline constexpr bool is_pod_v = is_pod<T>::value;
+template <class T>
+inline constexpr bool is_bounded_array_v = is_bounded_array<T>::value;
+template <class T>
+inline constexpr bool is_unbounded_array_v = is_unbounded_array<T>::value;
+template <class T, class U>
+inline constexpr bool is_trivially_assignable_v =
+  is_trivially_assignable<T, U>::value;
+template <class F, class... Args>
+inline constexpr bool is_nothrow_invocable_v =
+  is_nothrow_invocable<F, Args...>::value;
 
 #endif // __cplusplus >= 201103L
 
