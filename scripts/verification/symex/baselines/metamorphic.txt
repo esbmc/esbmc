@@ -1,0 +1,12 @@
+# metamorphic.py known divergences, one "test:variant" per line.
+# See the header of simplify-parity.txt for the baseline policy.
+
+# False alarm: a use of `extern int x` before `int x = (int){42};` reads a value
+# without the initializer. Without the compound literal the value is right.
+github_816-file:reverse
+github_816-file-static:reverse
+
+# False alarm: an array declared `static const struct entry table[];` and
+# completed after its first use keeps no elements, so every index is out of
+# bounds.
+github_7466:reverse
