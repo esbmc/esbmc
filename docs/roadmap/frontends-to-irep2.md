@@ -8240,3 +8240,8 @@ A build that reports each place showed which tests reach it. Three pairs were ad
 one, except `irep2_dict_param_key_fail`. The two types in `build_runtime_list_len_expr` are not reached: no program was found that gives a numpy
 name the list model type there. The one in `symbol_to_string` is reached by an f-string of a `bytes` name, but no test pins it, as ESBMC gives
 the wrong text: `f"{b}" == "b'abc'"` fails for `b = b"abc"`, on master too.
+
+Unit tests 1135/1135. 174 tests, up to eight for each place and the new ones included, were run with a limit of 100 s: 173 pass under Bitwuzla or
+the solver their flags name, and 167 under Z3. The others (`github_10481_ir_clause` under both; `github_3637`, `math_pow_domain_fail` and four
+`np_linalg_*` tests under Z3) give no verdict in that time, on master either. Not run: the full python and numpy labels, SV-COMP, an
+instrumented coverage build.
