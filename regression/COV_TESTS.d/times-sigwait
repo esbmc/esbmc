@@ -1,0 +1,2 @@
+regression/esbmc-unix/times_sigwait
+regression/esbmc-unix/times_sigwait_fail
