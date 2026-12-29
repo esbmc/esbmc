@@ -555,6 +555,74 @@ bool python_converter::refuse_skipped_hash(
   return refuse_skipped_dunder(t, {"__hash__", "__eq__"}, operation, loc);
 }
 
+// The unhashable built-in type @p node is sure to have, or "". A frozenset and
+// some tuples are converted to the type a list is, so the source decides. A
+// name tells by its annotation, given or inferred, if it is bound only once.
+static std::string unhashable_type(
+  const nlohmann::json &node,
+  const std::string &function,
+  const nlohmann::json &ast)
+{
+  static const std::map<std::string, std::string> types = {
+    {"List", "list"},
+    {"ListComp", "list"},
+    {"list", "list"},
+    {"Set", "set"},
+    {"SetComp", "set"},
+    {"set", "set"},
+    {"Dict", "dict"},
+    {"DictComp", "dict"},
+    {"dict", "dict"}};
+  const auto type_of = [](const std::string &name) {
+    const auto it = types.find(name);
+    return it == types.end() ? std::string() : it->second;
+  };
+
+  const std::string kind = node.value("_type", "");
+  if (kind == "Tuple")
+  {
+    for (const auto &element : node["elts"])
+      if (
+        std::string type = unhashable_type(element, function, ast);
+        !type.empty())
+        return type;
+    return {};
+  }
+  if (kind != "Name")
+    return type_of(kind);
+
+  const std::string name = node.value("id", "");
+  if (json_utils::count_name_bindings(ast, name) != 1)
+    return {};
+  const nlohmann::json decl = json_utils::find_var_decl(name, function, ast);
+  if (!decl.is_object() || !decl.contains("annotation"))
+    return {};
+  // The annotation inferred for a frozenset may be that of a set.
+  const nlohmann::json value = decl.value("value", nlohmann::json());
+  if (value.is_object() && value.value("_type", "") == "Call")
+    return {};
+  const nlohmann::json &annotation = decl["annotation"];
+  const bool subscripted =
+    annotation.is_object() && annotation.value("_type", "") == "Subscript";
+  const nlohmann::json &base = subscripted ? annotation["value"] : annotation;
+  return base.is_object() && !json_utils::is_class(base.value("id", ""), ast)
+           ? type_of(base.value("id", ""))
+           : std::string();
+}
+
+void python_converter::raise_if_unhashable(const nlohmann::json &key)
+{
+  const std::string type = unhashable_type(key, current_func_name_, *ast_json);
+  if (type.empty())
+    return;
+  codet raise("expression");
+  raise.copy_to_operands(
+    get_exception_handler().gen_exception_raise(
+      "TypeError", "unhashable type: '" + type + "'"));
+  raise.location() = get_location_from_decl(key);
+  add_instruction(raise);
+}
+
 bool python_converter::refuse_skipped_element_dunder(
   const std::string &container_id,
   const std::vector<std::string> &dunders,
@@ -689,6 +757,39 @@ void python_converter::end_path_as_unsupported(
   add_instruction(code_assumet(never));
 }
 
+// The class whose constructor call made the instance @p operand holds; empty
+// when it is anything else, or of a class this file does not fully define.
+std::string python_converter::new_instance_class(const exprt &operand) const
+{
+  if (
+    !operand.is_symbol() ||
+    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    return "";
+  const std::string class_name = class_name_of(ns.follow(operand.type()));
+  return class_mro(class_name) ? class_name : "";
+}
+
+exprt python_converter::compare_new_instances(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const bool identity = op == "Is" || op == "IsNot";
+  if (!identity && op != "Eq" && op != "NotEq")
+    return nil_exprt();
+  for (const exprt *operand : {&lhs, &rhs})
+  {
+    const std::string class_name = new_instance_class(*operand);
+    if (
+      class_name.empty() ||
+      (!identity && (find_dunder_method(class_name, "__eq__") ||
+                     find_dunder_method(class_name, "__ne__"))))
+      return nil_exprt();
+  }
+  const bool same = lhs.identifier() == rhs.identifier();
+  return gen_boolean(same == (op == "Eq" || op == "Is"));
+}
+
 exprt python_converter::dispatch_dunder_operator(
   const std::string &op,
   exprt &lhs,
@@ -766,7 +867,7 @@ exprt python_converter::dispatch_dunder_operator(
   }
 
   if (!lacks_binary_dunder(op, lhs, rhs))
-    return nil_exprt();
+    return compare_new_instances(op, lhs, rhs);
   static const std::map<std::string, std::string> symbols = {
     {"Add", "+"},
     {"Sub", "-"},

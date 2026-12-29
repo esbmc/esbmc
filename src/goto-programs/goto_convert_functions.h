@@ -18,6 +18,8 @@ public:
 
   void goto_convert();
   void convert_function(symbolt &symbol);
+  void schedule_parameter_destructors(const code_typet &type);
+  void destroy_parameters(const locationt &end_location, goto_programt &body);
   void thrash_type_symbols();
   void collect_type(const irept &type, typename_sett &set);
   void collect_expr(const irept &expr, typename_sett &set);

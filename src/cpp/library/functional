@@ -99,6 +99,7 @@ class callable_base
 public:
   virtual ~callable_base() = default;
   virtual Ret invoke(Args... args) const = 0;
+  virtual callable_base *clone() const = 0;
 };
 
 template <typename Callable, typename Ret, typename... Args>
@@ -115,6 +116,11 @@ public:
   Ret invoke(Args... args) const override
   {
     return func(::std::forward<Args>(args)...);
+  }
+
+  callable_base<Ret, Args...> *clone() const override
+  {
+    return new callable_wrapper(Callable(func));
   }
 };
 
@@ -144,8 +150,19 @@ public:
     func = new callable_wrapper<Callable, Ret, Args...>(move(f));
   }
 
-  function(const function &other) = delete;
-  function &operator=(const function &other) = delete;
+  function(nullptr_t) noexcept
+  {
+  }
+
+  function(const function &other)
+    : func(other.func ? other.func->clone() : nullptr)
+  {
+  }
+
+  function &operator=(const function &other)
+  {
+    return *this = function(other);
+  }
 
   function(function &&other) noexcept
   {
@@ -179,7 +196,38 @@ public:
   {
     return func != nullptr;
   }
+
+  void swap(function &other) noexcept
+  {
+    callable_base<Ret, Args...> *old = func;
+    func = other.func;
+    other.func = old;
+  }
 };
+
+template <typename Ret, typename... Args>
+bool operator==(const function<Ret(Args...)> &f, nullptr_t) noexcept
+{
+  return !f;
+}
+
+template <typename Ret, typename... Args>
+bool operator==(nullptr_t, const function<Ret(Args...)> &f) noexcept
+{
+  return !f;
+}
+
+template <typename Ret, typename... Args>
+bool operator!=(const function<Ret(Args...)> &f, nullptr_t) noexcept
+{
+  return static_cast<bool>(f);
+}
+
+template <typename Ret, typename... Args>
+bool operator!=(nullptr_t, const function<Ret(Args...)> &f) noexcept
+{
+  return static_cast<bool>(f);
+}
 
 // Deterministic hash value generator using simple mathematical function
 // This ensures determinism while still providing hash-like distribution
@@ -498,6 +546,13 @@ struct binary_function
   typedef Result result_type;
 };
 
+template <typename Arg, typename Result>
+struct unary_function
+{
+  typedef Arg argument_type;
+  typedef Result result_type;
+};
+
 /* [functional.syn]: from C++14 the operation functors default to void, and
  * <void> is a transparent specialisation that compares/combines its operands
  * at their own types. Older modes keep the concrete default this model has
@@ -513,7 +568,7 @@ struct binary_function
 
 // Arithmetic Operations
 template <typename T = OM_FN_DEFAULT>
-struct plus
+struct plus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -522,7 +577,7 @@ struct plus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct minus
+struct minus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -531,7 +586,7 @@ struct minus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct multiplies
+struct multiplies : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -540,7 +595,7 @@ struct multiplies
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct divides
+struct divides : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -549,7 +604,7 @@ struct divides
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct modulus
+struct modulus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -558,7 +613,7 @@ struct modulus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct negate
+struct negate : unary_function<T, T>
 {
   OM_CONSTEXPR T operator()(const T &a) const
   {
@@ -568,7 +623,7 @@ struct negate
 
 // Comparison Operations
 template <typename T = OM_FN_DEFAULT>
-struct equal_to
+struct equal_to : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -577,7 +632,7 @@ struct equal_to
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct not_equal_to
+struct not_equal_to : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -586,7 +641,7 @@ struct not_equal_to
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct greater
+struct greater : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -595,7 +650,7 @@ struct greater
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct less
+struct less : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -604,7 +659,7 @@ struct less
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct greater_equal
+struct greater_equal : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -613,7 +668,7 @@ struct greater_equal
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct less_equal
+struct less_equal : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -623,7 +678,7 @@ struct less_equal
 
 // Logical Operations
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_and
+struct logical_and : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -632,7 +687,7 @@ struct logical_and
 };
 
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_or
+struct logical_or : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -641,7 +696,7 @@ struct logical_or
 };
 
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_not
+struct logical_not : unary_function<T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a) const
   {
@@ -651,7 +706,7 @@ struct logical_not
 
 // Bitwise Operations
 template <typename T = OM_FN_DEFAULT>
-struct bit_and
+struct bit_and : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -660,7 +715,7 @@ struct bit_and
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_or
+struct bit_or : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -669,7 +724,7 @@ struct bit_or
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_xor
+struct bit_xor : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -678,7 +733,7 @@ struct bit_xor
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_not
+struct bit_not : unary_function<T, T>
 {
   OM_CONSTEXPR T operator()(const T &a) const
   {
@@ -919,40 +974,360 @@ struct bit_not<void>
 };
 #endif // __cplusplus >= 201402L
 
+#if __cplusplus < 202002L
+// [negators], removed in C++20
+template <class Predicate>
+class unary_negate
+  : public unary_function<typename Predicate::argument_type, bool>
+{
+  Predicate __pred;
+
+public:
+  OM_CONSTEXPR explicit unary_negate(const Predicate &pred) : __pred(pred)
+  {
+  }
+  OM_CONSTEXPR bool operator()(const typename Predicate::argument_type &x) const
+  {
+    return !__pred(x);
+  }
+};
+
+template <class Predicate>
+OM_CONSTEXPR unary_negate<Predicate> not1(const Predicate &pred)
+{
+  return unary_negate<Predicate>(pred);
+}
+
+template <class Predicate>
+class binary_negate : public binary_function<
+                        typename Predicate::first_argument_type,
+                        typename Predicate::second_argument_type,
+                        bool>
+{
+  Predicate __pred;
+
+public:
+  OM_CONSTEXPR explicit binary_negate(const Predicate &pred) : __pred(pred)
+  {
+  }
+  OM_CONSTEXPR bool operator()(
+    const typename Predicate::first_argument_type &x,
+    const typename Predicate::second_argument_type &y) const
+  {
+    return !__pred(x, y);
+  }
+};
+
+template <class Predicate>
+OM_CONSTEXPR binary_negate<Predicate> not2(const Predicate &pred)
+{
+  return binary_negate<Predicate>(pred);
+}
+#endif
+
+#if __cplusplus < 201703L
+// [depr.lib.binders] and [depr.adaptors], removed in C++17
+template <class Operation>
+class binder1st : public unary_function<
+                    typename Operation::second_argument_type,
+                    typename Operation::result_type>
+{
+protected:
+  Operation op;
+  typename Operation::first_argument_type value;
+
+public:
+  binder1st(
+    const Operation &x,
+    const typename Operation::first_argument_type &y)
+    : op(x), value(y)
+  {
+  }
+  typename Operation::result_type
+  operator()(const typename Operation::second_argument_type &x) const
+  {
+    return op(value, x);
+  }
+};
+
+template <class Operation, class T>
+binder1st<Operation> bind1st(const Operation &op, const T &x)
+{
+  return binder1st<Operation>(op, typename Operation::first_argument_type(x));
+}
+
+template <class Operation>
+class binder2nd : public unary_function<
+                    typename Operation::first_argument_type,
+                    typename Operation::result_type>
+{
+protected:
+  Operation op;
+  typename Operation::second_argument_type value;
+
+public:
+  binder2nd(
+    const Operation &x,
+    const typename Operation::second_argument_type &y)
+    : op(x), value(y)
+  {
+  }
+  typename Operation::result_type
+  operator()(const typename Operation::first_argument_type &x) const
+  {
+    return op(x, value);
+  }
+};
+
+template <class Operation, class T>
+binder2nd<Operation> bind2nd(const Operation &op, const T &x)
+{
+  return binder2nd<Operation>(op, typename Operation::second_argument_type(x));
+}
+
+template <class Arg, class Result>
+class pointer_to_unary_function : public unary_function<Arg, Result>
+{
+  Result (*__f)(Arg);
+
+public:
+  explicit pointer_to_unary_function(Result (*f)(Arg)) : __f(f)
+  {
+  }
+  Result operator()(Arg x) const
+  {
+    return __f(x);
+  }
+};
+
+template <class Arg, class Result>
+pointer_to_unary_function<Arg, Result> ptr_fun(Result (*f)(Arg))
+{
+  return pointer_to_unary_function<Arg, Result>(f);
+}
+
+template <class Arg1, class Arg2, class Result>
+class pointer_to_binary_function : public binary_function<Arg1, Arg2, Result>
+{
+  Result (*__f)(Arg1, Arg2);
+
+public:
+  explicit pointer_to_binary_function(Result (*f)(Arg1, Arg2)) : __f(f)
+  {
+  }
+  Result operator()(Arg1 x, Arg2 y) const
+  {
+    return __f(x, y);
+  }
+};
+
+template <class Arg1, class Arg2, class Result>
+pointer_to_binary_function<Arg1, Arg2, Result> ptr_fun(Result (*f)(Arg1, Arg2))
+{
+  return pointer_to_binary_function<Arg1, Arg2, Result>(f);
+}
+
+// What mem_fun and mem_fun_ref return, for a member function without and with
+// an argument. F is the type of the pointer to it, and T is const if the
+// function is.
+template <class F, class Result, class T>
+class __mem_fun : public unary_function<T *, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun(F f) : __f(f)
+  {
+  }
+  Result operator()(T *x) const
+  {
+    return (x->*__f)();
+  }
+};
+
+template <class F, class Result, class T, class Arg>
+class __mem_fun1 : public binary_function<T *, Arg, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun1(F f) : __f(f)
+  {
+  }
+  Result operator()(T *x, Arg arg) const
+  {
+    return (x->*__f)(arg);
+  }
+};
+
+template <class F, class Result, class T>
+class __mem_fun_ref : public unary_function<T, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun_ref(F f) : __f(f)
+  {
+  }
+  Result operator()(T &x) const
+  {
+    return (x.*__f)();
+  }
+};
+
+template <class F, class Result, class T, class Arg>
+class __mem_fun1_ref : public binary_function<T, Arg, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun1_ref(F f) : __f(f)
+  {
+  }
+  Result operator()(T &x, Arg arg) const
+  {
+    return (x.*__f)(arg);
+  }
+};
+
+template <class Result, class T>
+__mem_fun<Result (T::*)(), Result, T> mem_fun(Result (T::*f)())
+{
+  return __mem_fun<Result (T::*)(), Result, T>(f);
+}
+
+template <class Result, class T>
+__mem_fun<Result (T::*)() const, Result, const T> mem_fun(Result (T::*f)()
+                                                            const)
+{
+  return __mem_fun<Result (T::*)() const, Result, const T>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1<Result (T::*)(Arg), Result, T, Arg> mem_fun(Result (T::*f)(Arg))
+{
+  return __mem_fun1<Result (T::*)(Arg), Result, T, Arg>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1<Result (T::*)(Arg) const, Result, const T, Arg>
+mem_fun(Result (T::*f)(Arg) const)
+{
+  return __mem_fun1<Result (T::*)(Arg) const, Result, const T, Arg>(f);
+}
+
+template <class Result, class T>
+__mem_fun_ref<Result (T::*)(), Result, T> mem_fun_ref(Result (T::*f)())
+{
+  return __mem_fun_ref<Result (T::*)(), Result, T>(f);
+}
+
+template <class Result, class T>
+__mem_fun_ref<Result (T::*)() const, Result, const T>
+mem_fun_ref(Result (T::*f)() const)
+{
+  return __mem_fun_ref<Result (T::*)() const, Result, const T>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1_ref<Result (T::*)(Arg), Result, T, Arg>
+mem_fun_ref(Result (T::*f)(Arg))
+{
+  return __mem_fun1_ref<Result (T::*)(Arg), Result, T, Arg>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1_ref<Result (T::*)(Arg) const, Result, const T, Arg>
+mem_fun_ref(Result (T::*f)(Arg) const)
+{
+  return __mem_fun1_ref<Result (T::*)(Arg) const, Result, const T, Arg>(f);
+}
+
+#endif
+
 #if __cplusplus >= 201103L
-// Simplified std::invoke model.
 // The trailing return type deduces exactly as decltype(auto) would here, but
 // keeps this declaration parseable in C++11: decltype(auto) is C++14.
 template <typename Func, typename... Args>
-auto invoke(Func &&f, Args &&...args)
-  -> decltype(::std::forward<Func>(f)(::std::forward<Args>(args)...))
+auto invoke(Func &&f, Args &&...args) -> decltype(::std::__invoke(
+  ::std::forward<Func>(f),
+  ::std::forward<Args>(args)...))
 {
-  return ::std::forward<Func>(f)(::std::forward<Args>(args)...);
+  return ::std::__invoke(
+    ::std::forward<Func>(f), ::std::forward<Args>(args)...);
 }
 
+// [func.memfn]
+template <class _Mp, class T>
+struct __mem_fn
+{
+  _Mp T::*__f;
+
+  template <class... Args>
+  auto operator()(Args &&...args) const
+    -> decltype(::std::__invoke(__f, ::std::forward<Args>(args)...))
+  {
+    return ::std::__invoke(__f, ::std::forward<Args>(args)...);
+  }
+};
+
+template <class _Mp, class T>
+__mem_fn<_Mp, T> mem_fn(_Mp T::*f)
+{
+  return __mem_fn<_Mp, T>{f};
+}
+
+#  if __cplusplus >= 201703L
+// [func.not.fn]
+template <class F>
+struct __not_fn
+{
+  F __f;
+
+  template <class... Args>
+  auto operator()(Args &&...args)
+    -> decltype(!::std::__invoke(__f, ::std::forward<Args>(args)...))
+  {
+    return !::std::__invoke(__f, ::std::forward<Args>(args)...);
+  }
+
+  template <class... Args>
+  auto operator()(Args &&...args) const
+    -> decltype(!::std::__invoke(__f, ::std::forward<Args>(args)...))
+  {
+    return !::std::__invoke(__f, ::std::forward<Args>(args)...);
+  }
+};
+
+template <class F>
+__not_fn<typename decay<F>::type> not_fn(F &&f)
+{
+  return __not_fn<typename decay<F>::type>{::std::forward<F>(f)};
+}
+#  endif
+
 /* [func.bind.place]: _1..._N have distinct unspecified types and
- * is_placeholder<decltype(_n)>::value == n. Distinct *types* is the load-bearing
- * part -- boost/bind partially specialises its own is_placeholder on each of the
- * first nine, which collapses to a redefinition if they share one. The objects
- * are declared and not defined because nothing here consumes them: std::bind is
- * not modelled, so a placeholder is never read. */
+ * is_placeholder<decltype(_n)>::value == n. Distinct *types* is the
+ * load-bearing part -- boost/bind partially specialises its own is_placeholder
+ * on each of the first nine, which collapses to a redefinition if they share
+ * one. */
 namespace placeholders
 {
-template <int N>
+template <int _Np>
 struct __ph
 {
 };
 
-extern __ph<1> _1;
-extern __ph<2> _2;
-extern __ph<3> _3;
-extern __ph<4> _4;
-extern __ph<5> _5;
-extern __ph<6> _6;
-extern __ph<7> _7;
-extern __ph<8> _8;
-extern __ph<9> _9;
-extern __ph<10> _10;
+static const __ph<1> _1;
+static const __ph<2> _2;
+static const __ph<3> _3;
+static const __ph<4> _4;
+static const __ph<5> _5;
+static const __ph<6> _6;
+static const __ph<7> _7;
+static const __ph<8> _8;
+static const __ph<9> _9;
+static const __ph<10> _10;
 } // namespace placeholders
 
 template <class T>
@@ -960,10 +1335,178 @@ struct is_placeholder : integral_constant<int, 0>
 {
 };
 
-template <int N>
-struct is_placeholder<placeholders::__ph<N> > : integral_constant<int, N>
+template <int _Np>
+struct is_placeholder<placeholders::__ph<_Np>> : integral_constant<int, _Np>
 {
 };
+
+template <class T>
+struct is_bind_expression : false_type
+{
+};
+
+// The J-th argument of a call, counted from 1.
+template <int J>
+struct __nth_arg
+{
+  template <class A, class... Rest>
+  static auto get(A &&, Rest &&...rest)
+    -> decltype(__nth_arg<J - 1>::get(::std::forward<Rest>(rest)...))
+  {
+    return __nth_arg<J - 1>::get(::std::forward<Rest>(rest)...);
+  }
+};
+
+template <>
+struct __nth_arg<1>
+{
+  template <class A, class... Rest>
+  static A &&get(A &&a, Rest &&...)
+  {
+    return ::std::forward<A>(a);
+  }
+};
+
+// [func.bind.bind]/10: what a bound argument of type T passes on in a call. A
+// placeholder stands for the J-th argument of the call.
+template <
+  class T,
+  int J = is_placeholder<T>::value,
+  bool = is_bind_expression<T>::value>
+struct __bound_arg
+{
+  template <class... Args>
+  static auto get(const T &, Args &&...args)
+    -> decltype(__nth_arg<J>::get(::std::forward<Args>(args)...))
+  {
+    return __nth_arg<J>::get(::std::forward<Args>(args)...);
+  }
+};
+
+template <class T>
+struct __bound_arg<T, 0, false>
+{
+  template <class X, class... Args>
+  static X &get(X &x, Args &&...)
+  {
+    return x;
+  }
+};
+
+template <class T>
+struct __bound_arg<reference_wrapper<T>, 0, false>
+{
+  template <class... Args>
+  static T &get(const reference_wrapper<T> &x, Args &&...)
+  {
+    return x.get();
+  }
+};
+
+template <class T>
+struct __bound_arg<T, 0, true>
+{
+  template <class X, class... Args>
+  static auto get(X &x, Args &&...args)
+    -> decltype(x(::std::forward<Args>(args)...))
+  {
+    return x(::std::forward<Args>(args)...);
+  }
+};
+
+template <int I, class T>
+struct __bind_slot
+{
+  T __v;
+
+  template <class U>
+  explicit __bind_slot(U &&u, int) : __v(::std::forward<U>(u))
+  {
+  }
+};
+
+template <int... Is>
+struct __bind_slots
+{
+};
+
+template <int I, int... Is>
+struct __make_bind_slots : __make_bind_slots<I - 1, I - 1, Is...>
+{
+};
+
+template <int... Is>
+struct __make_bind_slots<0, Is...>
+{
+  typedef __bind_slots<Is...> type;
+};
+
+template <class F, class Slots, class... Bound>
+class __bind;
+
+template <class F, int... Is, class... Bound>
+class __bind<F, __bind_slots<Is...>, Bound...> : __bind_slot<Is, Bound>...
+{
+  F __f;
+
+public:
+  template <class G, class... Us>
+  explicit __bind(int, G &&g, Us &&...us)
+    : __bind_slot<Is, Bound>(::std::forward<Us>(us), 0)...,
+      __f(::std::forward<G>(g))
+  {
+  }
+
+  template <class... Args>
+  auto operator()(Args &&...args) -> decltype(::std::__invoke(
+    __f,
+    __bound_arg<Bound>::get(
+      ::std::declval<__bind_slot<Is, Bound> &>().__v,
+      ::std::forward<Args>(args)...)...))
+  {
+    return ::std::__invoke(
+      __f,
+      __bound_arg<Bound>::get(
+        static_cast<__bind_slot<Is, Bound> &>(*this).__v,
+        ::std::forward<Args>(args)...)...);
+  }
+
+  template <class... Args>
+  auto operator()(Args &&...args) const -> decltype(::std::__invoke(
+    __f,
+    __bound_arg<Bound>::get(
+      ::std::declval<const __bind_slot<Is, Bound> &>().__v,
+      ::std::forward<Args>(args)...)...))
+  {
+    return ::std::__invoke(
+      __f,
+      __bound_arg<Bound>::get(
+        static_cast<const __bind_slot<Is, Bound> &>(*this).__v,
+        ::std::forward<Args>(args)...)...);
+  }
+};
+
+template <class F, class Slots, class... Bound>
+struct is_bind_expression<__bind<F, Slots, Bound...>> : true_type
+{
+};
+
+template <class F, class... Bound>
+struct __bind_type
+{
+  typedef __bind<
+    typename decay<F>::type,
+    typename __make_bind_slots<sizeof...(Bound)>::type,
+    typename decay<Bound>::type...>
+    type;
+};
+
+template <class F, class... Bound>
+typename __bind_type<F, Bound...>::type bind(F &&f, Bound &&...bound)
+{
+  return typename __bind_type<F, Bound...>::type(
+    0, ::std::forward<F>(f), ::std::forward<Bound>(bound)...);
+}
 #endif
 
 } // namespace std

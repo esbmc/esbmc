@@ -7,12 +7,11 @@
 
 
 def exists(path: str) -> bool:
-    return False
+    return nondet_bool()
 
 
 def basename(path: str) -> str:
-    bname: str = ""
-    return bname
+    return path[path.rfind("/") + 1:]
 
 
 def join(a: str, b: str) -> str:

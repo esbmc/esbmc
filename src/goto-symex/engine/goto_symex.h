@@ -122,9 +122,6 @@ public:
     unsigned int total_claims;
     unsigned int remaining_claims;
     unsigned int simplified_claims;
-    /// Carried out of exploration rather than read back from live state:
-    /// under --schedule the current frame is already dangling by the time
-    /// bmct looks (issue #6423).
     unsigned int bounded_loop_truncations;
   };
 
@@ -602,8 +599,7 @@ protected:
   void loop_bound_exceeded(const expr2tc &guard);
 
   /// Records that a loop was cut off at the unwinding bound with nothing to
-  /// flag it. Virtual because --schedule runs each path in its own execution
-  /// state, so the count also has to accumulate outside them.
+  /// flag it. Virtual so the scheduler can also mark its search truncated.
   virtual void note_bounded_loop_truncation()
   {
     ++bounded_loop_truncations;
@@ -2063,13 +2059,6 @@ protected:
    *  Incrementally check the assumption.
    */
   bool is_assume_false(const expr2tc &assumption);
-
-  /** Restrict an assumption or claim to the interleaving that emitted it.
-   *  --schedule puts every interleaving in one formula, so a step that is not
-   *  guarded this way constrains the claims of all of them (#10296). */
-  virtual void guard_by_interleaving(expr2tc &) const
-  {
-  }
 
   /** Stop only the current thread where \p cond holds: a loop or recursion
    *  needs one more iteration or call past its bound, or an assumption fails.

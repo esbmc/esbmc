@@ -99,6 +99,16 @@ static bool is_python_number_type(const type2tc &type)
          (is_signedbv_type(type) && type->get_width() == 64);
 }
 
+/// Whether an object of type @p type is what is left of an array of type
+/// @p expected with one element, which the memory model holds as that element:
+/// s:str = "" ----> 0 with char type. A number is not, though bytes is an array
+/// of ints.
+static bool is_lone_element_of(const type2tc &type, const type2tc &expected)
+{
+  return is_array_type(expected) && !is_python_number_type(type) &&
+         to_array_type(expected).subtype == type;
+}
+
 /// The value isinstance inspects: the one traced from @p operand, with its
 /// casts stripped to reach the object a pointer refers to. A number converted
 /// to another number is answered from @p operand's own type instead:
@@ -378,20 +388,9 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
     else
       t = value->type;
 
-    expr =
-      constant_bool2tc(is_python_scalar_instance(t, expect_type->type, ns));
-
-    if (is_array_type(expect_type->type))
-    {
-      // In the memory model, an array of size 1 is simplified to a single
-      // element Therefore, here we specifically check whether the subtypes of
-      // the arrays are the same s:str = "" ----> 0 with char type This should
-      // be safe because int, bool and char have different widths, so there will
-      // be no confusion
-      if (to_array_type(expect_type->type).subtype == value->type)
-        expr = gen_true_expr();
-    }
-
+    expr = constant_bool2tc(
+      is_python_scalar_instance(t, expect_type->type, ns) ||
+      is_lone_element_of(value->type, expect_type->type));
     return;
   }
   else if (is_hasattr2t(expr))

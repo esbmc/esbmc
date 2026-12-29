@@ -17,6 +17,22 @@
 
 namespace std
 {
+// Reports a reversed range, if its iterators can be ordered.
+template <class Iterator>
+void __check_range(Iterator, Iterator, long)
+{
+}
+#if __cplusplus >= 201103L
+template <class Iterator>
+auto __check_range(Iterator first, Iterator last, int)
+  -> decltype(void(last < first))
+{
+  __ESBMC_assert(
+    !(last < first),
+    "Invalid iterator range: the second argument must not precede the first");
+}
+#endif
+
 template <
   class Key,
   class Compare = less<Key>,
@@ -36,6 +52,12 @@ public:
   //typedef  pair<Key, Compare> element_type;
   typedef Compare key_compare;
   typedef Compare value_compare;
+
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
 
   typedef size_t size_type;
   typedef int difference_type;
@@ -501,9 +523,8 @@ public:
   explicit multiset(Key v1[], Key *v2)
   {
     __ESBMC_assert(
-      v2 > v1,
-      "Invalid pointer range: the second argument must be greater than the "
-      "first one");
+      v2 >= v1,
+      "Invalid pointer range: the second argument must not precede the first");
     _size = 0;
     int i = 0;
     while (v1 != v2)
@@ -519,10 +540,7 @@ public:
   template <class Iterator>
   explicit multiset(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      first < last,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
+    __check_range(first, last, 0);
     _size = 0;
     int i = 0;
     while (first != last)
@@ -660,12 +678,9 @@ public:
   template <class Iterator>
   void insert(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      last > first,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
-    while (first != last)
-      insert(*first++);
+    __check_range(first, last, 0);
+    for (; first != last; ++first)
+      insert(*first);
   }
 
   // modifiers:
@@ -674,6 +689,12 @@ public:
   iterator emplace(Args &&...args)
   {
     return insert(value_type(std::forward<Args>(args)...));
+  }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
   }
 #endif
 
@@ -709,22 +730,33 @@ public:
     return insert(x);
   }
 
-  void erase(iterator position)
+private:
+  iterator __erase_at(int from, int to)
+  {
+    int n = to - from;
+    for (int i = to; i < _size; i++)
+      buf[i - n] = buf[i];
+    _size -= n;
+    for (int i = 0; i < n; i++)
+      buf[_size + i] = Key();
+    _edits.erase(from, to);
+    return iterator(buf, from, this, _edits.count);
+  }
+
+  static iterator __mutable(const const_iterator &i)
+  {
+    return iterator(const_cast<Key *>(i.base), i.pos, i.owner, i.made);
+  }
+
+public:
+  // [associative.reqmts]: returns the iterator after the erased elements.
+  iterator erase(iterator position)
   {
     __ESBMC_assert(
       (position.pos >= 0) && (position.pos < size()) &&
         (position.base == buf),
       "Invalid argument: iterator out of range");
-    int j;
-    for (int i = position.pos + 1; i < _size; i++)
-    {
-      j = i - 1;
-      buf[j] = buf[i];
-    }
-    _size--;
-    j = _size + 1;
-    buf[j] = Key();
-    _edits.erase(position.pos, position.pos + 1);
+    return __erase_at(position.pos, position.pos + 1);
   }
 
   size_type erase(const key_type &x)
@@ -736,7 +768,7 @@ public:
     size_t last = 0;
     for (size_t i = 0; i < _size; i++)
     {
-      if (buf[i] == k)
+      if (__equivalent(buf[i], k))
       {
         if (n == 0)
           first = i;
@@ -755,23 +787,29 @@ public:
     return n;
   }
 
-  void erase(iterator first, iterator last)
+  iterator erase(iterator first, iterator last)
   {
     __ESBMC_assert(
       first.pos <= last.pos && first.base == last.base,
       "Invalid iterator range");
-
-    // Calculate how many elements to erase
-    int num_to_erase = last.pos - first.pos;
-
-    // Erase elements by repeatedly erasing at the first position
-    // Always erase at the same position since elements shift left
-    __iterator_edits edits = _edits;
-    edits.erase(first.pos, last.pos);
-    for (int i = 0; i < num_to_erase; i++)
-      erase(first);
-    _edits = edits;
+    __ESBMC_assert(
+      first.pos == last.pos ||
+        (first.pos >= 0 && last.pos <= size() && first.base == buf),
+      "Invalid argument: iterator out of range");
+    return __erase_at(first.pos, last.pos);
   }
+
+#if __cplusplus >= 201103L
+  iterator erase(const_iterator position)
+  {
+    return erase(__mutable(position));
+  }
+
+  iterator erase(const_iterator first, const_iterator last)
+  {
+    return erase(__mutable(first), __mutable(last));
+  }
+#endif
 
   void swap(multiset &x)
   {
@@ -809,7 +847,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return iterator(buf, i, this, _edits.count); // Non-const version
   }
@@ -818,7 +856,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return const_iterator(buf, i, this, _edits.count);
   }
@@ -829,7 +867,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }
@@ -971,6 +1009,22 @@ public:
   //typedef  pair<Key, Compare> element_type;
   typedef Compare key_compare;
   typedef Compare value_compare;
+
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
+
+  // Keeps the first of each group of equivalent keys of a sorted buf.
+  void __drop_equivalent()
+  {
+    size_t kept = 0;
+    for (size_t i = 0; i < _size; i++)
+      if (kept == 0 || rule(buf[kept - 1], buf[i]))
+        buf[kept++] = buf[i];
+    _size = kept;
+  }
 
   typedef size_t size_type;
   typedef int difference_type;
@@ -1431,25 +1485,21 @@ public:
   explicit set(Key v1[], Key *v2)
   {
     __ESBMC_assert(
-      v2 > v1,
-      "Invalid pointer range: the second argument must be greater than the "
-      "first one");
+      v2 >= v1,
+      "Invalid pointer range: the second argument must not precede the first");
     _size = 0;
     int i = 0;
     while (v1 != v2)
       buf[i++] = *v1++;
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   template <class Iterator>
   explicit set(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      first < last,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
+    __check_range(first, last, 0);
     _size = 0;
     int i = 0;
     while (first != last)
@@ -1460,7 +1510,7 @@ public:
     }
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   set() : _size(0), rule(Compare())
@@ -1587,12 +1637,9 @@ public:
   template <class Iterator>
   void insert(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      last > first,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
-    while (first != last)
-      insert(*first++);
+    __check_range(first, last, 0);
+    for (; first != last; ++first)
+      insert(*first);
   }
 
   // modifiers:
@@ -1603,6 +1650,12 @@ public:
   {
     return insert(value_type(std::forward<Args>(args)...));
   }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
+  }
 #endif
 
   pair<iterator, bool> insert(const value_type &x)
@@ -1610,7 +1663,7 @@ public:
     // Check if element already exists (for set, duplicates not allowed)
     for (int i = 0; i < _size; i++)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
       {
         return make_pair(iterator(buf, i, this, _edits.count), false);
       }
@@ -1643,29 +1696,40 @@ public:
     return result.first;
   }
 
-  void erase(iterator position)
+private:
+  iterator __erase_at(int from, int to)
+  {
+    int n = to - from;
+    for (int i = to; i < _size; i++)
+      buf[i - n] = buf[i];
+    _size -= n;
+    for (int i = 0; i < n; i++)
+      buf[_size + i] = Key();
+    _edits.erase(from, to);
+    return iterator(buf, from, this, _edits.count);
+  }
+
+  static iterator __mutable(const const_iterator &i)
+  {
+    return iterator(const_cast<Key *>(i.base), i.pos, i.owner, i.made);
+  }
+
+public:
+  // [associative.reqmts]: returns the iterator after the erased elements.
+  iterator erase(iterator position)
   {
     __ESBMC_assert(
       (position.pos >= 0) && (position.pos < size()) &&
         (position.base == buf),
       "Invalid argument: iterator out of range");
-    int j;
-    for (int i = position.pos + 1; i < _size; i++)
-    {
-      j = i - 1;
-      buf[j] = buf[i];
-    }
-    _size--;
-    j = _size + 1;
-    buf[j] = Key();
-    _edits.erase(position.pos, position.pos + 1);
+    return __erase_at(position.pos, position.pos + 1);
   }
 
   size_type erase(const key_type &x)
   {
     int k;
     for (k = 0; k != _size; k++)
-      if (buf[k] == x)
+      if (__equivalent(buf[k], x))
         break;
 
     if (k == _size)
@@ -1684,23 +1748,29 @@ public:
     return 1; // One element erased
   }
 
-  void erase(iterator first, iterator last)
+  iterator erase(iterator first, iterator last)
   {
     __ESBMC_assert(
       first.pos <= last.pos && first.base == last.base,
       "Invalid iterator range");
-
-    // Calculate how many elements to erase
-    int num_to_erase = last.pos - first.pos;
-
-    // Erase elements by repeatedly erasing at the first position
-    // Always erase at the same position since elements shift left
-    __iterator_edits edits = _edits;
-    edits.erase(first.pos, last.pos);
-    for (int i = 0; i < num_to_erase; i++)
-      erase(first);
-    _edits = edits;
+    __ESBMC_assert(
+      first.pos == last.pos ||
+        (first.pos >= 0 && last.pos <= size() && first.base == buf),
+      "Invalid argument: iterator out of range");
+    return __erase_at(first.pos, last.pos);
   }
+
+#if __cplusplus >= 201103L
+  iterator erase(const_iterator position)
+  {
+    return erase(__mutable(position));
+  }
+
+  iterator erase(const_iterator first, const_iterator last)
+  {
+    return erase(__mutable(first), __mutable(last));
+  }
+#endif
   void swap(set &x)
   {
     __iterator_edits edits = _edits;
@@ -1736,7 +1806,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return iterator(buf, i, this, _edits.count); // Non-const version
   }
@@ -1745,7 +1815,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return const_iterator(buf, i, this, _edits.count);
   }
@@ -1756,7 +1826,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }

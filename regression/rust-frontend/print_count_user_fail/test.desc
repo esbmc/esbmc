@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  Formatting argument out of range
+^VERIFICATION FAILED$

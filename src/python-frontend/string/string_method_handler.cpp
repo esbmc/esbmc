@@ -36,6 +36,7 @@
 #include <limits>
 #include <optional>
 #include <functional>
+#include <regex>
 #include <stdexcept>
 #include <vector>
 
@@ -613,6 +614,15 @@ static exprt symbolic_replace_count(const exprt &count)
       typecast_exprt(n, int_type())));
 }
 
+/// Whether \p type is a number: a one-character str is modelled as one too.
+static bool is_number_type(const typet &type)
+{
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return !type_utils::is_char_type(type) &&
+         (is_bool_type(probe) || is_floatbv_type(probe) ||
+          is_signedbv_type(probe) || is_unsignedbv_type(probe));
+}
+
 std::optional<exprt> dispatch_replace_method(
   string_handler &self,
   const std::string &method_name,
@@ -668,12 +678,23 @@ std::optional<exprt> dispatch_replace_method(
                    : symbolic_replace_count(converter.get_expr(*count_node));
   }
 
+  const exprt old_expr = converter.get_expr(*old_node);
+  const exprt new_expr = converter.get_expr(*new_node);
+  for (const exprt *arg : {&old_expr, &new_expr})
+  {
+    const typet &type = arg->type();
+    const bool is_none = type_utils::is_none_type(type);
+    if (is_none || is_number_type(type))
+      return converter.get_exception_handler().gen_exception_raise(
+        "TypeError",
+        std::string("replace() argument ") + (arg == &old_expr ? "1" : "2") +
+          " must be str, not " +
+          (is_none ? "None"
+                   : converter.get_type_handler().get_python_type_name(type)));
+  }
+
   return self.handle_string_replace(
-    get_receiver_expr(),
-    converter.get_expr(*old_node),
-    converter.get_expr(*new_node),
-    count_expr,
-    get_location());
+    get_receiver_expr(), old_expr, new_expr, count_expr, get_location());
 }
 
 static bool is_none_literal_json(const nlohmann::json &node);
@@ -2035,6 +2056,27 @@ exprt string_handler::handle_char_isspace(
   return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
 }
 
+// `chars`, the constant bytes of a str or bytes value, without the whitespace
+// at its front and at its back.
+static std::vector<exprt> strip_spaces(
+  const std::vector<exprt> &chars,
+  bool str_ws,
+  bool front,
+  bool back)
+{
+  std::string text;
+  for (const exprt &ch : chars)
+    text += static_cast<char>(constant_int_value(ch).to_int64());
+  size_t begin = 0;
+  size_t end = text.size();
+  if (front)
+    begin = python_char_utils::skip_spaces(text, begin, str_ws);
+  if (back)
+    end =
+      std::max(begin, python_char_utils::skip_spaces_back(text, end, str_ws));
+  return {chars.begin() + begin, chars.begin() + end};
+}
+
 exprt string_handler::handle_string_lstrip(
   const exprt &str_expr,
   const exprt &chars_arg,
@@ -2075,16 +2117,8 @@ exprt string_handler::handle_string_lstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, false));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2248,19 +2282,8 @@ exprt string_handler::handle_string_strip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2403,16 +2426,8 @@ exprt string_handler::handle_string_rstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, false, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2741,10 +2756,9 @@ exprt string_handler::build_string_index_result(
   converter_.add_instruction(assign);
 
   // V.3: build the `find_result == -1` not-found check in IREP2.
-  expr2tc fr2;
-  migrate_expr(build_symbol(find_result), fr2);
-  exprt not_found = migrate_expr_back(
-    equality2tc(fr2, from_integer(BigInt(-1), migrate_type(int_type()))));
+  exprt not_found = migrate_expr_back(equality2tc(
+    symbol_expr2tc(find_result),
+    from_integer(BigInt(-1), migrate_type(int_type()))));
   exprt raise = python_exception_utils::make_exception_raise(
     type_handler_, "ValueError", "substring not found", &location);
 
@@ -3462,11 +3476,67 @@ static nlohmann::json fstring_part(
   return part;
 }
 
+// The ValueError message for a format spec whose presentation type the constant
+// \p value does not have, or an empty string.
+static std::string
+unknown_format_code(const nlohmann::json &value, const std::string &spec)
+{
+  static const std::regex typed(
+    "(.?[<>=^])?[-+ ]?#?0?[0-9]*[,_]?(\\.[0-9]+)?([a-zA-Z%])");
+  std::smatch match;
+  if (
+    value.value("_type", "") != "Constant" || !value.contains("value") ||
+    !std::regex_match(spec, match, typed))
+    return "";
+  const nlohmann::json &constant = value["value"];
+  std::string kind, codes;
+  if (constant.is_boolean() || constant.is_number_integer())
+  {
+    kind = constant.is_boolean() ? "bool" : "int";
+    codes = "bcdeEfFgGnoxX%";
+  }
+  else if (constant.is_number_float())
+  {
+    kind = "float";
+    codes = "eEfFgGn%";
+  }
+  else if (constant.is_string())
+  {
+    kind = "str";
+    codes = "s";
+  }
+  const std::string code = match[3];
+  if (kind.empty() || codes.find(code) != std::string::npos)
+    return "";
+  return "Unknown format code '" + code + "' for object of type '" + kind + "'";
+}
+
+// What a call of format() is worth when the constant \p value of one of its
+// fields does not fold: CPython's ValueError, or a string of any content.
+exprt string_handler::unfolded_format_field(
+  const nlohmann::json &value,
+  const std::string &spec,
+  const std::string &reason,
+  const locationt &location)
+{
+  const std::string error = unknown_format_code(value, spec);
+  if (!error.empty())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "ValueError", error);
+  log_debug(
+    "python-string",
+    "format() argument folding failed ({}): nondet string fallback",
+    reason);
+  return build_nondet_string_fallback(location);
+}
+
 exprt string_handler::handle_string_format(
   const nlohmann::json &call,
   const exprt &string_obj,
   const locationt &location)
 {
+  evaluate_format_arguments(call);
+
   std::string format_str;
   if (!try_extract_const_string_expr(string_obj, format_str))
   {
@@ -3547,13 +3617,7 @@ exprt string_handler::handle_string_format(
       {
         at_run_time = node.value("_type", "") == "Name";
         if (!at_run_time)
-        {
-          log_debug(
-            "python-string",
-            "format() argument folding failed ({}): nondet string fallback",
-            e.what());
-          return build_nondet_string_fallback(location);
-        }
+          return unfolded_format_field(node, fmt_spec, e.what(), location);
       }
       folded = result.size();
 
@@ -3588,6 +3652,25 @@ exprt string_handler::handle_string_format(
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
   return out;
+}
+
+void string_handler::evaluate_format_arguments(const nlohmann::json &call)
+{
+  std::vector<const nlohmann::json *> nodes;
+  for (const auto &arg : call["args"])
+    nodes.push_back(arg.value("_type", "") == "Starred" ? &arg["value"] : &arg);
+  for (const auto &kw : call["keywords"])
+    nodes.push_back(&kw["value"]);
+
+  for (const nlohmann::json *node : nodes)
+  {
+    const std::string kind = node->value("_type", "");
+    if (kind == "Constant" || kind == "Name")
+      continue;
+    exprt value = converter_.get_expr(*node);
+    if (value.is_code() || has_side_effect(value))
+      converter_.add_instruction(converter_.convert_expression_to_code(value));
+  }
 }
 
 exprt string_handler::handle_string_partition(
@@ -3723,7 +3806,7 @@ exprt string_handler::handle_string_isalnum(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     // Prefer the runtime operational model __python_str_isalnum when
     // available -- symex's CP folds the call on concrete arguments
@@ -3765,7 +3848,7 @@ exprt string_handler::handle_string_isupper(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     // Prefer the runtime operational model __python_str_isupper when
     // available -- symex's CP folds the call when concrete values flow
@@ -3808,7 +3891,7 @@ exprt string_handler::handle_string_isnumeric(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     log_debug(
       "python-string", "isnumeric() on non-constant receiver: nondet bool");

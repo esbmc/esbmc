@@ -1,0 +1,4 @@
+regression/esbmc/wchar_wcspbrk_wcsstr
+regression/esbmc/wchar_wcspbrk_wcsstr_fail
+regression/esbmc-cpp/cpp/cwchar_c_linkage
+regression/esbmc-cpp/cpp/cwchar_c_linkage_fail

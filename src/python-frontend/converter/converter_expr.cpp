@@ -92,8 +92,8 @@ static exprt build_runtime_list_len_expr(
   if (!is_pointer_type(base2->type))
     base2 = address_of2tc(base2->type, base2);
   expr2tc size_call = side_effect_function_call2tc(
-    migrate_type(size_type()), symbol_expr2tc(*size_func), {base2});
-  return migrate_expr_back(typecast2tc(migrate_type(int_type()), size_call));
+    size_type2(), symbol_expr2tc(*size_func), {base2});
+  return migrate_expr_back(typecast2tc(int_type2(), size_call));
 }
 
 /// Whether @p type is the list model behind at most two pointers.
@@ -1668,8 +1668,7 @@ std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
     base_expr, "count", result_type.components()[1].type());
   expr2tc count2;
   migrate_expr(count_member, count2);
-  exprt count_as_int =
-    migrate_expr_back(typecast2tc(migrate_type(int_type()), count2));
+  exprt count_as_int = migrate_expr_back(typecast2tc(int_type2(), count2));
 
   if (attr_name == "shape")
     return build_shape_tuple_expr(
@@ -3068,23 +3067,51 @@ exprt python_converter::get_class_name(const nlohmann::json &value)
      value["func"]["id"] == "type");
   if (!names_class)
     return nil_exprt();
+  const exprt caught = caught_class_name(value);
+  if (caught.is_not_nil())
+    return caught;
   const exprt cls = get_expr(value);
   const std::string name = cls.get_string("value");
   const nlohmann::json &body = (*ast_json)["body"];
-  // A class nested in Outer is hoisted as Outer__Inner, which is not its
-  // __name__.
-  const size_t outer_end = name.rfind("__");
-  const bool hoisted =
-    outer_end != std::string::npos && outer_end > 0 &&
-    !json_utils::find_class(body, name.substr(0, outer_end)).is_null();
   const bool spelled_as_written =
-    (!hoisted && !json_utils::find_class(body, name).is_null()) ||
+    (!is_hoisted_class(name) &&
+     !json_utils::find_class(body, name).is_null()) ||
     type_utils::is_type_identifier(name) ||
     type_utils::is_python_exceptions(name) || name == "NoneType";
   if (!is_class_object(cls) || !spelled_as_written)
     throw std::runtime_error(
       "__name__ of a class not known statically is not supported");
   return string_builder_->build_string_literal(name);
+}
+
+// A class nested in Outer is hoisted as Outer__Inner, which is not its
+// __name__.
+bool python_converter::is_hoisted_class(const std::string &name) const
+{
+  const size_t outer_end = name.rfind("__");
+  return outer_end != std::string::npos && outer_end > 0 &&
+         !json_utils::find_class((*ast_json)["body"], name.substr(0, outer_end))
+            .is_null();
+}
+
+// The __name__ of type(e) or e.__class__ in @p value, with e the variable of
+// an enclosing except clause, which may hold a subclass of the clause's class
+// (#13730). Nil for any other operand.
+exprt python_converter::caught_class_name(const nlohmann::json &value)
+{
+  const bool is_call = value["_type"] == "Call";
+  if (is_call && value["args"].size() != 1)
+    return nil_exprt();
+  const nlohmann::json &operand = is_call ? value["args"][0] : value["value"];
+  if (operand.value("_type", "") != "Name")
+    return nil_exprt();
+  return exception_handler_->caught_class_text(
+    get_expr(operand), [&](const std::string &name) {
+      if (is_hoisted_class(name))
+        throw std::runtime_error(
+          "__name__ of a class not known statically is not supported");
+      return name;
+    });
 }
 
 // A function value whose `__name__` get_function_name could not fold.
@@ -3913,7 +3940,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         expr2tc count2;
         migrate_expr(count_member, count2);
         exprt count_as_int =
-          migrate_expr_back(typecast2tc(migrate_type(int_type()), count2));
+          migrate_expr_back(typecast2tc(int_type2(), count2));
 
         exprt col_count = from_integer(num_cols, int_type());
         if (attr_name == "size")
@@ -4569,7 +4596,7 @@ static bool is_literal_range_counter(
   const auto int_literal = [](const nlohmann::json &node) {
     return node.value("_type", "") == "Constant" &&
            node["value"].is_number_integer() &&
-           stored_exactly(node, migrate_type(double_type()));
+           stored_exactly(node, double_type2());
   };
   if (value.value("_type", "") != "Name")
     return false;
@@ -4611,7 +4638,7 @@ bool python_converter::has_only_exact_int_bindings(
   const std::string &name) const
 {
   const auto bindings = scope_numeric_bindings(name, 0, true);
-  const type2tc type = migrate_type(double_type());
+  const type2tc type = double_type2();
   const auto is_int = [](const auto &binding) { return binding.kind == "int"; };
   return std::any_of(bindings.begin(), bindings.end(), is_int) &&
          std::all_of(
@@ -4645,7 +4672,7 @@ void python_converter::reject_inexact_number_join(
   {
     const bool is_int = binding.kind == "int";
     if (
-      (is_int && !stored_exactly(binding.value, migrate_type(double_type())) &&
+      (is_int && !stored_exactly(binding.value, double_type2()) &&
        !is_literal_range_counter(binding.value, body)) ||
       (!is_int && !is_double && !stored_exactly(binding.value, type)))
       throw std::runtime_error(

@@ -137,7 +137,7 @@ public:
    *  The feature of this class is that we maintain a pointer to the ex_state
    *  that owns this level2t, which is updated whenever this class gets copied.
    *  We also override some level2t methods, so that we can encode a node_id in
-   *  the names that are generated. (This is for --schedule).
+   *  the names that are generated.
    */
   class ex_state_level2t : public renaming::level2t
   {
@@ -221,7 +221,6 @@ public:
    *  Duplicate this execution state.
    *  This is just a vehicle for subclasses to get their hooks in when this
    *  class gets duplicated.
-   *  @see schedule_execution_statet
    *  @see dfs_execution_statet
    *  @return New, duplicated execution state
    */
@@ -403,8 +402,6 @@ public:
    *  @return True if the current state prohibits context switches.
    */
   bool check_if_ileaves_blocked();
-
-  void guard_by_interleaving(expr2tc &expr) const override;
 
   /** --partial-order: a loop or recursion past its bound, or a failed
    *  assumption, ends the thread with a HALT event, since the other threads,
@@ -1067,12 +1064,9 @@ public:
   /** Number of dynamic objects in this state. thread_local so parallel
    *  symex doesn't race on the counter. */
   static thread_local unsigned dynamic_counter;
-  /** Identifying number for this execution state. Used to distinguish runs
-   *  in --schedule mode. */
+  /** Identifying number for this execution state, encoded in the names
+   *  level 2 renaming generates. */
   unsigned int node_id;
-  /** --schedule only: the free guard symbol of this interleaving's node,
-   *  nil otherwise. */
-  expr2tc interleaving_guard;
   /** True if the guard on this interleaving becomes false.
    *  Means that there is no path from here on where any assertion may
    *  become satisfiable. */
@@ -1216,66 +1210,6 @@ public:
   dfs_execution_statet(const dfs_execution_statet &ref) = default;
   std::shared_ptr<execution_statet> clone() const override;
   ~dfs_execution_statet() override;
-};
-
-/**
- *  Execution state class for --schedule exploration.
- *  Provides additional storage for tracking the number of claims that have
- *  been made, doesn't delete the trace/equation on destruction.
- */
-
-class schedule_execution_statet : public execution_statet
-{
-public:
-  schedule_execution_statet(
-    const goto_functionst &goto_functions,
-    const namespacet &ns,
-    reachability_treet *art,
-    std::shared_ptr<symex_targett> _target,
-    contextt &context,
-    optionst &options,
-    unsigned int *ptotal_claims,
-    unsigned int *premaining_claims,
-    unsigned int *psimplified_claims,
-    unsigned int *ptruncations)
-    : execution_statet(
-        goto_functions,
-        ns,
-        art,
-        std::move(_target),
-        context,
-        std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this)),
-        options)
-  {
-    this->ptotal_claims = ptotal_claims;
-    this->premaining_claims = premaining_claims;
-    this->psimplified_claims = psimplified_claims;
-    this->ptruncations = ptruncations;
-    *ptotal_claims = 0;
-    *premaining_claims = 0;
-    *psimplified_claims = 0;
-    *ptruncations = 0;
-  };
-
-  schedule_execution_statet(const schedule_execution_statet &ref) = default;
-  std::shared_ptr<execution_statet> clone() const override;
-  ~schedule_execution_statet() override;
-  void claim(
-    const expr2tc &expr,
-    const std::string &msg,
-    bool user_assertion = false) override;
-  void note_bounded_loop_truncation() override
-  {
-    goto_symext::note_bounded_loop_truncation();
-    ++*ptruncations;
-  }
-
-  unsigned int *ptotal_claims;
-  unsigned int *premaining_claims;
-  unsigned int *psimplified_claims;
-  // Each --schedule path runs in its own execution state, so the count has to
-  // accumulate outside them like the claim counts do.
-  unsigned int *ptruncations;
 };
 
 #endif /* EXECUTION_STATE_H_ */

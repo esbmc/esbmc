@@ -1,0 +1,2 @@
+regression/esbmc-cpp/string/string_view_find
+regression/esbmc-cpp/string/string_view_find_fail

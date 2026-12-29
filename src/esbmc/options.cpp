@@ -24,7 +24,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Only check specific claims"},
     {"instruction",
      boost::program_options::value<int>()->value_name("nr"),
-     "Limit the number of instructions executed during symbolic execution"},
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"git-hash", NULL, "Show ESBMC version with git hash and exit"},
     {"version", NULL, "Show current ESBMC version and exit"},
     {"verbosity",
@@ -50,7 +50,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"ssa-symbol-table", NULL, "Show symbol table along with SSA"},
     {"ssa-guards", NULL, "Print guard expressions in SSA output"},
     {"ssa-sliced", NULL, "Print the sliced SSAs"},
-    {"ssa-no-location", NULL, "Omit location info from SSA output"},
+    {"ssa-no-location",
+     NULL,
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"smt-formula-only",
      NULL,
      "Only show SMT formula (not supported by all solvers)"},
@@ -186,7 +188,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Don't crash on unsupported extensions"},
     {"old-frontend",
      NULL,
-     "Parse source files using the old frontend (deprecated)"},
+     "Deprecated: always an error, since no frontend has an old version now"},
     {"funsigned-char", NULL, "Make \"char\" unsigned by default"},
     {"fms-extensions", NULL, "Enable microsoft C extensions"},
     {"argv-max-args",
@@ -772,11 +774,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Disable the vacuity probe (overrides default-on behavior)."}}},
   {"Concurrency and Scheduling",
-   {{"schedule",
-     NULL,
-     "Encode every interleaving in one formula; it grows exponentially with "
-     "--context-bound and gets no partial-order reduction"},
-    {"partial-order",
+   {{"partial-order",
      NULL,
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
@@ -819,7 +817,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Prune schedules with sleep sets; only fires where the search is "
      "exhaustive, so pair it with --no-por and no context bound. Ignored under "
-     "--schedule, --direct-interleavings, --interactive-ileaves and "
+     "--direct-interleavings, --interactive-ileaves and "
      "--data-races-check-only (experimental, off by default)"},
     {"cswitch-skip-readonly-globals",
      NULL,

@@ -408,6 +408,7 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void record_exception_unwind(goto_programt::instructiont &call);
+  void transfer_arguments(const expr2tc &code);
 
   //
   // Try-catch conversion
@@ -719,6 +720,12 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest,
     const std::string &bs_name);
+  bool do_operator_new_delete(
+    const std::string &base_name,
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest);
   void do_operator_new(
     const exprt &lhs,
     const exprt &function,

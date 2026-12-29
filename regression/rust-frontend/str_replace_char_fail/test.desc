@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: "\\u\{e9\}"\.replace\('\\u\{e9\}', "e"\)\.len\(\) != n$
+^VERIFICATION FAILED$

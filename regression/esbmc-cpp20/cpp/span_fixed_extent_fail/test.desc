@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++20 --unwind 5
+span: the size differs from the extent
+^VERIFICATION FAILED$

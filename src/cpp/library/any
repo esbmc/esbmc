@@ -11,14 +11,18 @@
 // Minimal C++17 <any> operational model.  Heap-allocates a copy of the
 // stored value and tags it with the standard typeid so any_cast<T>() can
 // gate access at runtime.  Per [any] in N4861/P0220.  Out of scope:
-// in_place_type construction, emplace, the small-object optimisation,
-// throwing bad_any_cast (the OM aborts via __ESBMC_assert instead).
+// construction from an initializer list and the small-object optimisation.
 
 namespace std
 {
 
-class bad_any_cast
+class bad_any_cast : public bad_cast
 {
+public:
+  const char *what() const noexcept override
+  {
+    return "bad any_cast";
+  }
 };
 
 class any
@@ -47,12 +51,16 @@ public:
       type>
   any(T &&v)
   {
-    using D = typename decay<T>::type;
-    __ptr_ = new D(std::forward<T>(v));
-    __type_name_ = __tag<D>();
-    __deleter_ = &__delete_for<D>;
-    __copier_ = &__copy_for<D>;
+    __hold<typename decay<T>::type>(std::forward<T>(v));
   }
+
+#  if __cplusplus >= 201703L
+  template <class T, class... Args>
+  explicit any(in_place_type_t<T>, Args &&...args)
+  {
+    __hold<typename decay<T>::type>(std::forward<Args>(args)...);
+  }
+#  endif
 
   any(const any &o)
   {
@@ -117,6 +125,15 @@ public:
     return *this;
   }
 
+  template <class T, class... Args>
+  typename decay<T>::type &emplace(Args &&...args)
+  {
+    using D = typename decay<T>::type;
+    reset();
+    __hold<D>(std::forward<Args>(args)...);
+    return *static_cast<D *>(__ptr_);
+  }
+
   void reset() noexcept
   {
     if (__ptr_)
@@ -167,6 +184,15 @@ public:
   }
 
 private:
+  template <class D, class... Args>
+  void __hold(Args &&...args)
+  {
+    __ptr_ = new D(std::forward<Args>(args)...);
+    __type_name_ = __tag<D>();
+    __deleter_ = &__delete_for<D>;
+    __copier_ = &__copy_for<D>;
+  }
+
   template <class T>
   static void __delete_for(void *p)
   {
@@ -184,13 +210,20 @@ inline void swap(any &a, any &b) noexcept
   a.swap(b);
 }
 
+#  if __cplusplus >= 201703L
+template <class T, class... Args>
+any make_any(Args &&...args)
+{
+  return any(in_place_type<T>, std::forward<Args>(args)...);
+}
+#  endif
+
 template <class T>
 T any_cast(const any &a)
 {
   using D = typename remove_cv<typename remove_reference<T>::type>::type;
-  __ESBMC_assert(
-    a.has_value() && any::template __tag<D>() == a.__type_name_,
-    "bad_any_cast");
+  if (!a.has_value() || any::template __tag<D>() != a.__type_name_)
+    throw bad_any_cast();
   return *static_cast<const D *>(a.__ptr_);
 }
 
@@ -198,9 +231,8 @@ template <class T>
 T any_cast(any &a)
 {
   using D = typename remove_cv<typename remove_reference<T>::type>::type;
-  __ESBMC_assert(
-    a.has_value() && any::template __tag<D>() == a.__type_name_,
-    "bad_any_cast");
+  if (!a.has_value() || any::template __tag<D>() != a.__type_name_)
+    throw bad_any_cast();
   return *static_cast<D *>(a.__ptr_);
 }
 
@@ -208,9 +240,8 @@ template <class T>
 T any_cast(any &&a)
 {
   using D = typename remove_cv<typename remove_reference<T>::type>::type;
-  __ESBMC_assert(
-    a.has_value() && any::template __tag<D>() == a.__type_name_,
-    "bad_any_cast");
+  if (!a.has_value() || any::template __tag<D>() != a.__type_name_)
+    throw bad_any_cast();
   return std::move(*static_cast<D *>(a.__ptr_));
 }
 

@@ -43,9 +43,6 @@ struct __leaf
   }
 };
 
-template <std::size_t N>
-using __index = std::integral_constant<std::size_t, N>;
-
 template <std::size_t I, typename T>
 constexpr T &__value(__leaf<I, T> &leaf) noexcept
 {
@@ -130,7 +127,7 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
     b = temp;
   }
 
-#if __cplusplus >= 201402L
+#  if __cplusplus >= 201402L
   template <typename... U>
   constexpr bool
   __equal(const __storage<__indices<std::size_t, I...>, U...> &other) const
@@ -168,15 +165,43 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
       return less = true;
     return static_cast<bool>(b < a);
   }
-#else
+
+#    if __cplusplus >= 202002L
+  template <typename... U>
+  constexpr auto
+  __compare(const __storage<__indices<std::size_t, I...>, U...> &other) const
+  {
+    common_comparison_category_t<__synth_three_way_result<Types, U>...> result =
+      strong_ordering::equal;
+    const int order[] = {
+      (__compare_leaf(
+         static_cast<const __leaf<I, Types> &>(*this).__elem,
+         static_cast<const __leaf<I, U> &>(other).__elem,
+         result),
+       0)...};
+    (void)order;
+    return result;
+  }
+
+  template <typename Category, typename T, typename U>
+  static constexpr void __compare_leaf(T &a, U &b, Category &result)
+  {
+    if (result == 0)
+      result = std::__synth_three_way(a, b);
+  }
+#    endif
+#  else
   // A C++11 constant expression cannot assign to a local ([expr.const]/2), so
   // the comparisons recurse on the index there.
-  template <std::size_t N, typename Other>
+  template <std::size_t Pos>
+  using __index = std::integral_constant<std::size_t, Pos>;
+
+  template <std::size_t Pos, typename Other>
   static constexpr bool
-  __equal_from(const __storage &a, const Other &b, __index<N>)
+  __equal_from(const __storage &a, const Other &b, __index<Pos>)
   {
-    return static_cast<bool>(__value<N>(a) == __value<N>(b)) &&
-           __equal_from(a, b, __index<N + 1>{});
+    return static_cast<bool>(__value<Pos>(a) == __value<Pos>(b)) &&
+           __equal_from(a, b, __index<Pos + 1>{});
   }
 
   template <typename Other>
@@ -186,8 +211,9 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
     return true;
   }
 
-  template <typename Other>
-  constexpr bool __equal(const Other &other) const
+  template <typename... U>
+  constexpr bool
+  __equal(const __storage<__indices<std::size_t, I...>, U...> &other) const
   {
     return __equal_from(*this, other, __index<0>{});
   }
@@ -199,13 +225,13 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
     return static_cast<bool>(a < b);
   }
 
-  template <std::size_t N, typename Other>
+  template <std::size_t Pos, typename Other>
   static constexpr bool
-  __less_from(const __storage &a, const Other &b, __index<N>)
+  __less_from(const __storage &a, const Other &b, __index<Pos>)
   {
-    return __less_leaf(__value<N>(a), __value<N>(b)) ||
-           (!__less_leaf(__value<N>(b), __value<N>(a)) &&
-            __less_from(a, b, __index<N + 1>{}));
+    return __less_leaf(__value<Pos>(a), __value<Pos>(b)) ||
+           (!__less_leaf(__value<Pos>(b), __value<Pos>(a)) &&
+            __less_from(a, b, __index<Pos + 1>{}));
   }
 
   template <typename Other>
@@ -215,12 +241,13 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
     return false;
   }
 
-  template <typename Other>
-  constexpr bool __less(const Other &other) const
+  template <typename... U>
+  constexpr bool
+  __less(const __storage<__indices<std::size_t, I...>, U...> &other) const
   {
     return __less_from(*this, other, __index<0>{});
   }
-#endif
+#  endif
 };
 
 template <typename... Types>
@@ -398,6 +425,48 @@ get(const tuple<Types...> &&t) noexcept
     __tuple_detail::__value<I>(t));
 }
 
+#  if __cplusplus >= 201402L
+// The position of T in Types, which has to be there exactly once.
+template <class T, class... Types>
+constexpr std::size_t __tuple_index()
+{
+  constexpr bool same[] = {std::is_same<T, Types>::value...};
+  std::size_t index = sizeof...(Types);
+  for (std::size_t i = 0; i < sizeof...(Types); ++i)
+    if (same[i])
+    {
+      if (index != sizeof...(Types))
+        return sizeof...(Types);
+      index = i;
+    }
+  return index;
+}
+
+template <class T, class... Types>
+constexpr T &get(tuple<Types...> &t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(t);
+}
+
+template <class T, class... Types>
+constexpr const T &get(const tuple<Types...> &t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(t);
+}
+
+template <class T, class... Types>
+constexpr T &&get(tuple<Types...> &&t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(std::move(t));
+}
+#  endif
+
+template <typename... Types>
+void swap(tuple<Types...> &a, tuple<Types...> &b)
+{
+  a.swap(b);
+}
+
 // operator==
 template <typename... T1, typename... T2>
 constexpr bool operator==(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
@@ -454,6 +523,24 @@ constexpr bool operator>=(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
   return !(lhs < rhs);
 }
 
+#  if __cplusplus >= 202002L
+constexpr strong_ordering operator<=>(const tuple<> &, const tuple<> &)
+{
+  return strong_ordering::equal;
+}
+
+template <typename T1, typename... Ts1, typename T2, typename... Ts2>
+constexpr common_comparison_category_t<
+  __synth_three_way_result<T1, T2>,
+  __synth_three_way_result<Ts1, Ts2>...>
+operator<=>(const tuple<T1, Ts1...> &lhs, const tuple<T2, Ts2...> &rhs)
+{
+  return static_cast<const __tuple_detail::__storage_for<T1, Ts1...> &>(lhs)
+    .__compare(
+      static_cast<const __tuple_detail::__storage_for<T2, Ts2...> &>(rhs));
+}
+#  endif
+
 template <class T>
 struct unwrap_refwrapper
 {
@@ -487,6 +574,12 @@ constexpr tuple<Types &...> tie(Types &...args) noexcept
   return tuple<Types &...>(args...);
 }
 
+template <class... Types>
+constexpr tuple<Types &&...> forward_as_tuple(Types &&...args) noexcept
+{
+  return tuple<Types &&...>(std::forward<Types>(args)...);
+}
+
 // Placeholder for std::tie: assigning to it discards the value. The operator=
 // is const so it works on the const object referenced by the tie'd tuple.
 struct __ignore_type
@@ -518,6 +611,67 @@ constexpr T make_from_tuple_impl(Tuple &&t, std::index_sequence<I...>)
   return T(std::get<I>(std::forward<Tuple>(t))...);
 }
 } // namespace __apply_detail
+
+// tuple_cat builds the result in one step: each element is read straight from
+// the argument that holds it.
+namespace __tuple_cat_detail
+{
+template <class Tuple>
+using plain = std::remove_cv_t<std::remove_reference_t<Tuple>>;
+
+struct position
+{
+  std::size_t argument;
+  std::size_t element;
+};
+
+// Where the I-th element of the result comes from.
+template <std::size_t I, class... Tuples>
+constexpr position locate()
+{
+  constexpr std::size_t sizes[] = {std::tuple_size<plain<Tuples>>::value...};
+  position p{0, I};
+  for (std::size_t size : sizes)
+  {
+    if (p.element < size)
+      break;
+    p.element -= size;
+    ++p.argument;
+  }
+  return p;
+}
+
+// A loop, because clang limits a fold expression to 256 operands.
+template <class... Tuples>
+constexpr std::size_t size()
+{
+  constexpr std::size_t sizes[] = {0, std::tuple_size<plain<Tuples>>::value...};
+  std::size_t total = 0;
+  for (std::size_t n : sizes)
+    total += n;
+  return total;
+}
+
+template <class... Tuples, std::size_t... I>
+constexpr auto cat(tuple<Tuples &&...> &&args, std::index_sequence<I...>)
+{
+  return tuple<std::tuple_element_t<
+    locate<I, Tuples...>().element,
+    std::tuple_element_t<
+      locate<I, Tuples...>().argument,
+      tuple<plain<Tuples>...>>>...>(
+    std::get<locate<I, Tuples...>().element>(
+      std::get<locate<I, Tuples...>().argument>(std::move(args)))...);
+}
+} // namespace __tuple_cat_detail
+
+template <class... Tuples>
+constexpr auto tuple_cat(Tuples &&...tuples)
+{
+  return __tuple_cat_detail::cat<Tuples...>(
+    std::forward_as_tuple(std::forward<Tuples>(tuples)...),
+    std::make_index_sequence<__tuple_cat_detail::size<Tuples...>()>{});
+}
 
 template <class F, class Tuple>
 constexpr decltype(auto) apply(F &&f, Tuple &&t)

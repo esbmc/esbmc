@@ -1180,18 +1180,6 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
-/// Whether a function under \p node declares \p name global or nonlocal.
-static bool declares_outer(const nlohmann::json &node, const std::string &name)
-{
-  const std::string kind = node.is_object() ? node.value("_type", "") : "";
-  if (kind == "Global" || kind == "Nonlocal")
-    return json_utils::binds_by_field(node, kind, name) != 0;
-  return node.is_structured() &&
-         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
-           return declares_outer(c, name);
-         });
-}
-
 /// How often \p body binds \p name in its own scope in a statement that ends at
 /// \p line or later, a loop counting twice since it may bind it again.
 static size_t
@@ -1211,6 +1199,50 @@ bindings_from(const nlohmann::json &body, const std::string &name, int line)
   return bindings;
 }
 
+/// Whether a function under \p node reads the \p name of the scope around it.
+static bool
+read_in_function(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (
+    (kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "Lambda") &&
+    !json_utils::count_name_bindings(node["args"], name) &&
+    !(node["body"].is_array() && bindings_from(node["body"], name, 0)) &&
+    json_utils::count_name_nodes(node, name))
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+           return read_in_function(c, name);
+         });
+}
+
+/// The statements of the scope of the variable \p symbol.
+const nlohmann::json &
+python_converter::scope_statements(const symbolt &symbol) const
+{
+  return symbol.file_local && enclosing_function_node_
+           ? (*enclosing_function_node_)["body"]
+           : (*ast_json)["body"];
+}
+
+/// Whether the literal last converted for \p symbol may not be what a read
+/// finds: a function rebinds it through global or nonlocal, or reads it while
+/// its own scope binds it more than once.
+bool python_converter::rebound_across_scopes(const symbolt &symbol)
+{
+  const auto [it, added] =
+    rebound_across_scopes_.emplace(symbol.id.as_string(), false);
+  if (added)
+  {
+    const nlohmann::json &body = scope_statements(symbol);
+    const std::string name = symbol.name.as_string();
+    it->second =
+      json_utils::rebinds_outer(body, name) ||
+      (bindings_from(body, name, 0) > 1 && read_in_function(body, name));
+  }
+  return it->second;
+}
+
 /// Whether each binding of \p name in the scope of \p node, or in a function
 /// that declares it global or nonlocal, assigns a literal of \p type, or a
 /// choice between two. Another value may retype the variable, and a copy of
@@ -1228,7 +1260,8 @@ bool python_converter::binds_only_literals(
   if (!node.is_object())
     return in_children(node);
   if (node.contains("name") && node.contains("body"))
-    return !declares_outer(node["body"], name) || in_children(node["body"]);
+    return !json_utils::count_outer_declarations(node["body"], name) ||
+           in_children(node["body"]);
   const std::string kind = node.value("_type", "");
   if (kind == "Global" || kind == "Nonlocal")
     return true;
@@ -1265,7 +1298,7 @@ bool python_converter::may_be_rebound(
     local ? (*enclosing_function_node_)["body"] : (*ast_json)["body"];
   // A function may run between any two of the module's bindings.
   const bool any_order = !local && enclosing_function_node_;
-  return (declares_outer(body, name) ||
+  return (json_utils::count_outer_declarations(body, name) ||
           bindings_from(body, name, any_order ? 0 : line) > any_order) &&
          binds_only_literals(body, name, arg.type());
 }

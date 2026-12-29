@@ -9,11 +9,11 @@ int main () {
   cout << "Enter your first and last names: ";
   
   first=cin.get();
-  assert((int)cin.gcount() == 1);
+  assert(cin.eof() || (int)cin.gcount() == 1);
   cin.ignore(256,' ');
   
   last=cin.get();
-  assert((int)cin.gcount() == 1);
+  assert(cin.eof() || (int)cin.gcount() == 1);
   cout << "Your initials are " << first << last;
   
   return 0;

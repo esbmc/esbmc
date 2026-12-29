@@ -45,6 +45,29 @@ using ::system;
 using ::wcstombs;
 using ::wctomb;
 
+/* [cstdlib.syn]: with ::abs alone, std::abs of any other type is converted to
+ * int. <cmath> takes these from here. */
+inline long abs(long num)
+{
+  return ::labs(num);
+}
+inline long long abs(long long num)
+{
+  return ::llabs(num);
+}
+inline float abs(float num)
+{
+  return __builtin_fabsf(num);
+}
+inline double abs(double num)
+{
+  return __builtin_fabs(num);
+}
+inline long double abs(long double num)
+{
+  return __builtin_fabsl(num);
+}
+
 using ::div_t;
 using ::ldiv_t;
 using ::lldiv_t;
