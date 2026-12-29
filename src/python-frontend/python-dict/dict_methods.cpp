@@ -1365,6 +1365,61 @@ exprt python_dict_handler::handle_dict_fromkeys(const nlohmann::json &call_node)
   return build_symbol(dict_sym);
 }
 
+/// dict() / dict(a=1, b=2, ...): no positional iterable, build the dict from
+/// the keyword arguments (an empty dict when there are none). Each keyword
+/// name becomes a string-constant key. `dict(**other)` carries a null keyword
+/// arg and is not modelled -- bail so it is not silently mis-lowered.
+exprt python_dict_handler::build_dict_from_keywords(
+  const nlohmann::json &call_node)
+{
+  nlohmann::json keys = nlohmann::json::array();
+  nlohmann::json values = nlohmann::json::array();
+  if (call_node.contains("keywords") && call_node["keywords"].is_array())
+  {
+    for (const auto &kw : call_node["keywords"])
+    {
+      if (!kw.contains("arg") || !kw["arg"].is_string())
+        return nil_exprt();
+      nlohmann::json key_node;
+      key_node["_type"] = "Constant";
+      key_node["value"] = kw["arg"];
+      json_utils::copy_location(call_node, key_node);
+      keys.push_back(std::move(key_node));
+      values.push_back(kw["value"]);
+    }
+  }
+  nlohmann::json synthetic_dict = call_node;
+  synthetic_dict.erase("args");
+  synthetic_dict.erase("func");
+  synthetic_dict.erase("keywords");
+  synthetic_dict["_type"] = "Dict";
+  synthetic_dict["keys"] = std::move(keys);
+  synthetic_dict["values"] = std::move(values);
+  return get_dict_literal(synthetic_dict);
+}
+
+/// dict(source, a=1, ...): a new dict with the pairs of the source, in which
+/// the keywords are then set.
+exprt python_dict_handler::build_dict_with_keywords(
+  const nlohmann::json &call_node)
+{
+  nlohmann::json base = call_node;
+  base["keywords"] = nlohmann::json::array();
+  exprt dict = handle_dict_constructor(base);
+  if (dict.is_nil())
+  {
+    const exprt source =
+      bind_dict_source(converter_.get_expr(call_node["args"][0]), call_node);
+    if (!is_dict_type(source.type()))
+      throw std::runtime_error(
+        "dict() with keyword arguments needs a dict or a list of pairs");
+    base["args"] = nlohmann::json::array();
+    dict = handle_dict_copy(source, base);
+  }
+  apply_keyword_arguments(dict, call_node);
+  return dict;
+}
+
 exprt python_dict_handler::handle_dict_constructor(
   const nlohmann::json &call_node)
 {
@@ -1372,37 +1427,10 @@ exprt python_dict_handler::handle_dict_constructor(
     return nil_exprt();
   const auto &args = call_node["args"];
 
-  // dict() / dict(a=1, b=2, ...): no positional iterable, build the dict from
-  // the keyword arguments (an empty dict when there are none). Each keyword
-  // name becomes a string-constant key. `dict(**other)` carries a null keyword
-  // arg and is not modelled — bail so it is not silently mis-lowered.
   if (args.empty())
-  {
-    nlohmann::json keys = nlohmann::json::array();
-    nlohmann::json values = nlohmann::json::array();
-    if (call_node.contains("keywords") && call_node["keywords"].is_array())
-    {
-      for (const auto &kw : call_node["keywords"])
-      {
-        if (!kw.contains("arg") || !kw["arg"].is_string())
-          return nil_exprt();
-        nlohmann::json key_node;
-        key_node["_type"] = "Constant";
-        key_node["value"] = kw["arg"];
-        json_utils::copy_location(call_node, key_node);
-        keys.push_back(std::move(key_node));
-        values.push_back(kw["value"]);
-      }
-    }
-    nlohmann::json synthetic_dict = call_node;
-    synthetic_dict.erase("args");
-    synthetic_dict.erase("func");
-    synthetic_dict.erase("keywords");
-    synthetic_dict["_type"] = "Dict";
-    synthetic_dict["keys"] = std::move(keys);
-    synthetic_dict["values"] = std::move(values);
-    return get_dict_literal(synthetic_dict);
-  }
+    return build_dict_from_keywords(call_node);
+  if (args.size() == 1 && !call_node["keywords"].empty())
+    return build_dict_with_keywords(call_node);
 
   if (args.size() != 1)
     return nil_exprt();
@@ -1471,6 +1499,38 @@ exprt python_dict_handler::handle_dict_constructor(
   return get_dict_literal(synthetic_dict);
 }
 
+/// Apply each keyword argument as dict[name] = value. Runs after the optional
+/// positional source so `d.update(other, k=v)` matches CPython's order.
+/// `update(**other)` carries a null keyword arg and is not modelled.
+void python_dict_handler::apply_keyword_arguments(
+  const exprt &dict_expr,
+  const nlohmann::json &call_node)
+{
+  if (!call_node.contains("keywords") || !call_node["keywords"].is_array())
+    return;
+  for (const auto &kw : call_node["keywords"])
+  {
+    if (!kw.contains("arg") || !kw["arg"].is_string())
+      throw std::runtime_error(
+        "a ** argument of dict() or dict.update() is not supported in ESBMC "
+        "model");
+    nlohmann::json key_node;
+    key_node["_type"] = "Constant";
+    key_node["value"] = kw["arg"];
+    json_utils::copy_location(call_node, key_node);
+    exprt value_expr = converter_.get_expr(kw["value"]);
+    code_blockt pair_block;
+    handle_dict_subscript_assign(
+      dict_expr,
+      get_key_expr(key_node),
+      value_expr,
+      converter_.get_location_from_decl(call_node),
+      key_node,
+      pair_block);
+    converter_.add_instruction(pair_block);
+  }
+}
+
 exprt python_dict_handler::handle_dict_update(
   const exprt &dict_expr,
   const nlohmann::json &call_node)
@@ -1482,38 +1542,10 @@ exprt python_dict_handler::handle_dict_update(
   if (args.size() > 1)
     throw std::runtime_error("update() takes at most one positional argument");
 
-  // Apply each keyword argument as dict[name] = value. Runs after the optional
-  // positional source so `d.update(other, k=v)` matches CPython's order.
-  // `update(**other)` carries a null keyword arg and is not modelled.
-  auto apply_keyword_args = [&]() {
-    if (!call_node.contains("keywords") || !call_node["keywords"].is_array())
-      return;
-    for (const auto &kw : call_node["keywords"])
-    {
-      if (!kw.contains("arg") || !kw["arg"].is_string())
-        throw std::runtime_error(
-          "dict.update(**other) is not supported in ESBMC model");
-      nlohmann::json key_node;
-      key_node["_type"] = "Constant";
-      key_node["value"] = kw["arg"];
-      json_utils::copy_location(call_node, key_node);
-      exprt value_expr = converter_.get_expr(kw["value"]);
-      code_blockt pair_block;
-      handle_dict_subscript_assign(
-        dict_expr,
-        get_key_expr(key_node),
-        value_expr,
-        converter_.get_location_from_decl(call_node),
-        key_node,
-        pair_block);
-      converter_.add_instruction(pair_block);
-    }
-  };
-
   // dict.update(k=v, ...): no positional source, keyword pairs only.
   if (args.empty())
   {
-    apply_keyword_args();
+    apply_keyword_arguments(dict_expr, call_node);
     return nil_exprt();
   }
 
@@ -1539,7 +1571,7 @@ exprt python_dict_handler::handle_dict_update(
       converter_.add_instruction(pair_block);
     }
 
-    apply_keyword_args();
+    apply_keyword_arguments(dict_expr, call_node);
     return nil_exprt();
   }
 
@@ -1548,7 +1580,7 @@ exprt python_dict_handler::handle_dict_update(
     throw std::runtime_error("update() argument must be a dict in ESBMC model");
 
   copy_dict_entries(dict_expr, other_dict, call_node);
-  apply_keyword_args();
+  apply_keyword_arguments(dict_expr, call_node);
   return nil_exprt();
 }
 
