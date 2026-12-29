@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^  FAILED .* line +8 +assertion
+^VERIFICATION FAILED$
