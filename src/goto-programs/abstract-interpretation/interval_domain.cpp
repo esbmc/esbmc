@@ -1004,6 +1004,8 @@ void interval_domaint::transform(
   if (
     skip_inductive_step_instructions && instruction.inductive_step_instruction)
     return;
+  if (contains_printf(instruction))
+    havoc_through_pointer(&ai);
   switch (instruction.type)
   {
   case DECL:
