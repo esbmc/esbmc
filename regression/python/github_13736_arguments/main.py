@@ -15,5 +15,8 @@ except TypeError:
 assert raised == 3
 
 assert pair[0] == 1 and pair[-1] == 2
+assert pair[True] == 2 and pair[False] == 1
+last = pair[0] == 1
+assert pair[last] == 2
 assert isinstance(5, int) and not isinstance(5, (str, float))
 assert "abc".replace("a", "x") == "xbc"

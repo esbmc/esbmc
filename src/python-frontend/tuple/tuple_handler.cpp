@@ -468,6 +468,11 @@ exprt tuple_handler::tuple_index(const nlohmann::json &node)
   const bool is_none = type_utils::is_none_type(index.type());
   const bool is_float =
     is_floatbv_type(python_expr::scalar_probe_type(index.type()));
+  // A bool is an int, but its bit is not one that the callers read.
+  if (index.is_true() || index.is_false())
+    return from_integer(index.is_true() ? 1 : 0, long_long_int_type());
+  if (index.type().is_bool())
+    return python_expr::build_typecast(index, long_long_int_type());
   if (
     !converter_.can_emit_operand_statement() ||
     (!is_none && !is_float && (kind.empty() || kind == "numeric")))
