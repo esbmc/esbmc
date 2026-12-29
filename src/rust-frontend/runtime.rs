@@ -99,7 +99,7 @@ pub mod format {
         /// Writes the last `count` of `digits`, one piece.
         fn write_digits(&mut self, digits: &[u8], count: usize);
         /// Writes the first `count` bytes of `text`, one piece. The length of `text`
-        /// bounds the loop.
+        /// bounds the loop, except in the fields of `{:#?}`.
         fn write_prefix(&mut self, text: &[u8], count: usize);
     }
     /// The buffer of a user's `String`, for `write!`. It has to grow when and as much as
@@ -1307,6 +1307,14 @@ pub mod format {
         }
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
+    }
+    /// The check in core's `Argument::from_usize`, for a width or precision that a `print!`
+    /// takes from an argument.
+    #[inline]
+    pub fn check_count(count: &usize) {
+        if *count > usize::from(u16::MAX) {
+            panic!("Formatting argument out of range");
+        }
     }
     /// The end of a `print!`, whose output is not modelled.
     #[inline]
