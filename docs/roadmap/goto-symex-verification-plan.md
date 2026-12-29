@@ -379,7 +379,7 @@ MPOR bookkeeping (`thread_last_reads`/`writes`, `dependency_chain`),
 `dynamic_memory` list, `add_memory_leak_checks`.
 
 **C12. Pointer handling** — `symex_dereference_statet` (`dereference_failure`,
-`get_value_set`, `has_failed_symbol`, `is_live_variable`, `rename`),
+`get_value_set`, `is_live_variable`, `rename`),
 `goto_symext::dereference`.
 
 **C13. Symmetry reduction** — `symex_symmetry.cpp` (thread symmetry over the

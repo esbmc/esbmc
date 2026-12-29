@@ -677,8 +677,8 @@ void bmct::generate_smt_from_equation(
 
   fine_timet encode_start = current_time();
   eq.convert(smt_conv);
-  if (smt_conv.abstracted_nonlinear())
-    abstracted_nonlinear = true;
+  if (smt_conv.abstracted_division())
+    abstracted_division = true;
   fine_timet encode_stop = current_time();
   log_status(
     "Encoding to solver time: {}s", time2string(encode_stop - encode_start));

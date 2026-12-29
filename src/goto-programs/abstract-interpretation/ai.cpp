@@ -563,4 +563,19 @@ void ai_baset::sequential_fixedpoint(
 
   if (f_it != goto_functions.function_map.end())
     fixedpoint(f_it->second.body, goto_functions, ns);
+
+  // A call inside a call cycle may have read the exit state of its callee
+  // before it settled, and visit() only repeats the calls of one body. Repeat
+  // every reached edge until no state changes.
+  for (bool changed = !call_cycle.empty(); changed;)
+  {
+    changed = false;
+    forall_goto_functions (it, goto_functions)
+      forall_goto_program_instructions (l, it->second.body)
+        if (!get_state(l).is_bottom())
+        {
+          working_sett successors;
+          changed |= visit(l, successors, it->second.body, goto_functions, ns);
+        }
+  }
 }
