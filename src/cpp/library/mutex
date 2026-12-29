@@ -312,19 +312,19 @@ public:
   scoped_lock &operator=(const scoped_lock &) = delete;
 };
 
-template <class M>
-class scoped_lock<M>
+template <class _Mp>
+class scoped_lock<_Mp>
 {
-  M &__m;
+  _Mp &__m;
 
 public:
-  typedef M mutex_type;
+  typedef _Mp mutex_type;
 
-  explicit scoped_lock(M &m) : __m(m)
+  explicit scoped_lock(_Mp &m) : __m(m)
   {
     __m.lock();
   }
-  explicit scoped_lock(adopt_lock_t, M &m) : __m(m)
+  explicit scoped_lock(adopt_lock_t, _Mp &m) : __m(m)
   {
   }
   scoped_lock(const scoped_lock &) = delete;
