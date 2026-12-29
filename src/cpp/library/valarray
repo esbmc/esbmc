@@ -302,6 +302,7 @@ public:
   // Destructor
   ~valarray()
   {
+    delete[] _data;
   }
 
   // Unary operators
