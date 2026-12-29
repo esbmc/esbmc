@@ -1,2 +1,3 @@
 regression/python/tuple_call_compare_empty
 regression/python/tuple_call_compare_empty_fail
+regression/python/tuple_slice_symbolic_lower
