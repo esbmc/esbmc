@@ -142,7 +142,8 @@ bool cse_domaint::merge(
     return true;
   }
 
-  if (!(to->is_target() || from->is_function_call()))
+  // Every RETURN reaches END_FUNCTION, which is not marked as a target.
+  if (!(to->is_target() || to->is_end_function() || from->is_function_call()))
   {
     bool changed = available_expressions != b.available_expressions;
     available_expressions = b.available_expressions;
