@@ -4828,6 +4828,8 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for Uses {
 }
 fn count_uses(body: &Body<'_>) -> Uses {
     let mut uses = Uses(vec![0; body.local_decls.len()]);
+    // The caller assigns the arguments.
+    uses.0[1..=body.arg_count].fill(1);
     rustc_middle::mir::visit::Visitor::visit_body(&mut uses, body);
     uses
 }

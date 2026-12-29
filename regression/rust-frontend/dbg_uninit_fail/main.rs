@@ -5,7 +5,7 @@ fn main() {
     let mut byte = MaybeUninit::<u8>::uninit();
     let ptr = byte.as_mut_ptr();
     let _ = n;
-    // SAFETY: the byte is written.
+    // The byte is not written: this read is undefined behaviour.
     let value: &u8 = unsafe { &*ptr };
     dbg!(value);
 }

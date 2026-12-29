@@ -97,6 +97,11 @@ PROPERTY = re.compile(
 PRINT = re.compile(r"\b(?:e?print(?:ln)?|dbg)!")
 # Enough for the formatting loops of the fixtures that print.
 KANI_PRINT_UNWIND = 20
+# Kani replaces `eprintln!` but not `dbg!`, whose write to stderr it does not support. Unlike
+# std's, this one prints each value before it evaluates the next.
+KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
+            "($v:expr) => { match $v { v => { eprintln!(\"{:#?}\", &&v); v } } }; "
+            "($($v:expr),+) => { ($(dbg!($v)),+,) }; } ")
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
     "slice_concat_str_pass": 6,
@@ -770,6 +775,8 @@ class Fixture:
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
+        if "dbg!" in text:
+            text = KANI_DBG + text
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
         proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *flags],
