@@ -1,5 +1,5 @@
 CORE
 main.cpp
 --unwind 8
-uncaught exception: std::out_of_range
+uncaught exception: (class )?std::out_of_range
 ^VERIFICATION FAILED$
