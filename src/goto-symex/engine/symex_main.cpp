@@ -1651,9 +1651,9 @@ std::vector<expr2tc> slot_indices(
   const BigInt &ptr_bytes)
 {
   const BigInt step = ptr_bytes / lay.elem_bytes;
-  std::vector<expr2tc> indices;
   if (lay.total_bytes)
   {
+    std::vector<expr2tc> indices;
     for (BigInt off(0); off + ptr_bytes <= *lay.total_bytes; off += ptr_bytes)
       indices.push_back(gen_ulong((off / lay.elem_bytes).to_uint64()));
     return indices;
