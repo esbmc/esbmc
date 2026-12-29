@@ -34,6 +34,8 @@ OutputIterator adjacent_difference(
   InputIterator last,
   OutputIterator result)
 {
+  if (first == last)
+    return result;
   typename iterator_traits<InputIterator>::value_type val, prev;
   *result++ = prev = *first++;
   while (first != last)
@@ -52,6 +54,8 @@ OutputIterator adjacent_difference(
   OutputIterator result,
   BinaryOperation binary_op)
 {
+  if (first == last)
+    return result;
   typename iterator_traits<InputIterator>::value_type val, prev;
   *result++ = prev = *first++;
   while (first != last)
@@ -98,6 +102,8 @@ template <class InputIterator, class OutputIterator>
 OutputIterator
 partial_sum(InputIterator first, InputIterator last, OutputIterator result)
 {
+  if (first == last)
+    return result;
   typename iterator_traits<InputIterator>::value_type val;
   *result++ = val = *first++;
   while (first != last)
@@ -112,6 +118,8 @@ OutputIterator partial_sum(
   OutputIterator result,
   BinaryOperation binary_op)
 {
+  if (first == last)
+    return result;
   typename iterator_traits<InputIterator>::value_type val;
   *result++ = val = *first++;
   while (first != last)
