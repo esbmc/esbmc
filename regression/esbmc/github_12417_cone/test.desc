@@ -1,0 +1,4 @@
+THOROUGH
+main.c
+--unwind 2 --no-unwinding-assertions --context-bound 2 -Wno-error=implicit-function-declaration --smt-symex-guard
+^VERIFICATION SUCCESSFUL$

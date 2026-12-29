@@ -1,5 +1,5 @@
-#include <util/c_types.h>
-#include <util/mp_arith.h>
+#include <util/lang/c_types.h>
+#include <util/arith/mp_arith.h>
 #include <cvc_conv.h>
 
 #define new_ast new_solver_ast<cvc_smt_ast>
@@ -45,11 +45,11 @@ smt_resultt cvc_convt::dec_solve()
   return P_UNSATISFIABLE;
 }
 
-bool cvc_convt::get_bool(smt_astt a)
+tvt cvc_convt::get_bool(smt_astt a)
 {
   auto const *ca = to_solver_smt_ast<cvc_smt_ast>(a);
   CVC4::Expr e = smt.getValue(ca->a);
-  return e.getConst<bool>();
+  return tvt(e.getConst<bool>());
 }
 
 ieee_floatt cvc_convt::get_fpbv(smt_astt a)
@@ -94,10 +94,9 @@ expr2tc cvc_convt::get_array_elem(
   auto const *carray = to_solver_smt_ast<cvc_smt_ast>(array);
   size_t orig_w = array->sort->get_domain_width();
 
-  smt_astt tmpast = mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
-  auto const *tmpa = to_solver_smt_ast<cvc_smt_ast>(tmpast);
-  CVC4::Expr e = em.mkExpr(CVC4::kind::SELECT, carray->a, tmpa->a);
-  delete tmpast;
+  auto const *idx = to_solver_smt_ast<cvc_smt_ast>(
+    mk_smt_bv(BigInt(index), mk_bv_sort(orig_w)));
+  CVC4::Expr e = em.mkExpr(CVC4::kind::SELECT, carray->a, idx->a);
 
   return get_by_ast(subtype, new_ast(e, convert_sort(subtype)));
 }
@@ -446,6 +445,16 @@ smt_astt cvc_convt::mk_smt_fpbv_div(smt_astt lhs, smt_astt rhs, smt_astt rm)
     lhs->sort);
 }
 
+smt_astt cvc_convt::mk_smt_fpbv_rem(smt_astt lhs, smt_astt rhs)
+{
+  return new_ast(
+    em.mkExpr(
+      CVC4::kind::FLOATINGPOINT_REM,
+      to_solver_smt_ast<cvc_smt_ast>(lhs)->a,
+      to_solver_smt_ast<cvc_smt_ast>(rhs)->a),
+    lhs->sort);
+}
+
 smt_astt cvc_convt::mk_smt_nearbyint_from_float(smt_astt from, smt_astt rm)
 {
   return new_ast(
@@ -580,7 +589,7 @@ smt_astt cvc_convt::mk_smt_fpbv_neg(smt_astt op)
     op->sort);
 }
 
-void cvc_convt::assert_ast(smt_astt a)
+void cvc_convt::assert_ast_in_solver(smt_astt a)
 {
   auto const *ca = to_solver_smt_ast<cvc_smt_ast>(a);
   smt.assertFormula(ca->a);
@@ -1009,8 +1018,9 @@ smt_astt cvc_convt::mk_smt_fpbv(const ieee_floatt &thereal)
   smt_str += integer2binary(sig, thereal.spec.f);
 
   return new_ast(
-    em.mkConst(CVC4::FloatingPoint(
-      s->get_exponent_width(), s->get_significand_width(), smt_str)),
+    em.mkConst(
+      CVC4::FloatingPoint(
+        s->get_exponent_width(), s->get_significand_width(), smt_str)),
     s);
 }
 
@@ -1018,8 +1028,10 @@ smt_astt cvc_convt::mk_smt_fpbv_nan(bool sgn, unsigned ew, unsigned sw)
 {
   smt_sortt s = mk_real_fp_sort(ew, sw - 1);
   smt_astt the_nan = new_ast(
-    em.mkConst(CVC4::FloatingPoint::makeNaN(CVC4::FloatingPointSize(
-      s->get_exponent_width(), s->get_significand_width()))),
+    em.mkConst(
+      CVC4::FloatingPoint::makeNaN(
+        CVC4::FloatingPointSize(
+          s->get_exponent_width(), s->get_significand_width()))),
     s);
 
   if (sgn)
@@ -1032,10 +1044,11 @@ smt_astt cvc_convt::mk_smt_fpbv_inf(bool sgn, unsigned ew, unsigned sw)
 {
   smt_sortt s = mk_real_fp_sort(ew, sw - 1);
   return new_ast(
-    em.mkConst(CVC4::FloatingPoint::makeInf(
-      CVC4::FloatingPointSize(
-        s->get_exponent_width(), s->get_significand_width()),
-      sgn)),
+    em.mkConst(
+      CVC4::FloatingPoint::makeInf(
+        CVC4::FloatingPointSize(
+          s->get_exponent_width(), s->get_significand_width()),
+        sgn)),
     s);
 }
 

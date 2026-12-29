@@ -1,0 +1,6 @@
+CORE
+main.rs
+--k-induction --max-k-step 4
+^Violated property:$
+assertion failed: i <= 0
+^VERIFICATION FAILED$

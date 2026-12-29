@@ -1,11 +1,13 @@
-Statistics:          36600 Files
-  correct:           24116
-    correct true:    15741
-    correct false:    8375
-  incorrect:            14
-    incorrect true:      0
-    incorrect false:    14
-  unknown:           12470
-  Score:             39633 (max: 61270)
+Statistics:          41246 Files
+  correct:           30243
+    correct true:    19837
+    correct false:   10406
+  incorrect:             6
+    incorrect true:      1
+    incorrect false:     5
+  unknown:           10997
+  Score:             49968 (max: 69051)
 
-https://github.com/esbmc/esbmc/actions/runs/28571317842/job/85032483629
+C and Python tasks, v9.0 (c4628c0840), 7 GB per task, AWS r7a.16xlarge.
+sv-benchmarks 7d5d1ce458, which corrects tasks after svcomp27-freeze.
+On svcomp27-freeze, v9.0 scored 49808 and master b67b05ae93 scored 49896.

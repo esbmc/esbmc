@@ -13,7 +13,7 @@ bitblast_convt::~bitblast_convt()
 {
 }
 
-void bitblast_convt::assert_ast(smt_astt a)
+void bitblast_convt::assert_ast_in_solver(smt_astt a)
 {
   assert(a->sort->id == SMT_SORT_BOOL);
   const bitblast_smt_ast *ba = bitblast_ast_downcast(a);
@@ -748,7 +748,7 @@ void bitblast_convt::unsigned_divider(
   sat_api->assert_lit(
     sat_api->limplies(is_not_zero, lt_or_le(false, rem, op1, false)));
 
-  // "op1 != 0 => res <= op0"
+  // "op1 != 0 => rem <= op0"
 
   sat_api->assert_lit(
     sat_api->limplies(is_not_zero, lt_or_le(true, rem, op0, false)));

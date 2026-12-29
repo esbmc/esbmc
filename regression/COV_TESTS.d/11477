@@ -1,0 +1,3 @@
+regression/esbmc/github_11477
+regression/esbmc/github_11477_fail
+regression/goto-transcoder/cbmc_dfcc_invariant_pointer

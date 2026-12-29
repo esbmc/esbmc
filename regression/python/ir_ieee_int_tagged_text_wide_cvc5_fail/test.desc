@@ -1,0 +1,6 @@
+CORE
+main.py
+--ir-ieee --cvc5
+REQUIRES cvc5
+^  FAILED .* line +6 .*!= .*0x10000000000000001$
+^VERIFICATION FAILED$

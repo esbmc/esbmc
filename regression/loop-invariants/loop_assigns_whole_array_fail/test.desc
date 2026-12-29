@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --loop-frame-rule
+^VERIFICATION FAILED$
+@other.* not in assigns clause

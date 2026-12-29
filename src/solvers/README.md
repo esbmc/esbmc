@@ -110,7 +110,8 @@ later asks for a verdict.  The sequence of calls is:
     smt_convt::assert_expr(expr2tc)
         └─> convert_ast(expr2tc)              // defined in smt_conv.cpp
                 └─> mk_* family               // your overrides build native terms
-        └─> assert_ast(smt_astt)              // your override hands term to solver
+        └─> assert_ast(smt_astt)
+                └─> assert_ast_in_solver      // your override hands term to solver
 
     ... repeat for every SSA assertion ...
 
@@ -182,7 +183,7 @@ reference and the wiki as background.
    `abort()`.  Without them the class will not instantiate, or will die
    on the first call.
 
-   - Solver lifecycle: `assert_ast`, `dec_solve`, `push_ctx`, `pop_ctx`,
+   - Solver lifecycle: `assert_ast_in_solver`, `dec_solve`, `push_ctx`, `pop_ctx`,
      `solver_text`.
    - Sorts: `mk_bool_sort`, `mk_bv_sort`.
    - Literals and symbols: `mk_smt_bool`, `mk_smt_bv`, `mk_smt_symbol`.
@@ -241,7 +242,7 @@ reference and the wiki as background.
 - `src/esbmc/esbmc_parseoptions.cpp` — extend solver-selection.
 - Top-level [`README.md`](../../README.md) and `scripts/build.sh` —
   install/dependency notes for the new solver.
-- `.github/workflows/build.yml` and `.github/workflows/release.yml` —
+- `.github/workflows/aux-build.yml` and `.github/workflows/ci-release.yml` —
   add the new solver to the CI matrix.
 - `regression/esbmc/` — add at least one passing and one failing
   regression test exercising `--<solver>` (per the project's two-test
@@ -268,7 +269,7 @@ The in-tree exemplar is the `--ir-ieee` real-arithmetic FP mode
   the pointer/memory model.
 - `src/solvers/smt/smt_conv.{h,cpp}` — encoding flag, any new
   `smt_func_kind` entries, and the encoding hook itself.
-- `src/util/expr_simplifier.cpp` — simplification rules for new operators,
+- `src/util/expr/expr_simplifier.cpp` — simplification rules for new operators,
   if any.
 - Each affected backend — typically `bitwuzla/`, `boolector/`, and the
   text backend `smtlib/smtlib_conv.cpp`.

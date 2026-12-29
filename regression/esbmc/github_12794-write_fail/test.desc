@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^Violated property:$
+^  assertion y == 2$
+^VERIFICATION FAILED$

@@ -14,9 +14,11 @@
 #include <goto-programs/cbmc_adapter.h>
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/goto_program.h>
-#include <util/context.h>
-#include <util/migrate.h>
-#include <util/namespace.h>
+#include <util/config/config.h>
+#include <util/lang/c_types.h>
+#include <util/symtab/context.h>
+#include <util/irep/migrate.h>
+#include <util/symtab/namespace.h>
 
 #include <fstream>
 #include <sstream>
@@ -25,6 +27,15 @@
 #ifndef CBMC_TEST_DATA_DIR
 #  define CBMC_TEST_DATA_DIR "."
 #endif
+
+// The reader consults the global config (object alignment, size_type), which
+// the driver populates from the command line before any binary is read. A
+// default-constructed config has char_width == 0, so max_alignment() divides by
+// zero. LP64 is the data model CBMC compiled the x86_64 fixture for.
+static void set_fixture_data_model()
+{
+  config.ansi_c.set_data_model(configt::LP64);
+}
 
 // Encode a value the way CBMC does: little-endian 7-bit varint.
 static std::string encode_varint(unsigned v)
@@ -100,7 +111,8 @@ TEST_CASE(
   "read_word flags a >32-bit varint instead of aborting",
   "[cbmc-reader]")
 {
-  // 0x80 0x80 0x80 0x80 0x10 decodes to 0x10 << 28 == 2^32, one past UINT32_MAX.
+  // 0x80 0x80 0x80 0x80 0x10 decodes to 0x10 << 28 == 2^32, one past
+  // UINT32_MAX.
   std::istringstream in(
     std::string("\x80\x80\x80\x80\x10", 5), std::ios::binary);
   cbmc_irep_readert reader(in);
@@ -219,9 +231,10 @@ TEST_CASE(
   "[cbmc-reader]")
 {
   // CBMC and ESBMC share the goto_program_instruction_typet numbering for every
-  // kind that survives into a finished straight-line/control-flow binary, so the
-  // adapter maps them by identity. Pin each one against the ESBMC enumerator so a
-  // future renumbering on either side is caught here rather than in symex.
+  // kind that survives into a finished straight-line/control-flow binary, so
+  // the adapter maps them by identity. Pin each one against the ESBMC
+  // enumerator so a future renumbering on either side is caught here rather
+  // than in symex.
   REQUIRE(map_cbmc_instruction_type(0) == NO_INSTRUCTION_TYPE);
   REQUIRE(map_cbmc_instruction_type(1) == GOTO);
   REQUIRE(map_cbmc_instruction_type(2) == ASSUME);
@@ -245,6 +258,8 @@ TEST_CASE(
   "loads a CBMC binary into a symbol table and goto functions",
   "[cbmc-reader]")
 {
+  set_fixture_data_model();
+
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
   std::ifstream in(path, std::ios::in | std::ios::binary);
   REQUIRE(in.good());
@@ -269,8 +284,9 @@ TEST_CASE(
     goto_functions.function_map.end());
 
   // Every instruction in the loaded body carries an ESBMC instruction type that
-  // came through map_cbmc_instruction_type, and a well-formed function ends with
-  // END_FUNCTION. A raw, unmapped CBMC value would surface as an unknown kind.
+  // came through map_cbmc_instruction_type, and a well-formed function ends
+  // with END_FUNCTION. A raw, unmapped CBMC value would surface as an unknown
+  // kind.
   const goto_programt &body = it->second.body;
   REQUIRE_FALSE(body.instructions.empty());
   for (const auto &ins : body.instructions)
@@ -292,6 +308,8 @@ TEST_CASE(
   // read_cbmc_goto_object directly -- as this test does, with no C frontend
   // involved at all -- is exactly the scenario that would be broken if
   // read_cbmc_goto_object depended on that unrelated driver step.
+  set_fixture_data_model();
+
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
   std::ifstream in(path, std::ios::in | std::ios::binary);
   REQUIRE(in.good());
@@ -307,8 +325,16 @@ TEST_CASE(
   const symbolt *rounding_mode =
     context.find_symbol("c:@__ESBMC_rounding_mode");
   REQUIRE(rounding_mode != nullptr);
-  REQUIRE(rounding_mode->get_type().id() == "signedbv");
+  REQUIRE(rounding_mode->get_type2() == int_type2());
+  REQUIRE(rounding_mode->get_type() == int_type());
   REQUIRE(rounding_mode->static_lifetime);
+
+  // Zero is FE_TONEAREST; any other initial value changes every float result.
+  const expr2tc &value = rounding_mode->get_value2();
+  REQUIRE(is_constant_int2t(value));
+  REQUIRE(value->type == int_type2());
+  REQUIRE(to_constant_int2t(value).value.is_zero());
+  REQUIRE(rounding_mode->get_value().is_zero());
 
   migrate_namespace_lookup = nullptr;
 }

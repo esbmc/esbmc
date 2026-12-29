@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+null pointer dereference
+^VERIFICATION FAILED$

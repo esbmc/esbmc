@@ -1,7 +1,7 @@
 #ifndef CLANG_C_FRONTEND_CLANG_C_LANGUAGE_H_
 #define CLANG_C_FRONTEND_CLANG_C_LANGUAGE_H_
 
-#include <util/language.h>
+#include <util/lang/language.h>
 
 #define __STDC_LIMIT_MACROS
 #define __STDC_FORMAT_MACROS
@@ -30,22 +30,6 @@ public:
 
   void show_parse(std::ostream &out) override;
 
-  // conversion from expression into string
-  bool from_expr(
-    const exprt &expr,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  // conversion from type into string
-  bool from_type(
-    const typet &type,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  unsigned default_flags(presentationt target) const override;
-
   languaget *new_language() const override
   {
     return new clang_c_languaget();
@@ -53,6 +37,9 @@ public:
 
   clang_c_languaget();
   ~clang_c_languaget();
+
+  /** @brief Registers the bundled clang headers with file_operations. */
+  static void register_bundled();
 
 protected:
   virtual std::string internal_additions();
@@ -73,7 +60,8 @@ protected:
    *    src/cpp/library
    * 4. our C standard library and system headers, corresponds to:
    *    src/c2goto/headers
-   * 5. the system's C++ standard library, e.g., /usr/include/c++/v1 for libc++ or
+   * 5. the system's C++ standard library, e.g., /usr/include/c++/v1 for libc++
+   * or
    *    /usr/lib/gcc/x86_64-pc-linux-gnu/13/include/g++-v13/{.,x86_64-pc-linux-gnu,backward}
    *    for the default libstdc++
    * 6. the Clang resource directory's /include, e.g.

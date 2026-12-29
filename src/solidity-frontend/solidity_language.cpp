@@ -5,7 +5,7 @@
 /// import flattening, and the parse/typecheck/final pipeline that converts
 /// Solidity source files into ESBMC's GOTO program representation.
 
-#include <util/compiler_defs.h>
+#include <util/base/compiler_defs.h>
 // Remove warnings from Clang headers
 CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
@@ -16,39 +16,17 @@ CC_DIAGNOSTIC_POP()
 #include <solidity-frontend/solidity_convert.h>
 #include <clang-cpp-frontend/clang_cpp_main.h>
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
+#include <clang-cpp-frontend/clang_cpp_adjust_irep2.h>
+#include <util/irep/migrate.h>
 #include <clang-cpp-frontend/clang_cpp_convert.h>
 #include <c2goto/cprover_library.h>
-#include <util/c_link.h>
-#include "filesystem.h"
+#include <util/lang/c_link.h>
+#include <util/base/boost_process.h>
+#include <util/base/filesystem.h>
 #include <unordered_set>
 #include <unordered_map>
 #include <cstdlib>
 #include <regex>
-
-// Use boost::process v1 on macOS or when Boost >= 1.87. The umbrella
-// header layout differs between Boost releases:
-//
-//   - Boost <= 1.86: `boost/process.hpp` IS v1 (v2 not yet shipped),
-//                    namespace `boost::process`.
-//   - Boost == 1.87: `boost/process/v1.hpp` umbrella exists; the
-//                    default `boost/process.hpp` switched to v2.
-//                    Use the umbrella, namespace `boost::process::v1`.
-//   - Boost >= 1.88: the `boost/process/v1.hpp` umbrella was removed;
-//                    v1 is still shipped under `boost/process/v1/*.hpp`
-//                    subheaders. Include the ones we use.
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
-#  include <boost/process/v1/child.hpp>
-#  include <boost/process/v1/io.hpp>
-#  include <boost/process/v1/pipe.hpp>
-#  include <boost/process/v1/search_path.hpp>
-namespace bp = boost::process::v1;
-#else
-#  include <boost/process.hpp>
-namespace bp = boost::process;
-#endif
 
 languaget *new_solidity_language()
 {
@@ -321,11 +299,12 @@ bool solidity_languaget::convert_intrinsics(contextt &context)
   if (converter.convert())
     return true;
 
-  // The C++ contract-intrinsic header defines __ESBMC_return_value as a
-  // C++ definition. The Solidity operational-model goto binary (sol64)
-  // also carries it as a C-mode symbol. Drop the C++ version here so the
-  // phase-2 add_cprover_library merge does not see a duplicate.
-  context.erase_symbol("c:@__ESBMC_return_value");
+  // The Solidity operational-model goto binary (sol64) carries
+  // __ESBMC_return_value as a C-mode symbol. Drop a C++ one, if the
+  // intrinsics made it, so the phase-2 add_cprover_library merge does not see
+  // a duplicate.
+  if (context.find_symbol("c:@__ESBMC_return_value"))
+    context.erase_symbol("c:@__ESBMC_return_value");
 
   return false;
 }
@@ -367,9 +346,21 @@ bool solidity_languaget::typecheck(contextt &context, const std::string &module)
       saved_values[s.id.as_string()] = s.get_value();
   });
 
-  clang_cpp_adjust adjuster(new_context);
-  if (adjuster.adjust())
-    return true;
+  // Phase 7's hop-off reaches this frontend too: the adjuster below is
+  // clang_cpp_adjust, so the IREP2 pass replaces it here on the same flag
+  // (docs/roadmap/scope-solidity-irep2.md §2). Default off.
+  if (config.options.get_bool_option("clang-cpp-irep2-adjust-only"))
+  {
+    clang_cpp_adjust_irep2 irep2_adjuster(new_context, true, false);
+    if (irep2_adjuster.adjust())
+      return true;
+  }
+  else
+  {
+    clang_cpp_adjust adjuster(new_context);
+    if (adjuster.adjust())
+      return true;
+  }
 
   // Restore pre-adjusted function bodies from intrinsics and sol64
   for (auto &[id, val] : saved_values)
@@ -379,9 +370,15 @@ bool solidity_languaget::typecheck(contextt &context, const std::string &module)
       s->set_value(std::move(val));
   }
 
-  if (c_link(
-        context, new_context, module)) // also populates language_uit::context
+  if (c_link(context, new_context, module)) // also populates
+                                            // language_uit::context
     return true;
+
+  // Same census the C++ frontend takes, over one shared definition: it names
+  // each symbol migration cannot represent and keeps walking
+  // (docs/roadmap/scope-solidity-irep2.md §3, step S.2).
+  if (config.options.get_bool_option("clang-cpp-irep2-migrate-census"))
+    migrate_census(context);
 
   return false;
 }

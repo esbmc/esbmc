@@ -1,0 +1,8 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +23  struct member$
+^  FAILED .* line +24  array element$
+^  FAILED .* line +25  initialised element$
+^  FAILED .* line +26  read through a pointer$
+^VERIFICATION FAILED$

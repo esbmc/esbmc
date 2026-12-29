@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a call to pthread_mutex_lock_logged yet, at file .*main\.c line 13 column 3 function t$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

@@ -1,0 +1,10 @@
+regression/loop-invariants/loop_decreases_break
+regression/loop-invariants/loop_decreases_call
+regression/loop-invariants/loop_decreases_combined
+regression/loop-invariants/loop_decreases_continue_fail
+regression/loop-invariants/loop_decreases_dowhile
+regression/loop-invariants/loop_decreases_for
+regression/loop-invariants/loop_decreases_negative_fail
+regression/loop-invariants/loop_decreases_no_progress_fail
+regression/loop-invariants/loop_decreases_unsigned
+regression/loop-invariants/loop_decreases_while

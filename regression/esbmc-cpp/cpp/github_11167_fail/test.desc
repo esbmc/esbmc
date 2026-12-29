@@ -1,0 +1,6 @@
+CORE
+b.cpp
+main.cpp
+\A(?![\s\S]*-Wodr)
+^VERIFICATION FAILED$
+^  file .*main\.cpp line 7 column 3 function main$

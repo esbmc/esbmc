@@ -18,22 +18,28 @@ extern "C"
 
 #include <esbmc/bmc.h>
 #include <esbmc/esbmc_parseoptions.h>
-#include <goto-symex/goto_symex.h>
-#include <goto-symex/goto_trace.h>
-#include <goto-symex/sarif.h>
-#include <util/cwe_mapping.h>
+#include <esbmc/globals.h>
+#include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/trace/goto_trace.h>
+#include <goto-symex/trace/sarif.h>
+#include <util/base/cwe_mapping.h>
 #include <solvers/smt/smt_result.h>
 #include <solvers/smtlib/smtlib_conv.h>
 #include <solvers/solve.h>
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <clang-c-frontend/clang_c_language.h>
-#include <util/config.h>
-#include <util/filesystem.h>
+#include <util/config/config.h>
+#include <util/base/filesystem.h>
+#include <util/base/signal_catcher.h>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <limits>
-#include <util/expr_util.h>
+#include <util/expr/expr_util.h>
 #include <iostream>
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
@@ -66,15 +72,15 @@ extern "C"
 #include <goto-programs/mark_decl_as_non_det.h>
 #include <goto-programs/assign_params_as_non_det.h>
 #include <goto2c/goto2c.h>
-#include <util/irep.h>
+#include <util/irep/irep.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <memory>
 #include <pointer-analysis/goto_program_dereference.h>
 #include <pointer-analysis/show_value_sets.h>
 #include <pointer-analysis/value_set_analysis.h>
-#include <util/symbol.h>
-#include <util/time_stopping.h>
+#include <util/symtab/symbol.h>
+#include <util/base/time_stopping.h>
 #include <goto-programs/goto_cfg.h>
 #include <langapi/language_util.h>
 #include <goto-programs/contracts/contracts.h>
@@ -93,24 +99,118 @@ extern "C"
 
 #define BT_BUF_SIZE 256
 
-extern "C" const char buildidstring_buf[];
-extern "C" const unsigned int buildidstring_buf_size;
-
-static std::string_view esbmc_version_string()
+#ifndef _WIN32
+// "Data even on UNKNOWN": a run killed mid-solve never reaches
+// report_coverage, so the handlers below emit the partial coverage summary
+// first. Async-signal-safe: atomic loads, a stack buffer and write(2) only.
+namespace
 {
-  return {buildidstring_buf, buildidstring_buf_size};
+struct sigbuf
+{
+  char buf[512];
+  size_t n = 0;
+  void put(const char *s)
+  {
+    while (*s && n < sizeof(buf))
+      buf[n++] = *s++;
+  }
+  void put_uint(size_t v)
+  {
+    char tmp[24];
+    size_t t = 0;
+    do
+    {
+      tmp[t++] = static_cast<char>('0' + v % 10);
+      v /= 10;
+    } while (v && t < sizeof(tmp));
+    while (t && n < sizeof(buf))
+      buf[n++] = tmp[--t];
+  }
+  void flush()
+  {
+    signal_safe_write(STDOUT_FILENO, buf, n);
+    n = 0;
+  }
+};
+
+void emit_coverage_on_signal()
+{
+  if (!goto_coveraget::branch_cov_active.load(std::memory_order_relaxed))
+    return;
+  const size_t total =
+    goto_coveraget::total_branch_atomic.load(std::memory_order_relaxed);
+  if (total == 0)
+    return;
+  // Covered-set runs count |all_claims ∩ (covered_set ∪ reached)|; default
+  // runs count reached_claims. Both are re-synced at every report_coverage,
+  // so this is exact after the first report and a lower bound before it.
+  size_t reached =
+    goto_coveraget::covered_set_mode.load(std::memory_order_relaxed)
+      ? goto_coveraget::covered_run.load(std::memory_order_relaxed)
+      : goto_coveraget::live_reached.load(std::memory_order_relaxed);
+  if (reached > total) // the numerator can never exceed the universe
+    reached = total;
+
+  // Same shape as report_coverage's branch block, so stdout consumers parse
+  // a killed run and a concluded one identically.
+  sigbuf b;
+  b.put("\n[Coverage]\nBranches : ");
+  b.put_uint(total);
+  b.put("\nReached : ");
+  b.put_uint(reached);
+  b.put("\nBranch Coverage: ");
+  b.put_uint(reached * 100 / total);
+  b.put("% (partial: run terminated before verification concluded)\n");
+  b.flush();
+}
+} // namespace
+
+// External bounders (the regression harness, timeout(1), CI runners) kill
+// with SIGTERM or SIGINT rather than ESBMC's own SIGALRM. Emit the partial
+// coverage in the grace window before SIGKILL, then shut down as usual.
+void term_handler(int sig)
+{
+  emit_coverage_on_signal();
+  signal_catcher(sig);
 }
 
-#ifndef _WIN32
+// Runs on SIGALRM, on whatever the main thread was doing — quite possibly
+// inside malloc holding the arena lock, which is why every call here is from
+// POSIX's async-signal-safe set (#6201). has_violation() is an atomic load.
 void timeout_handler(int)
 {
-  log_error("Timed out");
+  static const char timed_out[] = "ERROR: Timed out\n";
+  static const char failed[] = "VERIFICATION FAILED\n";
+
+  emit_coverage_on_signal();
+  signal_safe_write(STDERR_FILENO, timed_out, sizeof(timed_out) - 1);
+  // Under --multi-property the run keeps exploring interleavings after a
+  // violation, to reach the properties only later schedules touch. A timeout
+  // landing in that tail must not discard a counterexample already found and
+  // printed: the verdict is settled once a property is violated.
+  if (goto_functionst::property_verdicts.has_violation())
+    signal_safe_write(STDERR_FILENO, failed, sizeof(failed) - 1);
   // Kill any external solver process groups first: they are in their own
   // groups, so they outlive this _exit() otherwise (e.g. an mpirun job).
-  file_operations::kill_registered_pgroups();
-  file_operations::cleanup_registered_tmps();
+  file_operations::kill_registered_pgroups_from_signal();
+  file_operations::remove_registered_tmps_from_signal();
   // Use _exit to avoid atexit handlers that may deadlock the allocator
   _exit(1);
+}
+#endif
+
+#ifdef _WIN32
+// No SIGALRM on Windows: a detached thread ends the run as timeout_handler
+// does, without the POSIX-only cleanup of solver groups and temporaries
+// (#11788).
+static void timeout_thread(uint64_t seconds)
+{
+  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  std::fputs("ERROR: Timed out\n", stderr);
+  if (goto_functionst::property_verdicts.has_violation())
+    std::fputs("VERIFICATION FAILED\n", stderr);
+  std::fflush(stderr);
+  std::_Exit(1);
 }
 #endif
 
@@ -163,6 +263,22 @@ static void segfault_handler(int sig)
     close(fd);
   }
   ::raise(sig);
+}
+
+/* Displaces the concise reporter installed before doit(): asking for the
+ * backtrace is explicit intent, so this one does not defer to a handler
+ * somebody else set. */
+static void install_verbose_crash_handler(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("segfault-handler"))
+    return;
+
+  for (int sig : {SIGSEGV, SIGBUS, SIGABRT})
+    install_altstack_handler(sig, segfault_handler, false);
+}
+#else
+static void install_verbose_crash_handler(const cmdlinet &)
+{
 }
 #endif
 
@@ -243,7 +359,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (str.empty())
   {
     log_error("Empty memlimit value");
-    abort();
+    exit(1);
   }
   uint64_t mult = 1024ULL * 1024ULL;
   size_t digits = str.size();
@@ -265,7 +381,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
       break;
     default:
       log_error("Unrecognized memlimit suffix");
-      abort();
+      exit(1);
     }
     --digits;
   }
@@ -274,7 +390,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (ec != std::errc() || ptr != str.data() + digits)
   {
     log_error("Invalid memlimit value '{}'", std::string(str));
-    abort();
+    exit(1);
   }
   size *= mult;
   return size;
@@ -313,11 +429,148 @@ static std::string format_target()
   return oss.str();
 }
 
+/// Option defaults the loop-invariant modes imply.
+///
+/// --synthesise-loop-invariants: the schema emits establishment, preservation
+/// and the post-loop use as three independent obligations. Bundling them into
+/// one query makes the solver carry every multiplier term at once -- on
+/// regression/esbmc/synth_loop_invariant_sum each discharges in about a second
+/// alone while the bundle does not finish in 120s -- so solve them separately.
+/// base-case is set alongside multi-property because multi_property_check only
+/// runs when both are on.
+///
+/// Vacuity: default-enable the probe under --loop-invariant-check (the
+/// standalone Hoare-rewrite mode). A loop invariant that implies the guard
+/// makes the post-loop continuation unreachable; without this probe every
+/// downstream claim discharges as vacuously true. Deliberately NOT
+/// default-enabled for combined mode --loop-invariant: that runs k-induction
+/// phases whose UNSAT-on-internal-claims is the success signal, not vacuity.
+/// Users can opt in explicitly with --check-vacuity there.
+static void
+set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
+{
+  // Only when no phase has been selected explicitly. --base-case,
+  // --forward-condition and --inductive-step each drive one k-induction phase
+  // themselves, and process_goto_program treats --inductive-step as
+  // k-induction, so it stamps inductive_step_instruction on the havoc. Forcing
+  // base-case on top of that reaches the (base_case || forward_condition) &&
+  // inductive_step_instruction arm with k_induction false, which symex asserts
+  // against (execution_state.cpp) -- ESBMC aborts.
+  if (
+    cmdline.isset("synthesise-loop-invariants") && !options.is_kind() &&
+    !cmdline.isset("base-case") && !cmdline.isset("forward-condition") &&
+    !cmdline.isset("inductive-step"))
+  {
+    options.set_option("multi-property", true);
+    options.set_option("base-case", true);
+  }
+
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
+  if (cmdline.isset("no-vacuity-check"))
+    options.set_option("check-vacuity", false);
+  else if (
+    cmdline.isset("check-vacuity") || cmdline.isset("loop-invariant-check") ||
+    cmdline.isset("synthesise-loop-invariants"))
+    options.set_option("check-vacuity", true);
+}
+
+// A reported class is solved claim by claim and kept out of the verdict. The
+// coverage modes and --ltl keep tables of their own, which these claims would
+// bypass; run_chosen_strategy refuses the strategies once they are resolved.
+static void
+set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
+{
+  if (!cmdline.isset("report-property-class"))
+    return;
+
+  const std::list<std::string> ignored =
+    cmdline.isset("ignore-property-class")
+      ? cmdline.get_values("ignore-property-class")
+      : std::list<std::string>();
+  for (const std::string &cls : cmdline.get_values("report-property-class"))
+  {
+    if (cls != "reachability_check" && cls != "cover" && cls != "panic")
+    {
+      log_error(
+        "--report-property-class takes reachability_check, cover or panic, "
+        "not '{}'",
+        cls);
+      exit(1);
+    }
+    if (std::find(ignored.begin(), ignored.end(), cls) != ignored.end())
+    {
+      log_error("{} is both ignored and reported", cls);
+      exit(1);
+    }
+  }
+
+  static const char *const incompatible[] = {
+    "k-induction-parallel",
+    "forward-condition",
+    "inductive-step",
+    "ltl",
+    "assertion-coverage",
+    "assertion-coverage-claims",
+    "condition-coverage",
+    "condition-coverage-claims",
+    "condition-coverage-rm",
+    "condition-coverage-claims-rm",
+    "branch-coverage",
+    "branch-coverage-claims",
+    "branch-function-coverage",
+    "branch-function-coverage-claims",
+    "k-path-coverage",
+    "k-path-coverage-claims",
+    "dead-code-check",
+    // A reported check would be called reachable on a havoc's say alone.
+    "loop-invariant-check",
+    "synthesise-loop-invariants",
+    "llm-invariants"};
+  const char *const flag = cmdline.isset("should-panic")
+                             ? "--should-panic"
+                             : "--report-property-class";
+  for (const char *option : incompatible)
+    if (cmdline.isset(option))
+    {
+      log_error("{} does not support --{}", flag, option);
+      exit(1);
+    }
+  // Selecting claims would drop the other assertions should_panic must check.
+  if (cmdline.isset("should-panic") && cmdline.isset("claim"))
+  {
+    log_error("--should-panic does not support --claim");
+    exit(1);
+  }
+
+  options.set_option("base-case", true);
+  options.set_option("multi-property", true);
+}
+
 // This method creates a set of options based on the CMD arguments passed to
 // ESBMC. Also, it sets some options that are used across various
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
+// --k-step-factor scales k between steps (#13445).
+static void check_k_step_factor(const cmdlinet &cmdline)
+{
+  const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
+  if (factor < 1)
+  {
+    log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -327,6 +580,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // Copy all flags that are set to non-default values in CMD into options
   options.cmdline(cmdline);
+
+  options.set_option(
+    "field-sensitive-ssa-default", !cmdline.isset("field-sensitive-ssa"));
+  options.set_option(
+    "field-sensitive-ssa", !cmdline.isset("no-field-sensitive-ssa"));
   set_verbosity_msg();
 
   // Resolve --color option: validate and convert to boolean
@@ -334,7 +592,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   if (cmdline.isset("git-hash"))
   {
-    log_result("{}", esbmc_version_string());
+    log_result("{}", esbmc_build_id());
     exit(0);
   }
 
@@ -393,6 +651,15 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("context-bound", -1);
 
+  if (cmdline.isset("incremental-context-bound"))
+    options.set_option("incremental-context-bound", true);
+
+  if (cmdline.isset("max-context-bound"))
+    options.set_option(
+      "max-context-bound", cmdline.getval("max-context-bound"));
+  else
+    options.set_option("max-context-bound", 20);
+
   if (cmdline.isset("deadlock-check"))
   {
     options.set_option("deadlock-check", true);
@@ -413,6 +680,29 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "during symex");
     options.set_option("smt-during-symex", true);
   }
+  else if (cmdline.isset("smt-during-symex"))
+  {
+    // Nothing asks the solver during symex, so the persistent solver would
+    // only encode what the slicer then drops (#12417).
+    log_status(
+      "--smt-during-symex has no effect without --smt-thread-guard, "
+      "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
+    options.set_option("smt-during-symex", false);
+  }
+
+  // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
+  // "unlimited" (loop termination is gated on max_unwind != 0), so the base
+  // case would unwind forever instead of running k = 0. Reject it up front,
+  // independently of --unlimited-k-steps (discussion #6093).
+  if (strtoul(cmdline.getval("base-k-step"), nullptr, 10) == 0)
+  {
+    log_error(
+      "Please specify --base-k-step >= 1: a base case of k = 0 sets "
+      "--unwind 0, which ESBMC treats as unlimited unwinding.");
+    exit(1);
+  }
+
+  check_k_step_factor(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))
@@ -426,22 +716,22 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     // Get the start of the base-case, default 1
     uint64_t k_step_base = strtoul(cmdline.getval("base-k-step"), nullptr, 10);
 
-    // check whether k-step is greater than max-k-step
     if (k_step_inc >= max_k_step)
     {
       log_error(
-        "Please specify --k-step smaller than max-k-step if you want to use "
-        "incremental verification.");
-      abort();
+        "--k-step ({}) must be smaller than --max-k-step ({}).",
+        k_step_inc,
+        max_k_step);
+      exit(1);
     }
 
-    // check whether k_step_inc is greater than max-k-step
     if (k_step_base >= max_k_step)
     {
       log_error(
-        "Please specify --base-k-step smaller than max-k-step if you want "
-        "to use incremental verification.");
-      abort();
+        "--base-k-step ({}) must be smaller than --max-k-step ({}).",
+        k_step_base,
+        max_k_step);
+      exit(1);
     }
   }
 
@@ -536,20 +826,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     cmdline.isset("inductive-step"))
     options.set_option("add-symex-value-sets", true);
 
-  // Default-enable the vacuity probe under --loop-invariant-check (the
-  // standalone Hoare-rewrite mode). A loop invariant that implies the guard
-  // makes the post-loop continuation unreachable; without this probe every
-  // downstream claim discharges as vacuously true.
-  //
-  // We deliberately do NOT default-enable for combined mode --loop-invariant:
-  // that runs k-induction phases (base case, forward condition, inductive
-  // step) whose UNSAT-on-internal-claims is the success signal, not vacuity.
-  // Users can opt in explicitly with --check-vacuity in those modes.
-  if (cmdline.isset("no-vacuity-check"))
-    options.set_option("check-vacuity", false);
-  else if (
-    cmdline.isset("check-vacuity") || cmdline.isset("loop-invariant-check"))
-    options.set_option("check-vacuity", true);
+  set_loop_invariant_options(cmdline, options);
 
   // Conflicting strategies: --termination checks a different property and
   // takes priority over k-induction. Disable both k-induction variants so
@@ -578,10 +855,6 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     cmdline.isset("forward-condition") || cmdline.isset("inductive-step"))
     options.set_option("no-interval-symex-guard", true);
 
-  if (
-    cmdline.isset("overflow-check") || cmdline.isset("unsigned-overflow-check"))
-    options.set_option("disable-inductive-step", true);
-
   if (cmdline.isset("ub-shift-check"))
     options.set_option("ub-shift-check", true);
 
@@ -590,22 +863,28 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   if (cmdline.isset("timeout"))
   {
+    const uint64_t timeout = read_time_spec(cmdline.getval("timeout"));
 #ifdef _WIN32
-    log_error("Timeout unimplemented on Windows, sorry");
-    abort();
+    std::thread(timeout_thread, timeout).detach();
 #else
-    const char *time = cmdline.getval("timeout");
-    uint64_t timeout = read_time_spec(time);
     signal(SIGALRM, timeout_handler);
     alarm(timeout);
 #endif
   }
 
+#ifndef _WIN32
+  // Unconditional (independent of --timeout, which external harnesses
+  // strip): emit partial branch coverage on external SIGTERM/SIGINT
+  // before the killer's SIGKILL. See term_handler.
+  signal(SIGTERM, term_handler);
+  signal(SIGINT, term_handler);
+#endif
+
   if (cmdline.isset("memlimit"))
   {
 #ifdef _WIN32
     log_error("Can't memlimit on Windows, sorry");
-    abort();
+    exit(1);
 #else
     uint64_t size = read_mem_spec(cmdline.getval("memlimit"));
 
@@ -615,7 +894,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     if (setrlimit(RLIMIT_DATA, &lim) != 0)
     {
       perror("Couldn't set memory limit");
-      abort();
+      exit(1);
     }
 #endif
   }
@@ -644,13 +923,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   }
 #endif
 
-#ifndef _WIN32
-  if (cmdline.isset("segfault-handler"))
-  {
-    signal(SIGSEGV, segfault_handler);
-    signal(SIGABRT, segfault_handler);
-  }
-#endif
+  install_verbose_crash_handler(cmdline);
+
+  set_report_property_class_options(cmdline, options);
 
   // parallel solving activates "--multi-property"
   if (cmdline.isset("parallel-solving"))
@@ -768,6 +1043,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   // Fail fast if the user explicitly requested an SMT solver that is not
   // built into this ESBMC binary, before spending time parsing the program.
   check_solver_availability(options);
+
+  // The transition-system engines reuse the k-induction havoc and the
+  // inductive-step-only marking of interval bounds.
+  if (ts_strategy_requested())
+    options.set_option("k-induction", true);
 
   config.options = options;
 }

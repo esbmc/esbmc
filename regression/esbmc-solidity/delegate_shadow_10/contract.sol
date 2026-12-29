@@ -15,7 +15,8 @@ contract Proxy {
 
     function test() public {
         x = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSelector(Logic.setX.selector, uint256(42))
         );
         assert(x == 42);

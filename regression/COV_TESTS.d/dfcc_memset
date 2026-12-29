@@ -1,0 +1,2 @@
+regression/goto-transcoder/cbmc_dfcc_memset
+regression/goto-transcoder/cbmc_dfcc_memset_fail

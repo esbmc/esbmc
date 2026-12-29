@@ -1,0 +1,5 @@
+regression/esbmc/q6_address_sum_read
+regression/esbmc/q6_address_sum_read_fail
+regression/esbmc/q6_address_sum_read_formula
+regression/esbmc/q6_truncated_address
+regression/esbmc/q6_truncated_address_fail

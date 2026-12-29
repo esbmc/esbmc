@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust call at .*std/src/macros\.rs:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

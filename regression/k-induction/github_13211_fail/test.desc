@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant
+^Bug found \(k = 6\)$
+^\s+FAILED\s+\[check\.assertion\.1\]\s+line 8\s+v is not 6$
+^VERIFICATION FAILED$

@@ -1,0 +1,7 @@
+meson
+mypy
+pyparsing
+toml
+tomli
+pytest
+hypothesis

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: \(x as f64\) as u128 == x \+ 1
+^VERIFICATION FAILED$

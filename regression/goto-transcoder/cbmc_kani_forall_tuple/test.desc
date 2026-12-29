@@ -1,0 +1,4 @@
+CORE
+cbmc_kani_forall_tuple.goto
+--binary --function _RNvCsfMMVkdqdRU1_2q225quantifier_tuple_of_reads --ignore-property-class reachability_check --ignore-property-class cover
+^VERIFICATION SUCCESSFUL$

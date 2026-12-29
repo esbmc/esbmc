@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^VERIFICATION FAILED$
+^  FAILED       \[main.assertion.3\]             line 18  exit$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 26 function .*\n\s+assertion failed: v\[1\]\.sides\(\) == a$
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: unsafe \{ q.read\(\) \} == 0
+^VERIFICATION FAILED$

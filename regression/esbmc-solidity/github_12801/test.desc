@@ -1,0 +1,4 @@
+CORE
+contract.solast
+--sol contract.sol --contract C
+^ERROR: Function-type variables are not supported: f$

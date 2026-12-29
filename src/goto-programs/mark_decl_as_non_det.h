@@ -1,8 +1,8 @@
 #pragma once
 
-#include <util/algorithms.h>
+#include <goto-programs/goto_functions_algorithm.h>
 #include <irep2/irep2.h>
-#include <util/message.h>
+#include <util/message/message.h>
 
 /**
  * @brief This will look over non-initialized local declarations

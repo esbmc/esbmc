@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^  FAILED .* line +15 +assertion \*r == 5$
+^VERIFICATION FAILED$

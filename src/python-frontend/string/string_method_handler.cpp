@@ -1,26 +1,28 @@
 #include <python-frontend/string/char_utils.h>
-#include <python-frontend/exception_utils.h>
-#include <python-frontend/python_int_overflow.h>
-#include <python-frontend/python_list.h>
-#include <python-frontend/round_to_nearest_guard.h>
+#include <python-frontend/exception/exception_utils.h>
+#include <python-frontend/exception/python_exception_handler.h>
+#include <python-frontend/json_utils.h>
+#include <python-frontend/math/python_int_overflow.h>
+#include <python-frontend/python-list/python_list.h>
+#include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_method_dispatch.h>
 #include <python-frontend/string/string_handler.h>
 #include <python-frontend/string/string_handler_utils.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
-#include <python-frontend/tuple_handler.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/string/string_builder.h>
-#include <python-frontend/type_utils.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
-#include <util/arith_tools.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/migrate.h>
-#include <util/python_types.h>
-#include <util/std_expr.h>
-#include <util/std_code.h>
-#include <util/string_constant.h>
-#include <util/type.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/irep/migrate.h>
+#include <util/lang/python_types.h>
+#include <util/irep/std_expr.h>
+#include <util/irep/std_code.h>
+#include <util/expr/string_constant.h>
+#include <util/irep/type.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <algorithm>
@@ -37,7 +39,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include <util/message.h>
+#include <util/message/message.h>
 
 using namespace python_expr;
 
@@ -53,10 +55,47 @@ static bool get_constant_int(const exprt &expr, long long &out)
   // rejected every valid integer constant (and accepted non-constants with an
   // unset value), so width/fill string methods — center/ljust/rjust/zfill and
   // expandtabs's tabsize — silently fell back to a nondet/default result.
-  if (to_integer(expr, tmp))
+  if (!to_integer(expr, tmp))
+  {
+    out = tmp.to_int64();
+    return true;
+  }
+  // A negative literal such as -1 is not a constant until folded.
+  expr2tc folded;
+  migrate_expr(expr, folded);
+  simplify(folded);
+  if (!is_constant_int2t(folded))
     return false;
-  out = tmp.to_int64();
+  out = to_constant_int2t(folded).value.to_int64();
   return true;
+}
+
+// Padding with an unresolved width is exact when it cannot extend the
+// receiver. Otherwise report the unmodelled case as an assertion at the call
+// site, rather than aborting conversion or returning an arbitrary string.
+static void guard_symbolic_padding_width(
+  python_converter &converter,
+  const exprt &width_arg,
+  long long unpadded_width,
+  const char *method,
+  const locationt &location)
+{
+  const std::string message = std::string("Unsupported: ") + method +
+                              "() symbolic width may require padding";
+  if (!converter.can_emit_runtime_guard())
+    throw std::runtime_error(message);
+
+  const exprt no_padding =
+    is_bv_type(migrate_type(width_arg.type()))
+      ? build_less_equal(
+          width_arg, from_integer(unpadded_width, width_arg.type()))
+      : not_exprt(true_exprt());
+  code_assertt check(no_padding);
+  check.location() = location;
+  check.location().user_provided(true);
+  check.location().comment(message);
+  converter.add_instruction(check);
+  converter.add_instruction(code_assumet(no_padding));
 }
 
 // Extract the constant byte values of a bytes receiver (literal or a variable
@@ -65,10 +104,9 @@ static bool get_constant_int(const exprt &expr, long long &out)
 // or non-bytes receiver.
 static bool extract_constant_bytes(
   python_converter &converter,
-  const nlohmann::json &node,
+  exprt recv,
   std::vector<uint8_t> &out)
 {
-  exprt recv = converter.get_expr(node);
   if (recv.is_symbol())
   {
     const symbolt *s =
@@ -84,7 +122,7 @@ static bool extract_constant_bytes(
   if (recv.is_symbol())
     return false;
   const typet &rt = recv.type();
-  if (!rt.is_array() || rt.subtype() == char_type())
+  if (!rt.is_array() || type_utils::is_char_integer(rt.subtype()))
     return false;
   out.clear();
   for (const exprt &op : recv.operands())
@@ -97,6 +135,56 @@ static bool extract_constant_bytes(
   return true;
 }
 
+// decode() of a bytes value that does not fold to a constant, such as a slice
+// (b"abcde"[0:3]): the str holds the same bytes as chars. Only ASCII decodes
+// byte-wise, so a byte >= 0x80 is reported as unsupported where it can be
+// checked. Returns nil for a bytes value of unknown length.
+static exprt decode_bytes_runtime(
+  python_converter &converter,
+  const exprt &recv,
+  const nlohmann::json &call_json)
+{
+  BigInt length;
+  if (
+    !type_utils::is_bytes_array(recv.type()) ||
+    to_integer(to_array_type(recv.type()).size(), length))
+    return nil_exprt();
+  // The guard cannot run where the call may not (an and/or tail, a lambda);
+  // a type probe only needs the result's type.
+  const bool guard = converter.can_emit_runtime_guard();
+  if (!guard && !converter.in_type_probe())
+    return nil_exprt();
+
+  const typet &elem_type = recv.type().subtype();
+  std::vector<exprt> chars;
+  exprt all_ascii = true_exprt();
+  for (long long i = 0; i < length.to_int64(); ++i)
+  {
+    const exprt byte =
+      build_index(recv, from_integer(i, size_type()), elem_type);
+    chars.push_back(build_typecast(byte, char_type()));
+    all_ascii = build_and(
+      all_ascii, build_less_than(byte, from_integer(0x80, elem_type)));
+  }
+  if (guard)
+  {
+    code_assertt check(all_ascii);
+    check.location() = converter.get_location_from_decl(call_json);
+    check.location().user_provided(true);
+    check.location().comment("Unsupported: decode() of non-ASCII bytes");
+    converter.add_instruction(check);
+    converter.add_instruction(code_assumet(all_ascii));
+  }
+  return converter.get_string_builder().build_null_terminated_string(chars);
+}
+
+static bool is_ascii(const std::string &s)
+{
+  return std::all_of(s.begin(), s.end(), [](char c) {
+    return static_cast<unsigned char>(c) < 0x80;
+  });
+}
+
 static char to_lower_char(char c)
 {
   return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -105,43 +193,6 @@ static char to_lower_char(char c)
 static char to_upper_char(char c)
 {
   return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-}
-
-// Render a constant float as CPython's str() / empty-"{}" field does. A
-// whole-number float below 1e16 renders as its integer digits plus ".0"
-// (str(1.0) == "1.0", str(1000000.0) == "1000000.0").
-//
-// Every other float renders with the fewest significant digits that still read
-// back as the same double, which is exactly how CPython's repr chooses its
-// digits. The default ostream format instead prints 6 significant digits, so it
-// silently truncated str(1.23456789) to "1.23457" and folded the false
-// `"{}".format(1.23456789) == "1.23457"` to true.
-//
-// %g then picks fixed vs. exponential notation on the same rule CPython uses:
-// exponential iff the decimal exponent is < -4 or >= the significant-digit
-// count. The two agree here because a float that is not whole always needs more
-// significant digits than its exponent, and every whole float below 1e16 is
-// handled above; CPython's own cut-over at 1e16 is what the branch encodes.
-static std::string format_float_value(double d)
-{
-  if (std::isfinite(d) && d == std::floor(d) && std::fabs(d) < 1e16)
-  {
-    std::string s = std::to_string(static_cast<long long>(d));
-    if (std::signbit(d) && s[0] != '-') // str(-0.0) == "-0.0"
-      s.insert(s.begin(), '-');
-    return s + ".0";
-  }
-
-  const round_to_nearest_guard guard;
-  char buf[40];
-  for (int precision = 1; precision < 17; ++precision)
-  {
-    std::snprintf(buf, sizeof(buf), "%.*g", precision, d);
-    if (std::strtod(buf, nullptr) == d)
-      return buf;
-  }
-  std::snprintf(buf, sizeof(buf), "%.17g", d);
-  return buf;
 }
 
 static std::string
@@ -168,7 +219,7 @@ format_value_from_json(const nlohmann::json &arg, python_converter &converter)
     if (ov.is_boolean())
       return ov.get<bool>() ? "-1" : "0";
     if (ov.is_number_float())
-      return format_float_value(-ov.get<double>());
+      return string_handler::cpython_float_str(-ov.get<double>());
   }
   if (arg.contains("_type") && arg["_type"] == "Constant")
   {
@@ -187,7 +238,7 @@ format_value_from_json(const nlohmann::json &arg, python_converter &converter)
     if (arg["value"].is_number_integer())
       return std::to_string(arg["value"].get<long long>());
     if (arg["value"].is_number_float())
-      return format_float_value(arg["value"].get<double>());
+      return string_handler::cpython_float_str(arg["value"].get<double>());
     throw std::runtime_error("format() unsupported constant type");
   }
 
@@ -415,7 +466,7 @@ std::string apply_format_spec(
     // A typeless float spec ("{:8}", "{:.2}") uses CPython's general format,
     // which is not faithfully snprintf-expressible (e.g. 1.0 -> "1.0", not
     // "1"); it is left to the nondet fallback via the final throw below.
-    const round_to_nearest_guard rounding_guard;
+    const host_rounding_mode rounding_guard(FE_TONEAREST);
     const int pr = prec >= 0 ? prec : 6;
     const char t = type;
     int n = 0;
@@ -452,7 +503,7 @@ std::string apply_format_spec(
   {
     // {:%} multiplies by 100, formats like 'f' (default precision 6), and
     // appends a literal '%'.
-    const round_to_nearest_guard rounding_guard;
+    const host_rounding_mode rounding_guard(FE_TONEAREST);
     const int pr = prec >= 0 ? prec : 6;
     const double pct = dval * 100.0;
     int n = std::snprintf(nullptr, 0, "%.*f", pr, pct);
@@ -507,9 +558,65 @@ using string_call_utils::required_arg_node_or_throw;
 using string_call_utils::required_constant_int_arg;
 using string_call_utils::resolve_positional_or_keyword_arg;
 
+// Fold subject.replace(old, new[, count]) when every operand is a
+// compile-time constant str. Without it the call reaches
+// __python_str_replace with all arguments constant and the model's bounded
+// scan-and-copy loops unwind against --unwind rather than the known length.
+static std::optional<exprt> fold_constant_replace(
+  const nlohmann::json &call_json,
+  const std::function<exprt()> &get_receiver_expr,
+  python_converter &converter)
+{
+  exprt recv = get_receiver_expr();
+  if (recv.is_symbol())
+  {
+    const symbolt *sym =
+      converter.find_symbol(to_symbol_expr(recv).get_identifier().as_string());
+    if (sym && !sym->get_value().is_nil())
+      recv = sym->get_value();
+  }
+
+  // bytes are modelled as an int array; folding one through the char-array
+  // string builder would retype it.
+  const typet &recv_type = recv.type();
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
+    return std::nullopt;
+
+  std::string folded;
+  if (!string_handler::extract_constant_string(call_json, converter, folded))
+    return std::nullopt;
+
+  return converter.get_string_builder().build_string_literal(folded);
+}
+
+// __python_str_replace takes a C int, where a negative count replaces every
+// occurrence, as in Python. A count above INT_MAX is clamped rather than
+// truncated: it already exceeds the number of occurrences.
+static exprt symbolic_replace_count(const exprt &count)
+{
+  const typet &t = count.type();
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (
+    !is_signedbv_type(probe) && !is_unsignedbv_type(probe) &&
+    !is_bool_type(probe))
+    throw std::runtime_error(
+      "replace() count must be an int, got '" + t.id_string() + "'");
+  const typet wide = long_long_int_type();
+  const exprt n = typecast_exprt(count, wide);
+  return if_exprt(
+    binary_relation_exprt(n, ">", from_integer(INT_MAX, wide)),
+    from_integer(INT_MAX, int_type()),
+    if_exprt(
+      binary_relation_exprt(n, "<", from_integer(0, wide)),
+      from_integer(-1, int_type()),
+      typecast_exprt(n, int_type())));
+}
+
 std::optional<exprt> dispatch_replace_method(
   string_handler &self,
   const std::string &method_name,
+  const nlohmann::json &call_json,
   const nlohmann::json &args,
   const keyword_valuest &keyword_values,
   const std::function<exprt()> &get_receiver_expr,
@@ -518,6 +625,11 @@ std::optional<exprt> dispatch_replace_method(
 {
   if (method_name != "replace")
     return std::nullopt;
+
+  if (
+    std::optional<exprt> folded =
+      fold_constant_replace(call_json, get_receiver_expr, converter))
+    return folded;
 
   ensure_allowed_keywords(method_name, keyword_values, {"old", "new", "count"});
   if (args.size() > 3)
@@ -546,11 +658,14 @@ std::optional<exprt> dispatch_replace_method(
   exprt count_expr = from_integer(-1, int_type());
   if (count_node != nullptr)
   {
-    const long long count_value = required_constant_int_arg(
-      *count_node,
-      "replace() only supports constant count in minimal support",
-      converter);
-    count_expr = from_integer(count_value, int_type());
+    long long count_value = 0;
+    count_expr = json_utils::extract_constant_integer(
+                   *count_node,
+                   converter.get_current_func_name(),
+                   converter.get_ast_json(),
+                   count_value)
+                   ? from_integer(count_value, int_type())
+                   : symbolic_replace_count(converter.get_expr(*count_node));
   }
 
   return self.handle_string_replace(
@@ -559,6 +674,18 @@ std::optional<exprt> dispatch_replace_method(
     converter.get_expr(*new_node),
     count_expr,
     get_location());
+}
+
+static bool is_none_literal_json(const nlohmann::json &node);
+
+/// A count() bound as an expression: nil when it is omitted or None, which
+/// CPython treats alike.
+static exprt
+count_bound(python_converter &converter, const nlohmann::json *node)
+{
+  if (node == nullptr || is_none_literal_json(*node))
+    return nil_exprt();
+  return converter.get_expr(*node);
 }
 
 std::optional<exprt> dispatch_count_method(
@@ -589,10 +716,8 @@ std::optional<exprt> dispatch_count_method(
   const nlohmann::json *end_node = resolve_positional_or_keyword_arg(
     method_name, args, keyword_values, "end", 2, false);
 
-  exprt start_arg =
-    start_node != nullptr ? converter.get_expr(*start_node) : nil_exprt();
-  exprt end_arg =
-    end_node != nullptr ? converter.get_expr(*end_node) : nil_exprt();
+  exprt start_arg = count_bound(converter, start_node);
+  exprt end_arg = count_bound(converter, end_node);
 
   return self.handle_string_count(
     get_receiver_expr(),
@@ -658,7 +783,34 @@ struct split_method_argst
   long long maxsplit = -1;
 };
 
-static bool is_none_literal_json(const nlohmann::json &node);
+/// Reads the constant sep of split()/rsplit() into \p separator, "" when it is
+/// omitted or None. An explicit empty sep yields the ValueError CPython raises.
+static std::optional<exprt> read_split_separator(
+  const std::string &method_name,
+  const nlohmann::json *sep_node,
+  const nlohmann::json &receiver_json,
+  python_converter &converter,
+  std::string &separator)
+{
+  if (sep_node == nullptr || is_none_literal_json(*sep_node))
+  {
+    separator = "";
+    return std::nullopt;
+  }
+  if (!string_handler::extract_constant_string(*sep_node, converter, separator))
+    throw std::runtime_error(
+      method_name + "() only supports constant sep in minimal support");
+  if (!separator.empty())
+    return std::nullopt;
+
+  // Raising here would drop the calls in the receiver, which CPython
+  // evaluates before split() rejects the separator.
+  if (json_utils::ast_contains_call(receiver_json))
+    throw std::runtime_error(
+      method_name + "() with an empty sep on a call receiver is unsupported");
+  return converter.get_exception_handler().gen_exception_raise(
+    "ValueError", "empty separator");
+}
 
 std::optional<exprt> dispatch_split_method(
   const std::string &method_name,
@@ -690,16 +842,10 @@ std::optional<exprt> dispatch_split_method(
   const nlohmann::json *maxsplit_node = resolve_positional_or_keyword_arg(
     method_name, args, keyword_values, "maxsplit", 1, false);
 
-  if (sep_node == nullptr || is_none_literal_json(*sep_node))
-  {
-    parsed.separator = "";
-  }
-  else if (!string_handler::extract_constant_string(
-             *sep_node, converter, parsed.separator))
-  {
-    throw std::runtime_error(
-      method_name + "() only supports constant sep in minimal support");
-  }
+  if (
+    std::optional<exprt> raise = read_split_separator(
+      method_name, sep_node, receiver_json, converter, parsed.separator))
+    return raise;
 
   if (maxsplit_node != nullptr)
   {
@@ -726,8 +872,9 @@ std::optional<exprt> dispatch_split_method(
     {
       bool safe_boundary = true;
       std::string left_const;
-      if (string_handler::extract_constant_string(
-            binop["left"], converter, left_const))
+      if (
+        string_handler::extract_constant_string(
+          binop["left"], converter, left_const))
         safe_boundary = left_const.find(parsed.separator) == std::string::npos;
 
       if (safe_boundary)
@@ -755,21 +902,27 @@ std::optional<exprt> dispatch_split_method(
     }
   }
 
+  const exprt obj_expr = get_receiver_expr();
+  const bool bytes = type_utils::is_bytes_value(obj_expr.type());
   std::string input;
   if (!string_handler::extract_constant_string(receiver_json, converter, input))
-  {
-    exprt obj_expr = get_receiver_expr();
     return python_list::build_split_list(
       converter,
       call_json,
       obj_expr,
       parsed.separator,
       parsed.maxsplit,
-      from_right);
-  }
+      from_right,
+      bytes);
 
   return python_list::build_split_list(
-    converter, call_json, input, parsed.separator, parsed.maxsplit, from_right);
+    converter,
+    call_json,
+    input,
+    parsed.separator,
+    parsed.maxsplit,
+    from_right,
+    bytes);
 }
 
 std::optional<exprt> dispatch_no_arg_string_methods(
@@ -782,16 +935,20 @@ std::optional<exprt> dispatch_no_arg_string_methods(
 {
   using no_arg_handler_t =
     exprt (string_handler::*)(const exprt &, const locationt &);
-  static constexpr std::array<std::pair<const char *, no_arg_handler_t>, 13>
+  static constexpr std::array<std::pair<const char *, no_arg_handler_t>, 17>
     no_arg_handlers = {{
       {"capitalize", &string_handler::handle_string_capitalize},
       {"title", &string_handler::handle_string_title},
       {"swapcase", &string_handler::handle_string_swapcase},
       {"casefold", &string_handler::handle_string_casefold},
       {"isdigit", &string_handler::handle_string_isdigit},
+      {"isascii", &string_handler::handle_string_isascii},
       {"isalnum", &string_handler::handle_string_isalnum},
       {"isupper", &string_handler::handle_string_isupper},
       {"isnumeric", &string_handler::handle_string_isnumeric},
+      {"isdecimal", &string_handler::handle_string_isdecimal},
+      {"istitle", &string_handler::handle_string_istitle},
+      {"isprintable", &string_handler::handle_string_isprintable},
       {"isidentifier", &string_handler::handle_string_isidentifier},
       {"islower", &string_handler::handle_string_islower},
       {"lower", &string_handler::handle_string_lower},
@@ -872,8 +1029,10 @@ std::optional<exprt> dispatch_one_arg_string_methods(
       arg_name,
       0,
       method_name + "() requires one argument");
-    return (self.*handler)(
-      get_receiver_expr(), converter.get_expr(*arg_node), get_location());
+    const exprt receiver = get_receiver_expr();
+    const exprt argument = self.read_tagged_str_argument(
+      converter.get_expr(*arg_node), method_name, get_location());
+    return (self.*handler)(receiver, argument, get_location());
   }
 
   return std::nullopt;
@@ -928,10 +1087,62 @@ static search_args_parsedt parse_string_search_args(
   return parsed;
 }
 
+// Fold subject.find/rfind/index/rindex(sub) when both operands are
+// compile-time constant str. Otherwise the call reaches __python_str_find with
+// two constant arrays and the model's bounded scan loops unwind against
+// --unwind rather than the known length.
+//
+// index/rindex raise ValueError when the needle is absent, so a miss falls
+// through to the model rather than being folded to a value here.
+static std::optional<exprt> fold_constant_search(
+  const std::string &method_name,
+  const nlohmann::json &receiver_json,
+  const nlohmann::json &args,
+  const exprt &receiver,
+  python_converter &converter)
+{
+  exprt recv = receiver;
+  if (recv.is_symbol())
+  {
+    const symbolt *sym =
+      converter.find_symbol(to_symbol_expr(recv).get_identifier().as_string());
+    if (sym && !sym->get_value().is_nil())
+      recv = sym->get_value();
+  }
+
+  // bytes are an int array and carry their own literal fold; only str here.
+  const typet &recv_type = recv.type();
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
+    return std::nullopt;
+
+  std::string haystack, needle;
+  if (
+    args.size() != 1 ||
+    !string_handler::extract_constant_string(
+      receiver_json, converter, haystack) ||
+    !string_handler::extract_constant_string(args[0], converter, needle))
+    return std::nullopt;
+
+  const bool reverse = (method_name == "rfind" || method_name == "rindex");
+  const std::size_t hit =
+    reverse ? haystack.rfind(needle) : haystack.find(needle);
+
+  if (hit == std::string::npos)
+  {
+    if (method_name == "index" || method_name == "rindex")
+      return std::nullopt;
+    return from_integer(-1, int_type());
+  }
+
+  return from_integer(static_cast<long long>(hit), int_type());
+}
+
 std::optional<exprt> dispatch_search_string_methods(
   string_handler &self,
   const std::string &method_name,
   const nlohmann::json &call_json,
+  const nlohmann::json &receiver_json,
   const nlohmann::json &args,
   const keyword_valuest &keyword_values,
   const std::function<exprt()> &get_receiver_expr,
@@ -944,8 +1155,15 @@ std::optional<exprt> dispatch_search_string_methods(
     return std::nullopt;
 
   exprt obj_expr = get_receiver_expr();
+
+  if (
+    std::optional<exprt> folded = fold_constant_search(
+      method_name, receiver_json, args, obj_expr, converter))
+    return folded;
   search_args_parsedt parsed =
     parse_string_search_args(method_name, args, keyword_values, converter);
+  parsed.needle =
+    self.read_tagged_str_argument(parsed.needle, method_name, get_location());
 
   if (method_name == "find")
   {
@@ -1023,8 +1241,8 @@ static bool is_ascii_compatible_encoding_json(const nlohmann::json &node)
 
 // True for a strict ASCII encoding literal ("ascii"/"us-ascii"), which — unlike
 // utf-8 — cannot encode a non-ASCII character (CPython raises
-// UnicodeEncodeError). Callers that fold an encode round-trip must require ASCII
-// content when this holds.
+// UnicodeEncodeError). Callers that fold an encode round-trip must require
+// ASCII content when this holds.
 static bool is_strict_ascii_encoding_json(const nlohmann::json &node)
 {
   if (!(node.contains("_type") && node["_type"] == "Constant" &&
@@ -1125,9 +1343,7 @@ std::optional<exprt> dispatch_decode_join_method(
           if (
             !string_handler::extract_constant_string(
               receiver_json["func"]["value"], converter, inner) ||
-            !std::all_of(inner.begin(), inner.end(), [](char c) {
-              return static_cast<unsigned char>(c) < 0x80;
-            }))
+            !is_ascii(inner))
             return nil_exprt();
         }
         return converter.get_expr(receiver_json["func"]["value"]);
@@ -1137,15 +1353,20 @@ std::optional<exprt> dispatch_decode_join_method(
     // Standalone b"...".decode(): a constant bytes object decodes to the str
     // of its byte values as characters. ASCII only — UTF-8 multi-byte decoding
     // is deferred, so non-ASCII bytes fall through to the clean error.
+    if (!decode_utf8)
+      return nil_exprt();
+    const exprt recv = converter.get_expr(receiver_json);
     std::vector<uint8_t> bytes;
-    if (decode_utf8 && extract_constant_bytes(converter, receiver_json, bytes))
+    if (extract_constant_bytes(converter, recv, bytes))
     {
-      if (std::all_of(
-            bytes.begin(), bytes.end(), [](uint8_t b) { return b < 0x80; }))
+      if (std::all_of(bytes.begin(), bytes.end(), [](uint8_t b) {
+            return b < 0x80;
+          }))
         return converter.get_string_builder().build_string_literal(
           std::string(bytes.begin(), bytes.end()));
+      return nil_exprt();
     }
-    return nil_exprt();
+    return decode_bytes_runtime(converter, recv, call_json);
   }
 
   if (method_name == "encode")
@@ -1171,9 +1392,7 @@ std::optional<exprt> dispatch_decode_join_method(
       encode_utf8 &&
       string_handler::extract_constant_string(receiver_json, converter, s))
     {
-      if (std::all_of(s.begin(), s.end(), [](char c) {
-            return static_cast<unsigned char>(c) < 0x80;
-          }))
+      if (is_ascii(s))
         return converter.get_string_builder().build_raw_byte_array(
           std::vector<uint8_t>(s.begin(), s.end()));
     }
@@ -1182,13 +1401,46 @@ std::optional<exprt> dispatch_decode_join_method(
 
   if (method_name == "join")
   {
-    ensure_allowed_keywords(method_name, keyword_values, {});
+    // str.join takes exactly one iterable, so any other arity is not a string
+    // method at all. Decline instead of throwing, or an object with its own
+    // join() -- queue.Queue.join(), threading's Thread.join() -- never reaches
+    // instance dispatch, because every attribute call is offered to the string
+    // handler first (#6639).
     if (args.size() != 1)
-      throw std::runtime_error("join() takes exactly one argument");
+      return std::nullopt;
+    ensure_allowed_keywords(method_name, keyword_values, {});
     return self.handle_str_join(call_json);
   }
 
   return std::nullopt;
+}
+
+// A name with one binding to an integer literal is just as constant as the
+// literal itself. Do not fold reassigned names or loop variables.
+static exprt padding_width_expression(
+  const nlohmann::json &node,
+  python_converter &converter)
+{
+  exprt width = converter.get_expr(node);
+  if (node.value("_type", "") != "Name")
+    return width;
+
+  const std::string name = node.value("id", "");
+  const nlohmann::json &ast = converter.get_ast_json();
+  if (name.empty() || json_utils::count_name_bindings(ast, name) != 1)
+    return width;
+
+  const nlohmann::json declaration =
+    json_utils::find_var_decl(name, converter.get_current_func_name(), ast);
+  if (!declaration.is_object() || !declaration.contains("value"))
+    return width;
+  const nlohmann::json &value = declaration["value"];
+  if (
+    !value.is_object() || value.value("_type", "") != "Constant" ||
+    !value.contains("value") || !value["value"].is_number_integer())
+    return width;
+
+  return from_integer(value["value"].get<long long>(), width.type());
 }
 
 std::optional<exprt> dispatch_spacing_and_padding_methods(
@@ -1208,7 +1460,7 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
 
     exprt obj_expr = get_receiver_expr();
     locationt loc = get_location();
-    if (obj_expr.type().is_unsignedbv() || obj_expr.type().is_signedbv())
+    if (is_bv_type(migrate_type(obj_expr.type())))
       return self.handle_char_isspace(obj_expr, loc);
     return self.handle_string_isspace(obj_expr, loc);
   }
@@ -1266,7 +1518,7 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
     const nlohmann::json *fill_node = resolve_positional_or_keyword_arg(
       method_name, args, keyword_values, "fillchar", 1, false);
 
-    exprt width_arg = converter.get_expr(*width_node);
+    exprt width_arg = padding_width_expression(*width_node, converter);
     exprt fill_arg = fill_node ? converter.get_expr(*fill_node) : nil_exprt();
     return (self.*handler)(
       get_receiver_expr(), width_arg, fill_arg, get_location());
@@ -1286,7 +1538,9 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
       0,
       "zfill() requires one argument");
     return self.handle_string_zfill(
-      get_receiver_expr(), converter.get_expr(*width_node), get_location());
+      get_receiver_expr(),
+      padding_width_expression(*width_node, converter),
+      get_location());
   }
 
   if (method_name == "expandtabs")
@@ -1423,18 +1677,17 @@ exprt string_handler::build_affix_tuple_match(
     }
     if (
       !v.is_constant() || !v.type().is_array() ||
-      v.type().subtype() != char_type())
+      !type_utils::is_char_integer(v.type().subtype()))
       return false;
     out.clear();
     forall_operands (it, v)
     {
       if (!it->is_constant())
         return false;
-      BigInt val =
-        binary2integer(it->value().as_string(), it->type().is_signedbv());
+      BigInt val = constant_int_value(*it);
       if (val == 0)
         return true;
-      out += static_cast<char>(val.to_uint64());
+      out += static_cast<char>(val.to_int64());
     }
     return true;
   };
@@ -1624,7 +1877,7 @@ exprt string_handler::handle_string_isdigit(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *isdigit_symbol =
@@ -1661,12 +1914,39 @@ exprt string_handler::handle_string_isdigit(
   return isdigit_call;
 }
 
+exprt string_handler::handle_string_isascii(
+  const exprt &string_obj,
+  const locationt &location)
+{
+  if (is_bv_type(migrate_type(string_obj.type())))
+  {
+    exprt byte = typecast_exprt(string_obj, unsignedbv_typet(8));
+    exprt result("<", bool_type());
+    result.copy_to_operands(byte, from_integer(0x80, unsignedbv_typet(8)));
+    result.location() = location;
+    return result;
+  }
+
+  exprt string_copy = string_obj;
+  exprt str_addr =
+    get_array_base_address(ensure_null_terminated_string(string_copy));
+  symbolt *isascii_symbol =
+    find_cached_c_function_symbol("c:@F@__python_str_isascii");
+  if (!isascii_symbol)
+    throw std::runtime_error(
+      "__python_str_isascii function not found in symbol table");
+
+  exprt call = build_call_expr(*isascii_symbol, bool_type(), {str_addr});
+  call.location() = location;
+  return call;
+}
+
 exprt string_handler::handle_string_isalpha(
   const exprt &string_obj,
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version (not C's isalpha)
     symbolt *isalpha_symbol =
@@ -1707,7 +1987,9 @@ exprt string_handler::handle_string_isspace(
   exprt str_null = ensure_null_terminated_string(string_copy);
   exprt str_addr = get_array_base_address(str_null);
 
-  const char *isspace_str_symbol_id = "c:@F@__python_str_isspace";
+  const char *isspace_str_symbol_id =
+    type_utils::is_bytes_value(str_expr.type()) ? "c:@F@__python_bytes_isspace"
+                                                : "c:@F@__python_str_isspace";
   symbolt *isspace_str_symbol =
     find_cached_c_function_symbol(isspace_str_symbol_id);
   if (!isspace_str_symbol)
@@ -1730,7 +2012,7 @@ exprt string_handler::handle_char_isspace(
 
   // Convert char to int for isspace
   exprt char_as_int = char_expr;
-  if (char_expr.type() != int_type())
+  if (type_utils::scalar_kind(char_expr.type()) != int_type2())
   {
     char_as_int = build_typecast(char_expr, int_type());
   }
@@ -1741,11 +2023,16 @@ exprt string_handler::handle_char_isspace(
 
   // V.3: convert the C isspace() result to a boolean in IREP2 (isspace
   // returns non-zero for whitespace), back-migrating once. Operand order
-  // (call != 0) and the bool result type match the legacy node.
-  expr2tc call2, zero2;
+  // (call != 0) and the bool result type match the legacy node. str also
+  // counts \x1c-\x1f, which C isspace() does not.
+  expr2tc call2, zero2, c2;
   migrate_expr(call, call2);
   migrate_expr(from_integer(0, int_type()), zero2);
-  return migrate_expr_back(notequal2tc(call2, zero2));
+  migrate_expr(char_as_int, c2);
+  const expr2tc separator = and2tc(
+    greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
+    lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
+  return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
 }
 
 exprt string_handler::handle_string_lstrip(
@@ -1787,12 +2074,11 @@ exprt string_handler::handle_string_lstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(char_val.to_uint64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
+          BigInt char_val = constant_int_value(ch);
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -1818,14 +2104,12 @@ exprt string_handler::handle_string_lstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(cv.to_uint64());
+          BigInt cv = constant_int_value(ch);
+          char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
-            if (c == static_cast<char>(sv.to_uint64()))
+            BigInt sv = constant_int_value(sc);
+            if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
           return false;
@@ -1888,8 +2172,9 @@ exprt string_handler::handle_string_lstrip(
   else
   {
     // Without chars argument: __python_str_lstrip(str) - default whitespace
-    std::string func_symbol_id =
-      ensure_string_function_symbol("__python_str_lstrip");
+    std::string func_symbol_id = ensure_string_function_symbol(
+      type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_lstrip"
+                                                  : "__python_str_lstrip");
 
     // Get the string pointer
     exprt str_ptr = str_expr;
@@ -1962,12 +2247,11 @@ exprt string_handler::handle_string_strip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(char_val.to_uint64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
+          BigInt char_val = constant_int_value(ch);
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -1996,14 +2280,12 @@ exprt string_handler::handle_string_strip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(cv.to_uint64());
+          BigInt cv = constant_int_value(ch);
+          char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
-            if (c == static_cast<char>(sv.to_uint64()))
+            BigInt sv = constant_int_value(sc);
+            if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
           return false;
@@ -2053,8 +2335,9 @@ exprt string_handler::handle_string_strip(
   }
 
   // Default behavior: strip whitespace
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_strip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_strip"
+                                                : "__python_str_strip");
 
   exprt str_ptr = str_expr;
 
@@ -2119,12 +2402,11 @@ exprt string_handler::handle_string_rstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(char_val.to_uint64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
+          BigInt char_val = constant_int_value(ch);
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.back()))
@@ -2150,14 +2432,12 @@ exprt string_handler::handle_string_rstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
-          char c = static_cast<char>(cv.to_uint64());
+          BigInt cv = constant_int_value(ch);
+          char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
-            if (c == static_cast<char>(sv.to_uint64()))
+            BigInt sv = constant_int_value(sc);
+            if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
           return false;
@@ -2203,8 +2483,9 @@ exprt string_handler::handle_string_rstrip(
     return call;
   }
 
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_rstrip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_rstrip"
+                                                : "__python_str_rstrip");
 
   exprt str_ptr = str_expr;
 
@@ -2240,7 +2521,7 @@ exprt string_handler::handle_string_islower(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *islower_symbol =
@@ -2278,7 +2559,7 @@ exprt string_handler::handle_string_lower(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *lower_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_lower");
@@ -2315,7 +2596,7 @@ exprt string_handler::handle_string_upper(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *upper_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_upper");
@@ -2372,6 +2653,24 @@ exprt string_handler::handle_string_find(
   return find_call;
 }
 
+// The search models take C int bounds, and INT_MIN for an omitted end. A wider
+// bound is clamped rather than truncated: past either end of the string it
+// selects the same slice.
+static exprt search_bound(const exprt &bound)
+{
+  if (type_utils::scalar_kind(bound.type()) == int_type2())
+    return bound;
+  const typet wide = long_long_int_type();
+  const exprt n = typecast_exprt(bound, wide);
+  return if_exprt(
+    binary_relation_exprt(n, ">", from_integer(INT_MAX, wide)),
+    from_integer(INT_MAX, int_type()),
+    if_exprt(
+      binary_relation_exprt(n, "<=", from_integer(INT_MIN, wide)),
+      from_integer(INT_MIN + 1, int_type()),
+      typecast_exprt(n, int_type())));
+}
+
 exprt string_handler::handle_string_find_range(
   const exprt &string_obj,
   const exprt &find_arg,
@@ -2387,13 +2686,8 @@ exprt string_handler::handle_string_find_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *find_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_find_range");
@@ -2461,6 +2755,7 @@ exprt string_handler::build_string_index_result(
   if_stmt.cond() = not_found;
   if_stmt.then_case() = raise_code;
   if_stmt.location() = location;
+  if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
 
   return build_symbol(find_result);
@@ -2506,13 +2801,8 @@ exprt string_handler::handle_string_rfind_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *rfind_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_rfind_range");
@@ -2554,6 +2844,14 @@ exprt string_handler::handle_string_rindex_range(
   return build_string_index_result(call, rfind_expr, location);
 }
 
+static bool are_literal_strings(const exprt &a, const exprt &b, const exprt &c)
+{
+  const auto is_literal = [](const exprt &e) {
+    return e.is_constant() && e.type().is_array();
+  };
+  return is_literal(a) && is_literal(b) && is_literal(c);
+}
+
 exprt string_handler::handle_string_replace(
   const exprt &string_obj,
   const exprt &old_arg,
@@ -2577,8 +2875,7 @@ exprt string_handler::handle_string_replace(
   int64_t max_replacements = -1; // -1 means replace all
   if (count_arg.is_constant())
   {
-    BigInt count_val = binary2integer(
-      count_arg.value().as_string(), count_arg.type().is_signedbv());
+    BigInt count_val = constant_int_value(count_arg);
     max_replacements = count_val.to_int64();
 
     // count=0 means no replacements
@@ -2586,21 +2883,14 @@ exprt string_handler::handle_string_replace(
       return str_expr;
   }
 
-  // Try to extract constant string values for compile-time replacement
-  std::string src_str = extract_string_from_array_operands(str_expr);
-  std::string old_str = extract_string_from_array_operands(old_expr);
-  std::string new_str = extract_string_from_array_operands(new_expr);
-
-  // If we can extract all strings as constants, do replacement at compile time
-  if (!src_str.empty() || str_expr.operands().size() > 0)
+  if (
+    count_arg.is_constant() &&
+    are_literal_strings(str_expr, old_expr, new_expr))
   {
-    // Handle the case where source string might be empty but valid
-    if (str_expr.type().is_array() && str_expr.operands().size() > 0)
-    {
-      src_str = extract_string_from_array_operands(str_expr);
-    }
+    const std::string src_str = extract_string_from_array_operands(str_expr);
+    const std::string old_str = extract_string_from_array_operands(old_expr);
+    const std::string new_str = extract_string_from_array_operands(new_expr);
 
-    // Perform the replacement
     std::string result;
     int64_t replacements_done = 0;
 
@@ -2842,6 +3132,20 @@ exprt string_handler::handle_string_casefold(
   return result;
 }
 
+/// Reads an optional str.count bound into \p out, which keeps its default when
+/// the bound is omitted. False when the bound is not a constant.
+static bool read_count_bound(const exprt &arg, long long &out)
+{
+  return arg.is_nil() || get_constant_int(arg, out);
+}
+
+static exprt nondet_count(const locationt &location)
+{
+  side_effect_expr_nondett nondet(long_long_int_type());
+  nondet.location() = location;
+  return nondet;
+}
+
 exprt string_handler::handle_string_count(
   const exprt &string_obj,
   const exprt &sub_arg,
@@ -2893,18 +3197,15 @@ exprt string_handler::handle_string_count(
     }
     log_debug(
       "python-string", "count() on non-constant receiver/needle: nondet int");
-    side_effect_expr_nondett nondet(long_long_int_type());
-    nondet.location() = location;
-    return nondet;
+    return nondet_count(location);
   }
 
+  // A bound that is not a constant cannot be folded: counting over the whole
+  // string would ignore it.
   long long start = 0;
   long long end = static_cast<long long>(input.size());
-  long long tmp = 0;
-  if (get_constant_int(start_arg, tmp))
-    start = tmp;
-  if (get_constant_int(end_arg, tmp))
-    end = tmp;
+  if (!read_count_bound(start_arg, start) || !read_count_bound(end_arg, end))
+    return nondet_count(location);
 
   if (start < 0)
     start = static_cast<long long>(input.size()) + start;
@@ -2915,17 +3216,15 @@ exprt string_handler::handle_string_count(
     start = 0;
   if (end < 0)
     end = 0;
-  if (start > static_cast<long long>(input.size()))
-    start = static_cast<long long>(input.size());
   if (end > static_cast<long long>(input.size()))
     end = static_cast<long long>(input.size());
-  if (end < start)
-    end = start;
 
+  // As in CPython, start is not clamped to the length, and a range that ends
+  // before it holds no match, not even ''.
   long long count = 0;
   if (sub.empty())
   {
-    count = (end - start) + 1;
+    count = start <= end ? (end - start) + 1 : 0;
   }
   else
   {
@@ -3006,6 +3305,13 @@ exprt string_handler::handle_string_removesuffix(
   return result;
 }
 
+// The ASCII line boundaries of str.splitlines(); bytes take only \n and \r.
+static bool is_line_boundary(char c, bool bytes)
+{
+  return c == '\n' || c == '\r' ||
+         (!bytes && (c == '\v' || c == '\f' || (c >= 0x1c && c <= 0x1e)));
+}
+
 exprt string_handler::handle_string_splitlines(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3035,11 +3341,12 @@ exprt string_handler::handle_string_splitlines(
     return result;
   }
 
+  const bool bytes = type_utils::is_bytes_value(string_obj.type());
   std::vector<std::string> parts;
   size_t start = 0;
   for (size_t i = 0; i < input.size(); ++i)
   {
-    if (input[i] == '\n' || input[i] == '\r')
+    if (is_line_boundary(input[i], bytes))
     {
       size_t term_len = 1;
       if (input[i] == '\r' && (i + 1) < input.size() && input[i + 1] == '\n')
@@ -3075,6 +3382,86 @@ exprt string_handler::handle_string_splitlines(
   return result;
 }
 
+// CPython raises ValueError when a str.format call mixes `{}` and `{0}`.
+static void raise_numbering_switch(
+  python_converter &converter,
+  const locationt &location,
+  const std::string &message)
+{
+  if (!converter.can_emit_operand_statement())
+    throw std::runtime_error("format() " + message);
+  converter.emit_guarded_raise(true_exprt(), "ValueError", message, location);
+}
+
+// The argument a str.format field names: the next positional one for `{}`,
+// the numbered one for `{0}`, else the keyword. Throws when there is none.
+// \p manual records whether a field has been numbered.
+static const nlohmann::json &format_field_argument(
+  const nlohmann::json &call,
+  const std::string &name,
+  size_t &next_auto,
+  bool &manual,
+  python_converter &converter,
+  const locationt &location)
+{
+  const nlohmann::json &args = call["args"];
+  if (name.empty())
+  {
+    if (manual)
+      raise_numbering_switch(
+        converter,
+        location,
+        "cannot switch from manual field specification to automatic field "
+        "numbering");
+    if (next_auto >= args.size())
+      throw std::runtime_error("format() missing arguments");
+    return args[next_auto++];
+  }
+  if (std::all_of(name.begin(), name.end(), [](unsigned char c) {
+        return std::isdigit(c);
+      }))
+  {
+    if (next_auto > 0)
+      raise_numbering_switch(
+        converter,
+        location,
+        "cannot switch from automatic field numbering to manual field "
+        "specification");
+    manual = true;
+    const size_t idx = static_cast<size_t>(std::stoull(name));
+    if (idx >= args.size())
+      throw std::runtime_error("format() argument index out of range");
+    return args[idx];
+  }
+  for (const auto &kw : call["keywords"])
+    if (kw["arg"] == name)
+      return kw["value"];
+  throw std::runtime_error("format() missing keyword argument");
+}
+
+// An f-string part located at \p call: the text \p text, or the field
+// `{value:spec}` when \p value is given.
+static nlohmann::json fstring_part(
+  const nlohmann::json &call,
+  const std::string &text,
+  const nlohmann::json *value = nullptr)
+{
+  nlohmann::json part = {{"_type", value ? "FormattedValue" : "Constant"}};
+  json_utils::copy_location(call, part);
+  if (!value)
+  {
+    part["value"] = text;
+    return part;
+  }
+  part["value"] = *value;
+  part["conversion"] = -1;
+  if (!text.empty())
+    part["format_spec"] = {
+      {"_type", "JoinedStr"},
+      {"values", nlohmann::json::array({fstring_part(call, text)})}};
+  return part;
+}
+
 exprt string_handler::handle_string_format(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3089,60 +3476,21 @@ exprt string_handler::handle_string_format(
     return build_nondet_string_fallback(location);
   }
 
-  std::vector<std::string> args;
-  std::unordered_map<std::string, std::string> keywords;
-  // Parallel AST nodes, kept so a `{:spec}` field can re-format the original
-  // value rather than the already-stringified one. call is a const ref held by
-  // the caller, so these pointers stay valid for this function.
-  std::vector<const nlohmann::json *> arg_nodes;
-  std::unordered_map<std::string, const nlohmann::json *> keyword_nodes;
-  try
-  {
-    if (call.contains("args") && call["args"].is_array())
-    {
-      for (const auto &arg : call["args"])
-      {
-        args.push_back(format_value_from_json(arg, converter_));
-        arg_nodes.push_back(&arg);
-      }
-    }
-
-    if (call.contains("keywords") && call["keywords"].is_array())
-    {
-      for (const auto &kw : call["keywords"])
-      {
-        if (!kw.contains("arg") || kw["arg"].is_null())
-          throw std::runtime_error("format() kwargs are not supported");
-        std::string key = kw["arg"].get<std::string>();
-        if (!kw.contains("value"))
-          throw std::runtime_error("format() keyword missing value");
-        keywords.emplace(key, format_value_from_json(kw["value"], converter_));
-        keyword_nodes.emplace(key, &kw["value"]);
-      }
-    }
-  }
-  catch (const python_int_overflow_excp &)
-  {
-    // Bignum diagnostic (#4642) must not be swallowed -- the test
-    // suite asserts on the exact error message. Re-throw.
-    throw;
-  }
-  catch (const std::runtime_error &e)
-  {
-    // Any non-constant format argument (line ~88) or unsupported
-    // keyword spec aborts the whole call. Fall back to a nondet string
-    // so GOTO conversion can proceed; the specific formatted value is
-    // not preserved (sound over-approximation). #4807.
-    log_debug(
-      "python-string",
-      "format() argument folding failed ({}): nondet string fallback",
-      e.what());
-    return build_nondet_string_fallback(location);
-  }
+  // `**mapping` may supply any field.
+  for (const auto &kw : call["keywords"])
+    if (kw["arg"].is_null())
+      return build_nondet_string_fallback(location);
 
   std::string result;
   result.reserve(format_str.size());
   size_t arg_index = 0;
+  bool manual_numbering = false;
+  // The call as an f-string, taken when a field's value is a name: the text
+  // folded up to `folded` is already in it.
+  nlohmann::json joined = {{"_type", "JoinedStr"}, {"values", nullptr}};
+  json_utils::copy_location(call, joined);
+  size_t folded = 0;
+  bool at_run_time = false;
 
   for (size_t i = 0; i < format_str.size();)
   {
@@ -3173,69 +3521,41 @@ exprt string_handler::handle_string_format(
       }
 
       // !r/!s conversions and .attr/[idx] field access are not folded.
-      if (
-        name.find('!') != std::string::npos ||
-        name.find('.') != std::string::npos ||
-        name.find('[') != std::string::npos)
+      if (name.find_first_of("!.[") != std::string::npos)
         return build_nondet_string_fallback(location);
 
-      // Resolve the field name to its stringified value and AST node.
-      std::string str_val;
-      const nlohmann::json *node = nullptr;
-      if (name.empty())
+      const nlohmann::json &node = format_field_argument(
+        call, name, arg_index, manual_numbering, converter_, location);
+      if (result.size() > folded)
+        joined["values"].push_back(fstring_part(call, result.substr(folded)));
+      joined["values"].push_back(fstring_part(call, fmt_spec, &node));
+      // A non-constant value, or a spec feature apply_format_spec does not
+      // model, degrades the whole call to a sound nondet string (#4807).
+      try
       {
-        if (arg_index >= args.size())
-          throw std::runtime_error("format() missing arguments");
-        str_val = args[arg_index];
-        node = arg_nodes[arg_index];
-        ++arg_index;
+        result += fmt_spec.empty()
+                    ? format_value_from_json(node, converter_)
+                    : apply_format_spec(node, fmt_spec, converter_);
       }
-      else
+      catch (const python_int_overflow_excp &)
       {
-        bool all_digits = true;
-        for (char fc : name)
-          if (!std::isdigit(static_cast<unsigned char>(fc)))
-          {
-            all_digits = false;
-            break;
-          }
-
-        if (all_digits)
-        {
-          const size_t idx = static_cast<size_t>(std::stoull(name));
-          if (idx >= args.size())
-            throw std::runtime_error("format() argument index out of range");
-          str_val = args[idx];
-          node = arg_nodes[idx];
-        }
-        else
-        {
-          auto it = keywords.find(name);
-          if (it == keywords.end())
-            throw std::runtime_error("format() missing keyword argument");
-          str_val = it->second;
-          auto nit = keyword_nodes.find(name);
-          node = (nit != keyword_nodes.end()) ? nit->second : nullptr;
-        }
+        // Bignum diagnostic (#4642) must not be swallowed -- the test
+        // suite asserts on the exact error message. Re-throw.
+        throw;
       }
-
-      if (fmt_spec.empty())
-        result += str_val;
-      else
+      catch (const std::runtime_error &e)
       {
-        // Apply the format spec to the original value; an unsupported spec or
-        // non-constant value degrades the whole call to a sound nondet string.
-        try
+        at_run_time = node.value("_type", "") == "Name";
+        if (!at_run_time)
         {
-          if (node == nullptr)
-            throw std::runtime_error("format spec without a value node");
-          result += apply_format_spec(*node, fmt_spec, converter_);
-        }
-        catch (const std::runtime_error &)
-        {
+          log_debug(
+            "python-string",
+            "format() argument folding failed ({}): nondet string fallback",
+            e.what());
           return build_nondet_string_fallback(location);
         }
       }
+      folded = result.size();
 
       i = end + 1;
       continue;
@@ -3253,6 +3573,13 @@ exprt string_handler::handle_string_format(
 
     result.push_back(ch);
     ++i;
+  }
+
+  if (at_run_time)
+  {
+    if (result.size() > folded)
+      joined["values"].push_back(fstring_part(call, result.substr(folded)));
+    return converter_.get_expr(joined);
   }
 
   if (!string_builder_)
@@ -3307,10 +3634,7 @@ exprt string_handler::build_partition_tuple(
     tuple_type.tag(tag);
     set_python_aggregate_kind(tuple_type, "tuple");
 
-    // V.3: build the tuple struct value in IREP2, back-migrating once, then
-    // restore the full type -- migrate_type drops the frontend-only
-    // aggregate-kind marker read by the `in`/membership/subscript dispatch
-    // (see tuple_handler::get_tuple_expr).
+    // V.3: build the tuple struct value in IREP2, back-migrating once.
     std::vector<expr2tc> members;
     members.reserve(elems.size());
     for (const exprt *e : elems)
@@ -3321,7 +3645,6 @@ exprt string_handler::build_partition_tuple(
     }
     exprt tuple_expr =
       migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
-    tuple_expr.type() = tuple_type;
     tuple_expr.location() = location;
     return tuple_expr;
   };
@@ -3504,6 +3827,74 @@ exprt string_handler::handle_string_isnumeric(
   return from_integer(1, bool_type());
 }
 
+/// Calls the str predicate model \p name of string.c on \p string_obj.
+exprt string_handler::call_str_predicate_model(
+  const std::string &name,
+  const exprt &string_obj,
+  const locationt &location)
+{
+  const std::string id = "c:@F@__python_str_" + name;
+  const symbolt *sym = find_cached_c_function_symbol(id);
+  if (!sym)
+    throw std::runtime_error(id + " not found in the operational model");
+  exprt s_copy = string_obj;
+  exprt s_addr = get_array_base_address(ensure_null_terminated_string(s_copy));
+  exprt call = build_call_expr(*sym, bool_type(), {s_addr});
+  call.location() = location;
+  return call;
+}
+
+// A non-ASCII receiver goes to the model, which leaves it nondet: its bytes
+// are UTF-8, and CPython classifies code points, so e.g. Arabic-Indic digits
+// are decimal.
+exprt string_handler::handle_string_isdecimal(
+  const exprt &string_obj,
+  const locationt &location)
+{
+  std::string input;
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
+    return call_str_predicate_model("isdecimal", string_obj, location);
+  const bool all_digits =
+    !input.empty() && std::all_of(input.begin(), input.end(), [](char c) {
+      return c >= '0' && c <= '9';
+    });
+  return from_integer(all_digits ? 1 : 0, bool_type());
+}
+
+exprt string_handler::handle_string_istitle(
+  const exprt &string_obj,
+  const locationt &location)
+{
+  std::string input;
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
+    return call_str_predicate_model("istitle", string_obj, location);
+  bool cased = false;
+  bool prev_cased = false;
+  for (char ch : input)
+  {
+    const unsigned char uch = static_cast<unsigned char>(ch);
+    const bool upper = std::isupper(uch);
+    const bool lower = std::islower(uch);
+    if ((upper && prev_cased) || (lower && !prev_cased))
+      return from_integer(0, bool_type());
+    prev_cased = upper || lower;
+    cased = cased || prev_cased;
+  }
+  return from_integer(cased ? 1 : 0, bool_type());
+}
+
+exprt string_handler::handle_string_isprintable(
+  const exprt &string_obj,
+  const locationt &location)
+{
+  std::string input;
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
+    return call_str_predicate_model("isprintable", string_obj, location);
+  const bool printable = std::all_of(
+    input.begin(), input.end(), [](char c) { return c >= 0x20 && c != 0x7f; });
+  return from_integer(printable ? 1 : 0, bool_type());
+}
+
 exprt string_handler::handle_string_isidentifier(
   const exprt &string_obj,
   const locationt &location)
@@ -3539,21 +3930,28 @@ exprt string_handler::handle_string_center(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  long long width = 0;
+  if (!get_constant_int(width_arg, width))
   {
+    guard_symbolic_padding_width(
+      converter_,
+      width_arg,
+      input_constant ? static_cast<long long>(input.size()) : 0,
+      "center",
+      location);
+    return string_obj;
+  }
+  if (!input_constant)
+  {
+    if (width <= 0)
+      return string_obj;
     log_debug(
       "python-string", "center() on non-constant receiver: nondet string");
     return build_nondet_string_fallback(location);
   }
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for center()");
-
-  long long width = 0;
-  if (!get_constant_int(width_arg, width))
-  {
-    log_debug("python-string", "center() on non-constant width: nondet string");
-    return build_nondet_string_fallback(location);
-  }
 
   char fill = ' ';
   if (!fill_arg.is_nil())
@@ -3593,21 +3991,28 @@ exprt string_handler::handle_string_ljust(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  long long width = 0;
+  if (!get_constant_int(width_arg, width))
   {
+    guard_symbolic_padding_width(
+      converter_,
+      width_arg,
+      input_constant ? static_cast<long long>(input.size()) : 0,
+      "ljust",
+      location);
+    return string_obj;
+  }
+  if (!input_constant)
+  {
+    if (width <= 0)
+      return string_obj;
     log_debug(
       "python-string", "ljust() on non-constant receiver: nondet string");
     return build_nondet_string_fallback(location);
   }
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for ljust()");
-
-  long long width = 0;
-  if (!get_constant_int(width_arg, width))
-  {
-    log_debug("python-string", "ljust() on non-constant width: nondet string");
-    return build_nondet_string_fallback(location);
-  }
 
   char fill = ' ';
   if (!fill_arg.is_nil())
@@ -3639,21 +4044,28 @@ exprt string_handler::handle_string_rjust(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  long long width = 0;
+  if (!get_constant_int(width_arg, width))
   {
+    guard_symbolic_padding_width(
+      converter_,
+      width_arg,
+      input_constant ? static_cast<long long>(input.size()) : 0,
+      "rjust",
+      location);
+    return string_obj;
+  }
+  if (!input_constant)
+  {
+    if (width <= 0)
+      return string_obj;
     log_debug(
       "python-string", "rjust() on non-constant receiver: nondet string");
     return build_nondet_string_fallback(location);
   }
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for rjust()");
-
-  long long width = 0;
-  if (!get_constant_int(width_arg, width))
-  {
-    log_debug("python-string", "rjust() on non-constant width: nondet string");
-    return build_nondet_string_fallback(location);
-  }
 
   char fill = ' ';
   if (!fill_arg.is_nil())
@@ -3684,21 +4096,28 @@ exprt string_handler::handle_string_zfill(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  long long width = 0;
+  if (!get_constant_int(width_arg, width))
   {
+    guard_symbolic_padding_width(
+      converter_,
+      width_arg,
+      input_constant ? static_cast<long long>(input.size()) : 0,
+      "zfill",
+      location);
+    return string_obj;
+  }
+  if (!input_constant)
+  {
+    if (width <= 0)
+      return string_obj;
     log_debug(
       "python-string", "zfill() on non-constant receiver: nondet string");
     return build_nondet_string_fallback(location);
   }
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for zfill()");
-
-  long long width = 0;
-  if (!get_constant_int(width_arg, width))
-  {
-    log_debug("python-string", "zfill() on non-constant width: nondet string");
-    return build_nondet_string_fallback(location);
-  }
 
   if (width <= static_cast<long long>(input.size()))
     return string_builder_->build_string_literal(input);

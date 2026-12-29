@@ -7,15 +7,16 @@
 /// ordering, and base contract constructor chaining for inheritance.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/mp_arith.h>
-#include <util/std_expr.h>
-#include <util/message.h>
+#include <util/lang/c_typecast.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_expr.h>
+#include <util/message/message.h>
+#include <util/symtab/replace_symbol.h>
 #include <fstream>
 
 // parse the explicit ctor, or add the implicit ctor
@@ -81,7 +82,7 @@ bool solidity_convertert::add_implicit_constructor(
   code_typet type;
   typet tmp_rtn_type("constructor");
   type.return_type() = tmp_rtn_type;
-  type.set("#member_name", prefix + contract_name);
+  type.member_name(prefix + contract_name);
   type.set("#inlined", true);
 
   locationt location_begin;
@@ -104,7 +105,7 @@ bool solidity_convertert::add_implicit_constructor(
   get_function_this_pointer_param(
     contract_name, id, debug_modulename, location_begin, type);
 
-  sym.set_type(type);
+  sym.set_type(migrate_type(type));
   return false;
 }
 
@@ -142,7 +143,7 @@ void solidity_convertert::convert_unboundcall_nondet(
     static Base instance;
     void test()
     {
-      instance.doSomething(); // 
+      instance.doSomething(); //
     }
     void doSomething()
     {
@@ -351,7 +352,8 @@ bool solidity_convertert::get_unbound_function(
 // Normally, we would expect expr to be a code_declt expression
 void solidity_convertert::move_to_initializer(const exprt &expr)
 {
-  // the initializer will clear its elements, so we populate the copy instead of origins
+  // the initializer will clear its elements, so we populate the copy instead of
+  // origins
   if (!ctor_frontBlockDecl.operands().empty())
   {
     // reverse order
@@ -384,30 +386,6 @@ bool solidity_convertert::move_initializer_to_ctor(
 {
   return move_initializer_to_ctor(
     based_contracts, current_contract, contract_name, false);
-}
-
-// move library initializer and bind-name initializer to main
-bool solidity_convertert::move_initializer_to_main(codet &func_body)
-{
-  side_effect_expr_function_callt call;
-  get_library_function_call_no_args(
-    "initialize", "c:@F@initialize", empty_typet(), locationt(), call);
-  convert_expression_to_code(call);
-  func_body.move_to_operands(call);
-
-  for (auto str : contractNamesList)
-  {
-    std::string fname, fid;
-    get_bind_cname_func_name(str, fname, fid);
-    if (context.find_symbol(fid) == nullptr)
-      return true;
-    exprt func = symbol_expr(*context.find_symbol(fid));
-    side_effect_expr_function_callt _call;
-    _call.function() = func;
-    convert_expression_to_code(_call);
-    func_body.move_to_operands(_call);
-  }
-  return false;
 }
 
 // convert the initialization of the state variable
@@ -458,6 +436,22 @@ bool solidity_convertert::move_initializer_to_ctor(
     return true;
   }
 
+  // The initializers were converted against the contract's own constructor.
+  // Any other constructor running them has its own `this`.
+  exprt own_this;
+  if (get_ctor_decl_this_ref(contract_name, own_this))
+    return true;
+  replace_symbolt own_to_base;
+  own_to_base.insert(own_this.identifier(), base);
+  const auto rebind_this = [&own_to_base](exprt expr) {
+    own_to_base.replace(expr);
+    return expr;
+  };
+
+  // A base constructor may be given a mapping of this contract, so the
+  // mappings, and the address they hold, are set before it is called.
+  exprt::operandst before_bases;
+
   // queue insert initialization of the state
   for (auto it = initializers.operands().rbegin();
        it != initializers.operands().rend();
@@ -473,11 +467,11 @@ bool solidity_convertert::move_initializer_to_ctor(
         "\t@@@ initializing symbol {} in the constructor",
         comp.name().as_string());
 
-      bool is_state = get_sol_state_var(comp.type());
+      bool is_state = get_sol_state_var(comp.identifier());
       if (!is_state)
       {
         // auxiliary local variable we created
-        exprt tmp = *it;
+        exprt tmp = rebind_this(*it);
         sym_value.operands().insert(sym_value.operands().begin(), tmp);
         continue;
       }
@@ -496,7 +490,7 @@ bool solidity_convertert::move_initializer_to_ctor(
         abort();
       }
       symbolt *symbol = context.find_symbol(comp.identifier());
-      exprt rhs = symbol->get_value();
+      exprt rhs = rebind_this(symbol->get_value());
       exprt _assign;
       if (
         get_sol_type(lhs.type()) == SolidityGrammar::SolType::STRING &&
@@ -519,8 +513,12 @@ bool solidity_convertert::move_initializer_to_ctor(
       }
       convert_expression_to_code(_assign);
 
-      // insert before the sym.value.operands
-      sym_value.operands().insert(sym_value.operands().begin(), _assign);
+      exprt::operandst &target =
+        comp.name() == "$address" ||
+            get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING
+          ? before_bases
+          : sym_value.operands();
+      target.insert(target.begin(), _assign);
 
       // we might need to insert some expression
       // due to the convert_type_expr and get_string_assignment
@@ -529,14 +527,14 @@ bool solidity_convertert::move_initializer_to_ctor(
         for (auto &op : ctor_frontBlockDecl.operands())
         {
           convert_expression_to_code(op);
-          sym_value.operands().insert(sym_value.operands().begin(), op);
+          target.insert(target.begin(), op);
         }
         ctor_frontBlockDecl.clear();
       }
     }
     else
     {
-      exprt tmp = *it;
+      exprt tmp = rebind_this(*it);
       convert_expression_to_code(tmp);
       sym_value.operands().insert(sym_value.operands().begin(), tmp);
     }
@@ -547,6 +545,8 @@ bool solidity_convertert::move_initializer_to_ctor(
   if (move_inheritance_to_ctor(based_contracts, contract_name, ctor_id, sym))
     return true;
   sym_value = sym.get_value();
+  sym_value.operands().insert(
+    sym_value.operands().begin(), before_bases.begin(), before_bases.end());
 
   if (is_aux_ctor)
   {
@@ -622,7 +622,7 @@ bool solidity_convertert::move_inheritance_to_ctor(
           constructor() Base1() Base2() {}
         }
 
-      E.g. 
+      E.g.
         contract DD is BB(3)
       Result ctor symbol table:
         Symbol......: c:@S@DD@F@DD#
@@ -630,12 +630,12 @@ bool solidity_convertert::move_inheritance_to_ctor(
         Base name...: DD
         Mode........: C++
         Type........: constructor  (struct DD *)
-        Value.......: 
+        Value.......:
         {
           BB((struct BB *)this, 3);
         }
       However, since the c++ frontend is broken(esbmc/issues/1866),
-      we convert it as 
+      we convert it as
         function ctor()
         {
           // create temporary object
@@ -717,14 +717,15 @@ bool solidity_convertert::move_inheritance_to_ctor(
 
               if (is_sol_builin_symbol(c_name, c_comp.name().as_string()))
                 // skip builtin symbol.
-                //e.g. this->$address = _ESBMC_ctor_A_tmp.$address;
+                // e.g. this->$address = _ESBMC_ctor_A_tmp.$address;
                 continue;
 
               lhs = member_exprt(this_expr, comp.name(), comp.type());
               rhs = member_exprt(
                 symbol_expr(added_ctor_symbol), c_comp.name(), c_comp.type());
               if (get_sol_type(comp.type()) == SolidityGrammar::SolType::STRING)
-                // it have been initialized so should have no dereference failure
+                // it have been initialized so should have no dereference
+                // failure
                 get_string_assignment(lhs, rhs, _assign);
               else
               {
@@ -894,7 +895,7 @@ solidity_convertert::find_constructor_ref(const std::string &contract_name)
 /**
  * @param decl_ref: the declaration of the ctor. Can be empty for implicit ctor.
  * @caller: the caller node that might contain the arguments
-*/
+ */
 bool solidity_convertert::get_ctor_call(
   const nlohmann::json &decl_ref,
   const nlohmann::json &caller,
@@ -947,8 +948,8 @@ bool solidity_convertert::get_new_object_ctor_call(
   log_debug("solidity", "generating new contract object");
   // 1. get the ctor call expr
   nlohmann::json callee_expr_json;
-  // if the caller's nextnode is a NewExpression, we can use it's expression directly
-  // else, we need to use the expression's expression
+  // if the caller's nextnode is a NewExpression, we can use it's expression
+  // directly else, we need to use the expression's expression
   if (caller["expression"]["nodeType"] == "NewExpression")
     callee_expr_json = caller["expression"];
   else

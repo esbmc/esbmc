@@ -1,10 +1,130 @@
 import ast
 import copy
+from collections import Counter
+
+from preprocessor.binding_sites import binding_sites, has_yield
+from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
+from preprocessor.bound_method_values import lower_method_values
+from preprocessor.builtin_named_defs import rename_builtin_defs
+from preprocessor.check_type_lowering import lower_check_type
+from preprocessor.class_copies import copy_classes_per_argument_kinds
+from preprocessor.closure_copies import (copy_closure_factories_per_call_site,
+                                         merge_applied_closure_factories)
+from preprocessor.dotted_imports import alias_dotted_imports
+from preprocessor.decorator_lowering import lower_user_decorators
+from preprocessor.dict_function_reads import lower_dict_function_reads
+from preprocessor.dict_splat import spell_out_dict_splats
+from preprocessor.itertools_lowering import lower_itertools
+from preprocessor.literal_eval_inlining import inline_literal_eval
+from preprocessor.coroutine_lowering import lower_coroutines
+from preprocessor.array_typecodes import route_array_typecodes
+from preprocessor.bytearray_lowering import lower_bytearray
+from preprocessor.counter_lowering import lower_counter_iterables
+from preprocessor.match_lowering import lower_match_statements
+from preprocessor.namedtuple_lowering import lower_namedtuples
+from preprocessor.none_list_fill import fill_none_lists_by_comprehension
+from preprocessor.not_callable_values import wrap_never_callable_values
+from preprocessor.open_lowering import lower_builtin_open
+from preprocessor.function_value_dispatch import dispatch_mixed_function_values
+from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
+from preprocessor.imported_class_aliases import unalias_imported_classes
+from preprocessor.unread_loop_targets import mark_unread_loop_targets
+from preprocessor.lenless_iterators import mark_lenless_len_calls
+from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
+from preprocessor.held_method_tags import tag_held_methods
+from preprocessor.iter_next_lowering import lower_iter_next
+from preprocessor.mixed_class_loops import unroll_mixed_class_loops
+from preprocessor.rebound_defs import rename_rebound_defs
+from preprocessor.receiver_classes import refuse_path_dependent_receivers
+from preprocessor.receiver_split import split_path_dependent_receivers
+from preprocessor.class_value_calls import dispatch_class_value_calls
+from preprocessor.sibling_defs import define_read_siblings_first
+from preprocessor.skipped_base_init import flag_skipped_base_init
+from preprocessor.zip_lowering import inline_zip_names, lower_zip_builds
+from preprocessor.unbound_locals import guard_unbound_locals
 # pylint: disable=too-many-branches,too-many-boolean-expressions
+
+
+def _reads_now(stmt, name):
+    """Whether running `stmt` reads `name`: function and lambda bodies run
+    later, so only their decorators and defaults count."""
+    stack = [stmt]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(node.decorator_list + node.args.defaults +
+                         [d for d in node.args.kw_defaults if d])
+        elif isinstance(node, ast.Lambda):
+            stack.extend(node.args.defaults + [d for d in node.args.kw_defaults if d])
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _binds(stmt, name):
+    """Whether the module-level statement `stmt` always rebinds `name`."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return stmt.name == name
+    if isinstance(stmt, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
+    if isinstance(stmt, ast.AnnAssign):
+        return stmt.value is not None and isinstance(stmt.target,
+                                                     ast.Name) and stmt.target.id == name
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+        return any((a.asname or a.name.split(".")[0]) == name for a in stmt.names)
+    return False
+
+
+def _rename_shadowed_classes(module):
+    """Rename a module-level class that a later module-level statement rebinds
+    before anything reads it, as in `class C: ...` then `C = f`. Every read of
+    `C` then means the new binding, which the converter would otherwise take
+    for the class (#8343)."""
+    taken = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    for i, stmt in enumerate(module.body):
+        if not isinstance(stmt, ast.ClassDef):
+            continue
+        for later in module.body[i + 1:]:
+            if _reads_now(later, stmt.name):
+                break
+            if _binds(later, stmt.name):
+                renamed = f"{stmt.name}__esbmc_shadowed"
+                while renamed in taken:
+                    renamed += "_"
+                taken.add(renamed)
+                stmt.name = renamed
+                break
+
+
+def _drop_none_slice_bounds(module):
+    """`x[a:None:None]` is `x[a::]`: drop a literal `None` slice bound so
+    every slice handler takes its omitted-bound default (#10468)."""
+    for n in ast.walk(module):
+        if isinstance(n, ast.Slice):
+            for key in ("lower", "upper", "step"):
+                bound = getattr(n, key)
+                if isinstance(bound, ast.Constant) and bound.value is None:
+                    setattr(n, key, None)
+
+
+def _referenced_names(module):
+    """The names `module` reads, deletes or updates in place."""
+    return {
+        n.id
+        for n in ast.walk(module) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store)
+    } | {
+        n.target.id
+        for n in ast.walk(module)
+        if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
+    }
 
 
 class ModuleRewriteMixin:
     called_names: set
+    shadowed_nondet_collections: set
+    imported_module_names: set
     variable_annotations: dict
     module_dunder_all: list | None
     exported_range_aliases: set
@@ -56,38 +176,40 @@ class ModuleRewriteMixin:
 
         def _walk_module_only(root):
             for child in ast.iter_child_nodes(root):
-                if isinstance(child,
-                              (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                if isinstance(child, ast.Lambda):
                     continue
                 yield child
-                yield from _walk_module_only(child)
+                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    yield from _walk_module_only(child)
 
+        flow_nodes = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith)
         for stmt in module_node.body:
-            flow_nodes = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With,
-                          ast.AsyncWith)
-            if not isinstance(stmt, flow_nodes):
-                continue
-            for inner in _walk_module_only(stmt):
-                if isinstance(inner, ast.Assign):
-                    for t in inner.targets:
-                        rebound |= target_names(t)
-                elif isinstance(inner, (ast.AnnAssign, ast.AugAssign)):
-                    if isinstance(inner.target, ast.Name):
-                        rebound.add(inner.target.id)
-                elif isinstance(inner, ast.NamedExpr) and isinstance(inner.target, ast.Name):
-                    rebound.add(inner.target.id)
-                elif isinstance(inner, (ast.For, ast.AsyncFor)):
-                    rebound |= target_names(inner.target)
-                elif isinstance(inner, (ast.With, ast.AsyncWith)):
-                    for item in inner.items:
-                        if item.optional_vars:
-                            rebound |= target_names(item.optional_vars)
+            if isinstance(stmt, flow_nodes):
+                for inner in _walk_module_only(stmt):
+                    rebound |= ModuleRewriteMixin._bound_names_of(inner)
 
         for inner in ast.walk(module_node):
             if isinstance(inner, ast.Global):
                 rebound.update(inner.names)
 
         return rebound
+
+    @staticmethod
+    def _bound_names_of(node):
+        """Names a single statement/expression node binds in its own scope."""
+        target_names = ModuleRewriteMixin._target_names
+        if isinstance(node, ast.Assign):
+            return set().union(*(target_names(t) for t in node.targets))
+        if isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            return {node.target.id} if isinstance(node.target, ast.Name) else set()
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            return target_names(node.target)
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            return set().union(*(target_names(i.optional_vars) for i in node.items
+                                 if i.optional_vars))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return {node.name}
+        return set()
 
     @staticmethod
     def _scope_locally_binds(scope_node, names):  # pylint: disable=too-many-branches
@@ -302,25 +424,56 @@ class ModuleRewriteMixin:
         ]
 
     @staticmethod
-    def collect_range_wrappers(module_node):  # pylint: disable=too-many-boolean-expressions
-        """Collect trivial def f(p): return range(...) wrappers at module scope."""
+    def _simple_single_return_defs(module_node):
+        """Yield ``(stmt, params, expr)`` for each undecorated, never-rebound
+        module-level ``def f(p, ...): return <expr>`` with plain parameters."""
         rebound = ModuleRewriteMixin._rebound_module_names(module_node)
-        wrappers = {}
         for stmt in module_node.body:
             if not (isinstance(stmt, ast.FunctionDef) and stmt.name not in rebound
-                    and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Return)):
+                    and not stmt.decorator_list and len(stmt.body) == 1
+                    and isinstance(stmt.body[0], ast.Return) and stmt.body[0].value is not None):
                 continue
-            call = stmt.body[0].value
+            args = stmt.args
+            if (args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs or args.defaults
+                    or args.kw_defaults):
+                continue
+            yield stmt, [a.arg for a in args.args], stmt.body[0].value
+
+    @staticmethod
+    def _collect_single_return_funcs(module_node):
+        """One-parameter single-return defs as name -> (param, expr), so a
+        ``key=f`` folds like a lambda."""
+        return {
+            stmt.name: (params[0], expr)
+            for stmt, params, expr in ModuleRewriteMixin._simple_single_return_defs(module_node)
+            if len(params) == 1
+        }
+
+    def _collect_param_subscripting_funcs(self, module_node):
+        """Names that may index the first argument they are called with.
+
+        Covers defs whose body indexes their first parameter, plus every
+        imported name, whose body this scan cannot see. Keyed on name alone, so
+        a nested or rebound def of the same name counts too: over-refusing
+        costs a clear error, under-refusing costs a verdict.
+        """
+        names = set()
+        for stmt in ast.walk(module_node):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                names.update(alias.asname or alias.name for alias in stmt.names)
+            elif (isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.args.args
+                  and self.indexes_name(stmt, stmt.args.args[0].arg)):
+                names.add(stmt.name)
+        return names
+
+    @staticmethod
+    def collect_range_wrappers(module_node):
+        """Collect trivial def f(p): return range(...) wrappers at module scope."""
+        wrappers = {}
+        for stmt, params, call in ModuleRewriteMixin._simple_single_return_defs(module_node):
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                     and call.func.id == "range" and not call.keywords):
                 continue
-            args = stmt.args
-            has_non_simple_args = (args.vararg is not None or args.kwarg is not None
-                                   or args.kwonlyargs or args.posonlyargs or args.defaults
-                                   or args.kw_defaults)
-            if has_non_simple_args:
-                continue
-            params = [a.arg for a in args.args]
             param_set = set(params)
             if not all((isinstance(a, ast.Name) and a.id in param_set) or (isinstance(
                     a, ast.Constant) and isinstance(a.value, int) and not isinstance(a.value, bool))
@@ -382,17 +535,137 @@ class ModuleRewriteMixin:
             return names
         return None
 
-    def prepare_module(self, node, alias_seed=frozenset(), wrapper_seed=None):
-        """Run pre-visit analyses and range-alias/wrapper canonicalization."""
-        for n in ast.walk(node):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-                self.called_names.add(n.func.id)
+    _binding_sites = staticmethod(binding_sites)
+
+    @staticmethod
+    def _appears_before(module_node, name, stmt):
+        """Whether a Name *name* occurs in *module_node* before *stmt*."""
+        positions = ((getattr(n, "lineno", 0), getattr(n, "col_offset", 0))
+                     for n in ast.walk(module_node) if isinstance(n, ast.Name) and n.id == name)
+        return any(p < (stmt.lineno, stmt.col_offset) for p in positions)
+
+    def _call_raised_classes(self, module_node):
+        """Rewrite `raise C` into `raise C()`, which is what it raises, so the
+        call is bound and checked like any other constructor call (#9642).
+        Only for a class bound solely by its class statement."""
+        sites = self._binding_sites(module_node)
+        for n in ast.walk(module_node):
+            if (isinstance(n, ast.Raise) and isinstance(n.exc, ast.Name)
+                    and n.exc.id in self.module_class_names and sites[n.exc.id] == 1):
+                call = ast.Call(func=n.exc, args=[], keywords=[])
+                n.exc = ast.fix_missing_locations(ast.copy_location(call, n.exc))
+
+    def _rewrite_module_aliases(self, module_node):
+        """Rewrite a top-level `alias = mod` into `import <module> as alias`.
+
+        Only when `mod` is bound solely by an earlier top-level import, `alias`
+        solely by this statement, and nothing reads `alias` before it: then
+        both forms bind the same module at the same point, and the converter
+        resolves calls through the import form only (#8366)."""
+        sites = self._binding_sites(module_node)
+        modules = {}
+        for i, stmt in enumerate(module_node.body):
+            if isinstance(stmt, ast.Import):
+                for a in stmt.names:
+                    root = a.name.split(".")[0]
+                    modules[a.asname or root] = a.name if a.asname else root
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Name)):
+                continue
+            alias, name = stmt.targets[0].id, stmt.value.id
+            if (name not in modules or sites[name] != 1 or sites[alias] != 1
+                    or self._appears_before(module_node, alias, stmt)):
+                continue
+            imp = ast.Import(names=[ast.alias(name=modules[name], asname=alias)])
+            module_node.body[i] = ast.fix_missing_locations(ast.copy_location(imp, stmt))
+
+    def _lower_decorators(self, node, entry):
+        """Lower decorators, dispatch over the defs they leave, and refuse a mixed call left."""
+        decorated = any(getattr(n, "decorator_list", None) for n in ast.walk(node))
+        lower_user_decorators(node, self.module_name)
+        if not decorated:
+            return
+        if entry:
+            dispatch_mixed_function_values(node, self.module_name)
+        reject_mixed_function_values(node, self.module_name)
+
+    def prepare_module(self, node, alias_seed=frozenset(), wrapper_seed=None, entry=False):
+        """Run pre-visit analyses and range-alias/wrapper canonicalization.
+
+        `entry` marks the program itself, whose module-level names no other
+        module imports."""
+        rename_rebound_defs(node, self.module_name)
+        if entry:
+            unalias_imported_classes(node, self.module_name)
+            rename_builtin_defs(node, self.module_name)
+            mark_unread_loop_targets(node)
+            mark_lenless_len_calls(node)
+            inline_def_aliases(node)
+            raise_not_callable_arms(node)
+            copy_classes_per_argument_kinds(node)
+            merge_applied_closure_factories(node)
+            copy_closure_factories_per_call_site(node)
+        else:
+            apply_imported_tags(node, self.module_name)
+        inline_literal_eval(node)
+        fill_none_lists_by_comprehension(node)
+        lower_counter_iterables(node)
+        _drop_none_slice_bounds(node)
+        lower_coroutines(node, self.module_name)
+        route_array_typecodes(node, self.module_name)
+        lower_bytearray(node, self.module_name)
+        lower_check_type(node, self.module_name)
+        lower_builtin_open(node, self.module_name)
+        _rename_shadowed_classes(node)
+        alias_dotted_imports(node)
+        spell_out_dict_splats(node)
+        inline_zip_names(node)
+        lower_iter_next(node)
+        lower_zip_builds(node)
+        self._scan_fixed_receivers(node)
+        lower_method_values(node, self.fixed_receivers)
+        if entry:
+            lower_dict_function_reads(node)
+            wrap_never_callable_values(node)
+            dispatch_mixed_function_values(node, self.module_name)
+        reject_mixed_function_values(node, self.module_name)
+        if entry:
+            tag_held_methods(node)
+        lower_match_statements(node)
+        lower_itertools(node)
+        lower_namedtuples(node, self.module_name)
+        self._lower_decorators(node, entry)
+        define_read_siblings_first(node)
+        unroll_mixed_class_loops(node)
+        if entry:
+            dispatch_class_value_calls(node)
+            split_path_dependent_receivers(node, self.module_name)
+        refuse_path_dependent_receivers(node, self.module_name)
+        flag_skipped_base_init(node)
+        self.expand_unittest_main(node)
+        self._rewrite_module_aliases(node)
+        self._rewrite_map_values(node)
+        self.unbound_checked_globals = guard_unbound_locals(node)
+        self.in_order_bindings.update(
+            dispatch_rebound_methods(node, self._names_bound_by, self._variable_names(node),
+                                     self._next_unpack_tmp_id, self.module_name))
+        self.hoist_nested_classes(node)
+        self.copy_aliased_methods(node)
+
+        self._scan_names(node)
+
+        self._scan_shadowed_nondet_collections(node)
+        self._scan_imported_module_names(node)
+        self._scan_functools_reduce_names(node)
+
+        self.iterator_classes = self._scan_iterator_classes(node)
+        self.iterator_params = self._scan_iterator_params(node)
 
         for stmt in node.body:
             if isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
                     if isinstance(target, ast.Name):
-                        annotation_node = self._create_annotation_node_from_value(stmt.value)
+                        annotation_node = self._create_name_annotation(target.id, stmt.value)
                         if annotation_node:
                             self.variable_annotations[target.id] = annotation_node
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
@@ -401,11 +674,121 @@ class ModuleRewriteMixin:
         self._scan_dict_literal_bindings_and_calls(node)
         self.module_class_names, self.instance_var_classes = \
             self._build_var_class_map(node)
+        self.plain_user_classes = self._plain_user_classes(node)
+        self.class_bases = self._scan_class_bases(node)
+        self.factory_classes = self._scan_factory_classes(node, self.module_class_names)
+        self._call_raised_classes(node)
         self.attr_list_element_classes = self._scan_attr_list_element_classes(node)
         self.list_var_element_classes = self._scan_list_var_element_classes(node)
         self.module_dunder_all = self._capture_dunder_all(node)
         self._scan_sequence_iterators(node)
+        self._scan_functions(node)
         self.apply_range_rewrites(node, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+
+    def _scan_names(self, node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                self.called_names.add(n.func.id)
+        self.referenced_names = _referenced_names(node)
+        self.outer_stored_names = self._outer_stored_names(node)
+        self.rebindable_names = self._rebindable_names(node)
+        self.rebindable_attributes = self._rebindable_attributes(node)
+        self._scan_fixed_receivers(node)
+        self._scan_subscript_stored_values(node)
+        self.variable_names = self._variable_names(node)
+        self.scope_binding_counts = self._scope_binding_counts(node)
+        self.unscoped_binding_names = self._unscoped_binding_names(node)
+
+    def _scan_functions(self, node):
+        self._scan_starred_calls(node)
+        self._scan_generator_consumers(node)
+        self._scan_module_vararg_defs(node)
+        self._single_return_funcs = self._collect_single_return_funcs(node)
+        self._param_subscripting_funcs = self._collect_param_subscripting_funcs(node)
+        self._plain_function_names = self._collect_plain_function_names(node)
+
+    def rescan_renamed(self, node):
+        """Look up again what `prepare_module` keeps by the name of a function,
+        now that some of `node` are renamed."""
+        self._scan_names(node)
+        self._scan_functions(node)
+
+    @staticmethod
+    def _collect_plain_function_names(node):
+        """Names of the functions defined in the module that are not generators."""
+        return {
+            f.name
+            for f in ast.walk(node) if isinstance(f, ast.FunctionDef) and not has_yield(f)
+        }
+
+    def _scan_iterator_classes(self, node):
+        """Classes whose instances a for loop iterates through `__iter__`, for visit_For.
+
+        A class qualifies when it defines `__iter__` or inherits it from a
+        module class that does. A class without `__iter__` is not iterable,
+        and CPython's TypeError for it is already reported. The class name
+        must be bound only by its class statement, so a call of it constructs
+        the class."""
+        classes = [n for n in ast.walk(node) if isinstance(n, ast.ClassDef)]
+        bind_counts = self._binding_counts_outside_class_bodies(node, classes)
+        iterable = set()
+        grew = True
+        while grew:
+            grew = False
+            for c in classes:
+                if c.name not in iterable and self._has_iter(c, iterable):
+                    iterable.add(c.name)
+                    grew = True
+        return {name for name in iterable if bind_counts.get(name) == 1}
+
+    def _binding_counts_outside_class_bodies(self, node, classes):
+        """How often each name is bound in `node`, leaving out the bindings of class
+        bodies: a method or class attribute binds in its class, so it never shadows a
+        class name that a call can reach (#9986)."""
+        in_class_body = {id(n) for c in classes for n in _scope_nodes(c)}
+        return Counter(name for n in ast.walk(node) if id(n) not in in_class_body
+                       for name in self._bound_names(n))
+
+    def _scan_iterator_params(self, node):
+        """`(id(def), param)` for each parameter of a module function that
+        every reference to the function passes a `Cls(...)` of an iterator
+        class, so a for loop over the parameter can use `__iter__` (#8628).
+
+        The function name must be bound once and only ever called directly,
+        so no call goes unseen."""
+        counts = Counter(name for n in ast.walk(node) for name in self._names_bound_by(n))
+        loads = Counter(n.id for n in ast.walk(node)
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+        calls = {}
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                calls.setdefault(n.func.id, []).append(n)
+        return {(id(func), param)
+                for func in node.body if isinstance(func, ast.FunctionDef)
+                and counts[func.name] == 1 and loads[func.name] == len(calls.get(func.name, ())) > 0
+                for param in self._iterator_params_of(func, calls[func.name])}
+
+    def _iterator_params_of(self, func, calls):
+        """The plain positional parameters of `func` that each of `calls`
+        passes positionally as a `Cls(...)` of an iterator class."""
+        if func.args.vararg or func.args.kwarg or func.decorator_list or any(
+                c.keywords or any(isinstance(a, ast.Starred) for a in c.args) for c in calls):
+            return []
+        params = func.args.posonlyargs + func.args.args
+        return [
+            p.arg for i, p in enumerate(params)
+            if all(i < len(c.args) and self._is_iterator_construction(c.args[i]) for c in calls)
+        ]
+
+    def _is_iterator_construction(self, expr):
+        return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and expr.func.id in self.iterator_classes)
+
+    @staticmethod
+    def _has_iter(cls, iterable):
+        return any(isinstance(m, ast.FunctionDef) and m.name == "__iter__"
+                   for m in cls.body) or any(
+                       isinstance(b, ast.Name) and b.id in iterable for b in cls.bases)
 
     def _scan_dict_literal_bindings_and_calls(self, node):
         """Collect evidence for parameter-dict element recovery (#5444).
@@ -426,6 +809,76 @@ class ModuleRewriteMixin:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 local_binds, local_names = self._collect_scope_dict_binds(n.body)
                 self._record_scope_calls(n.body, local_binds, local_names, module_binds)
+
+    def _scan_imported_module_names(self, node):
+        """Record names bound by a module-level `import` and by nothing else.
+
+        Only such a name denotes the module wherever it is read, so only its
+        attributes may stand for the module's nondet functions.
+        """
+        imports, others = [], set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Import):
+                bound = [a.asname or a.name.split(".")[0] for a in n.names]
+                if n in node.body:
+                    imports += bound
+                else:
+                    others.update(bound)
+            else:
+                others |= self._names_bound_without_import(n)
+        self.imported_module_names = {m for m in imports if imports.count(m) == 1} - others
+
+    @staticmethod
+    def _names_bound_without_import(n):
+        """Names `n` binds in its scope, for any node but an `import`."""
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            return {n.id}
+        if isinstance(n, ast.arg):
+            return {n.arg}
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return {n.name}
+        if isinstance(n, ast.ImportFrom):
+            return {a.asname or a.name for a in n.names}
+        if isinstance(n, ast.ExceptHandler) and n.name:
+            return {n.name}
+        return set()
+
+    def _scan_shadowed_nondet_collections(self, node):
+        """Record `nondet_list`/`nondet_dict` names this module defines itself.
+
+        The rewrite to a typed builder matches on the callee name, so without
+        this a user's own `def nondet_list(...)` would be replaced by ESBMC's
+        model and its body never verified. A name that is only *imported* stays
+        interceptable: SV-COMP harnesses import `_sv_verifier.nondet_list`
+        expecting ESBMC's model, not the stub's body.
+        """
+        intrinsics = ("nondet_list", "nondet_dict")
+
+        def parameter_names(fn_args):
+            """Every name a parameter list binds, across all five kinds."""
+            if fn_args is None:
+                return
+            for arg in (list(getattr(fn_args, "posonlyargs", [])) + list(fn_args.args) +
+                        list(fn_args.kwonlyargs)):
+                yield arg.arg
+            for arg in (fn_args.vararg, fn_args.kwarg):
+                if arg is not None:
+                    yield arg.arg
+
+        for n in ast.walk(node):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                if getattr(n, "name", None) in intrinsics:
+                    self.shadowed_nondet_collections.add(n.name)
+                for name in parameter_names(getattr(n, "args", None)):
+                    if name in intrinsics:
+                        self.shadowed_nondet_collections.add(name)
+            elif isinstance(n, ast.Assign):
+                for target in n.targets:
+                    if isinstance(target, ast.Name) and target.id in intrinsics:
+                        self.shadowed_nondet_collections.add(target.id)
+            elif isinstance(n, ast.AnnAssign):
+                if isinstance(n.target, ast.Name) and n.target.id in intrinsics:
+                    self.shadowed_nondet_collections.add(n.target.id)
 
     @staticmethod
     def _walk_scope(stmts):

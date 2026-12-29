@@ -2,11 +2,19 @@
 #define CPROVER_GOTO_PROGRAMS_RW_SET
 
 #include <pointer-analysis/value_sets.h>
-#include <util/expr_util.h>
+#include <util/expr/expr_util.h>
 #include <irep2/irep2_guard.h>
-#include <util/namespace.h>
-#include <util/std_code.h>
+#include <util/symtab/namespace.h>
+#include <util/irep/std_code.h>
 #include <unordered_set>
+
+/// Whether a call runs a function body at this instruction; rw_sett reads a
+/// body-less callee's arguments at the call site instead.
+bool call_runs_body(const expr2tc &code, const namespacet &ns);
+
+/// Whether the lvalue \p access is, or lies in, an _Atomic object. Reads the
+/// types from the symbol table, since the IREP2 round trip drops `#atomic`.
+bool accesses_atomic_object(const expr2tc &access, const namespacet &ns);
 
 class rw_sett
 {
@@ -14,11 +22,11 @@ public:
   struct entryt
   {
     irep_idt object;
-    bool r, w, deref;
+    bool r, w, deref, atomic;
     guard2tc guard;
     expr2tc original_expr;
 
-    entryt() : r(false), w(false), deref(false)
+    entryt() : r(false), w(false), deref(false), atomic(false)
     {
     }
 

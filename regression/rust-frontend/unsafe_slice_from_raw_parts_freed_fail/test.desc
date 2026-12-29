@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 10 function rust::main
+  dereference failure: invalidated dynamic object
+^VERIFICATION FAILED$

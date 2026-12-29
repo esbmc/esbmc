@@ -1,0 +1,4 @@
+CORE
+main.c
+--overflow --memory-leak-check --no-unwinding-assertions --unwind 1 --gcse
+^VERIFICATION SUCCESSFUL$

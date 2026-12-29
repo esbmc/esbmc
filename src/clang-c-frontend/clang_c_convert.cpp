@@ -1,34 +1,44 @@
-#include <util/compiler_defs.h>
+#include <util/base/compiler_defs.h>
+#include <cctype>
 // Remove warnings from Clang headers
 CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/AST/Attr.h>
+#include <clang/AST/Mangle.h>
 #include <clang/AST/Expr.h>
 #include <clang/AST/ExprCXX.h> /* clang::TypeTraitExpr */
 #include <clang/AST/ParentMapContext.h>
 #include <clang/AST/RecordLayout.h>
+#include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/QualTypeNames.h>
 #include <clang/AST/Type.h>
 #include <clang/Basic/Version.inc>
 #include <clang/Basic/Builtins.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <llvm/Support/Regex.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/raw_os_ostream.h>
+#include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
 
 #include <ac_config.h>
 #include <clang-c-frontend/clang_c_convert.h>
+#include <clang-c-frontend/builtin_names.h>
 #include <clang-c-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/message.h>
-#include <util/mp_arith.h>
-#include <util/std_code.h>
-#include <util/std_expr.h>
-#include <util/symbolic_types.h>
+#include <irep2/irep2_utils.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/message/message.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_code.h>
+#include <util/irep/std_expr.h>
+#include <util/expr/symbolic_types.h>
+#include <clang-c-frontend/clang_c_base_layout.h>
+#include <util/symtab/base_subobject.h>
 
 #include <boost/algorithm/string/replace.hpp>
 
@@ -53,25 +63,6 @@ bool clang_c_convertert::convert()
 {
   if (convert_top_level_decl())
     return true;
-
-  return false;
-}
-
-bool clang_c_convertert::convert_builtin_types()
-{
-  // Convert va_list_tag
-  const clang::Decl *q_va_list_decl = ASTContext->getVaListTagDecl();
-  if (q_va_list_decl)
-  {
-    exprt dummy;
-    if (get_decl(*q_va_list_decl, dummy))
-      return true;
-  }
-
-  // TODO: clang offers several informations from the target architecture,
-  // such as primitive type's size, much like our configt class. We could
-  // offer an option in the future to query them from the target system.
-  // See clang/Basic/TargetInfo.h for what clang has to offer
 
   return false;
 }
@@ -102,18 +93,13 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
 
   switch (decl.getKind())
   {
-  // Label declaration
+  // GNU local label: `__label__ l;` only scopes the name, and the label
+  // itself is placed by the LabelStmt, so the declaration emits nothing. It
+  // reaches here inside a DeclStmt, whose operands must be statements --
+  // yielding an expression made goto-convert abort on "label" (issue #4076).
   case clang::Decl::Label:
-  {
-    const clang::LabelDecl &ld = static_cast<const clang::LabelDecl &>(decl);
-
-    exprt label("label", empty_typet());
-    label.identifier(ld.getName().str());
-    label.cmt_base_name(ld.getName().str());
-
-    new_expr = label;
+    new_expr = code_skipt();
     break;
-  }
 
   // Declaration of variables
   case clang::Decl::Var:
@@ -161,6 +147,7 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     typet t;
     if (get_type(fd.getType(), t))
       return true;
+    size_flexible_array_member(fd, t);
 
     std::string id, name;
     get_decl_name(fd, name, id);
@@ -276,6 +263,9 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   // C++20 concept definitions: clang evaluates the constraint at template
   // instantiation time, so the ConceptDecl itself has no runtime form.
   case clang::Decl::Concept:
+
+  // #pragma comment only passes directives to the linker (#2320).
+  case clang::Decl::PragmaComment:
     break;
 
   // We pretty much ignore this information, clang does the expansion for us.
@@ -294,6 +284,7 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   default:
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
 
     ross << "unrecognized / unimplemented clang declaration "
          << decl.getDeclKindName() << "\n";
@@ -304,6 +295,24 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   }
 
   return false;
+}
+
+/* The decl a RecordType carries need not be the defining one; resolve to the
+ * definition so a caller does not register a record that stays incomplete
+ * (#7643). Hand-rolled: getDefinitionOrSelf() is LLVM >= 21. */
+static const clang::RecordDecl &defining_decl(const clang::RecordDecl &rd)
+{
+  if (!rd.isCompleteDefinition())
+    if (const clang::RecordDecl *def = rd.getDefinition())
+      return *def;
+  return rd;
+}
+
+/* A record symbol carrying the placeholder put in the context before its
+ * fields are converted, under either spelling. */
+static bool holds_incomplete_record(const typet &t)
+{
+  return t.incomplete() || t.id() == "incomplete_struct";
 }
 
 bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
@@ -345,11 +354,12 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
 
     symbol.is_type = true;
 
-    // We have to add the struct/union/class to the context before converting its
-    // fields because there might be recursive struct/union/class (pointers) and
-    // the code at get_type, case clang::Type::Record, needs to find the correct
-    // type (itself). Note that the type is incomplete at this stage, it doesn't
-    // contain the fields, which are added to the symbol later on this method.
+    // We have to add the struct/union/class to the context before converting
+    // its fields because there might be recursive struct/union/class (pointers)
+    // and the code at get_type, case clang::Type::Record, needs to find the
+    // correct type (itself). Note that the type is incomplete at this stage, it
+    // doesn't contain the fields, which are added to the symbol later on this
+    // method.
 
     sym = context.move_symbol_to_context(symbol);
   }
@@ -369,19 +379,17 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
   if (!rd.isCompleteDefinition())
     return false;
 
-  /* Don't continue if it's not incomplete; use the .incomplete() flag to avoid
-   * infinite recursion if the type we're defining refers to itself
-   * (via pointers): it either is already being defined (up the stack somewhere)
-   * or it's already a complete struct or union in the context. */
-  if (
-    !sym->get_type().incomplete() &&
-    sym->get_type().id() != "incomplete_struct")
+  /* Convert only while the symbol still holds the incomplete type put there
+   * above. A record whose conversion is in progress can be re-entered -- a
+   * field of X reaches Y and Y's base is X (#2323,
+   * regression/esbmc-cpp/bug_fixes/github_2323_2) -- because get_base_map
+   * (clang_cpp_convert.cpp:3390) is not gated on find_symbol the way
+   * get_type's Record arm is. That arrival must fall through rather than bail,
+   * which is why the id is tested as well as the flag (de9158daeb); it
+   * terminates because every non-re-entrant arrival inserts its symbol
+   * first. */
+  if (!holds_incomplete_record(sym->get_type()))
     return false;
-  {
-    typet t = sym->get_type();
-    t.remove(irept::a_incomplete);
-    sym->set_type(std::move(t));
-  }
 
   clang::RecordDecl *rd_def = rd.getDefinition();
   assert(rd_def);
@@ -389,6 +397,9 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
   /* it has a definition, now build the complete type */
   struct_union_typet t(c_tag);
   t.tag(name);
+
+  /* Struct not complete yet. Still need methods. */
+  t.incomplete(true);
 
   /* update location with that of the type's definition */
   get_location_from_decl(*rd_def, t.location());
@@ -398,31 +409,16 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
   if (get_struct_union_class_fields(*rd_def, t))
     return true;
 
-  // Check for packed and aligned attributes
-  if (rd_def->hasAttrs())
-  {
-    const auto &attrs = rd_def->getAttrs();
-    for (const auto &attr : attrs)
-    {
-      if (attr->getKind() == clang::attr::Packed)
-        t.set("packed", true);
-
-      if (attr->getKind() == clang::attr::Aligned)
-      {
-        const clang::AlignedAttr &aattr =
-          static_cast<const clang::AlignedAttr &>(*attr);
-
-        if (process_aligned_attribute(aattr, t))
-          return true;
-      }
-    }
-  }
+  if (process_record_layout_attributes(*rd_def, t))
+    return true;
 
   /* We successfully constructed the type of this symbol; complete the
    * incomplete-type symbol with the now-complete type definition, in place.
    * The order of definitions in the context matters — this type must be
    * defined after any of the types it is composed of — so move it to the
-   * back of the insertion order afterwards.
+   * back of the insertion order afterwards. Since #7643 a record reached
+   * through a pointer field is converted eagerly, so a record composed of it
+   * can precede it; goto2c re-sorts compound types (goto2c_preprocess.cpp).
    *
    * Refresh `sym` by id: get_struct_union_class_fields() above can recurse
    * through field types into other records, and any of those recursions may
@@ -432,6 +428,14 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
    * copies the symbol.) */
   sym = context.find_symbol(id);
   assert(sym && "symbol disappeared from context during field conversion");
+
+  /* Recursive field conversion can re-enter this record and complete it.
+   * The incomplete flag is removed only after all fields and methods have
+   * been processed, so a complete type here means another invocation has
+   * already completed this type. */
+  if (!holds_incomplete_record(sym->get_type()))
+    return false;
+
   sym->set_type(t);
   sym = context.reorder_symbol_to_back(id);
 
@@ -442,6 +446,8 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
       sym->set_type(std::move(t));
       return true;
     }
+    // Struct is complete
+    t.remove(irept::a_incomplete);
     sym->set_type(std::move(t));
   }
 
@@ -479,6 +485,217 @@ bool clang_c_convertert::get_struct_union_class_methods_decls(
 {
   // We don't add methods or static members to the struct in C
   return false;
+}
+
+/// A C++ function-local static whose initializer is not a constant runs it
+/// on the first pass through the declaration ([stmt.dcl]/3), so it must not be
+/// hoisted into static_lifetime_init.
+bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
+{
+  return ASTContext->getLangOpts().CPlusPlus && vd.isStaticLocal() &&
+         vd.hasInit() && !vd.hasConstantInitialization();
+}
+
+/// The static-storage arm of get_var: converts @p vd's initializer and adds
+/// @p symbol to the context.
+bool clang_c_convertert::get_static_var_init(
+  const clang::VarDecl &vd,
+  symbolt &symbol,
+  const typet &t,
+  const locationt &location_begin,
+  exprt &new_expr)
+{
+  const bool dynamic_local_init = has_dynamic_local_init(vd);
+  symbolt *added_symbol = nullptr;
+  /* Static symbols can't refer to themselves in the initializer (which the
+   * 'else' case handles) as it would not be constant then.
+   *
+   * We need to get the initializer first, since it can contain compound
+   * literals (with their own initialization) that this variable here is
+   * initialized to:
+   *
+   * int x = (int){5};
+   *
+   * This creates a new symbol for the compound literal, and x's initializer
+   * should point to that (already initialized) symbol. As
+   * static_lifetime_init() expects the symbols to be initialized in the order
+   * they are put into the context, by getting the RHS first, we avoid first
+   * initializing 'x' and then the compound literal symbol, which would be
+   * wrong.
+   */
+
+  /* Since this is in static storage context, pretend that any surrounding
+   * block does not exist in order to force declarations by the RHS to appear
+   * in file scope as well. Technically, this is not fully correct, as the
+   * initialization of x in
+   *
+   * void f() {
+   *   static int x = 42;
+   * }
+   *
+   * should only occur the first time f() is run, but for C this makes no
+   * difference as x cannot be accessed outside of f() anyway and the
+   * initializer can't have side-effects (it's a constant expression). */
+  /* C++ lets that initializer have side effects and runs it on the first
+   * pass through the declaration, so a dynamic one is lowered there by
+   * goto_convert (see has_dynamic_local_init) and converted in the
+   * function's scope. */
+  const clang::Stmt *stmt = &elided_copy_source(*vd.getInit());
+  code_blockt *orig = current_block;
+  llvm::SaveAndRestore<bool> static_init(in_ctor_initializer, false);
+  if (!dynamic_local_init)
+    current_block = nullptr;
+
+  exprt val;
+  bool r = get_expr(*stmt, val);
+  current_block = orig;
+  if (r)
+    return true;
+
+  bool aggregate_without_init =
+    is_aggregate_type(vd.getType()) &&
+    stmt->getStmtClass() == clang::Stmt::CXXConstructExprClass;
+
+  // An array of a class type with a non-trivial constructor is an aggregate,
+  // but its CXXConstructExpr is not a no-op: every element must be
+  // constructed.  Keep the constructor call so static_lifetime_init (via
+  // clang_cpp_maint::adjust_init) can expand it into per-element calls;
+  // otherwise the element constructors are silently dropped and any side
+  // effect (e.g. a global counter bumped by the ctor) never happens.  See
+  // regression esbmc-cpp/gcc-template-tests/ctor2.
+  if (aggregate_without_init)
+  {
+    const auto &construct_expr =
+      static_cast<const clang::CXXConstructExpr &>(*stmt);
+    const clang::CXXConstructorDecl *ctor = construct_expr.getConstructor();
+    if (ctor && !ctor->isTrivial())
+      aggregate_without_init = false;
+  }
+
+  if (vd.isStaticDataMember() && vd.isOutOfLine())
+  {
+    // Reorder to respect definition order for static_lifetime_init().
+    // C++ class static members are inserted when the class body is processed
+    // (in declaration order), but their out-of-class definitions appear later
+    // in textual order, and the later definition supplies the complete type
+    // (e.g. an array's real size). Erase the incomplete declaration-order
+    // symbol so move_symbol_to_context below re-adds the complete one at the
+    // end — both replacing its contents and fixing the init order.
+    symbolt *s = context.find_symbol(symbol.id);
+    if (
+      s &&
+      vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation)
+      // In AST, nodes are also generated for the template instantiation,
+      // already initialized — skip those.
+      context.erase_symbol(s->id);
+  }
+
+  aggregate_without_init &= !dynamic_local_init;
+  added_symbol = context.move_symbol_to_context(symbol);
+  gen_typecast(ns, val, t);
+  if (!aggregate_without_init && !dynamic_local_init)
+    added_symbol->set_value(val);
+
+  code_declt decl(symbol_expr(*added_symbol));
+  decl.location() = location_begin;
+  if (!aggregate_without_init)
+    decl.operands().push_back(val);
+  if (dynamic_local_init)
+    add_init_guard(*added_symbol);
+
+  new_expr = decl;
+  return false;
+}
+
+/// The flag goto_convert tests to run @p var's initializer only once; its
+/// presence in the symbol table is what marks the initializer as dynamic, so
+/// it survives the declaration's round trip through IREP2.
+void clang_c_convertert::add_init_guard(const symbolt &var)
+{
+  symbolt guard;
+  guard.id = var.id.as_string() + "$init_guard";
+  guard.name = var.name.as_string() + "$init_guard";
+  guard.set_type(get_bool_type());
+  guard.mode = var.mode;
+  guard.module = var.module;
+  guard.location = var.location;
+  guard.lvalue = true;
+  guard.static_lifetime = true;
+  guard.file_local = true;
+  guard.is_thread_local = var.is_thread_local;
+  guard.set_value(gen_false_expr());
+  context.move_symbol_to_context(guard);
+}
+
+bool clang_c_convertert::snapshot_vla_sizes(
+  const clang::Decl &decl,
+  codet &dest)
+{
+  clang::QualType type;
+  if (const auto *vd = llvm::dyn_cast<clang::VarDecl>(&decl))
+    type = vd->getType();
+  else if (const auto *td = llvm::dyn_cast<clang::TypedefNameDecl>(&decl))
+    type = td->getUnderlyingType();
+  if (!current_block || type.isNull())
+    return false;
+
+  locationt loc;
+  get_location_from_decl(decl, loc);
+  const clang::Type *t = type.getTypePtr();
+  while (t)
+  {
+    t = t->getUnqualifiedDesugaredType();
+    if (const auto *ptr = llvm::dyn_cast<clang::PointerType>(t))
+    {
+      t = ptr->getPointeeType().getTypePtr();
+      continue;
+    }
+    const auto *arr = llvm::dyn_cast<clang::ArrayType>(t);
+    if (!arr)
+      break;
+    t = arr->getElementType().getTypePtr();
+
+    const auto *vla = llvm::dyn_cast<clang::VariableArrayType>(arr);
+    const clang::Expr *size = vla ? vla->getSizeExpr() : nullptr;
+    if (!size || vla_size_snapshots.count(size))
+      continue;
+
+    exprt value;
+    if (get_expr(*size, value))
+      return true;
+
+    const std::string path = loc.file().as_string();
+    symbolt &sym = anon_symbol.new_symbol(
+      context,
+      value.type(),
+      path + ":" + loc.get_line().as_string() + "$vla-size$");
+    get_default_symbol(
+      sym, get_modulename_from_path(path), value.type(), sym.name, sym.id, loc);
+    sym.file_local = true;
+    sym.lvalue = true;
+
+    code_declt decl(symbol_expr(sym));
+    decl.copy_to_operands(value);
+    decl.location() = loc;
+    dest.move_to_operands(decl);
+    vla_size_snapshots.emplace(size, symbol_expr(sym));
+  }
+  return false;
+}
+
+bool clang_c_convertert::get_vla_size(const clang::Expr &size, exprt &new_expr)
+{
+  auto snap = vla_size_snapshots.find(&size);
+  if (snap == vla_size_snapshots.end())
+    return get_expr(size, new_expr);
+  new_expr = snap->second;
+  return false;
+}
+
+const clang::Expr &
+clang_c_convertert::elided_copy_source(const clang::Expr &init)
+{
+  return init;
 }
 
 bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
@@ -550,7 +767,8 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
 
   if (
     symbol.static_lifetime && !symbol.is_extern &&
-    (!vd.hasInit() || is_aggregate_type(vd.getType())))
+    (!vd.hasInit() || is_aggregate_type(vd.getType()) ||
+     has_dynamic_local_init(vd)))
   {
     // the type might contains symbolic types,
     // replace them with complete types before generating zero initialization
@@ -564,122 +782,80 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
     }
   }
 
-  symbolt *added_symbol = nullptr;
   if (symbol.static_lifetime && vd.hasInit())
+    return get_static_var_init(vd, symbol, t, location_begin, new_expr);
+
+  // We have to add the symbol before converting the initial assignment
+  // because we might have something like 'int x = x + 1;' which is
+  // completely wrong but allowed by the language
+  symbolt *added_symbol = context.move_symbol_to_context(symbol);
+
+  code_declt decl(symbol_expr(*added_symbol));
+  decl.location() = location_begin;
+
+  if (vd.hasInit())
   {
-    /* Static symbols can't refer to themselves in the initializer (which the
-     * 'else' case handles) as it would not be constant then.
-     *
-     * We need to get the initializer first, since it can contain compound
-     * literals (with their own initialization) that this variable here is
-     * initialized to:
-     *
-     * int x = (int){5};
-     *
-     * This creates a new symbol for the compound literal, and x's initializer
-     * should point to that (already initialized) symbol. As
-     * static_lifetime_init() expects the symbols to be initialized in the order
-     * they are put into the context, by getting the RHS first, we avoid first
-     * initializing 'x' and then the compound literal symbol, which would be
-     * wrong.
-     */
-
-    /* Since this is in static storage context, pretend that any surrounding
-     * block does not exist in order to force declarations by the RHS to appear
-     * in file scope as well. Technically, this is not fully correct, as the
-     * initialization of x in
-     *
-     * void f() {
-     *   static int x = 42;
-     * }
-     *
-     * should only occur the first time f() is run, but for C this makes no
-     * difference as x cannot be accessed outside of f() anyway and the
-     * initializer can't have side-effects (it's a constant expression). */
-    code_blockt *orig = current_block;
-    current_block = nullptr;
-    const clang::Stmt *stmt = vd.getInit();
-
+    exprt self;
+    if (vd.isExceptionVariable())
+    {
+      self = symbol_expr(*added_symbol);
+      catch_parameter = &self;
+    }
     exprt val;
-    bool r = get_expr(*stmt, val);
-    current_block = orig;
-    if (r)
+    const bool failed = get_expr(elided_copy_source(*vd.getInit()), val);
+    catch_parameter = nullptr;
+    if (failed)
       return true;
 
-    bool aggregate_without_init =
-      is_aggregate_type(vd.getType()) &&
-      stmt->getStmtClass() == clang::Stmt::CXXConstructExprClass;
-
-    // An array of a class type with a non-trivial constructor is an aggregate,
-    // but its CXXConstructExpr is not a no-op: every element must be
-    // constructed.  Keep the constructor call so static_lifetime_init (via
-    // clang_cpp_maint::adjust_init) can expand it into per-element calls;
-    // otherwise the element constructors are silently dropped and any side
-    // effect (e.g. a global counter bumped by the ctor) never happens.  See
-    // regression esbmc-cpp/gcc-template-tests/ctor2.
-    if (aggregate_without_init)
-    {
-      const auto &construct_expr =
-        static_cast<const clang::CXXConstructExpr &>(*stmt);
-      const clang::CXXConstructorDecl *ctor = construct_expr.getConstructor();
-      if (ctor && !ctor->isTrivial())
-        aggregate_without_init = false;
-    }
-
-    if (vd.isStaticDataMember() && vd.isOutOfLine())
-    {
-      // Reorder to respect definition order for static_lifetime_init().
-      // C++ class static members are inserted when the class body is processed
-      // (in declaration order), but their out-of-class definitions appear later
-      // in textual order, and the later definition supplies the complete type
-      // (e.g. an array's real size). Erase the incomplete declaration-order
-      // symbol so move_symbol_to_context below re-adds the complete one at the
-      // end — both replacing its contents and fixing the init order.
-      symbolt *s = context.find_symbol(symbol.id);
-      if (
-        s &&
-        vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation)
-        // In AST, nodes are also generated for the template instantiation,
-        // already initialized — skip those.
-        context.erase_symbol(s->id);
-    }
-
-    added_symbol = context.move_symbol_to_context(symbol);
     gen_typecast(ns, val, t);
-    if (!aggregate_without_init)
-      added_symbol->set_value(val);
 
-    code_declt decl(symbol_expr(*added_symbol));
-    decl.location() = location_begin;
-    if (!aggregate_without_init)
-      decl.operands().push_back(val);
-
-    new_expr = decl;
+    added_symbol->set_value(val);
+    decl.operands().push_back(val);
   }
-  else
+
+  new_expr = decl;
+  return false;
+}
+
+bool clang_c_convertert::get_function_signature(
+  const clang::FunctionDecl &fd,
+  code_typet &type)
+{
+  if (get_type(fd.getReturnType(), type.return_type()))
+    return true;
+
+  if (fd.isVariadic())
+    type.make_ellipsis();
+
+  if (fd.isInlined())
+    type.inlined(true);
+
+  if (get_function_params(fd, type.arguments()))
+    return true;
+
+  if (fd.isNoReturn())
+    type.set("#noreturn", true);
+
+  // Check for __ESBMC_contract annotation
+  if (fd.hasAttrs())
   {
-    // We have to add the symbol before converting the initial assignment
-    // because we might have something like 'int x = x + 1;' which is
-    // completely wrong but allowed by the language
-    added_symbol = context.move_symbol_to_context(symbol);
-
-    code_declt decl(symbol_expr(*added_symbol));
-    decl.location() = location_begin;
-
-    if (vd.hasInit() && !vd.isExceptionVariable())
+    for (const auto *attr : fd.getAttrs())
     {
-      exprt val;
-      if (get_expr(*vd.getInit(), val))
-        return true;
-
-      gen_typecast(ns, val, t);
-
-      added_symbol->set_value(val);
-      decl.operands().push_back(val);
+      if (const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr))
+      {
+        if (annot->getAnnotation().str() == "__ESBMC_contract")
+        {
+          type.set("#annotated_contract", true);
+          break;
+        }
+      }
     }
-
-    new_expr = decl;
   }
+
+  // Record the C++ exception specification (noexcept / dynamic throw(...)) as
+  // function-boundary metadata on the type. No-op for C.
+  annotate_exception_specification(fd, type);
+
   return false;
 }
 
@@ -690,15 +866,16 @@ bool clang_c_convertert::get_function(
   // If the function is not defined but this is not the definition, skip it
   if (fd.isDefined() && !fd.isThisDeclarationADefinition())
   {
-    // Continue for virtual method as we need its type to make virtual function table
+    // Continue for virtual method as we need its type to make virtual function
+    // table
     if (!is_fd_virtual_or_overriding(fd))
       return false;
   }
 
-  // per https://eel.is/c++draft/dcl.spec.auto#general-14 return types of template functions are
-  // only deduced when they are instantiated (i.e. used).
-  // We skip all functions with undeduced return types as they should always be unused anyway
-  // and the rest of esbmc can't handle undeduced types.
+  // per https://eel.is/c++draft/dcl.spec.auto#general-14 return types of
+  // template functions are only deduced when they are instantiated (i.e. used).
+  // We skip all functions with undeduced return types as they should always be
+  // unused anyway and the rest of esbmc can't handle undeduced types.
   if (fd.getReturnType()->isUndeducedType())
     return false;
 
@@ -713,18 +890,12 @@ bool clang_c_convertert::get_function(
   // This will be reset every time a function is parsed
   current_scope_var_num = 1;
 
-  // Build function's type
   code_typet type;
-
-  // Return type
-  if (get_type(fd.getReturnType(), type.return_type()))
+  if (get_function_signature(fd, type))
     return true;
-
-  if (fd.isVariadic())
-    type.make_ellipsis();
-
-  if (fd.isInlined())
-    type.inlined(true);
+  // The entry point does not call it (#13724), so --static-race-check asks.
+  if (fd.hasAttr<clang::ConstructorAttr>())
+    type.set("#runs_before_main", true);
 
   locationt location_begin;
   get_location_from_decl(fd, location_begin);
@@ -746,32 +917,8 @@ bool clang_c_convertert::get_function(
                      fd.getStorageClass() == clang::SC_PrivateExtern;
   symbol.file_local = (fd.getStorageClass() == clang::SC_Static);
 
+  // Publish the function only after its parameter types are complete.
   symbolt &added_symbol = *context.move_symbol_to_context(symbol);
-
-  // We convert the parameters first so their symbol are added to context
-  // before converting the body, as they may appear on the function body
-  if (get_function_params(fd, type.arguments()))
-    return true;
-
-  // Check for __ESBMC_contract annotation
-  if (fd.hasAttrs())
-  {
-    for (const auto *attr : fd.getAttrs())
-    {
-      if (const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr))
-      {
-        if (annot->getAnnotation().str() == "__ESBMC_contract")
-        {
-          type.set("#annotated_contract", true);
-          break;
-        }
-      }
-    }
-  }
-
-  // Record the C++ exception specification (noexcept / dynamic throw(...)) as
-  // function-boundary metadata on the type. No-op for C.
-  annotate_exception_specification(fd, type);
 
   // A bodyless re-declaration must not clobber the type of a function that is
   // already defined. The definition's argument list carries the parameter
@@ -810,6 +957,80 @@ bool clang_c_convertert::get_function(
   return false;
 }
 
+namespace
+{
+class addr_label_collectort
+  : public clang::RecursiveASTVisitor<addr_label_collectort>
+{
+public:
+  explicit addr_label_collectort(std::vector<const clang::LabelDecl *> &labels)
+    : labels(labels)
+  {
+  }
+
+  bool VisitAddrLabelExpr(clang::AddrLabelExpr *e)
+  {
+    if (std::find(labels.begin(), labels.end(), e->getLabel()) == labels.end())
+      labels.push_back(e->getLabel());
+    return true;
+  }
+
+private:
+  std::vector<const clang::LabelDecl *> &labels;
+};
+} // namespace
+
+/// The value standing for the address of the `index`-th address-taken label.
+static exprt label_address(std::size_t index)
+{
+  const BigInt id(index + 1);
+  return constant_exprt(
+    integer2binary(id, bv_width(size_type())), integer2string(id), size_type());
+}
+
+/// Reinterpret \p expr's object representation as \p type, where a typecast
+/// would convert its value.
+static void make_bitcast(exprt &expr, const typet &type)
+{
+  if (expr.type() == type)
+    return;
+
+  exprt bc("bitcast", type);
+  bc.copy_to_operands(expr);
+  expr.swap(bc);
+}
+
+/// Whether clang's CK_BitCast from \p from to \p to reinterprets the bits of
+/// a vector as another vector or scalar of its size (#7905), rather than
+/// converting a pointer. An operand ESBMC does not model -- a header's call to
+/// a builtin it lacks -- keeps the typecast path.
+static bool is_vector_bit_cast(const typet &from, const typet &to)
+{
+  auto carries_bits = [](const typet &t) {
+    return t.is_vector() || t.id() == typet::t_signedbv ||
+           t.id() == typet::t_unsignedbv || t.id() == typet::t_floatbv ||
+           t.id() == typet::t_fixedbv;
+  };
+  return (from.is_vector() || to.is_vector()) && carries_bits(from) &&
+         carries_bits(to);
+}
+
+static void
+convert_bit_cast(const namespacet &ns, exprt &expr, const typet &type)
+{
+  if (is_vector_bit_cast(ns.follow(expr.type()), ns.follow(type)))
+    make_bitcast(expr, type);
+  else
+    gen_typecast(ns, expr, type);
+}
+
+void clang_c_convertert::collect_address_taken_labels(const clang::Stmt &body)
+{
+  address_taken_labels.clear();
+  addr_label_collectort(address_taken_labels)
+    .TraverseStmt(const_cast<clang::Stmt *>(&body));
+}
+
 bool clang_c_convertert::get_function_body(
   const clang::FunctionDecl &fd,
   exprt &new_expr,
@@ -818,8 +1039,18 @@ bool clang_c_convertert::get_function_body(
   if (!fd.hasBody())
     return false;
 
+  // A nested body -- a lambda's call operator, a local class method -- is
+  // converted while the enclosing body is still mid-conversion, so the label
+  // set has to be stacked rather than merely reset: clearing it would leave
+  // the enclosing function's later `&&L` with nothing to resolve against.
+  std::vector<const clang::LabelDecl *> outer_labels;
+  outer_labels.swap(address_taken_labels);
+  collect_address_taken_labels(*fd.getBody());
+
   exprt body_exprt;
-  if (get_expr(*fd.getBody(), body_exprt))
+  const bool failed = get_expr(*fd.getBody(), body_exprt);
+  address_taken_labels.swap(outer_labels);
+  if (failed)
     return true; // return true if failing to parse function body
 
   new_expr = body_exprt;
@@ -1083,7 +1314,7 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     if (auto const *s = arr.getSizeExpr())
     {
       exprt size_expr;
-      if (get_expr(*s, size_expr))
+      if (get_vla_size(*s, size_expr))
         return true;
 
       typet subtype;
@@ -1128,6 +1359,10 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     if (func.isVariadic())
       type.make_ellipsis();
 
+    // A prototype fixes the arity even when it is empty: `int (*)(void)` takes
+    // no argument, where an unprototyped `int (*)()` takes any (#40).
+    type.set("#prototyped", true);
+
     new_type = type;
     break;
   }
@@ -1169,8 +1404,10 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
 
   case clang::Type::Record:
   {
-    const clang::RecordDecl &rd =
-      *(static_cast<const clang::RecordType &>(the_type)).getDecl();
+    /* From the definition: this arm converts a record only while no symbol
+     * exists for it yet, so one registered incomplete here stays that way. */
+    const clang::RecordDecl &rd = defining_decl(
+      *(static_cast<const clang::RecordType &>(the_type)).getDecl());
 
     std::string id, name;
     get_decl_name(rd, name, id);
@@ -1219,8 +1456,9 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
 #if CLANG_VERSION_MAJOR >= 22
   case clang::Type::PredefinedSugar:
   {
-    if (get_type(
-          *the_type.getLocallyUnqualifiedSingleStepDesugaredType(), new_type))
+    if (
+      get_type(
+        *the_type.getLocallyUnqualifiedSingleStepDesugaredType(), new_type))
       return true;
     break;
   }
@@ -1393,26 +1631,11 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
 #undef BITINT_TAG
 #undef BITINT_TYPE
 
+  // NOTE: some bitshift operations with 'clang::Type::ExtVector' vectors are
+  // parsed as this
+  //   e.g vsi << 2 becomes ExtVector
+  //       vsi << vsi2 becomes Vector
   case clang::Type::ExtVector:
-  {
-    // NOTE: some bitshift operations with 'clang::Type::ExtVector' vectors are parsed as this
-    //   e.g vsi << 2 becomes ExtVector
-    //       vsi << vsi2 becomes Vector
-    const clang::ExtVectorType &vec =
-      static_cast<const clang::ExtVectorType &>(the_type);
-
-    typet the_type;
-    if (get_type(vec.getElementType(), the_type))
-      return true;
-
-    new_type = vector_typet(
-      the_type,
-      constant_exprt(
-        integer2binary(vec.getNumElements(), bv_width(int_type())),
-        integer2string(vec.getNumElements()),
-        int_type()));
-    break;
-  }
   case clang::Type::Vector:
   {
     const clang::VectorType &vec =
@@ -1428,6 +1651,13 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
         integer2binary(vec.getNumElements(), bv_width(int_type())),
         integer2string(vec.getNumElements()),
         int_type()));
+    // A vector is aligned to its size up to a per-target cap, which
+    // alignment() cannot derive from the lanes.
+    new_type.set(
+      "alignment",
+      constant_exprt(
+        BigInt(ASTContext->getTypeAlignInChars(&vec).getQuantity()),
+        size_type()));
     break;
   }
 
@@ -1441,6 +1671,14 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
 
     complex_typet t;
     t.set_base_type(elem_type);
+    // C11 6.2.5p13 gives a complex type its real type's alignment, which the
+    // target ABI decides (4 for double in an i386 struct) and alignment()
+    // cannot derive from the element.
+    t.set(
+      "alignment",
+      constant_exprt(
+        BigInt(ASTContext->getTypeAlignInChars(&ct).getQuantity()),
+        size_type()));
     new_type = t;
     break;
   }
@@ -1448,6 +1686,7 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
   default:
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     ross << "Conversion of unsupported clang type: \"";
     ross << the_type.getTypeClassName() << "\n";
     the_type.dump(ross, *ASTContext);
@@ -1463,6 +1702,12 @@ bool clang_c_convertert::get_builtin_type(
   const clang::BuiltinType &bt,
   typet &new_type)
 {
+  if (auto it = builtin_types.find(bt.getKind()); it != builtin_types.end())
+  {
+    new_type = it->second;
+    return false;
+  }
+
   std::string c_type;
 
   switch (bt.getKind())
@@ -1558,6 +1803,11 @@ bool clang_c_convertert::get_builtin_type(
   case clang::BuiltinType::Half:
     new_type = half_float_type();
     c_type = "_Float16";
+    break;
+
+  case clang::BuiltinType::BFloat16:
+    new_type = bfloat16_type();
+    c_type = "__bf16";
     break;
 
   case clang::BuiltinType::Float:
@@ -1704,7 +1954,13 @@ bool clang_c_convertert::get_builtin_type(
     new_type = SVE_VEC(unsignedbv_typet(8), 64);
     c_type = "__clang_svuint8x4_t";
     break;
-#if LLVM_VERSION_MAJOR >= 19
+#if LLVM_VERSION_MAJOR >= 20
+  /* Storage-only in clang: no arithmetic and no conversions are accepted on
+   * it, so the width is all a model needs. */
+  case clang::BuiltinType::MFloat8:
+    new_type = unsignedbv_typet(8);
+    c_type = "__mfp8";
+    break;
   case clang::BuiltinType::SveMFloat8:
     new_type = SVE_VEC(unsignedbv_typet(8), 16);
     c_type = "__SVMfloat8_t";
@@ -1792,19 +2048,19 @@ bool clang_c_convertert::get_builtin_type(
     break;
 
   case clang::BuiltinType::SveBFloat16:
-    new_type = SVE_VEC(half_float_type(), 8);
+    new_type = SVE_VEC(bfloat16_type(), 8);
     c_type = "__SVBfloat16_t";
     break;
   case clang::BuiltinType::SveBFloat16x2:
-    new_type = SVE_VEC(half_float_type(), 16);
+    new_type = SVE_VEC(bfloat16_type(), 16);
     c_type = "__clang_svbfloat16x2_t";
     break;
   case clang::BuiltinType::SveBFloat16x3:
-    new_type = SVE_VEC(half_float_type(), 24);
+    new_type = SVE_VEC(bfloat16_type(), 24);
     c_type = "__clang_svbfloat16x3_t";
     break;
   case clang::BuiltinType::SveBFloat16x4:
-    new_type = SVE_VEC(half_float_type(), 32);
+    new_type = SVE_VEC(bfloat16_type(), 32);
     c_type = "__clang_svbfloat16x4_t";
     break;
 
@@ -1863,20 +2119,11 @@ bool clang_c_convertert::get_builtin_type(
 
 #undef SVE_VEC
 
-  // Unsupported extensions (optional don't care)
-  case clang::BuiltinType::BFloat16:
-    if (config.options.get_bool_option("dont-care-about-missing-extensions"))
-    {
-      new_type = half_float_type();
-      c_type = "_Float16";
-      break;
-    }
-    [[fallthrough]];
-
   default:
   {
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
 
     ross << "Unrecognized clang builtin type "
          << bt.getName(clang::PrintingPolicy(clang::LangOptions())).str()
@@ -1888,7 +2135,8 @@ bool clang_c_convertert::get_builtin_type(
   }
   }
 
-  new_type.set("#cpp_type", c_type);
+  new_type.cpp_type(c_type);
+  builtin_types.emplace(bt.getKind(), new_type);
   return false;
 }
 
@@ -1906,6 +2154,14 @@ bool clang_c_convertert::wrap_bitfield_type_if_needed(
   return false;
 }
 
+void clang_c_convertert::size_flexible_array_member(
+  const clang::ValueDecl &vd,
+  typet &t)
+{
+  if (llvm::isa<clang::FieldDecl>(vd) && vd.getType()->isIncompleteArrayType())
+    to_array_type(t).size() = gen_zero(size_type());
+}
+
 bool clang_c_convertert::get_bitfield_type(
   const clang::FieldDecl &fd,
   const typet &orig_type,
@@ -1920,6 +2176,7 @@ bool clang_c_convertert::get_bitfield_type(
     log_error("Clang could not calculate bitfield width");
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     fd.getBitWidth()->dump(ross, *ASTContext);
     ross.flush();
     log_error("{}", oss.str());
@@ -1927,18 +2184,45 @@ bool clang_c_convertert::get_bitfield_type(
   }
 
   /* TODO: remove this recursive call. `width` is not used. However, there
-       * are side-effects that cause re-ordering in the GOTO for pthread_lib.c
-       * and that also negatively affect Boolector run times, see #764. These
-       * should be investigated before removing it. */
+   * are side-effects that cause re-ordering in the GOTO for pthread_lib.c
+   * and that also negatively affect Boolector run times, see #764. These
+   * should be investigated before removing it. */
   exprt width;
   if (get_expr(*fd.getBitWidth(), width))
     return true;
 
   new_type = orig_type;
+  // A `bool` bitfield migrates to unsignedbv[N] (a bool has no fixed width the
+  // narrowing can key on), but its legacy id stays "bool", so gen_typecast_bool
+  // treats a read as already-bool and skips the cast -- leaving a non-bool
+  // operand in an &&/||/if that trips a goto-check type assertion. Base the
+  // bitfield on an unsigned bitvector, as integer bitfields already are, so the
+  // boolean-context coercion inserts the cast; the migrated type is unchanged
+  // (#6304).
+  if (new_type.id() == "bool")
+    new_type.id("unsignedbv");
   new_type.width(result.Val.getInt().getSExtValue());
   new_type.set("#bitfield", true);
   new_type.subtype() = orig_type;
   return false;
+}
+
+bool clang_c_convertert::get_array_filler(
+  const clang::InitListExpr &init,
+  exprt &filler)
+{
+  filler.make_nil();
+  const clang::Expr *e = init.getArrayFiller();
+  if (e == nullptr || llvm::isa<clang::ImplicitValueInitExpr>(e))
+    return false;
+
+  // Value-initialising a class whose default constructor is trivial zeroes it
+  // ([dcl.init]/8).
+  if (const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e))
+    if (ce->getConstructor()->isTrivial())
+      return false;
+
+  return get_expr(*e, filler);
 }
 
 // Flatten Clang's InitListExpr for a struct into a linear sequence of exprt
@@ -1956,20 +2240,43 @@ bool clang_c_convertert::get_bitfield_type(
 // converted once and each of its non-bitfield fields is pushed as a
 // member_exprt, keeping types aligned without duplication.
 //
-// Note: get_base_components_methods uses an alphabetically-ordered base_map,
-// so for multiple-inheritance the component order may not match declaration
-// order.  Single-inheritance (the common case) is unaffected.
+// Note: get_base_components_methods walks the base_map ancestors first, so for
+// multiple inheritance the component order interleaves each base's ancestors
+// ahead of it. Single inheritance (the common case) is unaffected.
 bool clang_c_convertert::get_base_flattened_inits(
   const clang::InitListExpr &init,
   std::vector<exprt> &flat)
 {
   const auto *cxxrd = init.getType()->getAsCXXRecordDecl();
-  if (!cxxrd || cxxrd->getNumBases() == 0)
+
+  // Under the nested base-subobject layout the derived struct carries one
+  // "@base@<id>" component per direct base, so a base initializer maps to a
+  // single element and must NOT be expanded into the base's fields (which is
+  // what the legacy flattened layout required). Detect the layout from the
+  // converted struct type. See #1866, #3894.
+  bool nested_layout = false;
+  if (cxxrd && cxxrd->getNumBases() != 0)
+  {
+    typet derived_t;
+    if (!get_type(init.getType(), derived_t))
+    {
+      const typet &followed = ns.follow(derived_t);
+      if (followed.is_struct())
+        for (const auto &c : to_struct_type(followed).components())
+          if (c.get_bool("is_base_subobject"))
+          {
+            nested_layout = true;
+            break;
+          }
+    }
+  }
+
+  if (!cxxrd || cxxrd->getNumBases() == 0 || nested_layout)
   {
     for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
     {
       exprt val;
-      if (get_expr(*init.getInit(j), val))
+      if (get_list_element(elided_copy_source(*init.getInit(j)), val))
         return true;
       flat.push_back(std::move(val));
     }
@@ -2004,10 +2311,205 @@ bool clang_c_convertert::get_base_flattened_inits(
       continue;
     }
     exprt val;
-    if (get_expr(*e, val))
+    if (get_list_element(elided_copy_source(*e), val))
       return true;
     flat.push_back(std::move(val));
   }
+  return false;
+}
+
+/// Whether @p init is written with a GNU range designator, `[a ... b] = v`.
+static bool has_range_designator(const clang::InitListExpr &init)
+{
+  const clang::InitListExpr *written = init.getSyntacticForm();
+  for (unsigned j = 0, n = written ? written->getNumInits() : 0; j < n; ++j)
+  {
+    const auto *d =
+      llvm::dyn_cast_or_null<clang::DesignatedInitExpr>(written->getInit(j));
+    if (d && llvm::any_of(d->designators(), [](const auto &designator) {
+          return designator.isArrayRangeDesignator();
+        }))
+      return true;
+  }
+  return false;
+}
+
+static void count_list_elements(
+  const clang::InitListExpr &init,
+  std::unordered_map<const clang::Expr *, unsigned> &uses)
+{
+  for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
+  {
+    const clang::Expr *e = init.getInit(j);
+    const auto *list = llvm::dyn_cast<clang::InitListExpr>(e);
+    if (++uses[e] == 1 && list)
+      count_list_elements(*list, uses);
+  }
+}
+
+/// GCC evaluates a range designator's value once and copies it to each element
+/// of the range (GCC manual, "Designated Inits"), but clang gives each element
+/// the same node, nested lists' elements included. So while @p init's
+/// elements are converted, a side-effecting node several of them share is
+/// bound to a local by get_list_element (#13727).
+bool clang_c_convertert::get_list_inits(
+  const clang::InitListExpr &init,
+  std::vector<exprt> &flat)
+{
+  // The local is declared before the enclosing statement, as a compound
+  // literal's is; without a block there is none, and each use runs the node.
+  std::unordered_map<const clang::Expr *, unsigned> uses;
+  if (current_block && has_range_designator(init))
+    count_list_elements(init, uses);
+
+  std::vector<const clang::Expr *> shared;
+  for (const auto &[e, n] : uses)
+  {
+    if (n == 1 || !e->HasSideEffects(*ASTContext))
+      continue;
+    const clang::Expr *key = &elided_copy_source(*e);
+    if (range_init_values.emplace(key, nil_exprt()).second)
+      shared.push_back(key);
+  }
+
+  const bool failed = get_base_flattened_inits(init, flat);
+  for (const clang::Expr *key : shared)
+    range_init_values.erase(key);
+  return failed;
+}
+
+/// Convert @p init, an element of an initializer list. If get_list_inits
+/// found it shared, its first use assigns its value to a local and every use
+/// reads that local.
+bool clang_c_convertert::get_list_element(
+  const clang::Expr &init,
+  exprt &new_expr)
+{
+  auto shared = range_init_values.find(&init);
+  if (shared == range_init_values.end())
+    return get_expr(init, new_expr);
+
+  // A reference into the map survives the insertions of nested lists.
+  exprt &local = shared->second;
+  if (local.is_not_nil())
+  {
+    new_expr = local;
+    return false;
+  }
+
+  exprt value;
+  if (get_expr(init, value))
+    return true;
+
+  locationt location;
+  get_start_location_from_stmt(init, location);
+  const std::string path = location.file().as_string();
+  const typet &t = value.type();
+  symbolt &sym = anon_symbol.new_symbol(
+    context, t, path + ":" + location.get_line().as_string() + "$range-init$");
+  get_default_symbol(
+    sym, get_modulename_from_path(path), t, sym.name, sym.id, location);
+  sym.file_local = true;
+  sym.lvalue = true;
+  local = symbol_expr(sym);
+
+  code_declt decl(local);
+  decl.location() = location;
+  current_block->operands().push_back(decl);
+
+  side_effect_exprt assign("assign", t);
+  assign.copy_to_operands(local, value);
+  new_expr = exprt("comma", t);
+  new_expr.copy_to_operands(assign, local);
+  return false;
+}
+
+/// Report an initializer list none of get_expr's arms models. Reported and not
+/// asserted: an assertion aborts the process, leaving the user without a
+/// diagnostic, a source location or a verdict (#7643).
+bool clang_c_convertert::report_unsupported_init_list(
+  const clang::InitListExpr &init_stmt)
+{
+  locationt location;
+  get_start_location_from_stmt(init_stmt, location);
+
+  std::ostringstream oss;
+  llvm::raw_os_ostream ross(oss);
+  enable_ast_dump_colors(ross, *ASTContext);
+  ross << "Conversion of unsupported initializer list of type \""
+       << init_stmt.getType().getAsString() << "\" with "
+       << init_stmt.getNumInits() << " initializer(s) at "
+       << location.as_string() << "\n";
+  init_stmt.dump(ross, *ASTContext);
+  ross.flush();
+  log_error("{}", oss.str());
+  return true;
+}
+
+/// clang 20's arm_neon.h passes vceqz, vcgtz and vcltz the code of the
+/// unsigned mask they return, the same for vceqzq_f32, vceqzq_s32 and
+/// vceqzq_u32, and clang's codegen takes the lane type from the cast around
+/// the operand; clang 22's passes the lane type itself. Take it from the cast,
+/// so that neon.c compares a float or signed lane as one.
+void clang_c_convertert::set_neon_compare_zero_lane_type(
+  const clang::CallExpr &call,
+  side_effect_expr_function_callt &expr)
+{
+  static const llvm::Regex compare_zero("^__builtin_neon_vc(eq|gt|lt)zq?_v$");
+  const clang::FunctionDecl *fd = call.getDirectCallee();
+  if (!fd || !fd->getBuiltinID() || !compare_zero.match(fd->getName()))
+    return;
+
+  const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(
+    call.getArg(0)->IgnoreParenImpCasts());
+  const clang::VectorType *vt = cast ? cast->getSubExpr()
+                                         ->IgnoreParenImpCasts()
+                                         ->getType()
+                                         ->getAs<clang::VectorType>()
+                                     : nullptr;
+  if (!vt)
+    return;
+
+  // NeonTypeFlags: Int8-Int64 are 0-3, Float32 9, Float64 10; 0x20 is quad.
+  const clang::QualType lane = vt->getElementType();
+  const uint64_t bits = ASTContext->getTypeSize(lane);
+  unsigned code;
+  if (lane->isRealFloatingType() && bits >= 32)
+    code = bits == 32 ? 9 : 10;
+  else if (lane->isSignedIntegerType())
+    code = llvm::Log2_64(bits / 8);
+  else
+    return;
+  if (ASTContext->getTypeSize(clang::QualType(vt, 0)) == 128)
+    code |= 0x20;
+
+  exprt &type_code = expr.arguments().back();
+  type_code = from_integer(code, type_code.type());
+}
+
+bool clang_c_convertert::get_scoped_body(
+  const clang::Stmt &body,
+  exprt &new_expr)
+{
+  if (llvm::isa<clang::CompoundStmt>(&body))
+    return get_expr(body, new_expr);
+
+  code_blockt block, *old_block = current_block;
+  current_block = &block;
+  const bool failed = get_expr(body, new_expr);
+  current_block = old_block;
+  if (failed)
+    return true;
+
+  if (block.operands().empty())
+    return false;
+
+  convert_expression_to_code(new_expr);
+  block.operands().push_back(new_expr);
+  locationt location_end;
+  get_final_location_from_stmt(body, location_end);
+  block.end_location(location_end);
+  new_expr = block;
   return false;
 }
 
@@ -2031,6 +2533,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::OpaqueValueExpr &opaque_expr =
       static_cast<const clang::OpaqueValueExpr &>(stmt);
 
+    if (!opaque_expr.getSourceExpr() && catch_parameter)
+    {
+      new_expr = *catch_parameter;
+      break;
+    }
+
     if (get_expr(*opaque_expr.getSourceExpr(), new_expr))
       return true;
 
@@ -2046,12 +2554,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::Decl &dcl = static_cast<const clang::Decl &>(*decl.getDecl());
 
     // pull in the type that is used to qualify the decl. This is needed so that
-    // `C<0>::f()` where `C<0>` is a template specialization and `f` is a static member function
-    // works correctly when `C<0>::f` is the only use of `C<0>`.
-    // When parsing the template `C` we do not parse the specializations, so there
-    // is no other code that could parse the type of `C<0>`.
-    // (Yes, clang allows us to get all specializations of a template, but that leads to other problems.
-    // See #1782 or #2284)
+    // `C<0>::f()` where `C<0>` is a template specialization and `f` is a static
+    // member function works correctly when `C<0>::f` is the only use of `C<0>`.
+    // When parsing the template `C` we do not parse the specializations, so
+    // there is no other code that could parse the type of `C<0>`. (Yes, clang
+    // allows us to get all specializations of a template, but that leads to
+    // other problems. See #1782 or #2284)
 
     if (const auto nns = decl.getQualifier())
     {
@@ -2115,6 +2623,21 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     break;
   }
 
+  // C23 6.4.4.5: true and false are predefined constants, which clang models
+  // with the same node it uses for the C++ keywords.
+  case clang::Stmt::CXXBoolLiteralExprClass:
+  {
+    const clang::CXXBoolLiteralExpr &bool_literal =
+      static_cast<const clang::CXXBoolLiteralExpr &>(stmt);
+
+    if (bool_literal.getValue())
+      new_expr = true_exprt();
+    else
+      new_expr = false_exprt();
+
+    break;
+  }
+
   // A float value
   case clang::Stmt::FloatingLiteralClass:
   {
@@ -2173,6 +2696,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_expr(*p.getSubExpr(), new_expr))
       return true;
 
+    // A parenthesised ternary keeps the location of its ? (#9883).
+    if (llvm::isa<clang::ConditionalOperator>(p.getSubExpr()->IgnoreParens()))
+      return false;
+
     break;
   }
 
@@ -2229,8 +2756,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     else
     {
       /* Clang failed, i.e., a dynamic offsetof, something like
-       * offsetof(struct S, member[idx]). We're building the equivalent of the
-       * manual offsetof() macro definition. Details below. */
+       * offsetof(struct S, member[idx]). We're building the equivalent of
+       * `(size_t)&((struct S *)0)->member[idx]`. Details below. */
 
       /* TODO: It would be good to put the expression we're constructing here
        *       into compute_pointer_offset(), e.g., already in the adjuster.
@@ -2337,6 +2864,24 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           integer2string(result.Val.getInt().getZExtValue()),
           size_type()));
 
+      // C17 6.5.3.4p2: an operand of variable length array type is evaluated.
+      // Only a side-effecting one is kept, and only its address, as clang's
+      // codegen does: the array itself is never read, so `sizeof *p` checks
+      // no dereference of p.
+      if (
+        !unary.isArgumentType() &&
+        unary.getTypeOfArgument()->isVariableArrayType() &&
+        unary.getArgumentExpr()->HasSideEffects(*ASTContext))
+      {
+        exprt operand;
+        if (get_expr(*unary.getArgumentExpr(), operand))
+          return true;
+
+        new_expr = exprt("comma", sizeof_expr.type());
+        new_expr.copy_to_operands(address_of_exprt(operand), sizeof_expr);
+        break;
+      }
+
       new_expr = sizeof_expr;
       break;
     }
@@ -2390,6 +2935,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     typet type;
     clang::QualType qtype = function_call.getCallReturnType(*ASTContext);
+    // Sema types a custom-typechecked builtin's call itself: on an unsigned
+    // char, __sync_fetch_and_add calls the char-returning _1 variant.
+    if (
+      const unsigned id = function_call.getBuiltinCallee();
+      id && ASTContext->BuiltinInfo.hasCustomTypechecking(id))
+      qtype = function_call.getType();
     if (get_type(qtype, type))
       return true;
 
@@ -2400,11 +2951,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     for (const clang::Expr *arg : function_call.arguments())
     {
       exprt single_arg;
-      if (get_expr(*arg, single_arg))
+      if (get_expr(elided_copy_source(*arg), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
     }
+    set_neon_compare_zero_lane_type(function_call, call);
 
     new_expr = call;
     break;
@@ -2465,22 +3017,44 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     get_default_symbol(
       cl, get_modulename_from_path(path), t, cl.name, cl.id, location);
 
-    cl.static_lifetime = !current_block || compound.isFileScope();
+    cl.static_lifetime =
+      compound.isFileScope() || (!current_block && !in_ctor_initializer);
     cl.is_extern = false;
     cl.file_local = true;
     cl.set_value(initializer);
 
     new_expr = symbol_expr(cl);
 
-    if (!cl.static_lifetime)
+    if (!cl.static_lifetime && !current_block)
+    {
+      /* A mem-initializer: bind to a local of a statement expression, so
+       * each constructor call gets its own object (R154 residual). */
+      code_declt decl(new_expr);
+      decl.copy_to_operands(initializer);
+      decl.location() = location;
+      code_expressiont value;
+      value.op0() = new_expr;
+      code_blockt binding;
+      binding.move_to_operands(decl, value);
+      side_effect_exprt stmt_expr("statement_expression", t);
+      stmt_expr.move_to_operands(binding);
+      new_expr.swap(stmt_expr);
+    }
+    else if (!cl.static_lifetime)
     {
       /* The underlying storage is automatic here, i.e., local. In order for
        * it to be recognized as being local in ESBMC, it requires a declaration,
-       * see, e.g., goto_programt::get_decl_identifiers(). So we'll add one. */
-      code_declt decl(new_expr);
-      decl.operands().push_back(initializer);
+       * see, e.g., goto_programt::get_decl_identifiers(). So we'll add one.
+       * It goes before the enclosing statement, which may be a loop or a
+       * labelled statement, so the object is initialised where the literal is
+       * evaluated, each time it is (C17 6.5.2.5p5). */
+      current_block->operands().push_back(code_declt(new_expr));
 
-      current_block->operands().push_back(decl);
+      side_effect_exprt assign("assign", t);
+      assign.copy_to_operands(new_expr, initializer);
+      exprt comma("comma", t);
+      comma.copy_to_operands(assign, new_expr);
+      new_expr = comma;
     }
     else
     {
@@ -2497,11 +3071,24 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::AddrLabelExpr &addrlabelExpr =
       static_cast<const clang::AddrLabelExpr &>(stmt);
 
-    exprt label;
-    if (get_decl(*addrlabelExpr.getLabel(), label))
+    auto it = std::find(
+      address_taken_labels.begin(),
+      address_taken_labels.end(),
+      addrlabelExpr.getLabel());
+    if (it == address_taken_labels.end())
+    {
+      log_error(
+        "address taken of label '{}' outside a converted function body",
+        addrlabelExpr.getLabel()->getName().str());
+      return true;
+    }
+
+    typet t;
+    if (get_type(addrlabelExpr.getType(), t))
       return true;
 
-    new_expr = address_of_exprt(label);
+    new_expr = typecast_exprt(
+      label_address(std::distance(address_taken_labels.begin(), it)), t);
     break;
   }
 
@@ -2589,13 +3176,16 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt if_expr("if", t);
     if_expr.copy_to_operands(cond, then, else_expr);
 
-    // Record the column of the ? token on the expression location so that
-    // goto_sideeffects can propagate it to the IF instruction when lowering
-    // this ternary for branching waypoints.
+    // A branching waypoint for a ternary points at its ?, so locate the
+    // expression there: goto_sideeffects copies this location to the IF
+    // instruction it lowers the ternary to (#9883).
     clang::PresumedLoc qLoc;
     get_presumed_location(ternary_if.getQuestionLoc(), qLoc);
     if (!qLoc.isInvalid())
+    {
+      location.set_line(qLoc.getLine());
       location.set_column(qLoc.getColumn());
+    }
 
     new_expr = if_expr;
     break;
@@ -2638,7 +3228,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     assert(t.return_type().is_vector());
-    fake_call.type() = t;
+    fake_call.type() = t.return_type();
 
     exprt e;
     if (get_expr(*convertVector.getSrcExpr(), e))
@@ -2666,7 +3256,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     assert(t.return_type().is_vector());
-    fake_call.type() = t;
+    fake_call.type() = t.return_type();
 
     for (unsigned j = 0; j < shuffle.getNumSubExprs(); j++)
     {
@@ -2698,6 +3288,27 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     t = get_complete_type(t, ns);
 
+    // `char a[4] = {"ab"}` initialises the whole array from the literal
+    // (C11 6.7.9p14), which clang has already typed as `char[4]`.
+    if (init_stmt.isStringLiteralInit())
+    {
+      if (get_expr(*init_stmt.getInit(0), new_expr))
+        return true;
+      break;
+    }
+
+    // `T x{y}` with y of class type T copy-initialises x from y rather than
+    // initialising its first member (CWG 1467, CWG 2137).
+    if (
+      init_stmt.getType()->isRecordType() && init_stmt.getNumInits() == 1 &&
+      ASTContext->hasSameUnqualifiedType(
+        init_stmt.getType(), init_stmt.getInit(0)->getType()))
+    {
+      if (get_expr(*init_stmt.getInit(0), new_expr))
+        return true;
+      break;
+    }
+
     // Structs/unions/arrays put the initializer on operands
     if (t.is_struct() || t.is_array() || t.is_vector())
     {
@@ -2709,7 +3320,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // InitListExpr per base-class sub-object, but ESBMC's IR flattens all
       // base-class components into the struct. Flatten before matching.
       std::vector<exprt> flat_inits;
-      if (get_base_flattened_inits(init_stmt, flat_inits))
+      if (get_list_inits(init_stmt, flat_inits))
         return true;
 
       unsigned int num = static_cast<unsigned>(flat_inits.size());
@@ -2738,6 +3349,22 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         gen_typecast(ns, init, elem_type);
         inits.operands().at(i) = init;
       }
+
+      // The elements past the list are initialised by the filler
+      // ([dcl.init.aggr]/5), which runs a constructor or a default member
+      // initializer where the class has one.
+      if (t.is_array())
+      {
+        exprt filler;
+        if (get_array_filler(init_stmt, filler))
+          return true;
+        if (filler.is_not_nil())
+        {
+          gen_typecast(ns, filler, to_array_type(t).subtype());
+          for (std::size_t i = num; i < inits.operands().size(); ++i)
+            inits.operands()[i] = filler;
+        }
+      }
     }
     else if (t.is_union())
     {
@@ -2751,38 +3378,60 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       {
         assert(init_stmt.getNumInits() == 1);
         exprt init;
-        if (get_expr(*init_stmt.getInit(0), init))
+        if (get_list_element(*init_stmt.getInit(0), init))
           return true;
         inits.operands().at(0) = init;
 
         // set which field is being initialized
-        auto init_union_field = init_stmt.getInitializedFieldInUnion();
-        if (init_union_field)
-          to_union_expr(inits).set_component_name(
-            init_union_field->getName().str());
+        if (auto *fd = init_stmt.getInitializedFieldInUnion())
+        {
+          // Name the field as its component is named: an anonymous member
+          // has no source name.
+          std::string name, id;
+          get_decl_name(*fd, name, id);
+          to_union_expr(inits).set_component_name(id);
+        }
       }
     }
-    else if (
-      init_stmt.getNumInits() == 0 && init_stmt.getType()->isScalarType())
+    else if (t.id() == typet::t_complex && init_stmt.getNumInits() == 2)
+    {
+      // Clang extension: `_Complex T z = {re, im}`; excess parts are dropped.
+      const typet &elem_type = to_complex_type(t).base_type();
+      inits = struct_exprt(t);
+      for (unsigned int i = 0; i < 2; ++i)
+      {
+        exprt part;
+        if (get_expr(*init_stmt.getInit(i), part))
+          return true;
+        gen_typecast(ns, part, elem_type);
+        inits.copy_to_operands(part);
+      }
+    }
+    else if (init_stmt.getNumInits() == 0)
     {
       /* We have a list initializer with no elements.
        * So per https://en.cppreference.com/w/cpp/language/list_initialization
        * we perform value-initialization.
-       * > Otherwise, if the braced-init-list has no elements, T is value-initialized.
-       * And per https://en.cppreference.com/w/cpp/language/value_initialization
-       * > The effects of value-initialization are:
-       * > ...
-       * > - Otherwise, the object is zero-initialized.
-       * So we just zero-initialize the object.
+       * > Otherwise, if the braced-init-list has no elements, T is
+       * value-initialized. And per
+       * https://en.cppreference.com/w/cpp/language/value_initialization > The
+       * effects of value-initialization are: > ... > - Otherwise, the object is
+       * zero-initialized. So we just zero-initialize the object.
        */
+      /* The rule is the type's, not the scalar types' alone, but gen_zero
+       * answers nil for a type it cannot build a value of (an incomplete
+       * struct, as `std::hash<std::thread::id>` stays in #7643). */
       inits = gen_zero(t);
+      if (inits.is_nil())
+        return report_unsupported_init_list(init_stmt);
     }
-    else
+    else if (init_stmt.getNumInits() == 1)
     {
-      assert(init_stmt.getNumInits() == 1);
       if (get_expr(*init_stmt.getInit(0), inits))
         return true;
     }
+    else
+      return report_unsupported_init_list(init_stmt);
 
     new_expr = inits;
     break;
@@ -2828,7 +3477,22 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // struct components.
       std::vector<exprt> flat_inits;
       const auto *cxxrd = init_stmt.getType()->getAsCXXRecordDecl();
-      const bool has_bases = cxxrd && cxxrd->getNumBases() > 0;
+
+      // Under the nested base-subobject layout the target carries one
+      // "@base@<id>" component per direct base, so a base-typed argument maps
+      // to a single element and must NOT be expanded into the base's fields
+      // (which is what the legacy flattened layout required). See #1866, #3894.
+      bool nested_layout = false;
+      if (t.is_struct())
+        for (const auto &c : to_struct_type(t).components())
+          if (c.get_bool("is_base_subobject"))
+          {
+            nested_layout = true;
+            break;
+          }
+
+      const bool has_bases =
+        cxxrd && cxxrd->getNumBases() > 0 && !nested_layout;
       for (const clang::Expr *e : args)
       {
         if (has_bases)
@@ -2881,6 +3545,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           elem_type = to_vector_type(t).subtype();
 
         gen_typecast(ns, init, elem_type);
+        // Unlike a braced list, this does not extend the lifetime of a
+        // temporary bound to a reference member ([class.temporary]/6);
+        // the cast keeps goto_convert from treating it as extended.
+        if (
+          init.id() == "address_of" && is_lvalue_or_rvalue_reference(elem_type))
+          init = typecast_exprt(init, elem_type);
         inits.operands().at(i) = init;
       }
     }
@@ -2895,7 +3565,11 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           return true;
         inits.operands().at(0) = init;
         if (auto *fd = init_stmt.getInitializedFieldInUnion())
-          to_union_expr(inits).set_component_name(fd->getName().str());
+        {
+          std::string name, id;
+          get_decl_name(*fd, name, id);
+          to_union_expr(inits).set_component_name(id);
+        }
       }
     }
     else if (args.empty())
@@ -2979,7 +3653,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     for (auto it : declgroup)
     {
       exprt single_decl;
-      if (get_decl(*it, single_decl))
+      if (snapshot_vla_sizes(*it, decls) || get_decl(*it, single_decl))
         return true;
 
       decls.operands().push_back(single_decl);
@@ -3025,8 +3699,11 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CaseStmt &case_stmt =
       static_cast<const clang::CaseStmt &>(stmt);
 
-    exprt value;
-    if (get_expr(*case_stmt.getLHS(), value))
+    exprt value, range_hi = nil_exprt();
+    if (
+      get_expr(*case_stmt.getLHS(), value) ||
+      (case_stmt.caseStmtIsGNURange() &&
+       get_expr(*case_stmt.getRHS(), range_hi)))
       return true;
 
     exprt sub_stmt;
@@ -3035,6 +3712,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     code_switch_caset switch_case;
     switch_case.case_op() = value;
+    if (range_hi.is_not_nil())
+      switch_case.case_range_hi() = range_hi;
 
     convert_expression_to_code(sub_stmt);
     switch_case.code() = to_code(sub_stmt);
@@ -3110,16 +3789,16 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       break;
     }
 
-    const clang::Stmt *cond_expr = ifstmt.getConditionVariableDeclStmt();
-    if (cond_expr == nullptr)
-      cond_expr = ifstmt.getCond();
-
+    // A condition that declares a variable keeps the declaration in
+    // getConditionVariableDeclStmt() and the contextual conversion to bool in
+    // getCond(). Taking the declaration as the condition drops the
+    // conversion, handing the backend a class-typed condition (issue #4078).
     exprt cond;
-    if (get_expr(*cond_expr, cond))
+    if (get_expr(*ifstmt.getCond(), cond))
       return true;
 
     exprt then;
-    if (get_expr(*ifstmt.getThen(), then))
+    if (get_scoped_body(*ifstmt.getThen(), then))
       return true;
 
     convert_expression_to_code(then);
@@ -3132,25 +3811,41 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (else_stmt)
     {
       exprt else_expr;
-      if (get_expr(*else_stmt, else_expr))
+      if (get_scoped_body(*else_stmt, else_expr))
         return true;
 
       convert_expression_to_code(else_expr);
       if_expr.copy_to_operands(else_expr);
     }
 
-    // C++17 init-statement: `if (init; cond)`. Wrap the init and the
-    // resulting if in a block so the init's side-effects (in particular,
-    // the initialiser of any variable declared there) are emitted.
+    // C++17 init-statement: `if (init; cond)`, and a condition that declares
+    // a variable: `if (T v = e)`. Both put statements before the branch, so
+    // wrap them and the resulting if in a block; the init runs first.
+    code_blockt block;
+    bool needs_block = false;
+
     if (const clang::Stmt *init_stmt = ifstmt.getInit())
     {
       exprt init;
       if (get_expr(*init_stmt, init))
         return true;
       convert_expression_to_code(init);
-
-      code_blockt block;
       block.move_to_operands(init);
+      needs_block = true;
+    }
+
+    if (const clang::Stmt *cond_decl = ifstmt.getConditionVariableDeclStmt())
+    {
+      exprt decl;
+      if (get_expr(*cond_decl, decl))
+        return true;
+      convert_expression_to_code(decl);
+      block.move_to_operands(decl);
+      needs_block = true;
+    }
+
+    if (needs_block)
+    {
       block.copy_to_operands(if_expr);
       new_expr = block;
     }
@@ -3206,23 +3901,47 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::WhileStmt &while_stmt =
       static_cast<const clang::WhileStmt &>(stmt);
 
-    const clang::Stmt *cond_expr = while_stmt.getConditionVariableDeclStmt();
-    if (cond_expr == nullptr)
-      cond_expr = while_stmt.getCond();
-
     exprt cond;
-    if (get_expr(*cond_expr, cond))
+    if (get_expr(*while_stmt.getCond(), cond))
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*while_stmt.getBody(), body))
+    if (get_scoped_body(*while_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
 
     code_whilet code_while;
-    code_while.cond() = cond;
-    code_while.body() = body;
+
+    // `while (T v = e)` declares v afresh on every iteration and tests its
+    // conversion to bool, so the declaration belongs at the top of the body
+    // -- which is also where continue lands -- rather than in the condition,
+    // where it would displace the conversion (issue #4078).
+    if (
+      const clang::Stmt *cond_decl = while_stmt.getConditionVariableDeclStmt())
+    {
+      exprt decl;
+      if (get_expr(*cond_decl, decl))
+        return true;
+      convert_expression_to_code(decl);
+
+      code_ifthenelset leave;
+      leave.cond() = gen_not(cond);
+      leave.then_case() = code_breakt();
+
+      code_blockt guarded;
+      guarded.move_to_operands(decl);
+      guarded.copy_to_operands(leave);
+      guarded.copy_to_operands(body);
+
+      code_while.cond() = true_exprt();
+      code_while.body() = guarded;
+    }
+    else
+    {
+      code_while.cond() = cond;
+      code_while.body() = body;
+    }
 
     new_expr = code_while;
     break;
@@ -3239,7 +3958,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*do_stmt.getBody(), body))
+    if (get_scoped_body(*do_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
@@ -3267,13 +3986,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         return true;
 
     convert_expression_to_code(init);
-    const clang::Stmt *cond_expr = for_stmt.getConditionVariableDeclStmt();
-    if (cond_expr == nullptr)
-      cond_expr = for_stmt.getCond();
 
     exprt cond = true_exprt();
-    if (cond_expr)
-      if (get_expr(*cond_expr, cond))
+    if (const clang::Stmt *c = for_stmt.getCond())
+      if (get_expr(*c, cond))
         return true;
 
     codet inc = code_skipt();
@@ -3286,7 +4002,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
     if (body_stmt)
-      if (get_expr(*body_stmt, body))
+      if (get_scoped_body(*body_stmt, body))
         return true;
 
     convert_expression_to_code(body);
@@ -3296,6 +4012,32 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     code_for.cond() = cond;
     code_for.iter() = inc;
     code_for.body() = body;
+
+    // `for (a; T v = e; b)` re-declares v each iteration. Moving the
+    // declaration and the test into the body keeps the loop a code_fort, so
+    // continue still reaches the increment (goto_convertt::convert_for sets
+    // the continue target there) while v is rebuilt on every pass -- putting
+    // the declaration in the condition would drop its conversion to bool,
+    // and putting it in the init would evaluate it once (issue #4078).
+    if (const clang::Stmt *cond_decl = for_stmt.getConditionVariableDeclStmt())
+    {
+      exprt decl;
+      if (get_expr(*cond_decl, decl))
+        return true;
+      convert_expression_to_code(decl);
+
+      code_ifthenelset leave;
+      leave.cond() = gen_not(cond);
+      leave.then_case() = code_breakt();
+
+      code_blockt guarded;
+      guarded.move_to_operands(decl);
+      guarded.copy_to_operands(leave);
+      guarded.copy_to_operands(body);
+
+      code_for.cond() = true_exprt();
+      code_for.body() = guarded;
+    }
 
     new_expr = code_for;
     break;
@@ -3330,22 +4072,30 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     }
     else
     {
-      log_error("ESBMC currently does not support indirect gotos");
-      std::ostringstream oss;
-      llvm::raw_os_ostream ross(oss);
-      stmt.dump(ross, *ASTContext);
-      ross.flush();
-      log_error("{}", oss.str());
-      return true;
-
       exprt target;
       if (get_expr(*goto_stmt.getTarget(), target))
         return true;
 
-      codet code_goto("gcc_goto");
-      code_goto.copy_to_operands(target);
+      // Dispatch over every address-taken label. A label address is the only
+      // value the target can legally hold, so the chain is exhaustive; the
+      // trailing assertion catches the programs where it is not.
+      code_blockt dispatch;
+      for (std::size_t i = 0; i < address_taken_labels.size(); ++i)
+      {
+        code_ifthenelset branch;
+        branch.cond() = equality_exprt(
+          target, typecast_exprt(label_address(i), target.type()));
+        branch.then_case() =
+          code_gotot(address_taken_labels[i]->getName().str());
+        dispatch.copy_to_operands(branch);
+      }
 
-      new_expr = code_goto;
+      code_assertt unreached{false_exprt()};
+      get_start_location_from_stmt(stmt, unreached.location());
+      unreached.location().comment("invalid computed goto target");
+      dispatch.copy_to_operands(unreached);
+
+      new_expr = dispatch;
     }
 
     break;
@@ -3370,6 +4120,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     {
       std::ostringstream oss;
       llvm::raw_os_ostream ross(oss);
+      enable_ast_dump_colors(ross, *ASTContext);
       ross << "ESBMC could not find the parent scope for "
            << "the following return statement:"
            << "\n";
@@ -3389,7 +4140,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       const clang::Expr &retval = *ret.getRetValue();
 
       exprt val;
-      if (get_expr(retval, val))
+      if (get_expr(elided_copy_source(retval), val))
         return true;
 
       gen_typecast(ns, val, return_type);
@@ -3435,10 +4186,13 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   // A NULL statement, we ignore it. An example is a lost semicolon on
   // the program
   case clang::Stmt::NullStmtClass:
+    new_expr = code_skipt();
+    break;
 
   // GCC or MS Assembly instruction. We ignore them
   case clang::Stmt::GCCAsmStmtClass:
   case clang::Stmt::MSAsmStmtClass:
+    config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
     break;
 
@@ -3460,6 +4214,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     {
       std::ostringstream oss;
       llvm::raw_os_ostream ross(oss);
+      enable_ast_dump_colors(ross, *ASTContext);
       ross << "Conversion of unsupported value-dependent type-trait expr: \"";
       ross << stmt.getStmtClassName() << "\" to expression"
            << "\n";
@@ -3602,21 +4357,28 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_type(cast.getType(), t))
       return true;
 
-    if (get_expr(*cast.getSubExpr(), new_expr))
+    // C++ materialises a prvalue operand, which converts to a reference to
+    // the temporary; the bits to reinterpret are the prvalue's.
+    const clang::Expr *src = cast.getSubExpr();
+    if (const auto *mt = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(src))
+      src = mt->getSubExpr();
+
+    if (get_expr(*src, new_expr))
       return true;
+
+    // A call returning T& or T&& converts to a pointer flagged as a
+    // reference; the bits to reinterpret are those of the referenced object.
+    if (is_lvalue_or_rvalue_reference(new_expr.type()))
+      new_expr = dereference_exprt(new_expr, new_expr.type());
 
     // __builtin_bit_cast / std::bit_cast must reinterpret the value's
     // byte-level representation, NOT perform an arithmetic conversion.  Using
-    // gen_typecast here would, e.g., turn `bit_cast<float>(uint32_t{0xFFFFFFFF})`
-    // into the float value 4.29e9 rather than the IEEE-NaN whose bits match
-    // the input.  Use the irep1 "bitcast" node, which migrates to bitcast2tc
-    // and is handled by symex as a byte-level reinterpret.  See #4191.
-    if (new_expr.type() != t)
-    {
-      exprt bc("bitcast", t);
-      bc.copy_to_operands(new_expr);
-      new_expr.swap(bc);
-    }
+    // gen_typecast here would, e.g., turn
+    // `bit_cast<float>(uint32_t{0xFFFFFFFF})` into the float value 4.29e9
+    // rather than the IEEE-NaN whose bits match the input.  Use the irep1
+    // "bitcast" node, which migrates to bitcast2tc and is handled by symex as a
+    // byte-level reinterpret.  See #4191.
+    make_bitcast(new_expr, t);
     break;
   }
 
@@ -3624,6 +4386,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   {
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     ross << "Conversion of unsupported clang expr: \"";
     ross << stmt.getStmtClassName() << "\" to expression"
          << "\n";
@@ -3645,19 +4408,40 @@ bool clang_c_convertert::get_enum_value(
   assert(e);
 
   if (!e->getInitExpr())
-  {
-    new_expr = constant_exprt(
-      integer2binary(e->getInitVal().getSExtValue(), bv_width(int_type())),
-      integer2string(e->getInitVal().getSExtValue()),
-      int_type());
-    return false;
-  }
+    return get_APValue_expr(clang::APValue(e->getInitVal()), new_expr);
 
   if (get_expr(*e->getInitExpr(), new_expr))
     return true;
 
   return false;
 }
+
+#if CLANG_VERSION_MAJOR >= 12
+/// A C++20 class-type template argument names a template parameter object: a
+/// static const object holding the argument's value ([temp.param]/8). Clang
+/// has no declaration for it to convert, so add its symbol on first use.
+bool clang_c_convertert::add_template_param_object(
+  const clang::TemplateParamObjectDecl &tpo,
+  const std::string &name,
+  const std::string &id)
+{
+  typet type;
+  if (get_type(tpo.getType(), type))
+    return true;
+  const clang::QualType qt = tpo.getType();
+  exprt value;
+  if (get_APValue_expr(tpo.getValue(), value, &qt))
+    return true;
+
+  symbolt symbol;
+  get_default_symbol(symbol, "", type, name, id, locationt());
+  symbol.lvalue = true;
+  symbol.static_lifetime = true;
+  symbol.set_value(value);
+  context.move_symbol_to_context(symbol);
+  return false;
+}
+#endif
 
 bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
 {
@@ -3680,8 +4464,9 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
 
     typet type;
 
-    // Special handling for __ESBMC_return_value: use function return type if available
-    // This allows __ESBMC_return_value to have a semi-dynamic type matching the function
+    // Special handling for __ESBMC_return_value: use function return type if
+    // available This allows __ESBMC_return_value to have a semi-dynamic type
+    // matching the function
     if (name == "__ESBMC_return_value" && current_functionDecl)
     {
       // Use the current function's return type instead of the declared type
@@ -3695,6 +4480,12 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
         return true;
     }
 
+#if CLANG_VERSION_MAJOR >= 12
+    if (const auto *tpo = llvm::dyn_cast<clang::TemplateParamObjectDecl>(nd))
+      if (!context.find_symbol(id) && add_template_param_object(*tpo, name, id))
+        return true;
+#endif
+
     new_expr = exprt("symbol", type);
     new_expr.identifier(id);
     new_expr.name(name);
@@ -3703,6 +4494,7 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
 
   std::ostringstream oss;
   llvm::raw_os_ostream ross(oss);
+  enable_ast_dump_colors(ross, *ASTContext);
   ross << "Conversion of unsupported clang decl ref: \"";
   ross << d.getDeclKindName() << "\" to expression"
        << "\n";
@@ -3711,6 +4503,27 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
   log_error("{}", oss.str());
   return true;
 }
+
+/// `__builtin_copysign`, `__builtin_strchr` and the other `__builtin_`
+/// spellings of a <math.h> or <string.h> function have no body; the plain
+/// name has an operational model. Those that clang_c_adjust lowers by their
+/// own spelling keep it.
+bool clang_c_convertert::is_unlowered_libc_builtin(
+  const std::string &name) const
+{
+  llvm::StringRef lib_name(name);
+  if (
+    is_name_matched_builtin(name) || compare_unscore_builtin(name, "nan") ||
+    !lib_name.consume_front("__builtin_"))
+    return false;
+
+  unsigned lib_id = ASTContext->Idents.get(lib_name).getBuiltinID();
+  if (!lib_id)
+    return false;
+  llvm::StringRef header(ASTContext->BuiltinInfo.getHeaderName(lib_id));
+  return header == "math.h" || header == "string.h";
+}
+
 void clang_c_convertert::rewrite_builtin_ref(
   const clang::Decl &d,
   std::string &name,
@@ -3718,9 +4531,13 @@ void clang_c_convertert::rewrite_builtin_ref(
 {
   static const std::list<std::string> builtins_to_rewrite = {
     "__builtin_malloc",
+    "__builtin_calloc",
     "__builtin_memcpy",
     "__builtin_memmove",
+    "__builtin_memset",
+    "__builtin_memcmp",
     "__builtin_strcpy",
+    "__builtin_strncpy",
     "__builtin_strcmp",
     "__builtin_free",
     "__builtin_strlen",
@@ -3728,15 +4545,242 @@ void clang_c_convertert::rewrite_builtin_ref(
   if (const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(&d))
   {
     unsigned builtin_id = fd->getBuiltinID();
+    // A libc that defines `strchr` by calling `__builtin_strchr` must keep
+    // calling the builtin, or the rewrite turns the call into recursion.
+    llvm::StringRef plain = llvm::StringRef(name).drop_front(
+      llvm::StringRef(name).starts_with("__builtin_") ? 10 : 0);
+    bool in_own_definition = current_functionDecl &&
+                             current_functionDecl->getIdentifier() &&
+                             current_functionDecl->getName() == plain;
     if (
-      builtin_id && ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
-      std::find(builtins_to_rewrite.begin(), builtins_to_rewrite.end(), name) !=
-        builtins_to_rewrite.end())
+      builtin_id && !in_own_definition &&
+      ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
+      (std::find(
+         builtins_to_rewrite.begin(), builtins_to_rewrite.end(), name) !=
+         builtins_to_rewrite.end() ||
+       is_unlowered_libc_builtin(name)))
     {
       boost::replace_all(name, "__builtin_", "");
       boost::replace_all(id, "__builtin_", "");
     }
+    // arm_neon.h's contiguous and interleaved loads and stores, lane gets and
+    // sets, min/max, bitwise selects, widening moves, shifts and multiplies,
+    // shifts by an immediate, narrowing moves, reductions across the lanes,
+    // absolute values, saturating arithmetic, compares against zero, bit tests,
+    // pairwise sums, conversions, rounding, table lookups and extracts,
+    // modelled in the C library's neon.c.
+    static const llvm::Regex neon_modelled(
+      "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
+      "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
+      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|q?r?shru?n_n_v|"
+      "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|addlvq?_[su](8|16|32)|"
+      "(q?abs|abd|q(add|sub)|c(eq|gt|lt)z|tst)q?_v|"
+      "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64)|"
+      "cvt[amnp]?q?_([su](32|64)|f32|f64)_v|rnd[amnpix]?q?_v|"
+      "tbl[1-4]_v|qtb[lx][1-4]q?_v|fmaq?_v|ca[gl][te]q?_v|qr?dmulhq?_v|"
+      "ld1q?_dup_v|(zip|uzp|trn)q?_v|cvtq?_n_([su](32|64)|f32|f64)_v|"
+      "cvt_(f32_f64|f64_f32|f16_f32|f32_f16))$");
+    if (builtin_id && neon_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");
+      boost::replace_all(id, "__builtin_neon_", "__ESBMC_neon_");
+    }
+    // adcintrin.h's and adxintrin.h's carry arithmetic, modelled in the C
+    // library's x86.c.
+    static const llvm::Regex ia32_modelled(
+      "^__builtin_ia32_(addcarryx|subborrow)_u(32|64)$");
+    if (builtin_id && ia32_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_ia32_", "__ESBMC_ia32_");
+      boost::replace_all(id, "__builtin_ia32_", "__ESBMC_ia32_");
+    }
   }
+}
+
+void clang_c_convertert::convert_derived_to_base(
+  exprt &expr,
+  const typet &type,
+  const clang::CXXBaseSpecifier *const *path_begin,
+  const clang::CXXBaseSpecifier *const *path_end,
+  bool checked,
+  bool operand_is_pure,
+  bool operand_is_prvalue)
+{
+  // Route the derived->base conversion structurally through the nested
+  // base-subobject components ("@base@<id>") added by
+  // get_base_components_methods, rather than adjusting a byte offset. For a
+  // pointer we take the address of the subobject member; for an lvalue we
+  // select the subobject member directly. Multi-level bases chain one hop
+  // per CXXBaseSpecifier on the cast path. This is sound in ESBMC's
+  // dereference model (no char* arithmetic). See #1866, #3894.
+  bool routed = true;
+  const bool ptr_mode = expr.type().is_pointer();
+
+  // The address of a materialized temporary is never null.
+  const bool needs_guard = ptr_mode && checked && !expr.is_address_of();
+  const bool crosses_virtual_base =
+    std::any_of(path_begin, path_end, [](const clang::CXXBaseSpecifier *spec) {
+      return spec->isVirtual();
+    });
+
+  // A temporary is a complete object of its static class, so its virtual
+  // bases are in its own storage and its expression is named once.
+  const bool is_temporary =
+    !operand_is_pure && (ptr_mode ? expr.is_address_of() : operand_is_prvalue);
+  const exprt temporary = !is_temporary ? expr : ptr_mode ? expr.op0() : expr;
+
+  // Otherwise the null guard and the route through a virtual base name a
+  // side-effecting operand more than once, so it is evaluated once into a
+  // temporary (#9373). An lvalue is bound by address.
+  const bool bind_operand =
+    !operand_is_pure && !is_temporary && (needs_guard || crosses_virtual_base);
+  const bool by_address = bind_operand && !ptr_mode;
+  exprt bound_value = by_address ? exprt(address_of_exprt(expr)) : expr;
+  symbolt *bound = nullptr;
+  if (bind_operand)
+  {
+    // A reference-typed temporary would be read as its referent, not as the
+    // address it holds.
+    if (is_lvalue_or_rvalue_reference(bound_value.type()))
+      bound_value = typecast_exprt(
+        bound_value, pointer_typet(bound_value.type().subtype()));
+    const std::string path = expr.location().file().as_string();
+    bound = &anon_symbol.new_symbol(
+      context, bound_value.type(), path + "$derived_to_base$");
+    get_default_symbol(
+      *bound,
+      get_modulename_from_path(path),
+      bound_value.type(),
+      bound->name,
+      bound->id,
+      expr.location());
+    bound->lvalue = true;
+  }
+  const exprt operand = bound ? symbol_expr(*bound) : expr;
+  const bool cur_is_pointer = ptr_mode || by_address;
+
+  exprt cur = operand;
+  for (auto it = path_begin; it != path_end; ++it)
+  {
+    const clang::CXXBaseSpecifier *spec = *it;
+    const clang::CXXRecordDecl *base_decl =
+      spec->getType()->getAsCXXRecordDecl();
+    if (!base_decl)
+    {
+      routed = false;
+      break;
+    }
+    std::string base_name, base_id;
+    get_decl_name(*base_decl, base_name, base_id);
+    const symbolt *base_sym = context.find_symbol(base_id);
+    if (!base_sym)
+    {
+      routed = false;
+      break;
+    }
+    const typet base_t = symbol_typet(base_sym->id);
+    const irep_idt comp = spec->isVirtual()
+                            ? irep_idt(vbase_offset_name(base_id))
+                            : irep_idt(base_subobject_name(base_id));
+    // Only route structurally when the current class actually carries the
+    // nested subobject: a hierarchy with a polymorphic virtual base keeps the
+    // legacy flattened layout, so fall back to the plain typecast there.
+    const typet cur_struct =
+      ns.follow(cur_is_pointer ? cur.type().subtype() : cur.type());
+    if (
+      !cur_struct.is_struct() ||
+      !to_struct_type(cur_struct).has_component(comp))
+    {
+      routed = false;
+      break;
+    }
+    if (spec->isVirtual())
+    {
+      exprt shared;
+      if (is_temporary)
+        shared = address_of_exprt(
+          member_exprt(temporary, vbase_storage_name(base_id), base_t));
+      else
+        shared = vbase_address(
+          cur_is_pointer ? exprt(dereference_exprt(cur, cur.type())) : cur,
+          base_id,
+          base_t,
+          true);
+      cur = cur_is_pointer ? shared
+                           : exprt(dereference_exprt(shared, shared.type()));
+      continue;
+    }
+    if (cur_is_pointer)
+    {
+      // dereference_exprt(op, tp) types the node tp.subtype(): tp is the
+      // pointer, not the pointee.
+      dereference_exprt deref(cur, cur.type());
+      member_exprt m(deref, comp, base_t);
+      cur = address_of_exprt(m);
+    }
+    else
+      cur = member_exprt(cur, comp, base_t);
+  }
+
+  if (routed)
+  {
+    // [conv.ptr]/3: a null pointer converts to a null pointer, not to the
+    // base subobject's offset from null. CK_UncheckedDerivedToBase only
+    // feeds member access, which is UB on null.
+    if (needs_guard)
+      cur = if_exprt(
+        equality_exprt(operand, gen_zero(operand.type())),
+        gen_zero(cur.type()),
+        cur);
+    if (by_address)
+      cur = dereference_exprt(cur, cur.type());
+    if (bound)
+    {
+      code_blockt body;
+      code_declt decl(symbol_expr(*bound));
+      decl.operands().push_back(bound_value);
+      decl.location() = expr.location();
+      body.move_to_operands(decl);
+      code_expressiont result(cur);
+      result.location() = expr.location();
+      body.move_to_operands(result);
+      side_effect_exprt stmt_expr("statement_expression", cur.type());
+      stmt_expr.copy_to_operands(body);
+      stmt_expr.location() = expr.location();
+      cur = stmt_expr;
+    }
+    expr = cur;
+    return;
+  }
+
+  // No @base@ path: the hierarchy kept the legacy flattened layout, where a
+  // non-primary base's members sit at a non-zero displacement inside the
+  // derived object. Left unadjusted, `this` in a base method addresses the
+  // derived object's leading storage instead (#7025). Padding is not in
+  // place until the adjust pass, so only mark the conversion here;
+  // clang_c_adjust::adjust_derived_to_base resolves the displacement and
+  // leaves the expression untouched when there is none.
+  // A chain of unchecked casts overwrites the marker on the same node rather
+  // than nesting, which is what we want: the unchecked fallback leaves the
+  // expression's type alone, so the surviving outermost marker names the
+  // final base and the displacement is computed in one hop.
+  const typet &base_t = type.is_pointer() ? type.subtype() : type;
+  if (base_t.id() == "symbol")
+    expr.set("#derived_to_base", base_t.identifier());
+
+  if (checked)
+    // Preserve prior fallback: CK_DerivedToBase always typecast;
+    // CK_UncheckedDerivedToBase was a no-op.
+    gen_typecast(ns, expr, type);
+}
+
+bool clang_c_convertert::get_base_to_derived_member_pointer(
+  const clang::CastExpr &,
+  exprt &expr,
+  const typet &type)
+{
+  expr = typecast_exprt(expr, type);
+  return false;
 }
 
 bool clang_c_convertert::get_cast_expr(
@@ -3753,6 +4797,46 @@ bool clang_c_convertert::get_cast_expr(
 
   switch (cast.getCastKind())
   {
+  case clang::CK_LValueToRValue:
+  {
+    const bool is_volatile = cast.getSubExpr()->getType().isVolatileQualified();
+    config.ansi_c.has_hidden_writes |= is_volatile;
+    if (config.options.get_bool_option("volatile-check") && is_volatile)
+    {
+      locationt location;
+      get_start_location_from_stmt(cast, location);
+      const std::string path = location.file().as_string();
+      symbolt &snapshot =
+        anon_symbol.new_symbol(context, type, path + "$volatile_read$");
+      get_default_symbol(
+        snapshot,
+        get_modulename_from_path(path),
+        type,
+        snapshot.name,
+        snapshot.id,
+        location);
+      snapshot.file_local = true;
+
+      // Keep the original access so pointer and bounds checks still apply.
+      code_blockt body;
+      code_declt load(symbol_expr(snapshot), expr);
+      load.location() = location;
+      body.move_to_operands(load);
+      // Preserve bit-field widths before conversion (C11 6.7.2.1/10).
+      exprt nondet = side_effect_exprt("nondet", expr.type());
+      gen_typecast(ns, nondet, type);
+      code_expressiont result(nondet);
+      result.location() = location;
+      body.move_to_operands(result);
+      side_effect_exprt read("statement_expression", type);
+      read.copy_to_operands(body);
+      read.location() = location;
+      expr = read;
+    }
+    gen_typecast(ns, expr, type);
+    break;
+  }
+
   case clang::CK_ArrayToPointerDecay:
   case clang::CK_FunctionToPointerDecay:
   case clang::CK_BuiltinFnToFnPtr:
@@ -3760,106 +4844,42 @@ bool clang_c_convertert::get_cast_expr(
 
   case clang::CK_UncheckedDerivedToBase:
   case clang::CK_DerivedToBase:
-  {
-    // For multiple inheritance, the base class sub-object may reside at a
-    // non-zero byte offset within the derived object. Compute the total
-    // offset by following the cast path through the class hierarchy, then
-    // adjust the pointer by that many bytes so that virtual dispatch via
-    // the base vtable uses the correct vtable pointer.
-    clang::QualType cur_qt = cast.getSubExpr()->getType();
-    if (cur_qt->isPointerType() || cur_qt->isReferenceType())
-      cur_qt = cur_qt->getPointeeType();
-
-    uint64_t total_offset = 0;
-    bool adjust = true;
-    for (auto it = cast.path_begin(); it != cast.path_end(); ++it)
-    {
-      const clang::CXXBaseSpecifier *spec = *it;
-      if (spec->isVirtual())
-      {
-        // Virtual base offsets are dynamic; skip static adjustment.
-        adjust = false;
-        break;
-      }
-      const clang::CXXRecordDecl *cur_decl = cur_qt->getAsCXXRecordDecl();
-      const clang::CXXRecordDecl *base_decl =
-        spec->getType()->getAsCXXRecordDecl();
-      if (!cur_decl || !base_decl)
-      {
-        adjust = false;
-        break;
-      }
-      total_offset += ASTContext->getASTRecordLayout(cur_decl)
-                        .getBaseClassOffset(base_decl)
-                        .getQuantity();
-      cur_qt = spec->getType();
-    }
-
-    // Apply the byte-offset adjustment only when this cast is the implicit
-    // object of a CXXMemberCallExpr (i.e. parent is MemberExpr AND
-    // grandparent is CXXMemberCallExpr). This covers:
-    //   - 'this->B8::eval()' (CXXThisExpr sub-expr)
-    //   - 'ptr->eval()' (DeclRefExpr sub-expr via MemberExpr)
-    // and excludes:
-    //   - Field accesses like 'return j' via 'using Baz::j' — parent is
-    //     MemberExpr but grandparent is ReturnStmt, not CXXMemberCallExpr.
-    //     ESBMC uses named field access for inherited members, so adding a
-    //     byte offset here would corrupt the symbolic model.
-    //   - 'Base2 *o = new Derived()' — parent is not MemberExpr at all.
-    //     Must remain unadjusted for ESBMC's delete model.
-    //
-    // The check walks through transparent wrapper expressions (casts, parens)
-    // to handle cases like 'static_cast<B8*>(ptr)->eval()'.
-    bool is_method_receiver = false;
-    for (const clang::Stmt *node = &cast;;)
-    {
-      auto parents = ASTContext->getParents(*node);
-      if (parents.empty())
-        break;
-      const auto &parent = *parents.begin();
-      if (const auto *me = parent.get<clang::MemberExpr>())
-      {
-        auto grandparents = ASTContext->getParents(*me);
-        if (
-          !grandparents.empty() &&
-          grandparents.begin()->get<clang::CXXMemberCallExpr>())
-          is_method_receiver = true;
-        break;
-      }
-      const clang::Stmt *ps = parent.get<clang::Stmt>();
-      if (
-        !ps ||
-        !(llvm::isa<clang::CastExpr>(ps) || llvm::isa<clang::ParenExpr>(ps)))
-        break;
-      node = ps;
-    }
-
-    // Preserve original behaviour: CK_DerivedToBase always called gen_typecast;
-    // CK_UncheckedDerivedToBase was a no-op (break) and should only typecast
-    // when we actually applied a byte-offset adjustment below.
-    bool do_typecast = (cast.getCastKind() == clang::CK_DerivedToBase);
-    if (
-      adjust && total_offset > 0 && is_method_receiver &&
-      expr.type().is_pointer())
-    {
-      // Cast to char*, add byte offset, then cast to the target pointer type.
-      // index_type() is signed address-width (ptrdiff_t), matching ESBMC's
-      // pointer arithmetic IR convention.
-      typet char_ptr = pointer_typet(char_type());
-      gen_typecast(ns, expr, char_ptr);
-      plus_exprt adjusted(expr, from_integer(total_offset, index_type()));
-      adjusted.type() = char_ptr;
-      expr = adjusted;
-      do_typecast = true;
-    }
-
-    if (do_typecast)
-      gen_typecast(ns, expr, type);
-
+    convert_derived_to_base(
+      expr,
+      type,
+      cast.path_begin(),
+      cast.path_end(),
+      cast.getCastKind() == clang::CK_DerivedToBase,
+      !cast.getSubExpr()->HasSideEffects(*ASTContext),
+      cast.getSubExpr()->isPRValue());
     break;
-  }
 
   case clang::CK_BaseToDerived:
+  {
+    // The inverse of the CK_DerivedToBase routing above: the source points at
+    // a nested "@base@" subobject, so the result must be re-based to the start
+    // of the derived object. The offset comes from ESBMC's own layout, but the
+    // components are not padded until the adjust pass, so only mark the cast
+    // here; clang_c_adjust::adjust_base_to_derived resolves it once the layout
+    // is final. Marking is what separates a real downcast from a
+    // reinterpret_cast between the same two types. See #1866, #3894.
+    if (type.is_pointer())
+    {
+      typecast_exprt rebased(expr, type);
+      rebased.set("#base_to_derived", true);
+      expr = rebased;
+    }
+    else
+    {
+      // Reference form: clang strips the & from getType(), so `type` is the
+      // record itself and the result stays an lvalue. Re-base through the
+      // address and hand back *(Derived *)adjusted.
+      typecast_exprt rebased{address_of_exprt(expr), pointer_typet(type)};
+      rebased.set("#base_to_derived", true);
+      expr = dereference_exprt(rebased, rebased.type());
+    }
+    break;
+  }
 
   case clang::CK_UserDefinedConversion:
   case clang::CK_ConstructorConversion:
@@ -3876,13 +4896,21 @@ bool clang_c_convertert::get_cast_expr(
   case clang::CK_FloatingCast:
 
   case clang::CK_ToVoid:
-  case clang::CK_BitCast:
-  case clang::CK_LValueToRValue:
-  case clang::CK_LValueBitCast:
 
   case clang::CK_PointerToBoolean:
   case clang::CK_PointerToIntegral:
     gen_typecast(ns, expr, type);
+    break;
+
+  case clang::CK_BitCast:
+  case clang::CK_LValueBitCast:
+    // A decayed function designator still has code type until the adjust pass
+    // takes its address, and gen_typecast silently drops a cast from it
+    // (#10820).
+    if (expr.type().is_code())
+      expr = typecast_exprt(expr, type);
+    else
+      convert_bit_cast(ns, expr, type);
     break;
 
   // Member-pointer casts. ESBMC stores data-member pointers as plain pointers
@@ -3894,6 +4922,10 @@ bool clang_c_convertert::get_cast_expr(
   // dereferences expr.op0() assuming a literal &Class::member operand, which
   // segfaults when the operand is a variable of member-pointer type.
   case clang::CK_BaseToDerivedMemberPointer:
+    if (get_base_to_derived_member_pointer(cast, expr, type))
+      return true;
+    break;
+
   case clang::CK_ReinterpretMemberPointer:
     expr = typecast_exprt(expr, type);
     break;
@@ -4004,6 +5036,7 @@ bool clang_c_convertert::get_cast_expr(
   {
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     ross << "Conversion of unsupported clang cast operator: \"";
     ross << cast.getCastKindName() << "\" to expression"
          << "\n";
@@ -4088,6 +5121,7 @@ bool clang_c_convertert::get_unary_operator_expr(
   {
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     ross << "Conversion of unsupported clang unary operator: \"";
     ross << clang::UnaryOperator::getOpcodeStr(uniop.getOpcode()).str()
          << "\" to expression"
@@ -4154,7 +5188,12 @@ bool clang_c_convertert::get_binary_operator_expr(
     break;
 
   case clang::BO_Shr:
-    new_expr = exprt("shr", t);
+    // C11 6.5.7p3: the operands are promoted and the result has the type of
+    // the promoted left operand, which is `t`. IREP2 has no signedness-
+    // agnostic shift, and the choice cannot be made after conversion without
+    // redoing that promotion (scope-clang-c-irep2.md §72), so make it here
+    // where clang has already applied it.
+    new_expr = exprt(t.id() == "unsignedbv" ? "lshr" : "ashr", t);
     break;
 
   case clang::BO_Rem:
@@ -4238,8 +5277,89 @@ bool clang_c_convertert::get_binary_operator_expr(
   }
   }
 
+  if (binop.getType()->isVectorType() && binop.isComparisonOp())
+  {
+    get_vector_comparison(binop, new_expr.id(), lhs, rhs, t, new_expr);
+    return false;
+  }
+
   new_expr.copy_to_operands(lhs, rhs);
   return false;
+}
+
+// Clang types a vector comparison as a vector of lane masks: all ones where the
+// relation holds, zero elsewhere (#7897). Relations are boolean, so compare
+// lane by lane. A lane reads its operand again, so anything but a symbol or a
+// constant is first bound to a local of a statement expression: replicating a
+// call would evaluate it once per lane (also for a `pure` callee, which clang
+// reports as side-effect free), and replicating a dereference puts an index
+// over it that the dereference machinery rejects. A local of the enclosing
+// block would be static in a mem-initializer and shared by recursive calls.
+void clang_c_convertert::get_vector_comparison(
+  const clang::BinaryOperator &binop,
+  irep_idt relation,
+  exprt lhs,
+  exprt rhs,
+  const typet &type,
+  exprt &new_expr)
+{
+  locationt location;
+  get_start_location_from_stmt(binop, location);
+
+  code_blockt bindings;
+  auto bind = [&](exprt &op) {
+    if (op.is_symbol() || op.is_constant())
+      return;
+    const std::string path = location.file().as_string();
+    symbolt &tmp = anon_symbol.new_symbol(
+      context,
+      op.type(),
+      path + ":" + location.get_line().as_string() + "$vector-cmp$");
+    get_default_symbol(
+      tmp,
+      get_modulename_from_path(path),
+      op.type(),
+      tmp.name,
+      tmp.id,
+      location);
+    tmp.file_local = true;
+
+    code_declt decl(symbol_expr(tmp));
+    decl.copy_to_operands(op);
+    decl.location() = location;
+    bindings.move_to_operands(decl);
+    op = symbol_expr(tmp);
+  };
+  bind(lhs);
+  bind(rhs);
+
+  auto lane = [](const exprt &op, const exprt &i) {
+    return op.type().is_vector() ? index_exprt(op, i, op.type().subtype()) : op;
+  };
+
+  const typet &mask_type = type.subtype();
+  // A true lane is all ones, which for a _Bool lane is 1: from_integer(-1) has
+  // no bool representation and yields nil.
+  const exprt set = mask_type.is_bool() ? static_cast<exprt>(true_exprt())
+                                        : from_integer(-1, mask_type);
+  new_expr = gen_zero(type);
+  for (size_t i = 0; i < new_expr.operands().size(); i++)
+  {
+    const exprt index = from_integer(i, index_type());
+    exprt holds(relation, bool_type());
+    holds.copy_to_operands(lane(lhs, index), lane(rhs, index));
+    new_expr.operands()[i] = if_exprt(holds, set, gen_zero(mask_type));
+  }
+
+  if (bindings.operands().empty())
+    return;
+
+  code_expressiont value;
+  value.op0() = new_expr;
+  bindings.move_to_operands(value);
+  side_effect_exprt stmt_expr("statement_expression", type);
+  stmt_expr.move_to_operands(bindings);
+  new_expr.swap(stmt_expr);
 }
 
 bool clang_c_convertert::get_compound_assign_expr(
@@ -4292,6 +5412,7 @@ bool clang_c_convertert::get_compound_assign_expr(
   {
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     ross << "Conversion of unsupported clang binary operator: \"";
     ross << compop.getOpcodeStr().str() << "\" to expression"
          << "\n";
@@ -4314,10 +5435,60 @@ bool clang_c_convertert::get_compound_assign_expr(
     return true;
 
   if (!lhs.type().is_pointer())
-    gen_typecast(ns, rhs, lhs.type());
+  {
+    // C11 6.5.16.2p3: `E1 op= E2` is equivalent to `E1 = E1 op (E2)`, so the
+    // operation runs in the type the usual arithmetic conversions produce, not
+    // in E1's. Narrowing E2 to E1's type makes the overflow claim on a narrow
+    // E1 unfalsifiable, and can turn a valid divisor into zero (#6589).
+    typet computation_type;
+    if (get_type(compop.getComputationResultType(), computation_type))
+      return true;
+
+    // C11 6.5.7p3 is the exception: a shift promotes its operands
+    // independently and takes its result from the left one, so E2 is a bit
+    // count, not a value in the computation type. clang has already promoted
+    // it, and casting it here reinterprets the count in any computation type
+    // that is not integer-compatible (#6924).
+    const clang::BinaryOperatorKind opcode = compop.getOpcode();
+    if (opcode != clang::BO_ShlAssign && opcode != clang::BO_ShrAssign)
+      gen_typecast(ns, rhs, computation_type);
+    new_expr.add("computation_type") = computation_type;
+  }
+
+  // IREP2 has no signedness-agnostic shift, and the choice cannot be made after
+  // conversion without redoing the promotion (scope-clang-c-irep2.md §72, §76).
+  // Mirror adjust_side_effect_assignment: for `E1 >>= E2` the kind follows E1's
+  // own type, per C11 6.5.16.2p3's rewrite to `E1 = E1 >> E2`.
+  if (new_expr.statement() == "assign_shr")
+  {
+    const typet lhs_type = ns.follow(lhs.type());
+    if (lhs_type.id() == "unsignedbv")
+      new_expr.statement("assign_lshr");
+    else if (lhs_type.id() == "signedbv")
+      new_expr.statement("assign_ashr");
+  }
 
   new_expr.copy_to_operands(lhs, rhs);
   return false;
+}
+
+// A load has nothing to write, and test_and_set/clear name the byte they write
+// (a nonzero "set" value, and 0) rather than taking it as an operand, so these
+// four carry only the pointer and the memory order.
+static bool atomic_has_value_operand(clang::AtomicExpr::AtomicOp op)
+{
+  switch (op)
+  {
+  case clang::AtomicExpr::AO__c11_atomic_load:
+  case clang::AtomicExpr::AO__atomic_load_n:
+#if CLANG_VERSION_MAJOR >= 20
+  case clang::AtomicExpr::AO__atomic_test_and_set:
+  case clang::AtomicExpr::AO__atomic_clear:
+#endif
+    return false;
+  default:
+    return true;
+  }
 }
 
 bool clang_c_convertert::get_atomic_expr(
@@ -4337,6 +5508,10 @@ bool clang_c_convertert::get_atomic_expr(
   std::string name;
   switch (atm.getOp())
   {
+  case clang::AtomicExpr::AO__c11_atomic_init:
+    name = "__c11_atomic_init";
+    break;
+
   case clang::AtomicExpr::AO__c11_atomic_load:
     name = "__c11_atomic_load";
     break;
@@ -4457,10 +5632,21 @@ bool clang_c_convertert::get_atomic_expr(
     name = "__atomic_nand_fetch";
     break;
 
+#if CLANG_VERSION_MAJOR >= 20
+  case clang::AtomicExpr::AO__atomic_test_and_set:
+    name = "__atomic_test_and_set";
+    break;
+
+  case clang::AtomicExpr::AO__atomic_clear:
+    name = "__atomic_clear";
+    break;
+#endif
+
   default:
     log_error("Unknown Atomic expression");
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     atm.dump(ross, *ASTContext);
     ross.flush();
     log_error("{}", oss.str());
@@ -4475,9 +5661,7 @@ bool clang_c_convertert::get_atomic_expr(
   fake_call.arguments().push_back(ptr);
 
   // Val1
-  if (
-    atm.getOp() != clang::AtomicExpr::AO__c11_atomic_load &&
-    atm.getOp() != clang::AtomicExpr::AO__atomic_load_n)
+  if (atomic_has_value_operand(atm.getOp()))
   {
     exprt val1;
     if (get_expr(*atm.getVal1(), val1))
@@ -4539,6 +5723,7 @@ bool clang_c_convertert::get_member_expr(
   typet comp_type;
   if (get_type(*memb.getMemberDecl()->getType(), comp_type))
     return true;
+  size_flexible_array_member(*memb.getMemberDecl(), comp_type);
 
   if (const auto *bitfield = memb.getSourceBitField())
   {
@@ -4609,6 +5794,163 @@ getFullyQualifiedName(const clang::QualType &t, const clang::ASTContext &c)
   return clang::TypeName::getFullyQualifiedName(t, c, Policy);
 }
 
+// Function-local declarations reachable from template arguments. Their
+// printed names omit the enclosing function, so a specialisation over one
+// prints like a specialisation over any other of the same name.
+static void collect_local_decls(
+  llvm::ArrayRef<clang::TemplateArgument> args,
+  std::vector<const clang::NamedDecl *> &out);
+
+static void collect_local_decls(
+  clang::QualType t,
+  std::vector<const clang::NamedDecl *> &out)
+{
+  t = t.getCanonicalType();
+  for (;;)
+  {
+    if (const auto *ref = t->getAs<clang::ReferenceType>())
+      t = ref->getPointeeType();
+    else if (const auto *ptr = t->getAs<clang::PointerType>())
+      t = ptr->getPointeeType();
+    else if (const clang::ArrayType *arr = t->getAsArrayTypeUnsafe())
+      t = arr->getElementType();
+    else if (const auto *mp = t->getAs<clang::MemberPointerType>())
+    {
+      const clang::CXXRecordDecl *cls = mp->getMostRecentCXXRecordDecl();
+      if (cls && cls->getParentFunctionOrMethod())
+        out.push_back(cls);
+      t = mp->getPointeeType();
+    }
+    else
+      break;
+  }
+  if (const auto *fn = t->getAs<clang::FunctionProtoType>())
+  {
+    collect_local_decls(fn->getReturnType(), out);
+    for (clang::QualType param : fn->getParamTypes())
+      collect_local_decls(param, out);
+    return;
+  }
+  const clang::TagDecl *td = t->getAsTagDecl();
+  if (!td)
+    return;
+  if (td->getParentFunctionOrMethod())
+    out.push_back(td);
+  if (
+    const auto *cs = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(td))
+    collect_local_decls(cs->getTemplateArgs().asArray(), out);
+}
+
+static void collect_local_decls(
+  llvm::ArrayRef<clang::TemplateArgument> args,
+  std::vector<const clang::NamedDecl *> &out)
+{
+  for (const clang::TemplateArgument &arg : args)
+    switch (arg.getKind())
+    {
+    case clang::TemplateArgument::Pack:
+      collect_local_decls(arg.getPackAsArray(), out);
+      break;
+    case clang::TemplateArgument::Type:
+      collect_local_decls(arg.getAsType(), out);
+      break;
+    case clang::TemplateArgument::Declaration:
+      if (arg.getAsDecl()->getParentFunctionOrMethod())
+        out.push_back(arg.getAsDecl());
+      break;
+    default:
+      break;
+    }
+}
+
+// Keeps a record name identifier-shaped: goto2c prints it as a C tag, and
+// reformat_class_name splits it on ':'.
+static std::string identifier_suffix(const std::string &text)
+{
+  std::string out;
+  for (char c : text)
+    out += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+  return out;
+}
+
+/// The USR generator gives up on some C++20 declarations: a specialisation
+/// over a class-type template argument, its members and parameters, and the
+/// template parameter object that argument names. Their mangled names still
+/// identify them; a parameter is named after its function.
+bool clang_c_convertert::get_mangled_id(
+  const clang::NamedDecl &nd,
+  std::string &id)
+{
+  if (const auto *pd = llvm::dyn_cast<clang::ParmVarDecl>(&nd))
+  {
+    const auto *fn =
+      llvm::dyn_cast_or_null<clang::FunctionDecl>(pd->getDeclContext());
+    std::string fn_id;
+    if (!fn || !get_mangled_id(*fn, fn_id))
+      return false;
+    id = fn_id + "@" + pd->getNameAsString() +
+         "::" + std::to_string(pd->getFunctionScopeIndex());
+    return true;
+  }
+
+  clang::GlobalDecl gd;
+  if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(&nd))
+    gd = clang::GlobalDecl(ctor, clang::Ctor_Complete);
+  else if (const auto *dtor = llvm::dyn_cast<clang::CXXDestructorDecl>(&nd))
+    gd = clang::GlobalDecl(dtor, clang::Dtor_Complete);
+  else if (const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(&nd))
+    gd = clang::GlobalDecl(fd);
+#if CLANG_VERSION_MAJOR >= 12
+  else if (llvm::isa<clang::TemplateParamObjectDecl>(nd))
+    gd = clang::GlobalDecl(&nd);
+#endif
+  else
+    return false;
+
+  std::unique_ptr<clang::MangleContext> mangler(
+    ASTContext->createMangleContext());
+  if (!mangler->shouldMangleDeclName(&nd))
+    return false;
+  std::string mangled;
+  llvm::raw_string_ostream os(mangled);
+  mangler->mangleName(gd, os);
+  os.flush();
+  id = "c:@" + mangled;
+  return true;
+}
+
+/// Several C files are merged into one AST, and every file that includes a
+/// header gets its own copy of an internal-linkage function or variable the
+/// header defines -- the importer does not merge those -- but the USR names
+/// the header, so the copies and their locals shared one symbol. The first
+/// copy keeps its id, so single-file programs are unchanged; each later one
+/// is numbered, and its locals follow it.
+std::string
+clang_c_convertert::header_internal_suffix(const clang::NamedDecl &nd)
+{
+  const clang::DeclContext *fn_ctx = nd.getParentFunctionOrMethod();
+  const auto *owner = fn_ctx ? llvm::dyn_cast<clang::NamedDecl>(
+                                 clang::Decl::castFromDeclContext(fn_ctx))
+                             : &nd;
+  const auto *var = llvm::dyn_cast_or_null<clang::VarDecl>(owner);
+  if (
+    !owner || (!llvm::isa<clang::FunctionDecl>(owner) && !var) ||
+    (var && var->isLocalVarDecl()) || owner->isExternallyVisible())
+    return "";
+
+  clang::SmallString<128> owner_usr;
+  if (clang::index::generateUSRForDecl(owner, owner_usr))
+    return "";
+  std::vector<const clang::Decl *> &copies =
+    internal_copies[owner_usr.str().str()];
+  const clang::Decl *canon = owner->getCanonicalDecl();
+  auto it = std::find(copies.begin(), copies.end(), canon);
+  const std::size_t index = it - copies.begin();
+  if (it == copies.end())
+    copies.push_back(canon);
+  return index == 0 ? "" : "@tu" + std::to_string(index);
+}
+
 void clang_c_convertert::get_decl_name(
   const clang::NamedDecl &nd,
   std::string &name,
@@ -4654,35 +5996,73 @@ void clang_c_convertert::get_decl_name(
     const clang::RecordDecl &rd = static_cast<const clang::RecordDecl &>(nd);
     std::string kind_name = rd.getKindName().str();
 
-    // Checking if it is not a typedef, but the tag name is empty. If so we give it a new
-    // unique name based on its location
+    // Checking if it is not a typedef, but the tag name is empty. If so we give
+    // it a new unique name based on its location
     if (
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       !rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
-      name = kind_name + " __anon_" + kind_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_" + kind_name + "_at_" +
+             get_decl_location_name(rd);
+
+      /* A lambda closure declared inside a function template is a distinct
+       * type in every instantiation, but file/line/column are shared by all
+       * of them, so the name above collides. get_struct_union_class() then
+       * finds the first instantiation's symbol already present and returns
+       * early, leaving the later instantiations' operator() with no body --
+       * symex assigns a nondet return and the verdict is silently wrong
+       * (esbmc/esbmc#6969). Qualify with the enclosing specialisation, which
+       * is what clang's own USRs for the closure's methods already carry. */
+      /* The same collision arises one level out: a lambda in a member function
+       * of a *class* template is a distinct type per instantiation, but the
+       * member carries no specialisation args -- the class does (#7528). A
+       * nested lambda adds a third shape: its context is the enclosing
+       * lambda's operator(), which carries none either (#7529). So walk out
+       * until a specialised context is found rather than testing only the
+       * immediate parent. */
+      const clang::FunctionDecl *qualifier = nullptr;
+      for (const clang::DeclContext *dc = rd.getDeclContext(); dc;
+           dc = dc->getParent())
+      {
+        const auto *fn = llvm::dyn_cast<clang::FunctionDecl>(dc);
+        if (!fn)
+          continue;
+        const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(fn);
+        if (
+          fn->getTemplateSpecializationArgs() ||
+          (method && llvm::isa<clang::ClassTemplateSpecializationDecl>(
+                       method->getParent())))
+        {
+          qualifier = fn;
+          break;
+        }
+      }
+
+      if (qualifier)
+      {
+        std::string parent_name, parent_id;
+        get_decl_name(*qualifier, parent_name, parent_id);
+        name += "_" + parent_id;
+      }
+
+      /* Everything a macro expands reports the expansion location, so two
+       * lambdas in one macro body share a file, line and column and the second
+       * reuses the first's record (esbmc/esbmc#7530). Their spelling locations
+       * inside the macro body differ, so add that offset. Clang's lambda
+       * mangling number does not help: it is 0 for both. */
+      const clang::SourceLocation dloc = rd.getLocation();
+      if (dloc.isMacroID() && sm)
+      {
+        const clang::SourceLocation spelling = sm->getSpellingLoc(dloc);
+        name += "_m" + std::to_string(sm->getFileOffset(spelling));
+      }
+
       std::replace(name.begin(), name.end(), '.', '_');
     }
     else if (
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
 #if CLANG_VERSION_MAJOR >= 22
       std::string tag_name = getFullyQualifiedName(
         ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
@@ -4691,13 +6071,13 @@ void clang_c_convertert::get_decl_name(
       std::string tag_name =
         getFullyQualifiedName(ASTContext->getTagDeclType(&rd), *ASTContext);
 #endif
-      name =
-        kind_name + " __anon_typedef_" + tag_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_typedef_" + tag_name + "_at_" +
+             get_decl_location_name(rd);
       std::replace(name.begin(), name.end(), '.', '_');
     }
     else
 #if CLANG_VERSION_MAJOR >= 22
-      name = rd.getKindName().str() + " " +
+      name = kind_name + " " +
              getFullyQualifiedName(
                ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
                *ASTContext);
@@ -4705,6 +6085,43 @@ void clang_c_convertert::get_decl_name(
       name =
         getFullyQualifiedName(ASTContext->getTagDeclType(&rd), *ASTContext);
 #endif
+
+    /* A local class's qualified name omits the function it is declared in,
+     * so same-named local classes in two functions, two blocks, or two
+     * instantiations of one function template shared a single record. The
+     * definition's location keeps a forward declaration on the same id, and
+     * the raw encoding of a macro location, unique per expanded token,
+     * separates blocks from one macro expansion, nested ones included. */
+    const auto *fn = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+      rd.getParentFunctionOrMethod());
+    if (fn && !rd.getCanonicalDecl()->getNameAsString().empty())
+    {
+      const clang::RecordDecl *def = rd.getDefinition();
+      const clang::TagDecl &at = def ? *def : *rd.getCanonicalDecl();
+      std::string fn_name, fn_id;
+      get_decl_name(*fn, fn_name, fn_id);
+      locationt location_begin;
+      get_location_from_decl(at, location_begin);
+      std::string suffix = fn_id + "_" + location_begin.line().as_string() +
+                           "_" + location_begin.column().as_string();
+      if (at.getLocation().isMacroID())
+        suffix += "_m" + std::to_string(at.getLocation().getRawEncoding());
+      name += "_at_" + identifier_suffix(suffix);
+    }
+
+    // A specialisation, or a member of one, over a local declaration.
+    std::vector<const clang::NamedDecl *> locals;
+    for (const clang::DeclContext *dc = &rd; dc; dc = dc->getParent())
+      if (
+        const auto *cs =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(dc))
+        collect_local_decls(cs->getTemplateArgs().asArray(), locals);
+    for (const clang::NamedDecl *local : locals)
+    {
+      std::string local_name, local_id;
+      get_decl_name(*local, local_name, local_id);
+      name += "_of_" + identifier_suffix(local_id);
+    }
 
     id = "tag-" + name;
     return;
@@ -4716,14 +6133,7 @@ void clang_c_convertert::get_decl_name(
       // Anonymous variable, generate a name based on the location,
       // see regression union1
       const clang::VarDecl &vd = static_cast<const clang::VarDecl &>(nd);
-      locationt location_begin;
-      get_location_from_decl(vd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_var_at_" + location_begin_str;
+      name = "__anon_var_at_" + get_decl_location_name(vd);
       id = getFullyQualifiedName(vd.getType(), *ASTContext);
       return;
     }
@@ -4733,6 +6143,7 @@ void clang_c_convertert::get_decl_name(
     {
       std::ostringstream oss;
       llvm::raw_os_ostream ross(oss);
+      enable_ast_dump_colors(ross, *ASTContext);
       nd.dump(ross);
       ross.flush();
       log_error("Declaration has an empty name:\n{}", oss.str());
@@ -4743,13 +6154,27 @@ void clang_c_convertert::get_decl_name(
   clang::SmallString<128> DeclUSR;
   if (!clang::index::generateUSRForDecl(&nd, DeclUSR))
   {
-    id = DeclUSR.str().str();
+    id = DeclUSR.str().str() + header_internal_suffix(nd);
+    /* A local variable's USR is its expansion offset, so two declared by one
+     * macro expansion shared a symbol. The spelling offset does not separate
+     * an inner macro expanded twice inside one outer expansion, but each
+     * expanded token has its own macro location. A block-scope extern names
+     * the global, so it keeps the global's id. */
+    const auto *vd = llvm::dyn_cast<clang::VarDecl>(&nd);
+    if (
+      vd && vd->isLocalVarDecl() && !vd->hasExternalStorage() &&
+      vd->getLocation().isMacroID())
+      id += "_m" + std::to_string(vd->getLocation().getRawEncoding());
     return;
   }
+
+  if (get_mangled_id(nd, id))
+    return;
 
   // Otherwise, abort
   std::ostringstream oss;
   llvm::raw_os_ostream ross(oss);
+  enable_ast_dump_colors(ross, *ASTContext);
   ross << "Unable to generate the USR for:\n";
   nd.dump(ross);
   ross.flush();
@@ -4813,6 +6238,15 @@ void clang_c_convertert::get_location_from_decl(
   set_location(PLoc, function_name, location);
 }
 
+std::string clang_c_convertert::get_decl_location_name(const clang::Decl &decl)
+{
+  locationt location;
+  get_location_from_decl(decl, location);
+  return location.file().as_string() + "_" + location.function().as_string() +
+         "_" + location.line().as_string() + "_" +
+         location.column().as_string();
+}
+
 void clang_c_convertert::get_presumed_location(
   const clang::SourceLocation &loc,
   clang::PresumedLoc &PLoc)
@@ -4861,10 +6295,24 @@ void clang_c_convertert::set_location(
     return;
   }
 
-  location.set_line(line);
-  location.set_file(filename);
-  location.set_column(column);
-  if (!function_name.empty())
+  // Share each field equal to the previous location's rather than build a
+  // fresh node per AST node (#10190).
+  auto reuse = [&](const char *field, bool same) {
+    if (same)
+      location.set(field, last_loc.find(field));
+    return same;
+  };
+  if (!reuse("line", last_loc_valid && line == last_loc_line))
+    location.set_line(line);
+  if (!reuse("file", last_loc_valid && last_loc_filename == filename))
+    location.set_file(filename);
+  auto [col, inserted] = column_nodes.try_emplace(column);
+  if (inserted)
+    col->second.id(std::to_string(column));
+  location.set("column", col->second);
+  if (
+    !function_name.empty() &&
+    !reuse("function", last_loc_valid && last_loc_function == function_name))
     location.set_function(function_name);
 
   last_loc = location;
@@ -4875,69 +6323,49 @@ void clang_c_convertert::set_location(
   last_loc_valid = true;
 }
 
-std::string clang_c_convertert::get_modulename_from_path(std::string path)
+bool clang_c_convertert::process_record_layout_attributes(
+  const clang::RecordDecl &rd,
+  typet &t) const
 {
-  std::string filename = get_filename_from_path(path);
+  if (!rd.hasAttrs())
+    return false;
 
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string clang_c_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
-void clang_c_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
-
-const clang::Decl *
-clang_c_convertert::get_DeclContext_from_Stmt(const clang::Stmt &stmt)
-{
-  auto parents = ASTContext->getParents(stmt);
-  auto it = parents.begin();
-  if (it == parents.end())
-    return nullptr;
-
-  const clang::Decl *aDecl = it->get<clang::Decl>();
-  if (aDecl)
-    return aDecl;
-
-  const clang::Stmt *aStmt = it->get<clang::Stmt>();
-  if (aStmt)
-    return get_DeclContext_from_Stmt(*aStmt);
-
-  return nullptr;
-}
-
-const clang::Decl *
-clang_c_convertert::get_top_FunctionDecl_from_Stmt(const clang::Stmt &stmt)
-{
-  const clang::Decl *decl = get_DeclContext_from_Stmt(stmt);
-  if (decl)
+  for (const auto &attr : rd.getAttrs())
   {
-    if (decl->isFunctionOrFunctionTemplate())
-      return decl;
+    switch (attr->getKind())
+    {
+    case clang::attr::Packed:
+      t.set("packed", true);
+      break;
 
-    if (decl->getNonClosureContext()->isFunctionOrFunctionTemplate())
-      return decl->getNonClosureContext();
+    /* clang models `#pragma pack(n)` as MaxFieldAlignmentAttr, not as
+     * attr::Packed: it caps every member's alignment at n bytes, and n == 1 is
+     * exactly what attr::Packed means. */
+    case clang::attr::MaxFieldAlignment:
+    {
+      const auto &mattr =
+        static_cast<const clang::MaxFieldAlignmentAttr &>(*attr);
+      const unsigned bytes = mattr.getAlignment() / config.ansi_c.char_width;
+      if (bytes == 1)
+        t.set("packed", true);
+      else if (bytes > 1)
+        t.set("max_field_alignment", bytes);
+      break;
+    }
+
+    case clang::attr::Aligned:
+      if (
+        process_aligned_attribute(
+          static_cast<const clang::AlignedAttr &>(*attr), t))
+        return true;
+      break;
+
+    default:
+      break;
+    }
   }
 
-  return nullptr;
+  return false;
 }
 
 bool clang_c_convertert::process_aligned_attribute(
@@ -4946,8 +6374,9 @@ bool clang_c_convertert::process_aligned_attribute(
 {
   unsigned alignment_bits = aattr.getAlignment(*ASTContext);
 
-  // Clang should report alignment in bits; require a non-zero multiple of `char_width`
-  // to safely convert to bytes. If this is not the case, emit a diagnostic.
+  // Clang should report alignment in bits; require a non-zero multiple of
+  // `char_width` to safely convert to bytes. If this is not the case, emit a
+  // diagnostic.
   if (alignment_bits == 0 || alignment_bits % config.ansi_c.char_width != 0)
   {
     log_error(
@@ -5084,11 +6513,13 @@ bool clang_c_convertert::get_APValue_expr(
   case clang::APValue::Int:
   {
     const llvm::APSInt &Int = value.getInt();
-    int width = Int.getBitWidth();
-    assert(width <= 64);
-    int64_t v = Int.getSExtValue();
-    new_expr = constant_exprt(
-      integer2binary(v, width), integer2string(v), signedbv_typet(width));
+    const unsigned width = Int.getBitWidth();
+    llvm::SmallString<40> digits;
+    Int.toString(digits, 10);
+    const BigInt v = string2integer(std::string(digits));
+    const typet t = Int.isUnsigned() ? typet(unsignedbv_typet(width))
+                                     : typet(signedbv_typet(width));
+    new_expr = constant_exprt(integer2binary(v, width), integer2string(v), t);
     break;
   }
 
@@ -5164,6 +6595,7 @@ bool clang_c_convertert::get_APValue_expr(
     log_error("Unsupported APValue expression");
     std::ostringstream oss;
     llvm::raw_os_ostream ross(oss);
+    enable_ast_dump_colors(ross, *ASTContext);
     value.dump(ross, *ASTContext);
     ross.flush();
     log_error("{}", oss.str());

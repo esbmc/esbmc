@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant
+^Solution found by the forward condition
+^VERIFICATION SUCCESSFUL$

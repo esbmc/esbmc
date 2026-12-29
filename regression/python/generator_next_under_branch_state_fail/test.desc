@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED       \[main.assertion.[0-9]+\]  line 13  assertion x == 1$

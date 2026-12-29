@@ -1,0 +1,4 @@
+CORE
+main.c
+--clang-c-irep2-adjust-only --smt-during-symex --smt-symex-assume
+^VERIFICATION SUCCESSFUL$

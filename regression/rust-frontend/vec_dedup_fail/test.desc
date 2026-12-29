@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc --max-k-step 8
+^Violated property:$
+^  assertion failed: v\[1\] == x$
+^VERIFICATION FAILED$

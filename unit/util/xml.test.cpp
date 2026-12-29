@@ -3,9 +3,10 @@ Module: Unit tests for xmlt
 Author: Thomas Kiley
 \*******************************************************************/
 
-#define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
+#define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this
+                          // in one cpp file
 #include <catch2/catch.hpp>
-#include <util/xml.h>
+#include <util/base/xml.h>
 
 TEST_CASE("xml_equal", "[core][util][xml]")
 {

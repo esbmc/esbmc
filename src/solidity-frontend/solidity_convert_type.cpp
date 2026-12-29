@@ -7,15 +7,15 @@
 /// type system (typet).
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/mp_arith.h>
-#include <util/std_expr.h>
-#include <util/message.h>
+#include <util/lang/c_typecast.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_expr.h>
+#include <util/message/message.h>
 #include <fstream>
 
 bool solidity_convertert::get_type_description(
@@ -43,6 +43,9 @@ bool solidity_convertert::get_type_description(
 
   log_debug(
     "solidity", "got type-name={}", SolidityGrammar::type_name_to_str(type));
+
+  if (get_mapping_array_handle_type(type_name, new_type))
+    return false;
 
   switch (type)
   {
@@ -88,8 +91,8 @@ bool solidity_convertert::get_type_description(
   }
   case SolidityGrammar::TypeNameT::PointerArrayToPtr:
   {
-    // auxiliary type: pointer (FuncToPtr decay)
-    // This part is for FunctionToPointer decay only
+    // auxiliary type: pointer (ArrayToPtr decay)
+    // This part is for ArrayToPointer decay only
     assert(typeIdentifier.find("ArrayToPtr") != std::string::npos);
 
     // Array type descriptor is like:
@@ -153,8 +156,9 @@ bool solidity_convertert::get_type_description(
         "id": 5,
         "nodeType": "ArrayTypeName",
         "typeDescriptions": {
-            "typeIdentifier": "t_array$_t_array$_t_int256_$4_storage_$dyn_storage_ptr",
-            "typeString": "int256[4][]"
+            "typeIdentifier":
+    "t_array$_t_array$_t_int256_$4_storage_$dyn_storage_ptr", "typeString":
+    "int256[4][]"
         }
     convert it to:
 
@@ -163,7 +167,8 @@ bool solidity_convertert::get_type_description(
         * size: constant
             * type: unsignedbv
                 * width: 64
-            * value: 0000000000000000000000000000000000000000000000000000000000000100
+            * value:
+    0000000000000000000000000000000000000000000000000000000000000100
             * #cformat: 4
         * subtype: signedbv
             * width: 32
@@ -177,10 +182,11 @@ bool solidity_convertert::get_type_description(
       // From variable declaration: use AST baseType node directly
       nlohmann::json inner_decl;
       inner_decl["typeName"] = decl["typeName"]["baseType"];
-      if (get_type_description(
-            inner_decl,
-            decl["typeName"]["baseType"]["typeDescriptions"],
-            base_type))
+      if (
+        get_type_description(
+          inner_decl,
+          decl["typeName"]["baseType"]["typeDescriptions"],
+          base_type))
         return true;
 
       if (get_array_pointer_type(decl, base_type, new_type))
@@ -189,12 +195,14 @@ bool solidity_convertert::get_type_description(
     else
     {
       // From expression context (no decl): extract base type from strings.
-      // e.g. typeIdentifier "t_array$_t_array$_t_uint256_$dyn_storage_$dyn_storage"
+      // e.g. typeIdentifier
+      // "t_array$_t_array$_t_uint256_$dyn_storage_$dyn_storage"
       //      typeString     "uint256[] storage ref[] storage ref"
       // Base element is "uint256[]" / "t_array$_t_uint256_$dyn_storage"
       //
       // Also handles fixed outer arrays:
-      // e.g. typeIdentifier "t_array$_t_array$_t_uint256_$dyn_storage_$3_storage"
+      // e.g. typeIdentifier
+      // "t_array$_t_array$_t_uint256_$dyn_storage_$3_storage"
       //      typeString     "uint256[] storage ref[3] storage ref"
       // Base element is "uint256[]" / "t_array$_t_uint256_$dyn_storage"
       const std::string prefix = "t_array$_";
@@ -312,12 +320,13 @@ bool solidity_convertert::get_type_description(
   case SolidityGrammar::TypeNameT::ArrayTypeName:
   case SolidityGrammar::TypeNameT::DynArrayTypeName:
   {
-    // Deal with array with constant size, e.g., int a[2]; Similar to clang::Type::ConstantArray
-    // array's typeDescription is in a compact form, e.g.:
+    // Deal with array with constant size, e.g., int a[2]; Similar to
+    // clang::Type::ConstantArray array's typeDescription is in a compact form,
+    // e.g.:
     //    "typeIdentifier": "t_array$_t_uint8_$2_storage_ptr",
     //    "typeString": "uint8[2]"
-    // We need to extract the elementary type of array from the information provided above
-    // We want to make it like ["baseType"]["typeDescriptions"]
+    // We need to extract the elementary type of array from the information
+    // provided above We want to make it like ["baseType"]["typeDescriptions"]
 
     typet the_type;
     exprt the_size;
@@ -325,8 +334,9 @@ bool solidity_convertert::get_type_description(
     {
       // access from get_var_decl
       assert(decl["typeName"].contains("baseType"));
-      if (get_type_description(
-            decl["typeName"]["baseType"]["typeDescriptions"], the_type))
+      if (
+        get_type_description(
+          decl["typeName"]["baseType"]["typeDescriptions"], the_type))
         return true;
 
       if (get_array_pointer_type(decl, the_type, new_type))
@@ -436,7 +446,6 @@ bool solidity_convertert::get_type_description(
 
     new_type = pointer_typet(symbol_typet(id));
     set_sol_type(new_type, SolidityGrammar::SolType::CONTRACT);
-    set_sol_contract(new_type, cname);
     break;
   }
   case SolidityGrammar::TypeNameT::TypeConversionName:
@@ -524,8 +533,9 @@ bool solidity_convertert::get_type_description(
         "typeIdentifier": "t_mapping$_t_address_$_t_uint256_$",
         "typeString": "mapping(address => uint256)"
     */
-    // we need to check if it's inside a contract used in a new expression statement
-    assert(!current_baseContractName.empty());
+    // we need to check if it's inside a contract used in a new expression
+    // statement
+    assert(passes_mappings || !current_baseContractName.empty());
     bool is_new_expr = should_treat_as_new(current_baseContractName);
 
     if (is_new_expr)
@@ -543,14 +553,14 @@ bool solidity_convertert::get_type_description(
   {
     // do nothing as it won't be used
     new_type = struct_typet();
-    new_type.set("#cpp_type", "void");
+    new_type.cpp_type("void");
     set_sol_type(new_type, SolidityGrammar::SolType::TUPLE_RETURNS);
     break;
   }
   case SolidityGrammar::TypeNameT::ErrorTypeName:
   {
     new_type = empty_typet();
-    new_type.set("#cpp_type", "void");
+    new_type.cpp_type("void");
     break;
   }
   case SolidityGrammar::TypeNameT::UserDefinedTypeName:
@@ -572,15 +582,28 @@ bool solidity_convertert::get_type_description(
   //    - Volatile
   //    - isRestrict
 
-  // set data location
-  if (typeIdentifier.find("_memory_ptr") != std::string::npos)
-    set_sol_data_loc(new_type, "memory");
-  else if (typeIdentifier.find("_storage_ptr") != std::string::npos)
-    set_sol_data_loc(new_type, "storage");
-  else if (typeIdentifier.find("_calldata_ptr") != std::string::npos)
-    set_sol_data_loc(new_type, "calldata");
-
   return false;
+}
+
+static bool names_function_type(const nlohmann::json &type_name)
+{
+  if (!type_name.is_object())
+    return false;
+  if (type_name.value("nodeType", "") == "FunctionTypeName")
+    return true;
+  for (const char *inner : {"baseType", "valueType"})
+    if (type_name.contains(inner) && names_function_type(type_name[inner]))
+      return true;
+  return false;
+}
+
+bool solidity_convertert::is_unsupported_variable(const nlohmann::json &decl)
+{
+  if (!decl.contains("typeName") || !names_function_type(decl["typeName"]))
+    return false;
+  log_error(
+    "Function-type variables are not supported: {}", decl.value("name", ""));
+  return true;
 }
 
 bool solidity_convertert::get_func_decl_ref_type(
@@ -631,6 +654,9 @@ bool solidity_convertert::get_func_decl_ref_type(
     // need in get_function_params()
     assert(decl.contains("name"));
     current_functionName = decl["name"].get<std::string>();
+    if (current_functionName.empty())
+      // fallback(bytes calldata) has parameters but no name
+      current_functionName = decl["kind"].get<std::string>();
     current_functionDecl = &decl;
 
     std::string current_contractName;
@@ -694,7 +720,7 @@ bool solidity_convertert::get_array_to_pointer_type(
     std::string::npos)
   {
     new_type = unsigned_char_type();
-    new_type.set("#cpp_type", "unsigned_char");
+    new_type.cpp_type("unsigned_char");
   }
   else
   {
@@ -709,8 +735,6 @@ bool solidity_convertert::get_array_to_pointer_type(
   return false;
 }
 
-// parse a tuple to struct
-
 bool solidity_convertert::get_elementary_type_name_uint(
   SolidityGrammar::ElementaryTypeNameT &type,
   typet &out)
@@ -722,32 +746,19 @@ bool solidity_convertert::get_elementary_type_name_uint(
 }
 
 /**
-     * @brief Populate the out `typet` parameter with the int type specified by type parameter
-     *
-     * @param type The type of the int to be poulated
-     * @param out The variable that holds the resulting type
-     * @return false iff population was successful
-     */
+ * @brief Populate the out `typet` parameter with the int type specified by type
+ * parameter
+ *
+ * @param type The type of the int to be poulated
+ * @param out The variable that holds the resulting type
+ * @return false iff population was successful
+ */
 bool solidity_convertert::get_elementary_type_name_int(
   SolidityGrammar::ElementaryTypeNameT &type,
   typet &out)
 {
   const unsigned int int_size = SolidityGrammar::int_type_name_to_size(type);
   out = signedbv_typet(int_size);
-
-  return false;
-}
-
-bool solidity_convertert::get_elementary_type_name_bytesn(
-  SolidityGrammar::ElementaryTypeNameT &type,
-  typet &out)
-{
-  /*
-    bytes1 has size of 8 bits (possible values 0x00 to 0xff),
-    which you can implicitly convert to uint8 (unsigned integer of size 8 bits) but not to int8
-  */
-  const unsigned int byte_num = SolidityGrammar::bytesn_type_name_to_size(type);
-  out = unsignedbv_typet(byte_num * 8);
 
   return false;
 }
@@ -851,7 +862,7 @@ bool solidity_convertert::get_elementary_type_name(
   {
     // for int_const type
     new_type = signedbv_typet(256);
-    new_type.set("#cpp_type", "signed_char");
+    new_type.cpp_type("signed_char");
     set_sol_type(new_type, SolidityGrammar::SolType::INT_CONST);
     break;
   }
@@ -863,7 +874,6 @@ bool solidity_convertert::get_elementary_type_name(
   case SolidityGrammar::ElementaryTypeNameT::STRING:
   {
     // cpp: std::string str;
-    // new_type = symbol_typet("tag-std::string");
     new_type = string_t;
     break;
   }
@@ -927,7 +937,7 @@ bool solidity_convertert::get_elementary_type_name(
     // it's fine even if the json is not the exact parent
     auto json = find_last_parent(src_ast_json, type_name);
     assert(!json.empty());
-    string_constantt x(json["value"].get<std::string>());
+    string_constantt x(get_literal_value(json));
     set_sol_type(x.type(), SolidityGrammar::SolType::STRING_LITERAL);
     new_type = x.type();
 
@@ -946,20 +956,20 @@ bool solidity_convertert::get_elementary_type_name(
   }
   }
 
-  //TODO set #extint
-  // switch (type)
-  // {
-  // case SolidityGrammar::ElementaryTypeNameT::BOOL:
-  // case SolidityGrammar::ElementaryTypeNameT::STRING:
-  // {
-  //   break;
-  // }
-  // default:
-  // {
-  //   new_type.set("#extint", true);
-  //   break;
-  // }
-  // }
+  // TODO set #extint
+  //  switch (type)
+  //  {
+  //  case SolidityGrammar::ElementaryTypeNameT::BOOL:
+  //  case SolidityGrammar::ElementaryTypeNameT::STRING:
+  //  {
+  //    break;
+  //  }
+  //  default:
+  //  {
+  //    new_type.set("#extint", true);
+  //    break;
+  //  }
+  //  }
 
   return false;
 }
@@ -969,7 +979,8 @@ bool solidity_convertert::get_parameter_list(
   typet &new_type)
 {
   // For Solidity rule parameter-list:
-  //  - For non-empty param list, it may need to call get_elementary_type_name, since parameter-list is just a list of types
+  //  - For non-empty param list, it may need to call get_elementary_type_name,
+  //  since parameter-list is just a list of types
   SolidityGrammar::ParameterListT type =
     SolidityGrammar::get_parameter_list_t(type_name);
 
@@ -984,7 +995,7 @@ bool solidity_convertert::get_parameter_list(
   {
     // equivalent to clang's "void"
     new_type = empty_typet();
-    new_type.set("#cpp_type", "void");
+    new_type.cpp_type("void");
     break;
   }
   case SolidityGrammar::ParameterListT::ONE_PARAM:
@@ -994,8 +1005,9 @@ bool solidity_convertert::get_parameter_list(
     const nlohmann::json &rtn_type = type_name["parameters"].at(0);
     if (rtn_type.contains("typeName"))
     {
-      if (get_type_description(
-            rtn_type, rtn_type["typeName"]["typeDescriptions"], new_type))
+      if (
+        get_type_description(
+          rtn_type, rtn_type["typeName"]["typeDescriptions"], new_type))
         return true;
     }
     else
@@ -1009,10 +1021,11 @@ bool solidity_convertert::get_parameter_list(
   case SolidityGrammar::ParameterListT::MORE_THAN_ONE_PARAM:
   {
     // if contains multiple return types
-    // We will return null because we create the symbols of the struct accordingly
+    // We will return null because we create the symbols of the struct
+    // accordingly
     assert(type_name["parameters"].size() > 1);
     new_type = empty_typet();
-    new_type.set("#cpp_type", "void");
+    new_type.cpp_type("void");
     set_sol_type(new_type, SolidityGrammar::SolType::TUPLE_RETURNS);
     break;
   }
@@ -1025,8 +1038,6 @@ bool solidity_convertert::get_parameter_list(
 
   return false;
 }
-
-// parse the state variable
 
 bool solidity_convertert::get_array_pointer_type(
   const nlohmann::json &decl,
@@ -1053,18 +1064,9 @@ bool solidity_convertert::get_array_pointer_type(
   new_type = gen_pointer_type(base_type);
   if (decl["typeName"].contains("length"))
   {
-    std::string length;
-    if (decl["typeName"]["length"].contains("value"))
-      length = decl["typeName"]["length"]["value"].get<std::string>();
-    else
-    {
-      // assume it's a constant
-      assert(decl["typeName"]["length"].contains("referencedDeclaration"));
-      if (get_constant_value(
-            decl["typeName"]["length"]["referencedDeclaration"], length))
-        return true;
-    }
-    set_sol_array_size(new_type, length);
+    // the length can be any constant expression; solc has evaluated it
+    set_sol_array_size(
+      new_type, get_array_size(decl["typeName"]["typeDescriptions"]));
     set_sol_type(new_type, SolidityGrammar::SolType::ARRAY);
   }
   else
@@ -1104,6 +1106,44 @@ bool solidity_convertert::is_bytes_type(const typet &t)
   return false;
 }
 
+// msg.data, type(C).creationCode and the abi.encode* models are integers that
+// stand for a byte string
+static bool is_opaque_bytes(const typet &t)
+{
+  return t.is_unsignedbv() || t.is_signedbv();
+}
+
+exprt solidity_convertert::get_opaque_bytes(const exprt &call)
+{
+  // known only for an encoding of values of fixed size
+  const std::string size = call.get("#sol_abi_size").as_string();
+  if (size.empty())
+  {
+    if (call.id() == "sideeffect")
+    {
+      exprt arguments = call;
+      convert_expression_to_code(arguments);
+      move_to_front_block(arguments);
+    }
+    return nondet_bytes_dynamic_expr;
+  }
+
+  side_effect_expr_function_callt bytes;
+  get_library_function_call_no_args(
+    "bytes_dynamic_from_abi",
+    "c:@F@bytes_dynamic_from_abi",
+    byte_dynamic_t,
+    call.location(),
+    bytes);
+  bytes.arguments() = {
+    call,
+    call.get_bool("#sol_abi_exact") ? exprt(true_exprt())
+                                    : exprt(false_exprt()),
+    from_integer(std::stoul(size), size_type()),
+    get_dynamic_pool()};
+  return bytes;
+}
+
 void solidity_convertert::convert_type_expr(
   const namespacet &ns,
   exprt &src_expr,
@@ -1119,7 +1159,7 @@ void solidity_convertert::convert_type_expr(
   const namespacet &ns,
   exprt &src_expr,
   const exprt &dest_expr,
-  const nlohmann::json &expr)
+  const nlohmann::json & /*expr*/)
 {
   log_debug("solidity", "\t@@@ Performing type conversion");
 
@@ -1163,13 +1203,12 @@ void solidity_convertert::convert_type_expr(
     if (is_byte_type(src_type) && is_byte_type(dest_type))
     {
       // prevent something like
-      // bytes_dynamic_from_uint({ .offset=0, .length=0, .initialized=0, .anon_pad$3=0 }, this->$dynamic_pool);
+      // bytes_dynamic_from_uint({ .offset=0, .length=0, .initialized=0,
+      // .anon_pad#3=0 }, this->$dynamic_pool);
       if (src_expr.is_struct())
         src_expr = make_aux_var(src_expr, src_expr.location());
 
-      exprt pool_member;
-      if (get_dynamic_pool(expr, pool_member))
-        abort();
+      const exprt pool_member = get_dynamic_pool();
 
       // e.g. Bytes2 x; Bytes4(x); -> bytes_static_truncate(&x, 2)
       // Bytes2 y; Bytes4 x = Bytes4(y);
@@ -1265,7 +1304,9 @@ void solidity_convertert::convert_type_expr(
       // bytes2(0x1234) -> int literal
 
       locationt loc = src_expr.location();
-      if (is_bytes_type(dest_type))
+      if (is_bytes_type(dest_type) && is_opaque_bytes(src_type))
+        src_expr = make_aux_var(get_opaque_bytes(src_expr), loc);
+      else if (is_bytes_type(dest_type))
       {
         side_effect_expr_function_callt call;
         get_library_function_call_no_args(
@@ -1279,9 +1320,7 @@ void solidity_convertert::convert_type_expr(
         set_sol_type(call.type(), SolidityGrammar::SolType::BYTES_DYN);
 
         // resolve pool_data: this.dynamic_pool
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         call.arguments().push_back(pool_member);
 
         src_expr = make_aux_var(call, loc);
@@ -1330,7 +1369,7 @@ void solidity_convertert::convert_type_expr(
         get_library_function_call_no_args(
           "bytes_static_to_uint",
           "c:@F@bytes_static_to_uint",
-          dest_type,
+          unsignedbv_typet(256),
           loc,
           call);
         call.arguments().push_back(src_expr);
@@ -1340,14 +1379,12 @@ void solidity_convertert::convert_type_expr(
         get_library_function_call_no_args(
           "bytes_dynamic_to_uint",
           "c:@F@bytes_dynamic_to_uint",
-          dest_type,
+          unsignedbv_typet(256),
           loc,
           call);
         call.arguments().push_back(src_expr);
 
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         call.arguments().push_back(pool_member);
       }
       else
@@ -1357,6 +1394,9 @@ void solidity_convertert::convert_type_expr(
       }
 
       src_expr = call;
+      c_implicit_typecast(src_expr, dest_type, ns);
+      // equal widths leave the type alone, without its Solidity attributes
+      src_expr.type() = dest_type;
       return;
     }
     // string(bytes)
@@ -1391,9 +1431,7 @@ void solidity_convertert::convert_type_expr(
           fn_call);
         fn_call.arguments().push_back(src_expr);
 
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         fn_call.arguments().push_back(pool_member);
 
         call = fn_call;
@@ -1431,8 +1469,8 @@ void solidity_convertert::convert_type_expr(
     {
       // E.g. for `Derive x = Derive(_addr)`:
       // => Derive* x = &_ESBMC_Obeject_Derive;
-      // because in trusted mode, the address has been limited to the set of _ESBMC_Object
-      // Save the original address before overwriting src_expr
+      // because in trusted mode, the address has been limited to the set of
+      // _ESBMC_Object Save the original address before overwriting src_expr
       exprt original_addr = src_expr;
 
       exprt c_ins;
@@ -1442,7 +1480,7 @@ void solidity_convertert::convert_type_expr(
       // Propagate the cast address into the singleton's $address member
       // so that address(ContractType(addr)) == addr holds.
       member_exprt addr_member(c_ins, "$address", addr_t);
-      solidity_gen_typecast(ns, original_addr, addr_t);
+      c_implicit_typecast(original_addr, addr_t, ns);
       exprt assign_addr = side_effect_exprt("assign", addr_t);
       assign_addr.copy_to_operands(addr_member, original_addr);
       convert_expression_to_code(assign_addr);
@@ -1471,8 +1509,9 @@ void solidity_convertert::convert_type_expr(
       }
 
       // dynamic: uint x[] = [1,2]
-      // fixed:   uint x[3] = [1,2], whose rhs array is incomplete and need to add zero element
-      // the goal is to convert the rhs constant array to a static global var
+      // fixed:   uint x[3] = [1,2], whose rhs array is incomplete and need to
+      // add zero element the goal is to convert the rhs constant array to a
+      // static global var
 
       // get rhs constant array size
       const std::string src_size = get_sol_array_size(src_type);
@@ -1481,7 +1520,7 @@ void solidity_convertert::convert_type_expr(
         // e.g. a = new uint[](len);
         // we have already populate the auxiliary state var so
         // skip the rest of the process
-        // ? solidity_gen_typecast(ns, src_expr, dest_type);
+        // ? c_implicit_typecast(src_expr, dest_type, ns);
         return;
       }
       unsigned z_src_size = std::stoul(src_size, nullptr);
@@ -1510,7 +1549,8 @@ void solidity_convertert::convert_type_expr(
         // e.g. uint[3] x;  (x, y) = ([1,z], ...)
         // where [1,2] ==> uint8[] ==> tuple_instance.mem0
         // ==>
-        //  x  = [(uint256)tuple_instance.mem0[0], (uint256)tuple_instance.mem0[1], 0]
+        //  x  = [(uint256)tuple_instance.mem0[0],
+        //  (uint256)tuple_instance.mem0[1], 0]
         // - src_expr: [1, z]
         // - dest_type: uint*
         array_typet arr_t = array_typet(dest_type.subtype(), dest_array_size);
@@ -1555,7 +1595,7 @@ void solidity_convertert::convert_type_expr(
           for (unsigned i = 0; i < s_size; i++)
           {
             exprt &op = src_expr.operands().at(i);
-            solidity_gen_typecast(ns, op, dest_type.subtype());
+            c_implicit_typecast(op, dest_type.subtype(), ns);
           }
           exprt _zero =
             gen_zero(get_complete_type(dest_type.subtype(), ns), true);
@@ -1575,10 +1615,9 @@ void solidity_convertert::convert_type_expr(
         }
       }
 
-      // since it's a array-constant/string-constant, we could safely make it to a local var
-      // this local var will not be referred again so the name could be random.
-      // e.g.
-      // int[3] p = [1,2];
+      // since it's a array-constant/string-constant, we could safely make it to
+      // a local var this local var will not be referred again so the name could
+      // be random. e.g. int[3] p = [1,2];
       // => int *p = [1,2,3];
       // => static int[3] tmp1 = [1,2,3];
       // return: src_expr = symbol_expr(tmp1)
@@ -1587,6 +1626,6 @@ void solidity_convertert::convert_type_expr(
       src_expr = new_expr;
     }
     else
-      solidity_gen_typecast(ns, src_expr, dest_type);
+      c_implicit_typecast(src_expr, dest_type, ns);
   }
 }

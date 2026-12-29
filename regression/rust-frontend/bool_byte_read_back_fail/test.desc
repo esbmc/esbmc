@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 7 function .*$
+^  assertion failed: y <= 1$
+^VERIFICATION FAILED$

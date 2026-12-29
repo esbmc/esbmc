@@ -1,26 +1,12 @@
 #include <ld-frontend/verify/ld_verify.h>
+#include <util/base/boost_process.h>
 #include <sstream>
+#include <string_view>
 #include <vector>
 #include <cstdlib>
 
-#include <boost/version.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/dll/runtime_symbol_info.hpp>
-
-// Boost.Process header layout differs between releases (see the same block in
-// src/python-frontend/python_language.cpp).  We use it to run the esbmc binary.
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
-#  include <boost/process/v1/child.hpp>
-#  include <boost/process/v1/io.hpp>
-#  include <boost/process/v1/search_path.hpp>
-namespace bp = boost::process::v1;
-#else
-#  include <boost/process.hpp>
-namespace bp = boost::process;
-#endif
 
 namespace fs = boost::filesystem;
 
@@ -162,6 +148,24 @@ parse_violated_property(const std::string &output, LdVerifyResult &r)
   }
 }
 
+// Describes a run that printed no verdict. A rejected input carries the reason
+// on an "ERROR:" line naming the construct; reporting that beats "no verdict",
+// which reads as a crash.
+static std::string no_verdict_description(const std::string &output)
+{
+  static constexpr std::string_view prefix = "ERROR: ";
+  std::istringstream ss(output);
+  std::string line;
+  while (std::getline(ss, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (std::string_view(line).starts_with(prefix))
+      return line.substr(prefix.size());
+  }
+  return "esbmc produced no verdict";
+}
+
 // esbmc prints its verdict as a standalone, unindented line; match the whole
 // line so that descriptive text echoed into the counterexample cannot be
 // mistaken for a verdict.
@@ -231,8 +235,10 @@ LdVerifyResult LdVerifyRunner::run(const LdVerifyOptions &opts)
         "could not determine the temporary directory: " + ec.message();
       return r;
     }
-    // unique_path guarantees a fresh name, so the plain copy_file overload
-    // suffices (no overwrite option needed).
+    // unique_path() only invents a name, it does not reserve one. What stops a
+    // file planted at that path in the meantime from being clobbered is
+    // copy_file()'s default: without overwrite_existing it creates the target
+    // exclusively and fails with EEXIST. Do not "simplify" that away.
     temp_ld = tmp_dir / fs::unique_path("ld-verify-%%%%-%%%%.ld");
     fs::copy_file(input, temp_ld, ec);
     if (ec)
@@ -306,9 +312,10 @@ LdVerifyResult LdVerifyRunner::run(const LdVerifyOptions &opts)
   }
   else
   {
-    // No recognisable verdict: esbmc crashed, was killed, or rejected the input.
+    // No recognisable verdict: esbmc crashed, was killed, or rejected the
+    // input.
     r.verdict = LdVerifyResult::Verdict::Error;
-    r.description = "esbmc produced no verdict";
+    r.description = no_verdict_description(output);
     r.raw_output = output;
   }
 

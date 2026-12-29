@@ -32,17 +32,19 @@ keyword_valuest collect_keyword_values(
     const auto &arg_field = kw["arg"];
     if (arg_field.is_null())
     {
-      // In the Python AST, arg == null represents **kwargs (keyword argument unpacking).
-      // If the caller (e.g., string methods) does not support **kwargs, reject it.
-      // Otherwise (e.g., generic/math functions), silently skip it and let the value
-      // be validated at runtime based on the presence of the actual named keyword.
+      // In the Python AST, arg == null represents **kwargs (keyword argument
+      // unpacking). If the caller (e.g., string methods) does not support
+      // **kwargs, reject it. Otherwise (e.g., generic/math functions), silently
+      // skip it and let the value be validated at runtime based on the presence
+      // of the actual named keyword.
       if (reject_kwargs_unpacking)
       {
         throw std::runtime_error(
           method_name +
           "() does not support keyword argument unpacking (**kwargs)");
       }
-      // Skip this entry (do not add to keyword_values) for functions that allow **kwargs
+      // Skip this entry (do not add to keyword_values) for functions that allow
+      // **kwargs
       continue;
     }
 
@@ -139,26 +141,6 @@ const nlohmann::json *required_arg_node_or_throw(
   if (node == nullptr)
     throw std::runtime_error(error_message);
   return node;
-}
-
-long long optional_constant_int_arg_or_default(
-  const nlohmann::json *arg_node,
-  long long default_value,
-  python_converter &converter)
-{
-  if (arg_node == nullptr)
-    return default_value;
-
-  long long value = 0;
-  if (!json_utils::extract_constant_integer(
-        *arg_node,
-        converter.get_current_func_name(),
-        converter.get_ast_json(),
-        value))
-  {
-    return default_value;
-  }
-  return value;
 }
 
 long long required_constant_int_arg(

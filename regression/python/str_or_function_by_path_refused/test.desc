@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: 'a' holds a str or a function depending on the path$

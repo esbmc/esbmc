@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: s\.len\(\) == 2$
+^VERIFICATION FAILED$

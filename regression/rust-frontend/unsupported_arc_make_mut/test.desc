@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust call at .*library/alloc/src/sync\.rs:.* in alloc code called at .*main\.rs:6:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

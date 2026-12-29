@@ -1,0 +1,4 @@
+CORE
+main.py
+--goto-functions-only
+signed char \[3\] element_0; _Bool element_1

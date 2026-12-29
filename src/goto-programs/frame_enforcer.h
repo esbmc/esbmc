@@ -1,8 +1,8 @@
 /// \file frame_enforcer.h
-/// \brief Operational Frame Rule enforcement for verification.
+/// \brief Observational frame-rule enforcement for verification.
 ///
-/// This module implements the "Snapshot → Havoc → Assume/Assert(Unchanged == Snapshot)"
-/// pattern used in two contexts:
+/// This module implements the "Snapshot → Havoc → Assume/Assert(Unchanged ==
+/// Snapshot)" pattern used in two contexts:
 ///
 /// 1. Loop invariants (ASSUME mode): Bridges the inductive gap in k-induction
 ///    by assuming unassigned variables retain pre-havoc values.
@@ -21,13 +21,14 @@
 #define GOTO_PROGRAMS_FRAME_ENFORCER_H
 
 #include <goto-programs/goto_program.h>
-#include <util/context.h>
+#include <util/symtab/context.h>
 #include <irep2/irep2_expr.h>
 #include <map>
 #include <set>
 #include <vector>
 
-/// Enforcement mode: ASSUME constrains search space (loops), ASSERT checks compliance (contracts)
+/// Enforcement mode: ASSUME constrains search space (loops), ASSERT checks
+/// compliance (contracts)
 enum class frame_modet
 {
   ASSUME,
@@ -41,8 +42,8 @@ public:
   struct snapshot_entryt
   {
     expr2tc original_expr; ///< The variable being snapshotted (e.g., "i")
-    expr2tc
-      snapshot_sym; ///< The snapshot symbol (e.g., "__ESBMC_frame_snap_loop_0_i")
+    expr2tc snapshot_sym;  ///< The snapshot symbol (e.g.,
+                           ///< "__ESBMC_frame_snap_loop_0_i")
   };
 
   frame_enforcert(contextt &_context);
@@ -54,12 +55,22 @@ public:
   /// \param vars_to_snapshot Variables to create snapshots for
   /// \param dest GOTO program to append snapshot instructions to
   /// \param loc Source location for generated instructions
-  /// \param scope_prefix Unique prefix for snapshot symbol names (e.g., "loop_0")
+  /// \param scope_prefix Unique prefix for snapshot symbol names (e.g.,
+  /// "loop_0")
   void materialize_snapshots(
     const std::vector<expr2tc> &vars_to_snapshot,
     goto_programt &dest,
     const locationt &loc,
     const std::string &scope_prefix);
+
+  /// \brief Capture the pointer each `*p` or `p->field` target goes through.
+  /// ASSERT mode then excuses the named member of a snapshotted variable the
+  /// pointer denoted on entry. Call after materialize_snapshots, before the
+  /// call.
+  void capture_pointee_targets(
+    const std::vector<expr2tc> &explicit_assigns,
+    goto_programt &dest,
+    const locationt &loc);
 
   /// \brief Enforce frame rule with configurable mode.
   /// For each snapshotted variable NOT in explicit_assigns, generates either
@@ -67,6 +78,8 @@ public:
   ///
   /// ASSUME mode (loops): constrains search space for k-induction
   /// ASSERT mode (contracts): checks assigns clause compliance
+  /// An array whose ASSUME is withheld is snapshotted again there, and a later
+  /// ASSERT on the same enforcer compares it against that post-havoc copy.
   ///
   /// \param explicit_assigns Variables explicitly allowed to change
   /// \param dest GOTO program to append instructions to
@@ -86,22 +99,12 @@ public:
   /// \return Expression with old() replaced by snapshot symbols
   expr2tc replace_old_with_snapshots(const expr2tc &expr) const;
 
-  /// \brief Patch old_snapshot side effects in a GOTO program to use frame snapshots.
-  ///
-  /// Scans all ASSIGN instructions in \p prog for the pattern:
-  ///   return_value$___ESBMC_old_raw$N = old_snapshot(var)
-  /// where \p var matches an active snapshot entry.  The RHS is replaced with
-  ///   (void*)&snapshot_of_var
-  /// so that *(T*)return_value$... naturally dereferences the snapshot value.
-  ///
-  /// Must be called after materialize_snapshots() has populated active_snapshots.
-  void patch_old_snapshot_assigns(goto_programt &prog) const;
-
-  /// \brief Get the active snapshots (for debugging/inspection)
-  const std::vector<snapshot_entryt> &get_active_snapshots() const
-  {
-    return active_snapshots;
-  }
+  /// \brief Rewrite \p expr to denote what it denoted before the havoc or call,
+  ///        by substituting each snapshotted symbol for its snapshot.
+  /// Unlike replace_old_with_snapshots this does not look for an old() marker:
+  /// it is for expressions that are implicitly pre-state, such as the index of
+  /// an assigns target.
+  expr2tc in_pre_state(const expr2tc &expr) const;
 
   /// \brief Collect all accessible global variables from the symbol table.
   /// Returns symbol2tc expressions for all static-lifetime lvalue symbols,
@@ -111,10 +114,10 @@ public:
   /// \return Vector of symbol2tc expressions for global variables
   static std::vector<expr2tc> collect_global_variables(const contextt &context);
 
-  /// \brief Classification of assigns targets into direct, pointer, and struct-field categories.
-  /// Used to separate structurally-matchable targets from pointer-typed targets
-  /// that require aliasing disjunctions, and from direct struct field targets
-  /// that require per-field compliance checking.
+  /// \brief Classification of assigns targets into direct, pointer, and
+  /// struct-field categories. Used to separate structurally-matchable targets
+  /// from pointer-typed targets that require aliasing disjunctions, and from
+  /// direct struct field targets that require per-field compliance checking.
   struct classified_assignst
   {
     std::vector<expr2tc>
@@ -124,16 +127,24 @@ public:
     /// Direct struct field targets: maps global struct symbol name to the set
     /// of field names explicitly assigned.  Used to generate per-field
     /// compliance assertions instead of a coarse whole-struct assertion.
-    /// Example: __ESBMC_assigns(global_pt.x) → struct_field_targets["global_pt"] = {"x"}
+    /// Example: __ESBMC_assigns(global_pt.x) →
+    /// struct_field_targets["global_pt"] = {"x"}
     std::map<irep_idt, std::set<irep_idt>> struct_field_targets;
-    /// Pointer-struct-field targets: maps pointer symbol name to the set of
-    /// field names explicitly assigned through that pointer.
-    /// Example: __ESBMC_assigns(ctx->count) → ptr_field_targets["ctx"] = {"count"}
-    std::map<irep_idt, std::set<irep_idt>> ptr_field_targets;
+    /// Pointer-struct-field targets: maps pointer symbol name to the member
+    /// paths explicitly assigned through that pointer.
+    /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
+    /// ptr_field_targets["ctx"] = {{"count"}, {"pos", "x"}}
+    std::map<irep_idt, std::set<std::vector<irep_idt>>> ptr_field_targets;
+    /// Array-element targets: maps an array symbol name to the indices the
+    /// clause names. Used to assert every *other* element unchanged instead of
+    /// the whole array, which any write falsifies.
+    /// Example: __ESBMC_assigns(global[i]) → array_elem_targets["global"] = {i}
+    std::map<irep_idt, std::vector<expr2tc>> array_elem_targets;
   };
 
   /// \brief Classify assigns targets into direct and pointer categories.
-  /// - Pointer-typed symbols (from Clang simplifying &(*ptr) to ptr) → pointer_targets
+  /// - Pointer-typed symbols (from Clang simplifying &(*ptr) to ptr) →
+  /// pointer_targets
   /// - Dereference expressions → extract pointer operand → pointer_targets
   /// - Everything else → direct_targets
   static classified_assignst
@@ -144,6 +155,30 @@ private:
 
   /// Active snapshot entries from the most recent materialize_snapshots call
   std::vector<snapshot_entryt> active_snapshots;
+
+  /// Arrays whose post-havoc frame was withheld, snapshotted after the havoc
+  /// for the compliance assertion.
+  std::vector<snapshot_entryt> post_havoc_snapshots;
+
+  /// An assigns target reached through a pointer.
+  struct pointee_targett
+  {
+    expr2tc entry_ptr;          ///< The pointer's value on entry
+    std::vector<irep_idt> path; ///< Members named in its pointee, or empty
+  };
+  std::vector<pointee_targett> pointee_targets;
+
+  std::string snapshot_prefix;
+
+  expr2tc capture(
+    const expr2tc &var,
+    goto_programt &dest,
+    const locationt &loc,
+    const std::string &comment);
+
+  /// The snapshot @p entry's variable is compared with: its latest post-havoc
+  /// snapshot in ASSERT mode if there is one, else its pre-state snapshot.
+  expr2tc frame_baseline(const snapshot_entryt &entry, frame_modet mode) const;
 
   /// Counter for generating unique snapshot names
   size_t snapshot_counter;

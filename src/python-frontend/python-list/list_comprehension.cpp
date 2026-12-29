@@ -1,6 +1,6 @@
 #include "python_list_internal.h"
 
-#include <util/c_typecast.h>
+#include <util/lang/c_typecast.h>
 
 using namespace python_expr;
 using namespace python_list_detail;
@@ -36,7 +36,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
 
-    if (call.type() == list_type)
+    if (type_handler::is_list_type(call.type()))
     {
       // Create temporary variable for the list
       symbolt &tmp_var_symbol = converter_.create_tmp_symbol(
@@ -61,11 +61,12 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     }
   }
   // Check for empty list early
-  else if (iterable_expr.type() == list_type && iterable_expr.is_symbol())
+  else if (
+    type_handler::is_list_type(iterable_expr.type()) &&
+    iterable_expr.is_symbol())
   {
     const std::string &list_id = iterable_expr.identifier().as_string();
-    auto type_map_it = list_type_map.find(list_id);
-    if (type_map_it == list_type_map.end() || type_map_it->second.empty())
+    if (elem_types().size(list_id) == 0)
       return build_symbol(result_list);
   }
 
@@ -76,7 +77,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Infer loop variable type from iterable
   typet loop_var_type;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For list iteration, we need to determine the element type from type_map
     loop_var_type = iterable_expr.type(); // default
@@ -84,12 +85,9 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     if (iterable_expr.is_symbol())
     {
       const std::string &list_id = iterable_expr.identifier().as_string();
-      auto type_map_it = list_type_map.find(list_id);
-      if (type_map_it != list_type_map.end() && !type_map_it->second.empty())
-      {
-        // Use the actual element type from type_map
-        loop_var_type = type_map_it->second[0].second;
-      }
+      const typet recorded = elem_types().element_type(list_id);
+      if (recorded != typet())
+        loop_var_type = recorded;
     }
   }
   else if (iterable_expr.type().is_array())
@@ -126,7 +124,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // 5. Get length of iterable
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -197,7 +195,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Get current element: loop_var = iterable[i]
   exprt current_element;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For lists, determine the actual element type from type map
     typet actual_elem_type = loop_var_type;
@@ -206,12 +204,9 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     if (iterable_expr.is_symbol())
     {
       const std::string &list_id = iterable_expr.identifier().as_string();
-      auto type_map_it = list_type_map.find(list_id);
-      if (type_map_it != list_type_map.end() && !type_map_it->second.empty())
-      {
-        // Get the element type from the first entry
-        actual_elem_type = type_map_it->second[0].second;
-      }
+      const typet recorded = elem_types().element_type(list_id);
+      if (recorded != typet())
+        actual_elem_type = recorded;
     }
 
     // Use list_at and extract_pyobject_value for consistent handling
@@ -255,8 +250,8 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
   converter_.current_block = saved_block;
 
   // Update type map
-  list_type_map[result_list_id].push_back(
-    std::make_pair(element_expr.identifier().as_string(), element_expr.type()));
+  elem_types().record(
+    result_list_id, element_expr.identifier().as_string(), element_expr.type());
 
   // If we had filter conditions, wrap append in if statement
   if (generator.contains("ifs") && !generator["ifs"].empty())
@@ -291,8 +286,8 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
   // 10. Create while loop: while (i < length), built in IREP2 (V.1k keystone,
   // W). index_var (size_type) and length_expr can have mismatched widths (the
   // array path, length_expr = arr_type.size()), so reconcile with the same
-  // c_implicit_typecast_arithmetic clang_cpp_adjust's adjust_expr_rel applies --
-  // byte-identical, idempotent -- before building lessthan2t.
+  // c_implicit_typecast_arithmetic clang_cpp_adjust's adjust_expr_rel applies
+  // -- byte-identical, idempotent -- before building lessthan2t.
   exprt idx_op = build_symbol(index_var);
   exprt len_op = length_expr;
   namespacet ns(converter_.symbol_table());
@@ -311,7 +306,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 void python_list::handle_list_var_unpacking(
   const nlohmann::json &ast_node,
   const nlohmann::json &target,
-  const exprt &list_expr,
+  const exprt &source,
   codet &target_block)
 {
   const auto &targets = target["elts"];
@@ -333,15 +328,10 @@ void python_list::handle_list_var_unpacking(
   const size_t after_star =
     (star_idx >= 0) ? targets.size() - static_cast<size_t>(star_idx) - 1 : 0;
 
-  // Get element type from list_type_map or from the variable's annotation
+  // Element type from the registry, else from the variable's annotation
   typet elem_type;
-  if (list_expr.is_symbol())
-  {
-    const std::string &list_id = list_expr.identifier().as_string();
-    auto it = list_type_map.find(list_id);
-    if (it != list_type_map.end() && !it->second.empty())
-      elem_type = it->second[0].second;
-  }
+  if (source.is_symbol())
+    elem_type = elem_types().element_type(source.identifier().as_string());
   if (elem_type == typet() && ast_node["value"].contains("id"))
   {
     const std::string &var_name = ast_node["value"]["id"].get<std::string>();
@@ -353,56 +343,21 @@ void python_list::handle_list_var_unpacking(
 
   // Subscript-chain fallback: e.g. `w, v = items[i-1]` where the RHS is a
   // Subscript whose base Name carries a list[list[T]]-style annotation.
-  // Walk down the chain and peel one extra annotation layer (the unpacked
-  // tuple/list is the element of the innermost subscript).
   if (
-    elem_type == typet() && ast_node["value"].is_object() &&
-    ast_node["value"].contains("_type") &&
-    ast_node["value"]["_type"] == "Subscript")
+    elem_type == typet() && ast_node["value"].value("_type", "") == "Subscript")
   {
-    size_t subscript_depth = 0;
-    const nlohmann::json *cur = &ast_node["value"];
-    while (cur->is_object() && cur->contains("value") &&
-           (*cur)["value"].is_object() && (*cur)["value"].contains("_type") &&
-           (*cur)["value"]["_type"] == "Subscript")
-    {
-      ++subscript_depth;
-      cur = &(*cur)["value"];
-    }
-    if (
-      cur->is_object() && cur->contains("value") &&
-      (*cur)["value"].is_object() && (*cur)["value"].contains("id") &&
-      (*cur)["value"]["id"].is_string())
-    {
-      const std::string base_name = (*cur)["value"]["id"].get<std::string>();
-      nlohmann::json base_decl = json_utils::find_var_decl(
-        base_name, converter_.current_function_name(), converter_.ast());
-      if (!base_decl.is_null() && base_decl.contains("annotation"))
-      {
-        nlohmann::json drilled = base_decl["annotation"];
-        // Peel one layer per Subscript node plus one more for the unpacked
-        // element itself.
-        for (size_t k = 0; k <= subscript_depth; ++k)
-        {
-          if (
-            !drilled.is_object() || !drilled.contains("_type") ||
-            drilled["_type"] != "Subscript" || !drilled.contains("slice"))
-          {
-            drilled = nlohmann::json();
-            break;
-          }
-          drilled = drilled["slice"];
-        }
-        if (!drilled.is_null())
-        {
-          nlohmann::json synth;
-          synth["annotation"] = drilled;
-          elem_type =
-            get_elem_type_from_annotation(synth, converter_.get_type_handler());
-        }
-      }
-    }
+    nlohmann::json synth;
+    synth["annotation"] = value_annotation(ast_node["value"], converter_);
+    if (!synth["annotation"].is_null())
+      elem_type =
+        get_elem_type_from_annotation(synth, converter_.get_type_handler());
   }
+
+  if (elem_type == typet())
+    elem_type = infer_elem_type_from_call_return(ast_node["value"], converter_);
+
+  const exprt list_expr = converter_.hold_noted_tuple_member_list(
+    ast_node, target, source, elem_type, target_block);
 
   // Final fallback: treat elements as Any rather than aborting the conversion.
   // Mirrors the subscript-read path which falls back to any_type() when the
@@ -410,43 +365,21 @@ void python_list::handle_list_var_unpacking(
   if (elem_type == typet())
     elem_type = any_type();
 
-  // Helper: find or create a variable symbol and assign an expression to it
-  auto assign_to_target = [&](
-                            const nlohmann::json &tgt_node, const exprt &val) {
-    if (tgt_node["_type"] != "Name")
-      throw std::runtime_error(
-        "List unpacking only supports simple names, not " +
-        tgt_node["_type"].get<std::string>());
+  const std::string list_id =
+    list_expr.is_symbol() ? list_expr.identifier().as_string() : "";
 
-    const std::string var_name = tgt_node["id"].get<std::string>();
-    symbol_id var_sid = converter_.create_symbol_id();
-    var_sid.set_object(var_name);
-    symbolt *var_symbol = converter_.find_symbol(var_sid.to_string());
-    if (!var_symbol)
-    {
-      symbolt new_symbol = converter_.create_symbol(
-        loc.get_file().as_string(),
-        var_name,
-        var_sid.to_string(),
-        loc,
-        val.type());
-      new_symbol.lvalue = true;
-      new_symbol.file_local = true;
-      new_symbol.is_extern = false;
-      var_symbol = converter_.symbol_table().move_symbol_to_context(new_symbol);
-    }
-    code_assignt assign(build_symbol(*var_symbol), val);
-    assign.location() = loc;
-    target_block.copy_to_operands(assign);
-  };
+  const exprt size_var = check_unpack_length(
+    list_expr, before_star + after_star, star_idx >= 0, loc, target_block);
 
   // Assign targets before the star using concrete indices
   for (size_t i = 0; i < before_star; i++)
   {
     exprt idx = from_integer(i, size_type());
     exprt list_at = build_list_at_call(list_expr, idx, list_value_);
-    exprt val = extract_pyobject_value(list_at, elem_type);
-    assign_to_target(targets[i], val);
+    list_at = checked_element(list_at, list_id, loc, target_block);
+    exprt val =
+      extract_pyobject_value(list_at, unpack_elem_type(list_id, i, elem_type));
+    assign_unpack_target(ast_node, targets[i], list_id, i, val, target_block);
   }
 
   // Handle starred target: collect remaining elements into a new list
@@ -461,35 +394,14 @@ void python_list::handle_list_var_unpacking(
     // Create new list for the starred variable
     symbolt &star_list = create_list();
 
-    // Compute source list size once
-    const symbolt *size_func =
-      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
-    assert(size_func);
-
-    symbolt &size_var = converter_.create_tmp_symbol(
-      list_value_, "$unpack_size$", size_type(), gen_zero(size_type()));
-    code_declt size_decl(build_symbol(size_var));
-    target_block.copy_to_operands(size_decl);
-
-    code_function_callt size_call;
-    size_call.function() = build_symbol(*size_func);
-    size_call.arguments().push_back(
-      list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr));
-    size_call.lhs() = build_symbol(size_var);
-    size_call.type() = size_type();
-    size_call.location() = loc;
-    target_block.copy_to_operands(size_call);
-
     // upper = size - after_star. size_var and the literal are both size_type
     // (synthetic), so build the subtraction in IREP2 (V.3).
     exprt upper_expr;
     if (after_star > 0)
-      upper_expr = build_sub(
-        build_symbol(size_var),
-        from_integer(after_star, size_type()),
-        size_type());
+      upper_expr =
+        build_sub(size_var, from_integer(after_star, size_type()), size_type());
     else
-      upper_expr = build_symbol(size_var);
+      upper_expr = size_var;
 
     // Loop: for loop_idx = before_star; loop_idx < upper; loop_idx++
     symbolt &loop_idx = converter_.create_tmp_symbol(
@@ -518,8 +430,9 @@ void python_list::handle_list_var_unpacking(
 
     // __ESBMC_list_push_shallow(star_list, tmp_at): preserve element value
     // pointers so nested lists survive the unpack copy uncorrupted (#5102).
-    const symbolt *push_obj_func =
-      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_push_shallow");
+    const shallow_push_call shallow_push =
+      select_shallow_push(list_expr, from_integer(BigInt(0), size_type()));
+    const symbolt *push_obj_func = shallow_push.func;
     assert(push_obj_func);
 
     // Nested-list elements keep their inner pointer; scalars are byte-copied,
@@ -532,7 +445,10 @@ void python_list::handle_list_var_unpacking(
     exprt push_call = build_call_expr(
       *push_obj_func,
       bool_type(),
-      {build_symbol(star_list), build_symbol(tmp_at), star_list_type_id});
+      {build_symbol(star_list),
+       build_symbol(tmp_at),
+       star_list_type_id,
+       shallow_push.last_arg});
     push_call.location() = loc;
     loop_body.copy_to_operands(
       converter_.convert_expression_to_code(push_call));
@@ -548,18 +464,20 @@ void python_list::handle_list_var_unpacking(
     while_loop.copy_to_operands(loop_cond, loop_body);
     target_block.copy_to_operands(while_loop);
 
-    // Record element type for the starred list
-    python_list::add_type_info_entry(star_list.id.as_string(), "", elem_type);
+    const std::string &star_id = star_list.id.as_string();
+    record_starred_elem_types(
+      list_id, star_id, before_star, after_star, elem_type);
 
     // Assign the new list to the starred variable and register its type info
-    assign_to_target(star_value, build_symbol(star_list));
+    assign_unpack_target(
+      ast_node, star_value, list_id, 0, build_symbol(star_list), target_block);
     // Also register the starred variable's own symbol id so subsequent list
     // method calls (e.g., rest.append(x)) can look up the element type.
     {
       const std::string var_name = star_value["id"].get<std::string>();
       symbol_id var_sid = converter_.create_symbol_id();
       var_sid.set_object(var_name);
-      python_list::add_type_info_entry(var_sid.to_string(), "", elem_type);
+      elem_types().assign_from(star_id, var_sid.to_string());
     }
 
     // Assign targets after the star using size_var
@@ -569,12 +487,199 @@ void python_list::handle_list_var_unpacking(
       // index = size - (after_star - j). size_var and the literal are both
       // size_type (synthetic), so build the subtraction in IREP2 (V.3).
       exprt after_idx = build_sub(
-        build_symbol(size_var),
-        from_integer(after_star - j, size_type()),
-        size_type());
+        size_var, from_integer(after_star - j, size_type()), size_type());
+      const size_t i = recorded_index_from_end(list_id, after_star - j);
       exprt list_at = build_list_at_call(list_expr, after_idx, list_value_);
-      exprt val = extract_pyobject_value(list_at, elem_type);
-      assign_to_target(targets[target_idx], val);
+      exprt val = extract_pyobject_value(
+        list_at, unpack_elem_type(list_id, i, elem_type));
+      assign_unpack_target(
+        ast_node, targets[target_idx], list_id, i, val, target_block);
     }
   }
+}
+
+exprt python_list::check_unpack_length(
+  const exprt &list_expr,
+  size_t fixed,
+  bool starred,
+  const locationt &loc,
+  codet &target_block)
+{
+  const symbolt *size_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
+  assert(size_func);
+
+  symbolt &size_var = converter_.create_tmp_symbol(
+    list_value_, "$unpack_size$", size_type(), gen_zero(size_type()));
+  code_declt size_decl(build_symbol(size_var));
+  target_block.copy_to_operands(size_decl);
+
+  code_function_callt size_call;
+  size_call.function() = build_symbol(*size_func);
+  size_call.arguments().push_back(
+    list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr));
+  size_call.lhs() = build_symbol(size_var);
+  size_call.type() = size_type();
+  size_call.location() = loc;
+  target_block.copy_to_operands(size_call);
+
+  // CPython takes every value before it binds a target
+  const exprt expected = from_integer(fixed, size_type());
+  auto raise_value_error = [&](const exprt &cond, const std::string &msg) {
+    codet raise("expression");
+    raise.copy_to_operands(
+      converter_.get_exception_handler().gen_exception_raise(
+        "ValueError",
+        msg + " values to unpack (expected " + (starred ? "at least " : "") +
+          std::to_string(fixed) + ")"));
+    code_ifthenelset guard;
+    guard.cond() = cond;
+    guard.then_case() = raise;
+    guard.location() = loc;
+    guard.location().property("skipped");
+    target_block.copy_to_operands(guard);
+  };
+  raise_value_error(
+    build_less_than(build_symbol(size_var), expected), "not enough");
+  if (!starred)
+    raise_value_error(
+      build_greater_than(build_symbol(size_var), expected), "too many");
+  return build_symbol(size_var);
+}
+
+typet python_list::unpack_elem_type(
+  const std::string &list_id,
+  size_t i,
+  const typet &fallback) const
+{
+  // A target takes the type a constant-index read of its element would, so
+  // each element of a mixed list keeps its own type
+  return elem_types().find(list_id) ? elem_types().element_type(list_id, i)
+                                    : fallback;
+}
+
+size_t python_list::recorded_index_from_end(
+  const std::string &list_id,
+  size_t from_end) const
+{
+  // Past the recorded entries the first element's type stands in
+  const size_t n = elem_types().size(list_id);
+  return n >= from_end ? n - from_end : SIZE_MAX;
+}
+
+void python_list::record_starred_elem_types(
+  const std::string &list_id,
+  const std::string &star_id,
+  size_t before_star,
+  size_t after_star,
+  const typet &elem_type)
+{
+  // A mixed list's starred slice keeps each element's own type
+  const element_type_registry::entries *recorded = elem_types().find(list_id);
+  if (!recorded || elem_types().uniform_element_type(list_id) != typet())
+  {
+    elem_types().record(star_id, "", elem_type);
+    return;
+  }
+  for (size_t k = before_star; k + after_star < recorded->size(); k++)
+    elem_types().record(star_id, recorded->at(k).first, recorded->at(k).second);
+}
+
+exprt python_list::checked_element(
+  const exprt &list_at,
+  const std::string &list_id,
+  const locationt &loc,
+  codet &target_block)
+{
+  if (!converter_.checked_lists_.count(list_id))
+    return list_at;
+  const typet elem_type = elem_types().element_type(list_id);
+  symbolt &at = converter_.create_tmp_symbol(
+    list_value_, "tmp_unpack_at", list_at.type(), exprt());
+  code_declt decl(build_symbol(at));
+  decl.copy_to_operands(list_at);
+  decl.location() = loc;
+  target_block.copy_to_operands(decl);
+  check_element_type(build_symbol(at), elem_type, loc, target_block);
+  return build_symbol(at);
+}
+
+void python_list::check_element_type(
+  const exprt &item,
+  const typet &elem_type,
+  const locationt &loc,
+  codet &target_block)
+{
+  const exprt stored = build_equal(
+    build_deref_member(item, "type_id", size_type()),
+    converter_.get_type_handler().tagged_scalar_type_id(elem_type));
+  code_assertt check(stored);
+  check.location() = loc;
+  check.location().user_provided(true);
+  check.location().comment(
+    "Unsupported: a list element whose type is not the one inferred for it");
+  target_block.copy_to_operands(check);
+  code_assumet assume(stored);
+  assume.location() = loc;
+  target_block.copy_to_operands(assume);
+}
+
+void python_list::assign_unpack_target(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &tgt_node,
+  const std::string &list_id,
+  size_t i,
+  const exprt &val,
+  codet &target_block)
+{
+  const locationt loc = converter_.get_location_from_decl(ast_node);
+
+  // A nested target unpacks the element, held in a temporary so it is read
+  // once, and a nested list takes the element types recorded for element i
+  if (tgt_node["_type"] != "Name")
+  {
+    // An element typed from an untrusted record is not unpacked further
+    if (elem_types().find(list_id) && !converter_.unpack_record_trusted_)
+      throw std::runtime_error(
+        "Cannot unpack non-tuple element into nested target");
+    symbolt &elem = converter_.create_tmp_symbol(
+      list_value_, "$unpack_elem$", val.type(), exprt());
+    code_declt elem_decl(build_symbol(elem));
+    elem_decl.copy_to_operands(val);
+    target_block.copy_to_operands(elem_decl);
+    elem_types().assign_from(
+      elem_types().element_id(list_id, i), elem.id.as_string());
+    converter_.unpack_nested_target(
+      ast_node, tgt_node, build_symbol(elem), target_block);
+    return;
+  }
+
+  const std::string var_name = tgt_node["id"].get<std::string>();
+  symbol_id var_sid = converter_.create_symbol_id();
+  var_sid.set_object(var_name);
+  symbolt *var_symbol = converter_.find_symbol(var_sid.to_string());
+  if (!var_symbol)
+  {
+    symbolt new_symbol = converter_.create_symbol(
+      loc.get_file().as_string(),
+      var_name,
+      var_sid.to_string(),
+      loc,
+      val.type());
+    new_symbol.lvalue = true;
+    new_symbol.file_local = true;
+    new_symbol.is_extern = false;
+    var_symbol = converter_.symbol_table().move_symbol_to_context(new_symbol);
+    // Without a declaration a local is shared by every frame of a recursive
+    // call
+    if (!converter_.get_current_func_name().empty())
+    {
+      code_declt decl(build_symbol(*var_symbol));
+      decl.location() = loc;
+      target_block.copy_to_operands(decl);
+    }
+  }
+  code_assignt assign(build_symbol(*var_symbol), val);
+  assign.location() = loc;
+  target_block.copy_to_operands(assign);
 }

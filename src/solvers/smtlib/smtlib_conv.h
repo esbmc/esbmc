@@ -138,9 +138,9 @@ static_assert(std::is_nothrow_move_assignable_v<sexpr>);
 class smtlib_smt_sort : public smt_sort
 {
 public:
-  explicit smtlib_smt_sort(smt_sort_kind k, unsigned int w) : smt_sort(k, w){};
+  explicit smtlib_smt_sort(smt_sort_kind k, unsigned int w) : smt_sort(k, w) {};
   explicit smtlib_smt_sort(smt_sort_kind k, unsigned int w1, unsigned int w2)
-    : smt_sort(k, w1, w2){};
+    : smt_sort(k, w1, w2) {};
   explicit smtlib_smt_sort(smt_sort_kind k) : smt_sort(k)
   {
   }
@@ -183,14 +183,17 @@ class smtlib_convt : public smt_solver_baset,
 {
 public:
   smtlib_convt(const namespacet &_ns, const optionst &options);
-  /* Used by process-based derived backends (e.g. bitwuzllob) that need the
-   * interactive-pipe and file sinks configured independently of the
-   * --smtlib-solver-prog and --output options. */
+  /* Used by process-based derived backends (e.g. bitwuzllob, neurosym) that
+   * need the interactive-pipe and file sinks configured independently of the
+   * --smtlib-solver-prog and --output options. A backend whose solver rejects
+   * the default QF_AUFBV/QF_AUFLIRA can override the emitted (set-logic ...)
+   * via `logic`; empty selects the default. */
   smtlib_convt(
     const namespacet &_ns,
     const optionst &options,
     const std::string &solver_prog,
-    const std::string &output_path);
+    const std::string &output_path,
+    const std::string &logic = "");
   ~smtlib_convt() override;
 
   smt_resultt dec_solve() override;
@@ -249,7 +252,7 @@ public:
   smt_astt mk_int2real(smt_astt a) override;
   smt_astt mk_isint(smt_astt a) override;
 
-  void assert_ast(smt_astt a) override;
+  void assert_ast_in_solver(smt_astt a) override;
 
   smt_sortt mk_bool_sort() override;
   smt_sortt mk_real_sort() override;
@@ -285,7 +288,14 @@ public:
 
   sexpr get_value(smt_astt a) const;
 
-  bool get_bool(smt_astt a) override;
+  /// get_value() reads from the interactive pipe, so without it the solver can
+  /// still answer sat/unsat but no model can be recovered.
+  bool has_model() const override
+  {
+    return static_cast<bool>(emit_proc);
+  }
+
+  tvt get_bool(smt_astt a) override;
   tvt l_get(smt_astt a) override;
   BigInt get_bv(smt_astt a, bool is_signed) override;
   expr2tc

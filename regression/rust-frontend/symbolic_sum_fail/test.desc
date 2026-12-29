@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x as u16 \+ y as u16 != 42
+^VERIFICATION FAILED$

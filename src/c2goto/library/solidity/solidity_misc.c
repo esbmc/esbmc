@@ -26,6 +26,8 @@ extern uint256_t block_timestamp;
 extern unsigned int _gaslimit;
 extern unsigned int sol_max_cnt;
 extern unsigned int esbmc_array_count;
+extern BytesPool sol_bytes_pool;
+extern uint256_t sol_hash_salt;
 
 uint256_t _max(unsigned int bitwidth, bool is_signed)
 {
@@ -50,13 +52,23 @@ int256_t _min(unsigned int bitwidth, bool is_signed)
 __ESBMC_HIDE:;
   if (is_signed)
   {
-    __ESBMC_assume(bitwidth > 0 && bitwidth <= 256);
-    return -((int256_t)1 << (bitwidth - 1)); // -2^(N-1)
+    __ESBMC_assume(bitwidth > 1 && bitwidth <= 256);
+    /* -2^(N-1), without negating 2^(N-1), which overflows for N = 256 */
+    int256_t half = (int256_t)1 << (bitwidth - 2);
+    return -half - half;
   }
   else
   {
     return (int256_t)0; // Min of unsigned is always 0
   }
+}
+
+/* Converting an integer that names no member of the enum reverts */
+uint256_t _ESBMC_to_enum(uint256_t value, uint256_t member_count)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assume(value < member_count);
+  return value;
 }
 
 unsigned int _creationCode()
@@ -112,4 +124,7 @@ __ESBMC_HIDE:;
 
   sol_max_cnt = 0;
   esbmc_array_count = 0;
+  sol_bytes_pool.pool_cursor = 0;
+  uint256_t salt;
+  sol_hash_salt = salt;
 }

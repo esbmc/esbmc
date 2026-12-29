@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant --k-induction --max-k-step 12
+^VERIFICATION SUCCESSFUL$

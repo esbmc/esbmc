@@ -1,19 +1,24 @@
 #include <clang-c-frontend/clang_c_adjust.h>
+#include <clang-c-frontend/clang_c_base_layout.h>
+#include <clang-c-frontend/clang_c_adjust_irep2.h>
+#include <clang-c-frontend/builtin_names.h>
 #include <clang-c-frontend/padding.h>
 #include <clang-c-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/c_sizeof.h>
-#include <util/cprover_prefix.h>
-#include <util/expr_util.h>
-#include <util/ieee_float.h>
-#include <util/message.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/lang/c_sizeof.h>
+#include <util/symtab/base_subobject.h>
+#include <util/symtab/cprover_prefix.h>
+#include <util/expr/expr_util.h>
+#include <util/arith/ieee_float.h>
+#include <util/message/message.h>
 #include <util/message/format.h>
-#include <util/prefix.h>
-#include <util/std_code.h>
-#include <util/type_byte_size.h>
-#include <util/type2name.h>
+#include <util/base/prefix.h>
+#include <util/irep/std_code.h>
+#include <util/expr/type_byte_size.h>
+#include <irep2/irep2_expr.h>
+#include <unordered_set>
 
 clang_c_adjust::clang_c_adjust(contextt &_context)
   : context(_context), ns(namespacet(context))
@@ -22,6 +27,22 @@ clang_c_adjust::clang_c_adjust(contextt &_context)
 
 bool clang_c_adjust::adjust()
 {
+  // migrate_expr and migrate_type resolve a symbol through this thread-local
+  // namespace, and the one language_ui installed does not see the context this
+  // pass adjusts. A miss there is silent: sym_name_to_symbol parses the
+  // unresolvable name as an SSA-renamed one, and a clang USR contains `#` and
+  // `&`, so the id is truncated (docs/roadmap/frontends-to-irep2.md §52).
+  // clang_c_adjust_irep2::adjust() does the same for the same reason.
+  const namespacet *old_ns = std::exchange(migrate_namespace_lookup, &ns);
+  struct ns_restoret
+  {
+    const namespacet *old;
+    ~ns_restoret()
+    {
+      migrate_namespace_lookup = old;
+    }
+  } ns_restore{old_ns};
+
   // warning! hash-table iterators are not stable
 
   symbol_listt symbol_list;
@@ -65,7 +86,7 @@ void clang_c_adjust::adjust_symbol(symbolt &symbol)
   if (
     symbol.get_type().is_code() &&
     has_prefix(symbol.id.as_string(), "c:@F@main"))
-    adjust_argc_argv(symbol);
+    declare_argc_argv(context, symbol);
 
   {
     typet t = symbol.get_type();
@@ -74,8 +95,28 @@ void clang_c_adjust::adjust_symbol(symbolt &symbol)
   }
 }
 
+/// The four shift ids the adjuster handles together: the C-level `shl`/`shr`
+/// the parser still emits, and the signed/unsigned `ashr`/`lshr` this
+/// conversion now produces.
+static bool is_shift_id(const irep_idt &id)
+{
+  return id == "shl" || id == "shr" || id == "ashr" || id == "lshr";
+}
+
 void clang_c_adjust::adjust_expr(exprt &expr)
 {
+  // A derived->base conversion the frontend could not route through a
+  // "@base@" component; the displacement is only computable once the layout
+  // is padded, which is here. See clang_c_convertert::get_cast_expr (#7025).
+  const irep_idt dtb_base = expr.get("#derived_to_base");
+  if (!dtb_base.empty())
+  {
+    expr.remove("#derived_to_base");
+    adjust_expr(expr);
+    adjust_derived_to_base(expr, dtb_base);
+    return;
+  }
+
   adjust_type(expr.type());
 
   if (expr.id() == "sideeffect")
@@ -129,7 +170,26 @@ void clang_c_adjust::adjust_expr(exprt &expr)
     adjust_expr_binary_arithmetic(expr);
     adjust_reference(expr);
   }
-  else if (expr.id() == "shl" || expr.id() == "shr")
+  else if (
+    (expr.id() == "unary-" || expr.id() == "bitnot") &&
+    expr.type().id() == "complex")
+  {
+    adjust_expr_unary_complex(expr);
+    adjust_reference(expr);
+  }
+  else if (expr.id() == "unary-" || expr.id() == "bitnot")
+  {
+    adjust_operands(expr);
+
+    // C11 6.5.3.3: the operand undergoes integer promotion, so a boolean one
+    // -- a comparison, || or && -- becomes int. Left boolean, it reaches the
+    // solver where a bitvector is wanted (issue #4078).
+    if (
+      expr.operands().size() == 1 && expr.op0().type().id() == "bool" &&
+      expr.type().id() != "bool")
+      gen_typecast(ns, expr.op0(), expr.type());
+  }
+  else if (is_shift_id(expr.id()))
   {
     adjust_expr_shifts(expr);
   }
@@ -151,56 +211,200 @@ void clang_c_adjust::adjust_expr(exprt &expr)
   }
   else if (expr.is_struct())
   {
-    const typet &t = ns.follow(expr.type());
-    /* can't be an initializer of an incomplete type, it's not allowed by C */
-    assert(!t.incomplete());
-    const struct_union_typet::componentst &new_comp =
-      to_struct_union_type(t).components();
-    exprt::operandst &ops = expr.operands();
-    /* Only insert padding operands if the expression doesn't already have
-     * them.  The Solidity frontend creates struct expressions via
-     * gen_zero(get_complete_type()), which resolves padding before this
-     * pass, whereas the C frontend relies on this pass to add them. */
-    const bool already_padded = (ops.size() == new_comp.size());
-    for (size_t i = 0; i < new_comp.size(); i++)
-    {
-      const struct_union_typet::componentt &c = new_comp[i];
-      if (c.get_is_padding() && !already_padded)
-      {
-        // TODO: should we initialize pads with nondet values?
-        ops.insert(ops.begin() + i, gen_zero(c.type()));
-      }
-      adjust_expr(ops[i]);
-    }
-    assert(new_comp.size() == ops.size());
+    adjust_struct(expr);
   }
   else if (expr.id() == "ptr_mem")
   {
-    adjust_operands(expr);
-
-    exprt &base = expr.op0();
-    if (base.type().is_pointer())
-    {
-      exprt deref("dereference");
-      deref.type() = base.type().subtype();
-      deref.move_to_operands(base);
-      base.swap(deref);
-    }
-
-    if (expr.type().id() == "ptrmem")
-    {
-      exprt func = expr.op1();
-      code_typet &code_type = to_code_type(func.type().subtype());
-      exprt arg0 = address_of_exprt(expr.op0());
-      code_type.arguments().push_back(arg0.type());
-      expr.swap(func);
-    }
+    adjust_ptr_mem(expr);
   }
   else
   {
     // Just check operands of everything else
     adjust_operands(expr);
+    adjust_base_to_derived(expr);
   }
+}
+
+void clang_c_adjust::adjust_struct(exprt &expr)
+{
+  const typet &t = ns.follow(expr.type());
+  /* can't be an initializer of an incomplete type, it's not allowed by C */
+  assert(!t.incomplete());
+  const struct_union_typet::componentst &new_comp =
+    to_struct_union_type(t).components();
+  exprt::operandst &ops = expr.operands();
+  /* Only insert padding operands if the expression doesn't already have
+   * them.  The Solidity frontend creates struct expressions via
+   * gen_zero(get_complete_type()), which resolves padding before this
+   * pass, whereas the C frontend relies on this pass to add them. */
+  const bool already_padded = (ops.size() == new_comp.size());
+  for (size_t i = 0; i < new_comp.size(); i++)
+  {
+    const struct_union_typet::componentt &c = new_comp[i];
+    if (c.get_is_padding() && !already_padded)
+    {
+      // TODO: should we initialize pads with nondet values?
+      ops.insert(ops.begin() + i, gen_zero(c.type()));
+    }
+    adjust_expr(ops[i]);
+  }
+  assert(new_comp.size() == ops.size());
+}
+
+void clang_c_adjust::adjust_ptr_mem(exprt &expr)
+{
+  adjust_operands(expr);
+
+  exprt &base = expr.op0();
+  if (base.type().is_pointer())
+  {
+    exprt deref("dereference");
+    deref.type() = base.type().subtype();
+    deref.move_to_operands(base);
+    base.swap(deref);
+  }
+
+  if (expr.type().id() == "ptrmem")
+  {
+    exprt func = expr.op1();
+    code_typet &code_type = to_code_type(func.type().subtype());
+    exprt arg0 = address_of_exprt(expr.op0());
+    // `this` is the first parameter; appending its type at the back instead
+    // shifted every explicit argument by one (#6293).
+    code_type.arguments().insert(
+      code_type.arguments().begin(), code_typet::argumentt(arg0.type()));
+    expr.swap(func);
+  }
+}
+
+// Displace a derived->base pointer onto the base subobject under the legacy
+// flattened layout. See the marker set in clang_c_convertert::get_cast_expr
+// (#7025).
+void clang_c_adjust::adjust_derived_to_base(
+  exprt &expr,
+  const irep_idt &base_id)
+{
+  // Pointer form: (Base *)derived_ptr. Value form: the derived lvalue itself,
+  // which clang leaves in place for an implicit object argument.
+  const bool ptr_mode = expr.type().is_pointer();
+  const typet derived = ptr_mode ? expr.type().subtype() : expr.type();
+
+  BigInt offset = 0;
+  if (!base_displacement(ns, derived, base_id, offset) || offset == 0)
+    return;
+
+  // [conv.ptr]/3: a null pointer operand converts to a null pointer, so the
+  // displacement must not be applied to it. An address (of a materialized
+  // temporary, say) and a value-form operand, an lvalue, are never null.
+  const bool guard = ptr_mode && !expr.is_address_of();
+
+  // The guard names the operand twice, and side effects are not lifted out
+  // until remove_sideeffects, so a side-effecting operand (`f()`, `new C`,
+  // `p++`) is evaluated once into a temporary (#9373). A value-form operand
+  // is named once, but binding it would copy the object; decline.
+  const bool side_effect = has_side_effect(expr);
+  if (side_effect && !ptr_mode)
+  {
+    log_debug(
+      "c++",
+      "derived-to-base displacement onto {} skipped: side-effecting operand",
+      base_id);
+    return;
+  }
+
+  const typet base_ptr = pointer_typet(symbol_typet(base_id));
+  code_blockt block;
+  exprt src = expr;
+  if (side_effect && guard)
+  {
+    // A reference-typed temporary would be read as its referent, not as the
+    // address it holds.
+    if (is_lvalue_or_rvalue_reference(src.type()))
+      src = typecast_exprt(src, pointer_typet(src.type().subtype()));
+    bind_to_temporary(src, block, "$derived_to_base$");
+  }
+  else if (!ptr_mode)
+    src = address_of_exprt(expr);
+
+  typet char_ptr = pointer_typet(char_type());
+  exprt adjusted = src;
+  gen_typecast(ns, adjusted, char_ptr);
+  // plus_exprt leaves the node's type nil, so set it before casting back.
+  adjusted = plus_exprt(adjusted, from_integer(offset, index_type()));
+  adjusted.type() = char_ptr;
+  gen_typecast(ns, adjusted, base_ptr);
+
+  if (guard)
+  {
+    exprt guarded = if_exprt(
+      equality_exprt(src, gen_zero(src.type())), gen_zero(base_ptr), adjusted);
+    guarded.location() = expr.location();
+    finish_complex_lowering(expr, guarded, block);
+    return;
+  }
+
+  if (ptr_mode)
+  {
+    adjusted.location() = expr.location();
+    expr = adjusted;
+    return;
+  }
+
+  // dereference_exprt takes the pointer type and uses its subtype.
+  dereference_exprt deref(adjusted, base_ptr);
+  deref.location() = expr.location();
+  expr = deref;
+}
+
+void clang_c_adjust::adjust_base_to_derived(exprt &expr)
+{
+  if (!expr.get_bool("#base_to_derived"))
+    return;
+  expr.remove("#base_to_derived");
+
+  if (expr.operands().size() != 1)
+    return;
+
+  const exprt &src = expr.op0();
+  if (!src.type().is_pointer() || !expr.type().is_pointer())
+    return;
+  if (src.type().subtype().id() != "symbol")
+    return;
+
+  const irep_idt base_id = src.type().subtype().identifier();
+  BigInt offset = 0;
+  if (!base_displacement(ns, expr.type().subtype(), base_id, offset))
+  {
+    // Neither layout places the base at a single fixed displacement -- a
+    // virtual base shared by two sibling bases has none. Left as a plain
+    // typecast the result keeps pointing at the base subobject, which is only
+    // exact when the two coincide.
+    log_debug(
+      "c++",
+      "base-to-derived cast to {} left unadjusted: no fixed displacement for "
+      "{} in ESBMC's layout",
+      expr.type().subtype().identifier(),
+      base_id);
+    return;
+  }
+  if (offset == 0)
+    return; // base starts at the derived object; nothing to re-base
+
+  typet char_ptr = pointer_typet(char_type());
+  exprt adjusted = src;
+  gen_typecast(ns, adjusted, char_ptr);
+  // minus_exprt leaves the node's type nil, so set it before casting back.
+  adjusted = minus_exprt(adjusted, from_integer(offset, index_type()));
+  adjusted.type() = char_ptr;
+  gen_typecast(ns, adjusted, expr.type());
+
+  // [expr.static.cast]/11: a null pointer operand yields a null pointer, so
+  // the displacement must not be applied to it. Without the guard the
+  // check-then-downcast idiom dereferences a non-null (char *)0 - offset.
+  exprt guarded = if_exprt(
+    equality_exprt(src, gen_zero(src.type())), gen_zero(expr.type()), adjusted);
+  guarded.location() = expr.location();
+  expr = guarded;
 }
 
 void clang_c_adjust::adjust_symbol(exprt &expr)
@@ -294,6 +498,9 @@ void clang_c_adjust::adjust_member(member_exprt &expr)
 {
   adjust_operands(expr);
 
+  if (irep2_owns_arms)
+    return;
+
   exprt &base = expr.struct_op();
   if (base.type().is_pointer())
   {
@@ -312,9 +519,46 @@ void clang_c_adjust::adjust_member(member_exprt &expr)
   }
 }
 
+/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
+/// integer.
+static bool is_bit_precise(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint");
+}
+
+/// An operation clang typed as _BitInt(N) on _BitInt(N) operands runs at N
+/// bits. Promoting it to int moves the boundary --overflow-check tests (#7363).
+static bool is_bit_precise_operation(
+  const typet &type,
+  const exprt &op0,
+  const exprt &op1,
+  const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return is_bit_precise(t, ns) && ns.follow(op0.type()) == t &&
+         ns.follow(op1.type()) == t;
+}
+
+/// C11 6.5.7p3: each operand is promoted on its own (#9436). The count of a
+/// bit-precise shift is still promoted: that keeps its value, and a narrow
+/// _BitInt count could not hold the width the shift checks compare it with.
+/// `type` is the type clang gave the shift: folding a constant cast drops
+/// #extint from the operand itself.
+static void promote_shift_operands(
+  const namespacet &ns,
+  const typet &type,
+  exprt &value,
+  exprt &count)
+{
+  if (!is_bit_precise(type, ns))
+    gen_typecast_arithmetic(ns, value);
+  gen_typecast_arithmetic(ns, count);
+}
+
 void clang_c_adjust::adjust_expr_shifts(exprt &expr)
 {
-  assert(expr.id() == "shr" || expr.id() == "shl");
+  assert(is_shift_id(expr.id()));
 
   adjust_operands(expr);
 
@@ -324,8 +568,7 @@ void clang_c_adjust::adjust_expr_shifts(exprt &expr)
   const typet type0 = ns.follow(op0.type());
   const typet type1 = ns.follow(op1.type());
 
-  gen_typecast_arithmetic(ns, op0);
-  gen_typecast_arithmetic(ns, op1);
+  promote_shift_operands(ns, expr.type(), op0, op1);
 
   if (is_number(op0.type()) && is_number(op1.type()))
   {
@@ -350,103 +593,363 @@ void clang_c_adjust::adjust_expr_shifts(exprt &expr)
   }
 }
 
+static bool contains_sideeffect(const exprt &expr)
+{
+  if (expr.id() == "sideeffect")
+    return true;
+  forall_operands (it, expr)
+    if (contains_sideeffect(*it))
+      return true;
+  return false;
+}
+
+// The complex lowerings below copy each operand into several component
+// (member) accesses. A side-effectful operand (e.g. a function call) must not
+// be copied -- goto-convert hoists every copy separately, evaluating the
+// effect more than once, a wrong verdict on a valid program. Bind each such
+// operand to a fresh temporary declared in `block` and replace it with the
+// temporary; finish_complex_lowering then wraps the lowered result and the
+// bindings in a statement expression, whose goto conversion
+// (remove_statement_expression) evaluates the block exactly once and declares
+// the temporaries per frame (so recursion is safe too). With `bind_compound`,
+// every operand but a symbol or a constant is bound too: the Annex G recovery
+// of * and / copies each operand some thirty times, so a chain of them would
+// otherwise grow exponentially.
+void clang_c_adjust::bind_sideeffect_operands(
+  exprt &expr,
+  code_blockt &block,
+  bool bind_compound)
+{
+  Forall_operands (it, expr)
+  {
+    exprt &op = *it;
+    const bool compound = bind_compound && !op.is_symbol() && !op.is_constant();
+    if (compound || contains_sideeffect(op))
+      bind_to_temporary(op, block, "$complex$");
+  }
+}
+
+void clang_c_adjust::bind_to_temporary(
+  exprt &op,
+  code_blockt &block,
+  const char *suffix)
+{
+  // Embed file:line in the name and mark the symbol file_local with a
+  // module, like the compound-literal symbols (clang_c_convert.cpp): each
+  // TU is adjusted in an isolated context and merged by c_link, which only
+  // renames clashing symbols that are file_local with a module -- a bare
+  // "complex$1" would collide across TUs.
+  const std::string path = op.location().file().as_string();
+  const std::string file = path.substr(path.find_last_of("/\\") + 1);
+  symbolt &tmp = tmp_symbol.new_symbol(
+    context,
+    op.type(),
+    path + ":" + op.location().get_line().as_string() + suffix);
+  tmp.mode = "C";
+  tmp.module = file.substr(0, file.find_last_of('.'));
+  tmp.file_local = true;
+  tmp.location = op.location();
+  code_declt decl(symbol_expr(tmp), op);
+  decl.location() = op.location();
+  block.operands().push_back(decl);
+  op = symbol_expr(tmp);
+}
+
+void clang_c_adjust::finish_complex_lowering(
+  exprt &expr,
+  exprt &result,
+  code_blockt &block)
+{
+  if (block.operands().empty())
+  {
+    expr.swap(result);
+    return;
+  }
+  block.operands().push_back(code_expressiont(result));
+  side_effect_exprt stmt_expr("statement_expression", result.type());
+  stmt_expr.copy_to_operands(block);
+  stmt_expr.location() = expr.location();
+  expr.swap(stmt_expr);
+}
+
+// A component-level binary expr, mapped to the ieee op for a floatbv.
+static exprt complex_part_op(
+  const irep_idt &id,
+  const exprt &lhs,
+  const exprt &rhs,
+  const typet &elem_t)
+{
+  static const std::map<irep_idt, irep_idt> ieee_ops = {
+    {"+", "ieee_add"}, {"-", "ieee_sub"}, {"*", "ieee_mul"}, {"/", "ieee_div"}};
+  exprt e(elem_t.is_floatbv() ? ieee_ops.at(id) : id, elem_t);
+  e.copy_to_operands(lhs, rhs);
+  return e;
+}
+
+// C17 G.5.1p2-3 and G.5.2p2: the real operand x applies to each part of z,
+// on the left of `op` when `x_first`.
+static std::pair<exprt, exprt> lower_real_complex(
+  const irep_idt &op,
+  const exprt &x,
+  const exprt &z,
+  bool x_first,
+  const typet &elem_t)
+{
+  const exprt zr = member_exprt(z, "real", elem_t);
+  const exprt zi = member_exprt(z, "imag", elem_t);
+  auto apply = [&](const exprt &part) {
+    return x_first ? complex_part_op(op, x, part, elem_t)
+                   : complex_part_op(op, part, x, elem_t);
+  };
+  if (op == "*" || op == "/")
+    return {apply(zr), apply(zi)};
+  if (x_first && op == "-")
+  {
+    exprt neg("unary-", elem_t);
+    neg.copy_to_operands(zi);
+    return {apply(zr), neg};
+  }
+  return {apply(zr), zi};
+}
+
+// C17 G.5.1p4: where the usual formulas give NaN + NaN i, recover the
+// infinity or zero that * and / must yield, as the informative _Cmultd and
+// _Cdivd of G.5.1 do. The zero-divisor test is on the parts rather than on
+// br^2 + bi^2, which underflows to zero for tiny parts that _Cdivd's scaling
+// keeps nonzero.
+static void recover_complex_infinities(
+  const irep_idt &op,
+  const exprt &a,
+  const exprt &b,
+  const exprt &c,
+  const exprt &d,
+  std::pair<exprt, exprt> &parts,
+  const typet &elem_t)
+{
+  auto make_op = [&elem_t](const irep_idt &id, const exprt &l, const exprt &r) {
+    return complex_part_op(id, l, r, elem_t);
+  };
+  auto pred = [](const irep_idt &id, const exprt &v) {
+    exprt e(id, bool_type());
+    e.copy_to_operands(v);
+    return e;
+  };
+  const ieee_float_spect spec(to_floatbv_type(elem_t));
+  auto constant = [&spec](int v) {
+    ieee_floatt f(spec);
+    f.from_integer(v);
+    return f.to_expr();
+  };
+  const exprt inf = ieee_floatt::plus_infinity(spec).to_expr();
+  auto is_negative = [](const exprt &v) {
+    exprt signbit("signbit", int_type());
+    signbit.copy_to_operands(v);
+    exprt e("notequal", bool_type());
+    e.copy_to_operands(signbit, gen_zero(int_type()));
+    return e;
+  };
+  auto copysign = [&](const exprt &magnitude, const exprt &sign) {
+    exprt negated("unary-", elem_t);
+    negated.copy_to_operands(magnitude);
+    return if_exprt(is_negative(sign), negated, magnitude);
+  };
+  auto box = [&](const exprt &v) {
+    return copysign(if_exprt(pred("isinf", v), constant(1), constant(0)), v);
+  };
+  auto nan_to_zero = [&](const exprt &v) {
+    return if_exprt(pred("isnan", v), copysign(constant(0), v), v);
+  };
+  const exprt z_inf = or_exprt(pred("isinf", a), pred("isinf", b));
+  const exprt w_inf = or_exprt(pred("isinf", c), pred("isinf", d));
+  const exprt both_nan =
+    and_exprt(pred("isnan", parts.first), pred("isnan", parts.second));
+  auto recover = [&](const exprt &cond, const exprt &re, const exprt &im) {
+    parts.first = if_exprt(and_exprt(both_nan, cond), re, parts.first);
+    parts.second = if_exprt(and_exprt(both_nan, cond), im, parts.second);
+  };
+
+  if (op == "*")
+  {
+    const exprt overflow = or_exprt(
+      or_exprt(
+        pred("isinf", make_op("*", a, c)), pred("isinf", make_op("*", b, d))),
+      or_exprt(
+        pred("isinf", make_op("*", a, d)), pred("isinf", make_op("*", b, c))));
+    const exprt a1 = if_exprt(z_inf, box(a), nan_to_zero(a));
+    const exprt b1 = if_exprt(z_inf, box(b), nan_to_zero(b));
+    const exprt c1 = if_exprt(w_inf, box(c), nan_to_zero(c));
+    const exprt d1 = if_exprt(w_inf, box(d), nan_to_zero(d));
+    recover(
+      or_exprt(or_exprt(z_inf, w_inf), overflow),
+      make_op(
+        "*", inf, make_op("-", make_op("*", a1, c1), make_op("*", b1, d1))),
+      make_op(
+        "*", inf, make_op("+", make_op("*", a1, d1), make_op("*", b1, c1))));
+    return;
+  }
+
+  auto is_zero = [&](const exprt &v) {
+    exprt e("=", bool_type());
+    e.copy_to_operands(v, constant(0));
+    return e;
+  };
+  auto finite = [&](const exprt &x, const exprt &y) {
+    return and_exprt(pred("isfinite", x), pred("isfinite", y));
+  };
+  // Applied in reverse of _Cdivd's if / else if order, so the first case wins.
+  const exprt c1 = box(c), d1 = box(d);
+  recover(
+    and_exprt(w_inf, finite(a, b)),
+    make_op(
+      "*", constant(0), make_op("+", make_op("*", a, c1), make_op("*", b, d1))),
+    make_op(
+      "*",
+      constant(0),
+      make_op("-", make_op("*", b, c1), make_op("*", a, d1))));
+  const exprt a1 = box(a), b1 = box(b);
+  recover(
+    and_exprt(z_inf, finite(c, d)),
+    make_op("*", inf, make_op("+", make_op("*", a1, c), make_op("*", b1, d))),
+    make_op("*", inf, make_op("-", make_op("*", b1, c), make_op("*", a1, d))));
+  const exprt signed_inf = copysign(inf, c);
+  recover(
+    and_exprt(
+      and_exprt(is_zero(c), is_zero(d)),
+      or_exprt(not_exprt(pred("isnan", a)), not_exprt(pred("isnan", b)))),
+    make_op("*", signed_inf, a),
+    make_op("*", signed_inf, b));
+}
+
+// (ar + ai i) op (br + bi i) by the usual formulas, with the Annex G
+// recovery for floating parts.
+static std::pair<exprt, exprt> lower_complex_complex(
+  const irep_idt &op,
+  const exprt &a,
+  const exprt &b,
+  const typet &elem_t)
+{
+  auto make_op = [&elem_t](const irep_idt &id, const exprt &l, const exprt &r) {
+    return complex_part_op(id, l, r, elem_t);
+  };
+  exprt ar = member_exprt(a, "real", elem_t);
+  exprt ai = member_exprt(a, "imag", elem_t);
+  exprt br = member_exprt(b, "real", elem_t);
+  exprt bi = member_exprt(b, "imag", elem_t);
+
+  if (op == "+" || op == "-")
+    return {make_op(op, ar, br), make_op(op, ai, bi)};
+  std::pair<exprt, exprt> parts;
+  if (op == "*")
+    // (ar*br - ai*bi) + (ar*bi + ai*br)i
+    parts = {
+      make_op("-", make_op("*", ar, br), make_op("*", ai, bi)),
+      make_op("+", make_op("*", ar, bi), make_op("*", ai, br))};
+  else
+  {
+    // denom = br^2 + bi^2
+    exprt denom = make_op("+", make_op("*", br, br), make_op("*", bi, bi));
+    // real = (ar*br + ai*bi) / denom, imag = (ai*br - ar*bi) / denom
+    parts = {
+      make_op(
+        "/", make_op("+", make_op("*", ar, br), make_op("*", ai, bi)), denom),
+      make_op(
+        "/", make_op("-", make_op("*", ai, br), make_op("*", ar, bi)), denom)};
+  }
+  if (elem_t.is_floatbv())
+    recover_complex_infinities(op, ar, ai, br, bi, parts, elem_t);
+  return parts;
+}
+
+bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
+{
+  exprt &op0 = expr.op0();
+  exprt &op1 = expr.op1();
+  const bool real0 = op0.type().id() != "complex";
+  const bool real1 = op1.type().id() != "complex";
+  if (real0 && real1)
+    return false;
+
+  const irep_idt &op = expr.id();
+  if (op != "+" && op != "-" && op != "*" && op != "/")
+  {
+    log_error("unsupported complex arithmetic operator: {}", op);
+    abort();
+  }
+
+  code_blockt bind_block;
+  bind_sideeffect_operands(expr, bind_block, op == "*" || op == "/");
+
+  const typet &complex_t = real0 ? op1.type() : op0.type();
+  const typet &elem_t = to_complex_type(complex_t).base_type();
+
+  std::pair<exprt, exprt> parts;
+  if (real1)
+    parts = lower_real_complex(op, op1, op0, false, elem_t);
+  else if (real0 && op != "/")
+    parts = lower_real_complex(op, op0, op1, true, elem_t);
+  else
+  {
+    if (real0)
+    {
+      // x / (u + iv) divides {x, 0} by the complex divisor.
+      struct_exprt promoted(complex_t);
+      promoted.operands().push_back(op0);
+      promoted.operands().push_back(gen_zero(elem_t));
+      op0 = promoted;
+    }
+    parts = lower_complex_complex(op, op0, op1, elem_t);
+  }
+
+  struct_exprt result(complex_t);
+  result.operands().push_back(parts.first);
+  result.operands().push_back(parts.second);
+  finish_complex_lowering(expr, result, bind_block);
+  return true;
+}
+
+/// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
+/// the element pointer type and the offset would be scaled by the element, not
+/// by the array. Restore the type clang gave the sum (#12691).
+static void restore_array_pointer_operand(
+  const namespacet &ns,
+  const exprt &expr,
+  exprt &op0,
+  exprt &op1)
+{
+  const typet type = ns.follow(expr.type());
+  if (
+    (expr.id() != "+" && expr.id() != "-") || !type.is_pointer() ||
+    !ns.follow(type.subtype()).is_array())
+    return;
+  const bool is_add = expr.id() == "+";
+  for (exprt *op : {&op0, is_add ? &op1 : &op0})
+  {
+    const typet t = ns.follow(op->type());
+    if (t.is_pointer() && t != type)
+    {
+      gen_typecast(ns, *op, expr.type());
+      return;
+    }
+  }
+}
+
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 {
   adjust_operands(expr);
 
+  if (lower_complex_binary_arithmetic(expr))
+    return;
+
   exprt &op0 = expr.op0();
   exprt &op1 = expr.op1();
-
-  if (op0.type().id() == "complex" || op1.type().id() == "complex")
-  {
-    const typet &complex_t =
-      op0.type().id() == "complex" ? op0.type() : op1.type();
-    const typet &elem_t = to_complex_type(complex_t).base_type();
-
-    // Promote non-complex operand to {val, 0}
-    auto promote = [&](exprt &e) {
-      if (e.type().id() != "complex")
-      {
-        struct_exprt promoted(complex_t);
-        promoted.operands().push_back(e);
-        promoted.operands().push_back(gen_zero(elem_t));
-        e = promoted;
-      }
-    };
-    promote(op0);
-    promote(op1);
-
-    // Build a component-level binary expr, mapping to ieee ops for floatbv
-    auto make_op = [&](const irep_idt &id, const exprt &lhs, const exprt &rhs) {
-      irep_idt actual_id = id;
-      if (elem_t.is_floatbv())
-      {
-        if (id == "+")
-          actual_id = "ieee_add";
-        else if (id == "-")
-          actual_id = "ieee_sub";
-        else if (id == "*")
-          actual_id = "ieee_mul";
-        else if (id == "/")
-          actual_id = "ieee_div";
-      }
-      exprt e(actual_id, elem_t);
-      e.copy_to_operands(lhs, rhs);
-      return e;
-    };
-
-    exprt ar = member_exprt(op0, "real", elem_t);
-    exprt ai = member_exprt(op0, "imag", elem_t);
-    exprt br = member_exprt(op1, "real", elem_t);
-    exprt bi = member_exprt(op1, "imag", elem_t);
-
-    exprt new_real, new_imag;
-    const irep_idt &op = expr.id();
-
-    if (op == "+")
-    {
-      new_real = make_op("+", ar, br);
-      new_imag = make_op("+", ai, bi);
-    }
-    else if (op == "-")
-    {
-      new_real = make_op("-", ar, br);
-      new_imag = make_op("-", ai, bi);
-    }
-    else if (op == "*")
-    {
-      // (ar*br - ai*bi) + (ar*bi + ai*br)i
-      new_real = make_op("-", make_op("*", ar, br), make_op("*", ai, bi));
-      new_imag = make_op("+", make_op("*", ar, bi), make_op("*", ai, br));
-    }
-    else if (op == "/")
-    {
-      // denom = br^2 + bi^2
-      exprt denom = make_op("+", make_op("*", br, br), make_op("*", bi, bi));
-      // real = (ar*br + ai*bi) / denom
-      new_real = make_op(
-        "/", make_op("+", make_op("*", ar, br), make_op("*", ai, bi)), denom);
-      // imag = (ai*br - ar*bi) / denom
-      new_imag = make_op(
-        "/", make_op("-", make_op("*", ai, br), make_op("*", ar, bi)), denom);
-    }
-    else
-    {
-      log_error("unsupported complex arithmetic operator: {}", op);
-      abort();
-    }
-
-    struct_exprt result(complex_t);
-    result.operands().push_back(new_real);
-    result.operands().push_back(new_imag);
-    expr.swap(result);
-    return;
-  }
 
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
 
-  gen_typecast_arithmetic(ns, op0, op1);
+  restore_array_pointer_operand(ns, expr, op0, op1);
+
+  if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
+    gen_typecast_arithmetic(ns, op0, op1);
 
   const typet &type0 = op0.type();
   const typet &type1 = op1.type();
@@ -462,9 +965,44 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
   }
 }
 
+void clang_c_adjust::adjust_expr_unary_complex(exprt &expr)
+{
+  adjust_operands(expr);
+
+  code_blockt bind_block;
+  bind_sideeffect_operands(expr, bind_block);
+
+  // -z negates both components; ~z is GNU complex conjugation (negate the
+  // imaginary part only). Lowered component-wise like the binary arithmetic
+  // above -- there is no complex negation/conjugation in the SMT layer.
+  // No ieee_ rewrite is needed: negation is a sign-bit flip (fp.neg), exact
+  // and rounding-mode-free, unlike the binary ops.
+  const typet &complex_t = expr.type();
+  const typet &elem_t = to_complex_type(complex_t).base_type();
+  const exprt &op = expr.op0();
+
+  auto negate = [&elem_t](const exprt &e) {
+    exprt neg("unary-", elem_t);
+    neg.copy_to_operands(e);
+    return neg;
+  };
+
+  exprt re = member_exprt(op, "real", elem_t);
+  struct_exprt result(complex_t);
+  result.operands().push_back(expr.id() == "unary-" ? negate(re) : re);
+  result.operands().push_back(negate(member_exprt(op, "imag", elem_t)));
+  finish_complex_lowering(expr, result, bind_block);
+}
+
 void clang_c_adjust::adjust_index(index_exprt &index)
 {
   adjust_operands(index);
+
+  // The recursion above stays here whatever happens; only the rewrite below
+  // moves (scope-clang-c-irep2.md §19.2), so gating the whole arm would skip
+  // the subtree rather than hand over one transformation.
+  if (irep2_owns_arms)
+    return;
 
   exprt &array_expr = index.op0();
   exprt &index_expr = index.op1();
@@ -528,15 +1066,54 @@ void clang_c_adjust::adjust_expr_rel(exprt &expr)
 
   expr.type() = bool_type();
 
+  if (lower_complex_equality(expr))
+    return;
+
   exprt &op0 = expr.op0();
   exprt &op1 = expr.op1();
 
   gen_typecast_arithmetic(ns, op0, op1);
 }
 
+// C17 6.5.9p4: complex values are equal iff their real parts and their
+// imaginary parts are equal, each compared as a real (so +0 == -0 and a NaN
+// part is unequal), not by representation.
+bool clang_c_adjust::lower_complex_equality(exprt &expr)
+{
+  if (
+    (expr.id() != "=" && expr.id() != "notequal") ||
+    (expr.op0().type().id() != "complex" &&
+     expr.op1().type().id() != "complex"))
+    return false;
+
+  code_blockt bind_block;
+  bind_sideeffect_operands(expr, bind_block);
+
+  auto part = [this](const exprt &e, const irep_idt &name) -> exprt {
+    if (e.type().id() == "complex")
+      return member_exprt(e, name, to_complex_type(e.type()).base_type());
+    if (name == "imag")
+      return gen_zero(e.type());
+    return e;
+  };
+
+  auto part_equal = [&](const irep_idt &name) {
+    exprt eq("=", bool_type());
+    eq.copy_to_operands(part(expr.op0(), name), part(expr.op1(), name));
+    gen_typecast_arithmetic(ns, eq.op0(), eq.op1());
+    return eq;
+  };
+
+  exprt result = and_exprt(part_equal("real"), part_equal("imag"));
+  if (expr.id() == "notequal")
+    result = not_exprt(result);
+
+  finish_complex_lowering(expr, result, bind_block);
+  return true;
+}
+
 void clang_c_adjust::adjust_float_arith(exprt &expr)
 {
-  // equality and disequality on float is not mathematical equality!
   assert(expr.operands().size() == 2);
   auto t = ns.follow(expr.type());
 
@@ -587,6 +1164,58 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
 
   exprt &op = expr.op0();
 
+  // &(cond ? a : b) is (cond ? &a : &b). In C++ a conditional whose arms are
+  // lvalues of the same type is itself an lvalue ([expr.cond]), so its address
+  // may be taken or a reference bound to it. Distributing the address-of over
+  // the branches lets the resulting pointer alias the selected operand; left
+  // as address_of(if(...)) the pointer analysis fails to resolve either arm
+  // (#6291). Clang only emits address_of(if) for a genuine lvalue conditional,
+  // whose arms already share a type (adjust_if has also typecast them to the
+  // conditional's type by now); the equal-type check is a defensive guard so a
+  // hypothetical mismatched if never yields an if with divergent pointer arms.
+  if (
+    op.id() == "if" && op.operands().size() == 3 &&
+    op.op1().type() == op.op2().type())
+  {
+    // An arm that binds a plain lvalue to the reference type is already
+    // address_of(lvalue); adjusting address_of(address_of(lvalue)) again
+    // would take the address of a pointer value (#11183).
+    auto arm_address = [&](const exprt &arm) {
+      exprt addr;
+      if (arm.is_address_of() && is_lvalue_or_rvalue_reference(arm.type()))
+      {
+        addr = arm;
+        addr.type().remove("#reference");
+        addr.type().remove("#rvalue_reference");
+        return addr;
+      }
+      addr = exprt("address_of");
+      addr.copy_to_operands(arm);
+      addr.location() = expr.location();
+      adjust_address_of(addr);
+      return addr;
+    };
+    exprt addr_true = arm_address(op.op1());
+    exprt addr_false = arm_address(op.op2());
+
+    exprt new_if("if", addr_true.type());
+    new_if.copy_to_operands(op.op0(), addr_true, addr_false);
+    new_if.location() = expr.location();
+    expr.swap(new_if);
+    return;
+  }
+
+  // A call returning T& or T&&, or a reference member, converts to a pointer
+  // flagged as a reference. Its address is that of the referenced object,
+  // not of the call's temporary or the member (#11179). A named reference
+  // already arrives dereferenced.
+  if (is_lvalue_or_rvalue_reference(op.type()) && !op.is_dereference())
+  {
+    exprt referent = dereference_exprt(op, op.type());
+    referent.location() = op.location();
+    op.swap(referent);
+  }
+
   // special case: address of function designator
   // ANSI-C 99 section 6.3.2.1 paragraph 4
 
@@ -604,8 +1233,8 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
 
   expr.type() = typet("pointer");
 
-  // turn &array into &(array[0])
-  if (is_array_like(op.type()))
+  // turn &array into &(array[0]); a vector is a value, not an array (#7907)
+  if (op.type().is_array() || op.type().is_incomplete_array())
   {
     index_exprt index;
     index.array() = op;
@@ -653,6 +1282,24 @@ void clang_c_adjust::adjust_dereference(exprt &deref)
   }
 }
 
+// Byte size of a VLA type, built from its size expressions as written:
+// c_sizeof goes through migrate_type, which simplifies them, so `0 & n / 0`
+// folds to 0 and `0 * n++` loses its side effect before goto_check and
+// goto_convert ever see them (C17 6.5.3.4p2 evaluates them; #10786).
+static exprt vla_sizeof(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  if (!t.is_array())
+    return c_sizeof(t, ns);
+
+  exprt n = to_array_type(t).size();
+  if (n.type() != size_type())
+    n = typecast_exprt(n, size_type());
+  exprt size = mult_exprt(n, vla_sizeof(t.subtype(), ns));
+  size.type() = size_type();
+  return size;
+}
+
 void clang_c_adjust::adjust_sizeof(exprt &expr)
 {
   // op0 is a type_exprt carrying the measured type T; op1, when present, is
@@ -669,9 +1316,14 @@ void clang_c_adjust::adjust_sizeof(exprt &expr)
   adjust_type(measured);
   expr.op0().type() = measured;
 
+  // Clang's value describes its own layout; an object using "@vbaseoff@"
+  // storage is allocated at ESBMC's size, which is larger.
+  if (expr.operands().size() == 2 && has_vbase_offset_layout(ns, measured))
+    expr.operands().pop_back();
+
   if (expr.operands().size() == 1)
   {
-    exprt value = c_sizeof(measured, ns);
+    exprt value = vla_sizeof(measured, ns);
     if (value.is_nil())
     {
       log_error("type has no size, {}", measured.name());
@@ -745,6 +1397,56 @@ void clang_c_adjust::adjust_type(typet &type)
   }
 }
 
+/// A compound assignment over a complex operand has to be expanded here.
+/// goto_convert's remove_assignment rebuilds `a op b` long after adjustment, so
+/// the component-level lowering would never see it and the SMT layer would be
+/// handed a raw complex operator (#6713). An lvalue with its own side effect is
+/// left alone: expanding it would evaluate that effect twice, and a loud
+/// failure downstream beats a wrong answer.
+bool clang_c_adjust::lower_complex_compound_assignment(exprt &expr)
+{
+  exprt &op0 = expr.op0();
+  exprt &op1 = expr.op1();
+  const typet type0 = op0.type();
+
+  if (
+    (type0.id() != "complex" && op1.type().id() != "complex") ||
+    contains_sideeffect(op0))
+    return false;
+
+  static const std::map<irep_idt, irep_idt> complex_compound_ops = {
+    {"assign+", "+"}, {"assign-", "-"}, {"assign*", "*"}, {"assign_div", "/"}};
+
+  auto it = complex_compound_ops.find(expr.statement());
+  if (it == complex_compound_ops.end())
+    return false;
+
+  exprt rhs(it->second, type0);
+  rhs.location() = expr.location();
+  rhs.copy_to_operands(op0, op1);
+  if (!lower_complex_binary_arithmetic(rhs))
+    return false;
+
+  expr.statement("assign");
+  expr.op1().swap(rhs);
+  return true;
+}
+
+/// An E1 wider than int with no rank (rank_integer) misses the usual
+/// conversions, and the IREP2 round trip drops computation_type before
+/// remove_assignment.
+static void promote_to_computation_type(exprt &expr, const namespacet &ns)
+{
+  const typet &computation_type =
+    static_cast<const typet &>(expr.find("computation_type"));
+  exprt &op0 = expr.op0();
+  if (
+    computation_type.is_not_nil() &&
+    (op0.type().is_unsignedbv() || op0.type().is_signedbv()) &&
+    op0.type() != computation_type)
+    gen_typecast(ns, op0, computation_type);
+}
+
 void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
 {
   const irep_idt &statement = expr.statement();
@@ -761,13 +1463,22 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
     return;
   }
 
-  if (statement == "assign_shl" || statement == "assign_shr")
+  if (lower_complex_compound_assignment(expr))
+    return;
+
+  if (
+    statement == "assign_shl" || statement == "assign_shr" ||
+    statement == "assign_lshr" || statement == "assign_ashr")
   {
-    gen_typecast_arithmetic(ns, op1);
+    promote_shift_operands(ns, type0, op0, op1);
 
     if (is_number(op1.type()))
     {
-      if (statement == "assign_shl")
+      // The C converter now picks the kind (§76); Solidity still emits the
+      // untyped assign_shr, so the rewrite below stays for it.
+      if (
+        statement == "assign_shl" || statement == "assign_lshr" ||
+        statement == "assign_ashr")
         return;
 
       if (type0.id() == "unsignedbv")
@@ -784,7 +1495,11 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
     }
   }
 
-  gen_typecast_arithmetic(ns, op0, op1);
+  const typet &computation_type =
+    static_cast<const typet &>(expr.find("computation_type"));
+  if (!is_bit_precise_operation(computation_type, op0, op1, ns))
+    gen_typecast_arithmetic(ns, op0, op1);
+  promote_to_computation_type(expr, ns);
 }
 
 void clang_c_adjust::adjust_side_effect_function_call(
@@ -795,69 +1510,11 @@ void clang_c_adjust::adjust_side_effect_function_call(
   if (f_op.is_symbol())
   {
     const irep_idt &identifier = f_op.identifier();
-    if (exprt poly = is_gcc_polymorphic_builtin(identifier, expr.arguments());
-        poly.is_not_nil())
+    if (
+      exprt poly = declare_gcc_polymorphic_builtin(
+        to_symbol_expr(f_op), expr.arguments(), expr.location(), context);
+      poly.is_not_nil())
     {
-      irep_idt identifier_with_type = poly.identifier();
-      auto &arguments = to_code_type(poly.type()).arguments();
-
-      // For all atomic/sync polymorphic built-ins (which are the ones handled
-      // by typecheck_gcc_polymorphic_builtin), looking at the first parameter
-      // suffices to distinguish different implementations.
-      if (arguments.front().type().is_pointer())
-      {
-        identifier_with_type =
-          id2string(identifier) + "_" +
-          type2name(to_pointer_type(arguments.front().type()).subtype());
-      }
-      else
-      {
-        identifier_with_type =
-          id2string(identifier) + "_" + type2name(arguments.front().type());
-      }
-
-      poly.identifier(identifier_with_type);
-      poly.name(f_op.name());
-      poly.location() = expr.location();
-
-      symbolt *function_symbol_with_type =
-        context.find_symbol(identifier_with_type);
-      if (!function_symbol_with_type)
-      {
-        for (std::size_t i = 0; i < arguments.size(); ++i)
-        {
-          const std::string base_name = "p_" + std::to_string(i);
-
-          // TODO: Just like the function parameter symbols in
-          // clang_c_convertert::get_function_param, adding this symbol to the
-          // context is only necessary for the migrate code.
-          symbolt param_symbol;
-          param_symbol.id = id2string(identifier_with_type) + "::" + base_name;
-          param_symbol.name = base_name;
-          param_symbol.location = f_op.location();
-          param_symbol.set_type(arguments[i].type());
-          param_symbol.lvalue = true;
-          param_symbol.is_parameter = true;
-          param_symbol.file_local = true;
-
-          arguments[i].cmt_identifier(param_symbol.id);
-          arguments[i].cmt_base_name(param_symbol.name);
-
-          context.add(param_symbol);
-        }
-
-        symbolt new_symbol;
-        new_symbol.id = identifier_with_type;
-        new_symbol.name = f_op.name();
-        new_symbol.location = expr.location();
-        new_symbol.set_type(poly.type());
-        code_blockt implementation =
-          instantiate_gcc_polymorphic_builtin(identifier, to_symbol_expr(poly));
-        new_symbol.set_value(implementation);
-
-        context.add(new_symbol);
-      }
-
       f_op = std::move(poly);
     }
     else
@@ -880,7 +1537,8 @@ void clang_c_adjust::adjust_side_effect_function_call(
       }
       else
       {
-        // clang will complain about this already, no need for us to do the same!
+        // clang will complain about this already, no need for us to do the
+        // same!
 
         // maybe this is an undeclared function
         // let's just add it
@@ -930,6 +1588,37 @@ void clang_c_adjust::adjust_side_effect_function_call(
   do_special_functions(expr);
 }
 
+// The expression a chain of typecasts wraps, which is where the address the
+// caller wrote actually sits.
+static exprt *strip_typecasts(exprt &e)
+{
+  exprt *p = &e;
+  while (p->id() == "typecast" && p->operands().size() == 1)
+    p = &p->op0();
+  return p;
+}
+
+static bool is_address_of_array(exprt &arg, const namespacet &ns)
+{
+  const exprt *addr = strip_typecasts(arg);
+  return addr->is_address_of() && addr->operands().size() == 1 &&
+         is_array_like(ns.follow(addr->op0().type()));
+}
+
+// Undo the `&a` -> `&a[0]` rewrite adjust_address_of applies to every array.
+static void restore_array_lvalue(exprt &arg)
+{
+  exprt *addr = strip_typecasts(arg);
+  if (
+    !addr->is_address_of() || addr->operands().size() != 1 ||
+    !addr->op0().is_index() || addr->op0().operands().size() != 2)
+    return;
+
+  exprt array = addr->op0().op0();
+  addr->type() = pointer_typet(array.type());
+  addr->op0().swap(array);
+}
+
 void clang_c_adjust::adjust_function_call_arguments(
   side_effect_expr_function_callt &expr)
 {
@@ -938,10 +1627,29 @@ void clang_c_adjust::adjust_function_call_arguments(
   exprt::operandst &arguments = expr.arguments();
   const code_typet::argumentst &argument_types = code_type.arguments();
 
+  // An assigns clause names an lvalue, and array-to-pointer decay is the one
+  // conversion that loses which lvalue it was: adjust_address_of rewrites `&a`
+  // to `&a[0]`, after which the clause is indistinguishable from one that
+  // named the first element, and the frame silently shrinks to it (#7010).
+  // `__ESBMC_old(a)` hits the same rewrite through its `&(x)` and would
+  // snapshot `a[0]` alone. Keep the pointer-to-array `&a` C already gave us
+  // for these callees alone.
+  const bool keeps_array_lvalues =
+    f_op.is_symbol() &&
+    (f_op.identifier() == "c:@F@__ESBMC_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_loop_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_old_raw");
+
   for (unsigned i = 0; i < arguments.size(); i++)
   {
     exprt &op = arguments[i];
+    const bool was_array_lvalue =
+      keeps_array_lvalues && is_address_of_array(op, ns);
+
     adjust_expr(op);
+
+    if (was_array_lvalue)
+      restore_array_lvalue(op);
 
     if (i < argument_types.size())
     {
@@ -960,38 +1668,86 @@ void clang_c_adjust::adjust_function_call_arguments(
   }
 }
 
-static inline bool
-compare_float_suffix(const irep_idt &identifier, const std::string &name)
+/// The float functions that lower to a node taking the call's arguments
+/// unchanged, keyed by base name; null when `expr` is not such a call.
+///
+/// The match is on the callee's base name, which a program is free to reuse --
+/// `int remainder(int, int)` is an ordinary definition, and the nodes below are
+/// floating-point only (`ieee_rem2t::do_simplify` asserts on the type). Lower
+/// only when the call is actually shaped like the C library function, so a
+/// same-named integer function keeps its body.
+static const char *float_lowering_id(
+  const irep_idt &identifier,
+  const side_effect_expr_function_callt &expr)
 {
-  return (identifier == name) || ((identifier == (name + "f"))) ||
-         ((identifier == (name + "d"))) || ((identifier == (name + "l")));
+  // The fixedbv model build has no floatbv operands to give these nodes; its
+  // calls keep the C bodies, as a program's fixedbv calls do (#10774).
+  if (config.ansi_c.use_fixed_for_float)
+    return nullptr;
+
+  /* c2goto compiles the models with this same binary, and libm/remainder.c's
+   * own call is what puts ieee_rem into the model. The shape test would strip
+   * it there, so only a program's call is checked -- which is where a
+   * same-named integer definition can appear. */
+  if (!config.options.get_bool_option("building-c-library"))
+  {
+    if (!expr.type().is_floatbv())
+      return nullptr;
+
+    for (const exprt &arg : expr.arguments())
+      if (!arg.type().is_floatbv())
+        return nullptr;
+  }
+
+  // C17 7.12.10.2: remainder() is IEEE 754 remainder, exactly SMT-LIB's
+  // fp.rem. The fmod/remquo models are built on top of it (libm/fmod.c).
+  // The nodes are fixed-arity; a declaration with another arity stays a call.
+  const std::size_t arity = expr.arguments().size();
+  switch (ieee_float_builtin_of(identifier))
+  {
+  case ieee_float_builtin::nearbyint:
+    return arity == 1 ? "nearbyint" : nullptr;
+  case ieee_float_builtin::remainder:
+    return arity == 2 ? "ieee_rem" : nullptr;
+  case ieee_float_builtin::fma:
+    return arity == 3 ? "ieee_fma" : nullptr;
+  case ieee_float_builtin::none:
+    return nullptr;
+  }
+
+  return nullptr;
 }
 
-static inline bool
-compare_unscore_builtin(const irep_idt &identifier, const std::string &name)
+/// The `abs` node lowers to `(x >= 0) ? x : -x`, which is ill-typed for
+/// anything else -- std::abs(complex) is why <complex> ships without it.
+bool clang_c_adjust::has_single_arithmetic_argument(
+  const side_effect_expr_function_callt &expr) const
 {
-  // compare a given identifier with a set of possible names, e.g,
-  //
-  // compare_unscore_builtin(identifier, "isnan")
-  //
-  // will compare identifier to:
-  // isnan
-  // __isnan
-  // __isnanf
-  // __isnanl
-  // __isnand
-  // __builtin_isnan
-  // __builtin_isnanf
-  // __builtin_isnanl
-  // __builtin_isnand
-  const std::string builtin_name = "__builtin_" + name;
-  const std::string underscore_name = "__" + name;
+  return expr.arguments().size() == 1 && is_number(expr.arguments()[0].type());
+}
 
-  return (identifier == name) ||
-         compare_float_suffix(identifier, builtin_name) ||
-         (identifier == builtin_name) ||
-         compare_float_suffix(identifier, underscore_name) ||
-         (identifier == underscore_name);
+/// True when lowering this call would throw away a definition the program
+/// supplies. Libc's own declarations are bodiless and the <cmath> overloads
+/// forward to their `__builtin_` spelling, so both still lower.
+bool clang_c_adjust::shadows_user_definition(
+  const irep_idt &identifier,
+  const exprt &f_op) const
+{
+  return builtin_shadows_user_definition(
+    context, identifier, to_symbol_expr(f_op).get_identifier());
+}
+
+static bool is_popcount_builtin(const irep_idt &identifier)
+{
+  static const std::unordered_set<std::string> names = {
+    "__popcnt16",
+    "__popcnt",
+    "__popcnt64",
+    "__builtin_popcount",
+    "__builtin_popcountl",
+    "__builtin_popcountll",
+    "__builtin_popcountg"};
+  return names.count(identifier.as_string()) != 0;
 }
 
 void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
@@ -1003,6 +1759,11 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
   if (f_op.is_symbol())
   {
     const irep_idt &identifier = to_symbol_expr(f_op).name();
+
+    // A definition the program supplies wins over every name-matched lowering
+    // below; see shadows_user_definition (#6904).
+    if (shadows_user_definition(identifier, f_op))
+      return;
 
     if (identifier == CPROVER_PREFIX "same_object")
     {
@@ -1098,14 +1859,14 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
 
       expr.swap(nan_expr);
     }
-    else if (
-      identifier == "abs" || identifier == "labs" || identifier == "imaxabs" ||
-      identifier == "llabs" || compare_float_suffix(identifier, "fabs") ||
-      compare_unscore_builtin(identifier, "fabs"))
+    else if (is_abs_builtin_name(identifier))
     {
-      exprt abs_expr("abs", expr.type());
-      abs_expr.operands() = expr.arguments();
-      expr.swap(abs_expr);
+      if (has_single_arithmetic_argument(expr))
+      {
+        exprt abs_expr("abs", expr.type());
+        abs_expr.operands() = expr.arguments();
+        expr.swap(abs_expr);
+      }
     }
     else if (compare_unscore_builtin(identifier, "isinf"))
     {
@@ -1125,11 +1886,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       sign_expr.operands() = expr.arguments();
       expr.swap(sign_expr);
     }
-    else if (
-      identifier == "__popcnt16" || identifier == "__popcnt" ||
-      identifier == "__popcnt64" || identifier == "__builtin_popcount" ||
-      identifier == "__builtin_popcountl" ||
-      identifier == "__builtin_popcountll")
+    else if (is_popcount_builtin(identifier))
     {
       exprt popcount_expr("popcount", int_type());
       popcount_expr.operands() = expr.arguments();
@@ -1211,15 +1968,9 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
 
       expr.swap(op);
     }
-    else if (compare_float_suffix(identifier, "nearbyint"))
+    else if (const char *node_id = float_lowering_id(identifier, expr))
     {
-      exprt new_expr("nearbyint", expr.type());
-      new_expr.operands() = expr.arguments();
-      expr.swap(new_expr);
-    }
-    else if (compare_float_suffix(identifier, "fma"))
-    {
-      exprt new_expr("ieee_fma", expr.type());
+      exprt new_expr(node_id, expr.type());
       new_expr.operands() = expr.arguments();
       expr.swap(new_expr);
     }
@@ -1277,8 +2028,11 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
     }
     else if (compare_float_suffix(identifier, "sqrt"))
     {
-      // Skip Python user-defined functions
-      if (!has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
+      // Skip Python user-defined functions. Under --fixedbv the call keeps
+      // the Babylonian body in libm/sqrt.c: ieee_sqrt needs a floatbv operand.
+      if (
+        !config.ansi_c.use_fixed_for_float &&
+        !has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
       {
         exprt new_expr("ieee_sqrt", expr.type());
         new_expr.operands() = expr.arguments();
@@ -1411,41 +2165,47 @@ void clang_c_adjust::adjust_expr_binary_boolean(exprt &expr)
   gen_typecast_bool(ns, expr.op1());
 }
 
-void clang_c_adjust::adjust_argc_argv(const symbolt &main_symbol)
+void declare_argc_argv(contextt &context, const symbolt &main_symbol)
 {
-  const code_typet::argumentst &arguments =
-    to_code_type(main_symbol.get_type()).arguments();
-
-  if (arguments.size() == 0)
+  // Both call sites match a *prefix* of `main`, so `main_loop(int, int)` and a
+  // bodyless `mainq(double, char **)` arrive here too, and neither has the
+  // entry point's shape. clang_c_main reads argc'/argv' only for `name ==
+  // "main"`, so narrowing to that loses nothing and stops this building a
+  // symbol out of another function's parameters.
+  if (main_symbol.name != "main")
     return;
+
+  // C11 5.1.2.2.1 fixes what is left: `int main(void)`, the two-argument form
+  // and the common `char **` third parameter. Clang rejects anything else
+  // before the frontend runs, so the pointer shape below is guaranteed.
+  const std::vector<type2tc> &arguments =
+    to_code_type(main_symbol.get_type2()).arguments;
 
   if (arguments.size() != 2 && arguments.size() != 3)
     return;
 
-  const exprt &op0 = arguments[0];
-  const exprt &op1 = arguments[1];
-
   symbolt argc_symbol;
   argc_symbol.name = "argc";
   argc_symbol.id = "argc'";
-  argc_symbol.set_type(op0.type());
+  argc_symbol.set_type(arguments[0]);
   argc_symbol.static_lifetime = true;
   argc_symbol.lvalue = true;
 
   symbolt *argc_new_symbol;
   context.move(argc_symbol, argc_new_symbol);
 
-  // need to add one to the size -- the array is terminated
-  // with NULL
-  exprt one_expr = from_integer(1, argc_new_symbol->get_type());
-
-  exprt size_expr("+", argc_new_symbol->get_type());
-  size_expr.copy_to_operands(symbol_expr(*argc_new_symbol), one_expr);
+  const type2tc &argc_type = argc_new_symbol->get_type2();
+  // The array is NULL-terminated, hence argc + 1 elements.
+  const expr2tc argv_size = add2tc(
+    argc_type,
+    symbol_expr2tc(*argc_new_symbol),
+    constant_int2tc(argc_type, BigInt(1)));
 
   symbolt argv_symbol;
   argv_symbol.name = "argv";
   argv_symbol.id = "argv'";
-  argv_symbol.set_type(array_typet(op1.type().subtype(), size_expr));
+  argv_symbol.set_type(
+    array_type2tc(to_pointer_type(arguments[1]).subtype, argv_size, false));
   argv_symbol.static_lifetime = true;
   argv_symbol.lvalue = true;
 
@@ -1454,12 +2214,10 @@ void clang_c_adjust::adjust_argc_argv(const symbolt &main_symbol)
 
   if (arguments.size() == 3)
   {
-    const exprt &op2 = arguments[2];
-
     symbolt envp_size_symbol;
     envp_size_symbol.name = "envp_size";
     envp_size_symbol.id = "envp_size'";
-    envp_size_symbol.set_type(op0.type()); // same type as argc!
+    envp_size_symbol.set_type(arguments[0]);
     envp_size_symbol.static_lifetime = true;
 
     symbolt *envp_new_size_symbol;
@@ -1468,11 +2226,11 @@ void clang_c_adjust::adjust_argc_argv(const symbolt &main_symbol)
     symbolt envp_symbol;
     envp_symbol.name = "envp";
     envp_symbol.id = "envp'";
-    envp_symbol.set_type(op2.type());
+    envp_symbol.set_type(array_type2tc(
+      to_pointer_type(arguments[2]).subtype,
+      symbol_expr2tc(*envp_new_size_symbol),
+      false));
     envp_symbol.static_lifetime = true;
-    exprt size_expr = symbol_expr(*envp_new_size_symbol);
-    envp_symbol.set_type(
-      array_typet(envp_symbol.get_type().subtype(), size_expr));
 
     symbolt *envp_new_symbol;
     context.move(envp_symbol, envp_new_symbol);
@@ -1482,6 +2240,16 @@ void clang_c_adjust::adjust_argc_argv(const symbolt &main_symbol)
 void clang_c_adjust::adjust_comma(exprt &expr)
 {
   adjust_operands(expr);
+
+  assert(expr.operands().size() == 2);
+
+  // Shape-2 probe: the same rewrite, run natively at this dispatch point
+  // instead of in the trailing IREP2 pass (scope-clang-c-irep2.md §57).
+  if (irep2_owns_arms)
+  {
+    adjust_comma_at_dispatch(expr, ns);
+    return;
+  }
 
   expr.type() = expr.op1().type();
 }

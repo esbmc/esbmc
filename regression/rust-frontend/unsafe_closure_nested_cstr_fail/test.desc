@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function .*\n\s+from_bytes_with_nul_unchecked: input was not nul-terminated$
+^VERIFICATION FAILED$

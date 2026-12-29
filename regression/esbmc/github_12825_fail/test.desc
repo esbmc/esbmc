@@ -1,0 +1,11 @@
+CORE
+main.c
+--multi-property
+^  FAILED .*  initial row$
+^  FAILED .*  conditional write$
+^  FAILED .*  other row$
+^  FAILED .*  nested row$
+^  FAILED .*  nested row, not written$
+^  FAILED .*  bool row$
+^  FAILED .*  unconstrained row$
+^VERIFICATION FAILED$

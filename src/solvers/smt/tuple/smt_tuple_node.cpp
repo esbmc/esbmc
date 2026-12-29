@@ -3,8 +3,9 @@
 #include <solvers/smt/tuple/smt_tuple_node_ast.h>
 #include <solvers/smt/tuple/smt_tuple_node.h>
 #include <sstream>
-#include <util/base_type.h>
-#include <util/c_types.h>
+#include <util/expr/base_type.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
+#include <util/lang/c_types.h>
 
 smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
 {
@@ -20,7 +21,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
 
   for (size_t i = 0; i < structdef->get_num_sub_exprs(); i++)
   {
-    smt_astt tmp = ctx->convert_ast(*structdef->get_sub_expr(i));
+    smt_astt tmp = ctx->ir_ieee_api->stored(*structdef->get_sub_expr(i));
     result->elements[i] = tmp;
   }
 
@@ -76,6 +77,62 @@ smt_astt smt_tuple_node_flattener::mk_tuple_array_symbol(const expr2tc &expr)
   return array_conv.mk_array_symbol(name, sort, subtype);
 }
 
+/** Reads an unbounded constant array of structs whose members are all
+ *  bit-vectors through one native solver array per member, each a chain of
+ *  stores over that member's values, so a read is one select per member.
+ *  Returns false, and does nothing, when the solver has no native arrays or a
+ *  member is not a bit-vector. */
+static bool read_through_member_arrays(
+  smt_tuple_node_flattener &flat,
+  smt_solver_baset *ctx,
+  array_convt &array_conv,
+  smt_astt array,
+  smt_astt *vals,
+  unsigned int sz,
+  smt_sortt subtype)
+{
+  if (
+    ctx->array_api == nullptr ||
+    dynamic_cast<array_convt *>(ctx->array_api) != nullptr ||
+    ctx->int_encoding || sz == 0)
+    return false;
+
+  size_t n = struct_union_members(subtype->get_tuple_type()).size();
+  for (size_t m = 0; m < n; m++)
+  {
+    smt_sortt ms = vals[0]->project(ctx, m)->sort;
+    if (ms->id != SMT_SORT_BV && ms->id != SMT_SORT_FIXEDBV)
+      return false;
+  }
+
+  size_t dom_width = array->sort->get_domain_width();
+  smt_sortt dom_sort = ctx->mk_int_bv_sort(dom_width);
+  std::vector<smt_astt> arrays;
+  for (size_t m = 0; m < n; m++)
+  {
+    smt_sortt ms = vals[0]->project(ctx, m)->sort;
+    smt_astt a = ctx->array_api->mk_array_symbol(
+      ctx->mk_fresh_name("tuple_array_member::"),
+      ctx->mk_array_sort(dom_sort, ms),
+      ms);
+    for (unsigned int i = 0; i < sz; i++)
+      a = ctx->mk_store(
+        a, ctx->mk_smt_bv(BigInt(i), dom_width), vals[i]->project(ctx, m));
+    arrays.push_back(a);
+  }
+
+  array_conv.set_initial_reader(
+    array, [&flat, ctx, subtype, arrays](const expr2tc &idx) -> smt_astt {
+      smt_astt real_idx = ctx->convert_ast(idx);
+      std::string name = ctx->mk_fresh_name("tuple_array_member_read::") + ".";
+      auto *res = new tuple_node_smt_ast(flat, ctx, subtype, name);
+      for (smt_astt a : arrays)
+        res->elements.push_back(ctx->mk_select(a, real_idx));
+      return res;
+    });
+  return true;
+}
+
 smt_astt smt_tuple_node_flattener::tuple_array_create(
   const type2tc &array_type,
   smt_astt *inputargs,
@@ -86,7 +143,6 @@ smt_astt smt_tuple_node_flattener::tuple_array_create(
   // either we have an array_of or a constant_array. Handle this by creating
   // a fresh tuple array symbol, then repeatedly updating it with tuples at each
   // index. Ignore infinite arrays, they're "not for you".
-  // XXX - probably more efficient to update each member array, but not now.
   smt_sortt sort = ctx->convert_sort(array_type);
   smt_sortt subtype = ctx->convert_sort(to_array_type(array_type).subtype);
 
@@ -115,6 +171,15 @@ smt_astt smt_tuple_node_flattener::tuple_array_create(
   const constant_int2t &thesize = to_constant_int2t(arr_type.array_size);
   unsigned int sz = thesize.value.to_uint64();
 
+  // Above the bounded-array cutoff, the array flattener re-executes each
+  // update at every index the array is read at, which is quadratic in the
+  // number of elements. Read through native member arrays instead if we can.
+  if (
+    is_unbounded_array(sort) &&
+    read_through_member_arrays(
+      *this, ctx, array_conv, newsym, inputargs, sz, subtype))
+    return newsym;
+
   // Repeatedly store operands into this.
   for (unsigned int i = 0; i < sz; i++)
   {
@@ -129,9 +194,10 @@ expr2tc smt_tuple_node_flattener::tuple_get(const type2tc &, smt_astt sym)
   return tuple_get_rec(to_tuple_node_ast(sym));
 }
 
+/* Unlike the symbol flattener, a tuple node is read from its AST, so a member
+ * of complex type in a counterexample needs no symbol name. */
 expr2tc smt_tuple_node_flattener::tuple_get(const expr2tc &expr)
 {
-  assert(is_symbol2t(expr) && "Non-symbol in smtlib expr get()");
   tuple_node_smt_astt a = to_tuple_node_ast(ctx->convert_ast(expr));
   return tuple_get_rec(a);
 }
@@ -165,16 +231,11 @@ expr2tc smt_tuple_node_flattener::tuple_get_rec(tuple_node_smt_astt tuple)
     {
       res = expr2tc(); // XXX currently unimplemented
     }
-    else if (is_bool_type(it))
-    {
-      res =
-        ctx->get_bool(tuple->elements[i]) ? gen_true_expr() : gen_false_expr();
-    }
-    else if (is_number_type(it) || is_union_type(it))
+    else if (is_bool_type(it) || is_number_type(it) || is_union_type(it))
     {
       res = ctx->get_by_ast(it, tuple->elements[i]);
     }
-    else if (is_array_type(it))
+    else if (is_array_type(it) || is_vector_type(it))
     {
       // this will eventually jump to get_array()
       res = ctx->get_by_ast(it, tuple->elements[i]);
@@ -222,8 +283,8 @@ smt_astt smt_tuple_node_flattener::tuple_array_of(
 {
   uint64_t elems = 1ULL << array_size;
   type2tc array_type = array_type2tc(init_val->type, gen_ulong(elems), false);
-  smt_sortt array_sort = new smt_sort(
-    SMT_SORT_ARRAY, array_type, array_size, ctx->convert_sort(init_val->type));
+  smt_sortt array_sort = own_sort(new smt_sort(
+    SMT_SORT_ARRAY, array_type, array_size, ctx->convert_sort(init_val->type)));
 
   return array_conv.convert_array_of_wsort(
     ctx->convert_ast(init_val), array_size, array_sort);
@@ -231,20 +292,7 @@ smt_astt smt_tuple_node_flattener::tuple_array_of(
 
 smt_sortt smt_tuple_node_flattener::mk_struct_sort(const type2tc &type)
 {
-  if (is_array_type(type))
-  {
-    const array_type2t &arrtype = to_array_type(type);
-    assert(
-      !is_array_type(arrtype.subtype) &&
-      "Arrays dimensions should be flattened by the time they reach tuple "
-      "interface");
-    unsigned int dom_width = array_domain_width_or_word_size(arrtype);
-
-    return new smt_sort(
-      SMT_SORT_ARRAY, type, dom_width, ctx->convert_sort(arrtype.subtype));
-  }
-
-  return new smt_sort(SMT_SORT_STRUCT, type);
+  return flattened_struct_sort(*ctx, type);
 }
 
 void smt_tuple_node_flattener::add_tuple_constraints_for_solving()
@@ -257,7 +305,25 @@ void smt_tuple_node_flattener::push_tuple_ctx()
   array_conv.push_array_ctx();
 }
 
+void smt_tuple_node_flattener::note_elements_populated(
+  tuple_node_smt_ast *tuple)
+{
+  populated_elements[ctx->ctx_level].push_back(tuple);
+}
+
 void smt_tuple_node_flattener::pop_tuple_ctx()
 {
+  // ctx_level has already been decremented, and smt_solver_baset::pop_ctx has
+  // already deleted every AST allocated at the level being discarded. The
+  // tuples registered here outlive it, so their element vectors now name
+  // destroyed ASTs; drop them and let make_free rebuild on demand.
+  auto it = populated_elements.find(ctx->ctx_level + 1);
+  if (it != populated_elements.end())
+  {
+    for (tuple_node_smt_ast *tuple : it->second)
+      tuple->elements.clear();
+    populated_elements.erase(it);
+  }
+
   array_conv.pop_array_ctx();
 }

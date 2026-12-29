@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: 0 < pointee_size
+^VERIFICATION FAILED$

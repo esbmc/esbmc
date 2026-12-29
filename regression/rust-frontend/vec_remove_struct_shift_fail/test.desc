@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc --max-k-step 8
+assertion failed: v\[i\]\.b == old
+^VERIFICATION FAILED$

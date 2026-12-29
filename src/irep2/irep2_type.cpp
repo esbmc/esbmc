@@ -1,16 +1,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <util/fixedbv.h>
-#include <util/i2string.h>
-#include <util/ieee_float.h>
+#include <util/arith/fixedbv.h>
+#include <util/base/i2string.h>
+#include <util/arith/ieee_float.h>
 #include <irep2/irep2_type.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_dispatch.h>
-#include <util/message.h>
+#include <util/message/message.h>
 #include <util/message/format.h>
-#include <util/migrate.h>
+#include <util/irep/migrate.h>
 
 /*************************** Base type2t definitions **************************/
 
@@ -44,11 +44,12 @@ void irep2_bad_type_cast(unsigned actual, unsigned expected, const char *target)
     (actual < type2t::end_type_id) ? type_names[actual] : "<out-of-range>";
   const char *expected_name =
     (expected < type2t::end_type_id) ? type_names[expected] : "<out-of-range>";
-  throw irep2_cast_error(fmt::format(
-    "irep2: to_{}_type() called on type whose type_id is {} (target {})",
-    expected_name,
-    actual_name,
-    target));
+  throw irep2_cast_error(
+    fmt::format(
+      "irep2: to_{}_type() called on type whose type_id is {} (target {})",
+      expected_name,
+      actual_name,
+      target));
 }
 
 // Family accessors (struct_union_member_names, array_or_vector_subtype, ...)
@@ -61,10 +62,11 @@ void irep2_bad_family_cast(unsigned actual, const char *accessor)
 {
   const char *actual_name =
     (actual < type2t::end_type_id) ? type_names[actual] : "<out-of-range>";
-  throw irep2_cast_error(fmt::format(
-    "irep2: {}() called on incompatible type (type_id = {})",
-    accessor,
-    actual_name));
+  throw irep2_cast_error(
+    fmt::format(
+      "irep2: {}() called on incompatible type (type_id = {})",
+      accessor,
+      actual_name));
 }
 
 type2t::type2t(type_ids id) : type_id(id), crc_val(0)
@@ -136,7 +138,8 @@ unsigned int array_type2t::get_width() const
   if (array_size->expr_id != expr2t::constant_int_id)
     throw dyn_sized_array_excp(array_size);
 
-  // Otherwise, we can multiply the size of the subtype by the number of elements.
+  // Otherwise, we can multiply the size of the subtype by the number of
+  // elements.
   unsigned int sub_width = subtype->get_width();
 
   const expr2t *elem_size = array_size.get();
@@ -384,7 +387,7 @@ std::string array_type2t::field_names[esbmct::num_type_fields] =
 std::string vector_type2t::field_names[esbmct::num_type_fields] =
   {"subtype", "array_size", "size_is_infinite", "", ""};
 std::string pointer_type2t::field_names[esbmct::num_type_fields] =
-  {"subtype", "provenance", "", "", ""};
+  {"subtype", "provenance", "ref_kind", "", ""};
 std::string fixedbv_type2t::field_names[esbmct::num_type_fields] =
   {"width", "integer_bits", "", "", ""};
 std::string floatbv_type2t::field_names[esbmct::num_type_fields] =
@@ -425,9 +428,9 @@ std::vector<type2tc> &struct_union_members(type2tc &t)
   }
 }
 
-std::vector<irep_idt> struct_union_member_names(const type2tc &t)
+static const std::vector<irep_idt> &member_names_of(const type2tc &t)
 {
-  static const irep_idt real_id("real"), imag_id("imag");
+  static const std::vector<irep_idt> complex_names{"real", "imag"};
   switch (t->type_id)
   {
   case type2t::struct_id:
@@ -435,10 +438,15 @@ std::vector<irep_idt> struct_union_member_names(const type2tc &t)
   case type2t::union_id:
     return to_union_type(t).member_names;
   case type2t::complex_id:
-    return {real_id, imag_id};
+    return complex_names;
   default:
     irep2_bad_family_cast(t->type_id, "struct_union_member_names");
   }
+}
+
+std::vector<irep_idt> struct_union_member_names(const type2tc &t)
+{
+  return member_names_of(t);
 }
 
 irep_idt struct_union_name(const type2tc &t)
@@ -472,10 +480,20 @@ bool struct_union_packed(const type2tc &t)
   }
 }
 
+type2tc struct_layout(const type2tc &t)
+{
+  if (is_struct_type(t))
+    return t;
+  assert(is_complex_type(t));
+  const std::vector<irep_idt> &names = member_names_of(t);
+  return struct_type2tc(
+    struct_union_members(t), names, names, struct_union_name(t));
+}
+
 std::optional<unsigned int>
 struct_union_get_component_number(const type2tc &t, const irep_idt &comp)
 {
-  const std::vector<irep_idt> names = struct_union_member_names(t);
+  const std::vector<irep_idt> &names = member_names_of(t);
   unsigned int i = 0, count = 0, pos = 0;
   for (const irep_idt &it : names)
   {

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: unsafe \{ slot\.assume_init\(\) \} == 1$
+^VERIFICATION FAILED$

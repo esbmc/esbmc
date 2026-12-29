@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 5 --no-unwinding-assertions
+^VERIFICATION FAILED$
+string_view::front on an empty view

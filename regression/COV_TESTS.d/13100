@@ -1,0 +1,5 @@
+regression/esbmc/github_13100_fail
+regression/esbmc/github_13100_kinduction_fail
+regression/esbmc/github_13100_later_claim_fail
+regression/esbmc/github_13100_statement_fail
+regression/esbmc/multi_property_incremental_check_in_skipped_assert_fail

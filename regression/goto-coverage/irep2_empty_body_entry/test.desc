@@ -1,0 +1,6 @@
+CORE
+main.c
+--branch-function-coverage
+^Function Entry Points & Branches : 2$
+^Reached : 2$
+^COVERAGE ANALYSIS COMPLETE$

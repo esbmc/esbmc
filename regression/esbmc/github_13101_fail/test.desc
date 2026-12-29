@@ -1,0 +1,7 @@
+CORE
+main.c
+--multi-property
+^  FAILED  .*assertion i < 4$
+^  PASSED  .*assertion i < 4$
+^\*\* 1 of 2 properties failed, 1 passed$
+^VERIFICATION FAILED$

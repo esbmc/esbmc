@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+^Violated property:\n\s+file .*main\.rs line 7 function rust::main\n\s+assertion failed: s == s$

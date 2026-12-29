@@ -1,0 +1,8 @@
+properties:
+  # F_TRIG's memory starts false (MATIEC lib/edge_detection.txt), so with Btn
+  # false on the first scan Q is true there, while a falling contact, whose
+  # previous sample starts false, does not fire (#7483).
+  - id: P1
+    kind: invariant
+    expression: "!Pulse || Edge"
+    description: "The F_TRIG fires only when the falling contact does"

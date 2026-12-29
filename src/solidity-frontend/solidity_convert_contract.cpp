@@ -8,15 +8,15 @@
 /// the contract-scoped conversion context.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/mp_arith.h>
-#include <util/std_expr.h>
-#include <util/message.h>
+#include <util/lang/c_typecast.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_expr.h>
+#include <util/message/message.h>
 #include <fstream>
 
 /*
@@ -107,7 +107,8 @@ void solidity_convertert::add_static_contract_instance(const std::string c_name)
   if (context.find_symbol(ctor_id) == nullptr)
   {
     // this means that contract, including ctor, has not been parse yet
-    // this will lead to issue in the following process, particuarly this_pointer
+    // this will lead to issue in the following process, particuarly
+    // this_pointer
     const auto &json = find_constructor_ref(c_name);
     if (json.empty())
     {
@@ -134,6 +135,11 @@ void solidity_convertert::add_static_contract_instance(const std::string c_name)
       current_baseContractName = old;
     }
   }
+
+  // Only a derived contract can run a constructor that takes a mapping: such a
+  // contract is abstract, and there is no mapping to pass here.
+  if (passes_mapping(find_constructor_ref(c_name), passes_mapping_arrays))
+    return;
 
   exprt ctor;
   if (get_new_object_ctor_call(c_name, empty_json, true, ctor))
@@ -179,7 +185,7 @@ void solidity_convertert::get_inherit_ctor_definition(
   code_typet ft;
   typet tmp_rtn_type("constructor");
   ft.return_type() = tmp_rtn_type;
-  ft.set("#member_name", prefix + c_name);
+  ft.member_name(prefix + c_name);
   ft.set("#inlined", true);
   symbolt fs;
   locationt l;
@@ -240,7 +246,7 @@ void solidity_convertert::get_inherit_ctor_definition(
   param.cmt_identifier(aid);
   param.location() = l;
   ft.arguments().push_back(param);
-  add_sym.set_type(ft);
+  add_sym.set_type(migrate_type(ft));
 
   // body
   exprt func_body = code_blockt();
@@ -468,7 +474,7 @@ bool solidity_convertert::get_high_level_call_wrapper(
     locationt());
   symbolt &added_old_sender = *move_symbol_to_context(old_sender);
   code_declt old_sender_decl(symbol_expr(added_old_sender));
-  added_old_sender.set_value(msg_sender);
+  added_old_sender.set_value(migrate_expr(msg_sender));
   old_sender_decl.operands().push_back(msg_sender);
   front_block.move_to_operands(old_sender_decl);
 
@@ -525,16 +531,17 @@ nlohmann::json solidity_convertert::reorder_arguments(
   std::vector<std::string> param_order;
   const auto &decl_ref =
     find_decl_ref(callee_expr_json["referencedDeclaration"]);
-  // check if the function has parameters and store the order
-  if (
-    decl_ref.contains("parameters") &&
-    decl_ref["parameters"].contains("parameters"))
+  // store the order of the function's parameters or of the struct's members
+  const nlohmann::json empty_list = nlohmann::json::array();
+  const nlohmann::json &params =
+    decl_ref.contains("members") ? decl_ref["members"]
+    : decl_ref.contains("parameters")
+      ? decl_ref["parameters"].value("parameters", empty_list)
+      : empty_list;
+  for (const auto &param : params)
   {
-    for (const auto &param : decl_ref["parameters"]["parameters"])
-    {
-      if (param.contains("name"))
-        param_order.push_back(param["name"]);
-    }
+    if (param.contains("name"))
+      param_order.push_back(param["name"]);
   }
   // reorder the arguments based on the parameter order
   nlohmann::json ordered_args = nlohmann::json::array();
@@ -551,11 +558,11 @@ nlohmann::json solidity_convertert::reorder_arguments(
 
 /*
   perform multi-transaction verification
-  the idea is to verify the assertions that must be held 
+  the idea is to verify the assertions that must be held
   in any function calling order.
   convert the verifying contract to a "sol_main" function, e.g.
 
-  Contract Base             
+  Contract Base
   {
       constrcutor(){}
       function A(){}
@@ -574,9 +581,12 @@ nlohmann::json solidity_convertert::reorder_arguments(
     }
   }
 
-  Additionally, we need to handle the inheritance. Theoretically, we need to merge (i.e. create a copy) the public and internal state variables and functions inside Base contracts into the Derive contract. However, in practice we do not need to do so. Instead, we 
-    - call the constructors based on the linearizedBaseList 
-    - add the inherited public function call to the if-body 
+  Additionally, we need to handle the inheritance. Theoretically, we need to
+  merge (i.e. create a copy) the public and internal state variables and
+  functions inside Base contracts into the Derive contract. However, in practice
+  we do not need to do so. Instead, we
+    - call the constructors based on the linearizedBaseList
+    - add the inherited public function call to the if-body
 
 */
 bool solidity_convertert::multi_transaction_verification(
@@ -652,7 +662,7 @@ bool solidity_convertert::multi_transaction_verification(
   // no params
   main_type.make_ellipsis();
 
-  main_sym.set_type(main_type);
+  main_sym.set_type(migrate_type(main_type));
   main_sym.set_value(func_body);
 
   // set "_ESBMC_Main_X" as the main function
@@ -663,8 +673,8 @@ bool solidity_convertert::multi_transaction_verification(
 }
 
 /*
-  This function perform multi-transaction verification on each contract in isolation.
-  To do so, we construct nondetered switch_case;
+  This function perform multi-transaction verification on each contract in
+  isolation. To do so, we construct nondetered switch_case;
 */
 // Shared: call multi_transaction_verification for each contract and collect
 // the resulting _ESBMC_Main_X entry function symbols.
@@ -732,7 +742,7 @@ bool solidity_convertert::register_harness_main(
 
   symbolt &added_symbol = *context.move_symbol_to_context(new_symbol);
   main_type.make_ellipsis();
-  added_symbol.set_type(main_type);
+  added_symbol.set_type(migrate_type(main_type));
   added_symbol.set_value(func_body);
   config.main = sol_name;
   return false;

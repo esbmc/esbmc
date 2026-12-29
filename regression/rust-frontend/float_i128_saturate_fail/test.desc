@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: 1e40f64 as i128 == i128::MAX - 1
+^VERIFICATION FAILED$

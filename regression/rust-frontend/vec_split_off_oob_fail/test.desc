@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  `at` split index \(is \{\}\) should be <= len \(is \{\}\)$
+^VERIFICATION FAILED$

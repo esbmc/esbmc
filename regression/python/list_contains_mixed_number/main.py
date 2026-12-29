@@ -1,0 +1,5 @@
+assert 1.0 in [0, 1, 2]
+assert 1 in [1.0]
+assert True in [1]
+assert 2.5 not in [0, 1, 2]
+assert 3 not in [1.5, 2.0]

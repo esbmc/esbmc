@@ -3,11 +3,11 @@
 
 #include <map>
 #include <set>
-#include <util/c_qualifiers.h>
-#include <util/expr.h>
-#include <util/namespace.h>
-#include <util/std_code.h>
-#include <util/c_expr2string.h>
+#include <util/lang/c_qualifiers.h>
+#include <util/irep/expr.h>
+#include <util/symtab/namespace.h>
+#include <util/irep/std_code.h>
+#include <util/lang/c_expr2string.h>
 
 std::string expr2c(const exprt &expr, const namespacet &ns, unsigned flags = 0);
 std::string type2c(const typet &type, const namespacet &ns, unsigned flags = 0);
@@ -31,7 +31,6 @@ public:
   // Some static methods that we should probably redesign in the future
   static std::string get_name_shorthand(std::string fullname);
   static bool is_padding(std::string tag);
-  static bool is_anonymous_member(std::string tag);
   static bool is_typedef_struct_union(std::string tag);
 
 protected:

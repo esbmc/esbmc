@@ -3,24 +3,39 @@ title: Config
 weight: 3
 ---
 
-ESBMC supports specifying options through TOML-formatted config files. To use a
-config file, export an environment variable:
+ESBMC can read options from a TOML config file. Name the file in the
+`ESBMC_CONFIG_FILE` environment variable:
 
 ```sh
 export ESBMC_CONFIG_FILE="path/to/config.toml"
 ```
 
-If no environment file is specified, then the default locations will be checked:
+When the variable is not set, ESBMC reads the file at the default location, if
+it exists:
 
 - Windows: `%userprofile%\esbmc.toml`
 - UNIX: `~/.config/esbmc.toml`
 
-If nothing is found, then nothing is loaded. If you set the environment variable
-to the empty string, then it disables the entire config file loading process.
+If `ESBMC_CONFIG_FILE` names a file that does not exist, ESBMC stops with
+`ERROR: Config: File not found: PATH`. Setting it to the empty string turns
+config files off, including the default location.
 
 ```sh
 export ESBMC_CONFIG_FILE=""
 ```
+
+Each key is the long name of a command-line option without the leading `--`.
+Options that take a value take a TOML string or integer (`unwind = 3`,
+`witness-output = "w"`); flags take `true` or `false`, and `false` is the same
+as leaving the key out. A string for a flag, or a boolean for an option that
+takes a value, stops ESBMC with an error. A key that names no option is ignored
+without a warning, so check the `[CONFIG] loaded KEY = VALUE` lines ESBMC prints
+for every key it read.
+
+Options given on the command line override the config file, and the config file
+overrides the `ESBMC_OPTS` environment variable. For example, with
+`unwind = 3` in the config file, `esbmc file.c --unwind 5` unwinds 5 times, and
+`ESBMC_OPTS="--unwind 7"` is ignored.
 
 {{< details title="Example Config File" closed="true" >}}
 

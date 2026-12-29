@@ -1,13 +1,37 @@
 #ifndef UTIL_IREP2_UTILS_H_
 #define UTIL_IREP2_UTILS_H_
 
-#include <util/c_types.h>
+#include <util/lang/c_types.h>
 
 #include <irep2/irep2_expr.h>
-#include <util/migrate.h>
-#include <util/message.h>
+#include <irep2/simplification_check.h>
+#include <util/irep/migrate.h>
+#include <util/message/message.h>
 
 std::string indent_str_irep2(unsigned int indent);
+
+// Parameter names are not part of a function's type (C++ [dcl.fct]p5, C11
+// 6.7.6.3p15), but irep2 type equality compares argument_names too. An
+// out-of-line virtual definition gives its parameters fresh symbol ids, so the
+// vtable slot and the function symbol end up with code types that differ in
+// nothing else -- enough for the virtual call to lose its target (#6749).
+inline bool same_function_pointer_ignoring_argument_names(
+  const type2tc &a,
+  const type2tc &b)
+{
+  if (!is_pointer_type(a) || !is_pointer_type(b))
+    return false;
+
+  const type2tc &sub_a = to_pointer_type(a).subtype;
+  const type2tc &sub_b = to_pointer_type(b).subtype;
+  if (!is_code_type(sub_a) || !is_code_type(sub_b))
+    return false;
+
+  const code_type2t &ca = to_code_type(sub_a);
+  const code_type2t &cb = to_code_type(sub_b);
+  return ca.arguments == cb.arguments && ca.ret_type == cb.ret_type &&
+         ca.ellipsis == cb.ellipsis;
+}
 
 /** Test whether type is an integer. */
 inline bool is_bv_type(const type2tc &t)
@@ -60,6 +84,13 @@ inline bool is_scalar_type(const expr2tc &e)
   return is_scalar_type(e->type);
 }
 
+/** Test whether type is a union with no members, whose gen_zero constant has
+ * no initialiser (#7468). */
+inline bool is_empty_union(const type2tc &t)
+{
+  return is_union_type(t) && to_union_type(t).members.empty();
+}
+
 inline bool is_multi_dimensional_array(const type2tc &t)
 {
   if (is_array_type(t))
@@ -77,6 +108,18 @@ inline bool is_multi_dimensional_array(const expr2tc &e)
 // fields (subtype, array_size, size_is_infinite). Callers that have a
 // type which they know is one of those two but don't care which use
 // these helpers to skip the per-kind switch.
+// Whether a type is indexed like an array: its elements sit at consecutive
+// element-sized offsets, which is all the code below an index2t needs to know.
+inline bool is_array_or_vector_type(const type2tc &t)
+{
+  return is_array_type(t) || is_vector_type(t);
+}
+
+inline bool is_array_or_vector_type(const expr2tc &e)
+{
+  return is_array_or_vector_type(e->type);
+}
+
 inline const type2tc &array_or_vector_subtype(const type2tc &t)
 {
   if (is_array_type(t))
@@ -103,6 +146,17 @@ inline bool array_or_vector_size_is_infinite(const type2tc &t)
     return to_vector_type(t).size_is_infinite;
   irep2_bad_family_cast(t->type_id, "array_or_vector_size_is_infinite");
 }
+
+/// A C++ reference: IREP2 spells one as a pointer carrying a reference kind.
+inline bool is_reference_type(const type2tc &type)
+{
+  return is_pointer_type(type) &&
+         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
+}
+
+/// False for an array of infinite, non-constant or zero size: a flexible,
+/// zero-length or variable-length array member stays in its struct.
+bool layable(const type2tc &t);
 
 inline bool is_byte_type(const type2tc &t)
 {
@@ -153,6 +207,17 @@ inline bool is_structure_type(const expr2tc &e)
   return is_structure_type(e->type);
 }
 
+/** Whether struct_layout() gives this type a struct's members. */
+inline bool has_struct_layout(const type2tc &t)
+{
+  return is_struct_type(t) || is_complex_type(t);
+}
+
+inline bool has_struct_layout(const expr2tc &e)
+{
+  return has_struct_layout(e->type);
+}
+
 inline bool is_arith_expr(const expr2tc &expr)
 {
   return expr->expr_id == expr2t::neg_id || expr->expr_id == expr2t::abs_id ||
@@ -200,7 +265,7 @@ inline bool is_true(const expr2tc &expr)
  *  then whether it's false-valued. If these are both true, return true,
  *  otherwise return false.
  *  @param expr Expression to check for false value.
- *  @return Whether or not expr is true-valued.
+ *  @return Whether or not expr is false-valued.
  */
 inline bool is_false(const expr2tc &expr)
 {
@@ -267,6 +332,9 @@ inline bool simplify(expr2tc &expr)
   expr2tc tmp = expr->simplify();
   if (!is_nil_expr(tmp))
   {
+    // No verify_rewrite() here: simplify() now checks each rewrite where it is
+    // made, so a whole-expression claim would restate what is already proved,
+    // in the widest and most decline-prone query of the run (esbmc/esbmc#7260).
     expr = tmp;
     return true;
   }
@@ -297,6 +365,32 @@ expr2tc disjunction(std::vector<expr2tc> cs);
  *  / migration boundaries to seed unspecified inputs. */
 expr2tc gen_nondet(const type2tc &type);
 
+inline bool is_symbol_named(const expr2tc &e, const irep_idt &id)
+{
+  return is_symbol2t(e) && to_symbol2t(e).thename == id;
+}
+
+/// Whether \p e denotes a place whose address can be taken. Dereference
+/// lowering can turn a member read through an untyped allocation into a value
+/// rebuilt from bytes, and that has no address.
+inline bool is_lvalue(const expr2tc &e)
+{
+  return is_symbol2t(e) || is_member2t(e) || is_index2t(e) ||
+         is_dereference2t(e);
+}
+
+/// Whether the symbol named @p id occurs in @p e.
+bool mentions_symbol(const expr2tc &e, const irep_idt &id);
+
+/// Whether @p e contains a sideeffect2t.
+bool contains_sideeffect(const expr2tc &e);
+
+/// Whether @p e contains a forall2t or exists2t.
+bool has_quantifier(const expr2tc &e);
+
+/// Whether @p e contains a dereference2t.
+bool has_dereference(const expr2tc &e);
+
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
  *  pointer (NULL), struct (zero-of-each-member) and union (zero-of-
@@ -307,23 +401,50 @@ expr2tc gen_nondet(const type2tc &type);
  *  Useful when downstream consumers prefer the run-length form. */
 expr2tc gen_zero(const type2tc &type, bool array_as_array_of = false);
 
+/** Whether @p e is a table of addresses: a constant array, an array of one
+ *  value or a `with` chain over either, whose elements are null or
+ *  `(uintptr_t)&symbol`. With @p field, @p e is an array of struct literals
+ *  and the table is their member number @p field. */
+bool is_address_table(
+  const expr2tc &e,
+  std::optional<unsigned> field = std::nullopt);
+
+/** @p table, an address table, with its elements cast to @p pointer_type, or
+ *  nil. A pointer cast of a read of it is the same read of this table, so no
+ *  integer-to-pointer chain is needed (plan section 16, Q6). */
+expr2tc address_table_as_pointers(
+  const type2tc &pointer_type,
+  const expr2tc &table,
+  std::optional<unsigned> field = std::nullopt);
+
+/** The `t[i]` of @p e, either `t[i]` or `t[i].m`, with @p field set to the
+ *  number of `m` in the struct elements of `t` for the second form. Null when
+ *  @p e has neither shape. */
+const index2t *
+address_table_index_read(const expr2tc &e, std::optional<unsigned> &field);
+
+/** @p e, a read of an address table, as the same read of the table of
+ *  pointers, or nil. */
+expr2tc
+address_table_read_as_pointers(const type2tc &pointer_type, const expr2tc &e);
+
 /** Build the canonical one value of @p type. Defined for bool, BV
  *  (any width), fixedbv, floatbv. Aborts on aggregate types — "one"
  *  isn't meaningful for structs/arrays/unions. */
 expr2tc gen_one(const type2tc &type);
 
 /**
-   * @brief Distribute the functor `func` over op1 and op2
-   * at least one of those must be a vector
-   * 
-   * Here, if one of the operands is `nil` then func must
-   * support an operation between the vector subtype and nil
-   *
-   * @param func the functor operation e.g add, sub, mul
-   * @param op1 the first operand
-   * @param op2 the second operand
-   * @return expr2tc with the resulting vector
-   */
+ * @brief Distribute the functor `func` over op1 and op2
+ * at least one of those must be a vector
+ *
+ * Here, if one of the operands is `nil` then func must
+ * support an operation between the vector subtype and nil
+ *
+ * @param func the functor operation e.g add, sub, mul
+ * @param op1 the first operand
+ * @param op2 the second operand
+ * @return expr2tc with the resulting vector
+ */
 template <typename Func>
 inline expr2tc
 distribute_vector_operation(Func func, const expr2tc &op1, const expr2tc &op2)
@@ -358,9 +479,9 @@ distribute_vector_operation(Func func, const expr2tc &op1, const expr2tc &op2)
     return constant_vector2tc(op1->type, std::move(members));
   }
   /*
-   * If only one of the operator is a vector, then the result
+   * If only one of the operators is a constant vector, then the result
    * would extract each value of the vector and apply the value to
-   * the other operator
+   * the other operator, or to its matching lane when that is a vector
    *
    * Example:
    *
@@ -379,17 +500,26 @@ distribute_vector_operation(Func func, const expr2tc &op1, const expr2tc &op2)
     expr2tc c = !is_op1_vec ? op1 : op2;
     expr2tc v = is_op1_vec ? op1 : op2;
     std::vector<expr2tc> members = to_constant_vector2t(v).datatype_members;
-    for (auto &datatype_member : members)
+    for (size_t i = 0; i < members.size(); i++)
     {
-      auto &op = datatype_member;
-      auto e1 = is_op1_vec ? op : c;
-      auto e2 = is_op1_vec ? c : op;
+      auto &op = members[i];
+      // A non-constant vector operand contributes its own lane, not itself.
+      expr2tc lane = c;
+      if (is_vector_type(c))
+        lane = index2tc(
+          to_vector_type(c->type).subtype,
+          c,
+          constant_int2tc(get_uint32_type(), BigInt(i)));
+      auto e1 = is_op1_vec ? op : lane;
+      auto e2 = is_op1_vec ? lane : op;
       auto new_op = func(op->type, e1, e2);
       // do_simplify() returns nil when no per-op peephole fires. Don't
       // store nil into the member slot — keep new_op so the lane
       // expression survives unsimplified for the SMT layer.
       auto folded = new_op->do_simplify();
-      datatype_member = is_nil_expr(folded) ? new_op : folded;
+      if (!is_nil_expr(folded))
+        simplification_check::verify_rewrite(new_op, folded);
+      op = is_nil_expr(folded) ? new_op : folded;
     }
     return constant_vector2tc(v->type, std::move(members));
   }
@@ -426,5 +556,64 @@ expr2tc make_cmp_value(const type2tc &t, int v);
 void get_symbols(
   const expr2tc &expr,
   std::unordered_set<expr2tc, irep2_hash> &symbols);
+
+/// Add to @p out the symbol under every member, index and cast an address_of
+/// in @p expr takes the address of.
+void get_address_taken(
+  const expr2tc &expr,
+  std::unordered_set<irep_idt, irep_id_hash> &out);
+
+/// The array or struct that the element or field @p e is part of, or @p e
+/// itself when it is neither. Stops at a dereference or a cast.
+expr2tc whole_object(expr2tc e);
+
+/// The symbol under the members, indices and casts of @p e, or nil if
+/// something else, e.g. a dereference, is under them.
+expr2tc root_symbol(const expr2tc &e);
+
+/// @p e without the typecasts around it.
+expr2tc strip_typecasts(const expr2tc &e);
+
+/** Brings a shift count to the width of the shifted value, as SMT requires. A
+ *  wider count is saturated rather than truncated, so x << 2^32 does not become
+ *  x << 0: shifting by the width already gives the result of any larger
+ *  count. */
+expr2tc shift_count(const expr2tc &value, const expr2tc &count);
+
+/// Add to @p out the name of every symbol in @p e.
+template <class Set>
+void collect_symbol_names(const expr2tc &e, Set &out)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+  {
+    out.insert(to_symbol2t(e).thename);
+    return;
+  }
+  e->foreach_operand(
+    [&out](const expr2tc &op) { collect_symbol_names(op, out); });
+}
+
+/** Insert a zero operand at each reserved padding-member position so a struct
+ *  literal's operand list matches its type's component list, exactly as
+ *  clang_c_adjust::adjust_struct's insertion loop does. IREP2 carries no
+ *  is_padding flag, so the member name is the signal (util/irep/pad_names.h).
+ *  Idempotent: returns @p ops unchanged when already padded. */
+std::vector<expr2tc>
+pad_struct_operands(const struct_type2t &st, std::vector<expr2tc> ops);
+
+/** Base name of the variable a forall2t/exists2t binds, or an empty id when
+ *  @p binder holds no symbol at all. Strips typecasts, then the address_of
+ *  the solver expects around a binder that names a variable directly.
+ *
+ *  A binder of any other shape yields the name of whatever symbol it does
+ *  hold: `void *q = &i; __ESBMC_forall(q, ...)` binds `i` but reads as `q`.
+ *  Callers that must not confuse the two want the strict form below. */
+irep_idt quantifier_bound_name(const expr2tc &binder);
+
+/** As quantifier_bound_name, but empty unless @p binder is (a typecast of)
+ *  address_of(symbol), i.e. unless it names the bound variable directly. */
+irep_idt quantifier_direct_bound_name(const expr2tc &binder);
 
 #endif /* UTIL_IREP2_UTILS_H_ */

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  Out of bounds access$
+^VERIFICATION FAILED$

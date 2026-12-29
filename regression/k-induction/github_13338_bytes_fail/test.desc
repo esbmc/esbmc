@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 10
+FAILED .*q is not at the freed address$
+^VERIFICATION FAILED$

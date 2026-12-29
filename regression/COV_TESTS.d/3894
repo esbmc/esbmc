@@ -1,0 +1,4 @@
+regression/esbmc-cpp/inheritance/github_3894_vbase_shared_write
+regression/esbmc-cpp/inheritance/github_7025_vbase_nested_in_base
+regression/esbmc-cpp/inheritance/github_7025_vbase_shared_diamond
+regression/esbmc-cpp/inheritance/vbase_diamond_member_offsets

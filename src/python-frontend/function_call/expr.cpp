@@ -1,38 +1,51 @@
+#include <python-frontend/model_path.h>
 #include <python-frontend/function_call/expr.h>
-#include <python-frontend/cmath_lowering_policy.h>
-#include <python-frontend/complex_handler.h>
-#include <python-frontend/complex_handler_utils.h>
+#include <python-frontend/math/bounded_math.h>
+#include <python-frontend/math/cmath_lowering_policy.h>
+#include <python-frontend/math/complex_handler.h>
+#include <python-frontend/math/complex_handler_utils.h>
 #include <python-frontend/json_utils.h>
-#include <python-frontend/math_guard_utils.h>
-#include <python-frontend/python_exception_handler.h>
-#include <python-frontend/python_list.h>
-#include <python-frontend/python_set.h>
+#include <python-frontend/lambda/python_lambda.h>
+#include <python-frontend/math/math_guard_utils.h>
+#include <python-frontend/math/python_int_overflow.h>
+#include <python-frontend/math/python_math.h>
+#include <python-frontend/numpy/numpy_reducer_shared.h>
+#include <python-frontend/numpy/numpy_call_expr.h>
+#include <python-frontend/numpy/numpy_dtype.h>
+#include <util/base/host_rounding_mode.h>
+#include <python-frontend/exception/python_exception_handler.h>
+#include <python-frontend/python-list/python_list.h>
+#include <python-frontend/set/python_set.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/symbol_id.h>
-#include <python-frontend/tuple_handler.h>
-#include <python-frontend/type_handler.h>
-#include <python-frontend/type_utils.h>
+#include <python-frontend/tuple/tuple_handler.h>
+#include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
-#include <util/arith_tools.h>
-#include <util/base_type.h>
-#include <util/c_typecast.h>
-#include <util/expr_util.h>
-#include <util/ieee_float.h>
-#include <util/message.h>
-#include <util/python_types.h>
-#include <util/std_expr.h>
-#include <util/c_sizeof.h>
-#include <util/string_constant.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/expr/base_type.h>
+#include <util/lang/c_typecast.h>
+#include <util/expr/expr_util.h>
+#include <util/arith/ieee_float.h>
+#include <util/message/message.h>
+#include <util/lang/python_types.h>
+#include <util/irep/std_expr.h>
+#include <util/lang/c_sizeof.h>
+#include <util/expr/string_constant.h>
 #include <irep2/irep2_utils.h>
-#include <util/migrate.h>
+#include <util/irep/migrate.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <boost/algorithm/string/predicate.hpp>
+#include <deque>
+#include <numeric>
 #include <optional>
-#include <python-frontend/python_consteval.h>
+#include <python-frontend/consteval/python_consteval.h>
 #include <regex>
 #include <stdexcept>
 #include <unordered_set>
@@ -42,8 +55,6 @@ using namespace python_expr;
 
 namespace
 {
-// Constants for UTF-8 encoding
-
 // Constants for symbol parsing
 constexpr const char *CLASS_MARKER = "@C@";
 constexpr const char *FUNCTION_MARKER = "@F@";
@@ -58,6 +69,42 @@ std::string node_type_of(const nlohmann::json &node)
     throw std::runtime_error("Missing or invalid _type field in AST node");
   }
   return node["_type"].get<std::string>();
+}
+
+/// \p class_node's own declaration of \p method, or a null pointer when the
+/// class body does not declare it.
+const nlohmann::json *
+find_method_def(const nlohmann::json &class_node, const std::string &method)
+{
+  if (method.empty() || class_node.empty() || !class_node.contains("body"))
+    return nullptr;
+
+  for (const auto &member : class_node["body"])
+    if (node_type_of(member) == "FunctionDef" && member["name"] == method)
+      return &member;
+  return nullptr;
+}
+
+/// An explicit `Base.__init__(self, ...)` call invokes the named base class's
+/// constructor with self passed explicitly; it is not an object construction.
+/// Letting it fall through to the ClassMethod classification allocates no fresh
+/// self object -- the builder resolves it to the class's renamed constructor
+/// (@C@Base@F@Base) and the explicit self is the receiver. Classified as a
+/// Constructor it would instead write to a throwaway $ctor_self$ temp.
+bool is_explicit_class_init(
+  const nlohmann::json &func_node,
+  const nlohmann::json &ast)
+{
+  if (
+    !func_node.contains("_type") || func_node["_type"] != "Attribute" ||
+    !func_node.contains("attr") || func_node["attr"] != "__init__" ||
+    !func_node.contains("value") || !func_node["value"].is_object())
+    return false;
+
+  const nlohmann::json &value = func_node["value"];
+  return value.contains("_type") && value["_type"] == "Name" &&
+         value.contains("id") &&
+         json_utils::is_class(value["id"].get<std::string>(), ast);
 }
 
 } // namespace
@@ -77,6 +124,7 @@ function_call_expr::function_call_expr(
     type_handler_(converter.get_type_handler()),
     function_type_(FunctionType::FreeFunction)
 {
+  converter_.refuse_unconverted_model_function(function_id_.to_string());
   get_function_type();
 }
 
@@ -113,7 +161,8 @@ bool function_call_expr::is_string_arg(const nlohmann::json &arg) const
 
 static std::string get_classname_from_symbol_id(const std::string &symbol_id)
 {
-  // This function might return "Base" for a symbol_id as: py:main.py@C@Base@F@foo@self
+  // This function might return "Base" for a symbol_id as:
+  // py:main.py@C@Base@F@foo@self
 
   std::string class_name;
   size_t class_pos = symbol_id.find(CLASS_MARKER);
@@ -132,28 +181,156 @@ static std::string get_classname_from_symbol_id(const std::string &symbol_id)
   return class_name;
 }
 
+/// The first ClassDef named @p name at any depth under @p node, or null.
+static nlohmann::json
+find_class_def(const nlohmann::json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "ClassDef" &&
+    node.value("name", "") == name)
+    return node;
+  if (node.is_object() || node.is_array())
+    for (const auto &child : node)
+    {
+      nlohmann::json found = find_class_def(child, name);
+      if (!found.is_null())
+        return found;
+    }
+  return nlohmann::json();
+}
+
+// Does @p class_name, or any class it transitively derives from, define
+// __init__? Answers whether constructing it has observable effects; a class
+// with no __init__ anywhere has nothing to run, and has no constructor symbol
+// to call either. Python forbids cyclic inheritance, so this terminates.
+static bool
+class_defines_init(const nlohmann::json &ast, const std::string &class_name)
+{
+  auto class_node = json_utils::find_class(ast["body"], class_name);
+  // A class defined in a function, which the module body does not list.
+  if (class_node == nlohmann::json())
+    class_node = find_class_def(ast, class_name);
+  if (class_node == nlohmann::json())
+    return false;
+
+  for (const auto &member : class_node["body"])
+    if (
+      member.value("_type", "") == "FunctionDef" &&
+      member.value("name", "") == "__init__")
+      return true;
+
+  for (const auto &base : class_node["bases"])
+  {
+    const std::string base_name =
+      base.contains("id") ? base.value("id", "") : base.value("attr", "");
+    if (!base_name.empty() && class_defines_init(ast, base_name))
+      return true;
+  }
+  return false;
+}
+
+exprt function_call_expr::build_temporary_receiver(
+  const nlohmann::json &ctor_call) const
+{
+  const std::string &class_name = ctor_call["func"]["id"].get<std::string>();
+  if (converter_.unmodelled_base_classes_.count(class_name))
+    refuse_unmodelled_base_instance(class_name);
+  const bool is_abstract = !unimplemented_abstract_method(ctor_call).empty();
+  if (is_abstract)
+    converter_.add_instruction(
+      code_expressiont(abstract_instantiation_error(ctor_call)));
+
+  if (is_abstract || !class_defines_init(converter_.ast(), class_name))
+  {
+    // No __init__ anywhere in the MRO: there is no constructor symbol to call,
+    // so an uninitialised instance is all the receiver can be.
+    symbolt &tmp = converter_.create_tmp_symbol(
+      ctor_call, "$inst$", type_handler_.get_typet(class_name), exprt());
+    converter_.symbol_table().add(tmp);
+    code_declt tmp_decl(build_symbol(tmp));
+    tmp_decl.location() = converter_.get_location_from_decl(call_);
+    converter_.current_block->copy_to_operands(tmp_decl);
+    return build_symbol(tmp);
+  }
+
+  // Convert the constructor with no LHS so it takes the $ctor_self$ path,
+  // which emits the call as a FUNCTION_CALL instruction and hands back the
+  // initialised object. Pointing current_lhs at a temp instead left that temp
+  // declared and nondet: the constructor was converted but its call never
+  // reached the block, so a method reading state __init__ wrote saw an
+  // unconstrained value.
+  return get_expr_without_lhs(ctor_call);
+}
+
+/// Converts @p node as a value of its own. A constructor call converted while
+/// current_lhs points at the enclosing assignment's target builds the object
+/// into that target and yields nil, so `n = xs.count(C(1))` passed a void
+/// element and crashed symex (#10958).
+exprt function_call_expr::get_expr_without_lhs(const nlohmann::json &node) const
+{
+  exprt *saved_lhs = converter_.current_lhs;
+  converter_.current_lhs = nullptr;
+  exprt value = converter_.get_expr(node);
+  converter_.current_lhs = saved_lhs;
+  return value;
+}
+
+/// Whether the declaration of \p method that \p class_node resolves to is a
+/// @staticmethod. The declaration may come from a base class, and a class that
+/// redeclares the method overrides whatever its bases say (#7546).
+bool function_call_expr::resolves_to_staticmethod(
+  const nlohmann::json &class_node,
+  const std::string &method) const
+{
+  std::deque<nlohmann::json> pending{class_node};
+  std::unordered_set<std::string> seen;
+
+  while (!pending.empty())
+  {
+    const nlohmann::json cls = std::move(pending.front());
+    pending.pop_front();
+
+    if (const nlohmann::json *def = find_method_def(cls, method))
+      return json_utils::is_staticmethod_def(*def);
+
+    if (!cls.contains("bases") || !cls["bases"].is_array())
+      continue;
+
+    for (const auto &base : cls["bases"])
+    {
+      if (!base.is_object() || !base.contains("id") || !base["id"].is_string())
+        continue;
+      // A malformed AST can name a base twice or cycle; `seen` bounds the walk.
+      if (!seen.insert(base["id"].get<std::string>()).second)
+        continue;
+      nlohmann::json base_node = find_class_node(base["id"]);
+      if (!base_node.empty())
+        pending.push_back(std::move(base_node));
+    }
+  }
+  return false;
+}
+
+nlohmann::json
+function_call_expr::find_class_node(const std::string &name) const
+{
+  nlohmann::json node = json_utils::find_class(converter_.ast()["body"], name);
+  if (!node.empty())
+    return node;
+
+  const auto [module_ast, module_path] =
+    converter_.find_imported_class_module(name);
+  return module_ast ? json_utils::find_class((*module_ast)["body"], name)
+                    : nlohmann::json();
+}
+
 void function_call_expr::get_function_type()
 {
   const auto &func_node = call_["func"];
 
-  // An explicit `Base.__init__(self, ...)` call invokes the named base class's
-  // constructor with self passed explicitly; it is not an object construction.
-  // Let it fall through to the ClassMethod classification (is_class(caller)
-  // below) so no fresh self object is allocated -- the builder resolves it to
-  // the class's renamed constructor (@C@Base@F@Base) and the explicit self is
-  // the receiver. Without this it would be classified Constructor and the
-  // constructor would write to a throwaway $ctor_self$ temp.
-  const bool is_explicit_class_init =
-    func_node.contains("_type") && func_node["_type"] == "Attribute" &&
-    func_node.contains("attr") && func_node["attr"] == "__init__" &&
-    func_node.contains("value") && func_node["value"].is_object() &&
-    func_node["value"].contains("_type") &&
-    func_node["value"]["_type"] == "Name" &&
-    func_node["value"].contains("id") &&
-    json_utils::is_class(
-      func_node["value"]["id"].get<std::string>(), converter_.ast());
-
-  if (!is_explicit_class_init && type_handler_.is_constructor_call(call_))
+  if (
+    !is_explicit_class_init(func_node, converter_.ast()) &&
+    type_handler_.is_constructor_call(call_))
   {
     function_type_ = FunctionType::Constructor;
     return;
@@ -174,7 +351,8 @@ void function_call_expr::get_function_type()
 
   // Check for nested instance attribute (e.g., self.b.a.method())
   // Exclude module.Class.method() pattern
-  // Walk the full attribute chain to find the root Name node, regardless of depth.
+  // Walk the full attribute chain to find the root Name node, regardless of
+  // depth.
   bool is_nested_instance_attr = false;
   if (node_type_of(func_value) == "Attribute")
   {
@@ -212,9 +390,11 @@ void function_call_expr::get_function_type()
   // Handling a function call as a class method call when:
   // (1) The caller corresponds to a class name, for example: MyClass.foo().
   // (2) Calling methods of built-in types, such as int.from_bytes()
-  //     All the calls to built-in methods are handled by class methods in operational models.
-  // (3) Calling a instance method from a built-in type object, for example: x.bit_length() when x is an int
-  // If the caller is a class or a built-in type, the following condition detects a class method call.
+  //     All the calls to built-in methods are handled by class methods in
+  //     operational models.
+  // (3) Calling a instance method from a built-in type object, for example:
+  // x.bit_length() when x is an int If the caller is a class or a built-in
+  // type, the following condition detects a class method call.
   if (
     !is_nested_instance_attr && !obj_is_temp_instance &&
     (is_class(caller, converter_.ast()) ||
@@ -223,16 +403,45 @@ void function_call_expr::get_function_type()
   {
     function_type_ = FunctionType::ClassMethod;
   }
-  else if (!converter_.is_imported_module(caller))
+  else if (!converter_.is_module_receiver(caller, func_value, call_))
   {
-    function_type_ = FunctionType::InstanceMethod;
+    // A @staticmethod takes no receiver, so an instance call binds its
+    // arguments exactly as a class-name call does. Classifying it as an
+    // instance method passes the receiver as the first parameter and shifts
+    // every real argument one slot (#7546).
+    //
+    // A malformed AST can spell attr as a non-string, and this runs from the
+    // constructor, so an unguarded read throws where the caller expects a
+    // classification (unit/python-frontend/function_call_expr_error_test.cpp).
+    // An empty name declares no method, which is the InstanceMethod default.
+    const std::string method =
+      func_node.contains("attr") && func_node["attr"].is_string()
+        ? func_node["attr"].template get<std::string>()
+        : std::string();
+    // Ask the class the call resolved to, not the receiver's annotation,
+    // which `C()`, `self` and attribute chains lack (#8409).
+    const nlohmann::json class_node = find_class_node(function_id_.get_class());
+    function_type_ = resolves_to_staticmethod(class_node, method)
+                       ? FunctionType::ClassMethod
+                       : FunctionType::InstanceMethod;
   }
+}
+
+exprt function_call_expr::build_value_receiver(const symbolt &method) const
+{
+  exprt receiver = converter_.get_expr(call_["func"]["value"]);
+  // Nothing, or a constant, stands in for an item that has already raised
+  // IndexError (`ps[3].m()`); a null self keeps the dead call well typed.
+  if (receiver.is_nil() || receiver.is_constant())
+    return gen_zero(to_code_type(method.get_type()).arguments()[0].type());
+  return converter_.guard_method_receiver(
+    receiver, call_["func"]["attr"].get<std::string>(), call_);
 }
 
 bool function_call_expr::is_nondet_call() const
 {
   static std::regex pattern(
-    R"(nondet_(int|char|bool|float|str|complex)|__VERIFIER_nondet_(int|char|bool|float|str|complex))");
+    R"(nondet_(int|char|bool|float|str|complex|bytes)|__VERIFIER_nondet_(int|char|bool|float|str|complex|bytes))");
 
   return std::regex_match(function_id_.get_function(), pattern);
 }
@@ -241,6 +450,242 @@ bool function_call_expr::is_introspection_call() const
 {
   const std::string &func_name = function_id_.get_function();
   return func_name == "isinstance" || func_name == "hasattr";
+}
+
+bool function_call_expr::is_generic_hash_call() const
+{
+  if (
+    function_id_.get_function() != "hash" ||
+    !function_id_.get_class().empty() || !call_.contains("args") ||
+    call_["args"].empty())
+    return false;
+
+  // get_operand_type is a syntactic, side-effect-free AST check, safe to
+  // call from a dispatch predicate.
+  return type_handler_.get_operand_type(call_["args"][0]) != "bytes";
+}
+
+exprt function_call_expr::handle_generic_hash()
+{
+  // hash() must agree on equal arguments (#8704). An int hashes to itself
+  // reduced modulo 2^61 - 1 with -1 mapped to -2, as CPython does; a str goes
+  // through a deterministic model; an instance whose class defines __hash__
+  // calls it, its result -1 also mapped to -2. Anything else stays nondet.
+  const typet int_type = type_handler::python_int_typet();
+  const locationt location = converter_.get_location_from_decl(call_);
+  const auto declare_tmp = [&](const typet &type) -> symbolt & {
+    symbolt &tmp = converter_.create_tmp_symbol(call_, "$hash$", type, exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    return tmp;
+  };
+
+  const nlohmann::json &arg_node = call_["args"][0];
+  if (converter_.has_dunder_method(arg_node, "__hash__"))
+  {
+    exprt call = converter_.get_expr(converter_.build_dunder_call(
+      arg_node, "__hash__", nlohmann::json::array(), call_));
+    converter_.convert_function_call_to_side_effect(call);
+    const symbolt &result = declare_tmp(call.type());
+    code_assignt store(build_symbol(result), call);
+    store.location() = location;
+    converter_.add_instruction(store);
+    const exprt h = typecast_exprt(build_symbol(result), int_type);
+    return if_exprt(
+      equality_exprt(h, from_integer(-1, int_type)),
+      from_integer(-2, int_type),
+      h);
+  }
+
+  exprt arg = converter_.get_expr(arg_node);
+  const type2tc arg_kind = scalar_probe_type(arg.type());
+  if (is_bool_type(arg_kind) || is_bv_type(arg_kind))
+  {
+    exprt n = typecast_exprt(arg, int_type);
+    exprt reduced("mod", int_type);
+    reduced.copy_to_operands(n, from_integer(BigInt::power2(61) - 1, int_type));
+    return if_exprt(
+      equality_exprt(reduced, from_integer(-1, int_type)),
+      from_integer(-2, int_type),
+      reduced);
+  }
+
+  symbolt &tmp = declare_tmp(int_type);
+
+  const symbolt *str_hash =
+    converter_.symbol_table().find_symbol("c:@F@__python_str_hash");
+  if (type_utils::is_string_type(arg.type()) && str_hash)
+  {
+    code_function_callt call;
+    call.lhs() = build_symbol(tmp);
+    call.function() = build_symbol(*str_hash);
+    call.arguments().push_back(
+      converter_.get_string_handler().get_array_base_address(arg));
+    call.location() = location;
+    converter_.add_instruction(call);
+    return build_symbol(tmp);
+  }
+
+  converter_.refuse_skipped_hash(arg.type(), "hash()", location);
+  exprt nondet_value("sideeffect", int_type);
+  nondet_value.statement("nondet");
+  code_assignt nondet_assign(build_symbol(tmp), nondet_value);
+  nondet_assign.location() = location;
+  converter_.add_instruction(nondet_assign);
+  return build_symbol(tmp);
+}
+
+static std::string node_name(const nlohmann::json &node)
+{
+  return node.contains("id") ? node.value("id", "") : node.value("attr", "");
+}
+
+static bool is_abstract_method(const nlohmann::json &member)
+{
+  for (const auto &decorator : member.value("decorator_list", nlohmann::json()))
+    if (node_name(decorator) == "abstractmethod")
+      return true;
+  return false;
+}
+
+static bool has_abcmeta_metaclass(const nlohmann::json &class_node)
+{
+  for (const auto &kw : class_node.value("keywords", nlohmann::json()))
+    if (
+      kw.value("arg", "") == "metaclass" && node_name(kw["value"]) == "ABCMeta")
+      return true;
+  return false;
+}
+
+/// Record, for each method @p class_name resolves, whether that definition is
+/// abstract. A derived definition wins, so bases are visited after the class
+/// and only fill in names it leaves open. @p is_abc is set when the class
+/// derives from abc.ABC, without which @abstractmethod has no effect.
+void function_call_expr::collect_method_abstractness(
+  const python_converter &converter,
+  const std::string &class_name,
+  std::map<std::string, bool> &methods,
+  std::set<std::string> &visited,
+  bool &is_abc)
+{
+  if (class_name == "ABC")
+  {
+    is_abc = true;
+    return;
+  }
+  if (!visited.insert(class_name).second)
+    return;
+
+  nlohmann::json class_node =
+    json_utils::find_class(converter.ast()["body"], class_name);
+  if (class_node.is_null())
+  {
+    const nlohmann::json *module_ast =
+      converter.find_imported_class_module(class_name).first;
+    if (!module_ast)
+      return;
+    class_node = json_utils::find_class((*module_ast)["body"], class_name);
+  }
+
+  for (const auto &member : class_node["body"])
+    if (member.value("_type", "") == "FunctionDef")
+      methods.emplace(member["name"], is_abstract_method(member));
+
+  is_abc = is_abc || has_abcmeta_metaclass(class_node);
+  for (const auto &base : class_node["bases"])
+    collect_method_abstractness(
+      converter, node_name(base), methods, visited, is_abc);
+}
+
+std::string function_call_expr::unimplemented_abstract_method(
+  const nlohmann::json &ctor_call) const
+{
+  std::map<std::string, bool> methods;
+  std::set<std::string> visited;
+  bool is_abc = false;
+  collect_method_abstractness(
+    converter_, node_name(ctor_call["func"]), methods, visited, is_abc);
+  if (!is_abc)
+    return "";
+
+  for (const auto &[name, is_abstract] : methods)
+    if (is_abstract)
+      return name;
+  return "";
+}
+
+bool function_call_expr::is_abstract_instantiation() const
+{
+  return function_type_ == FunctionType::Constructor &&
+         !unimplemented_abstract_method(call_).empty();
+}
+
+bool function_call_expr::is_unmodelled_base_instantiation() const
+{
+  return function_type_ == FunctionType::Constructor &&
+         converter_.unmodelled_base_classes_.count(function_id_.get_class());
+}
+
+bool function_call_expr::is_module_object_call() const
+{
+  const auto &func = call_["func"];
+  return func.value("_type", "") == "Name" &&
+         converter_.names_module_object(
+           func["id"].get<std::string>(), call_.value("lineno", 0));
+}
+
+void function_call_expr::refuse_unmodelled_base_instance(
+  const std::string &class_name) const
+{
+  throw std::runtime_error(
+    "unsupported: creating an instance of class " + class_name +
+    ", which derives from " +
+    converter_.unmodelled_base_classes_.at(class_name) +
+    " of a module that is not modelled");
+}
+
+exprt function_call_expr::abstract_instantiation_error(
+  const nlohmann::json &ctor_call) const
+{
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "TypeError",
+    "Can't instantiate abstract class " + node_name(ctor_call["func"]) +
+      " without an implementation for abstract method '" +
+      unimplemented_abstract_method(ctor_call) + "'");
+  raise.location() = converter_.get_location_from_decl(ctor_call);
+  return raise;
+}
+
+exprt function_call_expr::call_argument_error(const symbolt &func_symbol) const
+{
+  exprt error =
+    check_argument_types(&func_symbol, call_["args"], call_["keywords"]);
+  return error.is_nil() ? unbound_method_error(func_symbol) : error;
+}
+
+exprt function_call_expr::unbound_method_error(const symbolt &func_symbol) const
+{
+  const nlohmann::json &func = call_["func"];
+  if (
+    function_type_ != FunctionType::ClassMethod ||
+    func["_type"] != "Attribute" || func["value"]["_type"] != "Name" ||
+    !call_["args"].empty() ||
+    (call_.contains("keywords") && !call_["keywords"].empty()))
+    return nil_exprt();
+  const std::string cls = func["value"]["id"].get<std::string>();
+  const code_typet &type = to_code_type(func_symbol.get_type());
+  if (
+    !json_utils::is_class(cls, converter_.get_ast_json()) ||
+    type.arguments().empty() || type.arguments()[0].get_base_name() != "self")
+    return nil_exprt();
+
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "TypeError",
+    cls + "." + func["attr"].get<std::string>() +
+      "() missing 1 required positional argument: 'self'");
+  raise.location() = converter_.get_location_from_decl(call_);
+  return raise;
 }
 
 bool function_call_expr::is_input_call() const
@@ -422,6 +867,638 @@ function_call_expr::lookup_python_symbol(const std::string &var_name) const
   return sym;
 }
 
+std::optional<BigInt> function_call_expr::try_fold_constant_arith_json(
+  const nlohmann::json &node) const
+{
+  if (!node.is_object() || !node.contains("_type"))
+    return std::nullopt;
+
+  const std::string &type = node["_type"];
+
+  if (type == "Constant" && node.contains("_bigint"))
+    return BigInt(node["_bigint"].get<std::string>().c_str());
+
+  if (
+    type == "Constant" && node.contains("value") &&
+    node["value"].is_number_integer())
+    return BigInt(node["value"].get<long long>());
+
+  if (type == "UnaryOp" && node.contains("op") && node.contains("operand"))
+  {
+    const std::optional<BigInt> operand =
+      try_fold_constant_arith_json(node["operand"]);
+    if (operand.has_value() && node["op"]["_type"] == "USub")
+      return -(*operand);
+    return std::nullopt;
+  }
+
+  if (
+    type != "BinOp" || !node.contains("op") || !node.contains("left") ||
+    !node.contains("right"))
+    return std::nullopt;
+
+  const std::optional<BigInt> lhs = try_fold_constant_arith_json(node["left"]);
+  if (!lhs.has_value())
+    return std::nullopt;
+  const std::optional<BigInt> rhs = try_fold_constant_arith_json(node["right"]);
+  if (!rhs.has_value())
+    return std::nullopt;
+
+  const std::string &op = node["op"]["_type"];
+  if (op == "Add")
+    return *lhs + *rhs;
+  if (op == "Sub")
+    return *lhs - *rhs;
+  if (op == "Mult")
+    return *lhs * *rhs;
+  if (op == "Pow" && *rhs >= 0 && *rhs <= python_math::kMaxConstantFoldExponent)
+    return python_math::pow_bigint_non_negative(*lhs, *rhs);
+
+  return std::nullopt;
+}
+
+// Convert `expr` to `target`. Relabelling a scalar instead leaves an
+// operation whose type tag disagrees with its operands: a floatbv keeps its
+// ieee_* id and aborts simplify_floatbv_2ops, and bool(~k) became a
+// bool-typed bitnot over an int that the solver rejects. A call is stored with
+// its own return type first, so the cast applies to its value in any context.
+// Other types are relabelled as before.
+exprt function_call_expr::retype_or_typecast(exprt expr, const typet &target)
+  const
+{
+  const type2tc source_kind = scalar_probe_type(expr.type());
+  if (
+    expr.type() == target ||
+    !(is_floatbv_type(source_kind) ||
+      (type_utils::is_number_type(source_kind) &&
+       type_utils::is_number_type(scalar_probe_type(target)))))
+  {
+    expr.type() = target;
+    return expr;
+  }
+  if (expr.is_function_call())
+    expr = converter_.store_call_result(
+      expr, converter_.get_location_from_decl(call_), "cast");
+  return build_typecast(expr, target);
+}
+
+exprt function_call_expr::handle_bool_call(
+  const nlohmann::json &arg,
+  size_t arg_size) const
+{
+  exprt value_expr = converter_.get_expr(arg);
+  if (value_expr.is_nil())
+    return value_expr;
+  if (value_expr.statement() == "cpp-throw")
+    return value_expr;
+
+  // An and/or value is as true as the operand it picks.
+  const exprt chosen = converter_.chosen_branch_truthiness(
+    value_expr, converter_.get_location_from_decl(call_));
+  if (chosen.is_not_nil())
+    return chosen;
+
+  // A custom object defining __bool__ decides its own truthiness; otherwise
+  // the value's own type (numeric/pointer) is cast to bool below.
+  exprt dunder_result = converter_.dispatch_unary_dunder_operator(
+    "bool", value_expr, converter_.get_location_from_decl(call_));
+  if (!dunder_result.is_nil())
+    return dunder_result;
+
+  if (is_complex_type(value_expr.type()))
+    return complex_to_bool_expr(value_expr);
+
+  if (type_utils::is_string_type(value_expr.type()))
+  {
+    const locationt location = converter_.get_location_from_decl(call_);
+    if (value_expr.is_function_call())
+      value_expr = converter_.store_call_result(value_expr, location, "bool");
+    return converter_.apply_string_truthiness(value_expr, location);
+  }
+
+  // A container is true when non-empty; relabelling its pointer as a bool
+  // leaves a term the solver rejects.
+  const exprt is_empty = converter_.build_emptiness_check(value_expr, call_);
+  if (is_empty.is_not_nil())
+    return not_exprt(is_empty);
+
+  // So is an Optional or an instance held by value (#12355).
+  value_expr = converter_.optional_or_instance_truth(
+    value_expr, converter_.get_location_from_decl(call_));
+  const typet bool_t = type_handler_.get_typet("bool", arg_size);
+  // An element of a parameter whose type was lost has no type to test, so it
+  // may be true or false.
+  if (value_expr.id() == "dereference" && value_expr.type().is_empty())
+    return side_effect_expr_nondett(bool_t);
+  // An instance held by reference is true unless it is None.
+  if (converter_.is_user_class_pointer(value_expr.type()))
+    return typecast_exprt(value_expr, bool_t);
+  return retype_or_typecast(value_expr, bool_t);
+}
+
+exprt function_call_expr::build_fresh_object() const
+{
+  const symbolt *new_obj_sym =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_new_object");
+  assert(new_obj_sym && "__ESBMC_new_object model required");
+
+  if (!call_["args"].empty() || !call_["keywords"].empty())
+    throw std::runtime_error("TypeError: object() takes no arguments");
+
+  // __ESBMC_new_object sizes the allocation by the result's pointee, which
+  // void has none of: allocate one char and hand it back as an object.
+  symbolt &tmp = converter_.create_tmp_symbol(
+    call_, "$object$", gen_pointer_type(char_type()), exprt());
+  const exprt obj = symbol_expr(tmp);
+  const locationt location = converter_.get_location_from_decl(call_);
+
+  code_declt decl(obj);
+  decl.location() = location;
+  converter_.add_instruction(decl);
+
+  code_function_callt alloc_call;
+  alloc_call.lhs() = obj;
+  alloc_call.function() = symbol_expr(*new_obj_sym);
+  alloc_call.location() = location;
+  converter_.add_instruction(alloc_call);
+
+  return typecast_exprt(obj, any_type());
+}
+
+/// The class @p arg evaluates to when the source alone fixes it: a class
+/// name, or type() of a constructor call or of a non-str literal (ast2json
+/// spells str, bytes and complex constants alike). "" otherwise, as the class
+/// type() derives from a static type may be a base of the runtime class.
+static std::string
+exact_class_of(const nlohmann::json &arg, const nlohmann::json &ast)
+{
+  if (arg["_type"] == "Name")
+    return arg["id"].get<std::string>();
+  if (
+    arg["_type"] != "Call" || arg["func"].value("id", "") != "type" ||
+    arg["args"].size() != 1 || count_bindings(ast, "type") != 0)
+    return "";
+  const nlohmann::json &value = arg["args"][0];
+  if (value["_type"] == "Call" && value["func"]["_type"] == "Name")
+    return value["func"]["id"].get<std::string>();
+  if (value["_type"] != "Constant")
+    return "";
+  const nlohmann::json &constant = value["value"];
+  if (constant.is_null())
+    return "NoneType";
+  if (constant.is_boolean())
+    return "bool";
+  if (constant.is_number_integer())
+    return "int";
+  if (constant.is_number_float())
+    return "float";
+  return "";
+}
+
+/// Rewrite the None literal of `str(None)` to "None", which is repr(None):
+/// NoneType inherits object.__str__. With an encoding, CPython raises
+/// TypeError instead, so only a lone argument is rewritten.
+static void fold_str_of_none(const nlohmann::json &call, nlohmann::json &arg)
+{
+  if (
+    call["args"].size() == 1 && arg["_type"] == "Constant" &&
+    arg["value"].is_null())
+    arg["value"] = "None";
+}
+
+/// Rewrite the bytes argument of `str(b, encoding)` to `b.decode(encoding)`,
+/// which is what CPython computes.
+static void fold_str_of_bytes(
+  python_converter &converter,
+  const nlohmann::json &call,
+  nlohmann::json &arg)
+{
+  const nlohmann::json &args = call["args"];
+  const nlohmann::json keywords =
+    call.value("keywords", nlohmann::json::array());
+  const bool positional = args.size() == 2 && keywords.empty();
+  const bool by_keyword = args.size() == 1 && keywords.size() == 1 &&
+                          keywords[0].value("arg", "") == "encoding";
+  if (
+    (!positional && !by_keyword) ||
+    !(arg.contains("encoded_bytes") ||
+      (arg.value("_type", "") == "Name" &&
+       type_utils::is_bytes_array(converter.get_expr(arg).type()))))
+    return;
+  nlohmann::json decode = {
+    {"_type", "Call"},
+    {"func",
+     {{"_type", "Attribute"},
+      {"value", arg},
+      {"attr", "decode"},
+      {"ctx", {{"_type", "Load"}}}}},
+    {"args",
+     positional ? nlohmann::json::array({args[1]}) : nlohmann::json::array()},
+    {"keywords", keywords}};
+  converter.copy_location_fields_from_decl(call, decode);
+  converter.copy_location_fields_from_decl(call, decode["func"]);
+  arg = decode;
+}
+
+/// Whether @p name is a builtin class that the module never rebinds.
+static bool is_builtin_class(const std::string &name, const nlohmann::json &ast)
+{
+  return (type_utils::is_type_identifier(name) ||
+          type_utils::is_python_exceptions(name)) &&
+         count_bindings(ast, name) == 0 && !is_class(name, ast);
+}
+
+bool function_call_expr::builds_exception_from_non_str() const
+{
+  if (
+    call_["func"].value("_type", "") != "Name" ||
+    call_.contains("esbmc_exception_message"))
+    return false;
+  const std::string name = call_["func"]["id"].get<std::string>();
+  if (
+    !type_utils::is_python_exceptions(name) ||
+    !is_builtin_class(name, converter_.ast()) || call_["args"].empty() ||
+    !call_["keywords"].empty())
+    return false;
+  const nlohmann::json &args = call_["args"];
+  if (args.size() > 1)
+    return true;
+  const std::string kind = args[0].value("_type", "");
+  if (kind == "Constant")
+    return !args[0]["value"].is_string();
+  // Reading a name has no side effect, so its type is the converted one.
+  if (kind == "Name")
+    return !type_utils::is_string_type(converter_.get_expr(args[0]).type());
+  // Converting any other argument twice would run it twice.
+  const std::string type = type_handler_.get_operand_type(args[0]);
+  return type == "int" || type == "float" || type == "bool";
+}
+
+exprt function_call_expr::build_exception_from_message()
+{
+  nlohmann::json message =
+    converter_.get_exception_handler().message_argument(call_["args"]);
+  if (call_["args"].size() == 1 && message.value("_type", "") != "Constant")
+  {
+    nlohmann::json str = {
+      {"_type", "Call"},
+      {"func",
+       {{"_type", "Name"}, {"id", "str"}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({message})},
+      {"keywords", nlohmann::json::array()}};
+    converter_.copy_location_fields_from_decl(message, str);
+    converter_.copy_location_fields_from_decl(message, str["func"]);
+    message = str;
+  }
+  nlohmann::json call = call_;
+  call["args"] = nlohmann::json::array({message});
+  call["esbmc_exception_message"] = true;
+  return converter_.get_expr(call);
+}
+
+/// Whether @p name is a class defined once at the top level of @p ast whose
+/// construction yields an instance of it: no decorator or metaclass on it or
+/// its bases, and no __new__ anywhere in the module. The preprocessor names
+/// the classes it hoists or renames with a "__" (Outer__Inner,
+/// C__esbmc_shadowed), which CPython would not print.
+static bool is_plain_class(const std::string &name, const nlohmann::json &ast)
+{
+  if (name.find("__") != std::string::npos || count_bindings(ast, name) != 1)
+    return false;
+  const nlohmann::json cls = find_class(ast["body"], name);
+  if (
+    cls.empty() || !cls["decorator_list"].empty() || !cls["keywords"].empty() ||
+    search_function_in_ast(ast, "__new__"))
+    return false;
+  return std::all_of(
+    cls["bases"].begin(), cls["bases"].end(), [&](const nlohmann::json &b) {
+      if (b["_type"] != "Name")
+        return false;
+      const std::string base = b["id"].get<std::string>();
+      return base == "object" || is_builtin_class(base, ast) ||
+             is_plain_class(base, ast);
+    });
+}
+
+/// Whether @p node stores to, or deletes, an attribute that changes how an
+/// instance prints, or calls setattr, which can do either.
+static bool rebinds_repr_attribute(const nlohmann::json &node)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    const std::string attr = node.value("attr", "");
+    if (
+      kind == "Attribute" && node["ctx"].value("_type", "") != "Load" &&
+      (attr == "__str__" || attr == "__repr__" || attr == "__class__"))
+      return true;
+    if (kind == "Call" && node["func"].value("id", "") == "setattr")
+      return true;
+  }
+  for (const auto &child : node)
+    if (child.is_structured() && rebinds_repr_attribute(child))
+      return true;
+  return false;
+}
+
+/// Whether @p name, a class of @p ast, or a base of it other than object may
+/// define @p dunder: a class not found in @p ast counts as defining it.
+static bool mro_defines(
+  const std::string &name,
+  const nlohmann::json &ast,
+  const std::string &dunder)
+{
+  const nlohmann::json cls = find_class(ast["body"], name);
+  if (cls.empty() || count_bindings(cls, dunder))
+    return true;
+  return std::any_of(
+    cls["bases"].begin(), cls["bases"].end(), [&](const nlohmann::json &b) {
+      const std::string base = b.value("id", "");
+      return base != "object" && mro_defines(base, ast, dunder);
+    });
+}
+
+/// The class whose __repr__ or default repr applies to @p value, or "" when
+/// that is not known: a plain class of the main module with no subclass, so
+/// the static type is the runtime class.
+static std::string
+default_repr_class(const exprt &value, const python_converter &converter)
+{
+  typet type = value.type();
+  if (type.is_pointer())
+    type = type.subtype();
+  if (type.id() != "symbol")
+    return "";
+  const typet &followed = converter.name_space().follow(type);
+  if (!followed.is_struct())
+    return "";
+  const std::string name = struct_name_of(followed).as_string();
+  const nlohmann::json &ast = converter.get_ast_json();
+  if (
+    converter.python_file() != converter.main_python_filename() ||
+    !is_plain_class(name, ast) || json_utils::has_subclass(name, ast) ||
+    rebinds_repr_attribute(ast))
+    return "";
+  return name;
+}
+
+/// What str() of the class object @p name, converted from @p arg, gives, or
+/// "" when that is not known: a class object holds only the bare name.
+static std::string class_object_str(
+  const std::string &name,
+  const nlohmann::json &arg,
+  const python_converter &converter)
+{
+  const nlohmann::json &ast = converter.get_ast_json();
+  if (
+    converter.python_file() != converter.main_python_filename() ||
+    exact_class_of(arg, ast) != name)
+    return "";
+  if (is_builtin_class(name, ast))
+    return "<class '" + name + "'>";
+  if (is_plain_class(name, ast))
+    return "<class '__main__." + name + "'>";
+  return "";
+}
+
+exprt function_call_expr::str_of_object(exprt &value, const nlohmann::json &arg)
+  const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  if (!python_converter::is_class_object(value))
+  {
+    exprt dunder =
+      converter_.dispatch_unary_dunder_operator("str", value, location);
+    if (!dunder.is_nil())
+      return dunder;
+    // object.__str__ returns repr() of the instance.
+    return repr_of_object(value);
+  }
+  const std::string text =
+    class_object_str(value.get_string("value"), arg, converter_);
+  if (text.empty())
+    return converter_.get_string_handler().build_nondet_string_fallback(
+      location);
+  return converter_.get_string_builder().build_string_literal(text);
+}
+
+exprt function_call_expr::none_or(const exprt &value, const exprt &other) const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  const exprt none =
+    converter_.get_string_builder().build_string_literal("None");
+  // Symex bounds a string model's loops only over a named object (#7559).
+  symbolt &tmp =
+    converter_.create_tmp_symbol(call_, "$none_str$", none.type(), exprt());
+  code_declt decl(symbol_expr(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(symbol_expr(tmp), none);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  return if_exprt(
+    equality_exprt(value, gen_zero(value.type())),
+    build_address_of(
+      build_index(symbol_expr(tmp), from_integer(0, size_type()))),
+    other);
+}
+
+exprt function_call_expr::repr_of_object(exprt &value) const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  // Only a null name is None: a None-typed slot holding 0 or False is null
+  // too. str(x, encoding) decodes, which raises TypeError for None.
+  const bool one_arg =
+    call_["args"].size() == 1 &&
+    (!call_.contains("keywords") || call_["keywords"].empty());
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
+    return none_or(
+      value,
+      converter_.get_string_handler().build_nondet_string_fallback(location));
+  const std::string cls = default_repr_class(value, converter_);
+  if (cls.empty())
+    return nil_exprt();
+  exprt dunder =
+    converter_.dispatch_unary_dunder_operator("repr", value, location);
+  if (!dunder.is_nil())
+    return dunder;
+  if (mro_defines(cls, converter_.get_ast_json(), "__repr__"))
+    return nil_exprt();
+  if (value.id() == "sideeffect")
+  {
+    code_expressiont call(value);
+    call.location() = location;
+    converter_.add_instruction(call);
+  }
+  const exprt repr = converter_.get_string_handler().build_default_object_repr(
+    "<__main__." + cls + " object at 0x", location);
+  if (value.id() == "sideeffect" || !value.type().is_pointer())
+    return repr;
+  return none_or(value, repr);
+}
+
+exprt function_call_expr::handle_repr_call()
+{
+  const auto &arg = call_["args"][0];
+  double real_val = 0.0, imag_val = 0.0;
+  if (
+    try_extract_complex_parts_from_json(
+      arg,
+      converter_.ast(),
+      converter_.current_function_name(),
+      real_val,
+      imag_val))
+  {
+    return converter_.get_string_builder().build_string_literal(
+      format_complex_string(real_val, imag_val));
+  }
+  exprt value_expr = converter_.get_expr(arg);
+  if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
+  {
+    if (is_complex_type(value_expr.type()))
+      return handle_complex_to_str();
+    exprt object_value = value_expr;
+    converter_.convert_function_call_to_side_effect(object_value);
+    exprt object_repr = repr_of_object(object_value);
+    if (object_repr.is_not_nil())
+      return object_repr;
+    // Types without a repr model keep the general-call fallback: a clean
+    // error, never a wrong fold.
+    exprt repr = converter_.get_string_handler().build_repr(
+      value_expr, converter_.get_location_from_decl(call_));
+    if (repr.is_not_nil())
+      return repr;
+  }
+  return handle_general_function_call();
+}
+
+// float() ignores outer whitespace: str.isspace(), which also counts \x1c-\x1f.
+static std::string strip_py_space(const std::string &s)
+{
+  auto is_space = [](unsigned char c) {
+    return std::isspace(c) || (c >= 0x1c && c <= 0x1f);
+  };
+  const auto first = std::find_if_not(s.begin(), s.end(), is_space);
+  const auto last = std::find_if_not(s.rbegin(), s.rend(), is_space).base();
+  return first < last ? std::string(first, last) : std::string();
+}
+
+// bytes([i0, i1, ...]) or bytes((i0, ...)): constant ints in range(0, 256).
+static std::optional<std::vector<uint8_t>>
+constant_byte_elements(const nlohmann::json &arg)
+{
+  const std::string kind = arg.is_object() ? arg.value("_type", "") : "";
+  if ((kind != "List" && kind != "Tuple") || !arg.contains("elts"))
+    return std::nullopt;
+  std::vector<uint8_t> bytes;
+  for (const auto &e : arg["elts"])
+  {
+    if (
+      !e.is_object() || e.value("_type", "") != "Constant" ||
+      !e.contains("value") || !e["value"].is_number_integer())
+      throw std::runtime_error(
+        "bytes(): only a list of constant integers is supported");
+    const long long v = e["value"].get<long long>();
+    if (v < 0 || v > 255)
+      throw std::runtime_error("ValueError: bytes must be in range(0, 256)");
+    bytes.push_back(static_cast<uint8_t>(v));
+  }
+  return bytes;
+}
+
+// bytes(n): a constant non-negative count of zero bytes.
+static std::optional<std::vector<uint8_t>>
+constant_zero_bytes(const nlohmann::json &arg)
+{
+  if (
+    !arg.is_object() || arg.value("_type", "") != "Constant" ||
+    !arg.contains("value") || !arg["value"].is_number_integer())
+    return std::nullopt;
+  const long long n = arg["value"].get<long long>();
+  if (n < 0)
+    throw std::runtime_error("ValueError: negative count");
+  return std::vector<uint8_t>(static_cast<size_t>(n), 0);
+}
+
+// The literal a name is bound to, when the program binds it once and reads it
+// only at @p arg, so no store, call or alias can have changed it; else @p arg.
+nlohmann::json
+function_call_expr::once_bound_literal(const nlohmann::json &arg) const
+{
+  if (!arg.is_object() || arg.value("_type", "") != "Name")
+    return arg;
+  const std::string name = arg.value("id", "");
+  const nlohmann::json &ast = converter_.ast();
+  if (
+    json_utils::count_name_bindings(ast, name) != 1 ||
+    json_utils::count_name_nodes(ast, name) != 2)
+    return arg;
+  const nlohmann::json decl =
+    json_utils::find_var_decl(name, converter_.current_function_name(), ast);
+  return decl.contains("value") ? decl["value"] : arg;
+}
+
+// bytes(...) constructor. The generic constructor path relabels the
+// argument expression's type as the bytes array type without converting the
+// value; for a list/int argument that yields a list-pointer (or scalar) value
+// tagged as an array, which trips base_type_eq in value_set (a crash). Build
+// a real byte array here instead, matching the bytes-literal representation.
+exprt function_call_expr::handle_bytes_constructor(
+  const nlohmann::json &arg) const
+{
+  const nlohmann::json source = once_bound_literal(arg);
+  std::optional<std::vector<uint8_t>> bytes = constant_byte_elements(source);
+  // The name is still read, for the NameError of a global not yet bound.
+  if (bytes && source != arg)
+    converter_.get_expr(arg);
+  if (!bytes)
+    bytes = constant_zero_bytes(arg);
+  if (bytes)
+  {
+    // An empty byte array is modelled as a size-0 (variable-length) array,
+    // which len()/iteration then route through strlen; reuse the no-argument
+    // bytes() representation, which the size-0 path handles correctly.
+    if (bytes->empty())
+      return exprt("constant", type_handler_.get_typet("bytes", 0));
+    return converter_.get_string_builder().build_raw_byte_array(*bytes);
+  }
+
+  // bytes(b) of a bytes value is b itself (bytes are immutable).
+  exprt value = converter_.get_expr(arg);
+  const bool no_keywords =
+    !call_.contains("keywords") || call_["keywords"].empty();
+  if (
+    call_["args"].size() == 1 && no_keywords &&
+    type_utils::is_bytes_array(value.type()))
+    return value;
+
+  // The generic constructor tail would relabel any other argument (a list
+  // variable, a str, a non-constant count, ...) as a byte array without
+  // converting it, giving a wrong length and contents (#10208).
+  throw std::runtime_error(
+    "bytes(): only a bytes value, a constant count, or a list or tuple of "
+    "constant integers is supported");
+}
+
+// A type convert_to_string renders: scalars, strings and lists.
+static bool is_stringifiable_type(const type_handler &th, const typet &t)
+{
+  return type_utils::is_number_type(scalar_probe_type(t)) ||
+         type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
+         type_handler::is_list_type(t);
+}
+
+exprt function_call_expr::build_constructor_without_args(
+  const std::string &func_name) const
+{
+  if (func_name == "str")
+    return converter_.get_string_builder().build_string_literal("");
+  // tuple() is the empty tuple literal ().
+  if (func_name == "tuple")
+    return converter_.get_expr(build_char_sequence_node("Tuple", "", call_));
+  return exprt("constant", type_handler_.get_typet(func_name, 0));
+}
+
 exprt function_call_expr::build_constant_from_arg() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -429,16 +1506,8 @@ exprt function_call_expr::build_constant_from_arg() const
   if (func_name == "complex")
     return handle_complex();
 
-  // Check if there are no arguments
   if (call_["args"].empty())
-  {
-    // Special handling for str() with no arguments: return empty string
-    if (func_name == "str")
-      return converter_.get_string_builder().build_string_literal("");
-
-    typet t = type_handler_.get_typet(func_name, 0);
-    return exprt("constant", t);
-  }
+    return build_constructor_without_args(func_name);
 
   auto arg = call_["args"][0];
 
@@ -458,16 +1527,11 @@ exprt function_call_expr::build_constant_from_arg() const
     const typet &et = expr.type();
     if (converter_.get_tuple_handler().is_tuple_type(et))
       return expr; // returned unchanged — CPython tuple(t) also returns t
-    const namespacet ns(converter_.symbol_table());
-    const typet list_type = type_handler_.get_list_type(); // PyListObject *
-    if (
-      et == list_type ||
-      (et.is_pointer() && list_type.is_pointer() &&
-       ns.follow(et.subtype()) == ns.follow(list_type.subtype())))
+    if (type_handler::is_list_type(et))
     {
       // Covers list literals, variables, and list-returning calls.
       python_list list_handler(converter_, call_);
-      return list_handler.build_shallow_copy_call(expr, call_);
+      return list_handler.build_tuple_copy_call(expr, call_);
     }
     // tuple("...") — a constant string yields a tuple of single-character
     // strings (CPython: tuple("ab") == ('a', 'b')). Lower to a tuple literal so
@@ -475,8 +1539,8 @@ exprt function_call_expr::build_constant_from_arg() const
     // (char-element) operand: a bytes literal serialises to an identical
     // Constant JSON, but tuple(b"ab") is (97, 98) in CPython — its operand type
     // is an int array (not char), so it correctly falls through to the error.
-    const bool is_string_operand =
-      (et.is_array() || et.is_pointer()) && et.subtype() == char_type();
+    const bool is_string_operand = (et.is_array() || et.is_pointer()) &&
+                                   type_utils::is_char_storage(et.subtype());
     std::string str_val;
     if (
       is_string_operand &&
@@ -487,54 +1551,8 @@ exprt function_call_expr::build_constant_from_arg() const
       "tuple() is only supported over list and tuple arguments");
   }
 
-  // bytes(...) constructor. The generic constructor path below relabels the
-  // argument expression's type as the bytes array type without converting the
-  // value; for a list/int argument that yields a list-pointer (or scalar) value
-  // tagged as an array, which trips base_type_eq in value_set (a crash). Build
-  // a real byte array here instead, matching the bytes-literal representation.
   if (func_name == "bytes")
-  {
-    // bytes([i0, i1, ...]) — a list of constant ints in range(0, 256).
-    if (
-      arg.is_object() && arg.value("_type", "") == "List" &&
-      arg.contains("elts"))
-    {
-      std::vector<uint8_t> bytes;
-      for (const auto &e : arg["elts"])
-      {
-        if (
-          !e.is_object() || e.value("_type", "") != "Constant" ||
-          !e.contains("value") || !e["value"].is_number_integer())
-          throw std::runtime_error(
-            "bytes(): only a list of constant integers is supported");
-        const long long v = e["value"].get<long long>();
-        if (v < 0 || v > 255)
-          throw std::runtime_error(
-            "ValueError: bytes must be in range(0, 256)");
-        bytes.push_back(static_cast<uint8_t>(v));
-      }
-      // An empty byte array is modelled as a size-0 (variable-length) array,
-      // which len()/iteration then route through strlen; reuse the no-argument
-      // bytes() representation, which the size-0 path handles correctly.
-      if (bytes.empty())
-        return exprt("constant", type_handler_.get_typet("bytes", 0));
-      return converter_.get_string_builder().build_raw_byte_array(bytes);
-    }
-
-    // bytes(n) — a constant non-negative count of zero bytes.
-    if (
-      arg.is_object() && arg.value("_type", "") == "Constant" &&
-      arg.contains("value") && arg["value"].is_number_integer())
-    {
-      const long long n = arg["value"].get<long long>();
-      if (n < 0)
-        throw std::runtime_error("ValueError: negative count");
-      if (n == 0)
-        return exprt("constant", type_handler_.get_typet("bytes", 0));
-      return converter_.get_string_builder().build_raw_byte_array(
-        std::vector<uint8_t>(static_cast<size_t>(n), 0));
-    }
-  }
+    return handle_bytes_constructor(arg);
 
   // Handle str(z) / repr(z) where z is a complex expression.
   // Must check before the arg["value"]-based dispatch below, since
@@ -543,30 +1561,19 @@ exprt function_call_expr::build_constant_from_arg() const
   {
     // First try to extract complex parts directly from the JSON AST.
     double real_val = 0.0, imag_val = 0.0;
-    if (try_extract_complex_parts_from_json(
-          arg,
-          converter_.ast(),
-          converter_.current_function_name(),
-          real_val,
-          imag_val))
+    if (
+      try_extract_complex_parts_from_json(
+        arg,
+        converter_.ast(),
+        converter_.current_function_name(),
+        real_val,
+        imag_val))
     {
       return converter_.get_string_builder().build_string_literal(
         format_complex_string(real_val, imag_val));
     }
-
-    // Fall back: check if the expression has complex type.
-    bool is_simple_literal =
-      arg.contains("value") &&
-      (arg["value"].is_number_integer() || arg["value"].is_number_float() ||
-       arg["value"].is_string());
-    if (!is_simple_literal)
-    {
-      exprt value_expr = converter_.get_expr(arg);
-      if (
-        !value_expr.is_nil() && value_expr.statement() != "cpp-throw" &&
-        is_complex_type(value_expr.type()))
-        return handle_complex_to_str();
-    }
+    // A value typed complex is found by the str branch's own conversion, so
+    // the argument, a walrus say, is converted and run once (#12985).
   }
 
   // Handle str(): convert int to str
@@ -603,6 +1610,7 @@ exprt function_call_expr::build_constant_from_arg() const
     // Evaluate the operand once so that method-call arguments (e.g.
     // int(d.copy_abs())) are not lowered twice by the branches below.
     exprt operand_expr = converter_.get_expr(first_arg);
+    operand_expr = guard_nonfinite_float_to_int(operand_expr, base_expr);
 
     // Dispatch int() to the operand's __int__ when the operand is a class
     // instance (e.g. Decimal). Under the object-model migration (#3067/#4773)
@@ -644,68 +1652,43 @@ exprt function_call_expr::build_constant_from_arg() const
       if (resolved.is_struct())
       {
         // Materialise an rvalue call result into a typed temp (emitted once)
-        // so its address can feed the dunder self argument.
-        exprt int_object = operand_expr;
+        // so its address can feed the dunder self argument, and the
+        // conversions below read the temp instead of calling again.
         if (operand_is_call)
         {
-          int_object.type() = value_type;
-          int_object = converter_.store_call_result(
-            int_object, converter_.get_location_from_decl(call_), "int_obj");
+          operand_expr.type() = value_type;
+          operand_expr = converter_.store_call_result(
+            operand_expr, converter_.get_location_from_decl(call_), "int_obj");
         }
         exprt dunder = converter_.dispatch_unary_dunder_operator(
-          "int", int_object, converter_.get_location_from_decl(call_));
+          "int", operand_expr, converter_.get_location_from_decl(call_));
         if (!dunder.is_nil())
           return dunder;
       }
     }
 
+    // A statement-form call left under the conversion's typecast crashes
+    // symex (#8274).
+    operand_expr = to_value_expr(operand_expr, converter_.ns);
+
     // Handle Name type (variable reference)
     if (first_arg["_type"] == "Name")
     {
-      const symbolt *sym = lookup_python_symbol(first_arg["id"]);
-      // The compile-time fast path below decodes the symbol's stored value as
-      // a string; it is only valid for constant *string* symbols. For numeric
-      // symbols (int/float/bool) extract_string_from_symbol misreads the value
-      // — an int 65 decodes to the character 'A' (rejected as non-digit) and a
-      // float yields no string at all — so int(x) wrongly folds to 0. Route
-      // numeric symbols through the general numeric conversion instead, which
-      // truncates floats toward zero and treats ints as identity. (GitHub #4770)
-      if (
-        sym && sym->get_value().is_constant() &&
-        type_utils::is_string_type(sym->get_type()))
-      {
-        if (base_expr.is_nil())
-        {
-          return handle_str_symbol_to_int(sym);
-        }
-        else
-        {
-          // Convert symbol to expression and use with base
-          exprt value_expr = build_symbol(*sym);
-          return converter_.get_string_handler()
-            .handle_int_conversion_with_base(
-              value_expr, base_expr, converter_.get_location_from_decl(call_));
-        }
-      }
-      else
-      {
-        // Reuse the already-evaluated operand (see hoist above).
-        exprt expr = operand_expr;
+      // Numeric symbols must not take the string fold: an int 65 decodes to
+      // 'A' and a float to no string at all (GitHub #4770).
+      const std::string name = first_arg["id"].get<std::string>();
+      const symbolt *sym = lookup_python_symbol(name);
+      if (base_expr.is_nil() && is_single_assignment_str_symbol(sym, name))
+        if (const auto folded = handle_str_symbol_to_int(sym))
+          return *folded;
 
-        if (base_expr.is_nil())
-        {
-          // No base provided, use general conversion
-          return converter_.get_string_handler().handle_int_conversion(
-            expr, converter_.get_location_from_decl(call_));
-        }
-        else
-        {
-          // Base provided, use conversion with base
-          return converter_.get_string_handler()
-            .handle_int_conversion_with_base(
-              expr, base_expr, converter_.get_location_from_decl(call_));
-        }
-      }
+      // Reuse the already-evaluated operand (see hoist above).
+      const exprt &expr = operand_expr;
+      if (base_expr.is_nil())
+        return converter_.get_string_handler().handle_int_conversion(
+          expr, converter_.get_location_from_decl(call_));
+      return converter_.get_string_handler().handle_int_conversion_with_base(
+        expr, base_expr, converter_.get_location_from_decl(call_));
     }
     // Handle other types (Constant, etc.)
     else
@@ -746,34 +1729,6 @@ exprt function_call_expr::build_constant_from_arg() const
     }
   }
 
-  // Handle int(): convert string literal to int with validation
-  else if (func_name == "int" && is_string_arg(arg))
-  {
-    const std::string &str_val = arg["value"].get<std::string>();
-
-    // check if string contains only digits (and optional leading sign)
-    bool is_valid = !str_val.empty();
-    size_t start_pos = 0;
-    if (str_val[0] == '+' || str_val[0] == '-')
-    {
-      start_pos = 1;
-      if (str_val.length() == 1)
-        is_valid = false;
-    }
-    for (size_t i = start_pos; i < str_val.length() && is_valid; i++)
-      if (!std::isdigit(str_val[i]))
-        is_valid = false;
-
-    if (!is_valid)
-      throw std::runtime_error(
-        "ValueError: invalid literal for int() with base 10: '" + str_val +
-        "'");
-
-    // If valid, convert normally
-    int int_val = std::stoi(str_val);
-    arg["value"] = int_val;
-  }
-
   size_t arg_size = 1;
 
   // Handle int(): convert float to int
@@ -782,47 +1737,20 @@ exprt function_call_expr::build_constant_from_arg() const
 
   else if (func_name == "float" && is_string_arg(arg))
   {
-    std::string str_val = arg["value"].get<std::string>();
+    const std::string raw_val = arg["value"].get<std::string>();
+    const std::string trimmed = strip_py_space(raw_val);
 
-    // Convert to lowercase for case-insensitive comparison
+    std::string str_val = trimmed;
     std::transform(str_val.begin(), str_val.end(), str_val.begin(), ::tolower);
 
-    // Remove whitespace
-    str_val.erase(
-      std::remove_if(str_val.begin(), str_val.end(), ::isspace), str_val.end());
-
     // Handle special float string values
-    if (str_val == "nan")
-    {
-      // Create NaN using IEEE float
-      ieee_floatt nan_val(ieee_float_spect::double_precision());
-      nan_val.make_NaN();
-      return nan_val.to_expr();
-    }
-    else if (
-      str_val == "inf" || str_val == "+inf" || str_val == "infinity" ||
-      str_val == "+infinity")
-    {
-      // Create positive infinity
-      ieee_floatt inf_val(ieee_float_spect::double_precision());
-      inf_val.make_plus_infinity();
-      return inf_val.to_expr();
-    }
-    else if (str_val == "-inf" || str_val == "-infinity")
-    {
-      // Create negative infinity
-      ieee_floatt inf_val(ieee_float_spect::double_precision());
-      inf_val.make_minus_infinity();
-      return inf_val.to_expr();
-    }
-    else
+    if (const auto special = nonfinite_float_from_spelling(str_val))
+      return special->to_expr();
     {
       // Try to parse as regular float
       {
-        const std::string raw_val = arg["value"].get<std::string>();
-        char *end = nullptr;
-        double dval = std::strtod(raw_val.c_str(), &end);
-        if (!end || end != raw_val.c_str() + raw_val.size())
+        double dval;
+        if (!type_utils::parse_py_float(trimmed, dval))
         {
           std::string m =
             "could not convert string to float : '" + raw_val + "'";
@@ -837,55 +1765,48 @@ exprt function_call_expr::build_constant_from_arg() const
   // Handle float(): convert string (from symbol) to float
   else if (func_name == "float" && arg["_type"] == "Name")
   {
-    const symbolt *sym = lookup_python_symbol(arg["id"]);
-    // Only take the constant-string fast path when the variable is genuinely
-    // string-typed here. A numeric variable conditionally reassigned a string
-    // (e.g. `if isinstance(x, str): x = x.replace(...)`) leaves a stale string
-    // value on its symbol even on paths where it stays numeric; keying off the
-    // value alone would mis-route float(x) into string parsing and fold it to
-    // 0.0 (#5161). Gate on the declared type so such cases fall through to the
-    // numeric typecast in the else branch.
-    if (
-      sym && sym->get_value().is_constant() &&
-      type_utils::is_string_type(sym->get_type()) &&
-      type_utils::is_string_type(sym->get_value().type()))
-      return handle_str_symbol_to_float(sym);
-    else
+    // A numeric variable conditionally reassigned a string leaves a stale
+    // string value on its symbol (#5161), and a string chosen on a branch
+    // leaves only one of its values (#8251), so fold only a string assigned
+    // once; anything else takes the runtime conversion below.
+    const std::string name = arg["id"].get<std::string>();
+    const symbolt *sym = lookup_python_symbol(name);
+    if (is_single_assignment_str_symbol(sym, name))
+      if (const auto folded = handle_str_symbol_to_float(sym))
+        return *folded;
+    // Try to get the expression type directly, even if symbol lookup failed
+    exprt expr = guard_none_to_float(converter_.get_expr(arg));
+    if (type_utils::is_string_type(expr.type()))
     {
-      // Try to get the expression type directly, even if symbol lookup failed
-      exprt expr = converter_.get_expr(arg);
-      if (type_utils::is_string_type(expr.type()))
-      {
-        // Runtime string -> float. float("10") must succeed, but float() of an
-        // arbitrary string may raise ValueError. Gate the conversion on a
-        // runtime validity check so a concrete valid literal folds away while a
-        // genuinely non-float string still raises a reachable ValueError (the
-        // same exception path used by the string-literal case above).
-        auto &sh = converter_.get_string_handler();
-        auto loc = converter_.get_location_from_decl(call_);
+      // Runtime string -> float. float("10") must succeed, but float() of an
+      // arbitrary string may raise ValueError. Gate the conversion on a
+      // runtime validity check so a concrete valid literal folds away while a
+      // genuinely non-float string still raises a reachable ValueError (the
+      // same exception path used by the string-literal case above).
+      auto &sh = converter_.get_string_handler();
+      auto loc = converter_.get_location_from_decl(call_);
 
-        exprt valid = sh.handle_string_is_float(expr, loc);
-        exprt raise = converter_.get_exception_handler().gen_exception_raise(
-          "ValueError", "could not convert string to float");
-        codet throw_code("expression");
-        throw_code.operands().push_back(raise);
-        code_ifthenelset guard;
-        // V.3: build the "not valid" guard condition in IREP2.
-        expr2tc valid2;
-        migrate_expr(valid, valid2);
-        guard.cond() = migrate_expr_back(not2tc(valid2));
-        guard.then_case() = throw_code;
-        guard.location() = loc;
-        converter_.add_instruction(guard);
+      exprt valid = sh.handle_string_is_float(expr, loc);
+      exprt raise = converter_.get_exception_handler().gen_exception_raise(
+        "ValueError", "could not convert string to float");
+      codet throw_code("expression");
+      throw_code.operands().push_back(raise);
+      code_ifthenelset guard;
+      // V.3: build the "not valid" guard condition in IREP2.
+      expr2tc valid2;
+      migrate_expr(valid, valid2);
+      guard.cond() = migrate_expr_back(not2tc(valid2));
+      guard.then_case() = throw_code;
+      guard.location() = loc;
+      guard.location().property("skipped");
+      converter_.add_instruction(guard);
 
-        return sh.handle_string_to_float(expr, loc);
-      }
-      // Numeric variable: emit a proper typecast to avoid mislabeled IR
-      typet float_t = type_handler_.get_typet("float", 0);
-      if (!expr.type().is_floatbv())
-        return build_typecast(expr, float_t);
-      return expr;
+      return sh.handle_string_to_float(expr, loc);
     }
+    // Numeric variable: emit a proper typecast to avoid mislabeled IR
+    if (!is_floatbv_type(scalar_probe_type(expr.type())))
+      return build_float_conversion(expr, type_handler_.get_typet("float", 0));
+    return expr;
   }
 
   // Handle float(): convert bool to float
@@ -924,35 +1845,23 @@ exprt function_call_expr::build_constant_from_arg() const
     return handle_abs(arg);
 
   else if (func_name == "bool")
-  {
-    exprt value_expr = converter_.get_expr(arg);
-    if (value_expr.is_nil())
-      return value_expr;
-    if (value_expr.statement() == "cpp-throw")
-      return value_expr;
-
-    // A custom object defining __bool__ decides its own truthiness; otherwise
-    // the value's own type (numeric/pointer) is cast to bool below.
-    exprt dunder_result = converter_.dispatch_unary_dunder_operator(
-      "bool", value_expr, converter_.get_location_from_decl(call_));
-    if (!dunder_result.is_nil())
-      return dunder_result;
-
-    if (is_complex_type(value_expr.type()))
-      return complex_to_bool_expr(value_expr);
-
-    value_expr.type() = type_handler_.get_typet(func_name, arg_size);
-    return value_expr;
-  }
+    return handle_bool_call(arg, arg_size);
 
   else if (func_name == "str")
   {
+    fold_str_of_none(call_, arg);
+    fold_str_of_bytes(converter_, call_, arg);
+
     // Try __str__ dispatch for custom objects with __str__ defined.
     exprt value_expr = converter_.get_expr(arg);
+    // convert_to_string folds a call statement it cannot type to a constant,
+    // dropping the call (#9084).
+    converter_.convert_function_call_to_side_effect(value_expr);
     if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
     {
-      exprt dunder_result = converter_.dispatch_unary_dunder_operator(
-        "str", value_expr, converter_.get_location_from_decl(call_));
+      if (is_complex_type(value_expr.type()))
+        return handle_complex_to_str();
+      exprt dunder_result = str_of_object(value_expr, arg);
       if (!dunder_result.is_nil())
         return dunder_result;
 
@@ -960,22 +1869,11 @@ exprt function_call_expr::build_constant_from_arg() const
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.
       const typet &vt = value_expr.type();
-      if (
-        vt.is_bool() || type_utils::is_integer_type(vt) || vt.is_floatbv() ||
-        type_utils::is_string_type(vt))
+      if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
-
-      // Element of a list whose element type could not be statically resolved
-      // (e.g. iterating an empty/untyped list) is typed as the generic list
-      // pointer. Treat it as the documented list[int] default so str() lowers
-      // through the integer model instead of aborting the whole run; the loop
-      // body is dead for the empty list, mirroring the arithmetic coercion in
-      // get_binary_operator_expr. Other unresolved pointers (e.g. an
-      // unannotated void* parameter) fall through to the sound nondet-string
-      // fallback below rather than being guessed as int.
-      if (vt == type_handler_.get_list_type())
-        return converter_.get_string_handler().convert_to_string(
-          build_typecast(value_expr, type_handler_.get_typet("int", 0)));
+      if (value_expr.is_symbol() && python_expr::is_void_pointer(vt))
+        return converter_.get_string_handler().untyped_to_string(
+          value_expr, converter_.get_location_from_decl(call_));
     }
 
     // A string literal argument folds to its length below.
@@ -993,17 +1891,38 @@ exprt function_call_expr::build_constant_from_arg() const
   }
 
   typet t = type_handler_.get_typet(func_name, arg_size);
-  exprt expr = converter_.get_expr(arg);
+  exprt expr;
+  try
+  {
+    expr = converter_.get_expr(arg);
+  }
+  catch (const python_int_overflow_excp &)
+  {
+    // e.g. uint64(2**64 - 1): 2**64 alone overflows, retry against t's width.
+    const std::optional<BigInt> folded = try_fold_constant_arith_json(arg);
+    const type2tc kind = scalar_probe_type(t);
+    if (
+      !folded.has_value() || !is_bv_type(kind) ||
+      !python_math::fits_in_width(
+        *folded, kind->get_width(), is_signedbv_type(kind)))
+      throw;
+    return from_integer(*folded, t);
+  }
 
   // For float(), emit a proper typecast instead of relabeling the type.
   // Simply changing expr.type() on an integer expression creates IR where
   // the type tag says float but the operation is bitvector arithmetic,
   // causing sort mismatches in the SMT encoder.
-  if (func_name == "float" && !expr.type().is_floatbv())
-    return build_typecast(expr, t);
+  // A call statement nested in that cast is never hoisted, and reaches the
+  // solver as is (#10359).
+  if (func_name == "float" && !is_floatbv_type(scalar_probe_type(expr.type())))
+  {
+    converter_.convert_function_call_to_side_effect(expr);
+    return build_float_conversion(guard_none_to_float(expr), t);
+  }
 
   if (func_name != "str")
-    expr.type() = t;
+    expr = retype_or_typecast(expr, t);
 
   return expr;
 }
@@ -1070,6 +1989,105 @@ exprt function_call_expr::handle_float_is_integer_literal() const
   // fractional part (mirrors the float OM's `x == int(x)`).
   const bool is_int = std::isfinite(d) && d == std::trunc(d);
   return migrate_expr_back(is_int ? gen_true_expr() : gen_false_expr());
+}
+
+// Render a double as CPython's float.hex() does: sign, a leading hex digit,
+// 13 hex mantissa digits (the 52-bit significand), and a binary exponent
+// "p{sign}{n}". This mirrors CPython's float_hex() (Objects/floatobject.c)
+// bit-for-bit rather than delegating to "%a": the C standard leaves the
+// leading-digit normalisation of %a implementation-defined, and glibc keeps a
+// subnormal's leading digit 0 with exponent -1022 while macOS/BSD libc
+// renormalises to a leading 1 with a smaller exponent — so %a is not portable
+// for subnormals (e.g. 5e-324). A float literal can never be inf/nan here:
+// those overflow the AST-JSON parser before reaching this fold.
+static std::string py_float_hex(double d)
+{
+  if (d == 0.0)
+    return std::signbit(d) ? "-0x0.0p+0" : "0x0.0p+0";
+
+  const bool neg = std::signbit(d);
+  int e;
+  double m = std::frexp(std::fabs(d), &e); // 0.5 <= m < 1, |d| = m * 2^e
+  // Subnormals share the minimum exponent (-1022): keep a leading 0 digit
+  // rather than renormalising to a leading 1.
+  const int shift = 1 - std::max(-1021 - e, 0);
+  m = std::ldexp(m, shift);
+  e -= shift;
+  const int lead = static_cast<int>(m); // 0 (subnormal) or 1 (normal)
+  m -= lead;
+
+  std::string mantissa;
+  for (int i = 0; i < 13; ++i)
+  {
+    m *= 16.0;
+    const int digit = static_cast<int>(m);
+    mantissa += "0123456789abcdef"[digit];
+    m -= digit;
+  }
+
+  char exponent[16];
+  std::snprintf(exponent, sizeof(exponent), "p%+d", e);
+  return std::string(neg ? "-0x" : "0x") + static_cast<char>('0' + lead) + '.' +
+         mantissa + exponent;
+}
+
+exprt function_call_expr::handle_float_hex_literal() const
+{
+  if (
+    !call_["args"].empty() ||
+    (call_.contains("keywords") && !call_["keywords"].empty()))
+    throw std::runtime_error("hex() takes no arguments");
+
+  // Receiver is a constant float literal, or a unary +/- over one.
+  const auto &obj = call_["func"]["value"];
+  const nlohmann::json &lit = obj["_type"] == "UnaryOp" ? obj["operand"] : obj;
+  double d = lit["value"].get<double>();
+  if (
+    obj["_type"] == "UnaryOp" && obj.contains("op") &&
+    ((obj["op"].is_object() && obj["op"].value("_type", "") == "USub") ||
+     (obj["op"].is_string() && obj["op"] == "USub")))
+    d = -d;
+
+  return converter_.get_string_builder().build_string_literal(py_float_hex(d));
+}
+
+exprt function_call_expr::handle_float_fromhex() const
+{
+  if (call_["args"].size() != 1)
+    throw std::runtime_error("float.fromhex() takes exactly one argument");
+
+  std::string s;
+  if (!string_handler::extract_constant_string(call_["args"][0], converter_, s))
+    throw std::runtime_error(
+      "float.fromhex() is only supported on a constant string");
+
+  // Strip leading/trailing ASCII whitespace, as CPython does.
+  std::size_t b = 0, e = s.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+    ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+    --e;
+  const std::string t = s.substr(b, e - b);
+
+  // Fold only the strict C99 hex-float form [sign]0x<hex>[.<hex>]p[sign]<dec>,
+  // i.e. exactly what float.hex() emits. strtod parses that byte-identically to
+  // CPython (verified over ~2000 doubles), so the round trip is exact. CPython
+  // also accepts lenient spellings (hex digits without "0x", a missing "p",
+  // "inf"/"nan") and raises OverflowError on overflow; those are left
+  // unsupported rather than risk a wrong fold.
+  static const std::regex hex_float(
+    R"(^[+-]?0[xX](?:[0-9A-Fa-f]+\.?[0-9A-Fa-f]*|\.[0-9A-Fa-f]+)[pP][+-]?[0-9]+$)");
+  if (!std::regex_match(t, hex_float))
+    throw std::runtime_error(
+      "float.fromhex() only supports the 0x...p... hexadecimal form");
+
+  const host_rounding_mode rounding_guard(FE_TONEAREST);
+  char *end = nullptr;
+  const double d = std::strtod(t.c_str(), &end);
+  if (end != t.c_str() + t.size() || !std::isfinite(d))
+    throw std::runtime_error("float.fromhex() argument is out of range");
+
+  return from_double(d, type_handler_.get_typet("float", 0));
 }
 
 exprt function_call_expr::handle_bytes_fromhex() const
@@ -1186,13 +2204,14 @@ std::string function_call_expr::get_object_name() const
     // temporary value, not a named symbol, so resolving obj_name to the base
     // variable (e.g. 'd' from d["k"]) would cause method handlers to operate
     // on the wrong object.  For-loop uses of dict.items() are rewritten by the
-    // preprocessor into a named temp before reaching here; other methods on
-    // subscript results are not yet supported.
+    // preprocessor into a named temp before reaching here; a method on an item
+    // of a list of instances dispatches on the class build_function_id found.
   }
   else
   {
     // Expect a plain Name node with an "id" field. Guard against
-    // missing "id" to avoid nlohmann::json::type_error on unexpected node shapes.
+    // missing "id" to avoid nlohmann::json::type_error on unexpected node
+    // shapes.
     if (subelement.contains("id") && subelement["id"].is_string())
       obj_name = subelement["id"].get<std::string>();
   }
@@ -1203,91 +2222,305 @@ std::string function_call_expr::get_object_name() const
   return json_utils::get_object_alias(converter_.ast(), obj_name);
 }
 
+/// Whether @p value builds a set: `set(...)`, `frozenset(...)`, a set display
+/// or a set comprehension.
+static bool builds_set(const nlohmann::json &value)
+{
+  const std::string kind = value.value("_type", "");
+  if (kind == "Set" || kind == "SetComp")
+    return true;
+  return kind == "Call" && value["func"].value("_type", "") == "Name" &&
+         (value["func"].value("id", "") == "set" ||
+          value["func"].value("id", "") == "frozenset");
+}
+
+/// The def of the module-level function @p name, or null.
+static const nlohmann::json *
+module_function(const nlohmann::json &ast, const std::string &name)
+{
+  for (const auto &stmt : ast["body"])
+    if (
+      stmt.value("_type", "") == "FunctionDef" &&
+      stmt.value("name", "") == name)
+      return &stmt;
+  return nullptr;
+}
+
+/// Collects the values of the `return` statements of @p body, without entering
+/// nested defs or classes.
+static void collect_returns(
+  const nlohmann::json &body,
+  std::vector<const nlohmann::json *> &returns,
+  bool &bare)
+{
+  if (!body.is_array())
+    return;
+  for (const auto &stmt : body)
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (kind == "FunctionDef" || kind == "ClassDef" || kind == "Lambda")
+      continue;
+    if (kind == "Return")
+    {
+      if (stmt.contains("value") && stmt["value"].is_object())
+        returns.push_back(&stmt["value"]);
+      else
+        bare = true;
+    }
+    for (const char *key : {"body", "orelse", "finalbody"})
+      if (stmt.contains(key))
+        collect_returns(stmt[key], returns, bare);
+    if (stmt.contains("handlers"))
+      for (const auto &handler : stmt["handlers"])
+        collect_returns(handler["body"], returns, bare);
+  }
+}
+
+/// Whether @p value, or the call it makes, yields a set: it builds one, or it
+/// calls a module function that returns a set on every path.
+static bool yields_set(const nlohmann::json &ast, const nlohmann::json &value)
+{
+  if (builds_set(value))
+    return true;
+  if (
+    value.value("_type", "") != "Call" ||
+    value["func"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json *callee =
+    module_function(ast, value["func"].value("id", ""));
+  if (!callee)
+    return false;
+  std::vector<const nlohmann::json *> returns;
+  bool bare = false;
+  collect_returns((*callee)["body"], returns, bare);
+  if (bare || returns.empty())
+    return false;
+  return std::all_of(
+    returns.begin(), returns.end(), [](const nlohmann::json *r) {
+      return builds_set(*r);
+    });
+}
+
+/// The enclosing def of an attribute store and the class around it.
+struct store_scope
+{
+  const nlohmann::json *function = nullptr;
+  std::string cls;
+};
+
+/// The index of parameter @p name among the parameters of @p function after
+/// `self`, or -1.
+static int
+parameter_position(const nlohmann::json &function, const std::string &name)
+{
+  const auto &params = function["args"]["args"];
+  for (size_t i = 1; i < params.size(); ++i)
+    if (params[i].value("arg", "") == name)
+      return static_cast<int>(i) - 1;
+  return -1;
+}
+
+/// The argument a constructor call passes for the parameter at @p position
+/// named @p name, or null.
+static const nlohmann::json *constructor_argument(
+  const nlohmann::json &call,
+  int position,
+  const std::string &name)
+{
+  if (call["args"].size() > static_cast<size_t>(position))
+    return &call["args"][position];
+  if (call.contains("keywords"))
+    for (const auto &keyword : call["keywords"])
+      if (keyword.value("arg", "") == name)
+        return &keyword["value"];
+  return nullptr;
+}
+
+/// Counts the calls of class @p cls, and those that pass a set for the
+/// constructor parameter at @p position.
+static void count_constructor_sets(
+  const nlohmann::json &ast,
+  const nlohmann::json &node,
+  const std::string &cls,
+  int position,
+  const std::string &name,
+  size_t &calls,
+  size_t &set_calls)
+{
+  if (!node.is_structured())
+    return;
+  if (
+    node.is_object() && node.value("_type", "") == "Call" &&
+    node["func"].value("_type", "") == "Name" &&
+    node["func"].value("id", "") == cls)
+  {
+    ++calls;
+    const nlohmann::json *arg = constructor_argument(node, position, name);
+    set_calls += arg != nullptr && yields_set(ast, *arg);
+  }
+  for (const auto &child : node)
+    count_constructor_sets(ast, child, cls, position, name, calls, set_calls);
+}
+
+/// Whether @p value is a parameter of the constructor around the store that
+/// every construction of the class, or its annotation, makes a set.
+static bool is_set_parameter(
+  const nlohmann::json &ast,
+  const nlohmann::json &value,
+  const store_scope &scope)
+{
+  if (
+    value.value("_type", "") != "Name" || scope.function == nullptr ||
+    scope.function->value("name", "") != "__init__" || scope.cls.empty())
+    return false;
+  const std::string name = value.value("id", "");
+  const int position = parameter_position(*scope.function, name);
+  if (
+    position < 0 || json_utils::count_name_bindings(*scope.function, name) != 1)
+    return false;
+  const auto &param = (*scope.function)["args"]["args"][position + 1];
+  if (
+    type_utils::is_set_annotation(param.value("annotation", nlohmann::json())))
+    return true;
+  size_t calls = 0;
+  size_t set_calls = 0;
+  count_constructor_sets(
+    ast, ast["body"], scope.cls, position, name, calls, set_calls);
+  return calls > 0 && calls == set_calls;
+}
+
+/// Whether the value stored to an attribute is a set.
+static bool stores_set(
+  const nlohmann::json &ast,
+  const nlohmann::json &value,
+  const store_scope &scope)
+{
+  return yields_set(ast, value) || is_set_parameter(ast, value, scope);
+}
+
+/// The targets of an Assign or AnnAssign that has a value; empty otherwise.
+static std::vector<const nlohmann::json *>
+assignment_targets(const nlohmann::json &node)
+{
+  std::vector<const nlohmann::json *> targets;
+  const std::string kind = node.value("_type", "");
+  if (
+    (kind != "Assign" && kind != "AnnAssign") || !node.contains("value") ||
+    !node["value"].is_object())
+    return targets;
+  if (kind == "AnnAssign")
+    targets.push_back(&node["target"]);
+  else
+    for (const auto &target : node["targets"])
+      targets.push_back(&target);
+  return targets;
+}
+
+/// A store other than a plain assignment: augmented, or a loop or `with`
+/// target.
+static bool is_other_store(const nlohmann::json &node, const std::string &attr)
+{
+  const std::string kind = node.value("_type", "");
+  return (kind == "AugAssign" || kind == "For" || kind == "With") &&
+         node.contains("target") && is_attribute_named(node["target"], attr);
+}
+
+/// The scope a child of @p node sits in.
+static store_scope
+inner_scope(const nlohmann::json &node, const store_scope &scope)
+{
+  store_scope inner = scope;
+  const std::string kind = node.value("_type", "");
+  if (kind == "ClassDef")
+  {
+    inner.cls = node.value("name", "");
+    inner.function = nullptr;
+  }
+  else if (kind == "FunctionDef")
+    inner.function = &node;
+  return inner;
+}
+
+/// Counts the stores of an attribute named @p attr, and how many of them
+/// store a set.
+using store_test = bool (*)(
+  const nlohmann::json &ast,
+  const nlohmann::json &value,
+  const store_scope &scope);
+
+static void count_attribute_stores(
+  const nlohmann::json &ast,
+  const nlohmann::json &node,
+  const std::string &attr,
+  const store_scope &scope,
+  store_test stores_kind,
+  size_t &stores,
+  size_t &kind_stores)
+{
+  if (node.is_array())
+  {
+    for (const auto &child : node)
+      count_attribute_stores(
+        ast, child, attr, scope, stores_kind, stores, kind_stores);
+    return;
+  }
+  if (!node.is_object())
+    return;
+  for (const nlohmann::json *target : assignment_targets(node))
+    if (is_attribute_named(*target, attr))
+    {
+      ++stores;
+      kind_stores += stores_kind(ast, node["value"], scope);
+    }
+  stores += is_other_store(node, attr);
+  const store_scope inner = inner_scope(node, scope);
+  for (auto it = node.begin(); it != node.end(); ++it)
+    if (it.value().is_structured())
+      count_attribute_stores(
+        ast, it.value(), attr, inner, stores_kind, stores, kind_stores);
+}
+
+/// Whether every store to an attribute named @p attr passes @p stores_kind, so
+/// a value read from it is of that kind whichever instance holds it.
+static bool attribute_only_stores(
+  const nlohmann::json &ast,
+  const std::string &attr,
+  store_test stores_kind)
+{
+  size_t stores = 0;
+  size_t kind_stores = 0;
+  count_attribute_stores(
+    ast, ast, attr, store_scope(), stores_kind, stores, kind_stores);
+  return stores > 0 && stores == kind_stores;
+}
+
+static bool
+attribute_only_stores_sets(const nlohmann::json &ast, const std::string &attr)
+{
+  return attribute_only_stores(ast, attr, stores_set);
+}
+
 const symbolt *
 function_call_expr::get_object_list_symbol(std::string &display_name) const
 {
   const auto &func_value = call_["func"]["value"];
 
   // Subscript case: e.g. nested[0].append(99) — resolve the inner list symbol
-  // via the compile-time list_type_map rather than through a plain name lookup.
+  // via the compile-time element-type registry rather than a plain name lookup.
   if (func_value["_type"] == "Subscript")
   {
     const auto &base_node = func_value["value"];
-    if (!base_node.contains("id"))
-      return nullptr;
-
-    std::string base_name = base_node["id"].get<std::string>();
-    base_name = json_utils::get_object_alias(converter_.ast(), base_name);
-
-    symbol_id base_sym_id = converter_.create_symbol_id();
-    base_sym_id.set_object(base_name);
-    const symbolt *base_sym = converter_.find_symbol(base_sym_id.to_string());
-    if (!base_sym)
-      return nullptr;
-
     const auto &slice_node = func_value["slice"];
     const typet list_type = converter_.get_type_handler().get_list_type();
-    const std::string &base_id = base_sym->id.as_string();
+    std::string base_name;
 
-    // Nested list (list-of-list) path: only meaningful when the base is itself
-    // a list, since list_type_map keys list-of-list types.  For non-list bases
-    // (e.g. dicts whose value is a list) we fall through to the get_expr
-    // dispatch below, which can also resolve dict-subscript receivers.
-    if (base_sym->get_type() == list_type)
-    {
-      // Constant index: resolve directly from list_type_map.
-      if (
-        slice_node["_type"] == "Constant" &&
-        slice_node["value"].is_number_integer())
-      {
-        const size_t index = slice_node["value"].get<size_t>();
-
-        if (python_list::get_list_element_type(base_id, index) != list_type)
-          return nullptr;
-
-        const std::string inner_id =
-          python_list::get_list_element_id(base_id, index);
-        if (inner_id.empty())
-          return nullptr;
-
-        display_name = base_name + "[" + std::to_string(index) + "]";
-        return converter_.find_symbol(inner_id);
-      }
-
-      // Non-constant index (e.g. nested[i].append(v)): delegate to the existing
-      // subscript handler.  For comprehension-generated nested lists the handler
-      // hits the list_type_map early-return path and yields the template inner
-      // list symbol (the element produced inside the loop body) without emitting
-      // any runtime instructions.
-      const exprt subscript_expr = converter_.get_expr(func_value);
-      if (subscript_expr.is_symbol())
-      {
-        const symbolt *sym =
-          converter_.find_symbol(subscript_expr.identifier().as_string());
-        if (sym && sym->get_type() == list_type)
-        {
-          const std::string idx_str = slice_node.contains("id")
-                                        ? slice_node["id"].get<std::string>()
-                                        : "(expr)";
-          display_name = base_name + "[" + idx_str + "]";
-          return sym;
-        }
-      }
-      return nullptr;
-    }
-
-    // Dict subscript whose value is a list (e.g. d[k].append(v) where
-    // d is a dict[K, list[V]] or a defaultdict(list)).  The dict-subscript
-    // expression returns the stored PyListObject pointer; wrap it in a
-    // temp symbol so list method handlers can treat it as a named list.
-    // List mutations through the temp alias the dict slot because lists in
-    // the Python model are reference-typed (PyListObject *).  Mirrors the
-    // $attr_list$ / $call_list$ pattern below.
-    const exprt subscript_expr = converter_.get_expr(func_value);
-    if (subscript_expr.type() == list_type)
-    {
-      symbolt &tmp = converter_.create_tmp_symbol(
-        call_, "$dict_list$", list_type, subscript_expr);
+    // Lists are reference-typed (PyListObject *), so a method called through
+    // a temp holding the element mutates the element itself.
+    auto hold_in_temp = [&](const exprt &element) -> const symbolt * {
+      if (!type_handler::is_list_type(element.type()))
+        return nullptr;
+      symbolt &tmp =
+        converter_.create_tmp_symbol(call_, "$dict_list$", list_type, element);
       std::string idx_str = "(expr)";
       if (slice_node.contains("id"))
         idx_str = slice_node["id"].get<std::string>();
@@ -1297,9 +2530,72 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
         idx_str = std::to_string(slice_node["value"].get<size_t>());
       display_name = base_name + "[" + idx_str + "]";
       return &tmp;
+    };
+
+    // `self.cells[i].remove(v)`: no name to look the base up by (#8916).
+    if (!base_node.contains("id"))
+      return hold_in_temp(converter_.get_expr(func_value));
+
+    base_name = json_utils::get_object_alias(
+      converter_.ast(), base_node["id"].get<std::string>());
+
+    symbol_id base_sym_id = converter_.create_symbol_id();
+    base_sym_id.set_object(base_name);
+    const symbolt *base_sym = converter_.find_symbol(base_sym_id.to_string());
+    if (!base_sym)
+      return nullptr;
+    const std::string &base_id = base_sym->id.as_string();
+
+    // Nested list (list-of-list) path: only meaningful when the base is itself
+    // a list, since the registry keys list-of-list types.  For non-list bases
+    // (e.g. dicts whose value is a list) we fall through to the get_expr
+    // dispatch below, which can also resolve dict-subscript receivers.
+    if (type_handler::is_list_type(base_sym->get_type()))
+    {
+      // The inner list is read at runtime: the symbol the registry recorded
+      // for the element may since have been rebound, as the one created in a
+      // comprehension or loop body is on every iteration (#9766), or may be
+      // a user variable that must not be assigned the element.
+      const exprt subscript_expr = converter_.get_expr(func_value);
+      if (subscript_expr.is_symbol())
+      {
+        const symbolt *sym =
+          converter_.find_symbol(subscript_expr.identifier().as_string());
+        if (sym && type_handler::is_list_type(sym->get_type()))
+        {
+          std::string idx_str = "(expr)";
+          if (slice_node.contains("id"))
+            idx_str = slice_node["id"].get<std::string>();
+          else if (
+            slice_node["_type"] == "Constant" &&
+            slice_node["value"].is_number_integer())
+          {
+            const size_t index = slice_node["value"].get<size_t>();
+            idx_str = std::to_string(index);
+            // Element types the method records on sym stay visible to
+            // later reads of base[index].
+            element_type_registry &registry =
+              converter_.get_element_type_registry();
+            if (!registry.element_id(base_id, index).empty())
+              registry.replace(base_id, index, sym->id.as_string(), list_type);
+          }
+          display_name = base_name + "[" + idx_str + "]";
+          return sym;
+        }
+      }
+      // The element is read at runtime, as from a parameter whose inner
+      // lists were never recorded (#8916).
+      return hold_in_temp(subscript_expr);
     }
 
-    return nullptr;
+    // Dict subscript whose value is a list (e.g. d[k].append(v) where
+    // d is a dict[K, list[V]] or a defaultdict(list)).  The dict-subscript
+    // expression returns the stored PyListObject pointer; wrap it in a
+    // temp symbol so list method handlers can treat it as a named list.
+    // List mutations through the temp alias the dict slot because lists in
+    // the Python model are reference-typed (PyListObject *).  Mirrors the
+    // $attr_list$ / $call_list$ pattern below.
+    return hold_in_temp(converter_.get_expr(func_value));
   }
 
   // Attribute case: e.g. obj.mutable_attr.append(1)
@@ -1322,7 +2618,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     {
       const symbolt *sym =
         converter_.find_symbol(attr_expr.identifier().as_string());
-      if (sym && sym->get_type() == list_type)
+      if (sym && type_handler::is_list_type(sym->get_type()))
         return sym;
     }
 
@@ -1334,10 +2630,12 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // The temp symbol stores attr_expr as its value so that
     // materialize_list_symbol() can emit the declaration lazily — only in
     // handler methods, never inside discriminators (is_list_method_call, etc.).
-    if (attr_expr.type() == list_type)
+    if (type_handler::is_list_type(attr_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
         call_, "$attr_list$", list_type, attr_expr);
+      tmp.is_set = attribute_only_stores_sets(
+        converter_.ast(), func_value["attr"].get<std::string>());
       return &tmp;
     }
 
@@ -1353,10 +2651,13 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
   {
     const exprt call_expr = converter_.get_expr(func_value);
     const typet list_type = converter_.get_type_handler().get_list_type();
-    if (call_expr.type() == list_type)
+    if (type_handler::is_list_type(call_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
-        call_, "$call_list$", list_type, call_expr);
+        call_,
+        "$call_list$",
+        list_type,
+        to_value_expr(call_expr, converter_.ns));
       display_name = "$call_list$";
       return &tmp;
     }
@@ -1397,8 +2698,18 @@ void function_call_expr::materialize_list_symbol(const symbolt *sym) const
     name.find("$dict_list$") == std::string::npos)
     return;
   code_declt decl(build_symbol(*sym));
-  decl.copy_to_operands(sym->get_value());
   decl.location() = sym->location;
+  exprt value = sym->get_value();
+  // A call is a statement, not a value: as a declaration initialiser it
+  // reaches the solver unconverted (#10817), so store its result instead.
+  if (value.is_function_call())
+  {
+    value.op0() = build_symbol(*sym);
+    converter_.current_block->copy_to_operands(decl);
+    converter_.current_block->copy_to_operands(value);
+    return;
+  }
+  decl.copy_to_operands(value);
   converter_.current_block->copy_to_operands(decl);
 }
 
@@ -1416,22 +2727,16 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() >= 2)
     return true;
 
-  // Handle single-argument case if it's a tuple
+  // Handle single-argument case if it's a tuple. Only its type is read, so it
+  // is probed: converting it would plant its calls a second time.
   if (args.size() == 1)
   {
-    exprt arg = converter_.get_expr(args[0]);
-    const typet &arg_type = converter_.ns.follow(arg.type());
-
-    // Check if it's a tuple (struct with tag-tuple prefix)
-    if (arg_type.id() == "struct")
-    {
-      const struct_typet &struct_type = to_struct_type(arg_type);
-      std::string tag = struct_type.tag().as_string();
-      return tag.starts_with("tag-tuple");
-    }
+    exprt arg = converter_.probe_expr(args[0]);
+    return tuple_handler::is_tuple_type(converter_.ns.follow(arg.type()));
   }
 
-  // Single argument that's not a tuple falls through to general handler (for lists)
+  // Single argument that's not a tuple falls through to general handler (for
+  // lists)
   return false;
 }
 
@@ -1452,7 +2757,9 @@ exprt to_value_expr(const exprt &arg, const namespacet &ns)
     if (sym)
       func_call.type() = to_code_type(sym->get_type()).return_type();
   }
-  if (func_call.type().is_nil() || func_call.type().id() == "empty")
+  if (
+    func_call.type().id().empty() || func_call.type().is_nil() ||
+    func_call.type().id() == "empty")
     func_call.type() = arg.type();
   return func_call;
 }
@@ -1472,7 +2779,7 @@ exprt function_call_expr::handle_list_insert() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = converter_.get_expr(args[0]);
-  exprt value_to_insert = converter_.get_expr(args[1]);
+  exprt value_to_insert = get_expr_without_lhs(args[1]);
 
   if (value_to_insert.is_constant())
   {
@@ -1484,7 +2791,8 @@ exprt function_call_expr::handle_list_insert() const
   }
 
   python_list list(converter_, nlohmann::json());
-  list.add_type_info(
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
+  converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
@@ -1496,7 +2804,7 @@ exprt function_call_expr::handle_list_insert() const
 exprt function_call_expr::handle_list_clear() const
 {
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
@@ -1544,7 +2852,7 @@ exprt function_call_expr::handle_list_pop() const
   if (!list_symbol)
   {
     std::string list_display_name;
-    list_symbol = get_object_list_symbol(list_display_name);
+    list_symbol = resolve_list_receiver_symbol(list_display_name);
     materialize_list_symbol(list_symbol);
     if (!list_symbol)
       throw std::runtime_error("List variable not found: " + list_display_name);
@@ -1581,11 +2889,7 @@ exprt function_call_expr::handle_list_popleft() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  // build_pop_list_call infers the popped element's compile-time type from the
-  // back of the type map (it was written for pop()); for a homogeneous deque
-  // — the FIFO use case (e.g. breadth_first_search) — front and back share a
-  // type, so this is exact. A heterogeneous deque could mis-type the front
-  // element; that richer case is left to a future index-aware type map.
+  // pop(0) takes the front entry's type from the type map.
   python_list list_helper(converter_, call_);
   return list_helper.build_pop_list_call(
     *list_symbol, from_integer(0, signedbv_typet(64)), call_);
@@ -1606,7 +2910,7 @@ exprt function_call_expr::handle_list_appendleft() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = from_integer(0, signedbv_typet(64));
-  exprt value_to_insert = converter_.get_expr(args[0]);
+  exprt value_to_insert = get_expr_without_lhs(args[0]);
 
   if (value_to_insert.is_constant())
   {
@@ -1618,7 +2922,8 @@ exprt function_call_expr::handle_list_appendleft() const
   }
 
   python_list list(converter_, nlohmann::json());
-  list.add_type_info(
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
+  converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
@@ -1636,7 +2941,13 @@ bool function_call_expr::is_tuple_method_call() const
   if (method_name != "count" && method_name != "index")
     return false;
 
-  exprt receiver = converter_.get_expr(call_["func"]["value"]);
+  const nlohmann::json &receiver_node = call_["func"]["value"];
+  if (
+    converter_.is_module_receiver(
+      receiver_node.value("id", ""), receiver_node, call_))
+    return false;
+
+  exprt receiver = converter_.get_expr(receiver_node);
   return converter_.get_tuple_handler().is_tuple_type(receiver.type());
 }
 
@@ -1652,12 +2963,12 @@ exprt function_call_expr::handle_tuple_method() const
   const struct_typet &tuple_type = to_struct_type(receiver.type());
   const auto &components = tuple_type.components();
 
-  exprt elem = converter_.get_expr(args[0]);
+  exprt elem = get_expr_without_lhs(args[0]);
 
   if (method_name == "count")
   {
     // sum(t.element_i == elem ? 1 : 0), built in IREP2 (V.3).
-    const type2tc result_type = migrate_type(int_type());
+    const type2tc result_type = migrate_type(long_long_int_type());
     expr2tc elem2;
     migrate_expr(elem, elem2);
     expr2tc total = gen_zero(result_type);
@@ -1668,7 +2979,7 @@ exprt function_call_expr::handle_tuple_method() const
         build_member(receiver, comp.get_name(), comp.type()), member2);
       expr2tc sel = if2tc(
         result_type,
-        equality2tc(member2, elem2),
+        converter_.member_equal(member2, elem2),
         gen_one(result_type),
         gen_zero(result_type));
       total = add2tc(result_type, total, sel);
@@ -1682,7 +2993,7 @@ exprt function_call_expr::handle_tuple_method() const
     throw std::runtime_error("tuple.index() on empty tuple");
 
   // Build "any matched" guard so we can assert the element is present (V.3).
-  const type2tc result_type = migrate_type(int_type());
+  const type2tc result_type = migrate_type(long_long_int_type());
   expr2tc elem2;
   migrate_expr(elem, elem2);
   expr2tc any_match = gen_false_expr();
@@ -1690,7 +3001,7 @@ exprt function_call_expr::handle_tuple_method() const
   {
     expr2tc member2;
     migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
-    any_match = or2tc(any_match, equality2tc(member2, elem2));
+    any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
   found_assert.location() = converter_.get_location_from_decl(call_);
@@ -1709,7 +3020,7 @@ exprt function_call_expr::handle_tuple_method() const
       member2);
     result = if2tc(
       result_type,
-      equality2tc(member2, elem2),
+      converter_.member_equal(member2, elem2),
       from_integer(BigInt(k), result_type),
       result);
   }
@@ -1734,7 +3045,8 @@ bool function_call_expr::is_dict_method_call() const
   // "__python_dict__" struct tag; class instances carry "tag-<Class>". An
   // unresolved or genuinely dict-typed receiver is left to the dict handler, so
   // existing dict dispatch is unchanged. Mirrors the list guard for pop below.
-  if (receiver_is_non_dict_object())
+  if (
+    receiver_is_non_dict_object() || receiver_class_defines_method(method_name))
     return false;
 
   // For "pop", which exists on both list and dict, treat as dict.pop() when
@@ -1743,8 +3055,7 @@ bool function_call_expr::is_dict_method_call() const
   {
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym == nullptr || sym->get_type() != list_type;
+    return sym == nullptr || !type_handler::is_list_type(sym->get_type());
   }
 
   return true;
@@ -1753,6 +3064,32 @@ bool function_call_expr::is_dict_method_call() const
 bool function_call_expr::receiver_is_non_dict_object() const
 {
   const auto &recv = call_["func"]["value"];
+
+  // An attribute receiver (`self.q.get()`) carries no name to resolve, but
+  // build_function_id has already typed the chain, so reuse its answer. A
+  // genuine dict attribute types as "__python_dict__" and still defers to the
+  // dict handler.
+  if (node_type_of(recv) == "Attribute")
+  {
+    std::string cls = function_id_.get_class();
+    if (cls.rfind("tag-", 0) == 0)
+      cls = cls.substr(4);
+    return !cls.empty() && cls != "__python_dict__";
+  }
+
+  // A list element (`ps[0].get()`) whose class build_function_id resolved is
+  // an instance; any other subscript (`d["k"].get()`) stays with the dict
+  // handler, since an unresolved receiver defaults to "str".
+  if (node_type_of(recv) == "Subscript")
+    return is_class(function_id_.get_class(), converter_.ast());
+
+  // A constructor call as the receiver (`C().get()`) is a class instance, so
+  // the class's own method must win over the same-named dict method. Without
+  // this the dict handler claims the call and then fails looking `C` up as a
+  // dict variable. Only the name collides -- `C().value()` never came here.
+  if (node_type_of(recv) == "Call")
+    return type_handler_.is_constructor_call(recv);
+
   if (recv["_type"] != "Name" || !recv.contains("id"))
     return false;
 
@@ -1760,9 +3097,11 @@ bool function_call_expr::receiver_is_non_dict_object() const
   // lookup_python_symbol but is kept warning-free: is_dict_method_call is a
   // discriminator, so a miss here must stay silent (a genuine dict whose
   // receiver does not resolve through these scopes still defers to the dict
-  // handler below — the safe direction).
+  // handler below — the safe direction). The receiver lives in the file being
+  // converted, not in the callee's: a model class such as Counter has its
+  // methods in the model file (#10500).
   const std::string var_name = recv["id"].get<std::string>();
-  const std::string filename = function_id_.get_filename();
+  const std::string &filename = converter_.python_file();
   const symbolt *sym = converter_.find_symbol(
     "py:" + filename + "@F@" + converter_.current_function_name() + "@" +
     var_name);
@@ -1778,13 +3117,12 @@ bool function_call_expr::receiver_is_non_dict_object() const
     t = converter_.ns.follow(t);
 
   // Only a positively-resolved non-dict struct defers to instance dispatch; an
-  // unresolved or "__python_dict__"-tagged receiver stays with the dict handler.
-  // list/set receivers also resolve to a (non-dict) struct here, but their
-  // dict-overlapping methods (pop/copy/update) are claimed by the list/set
-  // discriminators earlier in the dispatch table, so they never reach this.
-  if (!t.is_struct())
-    return false;
-  return to_struct_type(t).tag().as_string() != "__python_dict__";
+  // unresolved or "__python_dict__"-tagged receiver stays with the dict
+  // handler. list/set receivers also resolve to a (non-dict) struct here, but
+  // their dict-overlapping methods (pop/copy/update) are claimed by the
+  // list/set discriminators earlier in the dispatch table, so they never reach
+  // this.
+  return t.is_struct() && !python_dict_handler::is_dict_type(t);
 }
 
 exprt function_call_expr::handle_dict_method() const
@@ -1864,15 +3202,22 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("copy() takes no arguments");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  // Delegate to python_list to build the copy operation
   python_list list_helper(converter_, call_);
-  return list_helper.build_copy_list_call(*list_symbol, call_);
+  const exprt copy =
+    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  // The copy of a set is a set, so a later s.add() on it is a set method.
+  if (copy.is_symbol())
+    if (
+      symbolt *copied =
+        converter_.symbol_table().find_symbol(copy.identifier().as_string()))
+      copied->is_set = list_symbol->is_set;
+  return copy;
 }
 
 exprt function_call_expr::handle_list_remove() const
@@ -1883,13 +3228,13 @@ exprt function_call_expr::handle_list_remove() const
     throw std::runtime_error("remove() takes exactly one argument");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  exprt value_to_remove = converter_.get_expr(args[0]);
+  exprt value_to_remove = get_expr_without_lhs(args[0]);
 
   python_list list_helper(converter_, call_);
   exprt result =
@@ -1905,12 +3250,13 @@ const symbolt *function_call_expr::resolve_list_receiver_symbol(
     return named;
 
   const nlohmann::json &receiver = call_["func"]["value"];
-  if (receiver.value("_type", "") != "List")
+  const std::string kind = receiver.value("_type", "");
+  if (kind != "List" && kind != "Set")
     return nullptr;
 
   // Converting the literal emits its list_create/list_push instructions and
-  // yields the temporary symbol that holds the list.
-  display_name = "[list literal]";
+  // yields the temporary symbol that holds the list (a set is one too).
+  display_name = "[" + kind + " literal]";
   const exprt list = converter_.get_expr(receiver);
   if (!list.is_symbol())
     return nullptr;
@@ -1961,7 +3307,7 @@ exprt function_call_expr::handle_list_count() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  exprt value = converter_.get_expr(args[0]);
+  exprt value = get_expr_without_lhs(args[0]);
   python_list list_helper(converter_, call_);
   return list_helper.build_count_list_call(*list_symbol, call_, value);
 }
@@ -1981,7 +3327,7 @@ exprt function_call_expr::handle_list_index() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  exprt value = converter_.get_expr(args[0]);
+  exprt value = get_expr_without_lhs(args[0]);
   python_list list_helper(converter_, call_);
 
   if (args.size() == 1)
@@ -2000,6 +3346,38 @@ exprt function_call_expr::handle_list_index() const
     *list_symbol, call_, value, start, end);
 }
 
+bool function_call_expr::refuse_skipped_ordering(const typet &t) const
+{
+  // A tuple orders by its items.
+  const typet &followed = converter_.ns.follow(t);
+  if (tuple_handler::is_tuple_type(followed))
+  {
+    const auto &items = to_struct_type(followed).components();
+    return std::any_of(items.begin(), items.end(), [this](const auto &item) {
+      return refuse_skipped_ordering(item.type());
+    });
+  }
+
+  const std::string &name = function_id_.get_function();
+  return (name == "sorted" || name == "sort" || name == "min" ||
+          name == "max") &&
+         converter_.refuse_skipped_dunder(
+           t,
+           {"__lt__", "__gt__"},
+           name == "sort" ? "list.sort()" : name + "()",
+           converter_.get_location_from_decl(call_));
+}
+
+void function_call_expr::refuse_skipped_ordering(
+  const std::string &list_id) const
+{
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  if (recorded)
+    for (const auto &entry : *recorded)
+      if (refuse_skipped_ordering(entry.second))
+        return;
+}
+
 exprt function_call_expr::handle_list_sort() const
 {
   const auto &args = call_["args"];
@@ -2010,7 +3388,7 @@ exprt function_call_expr::handle_list_sort() const
 
   // sort() supports a `reverse=` keyword. `key=` is not handled yet; reject
   // explicitly rather than dropping it silently.
-  bool reverse = false;
+  exprt reverse = false_exprt();
   if (call_.contains("keywords"))
   {
     for (const auto &kw : call_["keywords"])
@@ -2018,11 +3396,9 @@ exprt function_call_expr::handle_list_sort() const
       const std::string name = kw.value("arg", "");
       if (name == "reverse")
       {
-        exprt v = converter_.get_expr(kw["value"]);
-        if (!v.is_constant())
-          throw std::runtime_error(
-            "sort(reverse=...) requires a constant boolean");
-        reverse = v.is_true();
+        reverse = converter_.get_expr(kw["value"]);
+        if (!is_bool_type(scalar_probe_type(reverse.type())))
+          reverse = typecast_exprt(reverse, bool_typet());
       }
       else
         throw std::runtime_error(
@@ -2039,6 +3415,7 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
+  refuse_skipped_ordering(list_id);
 
   // ── Determine type_flag and float_type_id ─────────────────────────────────
   //
@@ -2050,8 +3427,13 @@ exprt function_call_expr::handle_list_sort() const
 
   int type_flag = 0;
   size_t float_type_id = 0;
-  python_list::get_list_type_flags(
+  converter_.get_element_type_registry().type_flags(
     list_id, converter_.get_type_handler(), type_flag, float_type_id);
+  // Element reads are typed by position, and the positions of the int and
+  // float elements after the sort depend on their values.
+  if (type_flag == 3)
+    throw std::runtime_error(
+      "Unsupported: sort() over a list mixing int and float");
 
   // ── Locate the C model function ────────────────────────────────────────────
   const symbolt *sort_func =
@@ -2070,9 +3452,9 @@ exprt function_call_expr::handle_list_sort() const
   sort_call.type() = empty_typet();
   sort_call.location() = converter_.get_location_from_decl(call_);
 
-  // For reverse=True, sort ascending then reverse in place via the existing
-  // __ESBMC_list_reverse model. Wrap both calls in a code_blockt.
-  if (!reverse)
+  // For reverse=True, reverse, sort ascending and reverse back, as sorted()
+  // does: the sort is stable, so equal elements keep their order.
+  if (reverse.is_false())
     return sort_call;
 
   const symbolt *reverse_func =
@@ -2087,11 +3469,25 @@ exprt function_call_expr::handle_list_sort() const
   reverse_call.type() = empty_typet();
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
-  python_list::reverse_type_info(list_id);
-
   code_blockt block;
-  block.copy_to_operands(sort_call);
-  block.copy_to_operands(reverse_call);
+  if (reverse.is_true())
+  {
+    block.copy_to_operands(reverse_call, sort_call, reverse_call);
+    return block;
+  }
+
+  // reverse= is tested twice, so it is evaluated once into a temporary.
+  const symbolt &flag =
+    converter_.create_tmp_symbol(call_, "$reverse$", bool_typet(), exprt());
+  code_declt decl(symbol_expr(flag));
+  decl.location() = reverse_call.location();
+  code_assignt assign(symbol_expr(flag), reverse);
+  assign.location() = reverse_call.location();
+  code_ifthenelset reverse_if;
+  reverse_if.cond() = symbol_expr(flag);
+  reverse_if.then_case() = reverse_call;
+  block.copy_to_operands(decl, assign, reverse_if);
+  block.copy_to_operands(sort_call, reverse_if);
   return block;
 }
 
@@ -2123,9 +3519,152 @@ exprt function_call_expr::handle_list_reverse() const
 
   // Reverse the compile-time type-info vector to mirror the runtime
   // reordering, so that subsequent index-based type lookups remain valid.
-  python_list::reverse_type_info(list_symbol->id.as_string());
+  converter_.get_element_type_registry().reverse(list_symbol->id.as_string());
 
   return reverse_call;
+}
+
+/// Whether @p value builds a list: a display, a comprehension or `list(...)`.
+static bool builds_list(const nlohmann::json &value)
+{
+  const std::string kind = value.value("_type", "");
+  if (kind == "List" || kind == "ListComp")
+    return true;
+  return kind == "Call" && value["func"].value("_type", "") == "Name" &&
+         value["func"].value("id", "") == "list";
+}
+
+static bool is_list_annotation(const nlohmann::json &annotation)
+{
+  if (!annotation.is_object())
+    return false;
+  const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                 ? annotation["value"]
+                                 : annotation;
+  const std::string name = base.value("id", "");
+  return name == "list" || name == "List";
+}
+
+/// Whether @p value is a constructor parameter annotated as a list. An
+/// unannotated one gets its annotation from the calls, which the annotation
+/// pass fills in only when they agree.
+static bool
+is_list_parameter(const nlohmann::json &value, const store_scope &scope)
+{
+  if (
+    value.value("_type", "") != "Name" || scope.function == nullptr ||
+    scope.function->value("name", "") != "__init__" || scope.cls.empty())
+    return false;
+  const std::string name = value.value("id", "");
+  const int position = parameter_position(*scope.function, name);
+  return position >= 0 &&
+         json_utils::count_name_bindings(*scope.function, name) == 1 &&
+         is_list_annotation(
+           (*scope.function)["args"]["args"][position + 1].value(
+             "annotation", nlohmann::json()));
+}
+
+static bool stores_list(
+  const nlohmann::json &,
+  const nlohmann::json &value,
+  const store_scope &scope)
+{
+  return builds_list(value) || is_list_parameter(value, scope);
+}
+
+/// Whether a list has a method (or dunder) named @p name.
+static bool is_list_method(const std::string &name)
+{
+  static const std::set<std::string> names = {
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "pop",
+    "clear",
+    "index",
+    "count",
+    "sort",
+    "reverse",
+    "copy"};
+  return names.count(name) > 0 || name.rfind("__", 0) == 0;
+}
+
+bool function_call_expr::is_unknown_method_on_list_attribute() const
+{
+  const auto &func = call_["func"];
+  if (
+    func["_type"] != "Attribute" ||
+    func["value"].value("_type", "") != "Attribute" ||
+    is_list_method(function_id_.get_function()))
+    return false;
+  // The AST test comes first: reading the receiver can emit code or fail for
+  // an attribute of a module or an unknown object.
+  return attribute_only_stores(
+           converter_.ast(), func["value"].value("attr", ""), stores_list) &&
+         type_handler::is_list_type(converter_.get_expr(func["value"]).type());
+}
+
+exprt function_call_expr::raise_has_no_method(const std::string &type) const
+{
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "AttributeError",
+    "'" + type + "' object has no attribute '" + function_id_.get_function() +
+      "'");
+  raise.location() = converter_.get_location_from_decl(call_);
+  return raise;
+}
+
+std::string function_call_expr::display_missing_method_type() const
+{
+  // The methods of a tuple, dict and set, as CPython 3.12 defines them.
+  static const std::map<std::string, std::set<std::string>> methods = {
+    {"tuple", {"count", "index"}},
+    {"dict",
+     {"clear",
+      "copy",
+      "fromkeys",
+      "get",
+      "items",
+      "keys",
+      "pop",
+      "popitem",
+      "setdefault",
+      "update",
+      "values"}},
+    {"set",
+     {"add",
+      "clear",
+      "copy",
+      "difference",
+      "difference_update",
+      "discard",
+      "intersection",
+      "intersection_update",
+      "isdisjoint",
+      "issubset",
+      "issuperset",
+      "pop",
+      "remove",
+      "symmetric_difference",
+      "symmetric_difference_update",
+      "union",
+      "update"}}};
+  const auto &func = call_["func"];
+  if (func["_type"] != "Attribute")
+    return "";
+  // A display's node type names its type: List, Tuple, Dict or Set.
+  std::string type = func["value"].value("_type", "");
+  std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+  const std::string &name = function_id_.get_function();
+  if (type == "list")
+    return is_list_method(name) ? "" : type;
+  const auto display = methods.find(type);
+  if (
+    display == methods.end() || name.rfind("__", 0) == 0 ||
+    display->second.count(name))
+    return "";
+  return type;
 }
 
 bool function_call_expr::is_set_method_call() const
@@ -2133,13 +3672,18 @@ bool function_call_expr::is_set_method_call() const
   if (call_["func"]["_type"] != "Attribute")
     return false;
 
-  const std::string &method_name = function_id_.get_function();
-  if (
-    method_name != "add" && method_name != "discard" &&
-    method_name != "issubset" && method_name != "issuperset" &&
-    method_name != "isdisjoint" && method_name != "update" &&
-    method_name != "symmetric_difference" && method_name != "union" &&
-    method_name != "intersection" && method_name != "difference")
+  static const std::set<std::string> set_methods = {
+    "add",
+    "discard",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+    "update",
+    "symmetric_difference",
+    "union",
+    "intersection",
+    "difference"};
+  if (!set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -2147,6 +3691,8 @@ bool function_call_expr::is_set_method_call() const
   // through get_object_list_symbol() would emit the set-construction IR as a
   // side-effect, and discriminators must stay pure.
   const auto &func_value = call_["func"]["value"];
+  if (func_value["_type"] == "Set")
+    return true;
   if (func_value["_type"] == "Call")
     return func_value["func"].contains("id") &&
            (func_value["func"]["id"] == "set" ||
@@ -2178,19 +3724,21 @@ exprt function_call_expr::handle_set_method() const
   // `set(xs).issuperset(...)` inside a loop would otherwise rebuild the set
   // (one push plus one containment scan per element) on every iteration
   // (#4805).
-  if (
-    method_name == "issubset" || method_name == "issuperset" ||
-    method_name == "isdisjoint")
+  static const std::set<std::string> relation_methods = {
+    "issubset", "issuperset", "isdisjoint"};
+  if (relation_methods.count(method_name))
   {
     const auto &receiver = call_["func"]["value"];
+    const bool is_set_literal = receiver["_type"] == "Set";
+    const std::string ctor =
+      receiver["_type"] == "Call" ? receiver["func"].value("id", "") : "";
     if (
-      receiver["_type"] == "Call" && receiver["func"].contains("id") &&
-      (receiver["func"]["id"] == "set" ||
-       receiver["func"]["id"] == "frozenset") &&
-      receiver["args"].size() == 1)
+      is_set_literal ||
+      ((ctor == "set" || ctor == "frozenset") && receiver["args"].size() == 1))
     {
-      exprt iterable = converter_.get_expr(receiver["args"][0]);
-      if (iterable.type() == type_handler_.get_list_type())
+      exprt iterable =
+        converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
+      if (type_handler::is_list_type(iterable.type()))
       {
         exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
@@ -2201,7 +3749,7 @@ exprt function_call_expr::handle_set_method() const
   }
 
   std::string set_display_name;
-  const symbolt *set_symbol = get_object_list_symbol(set_display_name);
+  const symbolt *set_symbol = resolve_list_receiver_symbol(set_display_name);
   materialize_list_symbol(set_symbol);
   if (!set_symbol)
     throw std::runtime_error("Set variable not found: " + set_display_name);
@@ -2209,7 +3757,7 @@ exprt function_call_expr::handle_set_method() const
   // add/discard take a single element value.
   if (method_name == "add" || method_name == "discard")
   {
-    exprt elem = converter_.get_expr(args[0]);
+    exprt elem = get_expr_without_lhs(args[0]);
     python_list helper(converter_, call_);
     return helper.build_set_membership_call(
       *set_symbol, call_, elem, method_name);
@@ -2248,21 +3796,194 @@ exprt function_call_expr::handle_set_method() const
     *set_symbol, other, call_, method_name);
 }
 
+// True when the receiver is a Name resolving to a tracked numpy view
+// (a copied row/column/diagonal, a transpose, or a reshape) rather than a
+// genuine list/other object. Split out of is_list_method_call() to keep
+// that already-large function's own decision count down.
+bool function_call_expr::receiver_is_tracked_numpy_view(
+  const std::string &recv_type) const
+{
+  if (recv_type != "Name")
+    return false;
+
+  const std::string root_id = converter_.resolve_name_symbol_id(
+    call_["func"]["value"]["id"].get<std::string>());
+  return !root_id.empty() &&
+         (converter_.is_tracked_numpy_view_id(root_id) ||
+          converter_.numpy_pointer_view_info_.count(root_id) != 0);
+}
+
+// pop()/copy()/clear() are each shared between list and dict; disambiguate
+// by treating a BinOp receiver (dicts have no arithmetic operators) or one
+// resolving to a list-typed symbol as the list method, anything else as not
+// (falling through to handle_dict_method()). Split out of
+// is_list_method_call() -- shared by its three near-identical call sites --
+// to keep that function's own decision count down.
+bool function_call_expr::receiver_is_binop_or_list_symbol() const
+{
+  // A list or set display is list-like too: a dict display is a Dict node.
+  const std::string kind = call_["func"]["value"].value("_type", "");
+  if (kind == "BinOp" || kind == "List" || kind == "Set")
+    return true;
+
+  std::string dummy;
+  const symbolt *sym = get_object_list_symbol(dummy);
+  return sym != nullptr && type_handler::is_list_type(sym->get_type());
+}
+
+const symbolt *
+function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
+{
+  if (function_type_ != FunctionType::InstanceMethod)
+  {
+    const symbolt *symbol = cached_find_symbol(func_symbol_id);
+    const bool module_global = symbol && !symbol->is_type &&
+                               !is_code_type(migrate_symbol_type(*symbol)) &&
+                               call_["func"]["_type"] == "Attribute";
+    return module_global ? converter_.module_alias_target(*symbol) : symbol;
+  }
+  if (function_id_.get_class().empty())
+    return nullptr;
+  // find_symbol falls back to a module global of the method's name, which is
+  // not the method; an inherited one is then found in the bases (#9817).
+  const symbolt *symbol = cached_find_symbol(func_symbol_id);
+  return symbol && is_code_type(migrate_symbol_type(*symbol)) ? symbol
+                                                              : nullptr;
+}
+
+bool function_call_expr::receiver_class_defines_method(
+  const std::string &method_name) const
+{
+  std::string cls = function_id_.get_class();
+  if (cls.rfind("tag-", 0) == 0)
+    cls = cls.substr(4);
+  return converter_.class_defines_method(cls, method_name);
+}
+
+/// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
+/// in a module that defines `float`: the builtin of that name must not claim
+/// the call. A model's calls keep the builtin.
+bool function_call_expr::is_user_def_named_like_builtin() const
+{
+  const std::string &name = function_id_.get_function();
+  if (
+    !type_utils::is_builtin_type(name) && !type_utils::is_consensus_type(name))
+    return false;
+  if (call_["func"]["_type"] == "Attribute")
+    return receiver_class_defines_method(name);
+  return function_id_.get_filename() == converter_.python_file() &&
+         !try_find_function(converter_.ast()["body"], name).empty();
+}
+
+bool function_call_expr::receiver_is_literal() const
+{
+  static const std::unordered_set<std::string> literal_kinds = {
+    "Constant",
+    "List",
+    "Tuple",
+    "Set",
+    "Dict",
+    "JoinedStr",
+    "ListComp",
+    "SetComp",
+    "DictComp"};
+  return literal_kinds.count(call_["func"]["value"].value("_type", "")) != 0;
+}
+
+/// Whether the function being converted is a method of one of @p classes.
+bool function_call_expr::caller_is_method_of(
+  const std::vector<std::string> &classes) const
+{
+  const std::string &current_func = converter_.current_function_name();
+  const symbolt *current_func_sym =
+    converter_.find_symbol(converter_.create_symbol_id().to_string());
+  for (const auto &check_class : classes)
+  {
+    // An unknown class is the fallback "", which a module-level caller's
+    // empty function name would otherwise match (#8915).
+    if (check_class.empty())
+      continue;
+    if (current_func == check_class || current_func == "__init__")
+      return true;
+    const std::string class_marker =
+      std::string(CLASS_MARKER) + check_class + std::string(FUNCTION_MARKER);
+    if (
+      current_func_sym &&
+      current_func_sym->id.as_string().find(class_marker) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+/// Refuse a call whose receiver class is not known when some module of the
+/// program defines a class with a method named @p method_name. Such a method
+/// may write to its receiver, so the null fallback would drop those writes and
+/// prove what Python fails (#8915). A literal display is never such an
+/// instance.
+void function_call_expr::reject_unresolved_user_method(
+  const std::string &method_name) const
+{
+  if (receiver_is_literal())
+    return;
+
+  const auto defines = [&](const nlohmann::json &module) {
+    return json_utils::any_class_defines_method(module, method_name);
+  };
+  bool user_method = false;
+  for (const nlohmann::json *body : converter_.reachable_module_bodies())
+    user_method = user_method || defines(*body);
+  if (converter_.extra_asts_)
+    for (const nlohmann::json &module : *converter_.extra_asts_)
+      user_method = user_method || defines(module);
+  if (user_method)
+    throw std::runtime_error(
+      "unsupported: calling method '" + method_name +
+      "' on a value whose class is not known");
+}
+
+/// The null fallback for an unresolved method drops whatever the call would
+/// raise (#9530), so a reachable call is reported rather than proved.
+void function_call_expr::flag_unresolved_method_call(
+  const std::string &method_name,
+  const locationt &location) const
+{
+  if (receiver_is_literal())
+    return;
+  code_assertt check(migrate_expr_back(gen_false_expr()));
+  check.location() = location;
+  check.location().user_provided(true);
+  check.location().comment(
+    "Unsupported: calling method '" + method_name +
+    "' on a value whose class is not known");
+  converter_.current_block->copy_to_operands(check);
+}
+
 bool function_call_expr::is_list_method_call() const
 {
   if (call_["func"]["_type"] != "Attribute")
     return false;
 
-  const std::string &method_name = function_id_.get_function();
+  static const std::unordered_set<std::string> list_methods = {
+    "append",
+    "pop",
+    "insert",
+    "remove",
+    "clear",
+    "extend",
+    "copy",
+    "sort",
+    "reverse",
+    "popleft",
+    "appendleft",
+    "count",
+    "index"};
 
-  if (
-    method_name != "append" && method_name != "pop" &&
-    method_name != "insert" && method_name != "remove" &&
-    method_name != "clear" && method_name != "extend" &&
-    method_name != "copy" && method_name != "sort" &&
-    method_name != "reverse" && method_name != "popleft" &&
-    method_name != "appendleft" && method_name != "count" &&
-    method_name != "index")
+  const std::string &method_name = function_id_.get_function();
+  if (!list_methods.count(method_name))
+    return false;
+
+  // A user class's own method of the same name (`e.remove(1)`) wins.
+  if (receiver_class_defines_method(method_name))
     return false;
 
   // Tuples are claimed earlier; only claim count/index here when the receiver
@@ -2277,76 +3998,72 @@ bool function_call_expr::is_list_method_call() const
 
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
+    return sym != nullptr && type_handler::is_list_type(sym->get_type());
   }
 
-  // "pop" is shared between list and dict. Disambiguate using the actual
-  // symbol type: only treat as list.pop() when the receiver resolves to a
-  // symbol whose type is the list type.
-  if (method_name == "pop")
-  {
-    // A BinOp receiver (e.g., (s1 - s2).pop()) is always a set/list: dicts
-    // do not support arithmetic operators. handle_list_pop() already handles
-    // this case, so route it here before the symbol-type check.
-    if (
-      call_["func"].contains("value") &&
-      call_["func"]["value"].contains("_type") &&
-      call_["func"]["value"]["_type"] == "BinOp")
-      return true;
-
-    std::string dummy;
-    const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
-  }
-
-  // "copy" is shared between list and dict. Treat as list.copy() only when
-  // the receiver resolves to a list symbol; otherwise let dispatch fall
-  // through to handle_dict_method().
-  if (method_name == "copy")
-  {
-    // BinOp receivers (e.g. (s1 - s2).copy()) are list-like, since dicts do
-    // not support arithmetic operators.
-    if (
-      call_["func"].contains("value") &&
-      call_["func"]["value"].contains("_type") &&
-      call_["func"]["value"]["_type"] == "BinOp")
-      return true;
-
-    std::string dummy;
-    const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
-  }
-
-  // "clear" is shared between list and dict. Treat as list.clear() only when
-  // the receiver resolves to a list symbol; otherwise fall through to
-  // handle_dict_method(). Without this guard a dict receiver was claimed by
+  // "pop"/"copy"/"clear" are each shared between list and dict; a BinOp
+  // receiver (e.g. (s1 - s2).pop()) is always list-like, since dicts do not
+  // support arithmetic operators, and otherwise only a receiver resolving to
+  // a list-typed symbol counts -- see receiver_is_binop_or_list_symbol().
+  // Without the "clear" case of this guard a dict receiver was claimed by
   // the catch-all below and passed to __ESBMC_list_clear, which dereferenced
   // the dict struct as a PyListObject and reported a spurious out-of-bounds
   // (VERIFICATION FAILED).
-  if (method_name == "clear")
+  if (method_name == "pop" || method_name == "copy" || method_name == "clear")
+    return receiver_is_binop_or_list_symbol();
+
+  // append/insert/remove/extend/sort/reverse/appendleft/popleft are list-only
+  // mutators. The #6264 crash is specifically a *character array* (str/bytes)
+  // receiver routed into the list model, where __ESBMC_list_push is handed an
+  // array where it expects a PyListObject* and aborts GOTO conversion. Claim
+  // the call unless the receiver resolves to such an array type. Every other
+  // receiver is routed into the list model, matching the historical catch-all
+  // here:
+  //   - a genuine list is a PyListObject* (a pointer, not an array);
+  //   - a value the annotator can only type loosely still routes correctly —
+  //     e.g. `m = min([l]); m.append(x)`, where min() is typed int though it
+  //     returns the list itself (#5955). A pure `resolves-to-list_type`
+  //     positive check is unsound here: it drops that receiver (whose static
+  //     type is int) and regresses the test.
+  // str/bytes reached through a Name, an attribute, or a subscript all resolve
+  // to an array type, so this also excludes `self.s.append(...)` and
+  // `xs[0].append(...)` (#6264 review), which then fall through to the correct
+  // AttributeError path.
   {
-    if (
-      call_["func"].contains("value") &&
-      call_["func"]["value"].contains("_type") &&
-      call_["func"]["value"]["_type"] == "BinOp")
+    const std::string recv_type = call_["func"]["value"].value("_type", "");
+    if (recv_type == "List" || recv_type == "BinOp" || recv_type == "ListComp")
+      return true;
+    // Converting a receiver that contains a call would re-emit that call: a
+    // discriminator must stay free of IR side effects (see
+    // materialize_list_symbol). Such a receiver is materialised exactly once by
+    // get_object_list_symbol() in the handler, so claim it without converting.
+    if (json_utils::ast_contains_call(call_["func"]["value"]))
       return true;
 
-    std::string dummy;
-    const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
-  }
+    // A numpy view (a copied row/column/diagonal, a transpose, or a reshape)
+    // is never a PyListObject*, whatever its own resolved type looks like --
+    // a copied view in particular is backed by the same array_typet as a
+    // plain array, so the is_array() check below would otherwise still
+    // claim it here. Decline so a mutating call like sort() falls through to
+    // try_numpy_inplace_sort()'s own correct rejection ("writing through a
+    // copied numpy view is not supported") instead of being misrouted into
+    // the list model, which dereferences the array as a PyListObject* and
+    // crashes (confirmed: `row = a[0]; row.sort()` used as a value). Split
+    // out to keep this already-large function's own decision count down.
+    if (receiver_is_tracked_numpy_view(recv_type))
+      return false;
 
-  return true;
+    const exprt recv = converter_.get_expr(call_["func"]["value"]);
+    return !converter_.ns.follow(recv.type()).is_array();
+  }
 }
 
 exprt function_call_expr::handle_list_method() const
 {
   const std::string &method_name = function_id_.get_function();
 
+  if (python_list::is_typed(call_))
+    return handle_typed_list_method();
   if (method_name == "append")
     return handle_list_append();
   if (method_name == "insert")
@@ -2370,12 +4087,43 @@ exprt function_call_expr::handle_list_method() const
   if (method_name == "reverse")
     return handle_list_reverse();
   if (method_name == "count")
-    return handle_list_count();
+    return build_typecast(
+      handle_list_count(), type_handler_.get_typet("int", 0));
   if (method_name == "index")
-    return handle_list_index();
+    return build_typecast(
+      handle_list_index(), type_handler_.get_typet("int", 0));
   // Add other methods as needed
 
   throw std::runtime_error("Unsupported list method: " + method_name);
+}
+
+/// An in-place list method returns None, so assigned to a name or read as an
+/// and/or operand the call runs and its value is None rather than the model
+/// function's own result (#10160). Other value positions are left alone: the
+/// conditional and str() lowerings copy or fold a None-typed operand and would
+/// drop or repeat the call.
+exprt function_call_expr::none_if_assigned(exprt call) const
+{
+  static const std::set<std::string> in_place = {
+    "append",
+    "appendleft",
+    "clear",
+    "extend",
+    "insert",
+    "remove",
+    "reverse",
+    "sort"};
+  if (
+    !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
+    !in_place.count(function_id_.get_function()))
+    return call;
+  code_blockt block;
+  block.copy_to_operands(converter_.convert_expression_to_code(call));
+  block.copy_to_operands(code_expressiont(gen_zero(none_type())));
+  side_effect_exprt value("statement_expression", none_type());
+  value.copy_to_operands(block);
+  value.location() = converter_.get_location_from_decl(call_);
+  return value;
 }
 
 bool function_call_expr::is_numpy_astype_call() const
@@ -2385,72 +4133,178 @@ bool function_call_expr::is_numpy_astype_call() const
   return function_id_.get_function() == "astype";
 }
 
-// Resolve the dtype argument to a target typet. Accepts np.float64-style
-// attribute access, bare type names (float/int/bool), and string literals
-// ("float64"); mirrors the dtype vocabulary already used for np.array(...,
-// dtype=...) and np.zeros(..., dtype=...) (see numpy_call_expr.cpp), but
-// kept local since astype's dtype is a positional arg, not a kwarg.
-static typet resolve_astype_target_type(const nlohmann::json &dtype_node)
+// The target element type, by the same normalization as a constructor's dtype=.
+static typet resolve_astype_target_type(
+  const nlohmann::json &dtype_node,
+  const nlohmann::json &ast)
 {
-  std::string name;
-  if (
-    dtype_node.value("_type", std::string()) == "Attribute" &&
-    dtype_node.contains("attr"))
-    name = dtype_node["attr"].get<std::string>();
-  else if (
-    dtype_node.value("_type", std::string()) == "Name" &&
-    dtype_node.contains("id"))
-    name = dtype_node["id"].get<std::string>();
-  else if (
-    dtype_node.value("_type", std::string()) == "Constant" &&
-    dtype_node.contains("value") && dtype_node["value"].is_string())
-    name = dtype_node["value"].get<std::string>();
-  else
+  const std::string kind = dtype_node.value("_type", std::string());
+  const bool spelled = kind == "Attribute" || kind == "Name" ||
+                       (kind == "Constant" && dtype_node.contains("value") &&
+                        dtype_node["value"].is_string());
+  if (!spelled)
     throw std::runtime_error(
       "TypeError: astype() requires a dtype argument (e.g. np.float64, "
       "float, int, bool)");
-
-  static const std::unordered_map<std::string, std::string> aliases = {
-    {"bool_", "bool"},
-    {"int_", "int64"},
-    {"int", "int64"},
-    {"uint_", "uint64"},
-    {"uint", "uint64"},
-    {"float_", "float64"},
-    {"float", "float64"}};
-  auto alias_it = aliases.find(name);
-  if (alias_it != aliases.end())
-    name = alias_it->second;
-
-  if (name == "bool")
-    return bool_type();
-  if (name == "int8")
-    return signedbv_typet(8);
-  if (name == "int16")
-    return signedbv_typet(16);
-  if (name == "int32")
-    return signedbv_typet(32);
-  if (name == "int64")
-    return signedbv_typet(64);
-  if (name == "uint8")
-    return unsignedbv_typet(8);
-  if (name == "uint16")
-    return unsignedbv_typet(16);
-  if (name == "uint32")
-    return unsignedbv_typet(32);
-  if (name == "uint64")
-    return unsignedbv_typet(64);
-  if (name == "float32")
-    return build_float_type(32);
-  if (name == "float64")
-    return build_float_type(64);
-
-  if (name == "complex64" || name == "complex128" || name == "complex")
+  std::string name = kind == "Name" ? dtype_node.value("id", "") : "";
+  try
+  {
+    name = extract_numpy_dtype_name(dtype_node, ast);
+  }
+  catch (const std::runtime_error &)
+  {
+    if (kind != "Name")
+      throw;
+  }
+  const auto dtype = numpy_dtype_from_name(name);
+  if (!dtype || dtype->kind == numpy_dtypet::kindt::string)
     throw std::runtime_error(
-      "TypeError: astype() to a complex dtype is not supported");
+      "TypeError: astype() target dtype '" + name + "' is not supported");
+  return dtype->element_type();
+}
 
+// The dtype a target spelled as a string dtype gives over elements of @p
+// source: a bare `str` holds what NumPy reserves for any value of the source's
+// dtype.
+static std::optional<std::size_t> astype_string_width(
+  const nlohmann::json &dtype_node,
+  const nlohmann::json &ast,
+  const typet &source)
+{
+  std::string name;
+  try
+  {
+    name = extract_numpy_dtype_name(dtype_node, ast);
+  }
+  catch (const std::runtime_error &)
+  {
+    name = dtype_node.value("id", "");
+  }
+  const auto dtype = numpy_dtype_from_name(name);
+  if (!dtype || dtype->kind != numpy_dtypet::kindt::string)
+    return std::nullopt;
+  if (dtype->bits)
+    return dtype->bits / 32;
+  const type2tc source_kind = scalar_probe_type(source);
+  if (is_bool_type(source_kind))
+    return 5;
+  if (source.is_array())
+  {
+    BigInt capacity;
+    to_integer(to_array_type(source).size(), capacity);
+    return capacity.to_uint64() - 1;
+  }
+  if (is_bv_type(source_kind))
+  {
+    static const std::map<std::size_t, std::size_t> digits = {
+      {8, 4}, {16, 6}, {32, 11}, {64, 21}};
+    return digits.at(source_kind->get_width()) -
+           (is_unsignedbv_type(source_kind) ? 1 : 0);
+  }
   throw std::runtime_error(
-    "TypeError: astype() target dtype '" + name + "' is not supported");
+    "TypeError: astype(str) of this numpy dtype is not supported");
+}
+
+// `a.astype(str)`: each cell holds the first characters of str(element), up to
+// the terminator str() wrote.
+exprt function_call_expr::numpy_astype_to_string(
+  const nlohmann::json &receiver,
+  const exprt &source,
+  std::size_t width) const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  const auto &array = to_array_type(source.type());
+  BigInt length;
+  if (to_integer(array.size(), length))
+    throw std::runtime_error(
+      "TypeError: astype(str) of an array of run-time length is not supported");
+  const typet cell = type_handler_.build_array(char_type(), width + 1);
+  const typet result_type = type_handler_.build_array(cell, length.to_uint64());
+  symbolt &result = converter_.create_tmp_symbol(
+    call_, "$astype_str$", result_type, gen_zero(result_type));
+  code_declt decl(build_symbol(result));
+  decl.operands().push_back(gen_zero(result_type));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  const bool integer = is_bv_type(scalar_probe_type(array.subtype()));
+  for (long long i = 0; i < length.to_int64(); ++i)
+  {
+    nlohmann::json read = {
+      {"_type", "Subscript"},
+      {"value", receiver},
+      {"slice", {{"_type", "Constant"}, {"value", i}}}};
+    converter_.copy_location_fields_from_decl(call_, read);
+    converter_.copy_location_fields_from_decl(call_, read["slice"]);
+    const auto builtin = [&](const char *name, const nlohmann::json &argument) {
+      nlohmann::json applied = {
+        {"_type", "Call"},
+        {"func",
+         {{"_type", "Name"}, {"id", name}, {"ctx", {{"_type", "Load"}}}}},
+        {"args", nlohmann::json::array({argument})},
+        {"keywords", nlohmann::json::array()}};
+      converter_.copy_location_fields_from_decl(call_, applied);
+      converter_.copy_location_fields_from_decl(call_, applied["func"]);
+      return applied;
+    };
+    const exprt text = converter_.get_expr(
+      array.subtype().is_array()
+        ? read
+        : builtin("str", integer ? builtin("int", read) : read));
+    const typet text_type =
+      text.type().is_array() ? pointer_typet(char_type()) : text.type();
+    symbolt &chars =
+      converter_.create_tmp_symbol(call_, "$astype_text$", text_type, exprt());
+    code_declt chars_decl(build_symbol(chars));
+    chars_decl.location() = location;
+    converter_.add_instruction(chars_decl);
+    if (text.id() == "code" && text.get("statement") == "function_call")
+    {
+      code_function_callt bound = to_code_function_call(to_code(text));
+      bound.lhs() = build_symbol(chars);
+      converter_.add_instruction(bound);
+    }
+    else
+    {
+      code_assignt bound(
+        build_symbol(chars),
+        text.type().is_array() ? address_of_exprt(index_exprt(
+                                   text, gen_zero(size_type()), char_type()))
+                               : text);
+      bound.location() = location;
+      converter_.add_instruction(bound);
+    }
+    symbolt &ended = converter_.create_tmp_symbol(
+      call_, "$astype_ended$", bool_type(), gen_boolean(false));
+    code_declt ended_decl(build_symbol(ended));
+    ended_decl.operands().push_back(gen_boolean(false));
+    ended_decl.location() = location;
+    converter_.add_instruction(ended_decl);
+    const exprt target_cell =
+      index_exprt(build_symbol(result), from_integer(i, size_type()), cell);
+    for (std::size_t j = 0; j < width; ++j)
+    {
+      const exprt character = dereference_exprt(
+        build_add(build_symbol(chars), from_integer(j, size_type()), text_type),
+        char_type());
+      code_blockt copy;
+      code_assignt stop(
+        build_symbol(ended), equality_exprt(character, gen_zero(char_type())));
+      stop.location() = location;
+      copy.copy_to_operands(stop);
+      code_assignt store(
+        index_exprt(target_cell, from_integer(j, size_type()), char_type()),
+        character);
+      store.location() = location;
+      copy.copy_to_operands(store);
+      code_ifthenelset unfinished;
+      unfinished.cond() = not_exprt(build_symbol(ended));
+      unfinished.then_case() = copy;
+      unfinished.location() = location;
+      converter_.add_instruction(unfinished);
+    }
+  }
+  converter_.numpy_result_is_fresh_copy_ = true;
+  return build_symbol(result);
 }
 
 exprt function_call_expr::handle_numpy_astype() const
@@ -2470,12 +4324,39 @@ exprt function_call_expr::handle_numpy_astype() const
       "TypeError: astype() is only supported on numpy arrays");
 
   const array_typet &src_array = static_cast<const array_typet &>(arr_type);
+  if (type_utils::is_numpy_string_array(arr_type))
+  {
+    const auto width = astype_string_width(
+      call_["args"][0], converter_.ast(), src_array.subtype());
+    if (
+      !width || src_array.subtype().subtype().is_array() ||
+      call_["func"]["value"].value("_type", "") != "Name")
+      throw std::runtime_error(
+        "TypeError: astype() of a numpy string array to this dtype is not "
+        "supported");
+    return numpy_astype_to_string(call_["func"]["value"], arr_expr, *width);
+  }
   if (ns.follow(src_array.subtype()).is_array())
     throw std::runtime_error(
       "TypeError: astype() on a multi-dimensional array is not supported "
       "yet; cast the innermost rows individually");
 
-  const typet target_type = resolve_astype_target_type(call_["args"][0]);
+  if (
+    const auto width = astype_string_width(
+      call_["args"][0], converter_.ast(), src_array.subtype()))
+  {
+    if (call_["func"]["value"].value("_type", "") != "Name")
+      throw std::runtime_error(
+        "TypeError: astype(str) of an unnamed array is not supported");
+    return numpy_astype_to_string(call_["func"]["value"], arr_expr, *width);
+  }
+
+  const typet target_type =
+    resolve_astype_target_type(call_["args"][0], converter_.ast());
+  if (is_complex_type(src_array.subtype()) && !is_complex_type(target_type))
+    throw std::runtime_error(
+      "TypeError: astype() from a complex dtype to a real one is not "
+      "supported");
   const locationt location = converter_.get_location_from_decl(call_);
 
   array_typet result_type(target_type, src_array.size());
@@ -2499,7 +4380,13 @@ exprt function_call_expr::handle_numpy_astype() const
 
   exprt src_elem =
     build_index(arr_expr, build_symbol(index_var), src_array.subtype());
-  exprt casted_elem = build_typecast(src_elem, target_type);
+  const exprt complex_elem = promote_to_complex(src_elem);
+  exprt casted_elem = is_complex_type(target_type)
+                        ? complex_as_element(
+                            complex_part(complex_elem, "real"),
+                            complex_part(complex_elem, "imag"),
+                            target_type)
+                        : build_typecast(src_elem, target_type);
   exprt dest_elem =
     build_index(build_symbol(result_sym), build_symbol(index_var), target_type);
 
@@ -2522,7 +4409,28 @@ exprt function_call_expr::handle_numpy_astype() const
   while_stmt.location() = location;
   converter_.add_instruction(while_stmt);
 
+  if (converter_.current_lhs)
+  {
+    converter_.current_lhs->type() = result_type;
+    converter_.update_symbol(*converter_.current_lhs);
+  }
   return build_symbol(result_sym);
+}
+
+/// A method call on a typed list (#10451), one the gate's _METHOD_RULES
+/// accepted.
+exprt function_call_expr::handle_typed_list_method() const
+{
+  const std::string &method_name = function_id_.get_function();
+  python_list list(converter_, call_);
+  const exprt receiver = converter_.get_expr(call_["func"]["value"]);
+  if (method_name == "append")
+    return list.typed_append(receiver, converter_.get_expr(call_["args"][0]));
+  if (method_name == "copy")
+    return list.typed_copy(receiver);
+  if (method_name == "extend")
+    return list.typed_extend(receiver, converter_.get_expr(call_["args"][0]));
+  throw std::runtime_error("Unsupported typed list method: " + method_name);
 }
 
 exprt function_call_expr::handle_list_append() const
@@ -2540,7 +4448,13 @@ exprt function_call_expr::handle_list_append() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   // Get the value to append
-  exprt value_to_append = converter_.get_expr(args[0]);
+  exprt value_to_append = get_expr_without_lhs(args[0]);
+
+  // A function name stored in a list decays to a function pointer, mirroring
+  // the implicit conversion the call-argument path already applies. Storing
+  // the code symbol itself aborts with "got invalid code for function"
+  // (#6640).
+  value_to_append = decay_function_to_pointer(value_to_append);
 
   // If value_to_append is a function call, materialize its return value
   bool is_func_call = (value_to_append.is_code() &&
@@ -2609,7 +4523,7 @@ exprt function_call_expr::handle_list_append() const
   // generic array path; build_push_list_call then takes their address.
   if (
     !value_to_append.is_constant() && value_to_append.type().is_array() &&
-    value_to_append.type().subtype() == char_type())
+    type_utils::is_char_storage(value_to_append.type().subtype()))
   {
     const array_typet &array_type = to_array_type(value_to_append.type());
     if (array_type.size().is_constant())
@@ -2632,8 +4546,9 @@ exprt function_call_expr::handle_list_append() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_append = list.as_object_reference(call_, value_to_append);
 
-  list.add_type_info(
+  converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_append.identifier().as_string(),
     value_to_append.type());
@@ -2655,7 +4570,7 @@ exprt function_call_expr::handle_list_extend() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  exprt other_list = converter_.get_expr(args[0]);
+  exprt other_list = get_expr_without_lhs(args[0]);
 
   python_list list(converter_, nlohmann::json());
 
@@ -2673,15 +4588,17 @@ bool function_call_expr::is_re_module_call() const
   const std::string &func_name = function_id_.get_function();
 
   return (func_name == "match" || func_name == "search" ||
-          func_name == "fullmatch") &&
+          func_name == "fullmatch" || func_name == "sub") &&
          call_["func"]["_type"] == "Attribute" && get_object_name() == "re";
 }
 
 exprt function_call_expr::validate_re_module_args() const
 {
   const auto &args = call_["args"];
+  // re.sub(pattern, repl, string) takes a third str.
+  const size_t str_args = function_id_.get_function() == "sub" ? 3 : 2;
 
-  for (size_t i = 0; i < std::min(args.size(), size_t(2)); ++i)
+  for (size_t i = 0; i < std::min(args.size(), str_args); ++i)
   {
     exprt arg_expr = converter_.get_expr(args[i]);
     const typet &arg_type = arg_expr.type();
@@ -2698,6 +4615,20 @@ exprt function_call_expr::validate_re_module_args() const
 
   return nil_exprt(); // Validation passed
 }
+// `re.match(p, s, flags)` goes to the model's `_match_flags`, which keeps
+// the flag handling out of the matchers themselves (#8223).
+void function_call_expr::route_re_flags_call()
+{
+  // The sub model takes its flags itself.
+  if (function_id_.get_function() == "sub")
+    return;
+  bool has_flags = call_["args"].size() > 2;
+  for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
+    has_flags |= kw.value("arg", "") == "flags";
+  if (has_flags)
+    function_id_.set_function("_" + function_id_.get_function() + "_flags");
+}
+
 bool function_call_expr::is_any_call() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -2797,6 +4728,50 @@ bool function_call_expr::is_float_is_integer_literal_call() const
                                      obj["op"].value("_type", "") == "UAdd")) ||
           (obj["op"].is_string() &&
            (obj["op"] == "USub" || obj["op"] == "UAdd")));
+}
+
+bool function_call_expr::is_float_hex_literal_call() const
+{
+  if (call_["func"]["_type"] != "Attribute")
+    return false;
+  if (function_id_.get_function() != "hex")
+    return false;
+  const auto &obj = call_["func"]["value"];
+  // A constant float literal, or a unary +/- over one; a Name receiver has no
+  // float.hex() operational model and is left unsupported.
+  if (
+    obj["_type"] == "Constant" && obj.contains("value") &&
+    obj["value"].is_number_float())
+    return true;
+  return obj["_type"] == "UnaryOp" && obj.contains("op") &&
+         obj.contains("operand") && obj["operand"].contains("value") &&
+         obj["operand"]["value"].is_number_float() &&
+         ((obj["op"].is_object() && (obj["op"].value("_type", "") == "USub" ||
+                                     obj["op"].value("_type", "") == "UAdd")) ||
+          (obj["op"].is_string() &&
+           (obj["op"] == "USub" || obj["op"] == "UAdd")));
+}
+
+bool function_call_expr::is_builtin_name_call(const std::string &name) const
+{
+  return function_id_.get_function() == name &&
+         function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
+}
+
+std::string function_call_expr::typing_introspection_name() const
+{
+  // Through the module's imports, so `typing.get_origin` after `import
+  // typing` is found as well as a `from typing import` of the name (#13063).
+  const std::string callee = json_utils::resolve_import(
+    converter_.ast(), json_utils::dotted_name(call_["func"]));
+  if (callee == "typing.get_origin" || callee == "typing.get_args")
+    return callee.substr(sizeof("typing.") - 1);
+  return "";
+}
+
+bool function_call_expr::is_typing_introspection_call() const
+{
+  return !typing_introspection_name().empty();
 }
 
 bool function_call_expr::is_iter_on_builtin_call() const
@@ -2973,8 +4948,8 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   model_call.location() = converter_.get_location_from_decl(call_);
 
   python_math &math = converter_.get_math_handler();
-  exprt zr = build_member(z, "real", double_type());
-  exprt zi = build_member(z, "imag", double_type());
+  exprt zr = complex_part(z, "real");
+  exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
   expr2tc zr2, zero2;
@@ -3057,6 +5032,66 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   return build_if(migrate_expr_back(fast_guard), fast_path, model_call);
 }
 
+static bool is_bounded_math(const std::string &function)
+{
+  return bounded_math::is_bounded(function) ||
+         bounded_math::is_bounded_binary(function);
+}
+
+static std::string numpy_spelling(const std::string &math_name)
+{
+  static const std::map<std::string, std::string> numpy_names = {
+    {"asin", "arcsin"},
+    {"acos", "arccos"},
+    {"atan", "arctan"},
+    {"asinh", "arcsinh"},
+    {"acosh", "arccosh"},
+    {"atanh", "arctanh"},
+    {"atan2", "arctan2"}};
+  auto renamed = numpy_names.find(math_name);
+  return renamed == numpy_names.end() ? math_name : renamed->second;
+}
+
+// The math function that `name` is bound to by a top-level
+// `from math import f as name` of a module that does not redefine it.
+static std::optional<std::string>
+math_import_of(const nlohmann::json &ast, const std::string &name)
+{
+  std::optional<std::string> imported;
+  for (const auto &node : ast.value("body", nlohmann::json::array()))
+  {
+    const std::string type = node.value("_type", "");
+    if (type == "FunctionDef" && node.value("name", "") == name)
+      return std::nullopt;
+    // `from . import x` has a null module.
+    if (type != "ImportFrom" || node["module"] != "math")
+      continue;
+    for (const auto &alias : node["names"])
+    {
+      const std::string original = alias.value("name", "");
+      const nlohmann::json &as = alias["asname"];
+      if ((as.is_string() ? as.get<std::string>() : original) == name)
+        imported = original;
+    }
+  }
+  return imported;
+}
+
+// A bounded math function imported by name into the program, which its
+// math.* spelling would dispatch.
+std::optional<std::string> function_call_expr::bounded_math_import() const
+{
+  if (
+    call_["func"].value("_type", "") != "Name" ||
+    converter_.is_model_file(call_))
+    return std::nullopt;
+  std::optional<std::string> imported =
+    math_import_of(converter_.ast(), function_id_.get_function());
+  if (!imported || !is_bounded_math(numpy_spelling(*imported)))
+    return std::nullopt;
+  return imported;
+}
+
 bool function_call_expr::is_math_function_dispatch_call() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -3068,15 +5103,279 @@ bool function_call_expr::is_math_function_dispatch_call() const
     caller = get_object_name();
   }
   return converter_.get_math_handler().is_math_dispatch_target_cached(
-    caller, func_name);
+           caller, func_name) ||
+         bounded_math_import().has_value();
+}
+
+static bool overflows(const std::string &f)
+{
+  return f == "exp" || f == "exp2" || f == "expm1" || f == "sinh" ||
+         f == "cosh";
+}
+
+static bool is_finite_constant(const exprt &e)
+{
+  return e.is_constant() && is_floatbv_type(scalar_probe_type(e.type())) &&
+         ieee_floatt(to_constant_expr(e)).is_finite();
+}
+
+static bool is_numeric_literal(const nlohmann::json &node)
+{
+  if (node.value("_type", "") == "UnaryOp")
+    return is_numeric_literal(node["operand"]);
+  const nlohmann::json &value = node.value("value", nlohmann::json());
+  return node.value("_type", "") == "Constant" &&
+         (value.is_number() || value.is_boolean());
+}
+
+static bool is_number_literal(const nlohmann::json &node)
+{
+  const std::string type = node.value("_type", "");
+  if (type == "UnaryOp")
+    return is_number_literal(node["operand"]);
+  return type == "Constant";
+}
+
+static std::optional<double> literal_value(const nlohmann::json &node)
+{
+  if (node.value("_type", "") == "UnaryOp")
+  {
+    const std::optional<double> operand = literal_value(node["operand"]);
+    const std::string op = node["op"].value("_type", "");
+    if (!operand || (op != "USub" && op != "UAdd"))
+      return std::nullopt;
+    return op == "USub" ? -*operand : *operand;
+  }
+  const nlohmann::json &value = node.value("value", nlohmann::json());
+  if (node.value("_type", "") != "Constant" || !value.is_number())
+    return std::nullopt;
+  return value.get<double>();
+}
+
+// A call whose arguments are all number literals keeps the C library's value
+// (handle_math_function_dispatch), unless it raises a domain error the C
+// library would turn into a NaN or an infinity. cbrt, erf and erfc have no
+// C library model, only approximations in models/math.py, so they never do.
+static bool
+keeps_library_value(const std::string &function, const nlohmann::json &args)
+{
+  static const std::set<std::string> approximated = {
+    "cbrt", "erf", "erfc", "gamma", "lgamma", "pow"};
+  if (
+    approximated.count(function) ||
+    !std::all_of(args.begin(), args.end(), is_number_literal) ||
+    (function == "hypot" && args.size() != 2))
+    return false;
+  const std::optional<double> x =
+    args.size() == 1 ? literal_value(args[0]) : std::nullopt;
+  return !x || !bounded_math::outside_domain(function, *x);
+}
+
+bool function_call_expr::takes_bounded_math(const std::string &function) const
+{
+  const nlohmann::json &args = call_["args"];
+  const std::size_t arity = bounded_math::is_bounded_binary(function) ? 2 : 1;
+  return is_bounded_math(function) &&
+         (args.size() == arity || function == "hypot") &&
+         call_.value("keywords", nlohmann::json::array()).empty() &&
+         !keeps_library_value(function, args) &&
+         !converter_.is_model_file(call_) &&
+         !math_guard_utils::call_has_complex_in_args_or_keywords(
+           call_,
+           converter_,
+           type_handler_,
+           converter_.current_function_name());
+}
+
+// math.exp(x) in the program, of a number known only at run time: the model
+// numpy.exp(x) uses, with math's ValueError and OverflowError. Calls inside
+// the models keep the C library models their own algorithms are tuned to.
+// math.atan2 takes exactly two arguments; math.hypot takes any number.
+void function_call_expr::reject_bounded_math_arity(
+  const std::string &func_name) const
+{
+  const std::size_t given = call_["args"].size();
+  if (converter_.is_model_file(call_) || given == 2 || func_name != "atan2")
+    return;
+  throw std::runtime_error(
+    "TypeError: atan2 expected 2 arguments, got " + std::to_string(given));
+}
+
+std::optional<exprt>
+function_call_expr::try_bounded_math_call(const std::string &func_name)
+{
+  const std::string function = numpy_spelling(func_name);
+  if (bounded_math::is_bounded_binary(function))
+    reject_bounded_math_arity(func_name);
+  if (!takes_bounded_math(function))
+    return std::nullopt;
+  if (bounded_math::is_bounded_binary(function))
+    return bounded_binary_math_call(function);
+  const nlohmann::json &arg = call_["args"][0];
+  const exprt x = converter_.get_expr(arg);
+  if (is_cpp_throw_expr(x))
+    return x;
+  if (!type_utils::is_number_type(x.type()))
+  {
+    if (!json_utils::ast_contains_call(arg))
+      return std::nullopt;
+    return converter_.get_math_handler().handle(func_name, x, call_);
+  }
+  exprt::operandst operand = {x};
+  guard_math_arguments(function, operand, {true});
+  return bounded_math(converter_, call_)
+    .runtime(function, operand[0], math_module::math);
+}
+
+std::optional<exprt>
+function_call_expr::bounded_binary_math_call(const std::string &function)
+{
+  bounded_math model(converter_, call_);
+  std::vector<exprt> args;
+  for (const nlohmann::json &arg : call_["args"])
+  {
+    const exprt x = converter_.get_expr(arg);
+    if (is_cpp_throw_expr(x))
+      return x;
+    // The arguments are converted, so falling back would convert them again.
+    if (!type_utils::is_number_type(x.type()))
+      throw std::runtime_error("TypeError: must be real number");
+    args.push_back(x);
+  }
+  guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  for (exprt &arg : args)
+    arg = model.capture(arg);
+  if (function == "hypot")
+    return model.hypot_of(args);
+  return model.binary(function, args[0], args[1], math_module::math);
+}
+
+static std::string math_function_name(const std::string &raw_func_name)
+{
+  // Kept apart from math.remainder, whose model checks its arguments first.
+  if (raw_func_name == "__ESBMC_remainder")
+    return raw_func_name;
+  return raw_func_name.rfind("__ESBMC_", 0) == 0 ? raw_func_name.substr(8)
+                                                 : raw_func_name;
+}
+
+exprt function_call_expr::dispatch_math_call()
+{
+  if (std::optional<std::string> imported = bounded_math_import())
+    function_id_.set_function(*imported);
+  if (
+    std::optional<exprt> bounded =
+      try_bounded_math_call(math_function_name(function_id_.get_function())))
+    return *bounded;
+  const std::string func_name = math_function_name(function_id_.get_function());
+  if (calls_raising_model(func_name))
+    return to_value_expr(handle_general_function_call(), converter_.ns);
+  const exprt result = handle_math_function_dispatch();
+  return may_overflow(func_name, result) ? handle_general_function_call()
+                                         : result;
+}
+
+// These math.py models raise CPython's errors themselves; as calls they also
+// keep short-circuit evaluation of the expression around them. A literal
+// argument is folded instead (may_overflow), and exp/sinh/cosh of a run-time
+// number take bounded_math, which raises too.
+bool function_call_expr::calls_raising_model(const std::string &f) const
+{
+  const nlohmann::json &args = call_["args"];
+  const bool modelled = f == "ldexp" || f == "fmod" ||
+                        ((f == "expm1" || f == "exp2") && args.size() == 1 &&
+                         !is_number_literal(args[0]));
+  if (!modelled || converter_.is_model_file(call_))
+    return false;
+  if (
+    math_guard_utils::call_has_complex_in_args_or_keywords(
+      call_, converter_, type_handler_, converter_.current_function_name()))
+    return false;
+  // A call in an argument is converted once, by the model call; any other
+  // argument must be a number, as the models compare it with floats.
+  return std::all_of(args.begin(), args.end(), [&](const nlohmann::json &a) {
+    return json_utils::ast_contains_call(a) ||
+           type_utils::is_number_type(converter_.get_expr(a).type());
+  });
+}
+
+// Only a finite folded result of a number literal is known not to overflow.
+bool function_call_expr::may_overflow(const std::string &f, const exprt &result)
+  const
+{
+  const nlohmann::json &args = call_["args"];
+  return overflows(f) && !converter_.is_model_file(call_) && args.size() == 1 &&
+         is_numeric_literal(args[0]) && !is_finite_constant(result);
+}
+
+// The logarithm of one operand of math.log, raising "math domain error" for
+// an operand <= 0 as the one-argument form does.
+exprt function_call_expr::math_log_of(const nlohmann::json &arg)
+{
+  const exprt arg_expr = converter_.get_expr(arg);
+  if (is_cpp_throw_expr(arg_expr))
+    return arg_expr;
+  if (is_complex_type(arg_expr.type()))
+    return complex_utils::raise_math_real_type_error_expr(converter_);
+  if (
+    !is_number_literal(arg) && type_utils::is_number_type(arg_expr.type()) &&
+    !converter_.is_model_file(call_))
+    return bounded_math(converter_, call_)
+      .runtime("log", arg_expr, math_module::math);
+  expr2tc fp_operand;
+  migrate_expr(arg_expr, fp_operand);
+  if (!is_floatbv_type(fp_operand))
+    fp_operand = typecast2tc(
+      migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
+  exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
+    "ValueError", "math domain error");
+  const locationt loc = converter_.get_location_from_decl(call_);
+  raise_expr.location() = loc;
+  raise_expr.location().user_provided(true);
+  code_expressiont raise_code(raise_expr);
+  raise_code.location() = loc;
+  code_ifthenelset guard;
+  guard.cond() =
+    migrate_expr_back(lessthanequal2tc(fp_operand, gen_zero(fp_operand->type)));
+  guard.then_case() = raise_code;
+  guard.location() = loc;
+  guard.location().property("skipped");
+  converter_.current_block->copy_to_operands(guard);
+  return converter_.get_math_handler().handle_log(arg_expr, call_);
+}
+
+// math.log(x, base) is log(x) / log(base), as in CPython, so a base of 1
+// raises ZeroDivisionError.
+exprt function_call_expr::handle_math_log()
+{
+  const nlohmann::json &args = call_["args"];
+  if (args.empty() || args.size() > 2)
+    throw std::runtime_error("log() expects 1 or 2 arguments");
+  const exprt ln_x = math_log_of(args[0]);
+  if (args.size() == 1 || is_cpp_throw_expr(ln_x))
+    return ln_x;
+  exprt ln_base = math_log_of(args[1]);
+  if (is_cpp_throw_expr(ln_base))
+    return ln_base;
+  ln_base = converter_.guard_operand(
+    ln_base,
+    call_,
+    "log_base",
+    [this](const expr2tc &value, const locationt &loc) {
+      converter_.emit_guarded_raise(
+        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        "ZeroDivisionError",
+        "float division by zero",
+        loc);
+    });
+  exprt quotient("ieee_div", double_type());
+  quotient.copy_to_operands(ln_x, ln_base);
+  return quotient;
 }
 
 exprt function_call_expr::handle_math_function_dispatch()
 {
-  const std::string &raw_func_name = function_id_.get_function();
-  const std::string func_name = raw_func_name.rfind("__ESBMC_", 0) == 0
-                                  ? raw_func_name.substr(8)
-                                  : raw_func_name;
+  const std::string func_name = math_function_name(function_id_.get_function());
   const auto &args = call_["args"];
   auto raise_math_real_type_error = [this]() -> exprt {
     return complex_utils::raise_math_real_type_error_expr(converter_);
@@ -3091,16 +5390,21 @@ exprt function_call_expr::handle_math_function_dispatch()
     return math_guard_utils::call_has_complex_in_args_or_keywords(
       call_, converter_, type_handler_, converter_.current_function_name());
   };
+
+  // A call such as max(l) is typed by its callee's return type.
+  auto arg_value = [&](const nlohmann::json &arg) -> exprt {
+    return to_value_expr(converter_.get_expr(arg), converter_.ns);
+  };
   auto require_one_arg = [&]() -> exprt {
     if (args.size() != 1)
       throw std::runtime_error(func_name + "() expects exactly 1 argument");
-    return converter_.get_expr(args[0]);
+    return arg_value(args[0]);
   };
 
   auto require_two_args = [&]() -> std::pair<exprt, exprt> {
     if (args.size() != 2)
       throw std::runtime_error(func_name + "() expects exactly 2 arguments");
-    return {converter_.get_expr(args[0]), converter_.get_expr(args[1])};
+    return {arg_value(args[0]), arg_value(args[1])};
   };
   auto validate_real_arg = [&](const exprt &arg_expr) -> std::optional<exprt> {
     if (is_cpp_throw_expr(arg_expr))
@@ -3125,13 +5429,13 @@ exprt function_call_expr::handle_math_function_dispatch()
   if (args.size() == 1)
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
 
-    exprt dispatched =
-      converter_.get_math_handler().handle(func_name, arg_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {arg_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -3139,14 +5443,13 @@ exprt function_call_expr::handle_math_function_dispatch()
   if (args.size() == 2)
   {
     auto [lhs_expr, rhs_expr] = require_two_args();
-    if (std::optional<exprt> type_error =
-          validate_real_args(lhs_expr, rhs_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_args(lhs_expr, rhs_expr);
+      type_error.has_value())
 
       return *type_error;
 
-    exprt dispatched = converter_.get_math_handler().handle(
-      func_name, lhs_expr, rhs_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {lhs_expr, rhs_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -3156,8 +5459,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   if (converter_.get_math_handler().is_unary_dispatch_function(func_name))
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
     return converter_.get_math_handler().handle(func_name, arg_expr, call_);
@@ -3165,9 +5469,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   if (converter_.get_math_handler().is_binary_dispatch_function(func_name))
   {
     auto [lhs_expr, rhs_expr] = require_two_args();
-    if (std::optional<exprt> type_error =
-          validate_real_args(lhs_expr, rhs_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_args(lhs_expr, rhs_expr);
+      type_error.has_value())
 
       return *type_error;
     return converter_.get_math_handler().handle(
@@ -3177,8 +5481,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   if (func_name == "sin")
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
     return converter_.get_math_handler().handle_sin(arg_expr, call_);
@@ -3186,8 +5491,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   else if (func_name == "cos")
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
     return converter_.get_math_handler().handle_cos(arg_expr, call_);
@@ -3195,8 +5501,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   else if (func_name == "exp")
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
     return converter_.get_math_handler().handle_exp(arg_expr, call_);
@@ -3204,10 +5511,12 @@ exprt function_call_expr::handle_math_function_dispatch()
   else if (func_name == "sqrt")
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for sqrt: operand must be >= 0.
     exprt domain_check;
     if (arg_expr.type().is_pointer())
@@ -3228,7 +5537,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       // V.3: build the "operand < 0" guard in IREP2.
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
-      if (!arg_expr.type().is_floatbv())
+      if (!is_floatbv_type(double_operand))
         double_operand = typecast2tc(
           migrate_type(type_handler_.get_typet("float", 0)), double_operand);
 
@@ -3252,6 +5561,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     guard.cond() = domain_check;
     guard.then_case() = raise_code;
     guard.location() = loc;
+    guard.location().property("skipped");
 
     // Add the guard to the current block
     converter_.current_block->copy_to_operands(guard);
@@ -3263,48 +5573,23 @@ exprt function_call_expr::handle_math_function_dispatch()
     return sqrt_result;
   }
   else if (func_name == "log")
-  {
-    exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
-
-      return *type_error;
-    // Domain check for log: operand must be > 0 (V.3: built in IREP2).
-    expr2tc fp_operand;
-    migrate_expr(arg_expr, fp_operand);
-    if (!arg_expr.type().is_floatbv())
-      fp_operand = typecast2tc(
-        migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
-    exprt domain_check = migrate_expr_back(
-      lessthanequal2tc(fp_operand, gen_zero(fp_operand->type)));
-    exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
-      "ValueError", "math domain error");
-    locationt loc = converter_.get_location_from_decl(call_);
-    raise_expr.location() = loc;
-    raise_expr.location().user_provided(true);
-    code_expressiont raise_code(raise_expr);
-    raise_code.location() = loc;
-    code_ifthenelset guard;
-    guard.cond() = domain_check;
-    guard.then_case() = raise_code;
-    guard.location() = loc;
-    converter_.current_block->copy_to_operands(guard);
-    return converter_.get_math_handler().handle_log(arg_expr, call_);
-  }
+    return handle_math_log();
   else if (func_name == "acos")
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
     const type2tc float_type2 =
       migrate_type(type_handler_.get_typet("float", 0));
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
-    if (!arg_expr.type().is_floatbv())
+    if (!is_floatbv_type(double_operand))
       double_operand = typecast2tc(float_type2, double_operand);
 
     expr2tc pos_one = gen_one(float_type2);
@@ -3327,6 +5612,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     guard.cond() = domain_check;
     guard.then_case() = raise_code;
     guard.location() = loc;
+    guard.location().property("skipped");
 
     converter_.current_block->copy_to_operands(guard);
 
@@ -3336,8 +5622,9 @@ exprt function_call_expr::handle_math_function_dispatch()
     math_guard_utils::math_guard_real_general_functions().count(func_name) != 0)
   {
     exprt arg_expr = require_one_arg();
-    if (std::optional<exprt> type_error = validate_real_arg(arg_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_arg(arg_expr);
+      type_error.has_value())
 
       return *type_error;
     return handle_general_function_call();
@@ -3346,8 +5633,9 @@ exprt function_call_expr::handle_math_function_dispatch()
     math_guard_utils::math_guard_int_general_functions().count(func_name) != 0)
   {
     exprt throw_expr;
-    if (math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
-          call_, converter_, throw_expr))
+    if (
+      math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
+        call_, converter_, throw_expr))
       return throw_expr;
     if (call_has_complex())
       return raise_math_int_type_error();
@@ -3358,8 +5646,9 @@ exprt function_call_expr::handle_math_function_dispatch()
       func_name) != 0)
   {
     exprt throw_expr;
-    if (math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
-          call_, converter_, throw_expr))
+    if (
+      math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
+        call_, converter_, throw_expr))
       return throw_expr;
     if (call_has_complex())
       return raise_math_real_type_error();
@@ -3368,15 +5657,16 @@ exprt function_call_expr::handle_math_function_dispatch()
   else if (func_name == "dist")
   {
     exprt throw_expr;
-    if (math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
-          call_, converter_, throw_expr))
+    if (
+      math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
+        call_, converter_, throw_expr))
       return throw_expr;
     if (call_has_complex())
       return raise_math_real_type_error();
     auto [lhs_expr, rhs_expr] = require_two_args();
-    if (std::optional<exprt> type_error =
-          validate_real_args(lhs_expr, rhs_expr);
-        type_error.has_value())
+    if (
+      std::optional<exprt> type_error = validate_real_args(lhs_expr, rhs_expr);
+      type_error.has_value())
 
       return *type_error;
     // Native handler for tuple arguments; lists use the model
@@ -3406,8 +5696,9 @@ exprt function_call_expr::handle_math_function_dispatch()
   else if (func_name == "fsum")
   {
     exprt throw_expr;
-    if (math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
-          call_, converter_, throw_expr))
+    if (
+      math_guard_utils::call_first_cpp_throw_in_args_or_keywords(
+        call_, converter_, throw_expr))
       return throw_expr;
     if (call_has_complex())
       return raise_math_real_type_error();
@@ -3425,6 +5716,31 @@ std::vector<function_call_expr::FunctionHandler>
 function_call_expr::get_dispatch_table()
 {
   return {
+    {[this]() { return is_unmodelled_base_instantiation(); },
+     [this]() -> exprt {
+       refuse_unmodelled_base_instance(function_id_.get_class());
+     },
+     "instantiating a class derived from an unmodelled one"},
+
+    {[this]() { return is_module_object_call(); },
+     [this]() {
+       exprt raise = converter_.get_exception_handler().gen_exception_raise(
+         "TypeError", "'module' object is not callable");
+       raise.location() = converter_.get_location_from_decl(call_);
+       return raise;
+     },
+     "calling a module"},
+
+    {[this]() { return is_abstract_instantiation(); },
+     [this]() { return abstract_instantiation_error(call_); },
+     "instantiating an abstract class"},
+
+    // hash() on a non-bytes argument: Python's real hash(), not the
+    // consensus spec's bytes-returning one, which only applies to bytes.
+    {[this]() { return is_generic_hash_call(); },
+     [this]() { return handle_generic_hash(); },
+     "hash() on a non-bytes argument"},
+
     // Print function
     {[this]() { return is_print_call(); },
      [this]() { return handle_print(); },
@@ -3444,6 +5760,10 @@ function_call_expr::get_dispatch_table()
          return handle_hasattr();
      },
      "isinstance/hasattr"},
+
+    {[this]() { return is_getattr_call(); },
+     [this]() { return handle_getattr(); },
+     "getattr()"},
 
     // Input function
     {[this]() { return is_input_call(); },
@@ -3480,6 +5800,12 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_float_is_integer_literal(); },
      "float.is_integer()"},
 
+    // float.hex() on a constant literal receiver, e.g. (3.5).hex(). A Name
+    // receiver has no float OM for hex() and stays unsupported.
+    {[this]() { return is_float_hex_literal_call(); },
+     [this]() { return handle_float_hex_literal(); },
+     "float.hex()"},
+
     // Min/Max functions
     {[this]() { return is_min_max_call(); },
      [this]() {
@@ -3505,6 +5831,12 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_str_on_builtin_scalar(); },
      "__str__ on builtin scalars"},
 
+    // A method a list, tuple, dict or set display lacks: such a receiver
+    // resolves to no class, so the call would read as a null (#13062).
+    {[this]() { return !display_missing_method_type().empty(); },
+     [this]() { return raise_has_no_method(display_missing_method_type()); },
+     "unknown method on a container display"},
+
     // Tuple methods (count, index) — matched before list/dict so a tuple
     // receiver doesn't fall through to either.
     {[this]() { return is_tuple_method_call(); },
@@ -3517,9 +5849,14 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_set_method(); },
      "set methods"},
 
+    // A method a list lacks, on an attribute that only ever holds a list.
+    {[this]() { return is_unknown_method_on_list_attribute(); },
+     [this]() { return raise_has_no_method("list"); },
+     "unknown method on a list attribute"},
+
     // List methods
     {[this]() { return is_list_method_call(); },
-     [this]() { return handle_list_method(); },
+     [this]() { return none_if_assigned(handle_list_method()); },
      "list methods"},
 
     // numpy ndarray.astype(dtype)
@@ -3527,7 +5864,8 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_numpy_astype(); },
      "numpy astype"},
 
-    // Dict class methods (dict.fromkeys), matched before instance-method dispatch
+    // Dict class methods (dict.fromkeys), matched before instance-method
+    // dispatch
     // The receiver is the class name, not a dict symbol.
     {[this]() { return is_dict_class_method_call(); },
      [this]() {
@@ -3564,7 +5902,7 @@ function_call_expr::get_dispatch_table()
 
     // Math module functions (sin, cos, sqrt, exp, log, etc.)
     {[this]() { return is_math_function_dispatch_call(); },
-     [this]() { return handle_math_function_dispatch(); },
+     [this]() { return dispatch_math_call(); },
      "math.sin/cos/sqrt/exp/log/etc"},
 
     // Math.comb function with type checking
@@ -3604,6 +5942,11 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_callable(); },
      "callable() builtin"},
 
+    // typing.get_origin() / typing.get_args() on a plain class
+    {[this]() { return is_typing_introspection_call(); },
+     [this]() { return handle_typing_introspection(); },
+     "typing.get_origin/get_args"},
+
     // ascii() builtin
     {[this]() {
        return function_id_.get_function() == "ascii" &&
@@ -3621,11 +5964,8 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_format(); },
      "format() builtin"},
 
-    // round() builtin function
-    {[this]() {
-       const std::string &func_name = function_id_.get_function();
-       return func_name == "round" && function_id_.get_prefix() == "py:";
-     },
+    // round() builtin function; np.round is the numpy model's.
+    {[this]() { return is_builtin_name_call("round"); },
      [this]() {
        if (call_["args"].empty())
          return converter_.get_exception_handler().gen_exception_raise(
@@ -3634,6 +5974,11 @@ function_call_expr::get_dispatch_table()
        return handle_round(arg);
      },
      "round() builtin"},
+
+    // str(type(x))
+    {[this]() { return is_str_of_type_call(); },
+     [this]() { return handle_str_of_type_call(); },
+     "str(type())"},
 
     // type() built-in
     {[this]() { return function_id_.get_function() == "type"; },
@@ -3644,39 +5989,7 @@ function_call_expr::get_dispatch_table()
     {[this]() {
        return function_id_.get_function() == "repr" && !call_["args"].empty();
      },
-     [this]() {
-       const auto &arg = call_["args"][0];
-       double real_val = 0.0, imag_val = 0.0;
-       if (try_extract_complex_parts_from_json(
-             arg,
-             converter_.ast(),
-             converter_.current_function_name(),
-             real_val,
-             imag_val))
-       {
-         return converter_.get_string_builder().build_string_literal(
-           format_complex_string(real_val, imag_val));
-       }
-       exprt value_expr = converter_.get_expr(arg);
-       if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
-       {
-         if (is_complex_type(value_expr.type()))
-           return handle_complex_to_str();
-         // repr(x) == str(x) for an int or a float (only str/container/object
-         // reprs differ from str), so reuse str()'s numeric folding via
-         // convert_to_string: it folds a constant to a char-array literal and
-         // dispatches a non-constant to the matching __python_*_to_str model.
-         // Bool, strings and everything else keep the general-call fallback
-         // (repr(True) is "True", repr("x") adds quotes) — a clean error, never
-         // a wrong fold.
-         const typet &vt = value_expr.type();
-         if (
-           !vt.is_bool() &&
-           (type_utils::is_integer_type(vt) || vt.is_floatbv()))
-           return converter_.get_string_handler().convert_to_string(value_expr);
-       }
-       return handle_general_function_call();
-     },
+     [this]() { return handle_repr_call(); },
      "repr()"},
 
     // bytes.fromhex("..") classmethod — fold a constant hex string to bytes
@@ -3686,6 +5999,23 @@ function_call_expr::get_dispatch_table()
      },
      [this]() { return handle_bytes_fromhex(); },
      "bytes.fromhex()"},
+
+    // float.fromhex("0x1.8p3") classmethod — fold the strict hex-float form to
+    // a double (the inverse of float.hex()).
+    {[this]() {
+       return function_id_.get_function() == "fromhex" &&
+              get_object_name() == "float";
+     },
+     [this]() { return handle_float_fromhex(); },
+     "float.fromhex()"},
+
+    {[this]() { return function_id_.get_function() == "object"; },
+     [this]() { return build_fresh_object(); },
+     "object()"},
+
+    {[this]() { return builds_exception_from_non_str(); },
+     [this]() { return build_exception_from_message(); },
+     "builtin exception from non-str arguments"},
 
     // Built-in type constructors (int, float, str, bool, etc.)
     {[this]() {
@@ -3702,6 +6032,7 @@ function_call_expr::get_dispatch_table()
        exprt validation_result = validate_re_module_args();
        if (!validation_result.is_nil())
          return validation_result;
+       route_re_flags_call();
 
        // If validation passes, handle as general function call
        return handle_general_function_call();
@@ -3709,8 +6040,66 @@ function_call_expr::get_dispatch_table()
      "re module functions"}};
 }
 
+// Whether some class of the program derives from both `a` and `b`.
+static bool has_common_subclass(
+  const type_handler &th,
+  const nlohmann::json &ast,
+  const std::string &a,
+  const std::string &b)
+{
+  for (const auto &stmt : ast["body"])
+  {
+    if (stmt.value("_type", "") != "ClassDef")
+      continue;
+    const std::string name = stmt.value("name", "");
+    if (th.class_derives_from(name, a) && th.class_derives_from(name, b))
+      return true;
+  }
+  return false;
+}
+
+std::optional<exprt> function_call_expr::check_explicit_super() const
+{
+  const nlohmann::json &func = call_["func"];
+  if (
+    func.value("_type", "") != "Attribute" ||
+    func["value"].value("_type", "") != "Call" ||
+    func["value"]["func"].value("id", "") != "super" ||
+    func["value"]["args"].empty())
+    return std::nullopt;
+
+  // In a method of `current`, self is an instance of `current` or of one of
+  // its subclasses. super(named, self) is valid only when that instance is a
+  // `named`, which holds for every such instance when `current` derives from
+  // `named`, and for none when no class derives from both.
+  const std::string named = func["value"]["args"][0].value("id", "");
+  const std::string &current = converter_.current_classname();
+  const nlohmann::json &ast = converter_.ast();
+  if (
+    current.empty() || !json_utils::is_class(named, ast) ||
+    type_handler_.class_derives_from(current, named))
+    return std::nullopt;
+  if (has_common_subclass(type_handler_, ast, current, named))
+    throw std::runtime_error(
+      "unsupported: super(" + named + ", self) in class " + current +
+      ", where self is a " + named + " only for some subclasses");
+
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "TypeError",
+    "super(type, obj): obj must be an instance or subtype of type");
+  raise.location() = converter_.get_location_from_decl(call_);
+  return raise;
+}
+
 exprt function_call_expr::get()
 {
+  if (std::optional<exprt> raise = check_explicit_super())
+    return *raise;
+  if (std::optional<exprt> number = try_int_of_numpy_scalar())
+    return *number;
+  if (is_user_def_named_like_builtin())
+    return handle_general_function_call();
+
   // Use dispatch table to handle special function types
   auto dispatch_table = get_dispatch_table();
 
@@ -3724,11 +6113,99 @@ exprt function_call_expr::get()
   return handle_general_function_call();
 }
 
+symbolt *
+function_call_expr::find_receiver_symbol(symbol_id &obj_symbol_id) const
+{
+  const std::string caller = get_object_name();
+  // A receiver with no name (`ps[0].m()`) has no symbol: looking one up would
+  // find the enclosing function, whose id is what an empty object leaves.
+  if (caller.empty())
+    return nullptr;
+  obj_symbol_id.set_object(caller);
+  return converter_.follow_retype_alias(
+    converter_.find_symbol(obj_symbol_id.to_string()));
+}
+
+// `sum(a)` over a narrow array: Python adds the elements to 0, a weak int, so
+// the running total stays at the element's width rather than the reducer's.
+std::optional<exprt> function_call_expr::try_builtin_sum_over_numpy_scalars()
+{
+  const auto &args = call_["args"];
+  if (
+    function_id_.get_function() != "sum" || args.size() != 1 ||
+    args[0].value("_type", "") != "Name" ||
+    !try_find_function(converter_.ast()["body"], "sum").empty())
+    return std::nullopt;
+  const std::string id =
+    converter_.resolve_name_symbol_id(args[0].value("id", ""));
+  const symbolt *symbol = converter_.symbol_table().find_symbol(id);
+  const typet type =
+    symbol ? converter_.ns.follow(symbol->get_type()) : typet();
+  if (
+    !type.is_array() ||
+    (!type_utils::is_numpy_scalar_type(type_utils::array_scalar_type(type)) &&
+     !type_utils::is_numpy_complex_array(type)))
+    return std::nullopt;
+  BigInt length;
+  if (to_integer(to_array_type(type).size(), length))
+    return std::nullopt;
+  nlohmann::json total = {{"_type", "Constant"}, {"value", 0}};
+  converter_.copy_location_fields_from_decl(call_, total);
+  for (long long i = 0; i < length.to_int64(); ++i)
+  {
+    nlohmann::json index = {{"_type", "Constant"}, {"value", i}};
+    nlohmann::json item = {
+      {"_type", "Subscript"}, {"value", args[0]}, {"slice", index}};
+    nlohmann::json sum = {
+      {"_type", "BinOp"},
+      {"left", total},
+      {"op", {{"_type", "Add"}}},
+      {"right", item}};
+    converter_.copy_location_fields_from_decl(call_, index);
+    converter_.copy_location_fields_from_decl(call_, item);
+    converter_.copy_location_fields_from_decl(call_, sum);
+    total = std::move(sum);
+  }
+  return converter_.get_expr(total);
+}
+
+// int(x) of a narrow scalar is a Python int, no longer wrapping at the width.
+std::optional<exprt> function_call_expr::try_int_of_numpy_scalar()
+{
+  const auto &args = call_["args"];
+  const std::string &function = function_id_.get_function();
+  const bool text = function == "str" || function == "repr";
+  if (
+    (function != "int" && function != "float" && !text) || args.size() != 1 ||
+    args[0].value("_type", "") != "Subscript" ||
+    json_utils::ast_contains_call(args[0]))
+    return std::nullopt;
+  const exprt value = converter_.get_expr(args[0]);
+  if (text)
+  {
+    converter_.reject_numpy_scalar_crossing(value.type(), function + "() of");
+    return std::nullopt;
+  }
+  if (is_complex_type(converter_.ns.follow(value.type())))
+    throw std::runtime_error(
+      "TypeError: " + function + "() of a complex number is not supported");
+  if (function != "int" || !type_utils::is_numpy_numeric_element(value.type()))
+    return std::nullopt;
+  const type2tc kind = scalar_probe_type(value.type());
+  if (is_unsignedbv_type(kind) && kind->get_width() == 64)
+    throw std::runtime_error(
+      "TypeError: int() of a numpy uint64 scalar is not supported");
+  return typecast_exprt(value, long_long_int_type());
+}
+
 exprt function_call_expr::handle_general_function_call()
 {
   // Handle single-argument min/max/sum/sorted by dispatching to typed builtins
   const std::string &func_name = function_id_.get_function();
   std::string actual_func_name = func_name;
+
+  if (std::optional<exprt> numpy_method = try_numpy_tolist_or_inplace_sort())
+    return *numpy_method;
 
   // Fast-path: sorted() over a concrete int/tuple list can be materialized
   // directly in the frontend (see try_fold_sorted), avoiding the runtime
@@ -3736,16 +6213,18 @@ exprt function_call_expr::handle_general_function_call()
   if (std::optional<exprt> folded = try_fold_sorted())
     return *folded;
 
+  // A pure `def f(a): return a` over an array-shaped parameter is inlined
+  // to the caller's own argument (see try_fold_identity_array_return):
+  // arrays aren't a valid by-value return type yet.
+  if (std::optional<exprt> identity = try_fold_identity_array_return())
+    return *identity;
+
   // Skip builtin dispatch if the user imported a function with the same name
   // e.g. "from other import sum" defines a user sum that shadows the builtin
   bool is_user_imported =
     converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
-  const bool is_numpy_model_call = [](const std::string &filename) {
-    std::string normalized = filename;
-    std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    return boost::algorithm::ends_with(
-      normalized, std::string{"/models/numpy.py"});
-  }(function_id_.get_filename());
+  const bool is_numpy_model_call =
+    model_path::is_model(function_id_.get_filename(), "numpy.py");
 
   if (std::optional<exprt> rounded = try_handle_round(is_user_imported))
     return *rounded;
@@ -3762,15 +6241,15 @@ exprt function_call_expr::handle_general_function_call()
   symbol_id obj_symbol_id = converter_.create_symbol_id();
 
   if (call_["func"]["_type"] == "Attribute")
-  {
-    std::string caller = get_object_name();
-    obj_symbol_id.set_object(caller);
-    obj_symbol = converter_.find_symbol(obj_symbol_id.to_string());
-  }
+    obj_symbol = find_receiver_symbol(obj_symbol_id);
 
   // Indirect call through a variable holding a function pointer, e.g.:
   // times3 = make_multiplier(3); times3(4)
   if (std::optional<exprt> indirect = try_indirect_variable_call())
+    return *indirect;
+
+  // Same, for a function pointer held in an instance field: `self.cb(x)`.
+  if (std::optional<exprt> indirect = try_indirect_member_call())
     return *indirect;
 
   // Get function symbol id - use actual_func_name for typed dispatch
@@ -3787,10 +6266,13 @@ exprt function_call_expr::handle_general_function_call()
   assert(!func_symbol_id.empty());
 
   // Find function symbol (O1: use per-call cache to avoid redundant lookups)
-  const symbolt *func_symbol = cached_find_symbol(func_symbol_id);
+  const symbolt *func_symbol = find_callee_symbol(func_symbol_id);
 
   if (func_symbol == nullptr)
   {
+    // The call may have been renamed (a typed variant, a NumPy alias) to a
+    // model function left unconverted.
+    converter_.refuse_unconverted_model_function(func_symbol_id);
     if (
       std::optional<exprt> resolved = resolve_missing_function_symbol(
         func_symbol, func_symbol_id, obj_symbol, obj_symbol_id))
@@ -3799,8 +6281,7 @@ exprt function_call_expr::handle_general_function_call()
 
   if (func_symbol != nullptr)
   {
-    exprt type_error =
-      check_argument_types(func_symbol, call_["args"], call_["keywords"]);
+    exprt type_error = call_argument_error(*func_symbol);
     if (!type_error.is_nil())
       return type_error;
   }
@@ -3819,16 +6300,428 @@ exprt function_call_expr::handle_general_function_call()
 
   if (
     std::optional<exprt> early =
-      build_positional_arguments(call, param_offset, location, func_symbol))
+      positional_arguments_or_raise(call, param_offset, location, func_symbol))
     return *early;
 
   return finalize_call(call, param_offset, location, func_symbol, obj_symbol);
+}
+
+/// The TypeError CPython raises when this method call passes more positional
+/// arguments than \p func_symbol accepts (#8385). Only a method declared in
+/// the program under verification is checked: an operational model may
+/// declare fewer parameters than CPython does, *args takes any surplus, a
+/// decorator may rebind the method, and a subclass override may be the one
+/// that runs.
+std::optional<exprt> function_call_expr::raise_positional_oversupply(
+  const symbolt &func_symbol) const
+{
+  if (function_type_ != FunctionType::InstanceMethod)
+    return std::nullopt;
+
+  const symbol_id sid = symbol_id::from_string(func_symbol.id.as_string());
+  const std::string &cls = sid.get_class();
+  const std::string &method = sid.get_function();
+  if (
+    sid.get_filename() != converter_.python_file() ||
+    !converter_.is_program_file(sid.get_filename()))
+    return std::nullopt;
+
+  const nlohmann::json *def = converter_.sole_method_def(cls, method);
+  if (
+    def == nullptr || !def->value("decorator_list", nlohmann::json()).empty() ||
+    !def->at("args").value("vararg", nlohmann::json()).is_null())
+    return std::nullopt;
+
+  const nlohmann::json &params = def->at("args");
+  const size_t accepted =
+    params.value("posonlyargs", nlohmann::json::array()).size() +
+    params["args"].size();
+  const size_t given = call_["args"].size() + 1;
+  if (given <= accepted || converter_.overridden_below(cls, method))
+    return std::nullopt;
+
+  std::ostringstream msg;
+  msg << cls << "." << method << "() takes " << accepted
+      << " positional argument" << (accepted == 1 ? "" : "s") << " but "
+      << given << (given == 1 ? " was" : " were") << " given";
+  exprt exception = converter_.get_exception_handler().gen_exception_raise(
+    "TypeError", msg.str());
+  exception.location() = converter_.get_location_from_decl(call_);
+  exception.location().user_provided(true);
+  return exception;
 }
 
 // === handle_general_function_call() decomposition helpers (see expr.h) ===
 // Each helper is an extracted, behaviour-preserving slice. A returned value
 // is what the caller must return immediately; std::nullopt means "fall
 // through", reproducing the original sequential control flow exactly.
+
+std::optional<exprt> function_call_expr::try_materialize_numpy_tolist()
+{
+  if (
+    function_id_.get_function() != "tolist" ||
+    call_["func"]["_type"] != "Attribute" || !call_["func"].contains("value"))
+    return std::nullopt;
+
+  const nlohmann::json &receiver = call_["func"]["value"];
+  if (
+    std::optional<exprt> materialized =
+      converter_.build_numpy_descriptor_materialized_list(receiver, true))
+    return materialized;
+
+  exprt receiver_expr = converter_.get_expr(receiver);
+  if (type_handler_.get_array_type_shape(receiver_expr.type()).size() > 2)
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.tolist() currently supports rank 1 or 2 "
+      "arrays");
+
+  return std::nullopt;
+}
+
+// Literal axis= only (matches every other axis-aware reducer's own recut):
+// no positional axis, no symbolic axis. Delegates to the same
+// try_extract_numeric_constant every other reducer's own literal-axis
+// parsing (extract_literal_axis_keyword, numpy_call_expr.cpp) uses, so this
+// accepts exactly the same spellings instead of hand-rolling a narrower
+// Constant/UnaryOp(USub) check that could silently drift out of sync with
+// it.
+static std::optional<long long>
+extract_any_all_axis_literal(const nlohmann::json &node)
+{
+  numeric_value axis_value;
+  if (!try_extract_numeric_constant(node, axis_value) || !axis_value.is_int)
+    return std::nullopt;
+  return axis_value.int_value;
+}
+
+static const nlohmann::json *
+find_any_all_axis_keyword(const nlohmann::json &call)
+{
+  if (!call.contains("keywords"))
+    return nullptr;
+  for (const auto &kw : call["keywords"])
+    if (kw.value("arg", "") == "axis")
+      return &kw["value"];
+  return nullptr;
+}
+
+exprt function_call_expr::reduce_any_all_axis_slice(
+  const std::vector<exprt> &elems,
+  const std::vector<std::size_t> &shape,
+  long long normalized_axis,
+  std::size_t k,
+  ReduceOp op) const
+{
+  const std::size_t cols = shape[1];
+  const std::size_t count = normalized_axis == 0 ? shape[0] : cols;
+  const std::size_t first_idx = normalized_axis == 0 ? k : k * cols;
+  const std::size_t stride = normalized_axis == 0 ? cols : 1;
+
+  exprt result = compute_element_truthiness(elems[first_idx]);
+  for (std::size_t i = 1; i < count; ++i)
+    result = combine_truthiness(
+      result, compute_element_truthiness(elems[first_idx + (i * stride)]), op);
+  return result;
+}
+
+exprt function_call_expr::reduce_any_all_rank1(
+  const std::vector<exprt> &elems,
+  ReduceOp op) const
+{
+  exprt result = compute_element_truthiness(elems.front());
+  for (std::size_t i = 1; i < elems.size(); ++i)
+    result =
+      combine_truthiness(result, compute_element_truthiness(elems[i]), op);
+  return result;
+}
+
+void function_call_expr::validate_any_all_axis_shape(
+  const std::vector<std::size_t> &shape,
+  const std::string &func_name,
+  const std::string &qualifier)
+{
+  const std::size_t rank = shape.size();
+  if (rank != 1 && rank != 2)
+    throw std::runtime_error(
+      "TypeError: " + qualifier + func_name +
+      "() axis requires a 1-D or 2-D array");
+
+  if (shape[0] == 0 || (rank == 2 && shape[1] == 0))
+    throw std::runtime_error(
+      "ValueError: zero-size array to " + qualifier + func_name +
+      "() reduction has no identity");
+}
+
+std::optional<exprt> function_call_expr::try_reduce_any_all_along_axis(
+  const std::string &func_name,
+  const std::string &qualifier,
+  const std::pair<std::vector<std::size_t>, std::vector<exprt>> &materialized,
+  std::size_t positional_offset)
+{
+  const nlohmann::json *axis_kw = find_any_all_axis_keyword(call_);
+  // axis=None (a Constant node whose value is JSON null, not a bare JSON
+  // null at this position) means "flatten", falling through to the
+  // no-axis path -- axis_kw->is_null() alone never matches that shape, so
+  // an explicit axis=None fell into extract_any_all_axis_literal() and
+  // threw "requires a literal axis" instead.
+  if (
+    axis_kw == nullptr || axis_kw->is_null() || is_json_none_literal(*axis_kw))
+    return std::nullopt;
+
+  std::optional<long long> axis = extract_any_all_axis_literal(*axis_kw);
+  if (!axis)
+    throw std::runtime_error(
+      "TypeError: " + qualifier + func_name + "() requires a literal axis");
+
+  if (
+    call_["args"].size() > positional_offset ||
+    numpy_reducer_has_unsupported_keywords_besides_axis(call_))
+    throw std::runtime_error(
+      "TypeError: " + qualifier + func_name +
+      "() does not support keepdims, where or out arguments yet");
+
+  validate_any_all_axis_shape(materialized.first, func_name, qualifier);
+  const std::size_t rank = materialized.first.size();
+  const long long normalized = normalize_reducer_axis(*axis, rank);
+  const ReduceOp op = func_name == "any" ? ReduceOp::Any : ReduceOp::All;
+
+  if (rank == 1)
+    return reduce_any_all_rank1(materialized.second, op);
+
+  const std::size_t out_len =
+    normalized == 0 ? materialized.first[1] : materialized.first[0];
+
+  std::vector<exprt> results;
+  results.reserve(out_len);
+  for (std::size_t k = 0; k < out_len; ++k)
+    results.push_back(reduce_any_all_axis_slice(
+      materialized.second, materialized.first, normalized, k, op));
+
+  return build_1d_numpy_array_value(results, type_handler_);
+}
+
+std::optional<function_call_expr::any_all_receiver>
+function_call_expr::resolve_any_all_receiver(const std::string &func_name)
+{
+  // Method form `a.any(...)`: the receiver is the Attribute's own base and
+  // any real argument arrives via keywords (any/all are not in
+  // dispatch_rewrite_methods, so unlike sum/mean/..., this call is never
+  // normalized into the free-function shape first).
+  if (
+    auto materialized = converter_.build_numpy_descriptor_materialized_elements(
+      call_["func"]["value"],
+      "TypeError: numpy.ndarray." + func_name +
+        "() currently supports rank 1 or 2 arrays"))
+    return any_all_receiver{std::move(*materialized), "numpy.ndarray.", 0};
+
+  // Free-function form `np.any(a, ...)`: the array is the first positional
+  // argument instead.
+  if (call_["args"].empty())
+    return std::nullopt;
+
+  auto materialized = converter_.build_numpy_descriptor_materialized_elements(
+    call_["args"][0],
+    "TypeError: numpy." + func_name +
+      "() currently supports rank 1 or 2 arrays");
+  if (!materialized)
+    return std::nullopt;
+
+  return any_all_receiver{std::move(*materialized), "numpy.", 1};
+}
+
+std::optional<exprt> function_call_expr::try_reduce_numpy_descriptor_method()
+{
+  const std::string &func_name = function_id_.get_function();
+  if (
+    (func_name != "any" && func_name != "all") ||
+    call_["func"]["_type"] != "Attribute" || !call_["func"].contains("value"))
+    return std::nullopt;
+
+  const nlohmann::json &reduced_operand =
+    call_["args"].empty() ? call_["func"]["value"] : call_["args"][0];
+  if (
+    std::optional<exprt> runtime_result =
+      python_list(converter_, call_)
+        .try_reduce_symbolic_view(func_name, reduced_operand))
+    return runtime_result;
+
+  std::optional<any_all_receiver> receiver =
+    resolve_any_all_receiver(func_name);
+  if (!receiver)
+    return std::nullopt;
+  const std::string &qualifier = receiver->qualifier;
+  const std::size_t positional_offset = receiver->positional_offset;
+  const auto &materialized = receiver->materialized;
+
+  if (
+    std::optional<exprt> axis_result = try_reduce_any_all_along_axis(
+      func_name, qualifier, materialized, positional_offset))
+    return axis_result;
+
+  // An "axis" keyword can only still be present here with value None:
+  // try_reduce_any_all_along_axis() above already handled (accepted or
+  // rejected) any other axis value, returning nullopt for axis=None
+  // specifically -- meaning "flatten", which is exactly the fallback below.
+  // numpy_reducer_has_unsupported_keywords_besides_axis() already tolerates
+  // an axis keyword for that reason; reuse it instead of rejecting every
+  // keyword unconditionally.
+  if (
+    call_["args"].size() > positional_offset ||
+    numpy_reducer_has_unsupported_keywords_besides_axis(call_))
+    throw std::runtime_error(
+      "TypeError: " + qualifier + func_name +
+      "() does not support axis, keepdims, where or out arguments yet");
+
+  const std::vector<exprt> &elems = materialized.second;
+  if (elems.empty())
+    return func_name == "all" ? migrate_expr_back(gen_true_expr())
+                              : migrate_expr_back(gen_false_expr());
+
+  const ReduceOp op = func_name == "any" ? ReduceOp::Any : ReduceOp::All;
+  exprt result = compute_element_truthiness(elems.front());
+  for (std::size_t i = 1; i < elems.size(); ++i)
+    result =
+      combine_truthiness(result, compute_element_truthiness(elems[i]), op);
+  return result;
+}
+
+void function_call_expr::reject_numpy_sort_write_through_view(
+  const nlohmann::json &receiver_node) const
+{
+  if (receiver_node.value("_type", "") != "Name")
+    return;
+
+  const std::string root_id =
+    converter_.resolve_name_symbol_id(receiver_node["id"].get<std::string>());
+  if (!root_id.empty() && converter_.is_tracked_numpy_view_id(root_id))
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.sort() does not support writing through a "
+      "numpy view yet");
+}
+
+long long function_call_expr::extract_numpy_inplace_sort_axis() const
+{
+  // axis is positional-or-keyword in numpy's ndarray.sort(); a(0) and
+  // a(axis=0) must both resolve to the same value, and supplying both is a
+  // TypeError rather than the keyword silently winning.
+  const nlohmann::json *axis_node = nullptr;
+  if (!call_["args"].empty())
+    axis_node = &call_["args"][0];
+
+  if (call_.contains("keywords"))
+  {
+    for (const auto &kw : call_["keywords"])
+    {
+      if (
+        kw["_type"] != "keyword" || kw["arg"].is_null() || kw["arg"] != "axis")
+        continue;
+
+      if (axis_node != nullptr)
+        throw std::runtime_error(
+          "TypeError: numpy.ndarray.sort() got multiple values for argument "
+          "'axis'");
+      axis_node = &kw["value"];
+    }
+  }
+
+  if (axis_node == nullptr)
+    return -1;
+
+  numeric_value axis_value;
+  if (
+    !try_extract_numeric_constant(*axis_node, axis_value) || !axis_value.is_int)
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.sort() axis must be a literal integer");
+  return axis_value.int_value;
+}
+
+std::optional<exprt> function_call_expr::try_numpy_inplace_sort()
+{
+  if (
+    function_id_.get_function() != "sort" ||
+    call_["func"]["_type"] != "Attribute" || !call_["func"].contains("value"))
+    return std::nullopt;
+
+  const nlohmann::json &receiver_node = call_["func"]["value"];
+  auto materialized = converter_.build_numpy_descriptor_materialized_elements(
+    receiver_node,
+    "TypeError: numpy.ndarray.sort() currently supports rank 1 or 2 arrays");
+  if (!materialized)
+    return std::nullopt;
+
+  // Writing through a copied view is rejected everywhere else this call
+  // shape mutates (fill()/the bare-statement form of sort() itself); this
+  // is the same check, reused so the assignment/expression-value form
+  // (`x = row.sort()`) is rejected identically instead of falling through
+  // to materialize and sort the copy's own storage.
+  converter_.reject_numpy_view_mutating_method_call(call_);
+
+  reject_numpy_sort_write_through_view(receiver_node);
+
+  if (call_.contains("keywords"))
+    for (const auto &kw : call_["keywords"])
+    {
+      if (kw.value("arg", std::string()) == "kind")
+        validate_numpy_sort_kind_keyword_value(kw["value"], "ndarray.sort");
+      else if (kw.value("arg", std::string()) == "stable")
+        validate_numpy_stable_bool_keyword_value(kw["value"], "ndarray.sort");
+    }
+
+  // One positional argument (the axis) is accepted; extra positional args
+  // and keywords besides axis=/kind=/stable= are rejected ahead of the shape
+  // check so a 2-D receiver called with an unsupported argument reports the
+  // argument error, matching argsort()/searchsorted()'s own validation
+  // order in this file.
+  if (
+    call_["args"].size() > 1 || numpy_reducer_has_unsupported_keywords_besides(
+                                  call_, {"axis", "kind", "stable"}))
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.sort() does not support kind or order "
+      "arguments yet");
+
+  const long long axis = extract_numpy_inplace_sort_axis();
+
+  std::vector<exprt> elems = materialized->second;
+  if (elems.empty())
+    return gen_zero(none_type()); // sorting an empty array is a no-op
+
+  if (elems.size() > max_numpy_sort_elements)
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.sort() currently supports arrays up to " +
+      std::to_string(max_numpy_sort_elements) + " elements");
+
+  const typet elem_type = elems.front().type();
+  exprt sorted_value = build_numpy_sort_or_argsort_result(
+    converter_,
+    type_handler_,
+    materialized->first,
+    std::move(elems),
+    /*flatten=*/false,
+    axis,
+    /*want_indices=*/false,
+    elem_type);
+
+  exprt receiver = converter_.get_expr(receiver_node);
+  if (
+    !receiver.is_symbol() || !converter_.ns.follow(receiver.type()).is_array())
+    throw std::runtime_error(
+      "TypeError: numpy.ndarray.sort() requires a named array variable");
+
+  code_assignt assign(receiver, sorted_value);
+  assign.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(assign);
+
+  return gen_zero(none_type()); // sort() mutates in place, returns None
+}
+
+std::optional<exprt> function_call_expr::try_numpy_tolist_or_inplace_sort()
+{
+  if (std::optional<exprt> materialized = try_materialize_numpy_tolist())
+    return materialized;
+  if (std::optional<exprt> summed = try_builtin_sum_over_numpy_scalars())
+    return summed;
+  return try_numpy_inplace_sort();
+}
 
 std::optional<exprt> function_call_expr::try_fold_sorted()
 {
@@ -3860,12 +6753,22 @@ std::optional<exprt> function_call_expr::try_fold_sorted()
   if (!fast_path_ok)
     return std::nullopt;
 
-  exprt list_arg = converter_.get_expr(call_["args"][0]);
-  if (!list_arg.is_symbol())
-    return std::nullopt;
+  // `sorted(d)` lowers to `sorted(d.keys())`, whose argument is a call rather
+  // than a named list, so resolve the dict's internal keys list directly.
+  // Without it the fold declines and the generic path retypes tuple keys as
+  // int, which a later `u, v = key` cannot unpack.
+  std::string list_id = dict_keys_list_id_for_call(call_["args"][0]);
 
-  const std::string list_id = list_arg.identifier().as_string();
-  const size_t map_size = python_list::get_list_type_map_size(list_id);
+  if (list_id.empty())
+  {
+    exprt list_arg = converter_.get_expr(call_["args"][0]);
+    if (!list_arg.is_symbol())
+      return std::nullopt;
+    list_id = list_arg.identifier().as_string();
+  }
+  refuse_skipped_ordering(list_id);
+
+  const size_t map_size = converter_.get_element_type_registry().size(list_id);
   if (map_size == 0 || map_size > 32)
     return std::nullopt;
 
@@ -3875,6 +6778,53 @@ std::optional<exprt> function_call_expr::try_fold_sorted()
     auto r = fold_sorted_constant_tuples(list_id, map_size, fast_path_reverse))
     return r;
   return fold_sorted_symbolic_tuples(list_id, map_size, fast_path_reverse);
+}
+
+/// The parser's literal for @p value, which --ir does not limit to 64 bits: a
+/// negative int is UnaryOp(USub, Constant(|v|)), since a bare negative Constant
+/// nested in a tuple takes a slow conversion path. -2**63 stays one Constant,
+/// as its magnitude does not fit 64 bits.
+static nlohmann::json int_literal_node(
+  const python_converter &converter,
+  const nlohmann::json &call,
+  const BigInt &value)
+{
+  nlohmann::json node = {{"_type", "Constant"}, {"kind", nullptr}};
+  if (value < 0 && value != -BigInt::power2(63))
+    node = {
+      {"_type", "UnaryOp"},
+      {"op", {{"_type", "USub"}}},
+      {"operand", int_literal_node(converter, call, -value)}};
+  else if (value.is_int64())
+    node["value"] = value.to_int64();
+  else
+  {
+    node["value"] = nullptr;
+    node["_bigint"] = integer2string(value);
+  }
+  converter.copy_location_fields_from_decl(call, node);
+  return node;
+}
+
+/// The internal keys-list symbol of the dict `<name>.keys()` reads, or empty
+/// when the argument is not that shape or the dict has no literal keys list.
+std::string
+function_call_expr::dict_keys_list_id_for_call(const nlohmann::json &arg) const
+{
+  if (
+    !arg.is_object() || arg.value("_type", "") != "Call" ||
+    !arg.contains("func") || !arg["func"].is_object() ||
+    arg["func"].value("_type", "") != "Attribute" ||
+    arg["func"].value("attr", "") != "keys" || !arg["func"].contains("value") ||
+    arg["func"]["value"].value("_type", "") != "Name")
+    return {};
+
+  const std::string dict_id = converter_.resolve_name_symbol_id(
+    arg["func"]["value"]["id"].get<std::string>());
+  if (dict_id.empty())
+    return {};
+
+  return python_dict_handler::get_internal_list_id(dict_id, true);
 }
 
 std::optional<exprt> function_call_expr::fold_sorted_int_list(
@@ -3894,7 +6844,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
 
   for (size_t i = 0; i < map_size; ++i)
   {
-    const std::string elem_id = python_list::get_list_element_id(list_id, i);
+    const std::string elem_id =
+      converter_.get_element_type_registry().element_id(list_id, i);
     if (elem_id.empty())
     {
       all_constant_ints = false;
@@ -3904,8 +6855,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     const symbolt *elem_sym = converter_.find_symbol(elem_id);
     if (
       !elem_sym || !elem_sym->get_value().is_constant() ||
-      !(elem_sym->get_type().is_signedbv() ||
-        elem_sym->get_type().is_unsignedbv()))
+      !(is_signedbv_type(migrate_symbol_type(*elem_sym)) ||
+        is_unsignedbv_type(migrate_symbol_type(*elem_sym))))
     {
       all_constant_ints = false;
       break;
@@ -3934,19 +6885,78 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     sorted_list["elts"] = nlohmann::json::array();
     converter_.copy_location_fields_from_decl(call_, sorted_list);
     for (const auto &elem : elems)
-    {
-      nlohmann::json cst;
-      cst["_type"] = "Constant";
-      cst["value"] = elem.key.to_int64();
-      cst["kind"] = nullptr;
-      converter_.copy_location_fields_from_decl(call_, cst);
-      sorted_list["elts"].push_back(cst);
-    }
+      sorted_list["elts"].push_back(
+        int_literal_node(converter_, call_, elem.key));
 
     python_list sorted_list_expr(converter_, sorted_list);
     return sorted_list_expr.get();
   }
   return std::nullopt;
+}
+
+/// Fold a constant integer component, following symbols, unary minus and
+/// widening typecasts.
+bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
+{
+  if (e.is_constant())
+  {
+    const type2tc kind = scalar_probe_type(e.type());
+    if (!is_bv_type(kind) && !is_bool_type(kind))
+      return false;
+    out = binary2integer(
+      to_constant_expr(e).value().c_str(), is_signedbv_type(kind));
+    return true;
+  }
+  if (e.is_symbol())
+  {
+    const symbolt *s = converter_.find_symbol(e.identifier().as_string());
+    return s && eval_const_int(s->get_value(), out);
+  }
+  // A negative literal reaches here as unary-minus over a constant
+  // (the parser emits UnaryOp(USub, Constant(n))); a widened literal
+  // as a typecast. Fold both.
+  if (e.id() == "unary-" && e.operands().size() == 1)
+  {
+    if (!eval_const_int(e.op0(), out))
+      return false;
+    out = -out;
+    return true;
+  }
+  if (e.id() == "typecast" && e.operands().size() == 1)
+    return eval_const_int(e.op0(), out);
+  return false;
+}
+
+/// Fold a constant str component. A Python str is a char array, so its
+/// constant form is an array of character constants (#6883).
+bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
+{
+  if (e.is_symbol())
+  {
+    const symbolt *sym = converter_.find_symbol(e.identifier().as_string());
+    return sym && eval_const_str(sym->get_value(), out);
+  }
+  if (e.id() == "typecast" && e.operands().size() == 1)
+    return eval_const_str(e.op0(), out);
+  if (!e.type().is_array())
+    return false;
+  if (
+    !is_byte_type(scalar_probe_type(e.type().subtype())) ||
+    e.operands().empty())
+    return false;
+  out.clear();
+  for (const exprt &c : e.operands())
+  {
+    if (!c.is_constant())
+      return false;
+    BigInt v = binary2integer(
+      to_constant_expr(c).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(c.type())));
+    if (v == 0)
+      break;
+    out.push_back(static_cast<char>(v.to_int64()));
+  }
+  return true;
 }
 
 std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
@@ -3959,39 +6969,28 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
   // elements as int; sort here at convert time and rebuild a list of
   // tuple literals so the element type is preserved and verification is
   // cheap. Symbolic tuple lists fall through (still unsupported).
-  std::function<bool(const exprt &, BigInt &)> eval_const_int =
-    [&](const exprt &e, BigInt &out) -> bool {
-    if (
-      e.is_constant() &&
-      (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
+
+  // One tuple component: an integer or a string, ordered as Python orders
+  // tuples, lexicographically component by component.
+  struct comp_key
+  {
+    bool is_str = false;
+    BigInt i;
+    std::string s;
+
+    bool operator<(const comp_key &o) const
     {
-      out = binary2integer(
-        to_constant_expr(e).value().c_str(), e.type().is_signedbv());
-      return true;
+      return is_str ? s < o.s : i < o.i;
     }
-    if (e.is_symbol())
+    bool operator==(const comp_key &o) const
     {
-      const symbolt *s = converter_.find_symbol(e.identifier().as_string());
-      return s && eval_const_int(s->get_value(), out);
+      return is_str == o.is_str && (is_str ? s == o.s : i == o.i);
     }
-    // A negative literal reaches here as unary-minus over a constant
-    // (the parser emits UnaryOp(USub, Constant(n))); a widened literal
-    // as a typecast. Fold both.
-    if (e.id() == "unary-" && e.operands().size() == 1)
-    {
-      if (!eval_const_int(e.op0(), out))
-        return false;
-      out = -out;
-      return true;
-    }
-    if (e.id() == "typecast" && e.operands().size() == 1)
-      return eval_const_int(e.op0(), out);
-    return false;
   };
 
   struct sortable_tuple
   {
-    std::vector<BigInt> key;
+    std::vector<comp_key> key;
     size_t pos;
   };
   std::vector<sortable_tuple> telems;
@@ -4000,7 +6999,8 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
 
   for (size_t i = 0; i < map_size && all_constant_tuples; ++i)
   {
-    const std::string elem_id = python_list::get_list_element_id(list_id, i);
+    const std::string elem_id =
+      converter_.get_element_type_registry().element_id(list_id, i);
     const symbolt *elem_sym =
       elem_id.empty() ? nullptr : converter_.find_symbol(elem_id);
     exprt val = elem_sym ? elem_sym->get_value() : exprt();
@@ -4026,16 +7026,34 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
       all_constant_tuples = false;
       break;
     }
-    std::vector<BigInt> key;
+    std::vector<comp_key> key;
     for (const auto &comp : val.operands())
     {
+      comp_key k;
       BigInt v;
-      if (!eval_const_int(comp, v))
+      std::string t;
+      if (eval_const_int(comp, v))
+        k.i = v;
+      else if (eval_const_str(comp, t))
+      {
+        k.is_str = true;
+        k.s = t;
+      }
+      else
       {
         all_constant_tuples = false;
         break;
       }
-      key.push_back(v);
+      // Python raises TypeError comparing int with str, so a column that is
+      // not uniformly one or the other must not be folded.
+      if (
+        !telems.empty() && key.size() < telems[0].key.size() &&
+        telems[0].key[key.size()].is_str != k.is_str)
+      {
+        all_constant_tuples = false;
+        break;
+      }
+      key.push_back(k);
     }
     if (!all_constant_tuples)
       break;
@@ -4065,28 +7083,19 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
       tup["_type"] = "Tuple";
       tup["elts"] = nlohmann::json::array();
       converter_.copy_location_fields_from_decl(call_, tup);
-      for (const BigInt &v : te.key)
+      for (const comp_key &ck : te.key)
       {
-        // Mirror the parser's literal shape: a negative integer is
-        // UnaryOp(USub, Constant(|v|)), not Constant(-v). A bare
-        // negative Constant nested in a tuple takes a slow conversion
-        // path, so emit the UnaryOp form for negatives.
-        nlohmann::json cst;
-        cst["_type"] = "Constant";
-        cst["value"] = (v < 0 ? -v : v).to_int64();
-        cst["kind"] = nullptr;
-        converter_.copy_location_fields_from_decl(call_, cst);
-        if (v < 0)
+        if (ck.is_str)
         {
-          nlohmann::json neg;
-          neg["_type"] = "UnaryOp";
-          neg["op"] = {{"_type", "USub"}};
-          neg["operand"] = cst;
-          converter_.copy_location_fields_from_decl(call_, neg);
-          tup["elts"].push_back(neg);
+          nlohmann::json scst;
+          scst["_type"] = "Constant";
+          scst["value"] = ck.s;
+          scst["kind"] = nullptr;
+          converter_.copy_location_fields_from_decl(call_, scst);
+          tup["elts"].push_back(scst);
+          continue;
         }
-        else
-          tup["elts"].push_back(cst);
+        tup["elts"].push_back(int_literal_node(converter_, call_, ck.i));
       }
       sorted_list["elts"].push_back(tup);
     }
@@ -4119,7 +7128,8 @@ std::optional<exprt> function_call_expr::fold_sorted_symbolic_tuples(
   typet tuple_type;
   for (size_t i = 0; i < map_size; ++i)
   {
-    const std::string elem_id = python_list::get_list_element_id(list_id, i);
+    const std::string elem_id =
+      converter_.get_element_type_registry().element_id(list_id, i);
     const symbolt *elem_sym =
       elem_id.empty() ? nullptr : converter_.find_symbol(elem_id);
     if (
@@ -4175,7 +7185,7 @@ std::optional<exprt> function_call_expr::fold_sorted_symbolic_tuples(
         exprt a = vals[j];
         exprt b = vals[i];
         exprt cond = converter_.handle_tuple_operations(cmp_op, a, b, call_);
-        if (cond.is_nil() || !cond.type().is_bool())
+        if (cond.is_nil() || !is_bool_type(scalar_probe_type(cond.type())))
         {
           network_ok = false; // non-orderable components
           break;
@@ -4196,11 +7206,48 @@ std::optional<exprt> function_call_expr::fold_sorted_symbolic_tuples(
   return std::nullopt;
 }
 
+std::optional<exprt> function_call_expr::try_fold_identity_array_return()
+{
+  std::optional<nlohmann::json> ret_val =
+    converter_.select_return_value_for_call(call_);
+  if (!ret_val)
+    return std::nullopt;
+  if (!converter_.return_value_uses_call_argument(*ret_val, call_))
+    return std::nullopt;
+
+  nlohmann::json substituted =
+    converter_.substitute_call_arguments(*ret_val, call_);
+  exprt ret_expr = converter_.get_expr(substituted);
+  const typet &arg_type = converter_.ns.follow(ret_expr.type());
+  typet element_candidate;
+  if (arg_type.is_array())
+    element_candidate = arg_type;
+  else if (arg_type.is_pointer())
+    element_candidate = converter_.ns.follow(arg_type.subtype());
+
+  if (!element_candidate.is_array())
+    return std::nullopt;
+
+  // Strings are also modelled as char arrays in this codebase; restrict this
+  // fold to numpy-shaped (non-char) arrays so plain `def f(s): return s`
+  // string passthroughs -- already handled correctly elsewhere -- are left
+  // to their existing path.
+  typet innermost = converter_.ns.follow(element_candidate);
+  while (innermost.is_array())
+    innermost = converter_.ns.follow(to_array_type(innermost).subtype());
+  if (
+    type_utils::is_char_storage(innermost) &&
+    !type_utils::is_numpy_string_array(element_candidate))
+    return std::nullopt;
+
+  return ret_expr;
+}
+
 std::optional<exprt> function_call_expr::try_handle_round(bool is_user_imported)
 {
   const std::string &func_name = function_id_.get_function();
   const bool has_user_round =
-    !find_function(converter_.ast()["body"], func_name).empty();
+    !try_find_function(converter_.ast()["body"], func_name).empty();
   if (
     func_name == "round" && call_.contains("func") &&
     call_["func"].value("_type", "") == "Name" && !has_user_round &&
@@ -4215,6 +7262,473 @@ std::optional<exprt> function_call_expr::try_handle_round(bool is_user_imported)
   return std::nullopt;
 }
 
+/// Reaching the runtime model means the preprocessor could not fold the call,
+/// and the model has no key parameter -- the key is dropped, which silently
+/// reorders the result (sorted([a, a + 1], key=lambda v: -v) then reports a
+/// spurious counterexample). Refuse instead of answering wrongly.
+static void reject_unfoldable_key(
+  const nlohmann::json &call,
+  const std::string &func_name,
+  bool is_sorted_min_max)
+{
+  if (!is_sorted_min_max || !call.contains("keywords"))
+    return;
+
+  for (const auto &kw : call["keywords"])
+    if (kw.value("arg", "") == "key")
+      throw std::runtime_error(
+        func_name +
+        "() with key= is only supported over a constant iterable; here "
+        "the key function cannot be applied and would be ignored");
+}
+
+// A str variable is passed as &s[0]: a later rebinding to a str of another
+// length retypes it to char*, and &s would then name the pointer itself.
+// An array argument with no object to take the address of: a constant, or a
+// str conditional expression.
+static bool is_value_only_array(const exprt &arg)
+{
+  return arg.is_constant() ||
+         (arg.id() == "if" && type_utils::is_string_type(arg.type()));
+}
+
+exprt array_argument_address(const exprt &arg)
+{
+  // build_address_of drops the tag that tells bytes from a numpy array.
+  if (type_utils::is_bytes_array(arg.type()))
+    return address_of_exprt(arg);
+  if (!arg.is_symbol() || !type_utils::is_string_type(arg.type()))
+    return build_address_of(arg);
+  return build_address_of(build_index(arg, from_integer(0, size_type())));
+}
+
+// Suffix naming the models/random.py variant for an element type, matching the
+// min/max/sorted convention in models/builtins.py: integers keep the base name.
+static std::string random_element_suffix(const typet &elem_type)
+{
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
+    return "_float";
+  if (type_utils::is_string_type(elem_type))
+    return "_str";
+  return "";
+}
+
+std::optional<exprt>
+function_call_expr::fold_random_choice_over_tuple(const exprt &seq)
+{
+  const typet &seq_type = converter_.ns.follow(seq.type());
+  if (!tuple_handler::is_tuple_type(seq_type))
+    return std::nullopt;
+
+  tuple_handler &tuples = converter_.get_tuple_handler();
+
+  const struct_typet &tuple_type = to_struct_type(seq_type);
+  const struct_typet::componentst &members = tuple_type.components();
+  if (members.empty())
+    throw std::runtime_error("random.choice(): empty tuple");
+
+  // The conditional below carries one type, so members of differing types
+  // would be coerced to the first one's and every later comparison against the
+  // result would silently answer against the wrong type. Compare the types
+  // themselves: an int and a None both map to the same element-type suffix,
+  // and folding those together proved `c is not None` on a tuple holding None.
+  const typet &first = converter_.ns.follow(members.front().type());
+  for (const auto &member : members)
+    if (converter_.ns.follow(member.type()) != first)
+      throw std::runtime_error("random.choice(): unsupported mixed-type tuple");
+
+  exprt result = tuples.get_tuple_element(seq, tuple_type, members.size() - 1);
+  if (members.size() == 1)
+    return result;
+
+  // The index is only compared, never used to address memory, so it needs no
+  // range assumption: the final else arm makes every out-of-range value pick
+  // the last member, leaving the result's value set exactly the tuple's
+  // members -- which is what choice() promises.
+  locationt loc = converter_.get_location_from_decl(call_);
+  exprt idx = build_symbol(
+    converter_.create_tmp_symbol(call_, "$choice_idx$", int_type(), exprt()));
+  code_declt decl(idx);
+  decl.location() = loc;
+  converter_.add_instruction(decl);
+  code_assignt assign(idx, side_effect_expr_nondett(int_type()));
+  assign.location() = loc;
+  converter_.add_instruction(assign);
+
+  for (size_t i = members.size() - 1; i-- > 0;)
+    result = if_exprt(
+      equality_exprt(idx, from_integer(BigInt(i), idx.type())),
+      tuples.get_tuple_element(seq, tuple_type, i),
+      result);
+  return result;
+}
+
+std::string function_call_expr::random_sequence_suffix(
+  const exprt &seq,
+  const std::string &func_name)
+{
+  // A str is a sequence of one-character strings, not a list, so it has its
+  // own variant rather than an element-type suffix.
+  if (type_utils::is_string_type(seq.type()))
+    return "_chars";
+
+  // homogeneous_element_type throws, naming func_name, when the elements mix
+  // incompatibly -- which is the diagnostic an unmodelled list should get.
+  if (seq.is_symbol())
+    return random_element_suffix(
+      converter_.get_element_type_registry().homogeneous_element_type(
+        seq.identifier().as_string(), func_name));
+
+  // A tuple reaching here is a sample() call: no model parameter can name one
+  // arity and one member type, and the list model would raise a spurious
+  // memory-safety claim on it, so report it.
+  if (tuple_handler::is_tuple_type(converter_.ns.follow(seq.type())))
+    throw std::runtime_error(
+      "random." + func_name + "(): unsupported sequence type 'tuple'");
+
+  // Anything else -- a call result, say -- keeps the base model it had before
+  // this dispatch existed. Erroring here would turn a verdict into no verdict
+  // on programs that already verified.
+  return "";
+}
+
+// Whether every tuple member is numeric, setting @p any_float when at least
+// one is a float. Non-numeric members (nested tuples, strings -- a TypeError in
+// CPython anyway) leave the tuple unfoldable.
+static bool tuple_members_are_numeric(
+  const struct_typet::componentst &members,
+  const namespacet &ns,
+  bool &any_float)
+{
+  any_float = false;
+  for (const auto &member : members)
+  {
+    const type2tc kind = scalar_probe_type(ns.follow(member.type()));
+    if (is_fractional_type(kind))
+      any_float = true;
+    else if (!type_utils::is_number_type(kind))
+      return false;
+  }
+  return true;
+}
+
+// sum() over a tuple: the sum/sum_float models iterate a *list* representation
+// that a tuple struct does not have, so they return garbage
+// (e.g. sum((1, 2, 3)) != 6). Fold the tuple's members directly with '+',
+// promoting to double when any member is float so mixed int/float tuples keep
+// Python semantics (sum((1, 2.5, 3)) == 6.5).
+std::optional<exprt> function_call_expr::fold_sum_over_tuple(
+  bool is_user_imported,
+  bool is_numpy_model_call)
+{
+  const std::string &func_name = function_id_.get_function();
+  const size_t n_args = call_["args"].size();
+  if (
+    func_name != "sum" || is_user_imported || is_numpy_model_call ||
+    (n_args != 1 && n_args != 2) ||
+    !try_find_function(converter_.ast()["body"], func_name).empty())
+    return std::nullopt;
+
+  exprt arg = converter_.get_expr(call_["args"][0]);
+  const typet &arg_type = converter_.ns.follow(arg.type());
+  if (!tuple_handler::is_tuple_type(arg_type))
+    return std::nullopt;
+
+  const struct_typet::componentst &members =
+    to_struct_type(arg_type).components();
+  bool any_float = false;
+  if (!tuple_members_are_numeric(members, converter_.ns, any_float))
+    return std::nullopt;
+
+  const type2tc sum_type =
+    migrate_type(any_float ? double_type() : long_long_int_type());
+
+  expr2tc acc;
+  if (n_args == 2)
+  {
+    migrate_expr(converter_.get_expr(call_["args"][1]), acc);
+    if (acc->type != sum_type)
+      acc = typecast2tc(sum_type, acc);
+  }
+  else
+    acc = gen_zero(sum_type);
+
+  for (const auto &member : members)
+  {
+    expr2tc value;
+    migrate_expr(build_member(arg, member.get_name(), member.type()), value);
+    if (value->type != sum_type)
+      value = typecast2tc(sum_type, value);
+    acc = add2tc(sum_type, acc, value);
+  }
+  return migrate_expr_back(acc);
+}
+
+std::optional<exprt>
+function_call_expr::build_mixed_numeric_call(const std::string &list_id)
+{
+  const std::string &func_name = function_id_.get_function();
+  if (
+    (func_name != "sorted" && func_name != "min" && func_name != "max") ||
+    !sorts_mixed_numeric(list_id))
+    return std::nullopt;
+  if (func_name == "sorted")
+    return sort_mixed_numeric_literal();
+  return select_mixed_numeric_literal(func_name == "max");
+}
+
+namespace
+{
+// A numeric constant of a list literal: an int, or a finite float.
+struct numeric_constant
+{
+  bool is_int;
+  long long int_value;
+  double float_value;
+};
+
+// An int constant, negated when @p negated. An int beyond long long, or a
+// negative one under negation, is refused.
+std::optional<numeric_constant>
+int_constant_of(const nlohmann::json &value, bool negated)
+{
+  if (
+    !value.is_number_integer() ||
+    (value.is_number_unsigned() &&
+     value.get<unsigned long long>() >
+       static_cast<unsigned long long>(std::numeric_limits<long long>::max())))
+    return std::nullopt;
+  const long long i = value.get<long long>();
+  if (negated && i < 0)
+    return std::nullopt;
+  return numeric_constant{true, negated ? -i : i, 0.0};
+}
+
+std::optional<numeric_constant> numeric_constant_of(const nlohmann::json &elt)
+{
+  const bool negated = elt.value("_type", "") == "UnaryOp" &&
+                       elt["op"].value("_type", "") == "USub";
+  const nlohmann::json &node = negated ? elt["operand"] : elt;
+  if (node.value("_type", "") != "Constant")
+    return std::nullopt;
+  const nlohmann::json &value = node["value"];
+  if (value.is_number_float())
+  {
+    const double f = negated ? -value.get<double>() : value.get<double>();
+    if (!std::isfinite(f))
+      return std::nullopt;
+    return numeric_constant{false, 0, f};
+  }
+  if (value.is_boolean() && !negated)
+    return numeric_constant{true, value.get<bool>() ? 1 : 0, 0.0};
+  return int_constant_of(value, negated);
+}
+
+// Python's exact comparison of an int with a finite float. A double of
+// magnitude 2^53 or more is integral, so it compares as an integer. Below
+// that, converting the int to double keeps the order, and only an int of
+// magnitude below 2^53, which converts exactly, can compare equal.
+int compare_int_float(long long i, double f)
+{
+  const double two_63 = 9223372036854775808.0;
+  if (std::fabs(f) < 9007199254740992.0)
+  {
+    const double d = static_cast<double>(i);
+    return (d > f) - (d < f);
+  }
+  if (f >= two_63)
+    return -1;
+  if (f < -two_63)
+    return 1;
+  const long long g = static_cast<long long>(f);
+  return (i > g) - (i < g);
+}
+
+bool numeric_less(const numeric_constant &a, const numeric_constant &b)
+{
+  if (a.is_int && b.is_int)
+    return a.int_value < b.int_value;
+  if (!a.is_int && !b.is_int)
+    return a.float_value < b.float_value;
+  if (a.is_int)
+    return compare_int_float(a.int_value, b.float_value) < 0;
+  return compare_int_float(b.int_value, a.float_value) > 0;
+}
+
+// The constant reverse= of a sorted() call; throws for any other keyword.
+bool constant_reverse_keyword(const nlohmann::json &call)
+{
+  bool reverse = false;
+  for (const auto &kw : call.value("keywords", nlohmann::json::array()))
+  {
+    const nlohmann::json &value = kw["value"];
+    if (
+      kw.value("arg", "") != "reverse" ||
+      value.value("_type", "") != "Constant" || !value["value"].is_boolean())
+      throw std::runtime_error(
+        "Unsupported: sorted() over a mixed int/float list takes only a "
+        "constant reverse= keyword");
+    reverse = value["value"].get<bool>();
+  }
+  return reverse;
+}
+
+// Whether @p node passes the list @p name holds, alone, to sorted(), min(),
+// max() or len(), none of which changes it.
+bool passes_list_to_reader(const nlohmann::json &node, const std::string &name)
+{
+  static const std::set<std::string> readers = {"sorted", "min", "max", "len"};
+  return json_utils::is_named_call(node) &&
+         readers.count(node["func"]["id"].get<std::string>()) &&
+         node["args"].size() == 1 && json_utils::is_name(node["args"][0], name);
+}
+
+// The name the statement @p node binds to @p name, as `alias = name` or
+// `alias: T = name`, or "".
+std::string alias_of(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.value("_type", "");
+  if (!json_utils::is_name(node.value("value", nlohmann::json()), name))
+    return "";
+  if (kind == "AnnAssign")
+    return node["target"].value("id", "");
+  return kind == "Assign" && node["targets"].size() == 1
+           ? node["targets"][0].value("id", "")
+           : "";
+}
+
+// Whether every use of @p name under @p node, other than a binding, reads the
+// list it holds without changing it: an element read, a reader call, or an
+// alias used only that way, as a lowered for loop over it binds. @p body is
+// the module's.
+bool only_reads_list(
+  const nlohmann::json &body,
+  const nlohmann::json &node,
+  const std::string &name)
+{
+  if (json_utils::is_name(node, name))
+    return node["ctx"].value("_type", "") != "Load";
+  if (passes_list_to_reader(node, name))
+    return only_reads_list(body, node["keywords"], name);
+  if (node.is_object())
+  {
+    if (
+      node.value("_type", "") == "Subscript" &&
+      json_utils::is_name(node["value"], name))
+      return node["ctx"].value("_type", "") == "Load" &&
+             only_reads_list(body, node["slice"], name);
+    const std::string alias = alias_of(node, name);
+    if (!alias.empty())
+      return dynamic_type_detail::count_bindings(body, alias) == 1 &&
+             only_reads_list(body, body, alias);
+  }
+  for (const auto &child : node)
+    if (child.is_structured() && !only_reads_list(body, child, name))
+      return false;
+  return true;
+}
+
+// The elements of a literal of int and float constants, in order: @p arg
+// itself, or the literal a name bound once to it holds when no use of the
+// name can change the list (#10465).
+std::vector<std::pair<numeric_constant, nlohmann::json>> mixed_numeric_literal(
+  const nlohmann::json &arg,
+  const std::string &func_name,
+  const nlohmann::json &module)
+{
+  const std::string unsupported = "Unsupported: " + func_name +
+                                  "() over a mixed int/float list that is not "
+                                  "a literal of numeric constants";
+  const nlohmann::json *literal = &arg;
+  if (json_utils::is_name(arg))
+  {
+    const std::string name = arg["id"].get<std::string>();
+    literal = dynamic_type_detail::single_assigned_value(module["body"], name);
+    if (literal && !only_reads_list(module["body"], module["body"], name))
+      literal = nullptr;
+  }
+  if (!literal || literal->value("_type", "") != "List")
+    throw std::runtime_error(unsupported);
+
+  std::vector<std::pair<numeric_constant, nlohmann::json>> elements;
+  for (const auto &elt : (*literal)["elts"])
+  {
+    const std::optional<numeric_constant> value = numeric_constant_of(elt);
+    if (!value)
+      throw std::runtime_error(unsupported);
+    elements.emplace_back(*value, elt);
+  }
+  return elements;
+}
+} // namespace
+
+bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
+{
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  if (registry.has_mixed_numeric(list_id))
+    return true;
+  // A list literal mixing int and float is stored as floats, so its record
+  // shows only the int elements' promotion to double.
+  const auto *recorded = registry.find(list_id);
+  if (!recorded)
+    return false;
+  bool has_int = false, has_float = false;
+  for (const auto &[elem_id, elem_type] : *recorded)
+  {
+    const symbolt *elem = converter_.find_symbol(elem_id);
+    const bool promoted =
+      elem && elem->get_value().id() == "typecast" &&
+      is_bv_type(scalar_probe_type(elem->get_value().op0().type()));
+    has_int |= promoted;
+    has_float |= !promoted && is_floatbv_type(scalar_probe_type(elem_type));
+  }
+  return has_int && has_float;
+}
+
+exprt function_call_expr::select_mixed_numeric_literal(bool is_max)
+{
+  const auto elements = mixed_numeric_literal(
+    call_["args"][0], function_id_.get_function(), converter_.ast());
+  // The first of equal extremes wins, as in Python.
+  auto best = elements.begin();
+  for (auto it = std::next(best); it != elements.end(); ++it)
+    if (
+      is_max ? numeric_less(best->first, it->first)
+             : numeric_less(it->first, best->first))
+      best = it;
+  return converter_.get_expr(best->second);
+}
+
+exprt function_call_expr::sort_mixed_numeric_literal()
+{
+  const bool reverse = constant_reverse_keyword(call_);
+  const nlohmann::json &arg = call_["args"][0];
+  auto elements = mixed_numeric_literal(arg, "sorted", converter_.ast());
+
+  // Python's sort is stable for reverse=True too, so equal elements keep
+  // their order either way.
+  std::stable_sort(
+    elements.begin(), elements.end(), [reverse](const auto &a, const auto &b) {
+      return reverse ? numeric_less(b.first, a.first)
+                     : numeric_less(a.first, b.first);
+    });
+
+  // Built from the converted elements, not as a literal, which would store
+  // the ints promoted to float.
+  std::vector<exprt> sorted_elems;
+  for (const auto &element : elements)
+    sorted_elems.push_back(converter_.get_expr(element.second));
+  return python_list(converter_, arg).build_list_from_exprs(sorted_elems);
+}
+
+// A call argument is typed by the list its callee returns.
+std::string function_call_expr::list_arg_id(const exprt &list_arg) const
+{
+  return list_arg.is_symbol() ? list_arg.identifier().as_string()
+                              : converter_.returned_list_id(list_arg);
+}
+
 std::optional<exprt> function_call_expr::apply_builtin_dispatch(
   std::string &actual_func_name,
   bool is_user_imported,
@@ -4226,61 +7740,24 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
   // consistently. The other builtins below remain 1-arg only.
   const size_t n_args = call_["args"].size();
 
-  // sum() over a tuple: the sum/sum_float models iterate a *list*
-  // representation that a tuple struct does not have, so they return
-  // garbage (e.g. sum((1, 2, 3)) != 6). Fold the tuple's members directly
-  // with '+', promoting to double when any element is float so mixed
-  // int/float tuples keep Python semantics (sum((1, 2.5, 3)) == 6.5).
   if (
-    func_name == "sum" && !is_user_imported && !is_numpy_model_call &&
-    (n_args == 1 || n_args == 2) &&
-    find_function(converter_.ast()["body"], func_name).empty())
+    std::optional<exprt> summed =
+      fold_sum_over_tuple(is_user_imported, is_numpy_model_call))
+    return *summed;
+
+  // random.choice / random.sample dispatch to the models/random.py variant
+  // matching the argument's sequence type; without it every non-int-list
+  // sequence runs the int-list model and raises a spurious memory-safety
+  // claim (issue #7673).
+  if (
+    (func_name == "choice" || func_name == "sample") && !is_user_imported &&
+    !is_numpy_model_call && n_args >= 1 && get_object_name() == "random")
   {
-    exprt arg = converter_.get_expr(call_["args"][0]);
-    const typet &at = converter_.ns.follow(arg.type());
-    if (
-      at.is_struct() &&
-      to_struct_type(at).tag().as_string().starts_with("tag-tuple"))
-    {
-      const struct_typet::componentst &comps = to_struct_type(at).components();
-      // Only fold numeric tuples; leave non-numeric ones (nested tuples,
-      // strings — a TypeError in CPython anyway) to the existing path so
-      // this change is scoped to the case it fixes.
-      bool any_float = false, all_numeric = true;
-      for (const auto &c : comps)
-      {
-        const typet &ct = converter_.ns.follow(c.type());
-        if (ct.is_floatbv() || ct.is_fixedbv())
-          any_float = true;
-        else if (!ct.is_signedbv() && !ct.is_unsignedbv() && !ct.is_bool())
-          all_numeric = false;
-      }
-      if (all_numeric)
-      {
-        const type2tc rt2 =
-          migrate_type(any_float ? double_type() : long_long_int_type());
-
-        expr2tc acc;
-        if (n_args == 2)
-        {
-          migrate_expr(converter_.get_expr(call_["args"][1]), acc);
-          if (acc->type != rt2)
-            acc = typecast2tc(rt2, acc);
-        }
-        else
-          acc = gen_zero(rt2);
-
-        for (const auto &c : comps)
-        {
-          expr2tc m2;
-          migrate_expr(build_member(arg, c.get_name(), c.type()), m2);
-          if (m2->type != rt2)
-            m2 = typecast2tc(rt2, m2);
-          acc = add2tc(rt2, acc, m2);
-        }
-        return migrate_expr_back(acc);
-      }
-    }
+    const exprt seq = converter_.get_expr(call_["args"][0]);
+    if (func_name == "choice")
+      if (std::optional<exprt> element = fold_random_choice_over_tuple(seq))
+        return element;
+    actual_func_name += random_sequence_suffix(seq, func_name);
   }
 
   const bool is_sorted_min_max = func_name == "min" || func_name == "max" ||
@@ -4311,37 +7788,45 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
      (func_name == "sum" && (n_args == 1 || n_args == 2))))
   {
     exprt list_arg = converter_.get_expr(call_["args"][0]);
+    if (func_name == "reversed" && python_list::may_be_str(list_arg))
+      return python_list(converter_, call_).build_reversed_str_call(list_arg);
     typet elem_type;
-    if (list_arg.is_symbol())
+    const std::string list_id = list_arg_id(list_arg);
+    refuse_skipped_ordering(list_id);
+    if (!list_id.empty())
     {
-      const std::string &list_id = list_arg.identifier().as_string();
       // Check that all elements have the same type and get the common type
       // Returns double_type() for mixed int/float lists (Python semantics)
-      elem_type = python_list::check_homogeneous_list_types(list_id, func_name);
+      elem_type =
+        converter_.get_element_type_registry().homogeneous_element_type(
+          list_id, func_name);
 
-      // Mixed int/float list: inline the comparison to avoid type confusion
-      // when passing the list to max_float/min_float model functions.
-      if (
-        elem_type.is_floatbv() && (func_name == "min" || func_name == "max") &&
-        python_list::has_mixed_numeric_types(list_id) && !has_default_kwarg)
-      {
-        irep_idt comparison_op =
-          (func_name == "max") ? exprt::i_gt : exprt::i_lt;
-        python_list list_helper(converter_, call_["args"][0]);
-        return list_helper.build_min_max_for_mixed_numeric(
-          list_arg, list_id, func_name, comparison_op);
-      }
+      if (std::optional<exprt> mixed = build_mixed_numeric_call(list_id))
+        return mixed;
     }
+    reject_unfoldable_key(call_, func_name, is_sorted_min_max);
+
+    // The reversed() models read an int, float or str element; any other
+    // element, such as a tuple, is copied as it is.
+    if (
+      func_name == "reversed" && !elem_type.is_nil() &&
+      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
+      !type_utils::is_string_type(elem_type))
+      return python_list(converter_, call_)
+        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
       actual_func_name += "_default";
     if (!elem_type.is_nil())
     {
-      if (elem_type.is_floatbv())
+      if (is_floatbv_type(scalar_probe_type(elem_type)))
         actual_func_name += "_float";
       else if (
-        (elem_type.is_pointer() && elem_type.subtype() == char_type()) ||
-        (elem_type.is_array() && elem_type.subtype() == char_type()))
+        (elem_type.is_pointer() &&
+         type_utils::is_char_storage(elem_type.subtype())) ||
+        (elem_type.is_array() &&
+         type_utils::is_char_storage(elem_type.subtype())))
         actual_func_name += "_str";
       // Integer types use base name without suffix
     }
@@ -4358,14 +7843,18 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
     symbol_id var_sid = converter_.create_symbol_id();
     var_sid.set_object(func_name);
     symbolt *var_symbol = symbol_table.find_symbol(var_sid.to_string());
-    if (var_symbol && !var_symbol->get_type().is_code())
+    if (var_symbol && !is_code_type(migrate_symbol_type(*var_symbol)))
     {
+      const nlohmann::json positional =
+        converter_.keywords_as_positional(call_);
       side_effect_expr_function_callt call;
       call.location() = converter_.get_location_from_decl(call_);
+      call.type() = any_type();
       exprt func_expr = build_symbol(*var_symbol);
+      const type2tc var_type = migrate_symbol_type(*var_symbol);
       if (
-        !var_symbol->get_type().is_pointer() ||
-        !var_symbol->get_type().subtype().is_code())
+        !is_pointer_type(var_type) ||
+        !is_code_type(to_pointer_type(var_type).subtype))
         func_expr = build_typecast(func_expr, gen_pointer_type(code_typet()));
       call.function() = func_expr;
 
@@ -4377,34 +7866,358 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       {
         const symbolt *target_symbol =
           symbol_table.find_symbol(var_symbol->get_value().op0().identifier());
-        if (target_symbol && target_symbol->get_type().is_code())
+        if (target_symbol && is_code_type(migrate_symbol_type(*target_symbol)))
         {
           call.type() = to_code_type(target_symbol->get_type()).return_type();
           resolved = true;
         }
       }
       if (
-        !resolved && var_symbol->get_type().is_pointer() &&
-        var_symbol->get_type().subtype().is_code())
+        !resolved && is_pointer_type(var_type) &&
+        is_code_type(to_pointer_type(var_type).subtype))
       {
         call.type() =
           to_code_type(var_symbol->get_type().subtype()).return_type();
         resolved = true;
       }
-      if (!resolved)
-        call.type() = any_type();
 
-      for (const auto &arg_node : call_["args"])
+      for (const auto &arg_node : positional["args"])
       {
-        exprt arg = converter_.get_expr(arg_node);
+        exprt arg = converter_.convert_argument(
+          call_, arg_node, call.arguments(), call.arguments().size());
+        if (type_handler_.is_tagged_scalar_type(arg.type()))
+          converter_.dynamic_type_handler_.refuse_tagged_argument();
         if (arg.type().is_code() && arg.is_symbol())
           arg = build_address_of(arg);
         call.arguments().push_back(arg);
       }
+      if (!resolved)
+        return converter_.dispatch_mismatched_callees(
+          build_symbol(*var_symbol), positional, call);
       return call;
     }
   }
   return std::nullopt;
+}
+
+std::optional<exprt> function_call_expr::try_indirect_member_call()
+{
+  const auto &func_json = call_["func"];
+  if (node_type_of(func_json) != "Attribute" || !func_json.contains("attr"))
+    return std::nullopt;
+  if (!func_json.contains("value") || !func_json["value"].is_object())
+    return std::nullopt;
+
+  const std::string attr = func_json["attr"].get<std::string>();
+
+  // Decide from the receiver's *type* before evaluating it. get_expr can emit
+  // instructions (temporaries, constructor calls), so probing with it and then
+  // declining would duplicate them into the enclosing block -- which broke
+  // class10/class13/inheritance2 when this ran on every attribute call.
+  std::string class_name = function_id_.get_class();
+  if (class_name.rfind("tag-", 0) == 0)
+    class_name = class_name.substr(4);
+  if (class_name.empty())
+    return std::nullopt;
+
+  const symbolt *class_sym = converter_.find_symbol("tag-" + class_name);
+  if (!class_sym || !is_struct_type(migrate_symbol_type(*class_sym)))
+    return std::nullopt;
+
+  const struct_typet &st = to_struct_type(class_sym->get_type());
+  if (!st.has_component(attr))
+  {
+    refuse_unheld_attribute(class_name, attr);
+    return std::nullopt;
+  }
+
+  // Only a member that actually holds a function pointer routes here; a
+  // regular method is not a component of the struct at all, so ordinary
+  // dispatch is untouched.
+  const typet &field_type = st.get_component(attr).type();
+  const python_converter::attribute_functions *held =
+    held_functions(class_name, attr, field_type);
+  if (!held && (!field_type.is_pointer() || !field_type.subtype().is_code()))
+  {
+    refuse_untyped_attribute(class_name, attr, field_type);
+    return std::nullopt;
+  }
+
+  exprt recv = converter_.get_expr(func_json["value"]);
+  typet recv_type = recv.type();
+  if (recv_type.is_pointer())
+    recv_type = recv_type.subtype();
+  if (recv_type.id() == "symbol")
+    recv_type = converter_.ns.follow(recv_type);
+  if (!recv_type.is_struct())
+    return std::nullopt;
+
+  expr2tc recv2;
+  migrate_expr(recv, recv2);
+  if (recv.type().is_pointer())
+    recv2 = dereference2tc(migrate_type(recv_type), recv2);
+  exprt member =
+    migrate_expr_back(member2tc(migrate_type(field_type), recv2, attr));
+  return call_field(held, class_name, recv, member);
+}
+
+void function_call_expr::refuse_unheld_attribute(
+  const std::string &class_name,
+  const std::string &attr) const
+{
+  const python_converter::attribute_functions *held =
+    converter_.function_attribute(attr);
+  if (!held || !held->bound || mro_may_bind(class_name, attr))
+    return;
+  throw std::runtime_error(
+    "calling attribute '" + attr + "' on a '" + class_name +
+    "' receiver, which may be a subclass instance holding it, is not "
+    "supported");
+}
+
+void function_call_expr::refuse_untyped_attribute(
+  const std::string &class_name,
+  const std::string &attr,
+  const typet &field_type) const
+{
+  if (
+    python_expr::is_void_pointer(field_type) && !mro_may_bind(class_name, attr))
+    throw std::runtime_error(
+      "calling attribute '" + attr +
+      "', whose value is not known, is not supported");
+}
+
+const python_converter::attribute_functions *function_call_expr::held_functions(
+  const std::string &class_name,
+  const std::string &attr,
+  const typet &field_type) const
+{
+  if (
+    !python_expr::is_void_pointer(field_type) || mro_may_bind(class_name, attr))
+    return nullptr;
+  return converter_.function_attribute(attr);
+}
+
+bool function_call_expr::mro_may_bind(
+  const std::string &class_name,
+  const std::string &attr) const
+{
+  const auto mro = converter_.class_mro(class_name);
+  return !mro || std::any_of(mro->begin(), mro->end(), [&](const auto &cls) {
+    return converter_.class_binds_name(cls, attr);
+  });
+}
+
+code_typet function_call_expr::held_signature(
+  const python_converter::attribute_functions &held,
+  const std::string &class_name) const
+{
+  const std::string unsupported =
+    "calling attribute '" + call_["func"]["attr"].get<std::string>() + "'";
+  std::optional<code_typet> signature;
+  for (const std::string &id : converter_.held_ids(held, class_name))
+  {
+    const symbolt *fn = converter_.find_symbol(id);
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
+      throw std::runtime_error(
+        unsupported +
+        " before the functions it holds are defined is not supported");
+    if (!signature)
+      signature = to_code_type(fn->get_type());
+    else if (!python_converter::same_signature(
+               *signature, to_code_type(fn->get_type())))
+      throw std::runtime_error(
+        unsupported +
+        ", which holds functions of different signatures, is not supported");
+  }
+
+  if (
+    !call_["keywords"].empty() ||
+    call_["args"].size() + held.bound != signature->arguments().size())
+    throw std::runtime_error(
+      unsupported +
+      " with arguments other than its functions' parameters is not supported");
+  return *signature;
+}
+
+exprt function_call_expr::call_field(
+  const python_converter::attribute_functions *held,
+  const std::string &class_name,
+  const exprt &recv,
+  const exprt &member) const
+{
+  side_effect_expr_function_callt call;
+  call.location() = converter_.get_location_from_decl(call_);
+  exprt callee = member;
+  if (held)
+  {
+    const code_typet signature = held_signature(*held, class_name);
+    callee = typecast_exprt(member, gen_pointer_type(signature));
+    if (held->bound)
+      call.arguments().push_back(typecast_exprt(
+        recv.type().is_pointer() ? recv : build_address_of(recv),
+        signature.arguments()[0].type()));
+  }
+  call.type() = to_code_type(callee.type().subtype()).return_type();
+
+  converter_.convert_held_call(call_, callee, call);
+  for (exprt &arg : call.arguments())
+    if (arg.type().is_code() && arg.is_symbol())
+      arg = build_address_of(arg);
+  return call;
+}
+
+/// The declaration a ClassMethod call resolves to when the called class's own
+/// symbol does not exist, or a null pointer when there is none. Throws when
+/// the declaration the MRO selects has no converted symbol (#7546).
+const symbolt *function_call_expr::find_inherited_classmethod(
+  const std::string &func_symbol_id) const
+{
+  if (function_type_ != FunctionType::ClassMethod)
+    return nullptr;
+
+  const std::string &method = function_id_.get_function();
+  if (const auto mro = converter_.class_mro(function_id_.get_class()))
+    for (const std::string &cls : *mro)
+    {
+      if (!converter_.class_binds_name(cls, method))
+        continue;
+      if (
+        const symbolt *declared = converter_.symbol_table().find_symbol(
+          symbol_id(converter_.python_file(), cls, method).to_string()))
+        return declared;
+      // No function symbol: the call precedes the definition in the source, or
+      // the binding is not one converted to a function. Binding a declaration
+      // further along the MRO would prove that one's result instead.
+      throw std::runtime_error(
+        "calling " + cls + "." + method +
+        " without a converted definition is not yet supported");
+    }
+
+  return converter_.find_function_in_base_classes(
+    function_id_.get_class(), func_symbol_id, method, false);
+}
+
+/// A forward-reference call for `Class.__post_init__(...)`, which a dataclass's
+/// synthesized constructor may issue before the method symbol is registered.
+/// Keeping class scope here stops the lookup falling back to global scope.
+std::optional<exprt> function_call_expr::build_post_init_forward_call(
+  const std::string &func_symbol_id)
+{
+  if (
+    function_type_ != FunctionType::ClassMethod ||
+    function_id_.get_function() != "__post_init__" ||
+    function_id_.get_class().empty())
+    return std::nullopt;
+
+  code_function_callt call;
+  call.location() = converter_.get_location_from_decl(call_);
+  call.function() = symbol_exprt(func_symbol_id, code_typet());
+  call.type() = empty_typet();
+
+  for (const auto &arg_node : call_["args"])
+  {
+    exprt arg = converter_.get_expr(arg_node);
+    if (type_handler_.is_tagged_scalar_type(arg.type()))
+      converter_.dynamic_type_handler_.refuse_tagged_argument();
+    call.arguments().push_back(
+      arg.type().is_array() ? build_address_of(arg) : arg);
+  }
+
+  return exprt(call);
+}
+
+/// The FunctionDef for a call's callee: a module-level name, or a nested path
+/// such as "outer@F@b" for a sibling the enclosing body defines later.
+static nlohmann::json
+forward_function_node(const nlohmann::json &ast, const std::string &name)
+{
+  if (name.find("@F@") == std::string::npos)
+    return json_utils::try_find_function(ast["body"], name);
+  return json_utils::find_function_by_path(
+    ast, json_utils::split_function_path(name));
+}
+
+/// The type a forward-referenced function annotated `-> ret_cls` returns,
+/// mirroring the type its `def` is converted to. A str is a char pointer, not
+/// the char array get_typet names: typing the call as an array while the callee
+/// returns a pointer leaves the caller's result a different type (#10442).
+/// Stage 1 object-model migration (#3067): a user-defined class is a Cls*
+/// reference, not the value struct. Resolving it by value leaves the call typed
+/// as a struct while the callee actually returns a pointer, which crashes on
+/// `return f(...)` with a struct-vs-pointer irep2_cast_error. @overload stubs
+/// resolve per call site, so they stay by value (consistent with
+/// call_return_class).
+static typet forward_return_type(
+  const std::string &ret_cls,
+  const nlohmann::json &func_node,
+  const nlohmann::json &ast,
+  const type_handler &types)
+{
+  // A def the preprocessor marked returns a tagged value (#13314).
+  if (func_node.contains("esbmc_tagged_return"))
+    return types.get_tagged_object_type();
+  if (ret_cls == "str")
+    return gen_pointer_type(char_type());
+  const typet type = types.get_typet(ret_cls);
+  if (
+    json_utils::is_class(ret_cls, ast) &&
+    !json_utils::has_overload_decorator(func_node))
+    return gen_pointer_type(type);
+  return type;
+}
+
+static typet forward_annotated_return_type(
+  const nlohmann::json &func_node,
+  python_converter &converter,
+  const type_handler &types)
+{
+  if (!func_node.contains("returns") || !func_node["returns"].is_object())
+    return empty_typet();
+  const nlohmann::json &returns = func_node["returns"];
+  if (returns.contains("id"))
+    return forward_return_type(
+      returns["id"].get<std::string>(), func_node, converter.ast(), types);
+  if (returns["_type"] == "Constant" && returns["value"].is_string())
+    return forward_return_type(
+      type_utils::remove_quotes(returns["value"].get<std::string>()),
+      func_node,
+      converter.ast(),
+      types);
+  // A generic annotation such as Iterator[int] may give a nil type, which
+  // would overwrite the type of the variable the call is assigned to.
+  const typet t = converter.get_type_from_annotation(returns, func_node);
+  return t.id().empty() ? empty_typet() : t;
+}
+
+/// The constant a forward-referenced function always returns, or nil. Only a
+/// body that is a lone `return <constant>` is converted: the callee's
+/// statements would otherwise be converted in the caller's scope.
+exprt function_call_expr::forward_constant_return(
+  const nlohmann::json &func_node) const
+{
+  const nlohmann::json &body = func_node["body"];
+  if (
+    body.size() != 1 || body[0].value("_type", "") != "Return" ||
+    !body[0]["value"].is_object() ||
+    body[0]["value"].value("_type", "") != "Constant")
+    return nil_exprt();
+  return converter_.get_function_constant_return(converter_.get_block(body));
+}
+
+/// What the argument @p arg passes: a call is a statement, not a value, so its
+/// result (#13288). A constructor call keeps its form.
+static exprt passed_value(const exprt &arg, const namespacet &ns)
+{
+  const exprt value = to_value_expr(arg, ns);
+  return value.type().id() == "constructor" ? arg : value;
+}
+
+static bool defines_function(const nlohmann::json &ast, const std::string &name)
+{
+  if (name.find("@F@") == std::string::npos)
+    return json_utils::search_function_in_ast(ast, name);
+  return !forward_function_node(ast, name).empty();
 }
 
 std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
@@ -4413,30 +8226,17 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
   symbolt *obj_symbol,
   const symbol_id &obj_symbol_id)
 {
-  // Dataclass synthesized constructors may call Class.__post_init__(...) before
-  // the class method symbol is fully registered. Preserve class scope and emit
-  // a forward reference call instead of falling back to global scope.
-  if (
-    function_type_ == FunctionType::ClassMethod &&
-    function_id_.get_function() == "__post_init__" &&
-    !function_id_.get_class().empty())
-  {
-    locationt location = converter_.get_location_from_decl(call_);
-    code_function_callt call;
-    call.location() = location;
-    call.function() = symbol_exprt(func_symbol_id, code_typet());
-    call.type() = empty_typet();
-
-    for (const auto &arg_node : call_["args"])
-    {
-      exprt arg = converter_.get_expr(arg_node);
-      if (arg.type().is_array())
-        call.arguments().push_back(build_address_of(arg));
-      else
-        call.arguments().push_back(arg);
-    }
-
+  if (std::optional<exprt> call = build_post_init_forward_call(func_symbol_id))
     return call;
+
+  // A @staticmethod inherited from a base is called as a ClassMethod on the
+  // derived class, whose own body does not declare it (#7546). Only the
+  // lookup applies here: there is no receiver to bind and no constructor to
+  // record, and a miss keeps the unresolved-call handling below.
+  if (const symbolt *inherited = find_inherited_classmethod(func_symbol_id))
+  {
+    func_symbol = inherited;
+    return std::nullopt;
   }
 
   if (
@@ -4455,10 +8255,11 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
       if (!func_symbol)
       {
         // If __init__() is not defined for the class and bases,
-        // an assignment (x = MyClass()) is converted to a declaration (x:MyClass) in python_converter::get_var_assign().
+        // an assignment (x = MyClass()) is converted to a declaration
+        // (x:MyClass) in python_converter::get_var_assign().
         return exprt("_init_undefined");
       }
-      converter_.base_ctor_called = true;
+      converter_.base_ctor_called.insert(function_id_.get_class());
     }
     else if (function_type_ == FunctionType::InstanceMethod)
     {
@@ -4528,46 +8329,28 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // 1. Method doesn't exist in the class hierarchy, AND
         // 2. We're not currently processing any method in the same class
         //    (methods may reference other methods not yet in the symbol table)
-        std::string current_func = converter_.current_function_name();
-        bool is_in_same_class = false;
-
-        // Check if we're in any method of the target class
-        for (const auto &check_class : possible_classes)
-        {
-          // We're in the same class if:
-          // - current function is the class name (constructor)
-          // - current function is __init__
-          // - the function symbol exists and contains the class marker for this class
-          if (current_func == check_class || current_func == "__init__")
-          {
-            is_in_same_class = true;
-            break;
-          }
-
-          // Check if current function belongs to this class by looking for @C@ClassName pattern
-          std::string class_marker = std::string(CLASS_MARKER) + check_class +
-                                     std::string(FUNCTION_MARKER);
-          const symbolt *current_func_sym =
-            converter_.find_symbol(converter_.create_symbol_id().to_string());
-          if (
-            current_func_sym && current_func_sym->id.as_string().find(
-                                  class_marker) != std::string::npos)
-          {
-            is_in_same_class = true;
-            break;
-          }
-        }
+        const bool is_in_same_class = caller_is_method_of(possible_classes);
 
         if (!method_exists && !is_in_same_class)
         {
-          // In dynamic/untyped flows we may only have fallback class guesses.
-          // Do not inject a hard failure from uncertain inference.
+          // In dynamic/untyped flows we may only have fallback class guesses,
+          // so do not inject a hard failure from uncertain inference. Keep the
+          // null void*: it is a constant, and the folding it enables is what
+          // keeps method-heavy programs tractable (making it nondet here takes
+          // regression/python/jpl from 300 to 2173 VCCs and ~0.01s to >120s of
+          // solving). Its one unsound use is truthiness -- a null reads as
+          // False, so `assert not obj.unresolved()` was *proved* rather than
+          // left unknown -- so tag it and let the `not` arm nondet just that.
+          // Every method on a container literal lands here, since a literal
+          // receiver never resolves to a class (`{1}.isdisjoint({2})`).
           if (inferred_classes_from_fallback)
           {
+            reject_unresolved_user_method(method_name);
             locationt location = converter_.get_location_from_decl(call_);
-            // V.3: build the void* null fallback via the IREP2 factory.
+            flag_unresolved_method_call(method_name, location);
             exprt zero_fallback =
               migrate_expr_back(gen_zero(migrate_type(any_type())));
+            zero_fallback.set(PYTHON_UNRESOLVED_CALL_ATTR, true);
             zero_fallback.location() = location;
             zero_fallback.location().user_provided(true);
             return zero_fallback;
@@ -4582,7 +8365,12 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         code_function_callt call;
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
-        call.type() = empty_typet();
+        // `d[k] = self.m()` needs the type before m is converted (#10960)
+        call.type() = forward_annotated_return_type(
+          json_utils::find_function_by_path(
+            converter_.ast(), {class_name + CLASS_MARKER + method_name}),
+          converter_,
+          type_handler_);
 
         if (obj_symbol)
         {
@@ -4593,7 +8381,12 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
 
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = passed_value(
+            converter_.convert_argument(
+              call_, arg_node, call.arguments(), call.arguments().size()),
+            converter_.ns);
+          if (type_handler_.is_tagged_scalar_type(arg.type()))
+            converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
           {
             if (
@@ -4606,7 +8399,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             }
             else if (arg.is_constant())
             {
-              // Constant array (e.g., folded string concat) must be materialized before address_of_exprt.
+              // Constant array (e.g., folded string concat) must be
+              // materialized before address_of_exprt.
               symbolt &tmp = converter_.create_tmp_symbol(
                 call_, "$const_str_arg$", arg.type(), arg);
               code_declt tmp_decl(build_symbol(tmp));
@@ -4628,16 +8422,18 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
   {
     // Find in global scope
     function_id_.set_class("");
-    func_symbol = converter_.find_symbol(function_id_.to_string());
+    func_symbol = find_callee_symbol(function_id_.to_string());
 
     if (!func_symbol)
     {
       // Check if this function is defined anywhere in the current Python source
-      // by searching the AST directly
-      bool is_forward_reference = false;
-
-      is_forward_reference = json_utils::search_function_in_ast(
-        converter_.ast(), function_id_.get_function());
+      // by searching the AST directly. A call routed to an imported module
+      // (`os.getcwd()`) carries that module's filename, so it must not bind a
+      // same-named function of the current file as a forward reference: the
+      // module attribute is unresolved, not user code (#6742).
+      const bool is_forward_reference =
+        function_id_.get_filename() == converter_.python_file() &&
+        defines_function(converter_.ast(), function_id_.get_function());
 
       if (is_forward_reference)
       {
@@ -4653,33 +8449,21 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
 
         // Extract return type from function definition in AST
         typet return_type = empty_typet();
-        const auto &func_node =
-          find_function(converter_.ast()["body"], function_id_.get_function());
+        const nlohmann::json func_node =
+          forward_function_node(converter_.ast(), function_id_.get_function());
         if (!func_node.empty())
         {
           if (func_node.contains("returns") && !func_node["returns"].is_null())
           {
             const auto &returns = func_node["returns"];
             if (returns.contains("id"))
-            {
-              const std::string ret_cls = returns["id"].get<std::string>();
-              return_type = type_handler_.get_typet(ret_cls);
-              // Stage 1 object-model migration (#3067): mirror the funcdef
-              // migration — a forward-referenced function returning a
-              // user-defined class returns a Cls* reference, not the value
-              // struct. Resolving it by value here leaves the call typed as a
-              // struct while the callee actually returns a pointer, which
-              // crashes on `return f(...)` with a struct-vs-pointer
-              // irep2_cast_error. @overload stubs resolve per call site, so
-              // leave them by value (consistent with call_return_class).
-              if (
-                json_utils::is_class(ret_cls, converter_.ast()) &&
-                !json_utils::has_overload_decorator(func_node))
-                return_type = gen_pointer_type(return_type);
-            }
+              return_type = forward_return_type(
+                returns["id"].get<std::string>(),
+                func_node,
+                converter_.ast(),
+                type_handler_);
           }
-          exprt body = converter_.get_block(func_node["body"]);
-          exprt const_return = converter_.get_function_constant_return(body);
+          exprt const_return = forward_constant_return(func_node);
           if (!const_return.is_nil())
             return const_return;
         }
@@ -4689,7 +8473,10 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // Process arguments normally
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = converter_.convert_argument(
+            call_, arg_node, call.arguments(), call.arguments().size());
+          if (type_handler_.is_tagged_scalar_type(arg.type()))
+            converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
           {
             if (
@@ -4702,7 +8489,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             }
             else if (arg.is_constant())
             {
-              // Constant array (e.g., folded string concat) must be materialized before address_of_exprt.
+              // Constant array (e.g., folded string concat) must be
+              // materialized before address_of_exprt.
               symbolt &tmp = converter_.create_tmp_symbol(
                 call_, "$const_str_arg$", arg.type(), arg);
               code_declt tmp_decl(build_symbol(tmp));
@@ -4723,6 +8511,15 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         const std::string &func_name = function_id_.get_function();
         locationt location = converter_.get_location_from_decl(call_);
 
+        // Namespace introspection has no model: refuse it rather than report
+        // the unsupported call as a property violation (#9467).
+        static const std::set<std::string> introspection{
+          "dir", "globals", "locals", "vars"};
+        if (
+          introspection.count(func_name) && call_.contains("func") &&
+          call_["func"].value("_type", "") == "Name")
+          throw std::runtime_error(func_name + "() is not supported");
+
         // A method call `recv.foo()` on a receiver of a *known* type that has
         // no such method is a Python AttributeError, not an unsupported free
         // function. Raise a catchable AttributeError (issue #5904) so it can
@@ -4731,8 +8528,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // `random.choice(...)`, or an unannotated value) we cannot prove the
         // attribute is missing — the module/object may genuinely provide it and
         // ESBMC simply does not model it — so fall through to the generic
-        // unsupported-function stub. Bare free-function calls (`func()`, a Name)
-        // likewise keep that stub.
+        // unsupported-function stub. Bare free-function calls (`func()`, a
+        // Name) likewise keep that stub.
         if (
           call_.contains("func") && call_["func"].is_object() &&
           call_["func"].value("_type", "") == "Attribute")
@@ -4838,15 +8635,25 @@ size_t function_call_expr::bind_call_receiver(
       // the class type, so the object is sized symbolically by the struct at
       // symex time — robust to the class struct still gaining fields after this
       // construction (which a byte-sized allocation cannot handle).
-      // If the lvalue is `object`/Any (a pointer to void/empty), the
-      // new_object interception cannot size the allocation — the pointee type
-      // has no width. Retype the lvalue (and its symbol) to the class being
-      // constructed; a `void*`/Any slot legitimately holds the resulting
-      // `Class*` pointer. Without this, `t: object = Box()` aborts in symex.
+      // If the lvalue is `object`/Any (a pointer to void/empty) or a `None`
+      // placeholder (a prior `g = None` binding, pointer-to-bool per
+      // none_type()), the new_object interception cannot size the allocation
+      // correctly — the pointee type has no width, or the wrong (bool)
+      // width. Retype the lvalue (and its symbol) to the class being
+      // constructed; a `void*`/Any or `None` slot legitimately holds the
+      // resulting `Class*` pointer once rebound. Without this, `t: object =
+      // Box()` aborts in symex (#4773), and `g = None; g = Box()` allocates
+      // a bool-sized object and overruns it as soon as the constructor
+      // writes a real field (#6243). The none_type() check is a structural
+      // match on pointer-to-bool: this frontend reserves that shape
+      // exclusively for the None sentinel (see util/python_types.cpp), so
+      // it cannot collide with a real user-level bool pointer (Python
+      // exposes no raw pointers).
       if (
         converter_.current_lhs->type().is_pointer() &&
-        (converter_.current_lhs->type().subtype().id() == "empty" ||
-         converter_.current_lhs->type().subtype().id().empty()))
+        (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
+         converter_.current_lhs->type().subtype().id().empty() ||
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;
@@ -4854,19 +8661,12 @@ size_t function_call_expr::bind_call_receiver(
           if (
             symbolt *s = converter_.symbol_table().find_symbol(
               converter_.current_lhs->identifier()))
-            s->set_type(class_ptr);
+            s->set_type(migrate_type(class_ptr));
       }
       if (converter_.current_lhs->type().is_pointer())
-      {
-        const symbolt *new_obj_sym =
-          converter_.symbol_table().find_symbol("c:@F@__ESBMC_new_object");
-        assert(new_obj_sym && "__ESBMC_new_object model required");
-        code_function_callt alloc_call;
-        alloc_call.lhs() = *converter_.current_lhs;
-        alloc_call.function() = symbol_expr(*new_obj_sym);
-        converter_.add_instruction(alloc_call);
-        call.arguments().push_back(*converter_.current_lhs);
-      }
+        call.arguments().push_back(
+          python_list(converter_, call_)
+            .allocate_constructed_object(*converter_.current_lhs));
       else
         call.arguments().push_back(gen_address_of(*converter_.current_lhs));
       param_offset = 1;
@@ -4876,13 +8676,18 @@ size_t function_call_expr::bind_call_receiver(
       // For constructor calls without assignment, delay creating temp var
       // get_return_statements() will handle return statements, we only handle
       // standalone calls (e.g., Positive(2))
-      // Self parameter will be added later if needed (see end of function)
-      // param_offset is 1 because first user arg maps to param[1] (skipping self)
+      // A nil placeholder holds self's slot until the end of finalize_call
+      // fills it, so keyword and default arguments, which are stored by
+      // parameter index, land in their own slots.
+      call.arguments().push_back(nil_exprt());
       param_offset = 1;
     }
   }
   else if (function_type_ == FunctionType::InstanceMethod)
   {
+    converter_.reject_model_private_name(
+      func_symbol->name.as_string(),
+      func_symbol->location.get_file().as_string());
     if (obj_symbol)
     {
       call.arguments().push_back(bind_instance_receiver_symbol(*obj_symbol));
@@ -4899,26 +8704,9 @@ size_t function_call_expr::bind_call_receiver(
           func_value["_type"] == "Call" && func_value.contains("func") &&
           func_value["func"]["_type"] == "Name")
         {
-          // A().f(...): create a temporary A instance and use it as self.
-          const std::string &class_name =
-            func_value["func"]["id"].get<std::string>();
-          typet class_type = type_handler_.get_typet(class_name);
-
-          symbolt &tmp = converter_.create_tmp_symbol(
-            func_value, "$inst$", class_type, exprt());
-          converter_.symbol_table().add(tmp);
-          code_declt tmp_decl(build_symbol(tmp));
-          tmp_decl.location() = location;
-          converter_.current_block->copy_to_operands(tmp_decl);
-
-          // Call the constructor if it is defined, using tmp as self.
-          exprt *saved_lhs = converter_.current_lhs;
-          exprt tmp_expr = build_symbol(tmp);
-          converter_.current_lhs = &tmp_expr;
-          exprt ctor_result = converter_.get_expr(func_value);
-          converter_.current_lhs = saved_lhs;
-
-          call.arguments().push_back(bind_instance_receiver(build_symbol(tmp)));
+          // A().f(...): the receiver is a freshly constructed A.
+          call.arguments().push_back(
+            bind_instance_receiver(build_temporary_receiver(func_value)));
         }
         else if (func_value["_type"] == "Call")
         {
@@ -4958,8 +8746,8 @@ size_t function_call_expr::bind_call_receiver(
         {
           // Member/variable receiver (e.g., self.builder.build()): use the
           // actual receiver expression instead of a nondet temporary.
-          exprt obj_expr = converter_.get_expr(func_value);
-          call.arguments().push_back(bind_instance_receiver(obj_expr));
+          call.arguments().push_back(
+            bind_instance_receiver(build_value_receiver(*func_symbol)));
         }
       }
       else
@@ -4976,19 +8764,16 @@ size_t function_call_expr::bind_call_receiver(
     // Check if this is an instance method being called through the class
     // e.g., MyClass.method(instance) where the first param should be 'self'
     const code_typet &func_type = to_code_type(func_symbol->get_type());
-    bool first_param_is_self = false;
+    std::string first_param;
 
     if (!func_type.arguments().empty())
-    {
-      const std::string &first_param =
-        func_type.arguments()[0].get_base_name().as_string();
-      first_param_is_self = (first_param == "self");
-    }
+      first_param = func_type.arguments()[0].get_base_name().as_string();
 
     // If first parameter is 'self' and we have positional arguments,
-    // the first positional arg should be treated as 'self', not as a regular argument
+    // the first positional arg should be treated as 'self', not as a regular
+    // argument
     if (
-      first_param_is_self && !call_["args"].empty() &&
+      first_param == "self" && !call_["args"].empty() &&
       (!call_.contains("keywords") || call_["keywords"].empty() ||
        call_["keywords"][0]["arg"] != "self"))
     {
@@ -4996,11 +8781,34 @@ size_t function_call_expr::bind_call_receiver(
       // Don't add a NULL cls parameter
       param_offset = 1;
     }
+    else if (first_param != "self" && first_param != "cls")
+    {
+      // A genuine @staticmethod (or any call whose callee declares no
+      // bound-receiver parameter at all): no implicit argument is bound
+      // here. Previously this branch unconditionally pushed a bogus null
+      // "cls" argument, shifting every real argument one slot and
+      // corrupting arity (github #6255).
+      param_offset = 0;
+    }
     else
     {
-      // Passing a void pointer to the "cls" argument
-      // (V.3: build the void* null via the IREP2 factory).
-      typet t = pointer_typet(empty_typet());
+      // first_param == "cls" (a real @classmethod, or an int/float OM
+      // method using the same cls-first convention for an always-null
+      // receiver slot -- see the int/float special-casing below), or
+      // first_param == "self" with no usable positional argument.
+      //
+      // A real cls must be typed like self -- a pointer to the callee's
+      // own class -- so cls.<attr> resolves through the same
+      // struct-component lookup that already works for self.<attr>
+      // (github #6255); a bare "self" fallback keeps the prior
+      // pointer-to-void placeholder.
+      std::string cls_name = function_id_.get_class();
+      if (cls_name.empty())
+        cls_name =
+          symbol_id::from_string(func_symbol->id.as_string()).get_class();
+      typet t = (first_param == "cls" && !cls_name.empty())
+                  ? gen_pointer_type(type_handler_.get_typet(cls_name))
+                  : pointer_typet(empty_typet());
       call.arguments().push_back(migrate_expr_back(gen_zero(migrate_type(t))));
       param_offset = 1;
 
@@ -5012,7 +8820,23 @@ size_t function_call_expr::bind_call_receiver(
       const std::string recv_type =
         obj_symbol ? type_handler_.get_var_type(obj_symbol->name.as_string())
                    : std::string();
+      // Tagged receiver takes priority: recv_type is a static guess that
+      // can be stale (e.g. it names the first branch's type after a join).
       if (
+        obj_symbol && call_["args"].empty() &&
+        type_handler_.is_tagged_scalar_type(obj_symbol->get_type()) &&
+        func_type.arguments().size() > 1)
+      {
+        // isinstance() already narrowed the type_id; unbox instead of
+        // passing the tagged struct.
+        const typet &param_type = func_type.arguments()[1].type();
+        exprt value_ptr = build_typecast(
+          build_member(
+            build_symbol(*obj_symbol), "value", pointer_typet(empty_typet())),
+          pointer_typet(param_type));
+        call.arguments().push_back(build_dereference(value_ptr, param_type));
+      }
+      else if (
         obj_symbol && call_["args"].empty() &&
         (recv_type == "int" || recv_type == "float"))
       {
@@ -5020,12 +8844,428 @@ size_t function_call_expr::bind_call_receiver(
       }
       else if (call_["func"]["value"]["_type"] == "BinOp")
       {
-        // Handling function call from binary expressions such as: (x+1).bit_length()
+        // Handling function call from binary expressions such as:
+        // (x+1).bit_length()
         call.arguments().push_back(converter_.get_expr(call_["func"]["value"]));
       }
     }
   }
   return param_offset;
+}
+
+exprt function_call_expr::coerce_tagged_argument(
+  exprt arg,
+  const typet &param_type,
+  const locationt &location) const
+{
+  const bool param_is_tagged = type_handler_.is_tagged_scalar_type(param_type);
+
+  if (type_handler_.is_tagged_scalar_type(arg.type()))
+  {
+    if (!param_is_tagged)
+      converter_.dynamic_type_handler_.refuse_tagged_argument();
+    return arg;
+  }
+
+  if (!param_is_tagged)
+    return arg;
+
+  // Excludes floatbv: tagged comparisons mishandle float vs int type_id.
+  if (
+    (type_handler_.is_numeric_scalar_type(arg.type()) &&
+     !is_floatbv_type(scalar_probe_type(arg.type()))) ||
+    type_handler_.is_string_type(arg.type()))
+    return converter_.dynamic_type_handler_.build_tagged_value(
+      arg, location, *converter_.current_block);
+
+  throw std::runtime_error(
+    "passing a value of this type to a dynamically-typed parameter is not "
+    "yet supported");
+}
+
+// range(x) for a local x bound once, to a float literal, raises the TypeError
+// CPython raises. Any other float name may hold an int at run time: a
+// parameter whose annotation CPython does not enforce, or a name rebound.
+std::optional<exprt>
+function_call_expr::float_range_bound(const symbolt &callee) const
+{
+  if (callee.name != "ESBMC_range_has_next_")
+    return std::nullopt;
+  for (const nlohmann::json &arg_node : call_["args"])
+  {
+    const symbolt *sym =
+      arg_node.value("_type", "") == "Name"
+        ? converter_.find_symbol(
+            converter_.get_expr(arg_node).identifier().as_string())
+        : nullptr;
+    if (
+      !sym || sym->is_parameter || !sym->get_value().is_constant() ||
+      !is_floatbv_type(scalar_probe_type(sym->get_value().type())) ||
+      json_utils::has_multiple_assignments_in_scope(
+        arg_node["id"],
+        converter_.get_current_func_name(),
+        converter_.get_ast_json()))
+      continue;
+    exprt raise = converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", "'float' object cannot be interpreted as an integer");
+    raise.location() = converter_.get_location_from_decl(call_);
+    return raise;
+  }
+  return std::nullopt;
+}
+
+std::optional<exprt> function_call_expr::positional_arguments_or_raise(
+  code_function_callt &call,
+  size_t param_offset,
+  const locationt &location,
+  const symbolt *func_symbol)
+{
+  if (std::optional<exprt> raise = float_range_bound(*func_symbol))
+    return raise;
+  return build_positional_arguments(call, param_offset, location, func_symbol);
+}
+
+// CPython does not enforce the annotation and the callee sees the float, so
+// the C conversion to the int parameter would truncate it (#8222). An
+// operational model may declare int where it converts the float itself.
+void function_call_expr::refuse_float_to_int_argument(
+  const exprt &arg,
+  const typet &param_type,
+  const symbolt &callee) const
+{
+  if (
+    is_floatbv_type(scalar_probe_type(arg.type())) &&
+    is_signedbv_type(scalar_probe_type(param_type)) &&
+    converter_.is_program_file(
+      symbol_id::from_string(callee.id.as_string()).get_filename()))
+    throw std::runtime_error(
+      "passing a float to an int parameter is not supported");
+}
+
+// An unannotated parameter called with a number and with a list is typed as a
+// list, so the number would be read as a list pointer.
+void function_call_expr::refuse_number_to_list_argument(
+  const exprt &arg,
+  const typet &param_type) const
+{
+  if (
+    type_handler_.is_numeric_scalar_type(arg.type()) &&
+    type_handler::is_list_type(param_type))
+    throw std::runtime_error(
+      "passing a number to a list parameter is not supported");
+}
+
+// An operational model's complex parameter, such as cmath.sqrt's, takes an
+// int, float or bool as complex(x), as the C module converts it in CPython. A
+// program's own function sees the argument unconverted, so it is left alone.
+exprt function_call_expr::real_to_complex_argument(
+  const exprt &arg,
+  const typet &param_type,
+  const symbolt &callee) const
+{
+  if (
+    !is_complex_type(param_type) ||
+    !type_utils::is_number_type(scalar_probe_type(arg.type())) ||
+    converter_.is_program_file(
+      symbol_id::from_string(callee.id.as_string()).get_filename()))
+    return arg;
+  return promote_to_complex(arg);
+}
+
+/// Raises OverflowError before the math function \p function converts an int
+/// among \p args that is too large to a float.
+void function_call_expr::guard_math_arguments(
+  const std::string &function,
+  exprt::operandst &args,
+  const std::vector<bool> &converted) const
+{
+  // CPython computes these on the int itself.
+  static const std::set<std::string> exact = {
+    "ceil", "floor", "log", "log10", "log2", "trunc"};
+  if (exact.count(function) == 0)
+    converter_.guard_ints_to_float(args, converted, call_);
+}
+
+exprt function_call_expr::dispatch_math(
+  const std::string &function,
+  exprt::operandst args) const
+{
+  python_math &math = converter_.get_math_handler();
+  if (
+    math.is_unary_dispatch_function(function) ||
+    math.is_binary_dispatch_function(function))
+    guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  return args.size() == 1 ? math.handle(function, args[0], call_)
+                          : math.handle(function, args[0], args[1], call_);
+}
+
+/// The same for a call of a function of models/math.py, of which only the
+/// parameters typed float convert.
+void function_call_expr::guard_math_model_arguments(
+  exprt::operandst &args,
+  const symbolt &callee) const
+{
+  const symbol_id id = symbol_id::from_string(callee.id.as_string());
+  const std::string file = id.get_filename();
+  if (
+    !boost::algorithm::ends_with(file, "/math.py") ||
+    converter_.is_program_file(file))
+    return;
+  std::vector<bool> converted(args.size(), false);
+  const auto &params = to_code_type(callee.get_type()).arguments();
+  for (size_t i = 0; i < std::min(args.size(), params.size()); ++i)
+    converted[i] = is_floatbv_type(scalar_probe_type(params[i].type()));
+  guard_math_arguments(id.get_function(), args, converted);
+}
+
+// `2 ** e` with a non-constant int `e` is lowered to an exact double by
+// power_of_two, so it can be passed to an int parameter where it is an int in
+// CPython. A negative `e` gives a float and a large one does not fit the
+// parameter; both are refused at run time (#10228).
+exprt function_call_expr::int_power_of_two_argument(
+  const nlohmann::json &node,
+  const exprt &arg,
+  const typet &param_type) const
+{
+  if (
+    !is_floatbv_type(scalar_probe_type(arg.type())) ||
+    !is_signedbv_type(scalar_probe_type(param_type)) ||
+    node.value("_type", "") != "BinOp" ||
+    node["op"].value("_type", "") != "Pow" ||
+    node["left"].value("_type", "") != "Constant" ||
+    !node["left"]["value"].is_number_integer() ||
+    node["left"]["value"].get<long long>() != 2 ||
+    node["right"].value("_type", "") != "Name" ||
+    config.ansi_c.double_width != 64 || !converter_.can_emit_runtime_guard())
+    return arg;
+
+  const typet exponent_type = converter_.get_expr(node["right"]).type();
+  if (!is_bv_type(scalar_probe_type(exponent_type)))
+    return arg;
+
+  // Read the power once, here, so the guard and the argument see one value
+  // even if a later argument rebinds the exponent.
+  const locationt location = converter_.get_location_from_decl(call_);
+  symbolt &tmp =
+    converter_.create_tmp_symbol(call_, "$pow_arg$", arg.type(), exprt());
+  code_declt decl(build_symbol(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(build_symbol(tmp), arg);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  const exprt power = build_symbol(tmp);
+
+  // power_of_two is exact, so 1 <= 2 ** e <= 2 ** (width - 2) holds exactly
+  // when 0 <= e <= width - 2.
+  const exprt in_range = and_exprt(
+    binary_relation_exprt(power, ">=", from_double(1.0, arg.type())),
+    binary_relation_exprt(
+      power,
+      "<=",
+      from_double(std::ldexp(1.0, bv_width(param_type) - 2), arg.type())));
+  code_assertt check(in_range);
+  check.location() = location;
+  check.location().user_provided(true);
+  check.location().comment(
+    "Unsupported: an int raised to a power that is negative or too large, "
+    "passed to an int parameter");
+  converter_.add_instruction(check);
+  converter_.add_instruction(code_assumet(in_range));
+  return typecast_exprt(power, param_type);
+}
+
+static std::optional<std::string> string_literal(const nlohmann::json &node)
+{
+  if (node.value("_type", "") == "Constant" && node["value"].is_string())
+    return node["value"].get<std::string>();
+  return std::nullopt;
+}
+
+// The string a byteorder argument denotes: a literal, or a module-level name
+// bound exactly once, to a literal. Any other binding of the name (`global`,
+// walrus, a shadowing local) makes its value flow-dependent, so it is refused.
+static std::optional<std::string>
+constant_byteorder(const nlohmann::json &node, const nlohmann::json &module)
+{
+  if (node.value("_type", "") != "Name")
+    return string_literal(node);
+
+  const std::string name = node["id"].get<std::string>();
+  if (json_utils::count_name_bindings(module, name) != 1)
+    return std::nullopt;
+  const nlohmann::json *value = json_utils::top_level_value(module, name);
+  return value ? string_literal(*value) : std::nullopt;
+}
+
+// Keyed on the resolved callee so an aliased call folds too (#7945).
+bool function_call_expr::is_size_builtin() const
+{
+  return function_id_.get_function() == "__ESBMC_get_object_size" ||
+         function_id_.get_function() == "strlen";
+}
+
+exprt function_call_expr::build_dict_size_call(const exprt &dict)
+{
+  const exprt bound = converter_.materialize_list_function_call(
+    dict, call_, *converter_.current_block);
+  const symbolt *list_size_func_sym =
+    converter_.find_symbol("c:@F@__ESBMC_list_size");
+  assert(list_size_func_sym);
+  code_function_callt list_size_func_call;
+  list_size_func_call.function() = build_symbol(*list_size_func_sym);
+  list_size_func_call.arguments().push_back(
+    build_member(bound, "keys", type_handler_.get_list_type()));
+  list_size_func_call.type() = signedbv_typet(64);
+  return list_size_func_call;
+}
+
+// Whether a class in @p ast lists @p cls as a base, by name or as a module
+// attribute (`class A(array.array)`).
+static bool names_as_base(const std::string &cls, const nlohmann::json &ast)
+{
+  if (ast.is_object() && ast.value("_type", "") == "ClassDef")
+    for (const auto &base : ast["bases"])
+      if (base.value("id", "") == cls || base.value("attr", "") == cls)
+        return true;
+  return ast.is_structured() &&
+         std::any_of(ast.begin(), ast.end(), [&](const nlohmann::json &c) {
+           return names_as_base(cls, c);
+         });
+}
+
+// len(f()) of a dict or of a class instance, len(a * 2): a named one takes
+// its own path, but an inline value reaches the size builtin, where strlen
+// would read the struct bytes (#10505).
+exprt function_call_expr::size_of_aggregate(
+  const exprt &arg,
+  const locationt &location)
+{
+  if (!is_size_builtin())
+    return nil_exprt();
+  if (
+    converter_.get_dict_handler()->is_dict_type(
+      converter_.ns.follow(arg.type())))
+    return build_dict_size_call(arg);
+  if (
+    function_id_.get_function() == "strlen" &&
+    converter_.is_user_class_pointer(arg.type()))
+    return len_of_instance(arg, location);
+  // strlen's scan has no bound when the NUL position is symbolic, as in
+  // str(n) for a symbolic n; this one stops at the object's end (#10395).
+  const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
+  if (
+    function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
+    arg.type().is_pointer() &&
+    type_utils::is_char_integer(arg.type().subtype()))
+  {
+    code_function_callt str_len_call;
+    str_len_call.function() = build_symbol(*str_len_sym);
+    str_len_call.arguments().push_back(arg);
+    str_len_call.type() = long_long_int_type();
+    str_len_call.location() = location;
+    return str_len_call;
+  }
+  return nil_exprt();
+}
+
+exprt function_call_expr::len_of_instance(
+  exprt object,
+  const locationt &location)
+{
+  if (object.is_function_call())
+    object = converter_.store_call_result(object, location, "len");
+  const std::string cls = converter_.class_name_of(object.type().subtype());
+  // The object may be an instance of any subclass of its static class (#9835).
+  const std::optional<std::string> owner =
+    converter_.family_method_owner(cls, "__len__");
+  if (owner && owner->empty())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", "object of type '" + cls + "' has no len()");
+  // A model class such as array has no MRO in the program's AST; its static
+  // class is exact when no class in the program derives from it.
+  const exprt dunder =
+    owner || !names_as_base(cls, converter_.ast())
+      ? converter_.dispatch_unary_dunder_operator("len", object, location)
+      : nil_exprt();
+  if (dunder.is_nil())
+    throw std::runtime_error(
+      "len() of an instance of class '" + cls +
+      "' is not supported when its subclasses or bases leave __len__ "
+      "unresolved");
+
+  // A call typed Optional[C] may return None.
+  code_ifthenelset none_guard;
+  none_guard.cond() = equality_exprt(object, gen_zero(object.type()));
+  codet raise("expression");
+  raise.copy_to_operands(converter_.get_exception_handler().gen_exception_raise(
+    "TypeError", "object of type 'NoneType' has no len()"));
+  none_guard.then_case() = raise;
+  none_guard.location() = location;
+  converter_.current_block->copy_to_operands(none_guard);
+
+  return converter_.checked_len_result(dunder, location);
+}
+
+exprt function_call_expr::fold_from_bytes_byteorder(
+  exprt arg,
+  const nlohmann::json &node,
+  const symbolt &func_symbol,
+  const code_typet::argumentst &params,
+  std::size_t param_idx,
+  const nlohmann::json &module)
+{
+  if (
+    param_idx >= params.size() ||
+    params[param_idx].get_base_name() != "byteorder" ||
+    !boost::algorithm::ends_with(
+      func_symbol.id.as_string(), "@C@int@F@from_bytes"))
+    return arg;
+
+  const std::optional<std::string> byteorder = constant_byteorder(node, module);
+  if (byteorder != "big" && byteorder != "little")
+    throw std::runtime_error(
+      "int.from_bytes() byteorder must be the constant 'big' or 'little'");
+  return *byteorder == "big" ? exprt(true_exprt()) : exprt(false_exprt());
+}
+
+/// The value type of \p func's `dict[K, V]` parameter \p idx, or an empty
+/// type (#8016).
+typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
+  const
+{
+  const nlohmann::json fn = json_utils::try_find_function(
+    converter_.ast()["body"], func->name.as_string());
+  if (fn.empty() || idx >= fn["args"]["args"].size())
+    return typet();
+  return converter_.dict_annotation_value_type(
+    fn["args"]["args"][idx].value("annotation", nlohmann::json()));
+}
+
+/// The indices of the call's arguments in evaluation order. The preprocessor
+/// makes keywords positional and notes the order they were written in.
+std::vector<size_t> function_call_expr::argument_evaluation_order(
+  const code_typet::argumentst &params,
+  size_t param_offset) const
+{
+  std::vector<size_t> order(call_["args"].size());
+  std::iota(order.begin(), order.end(), 0);
+  const auto noted = call_.find("esbmc_keyword_order");
+  if (noted == call_.end() || order.size() + param_offset > params.size())
+    return order;
+
+  // One past a keyword's place, or 0 for a positional argument or a default.
+  const auto rank = [&](size_t i) {
+    const auto it = std::find(
+      noted->rbegin(),
+      noted->rend(),
+      params[i + param_offset].get_base_name().as_string());
+    return noted->rend() - it;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return rank(a) < rank(b);
+  });
+  return order;
 }
 
 std::optional<exprt> function_call_expr::build_positional_arguments(
@@ -5035,9 +9275,13 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
   const symbolt *func_symbol)
 {
   const auto &params = to_code_type(func_symbol->get_type()).arguments();
-  size_t arg_index = 0;
-  for (const auto &arg_node : call_["args"])
+  const nlohmann::json &arg_nodes = call_["args"];
+  const size_t first_slot = call.arguments().size();
+  call.arguments().resize(first_slot + arg_nodes.size());
+  for (const size_t arg_index : argument_evaluation_order(params, param_offset))
   {
+    const nlohmann::json &arg_node = arg_nodes[arg_index];
+    exprt &slot = call.arguments()[first_slot + arg_index];
     // An argument expression does not bind to the outer assignment's LHS.
     // Clearing `current_lhs` while evaluating each argument prevents inner
     // constructor calls (e.g. `f(A())`) from using an unrelated LHS as their
@@ -5045,8 +9289,30 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     // (GitHub #4552).
     exprt *saved_lhs = converter_.current_lhs;
     converter_.current_lhs = nullptr;
-    exprt arg = converter_.get_expr(arg_node);
+    size_t param_idx = arg_index + param_offset;
+    // A dict literal argument stores its values as the parameter's dict does.
+    typet &value_hint = converter_.get_dict_handler()->literal_value_type_hint;
+    value_hint = dict_param_value_type(func_symbol, param_idx);
+    exprt arg = converter_.convert_argument(
+      call_,
+      converter_.bind_numpy_constructor_argument(arg_node),
+      call.arguments(),
+      first_slot + arg_index);
+    value_hint = typet();
     converter_.current_lhs = saved_lhs;
+
+    // Check if the corresponding parameter is Optional / tagged.
+
+    if (param_idx < params.size())
+    {
+      arg = int_power_of_two_argument(arg_node, arg, params[param_idx].type());
+      refuse_float_to_int_argument(arg, params[param_idx].type(), *func_symbol);
+      refuse_number_to_list_argument(arg, params[param_idx].type());
+      converter_.reject_retyped_argument(arg, params[param_idx].type());
+      arg = coerce_tagged_argument(arg, params[param_idx].type(), location);
+    }
+    else if (type_handler_.is_tagged_scalar_type(arg.type()))
+      converter_.dynamic_type_handler_.refuse_tagged_argument();
 
     // A list passed to a callee may be mutated there (e.g. appended to), which
     // the caller's static length tracking does not observe. Mark the symbol so
@@ -5062,18 +9328,15 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
 
-    // Check if the corresponding parameter is Optional
-    size_t param_idx = arg_index + param_offset;
-
     if (param_idx < params.size())
     {
       const typet &param_type = params[param_idx].type();
 
       // Handle character-to-string-pointer conversion
       if (
-        param_type.is_pointer() && param_type.subtype() == char_type() &&
-        (arg.type().is_signedbv() || arg.type().is_unsignedbv()) &&
-        arg.type() == char_type())
+        param_type.is_pointer() &&
+        type_utils::is_char_storage(param_type.subtype()) &&
+        type_utils::is_char_integer(arg.type()))
       {
         // Create a single-element array to hold the character
         typet char_array_type =
@@ -5112,32 +9375,29 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
         arg = build_address_of(build_symbol(temp_symbol));
       }
 
-      // Check if parameter is an Optional type
-      if (param_type.is_struct())
-      {
-        const struct_typet &struct_type = to_struct_type(param_type);
-        std::string tag = struct_type.tag().as_string();
+      // An Optional parameter takes the argument wrapped; any other takes an
+      // optional argument's value, since the caller narrowed it first.
+      if (type_utils::is_optional_struct(param_type))
+        arg = converter_.wrap_in_optional(arg, param_type);
+      else
+        arg = converter_.unwrap_optional_if_needed(arg, call_);
 
-        if (tag.starts_with("tag-Optional_"))
-        {
-          // Wrap the argument in Optional struct
-          arg = converter_.wrap_in_optional(arg, param_type);
-        }
-      }
+      arg = real_to_complex_argument(arg, param_type, *func_symbol);
 
-      // Handle struct argument passed to a union-typed parameter (e.g. str | T).
-      // Union parameters are stored as pointer(char[0]). When the actual argument
-      // is a struct (class instance), take its address and cast to the pointer type
-      // so that the attribute access handler can safely cast back and dereference.
-      // Follow symbol types because class symbols use symbol_typet, not struct_typet.
-      // NOTE: python_converter.cpp has a complementary post-processing pass that
-      // handles the general pointer-to-struct coercion case. This earlier pass is
-      // specific to the char[0]* union representation and materialises non-symbol
-      // struct temporaries before taking their address.
+      // Handle struct argument passed to a union-typed parameter (e.g. str |
+      // T). Union parameters are stored as pointer(char[0]). When the actual
+      // argument is a struct (class instance), take its address and cast to the
+      // pointer type so that the attribute access handler can safely cast back
+      // and dereference. Follow symbol types because class symbols use
+      // symbol_typet, not struct_typet. NOTE: python_converter.cpp has a
+      // complementary post-processing pass that handles the general
+      // pointer-to-struct coercion case. This earlier pass is specific to the
+      // char[0]* union representation and materialises non-symbol struct
+      // temporaries before taking their address.
       typet arg_followed_type = converter_.ns.follow(arg.type());
       if (
         param_type.is_pointer() && param_type.subtype().is_array() &&
-        param_type.subtype().subtype() == char_type() &&
+        type_utils::is_char_storage(param_type.subtype().subtype()) &&
         arg_followed_type.is_struct())
       {
         if (!arg.is_symbol())
@@ -5193,21 +9453,31 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     const bool arg_is_complex_literal =
       arg_node["_type"] == "Constant" &&
       arg_node.value("esbmc_type_annotation", std::string()) == "complex";
+    // A bytes literal's JSON carries a string "value" too, but get_literal
+    // already built it as a raw byte array (elements are long_long_int).
+    // Rebuilding it as a NUL-terminated char array here left the callee
+    // reading 8-byte elements out of a 3-byte object -- "array bounds
+    // violated" on valid Python (#7550).
+    const bool arg_is_bytes_literal =
+      arg_node["_type"] == "Constant" && converter_.is_bytes_literal(arg_node);
+    // Same issue as the complex-literal guard above: coerce_tagged_argument
+    // already boxed this literal, so don't rebuild and discard the wrapper.
+    const bool arg_is_tagged_param =
+      param_idx < params.size() &&
+      type_handler_.is_tagged_scalar_type(params[param_idx].type());
     if (
-      !arg_is_complex_literal && arg_node["_type"] == "Constant" &&
+      !arg_is_complex_literal && !arg_is_bytes_literal &&
+      !arg_is_tagged_param && arg_node["_type"] == "Constant" &&
       arg_node["value"].is_string())
     {
       std::string str_value = arg_node["value"].get<std::string>();
       arg = converter_.get_string_builder().build_string_literal(str_value);
     }
 
-    if (
-      (function_id_.get_function() == "__ESBMC_get_object_size" ||
-       function_id_.get_function() == "strlen") &&
-      (arg.type() == type_handler_.get_list_type() ||
-       (arg.type().is_pointer() &&
-        arg.type().subtype() == type_handler_.get_list_type() &&
-        arg.type().is_symbol())))
+    arg = fold_from_bytes_byteorder(
+      arg, arg_node, *func_symbol, params, param_idx, converter_.ast());
+
+    if (is_size_builtin() && type_handler::is_list_type(arg.type()))
     {
       symbolt *list_symbol = nullptr;
 
@@ -5266,6 +9536,9 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       return list_size_func_call;
     }
 
+    if (exprt size = size_of_aggregate(arg, location); size.is_not_nil())
+      return size;
+
     // Handle function calls used as arguments
     if (arg.is_code() && arg.is_function_call())
     {
@@ -5277,7 +9550,8 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       side_effect_expr_function_callt func_call;
       func_call.function() = arg.op1(); // The function being called
 
-      // Handle the arguments - op2() is an arguments expression containing operands
+      // Handle the arguments - op2() is an arguments expression containing
+      // operands
       const exprt &args_expr = to_code(arg).op2();
 
       // Set the type to the return type of the function
@@ -5305,6 +9579,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
 
           func_call.type() = return_type;
         }
+        else
+          // A method defined below its caller is not converted yet; its call
+          // carries the type the annotation gives (#13288).
+          func_call.type() = arg.type();
       }
 
       // Strip temporary $ctor_self$ parameters when constructors are used as
@@ -5327,16 +9605,31 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       arg = func_call;
     }
 
-    if (arg.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg.type()))
     {
       // Update list element type mapping for function parameters
       const code_typet &type =
         static_cast<const code_typet &>(func_symbol->get_type());
-      const std::string &arg_id =
-        type.arguments().at(0).identifier().as_string();
+      // `#identifier`, not the plain key: only it crosses the seam.
+      const std::string arg_id =
+        type_utils::argument_identifier(type.arguments().at(0)).as_string();
 
-      python_list::copy_type_info(arg.identifier().as_string(), arg_id);
+      converter_.get_element_type_registry().assign_from(
+        arg.identifier().as_string(), arg_id);
     }
+
+    // A `bytes`-typed parameter with a resolved length is array-by-value, so
+    // the matching call-site argument is passed by value too.
+    if (
+      type_utils::is_bytes_array(arg.type()) && param_idx < params.size() &&
+      params[param_idx].type().is_array())
+    {
+      slot = arg;
+      continue;
+    }
+
+    reject_list_for_numpy_parameter(arg.type(), params, param_idx);
+    reject_scalar_crossing_into_parameter(arg.type(), params, param_idx);
 
     // All array function arguments (e.g. bytes type) are handled as pointers.
     if (arg.type().is_array())
@@ -5350,33 +9643,31 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       // bug (no regression relied on this, since it never worked). Reject it
       // explicitly rather than emit an unsound cast.
       if (
-        arg.type().subtype() != char_type() && param_idx < params.size() &&
-        params[param_idx].type().is_pointer())
-      {
-        const typet &target =
-          converter_.ns.follow(params[param_idx].type().subtype());
-        if (
-          target.is_struct() && to_struct_type(target).tag().as_string().find(
-                                  "__ESBMC_PyListObj") != std::string::npos)
-          throw std::runtime_error(
-            "TypeError: numpy arrays cannot be passed as function "
-            "parameters yet");
-      }
+        !type_utils::is_char_storage(arg.type().subtype()) &&
+        param_idx < params.size() &&
+        type_handler::is_list_type(params[param_idx].type()))
+        throw std::runtime_error(
+          "TypeError: numpy arrays cannot be passed as function "
+          "parameters yet");
 
-      if (arg_node["_type"] == "Constant" && arg_node["value"].is_string())
+      if (
+        arg_node["_type"] == "Constant" && arg_node["value"].is_string() &&
+        !arg_is_bytes_literal)
       {
         arg = string_constantt(
           arg_node["value"].get<std::string>(),
           arg.type(),
           string_constantt::k_default);
       }
-      else if (arg.is_constant())
+      else if (is_value_only_array(arg))
       {
         // Constant array (e.g. a folded string concat or a str-method result
-        // like "{}".format(x)) must be materialized before address_of_exprt.
-        // The DECL alone leaves the temp uninitialised, so strlen/get_object_size
-        // over it reads nondet bytes and runs past the array bounds; emit an
-        // explicit assignment of the constant value (mirrors the list path).
+        // like "{}".format(x)) or a str conditional expression must be
+        // materialized before address_of_exprt.
+        // The DECL alone leaves the temp uninitialised, so
+        // strlen/get_object_size over it reads nondet bytes and runs past the
+        // array bounds; emit an explicit assignment of the constant value
+        // (mirrors the list path).
         symbolt &tmp = converter_.create_tmp_symbol(
           call_, "$const_str_arg$", arg.type(), exprt());
         code_declt tmp_decl(build_symbol(tmp));
@@ -5387,14 +9678,130 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
         converter_.current_block->copy_to_operands(tmp_assign);
         arg = build_symbol(tmp);
       }
-      call.arguments().push_back(build_address_of(arg));
+      reject_numpy_layout_mismatch(
+        arg.type(), *func_symbol, param_idx, arg_is_bytes_literal);
+      slot = array_argument_address(arg);
     }
     else
-      call.arguments().push_back(arg);
-
-    arg_index++;
+      slot = arg;
   }
-  return std::nullopt;
+  guard_math_model_arguments(call.arguments(), *func_symbol);
+  return raise_positional_oversupply(*func_symbol);
+}
+
+// A list where a numpy array parameter is expected would be read as the
+// array's elements.
+void function_call_expr::reject_scalar_crossing_into_parameter(
+  const typet &arg_type,
+  const code_typet::argumentst &params,
+  std::size_t param_idx) const
+{
+  if (param_idx >= params.size() || params[param_idx].type() != arg_type)
+    converter_.reject_numpy_scalar_crossing(arg_type, "passing");
+}
+
+void function_call_expr::reject_list_for_numpy_parameter(
+  const typet &arg_type,
+  const code_typet::argumentst &params,
+  size_t param_idx) const
+{
+  // The type probe of an assignment's value is discarded.
+  if (
+    param_idx >= params.size() || converter_.in_rhs_type_probe_ ||
+    !type_handler::is_list_type(arg_type))
+    return;
+  const typet &param_type = params[param_idx].type();
+  if (!param_type.is_pointer())
+    return;
+  typet leaf = converter_.ns.follow(param_type.subtype());
+  while (leaf.is_array())
+    leaf = leaf.subtype();
+  if (
+    type_utils::is_number_type(scalar_probe_type(leaf)) &&
+    !type_utils::is_char_integer(leaf))
+    throw std::runtime_error(
+      "TypeError: a list passed where a numpy array parameter is expected is "
+      "not supported");
+}
+
+// A numpy array passed where its parameter was typed from another call site
+// would be read through the wrong element type or row length. C models take
+// flat element pointers by design.
+void function_call_expr::reject_numpy_layout_mismatch(
+  const typet &arg_type,
+  const symbolt &callee,
+  size_t param_idx,
+  bool is_bytes_literal) const
+{
+  const code_typet::argumentst &params =
+    to_code_type(callee.get_type()).arguments();
+  // A bytes literal is not a numpy array.
+  if (
+    is_bytes_literal || callee.mode != "Python" || param_idx >= params.size() ||
+    !params[param_idx].type().is_pointer())
+    return;
+  const typet &param_type = params[param_idx].type();
+  typet leaf = arg_type;
+  while (leaf.is_array())
+    leaf = leaf.subtype();
+  if (
+    !type_utils::is_number_type(scalar_probe_type(leaf)) ||
+    type_utils::is_char_integer(leaf))
+    return;
+  const typet &target = converter_.ns.follow(param_type.subtype());
+  const bool matches = target == arg_type || target == arg_type.subtype();
+  if (!matches && (target.is_array() || target.id() == leaf.id()))
+    throw std::runtime_error(
+      "TypeError: a numpy array whose element type or shape differs from "
+      "the one inferred for its parameter is not supported");
+}
+
+/// Forward keyword arguments to their parameter slots so the callee
+/// receives the supplied value. The validation loop in finalize_call only
+/// fills in default values for *missing* params, so kwargs would otherwise be
+/// marked "provided" yet never actually passed. Subsumes the min/max-default
+/// specific path: with the *_default models exposing a named `default`
+/// parameter, the generic forwarding lands the value in the right slot for
+/// free.
+void function_call_expr::forward_keyword_arguments(
+  code_function_callt &call,
+  const code_typet::argumentst &params,
+  const locationt &location,
+  const symbolt &func_symbol)
+{
+  if (call_.contains("keywords") && call_["keywords"].is_array())
+  {
+    for (const auto &kw : call_["keywords"])
+    {
+      if (!kw.contains("arg") || kw["arg"].is_null())
+      {
+        // The preprocessor spells out a splat whose keys it knows (#9329).
+        const auto &value = kw["value"];
+        if (value["_type"] == "Dict" && value["keys"].empty())
+          continue;
+        throw std::runtime_error(
+          "unsupported: a ** argument whose keys are not known statically");
+      }
+      const std::string kw_name = kw["arg"].get<std::string>();
+      for (size_t i = 0; i < params.size(); ++i)
+      {
+        if (params[i].get_base_name().as_string() == kw_name)
+        {
+          if (call.arguments().size() <= i)
+            call.arguments().resize(i + 1);
+          exprt kw_val = converter_.convert_argument(
+            call_, kw["value"], call.arguments(), i);
+          kw_val =
+            int_power_of_two_argument(kw["value"], kw_val, params[i].type());
+          refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
+          refuse_number_to_list_argument(kw_val, params[i].type());
+          kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
+          call.arguments()[i] = kw_val;
+          break;
+        }
+      }
+    }
+  }
 }
 
 exprt function_call_expr::finalize_call(
@@ -5405,42 +9812,18 @@ exprt function_call_expr::finalize_call(
   symbolt *obj_symbol)
 {
   const auto &params = to_code_type(func_symbol->get_type()).arguments();
-  // Forward keyword arguments to their parameter slots so the callee
-  // receives the supplied value. The validation loop below only fills in
-  // default values for *missing* params, so kwargs would otherwise be
-  // marked "provided" yet never actually passed. Subsumes the
-  // min/max-default specific path: with the *_default models exposing a
-  // named `default` parameter, the generic forwarding lands the value in
-  // the right slot for free.
-  if (call_.contains("keywords") && call_["keywords"].is_array())
-  {
-    for (const auto &kw : call_["keywords"])
-    {
-      if (!kw.contains("arg") || kw["arg"].is_null())
-        continue; // skip **kwargs unpacking
-      const std::string kw_name = kw["arg"].get<std::string>();
-      for (size_t i = 0; i < params.size(); ++i)
-      {
-        if (params[i].get_base_name().as_string() == kw_name)
-        {
-          exprt kw_val = converter_.get_expr(kw["value"]);
-          if (call.arguments().size() <= i)
-            call.arguments().resize(i + 1);
-          call.arguments()[i] = kw_val;
-          break;
-        }
-      }
-    }
-  }
+  forward_keyword_arguments(call, params, location, *func_symbol);
 
   // Add default arguments for missing parameters
   size_t num_provided_args = call_["args"].size();
   size_t total_params = params.size();
 
-  // Calculate how many arguments will actually be present after implicit additions
+  // Calculate how many arguments will actually be present after implicit
+  // additions
   size_t num_actual_args = num_provided_args;
 
-  // For ClassMethod with no explicit args, check if object will be implicitly added
+  // For ClassMethod with no explicit args, check if object will be implicitly
+  // added
   if (function_type_ == FunctionType::ClassMethod && call_["args"].empty())
   {
     // Check the exact conditions where the object is added as an argument
@@ -5448,11 +9831,16 @@ exprt function_call_expr::finalize_call(
 
     if (obj_symbol)
     {
-      std::string var_type =
-        type_handler_.get_var_type(obj_symbol->name.as_string());
-
-      if (var_type == "int" || var_type == "float")
+      if (type_handler_.is_tagged_scalar_type(obj_symbol->get_type()))
         will_add_object = true;
+      else
+      {
+        std::string var_type =
+          type_handler_.get_var_type(obj_symbol->name.as_string());
+
+        if (var_type == "int" || var_type == "float")
+          will_add_object = true;
+      }
     }
 
     if (call_["func"]["value"]["_type"] == "BinOp")
@@ -5464,7 +9852,8 @@ exprt function_call_expr::finalize_call(
 
   // Check if we should skip validation for numpy functions
   // Numpy stub files often have incomplete/incorrect default parameter info
-  // TODO: we have to revisit the function signature handling for numpy functions
+  // TODO: we have to revisit the function signature handling for numpy
+  // functions
   bool skip_validation = false;
 
   if (call_["func"]["_type"] == "Attribute")
@@ -5521,7 +9910,8 @@ exprt function_call_expr::finalize_call(
     }
   }
 
-  // Validate required parameters and fill missing parameters with default values
+  // Validate required parameters and fill missing parameters with default
+  // values
   for (size_t param_idx = param_offset; param_idx < total_params; ++param_idx)
   {
     if (!provided_params[param_idx])
@@ -5537,7 +9927,7 @@ exprt function_call_expr::finalize_call(
         // Check if default value is a string array type
         if (
           default_val.type().is_array() &&
-          default_val.type().subtype() == char_type())
+          type_utils::is_char_storage(default_val.type().subtype()))
         {
           // For constant string arrays, convert to string_constantt to ensure
           // proper initialization
@@ -5559,18 +9949,12 @@ exprt function_call_expr::finalize_call(
         }
 
         // Handle Optional types: wrap default in Optional if needed
-        if (param_info.type().is_struct())
-        {
-          const struct_typet &struct_type = to_struct_type(param_info.type());
-          std::string tag = struct_type.tag().as_string();
+        default_val =
+          converter_.wrap_if_optional(default_val, param_info.type());
 
-          if (tag.starts_with("tag-Optional_"))
-            default_val =
-              converter_.wrap_in_optional(default_val, param_info.type());
-        }
-
-        // Convert array to pointer if parameter type is pointer
-        // This matches the behavior for positional arguments (line 2470-2480)
+        // Convert array to pointer if parameter type is pointer, matching the
+        // conversion applied to positional arguments in
+        // build_positional_arguments().
         const typet &param_type = param_info.type();
         if (default_val.type().is_array() && param_type.is_pointer())
         {
@@ -5616,13 +10000,12 @@ exprt function_call_expr::finalize_call(
     }
   }
 
-  // For constructors without current_lhs, create temp var and add self if needed
+  // For constructors without current_lhs, create temp var and add self if
+  // needed
   if (function_type_ == FunctionType::Constructor && !converter_.current_lhs)
   {
-    size_t num_provided_args = call_["args"].size();
-
-    // Only add self if arguments size matches user args (no self added yet)
-    if (call.arguments().size() == num_provided_args)
+    // Only add self if its placeholder is still unfilled
+    if (call.arguments().front().is_nil())
     {
       // Create temporary object as self parameter
       const std::string requested_class = function_id_.get_class();
@@ -5639,9 +10022,7 @@ exprt function_call_expr::finalize_call(
       temp_decl.location() = location;
       converter_.current_block->copy_to_operands(temp_decl);
 
-      // Insert self as first argument
-      call.arguments().insert(
-        call.arguments().begin(), gen_address_of(build_symbol(temp_self)));
+      call.arguments().front() = gen_address_of(build_symbol(temp_self));
 
       // Emit the constructor call directly as a FUNCTION_CALL instruction so
       // ESBMC inlines it (codet("expression") would produce OTHER and be
@@ -5710,16 +10091,14 @@ function_call_expr::find_possible_class_types(const symbolt *obj_symbol) const
     // If type is a struct, extract the class name from the struct tag
     if (obj_type.is_struct())
     {
-      const struct_typet &struct_type = to_struct_type(obj_type);
-      std::string tag = struct_type.tag().as_string();
-      std::string actual_class = (tag.find("tag-") == 0) ? tag.substr(4) : tag;
-      possible_classes.push_back(actual_class);
+      possible_classes.push_back(converter_.class_name_of(obj_type));
       converter_.get_function_call_cache().set_possible_class_types(
         cache_key, possible_classes);
       return possible_classes;
     }
 
-    // Type is a primitive (e.g., floatbv) - trace through AST to find actual types
+    // Type is a primitive (e.g., floatbv) - trace through AST to find actual
+    // types
     std::string var_name = obj_symbol->name.as_string();
     nlohmann::json var_decl = json_utils::find_var_decl(
       var_name, converter_.current_function_name(), converter_.ast());
@@ -5767,7 +10146,7 @@ function_call_expr::find_possible_class_types(const symbolt *obj_symbol) const
 
     // Look up the function definition
     const auto &func_node =
-      json_utils::find_function(converter_.ast()["body"], func_name);
+      json_utils::try_find_function(converter_.ast()["body"], func_name);
 
     if (
       func_node.empty() || !func_node.is_object() ||
@@ -5791,7 +10170,8 @@ function_call_expr::find_possible_class_types(const symbolt *obj_symbol) const
 
     std::string return_type = returns["id"].get<std::string>();
 
-    // If return type is 'Any', analyze the function body to find actual return classes
+    // If return type is 'Any', analyze the function body to find actual return
+    // classes
     if (
       return_type == "Any" && func_node.contains("body") &&
       func_node["body"].is_array())
@@ -6006,6 +10386,52 @@ exprt function_call_expr::generate_attribute_error(
   return nondet_fallback;
 }
 
+/// A parameter accepts an argument of its declared type. A union parameter
+/// with no representative type is opaque, and accepts any type its annotation
+/// names -- the list --is-instance-check asserts over (#7876).
+bool function_call_expr::argument_matches_parameter(
+  const code_typet::argumentt &param,
+  const typet &actual) const
+{
+  auto matches = [&](const typet &expected) {
+    // A tagged parameter also accepts a concrete scalar that gets auto-boxed
+    // later; base_type_eq alone wouldn't recognise either as a match.
+    if (type_handler_.is_tagged_scalar_type(expected))
+      return type_handler_.is_tagged_scalar_type(actual) ||
+             type_handler_.is_numeric_scalar_type(actual) ||
+             type_handler_.is_string_type(actual);
+
+    return base_type_eq(expected, actual, converter_.ns) ||
+           (type_utils::is_string_type(expected) &&
+            type_utils::is_string_type(actual));
+  };
+
+  if (matches(param.type()))
+    return true;
+
+  // Only an opaque parameter can hold every member of its annotation; a typed
+  // one would reinterpret a member it cannot represent.
+  if (!python_expr::is_void_pointer(param.type()))
+    return false;
+
+  // A C-declared or frontend-built callee, such as len's object-size
+  // intrinsic, names no parameter and has no annotation to check.
+  if (param.get_identifier().empty())
+    return true;
+
+  // Python parameters are registered as symbols alongside their identifier.
+  const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
+  assert(param_symbol != nullptr);
+
+  // Compared as typets: migrate_type crashes on an argument whose type is an
+  // array without a size.
+  for (const type2tc &alternative : param_symbol->python_annotation_types)
+    if (matches(migrate_type_back(alternative)))
+      return true;
+
+  return false;
+}
+
 exprt function_call_expr::check_argument_types(
   const symbolt *func_symbol,
   const nlohmann::json &args,
@@ -6039,12 +10465,6 @@ exprt function_call_expr::check_argument_types(
     }
   }
 
-  auto types_match = [&](const typet &expected, const typet &actual) {
-    return base_type_eq(expected, actual, converter_.ns) ||
-           (type_utils::is_string_type(expected) &&
-            type_utils::is_string_type(actual));
-  };
-
   for (size_t i = 0; i < args.size(); ++i)
   {
     size_t param_idx = i + param_offset;
@@ -6056,7 +10476,7 @@ exprt function_call_expr::check_argument_types(
     const typet &actual_type = arg.type();
 
     // Check for type mismatch
-    if (!types_match(expected_type, actual_type))
+    if (!argument_matches_parameter(params[param_idx], actual_type))
     {
       std::string expected_str = type_handler_.type_to_string(expected_type);
       std::string actual_str = type_handler_.type_to_string(actual_type);
@@ -6103,7 +10523,7 @@ exprt function_call_expr::check_argument_types(
       const typet &expected_type = params[param_idx].type();
       const typet &actual_type = arg.type();
 
-      if (!types_match(expected_type, actual_type))
+      if (!argument_matches_parameter(params[param_idx], actual_type))
       {
         std::string expected_str = type_handler_.type_to_string(expected_type);
         std::string actual_str = type_handler_.type_to_string(actual_type);

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: counts\[&k\] == 1
+^VERIFICATION FAILED$

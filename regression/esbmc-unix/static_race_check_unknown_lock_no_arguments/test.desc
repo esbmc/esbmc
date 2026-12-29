@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check
+^Static race check: unknown, pthread_mutex_lock_noassert without its arguments

@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: unsupported: dict\.setdefault\(\) with a float default on a dict of int values; it would be stored as an int$

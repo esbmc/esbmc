@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --multi-property --smt-symex-assume --bitwuzla
+^VERIFICATION SUCCESSFUL$

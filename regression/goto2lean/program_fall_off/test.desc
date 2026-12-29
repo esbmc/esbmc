@@ -1,0 +1,5 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --function check
+^  \[ \.havoc \(\.bv 32\) 0, -- 0$
+^    \.assign \(t := \(\.bv 32\)\) (\d+) \(\.bin \.add x\d+ \(\.lit 1#32\)\), -- \d+\n    \.goto \(\.blit true\) (\d+), -- \d+\n    \.havoc \(\.bv 32\) \1, -- \d+\n    \.skip, -- \2$

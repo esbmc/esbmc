@@ -1,10 +1,13 @@
 #include <clang-c-frontend/typecast.h>
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
-#include <util/c_sizeof.h>
-#include <util/c_types.h>
+#include <clang-cpp-frontend/clang_cpp_code_gen.h>
+#include <clang-cpp-frontend/clang_cpp_destructor_call.h>
+#include <clang-cpp-frontend/clang_cpp_exception_id.h>
+#include <util/lang/c_sizeof.h>
+#include <util/lang/c_types.h>
 #include <goto-programs/destructor.h>
-#include <util/expr_util.h>
-#include <util/message.h>
+#include <util/expr/expr_util.h>
+#include <util/message/message.h>
 
 clang_cpp_adjust::clang_cpp_adjust(contextt &_context)
   : clang_c_adjust(_context)
@@ -40,11 +43,13 @@ void clang_cpp_adjust::gen_implicit_union_copy_move_constructor(symbolt &symbol)
   }
   code_blockt &ctor_body = to_code_block(to_code(value));
   /* https://en.cppreference.com/w/cpp/language/copy_constructor#Implicitly-defined_copy_constructor
-   * > If the implicitly-declared copy constructor is not deleted, it is defined (that is, a function body is generated and compiled)
-   * > by the compiler if odr-used or needed for constant evaluation(since C++11).
-   * > **For union types, the implicitly-defined copy constructor copies the object representation (as by std::memmove).**
-   * We don't call std::memmove here, we should be able to just assign the union.
-   * (The wording is similar for https://en.cppreference.com/w/cpp/language/move_constructor#Implicitly-defined_move_constructor)
+   * > If the implicitly-declared copy constructor is not deleted, it is defined
+   * (that is, a function body is generated and compiled) > by the compiler if
+   * odr-used or needed for constant evaluation(since C++11). > **For union
+   * types, the implicitly-defined copy constructor copies the object
+   * representation (as by std::memmove).** We don't call std::memmove here, we
+   * should be able to just assign the union. (The wording is similar for
+   * https://en.cppreference.com/w/cpp/language/move_constructor#Implicitly-defined_move_constructor)
    */
 
   code_assignt copy_ctor_assign;
@@ -61,7 +66,12 @@ void clang_cpp_adjust::gen_implicit_union_copy_move_constructor(symbolt &symbol)
   adjust_assign(copy_ctor_assign);
   ctor_body.operands().push_back(copy_ctor_assign);
 
-  symbol.set_value(std::move(value));
+  // Resolvable only because clang_c_adjust::adjust() points
+  // migrate_namespace_lookup at the context being adjusted; without that both
+  // operands collapse onto one name (§52).
+  expr2tc value2;
+  migrate_expr(value, value2);
+  symbol.set_value(value2);
 }
 
 void clang_cpp_adjust::adjust_symbol(symbolt &symbol)
@@ -73,8 +83,8 @@ void clang_cpp_adjust::adjust_symbol(symbolt &symbol)
   if (symbol.get_type().is_code())
   {
     typet t = symbol.get_type();
-    finalize_exception_specification(t);
-    symbol.set_type(std::move(t));
+    if (::finalize_exception_specification(ns, t))
+      symbol.set_type(migrate_type(t));
   }
 
   /*
@@ -83,7 +93,7 @@ void clang_cpp_adjust::adjust_symbol(symbolt &symbol)
    * add implicit code to set each virtual pointer of this
    * class to point to the corresponding virtual table.
    */
-  gen_vptr_initializations(symbol);
+  gen_vptr_initializations(context, symbol);
   gen_implicit_union_copy_move_constructor(symbol);
 }
 
@@ -97,18 +107,7 @@ void clang_cpp_adjust::adjust_side_effect(side_effect_exprt &expr)
   }
   else if (statement == "cpp_delete" || statement == "cpp_delete[]")
   {
-    adjust_operands(expr);
-    // adjust side effect node to explicitly call class destructor
-    // e.g. the adjustment here will add the following instruction in GOTO:
-    // FUNCTION_CALL:  ~t2(&(*p))
-    code_function_callt destructor;
-    if (get_destructor(ns, expr.type(), destructor))
-    {
-      exprt new_object("new_object", expr.type());
-
-      destructor.arguments().push_back(address_of_exprt(new_object));
-      expr.set("destructor", destructor);
-    }
+    adjust_cpp_delete(expr);
   }
   else if (statement == "temporary_object")
   {
@@ -132,6 +131,31 @@ void clang_cpp_adjust::adjust_side_effect(side_effect_exprt &expr)
     clang_c_adjust::adjust_side_effect(expr);
 }
 
+void clang_cpp_adjust::adjust_cpp_delete(side_effect_exprt &expr)
+{
+  adjust_operands(expr);
+
+  // adjust side effect node to explicitly call class destructor
+  // e.g. the adjustment here will add the following instruction in GOTO:
+  // FUNCTION_CALL:  ~t2(&(*p))
+  const struct_typet *class_type = resolve_class_type(ns, expr.type());
+  if (class_type == nullptr)
+    return;
+
+  const struct_typet::componentt *dtor =
+    get_destructor_component(ns, *class_type);
+  if (dtor == nullptr)
+    return;
+
+  exprt new_object("new_object", expr.type());
+
+  code_function_callt destructor;
+  destructor.function() =
+    destructor_binding(ns, *class_type, *dtor, new_object);
+  destructor.arguments().push_back(address_of_exprt(new_object));
+  expr.set("destructor", destructor);
+}
+
 void clang_cpp_adjust::adjust_new(exprt &expr)
 {
   if (expr.initializer().is_not_nil())
@@ -145,6 +169,20 @@ void clang_cpp_adjust::adjust_new(exprt &expr)
     exprt new_size = static_cast<const exprt &>(expr.size_irep());
     adjust_expr(new_size);
     expr.size(new_size);
+  }
+
+  if (expr.find("alloc_arguments").is_not_nil())
+  {
+    const code_typet::argumentst &params =
+      to_code_type(
+        static_cast<const exprt &>(expr.find("alloc_function")).type())
+        .arguments();
+    exprt &args = static_cast<exprt &>(expr.add("alloc_arguments"));
+    for (std::size_t i = 0; i < args.operands().size(); ++i)
+    {
+      adjust_expr(args.operands()[i]);
+      gen_typecast(ns, args.operands()[i], params[i + 1].type());
+    }
   }
 
   // Note: the cpp_new allocation size flows via size_irep() (the array count)
@@ -167,22 +205,6 @@ void clang_cpp_adjust::adjust_member(member_exprt &expr)
   {
     adjust_cpp_member(expr);
   }
-}
-
-void clang_cpp_adjust::adjust_cpp_pseudo_destructor_call(exprt &expr)
-{
-  // We have a call to a pseudo destructor.
-  // However, there is nothing to actually call for a pseudo destructor.
-  // Instead, all a pseudo destructor does is to evaluate the base expression.
-  assert(expr.operands().size() == 2);
-
-  exprt &pseudo_destructor = expr.op0();
-  assert(pseudo_destructor.is_not_nil());
-  assert(pseudo_destructor.operands().size() == 1);
-  exprt &destructor_base = pseudo_destructor.op0();
-
-  expr = destructor_base;
-  adjust_expr(expr);
 }
 
 void clang_cpp_adjust::adjust_cpp_member(member_exprt &expr)
@@ -299,7 +321,6 @@ void clang_cpp_adjust::adjust_side_effect_assign(side_effect_exprt &expr)
     // See "RefMemberInit".
     adjust_operands(expr);
     adjust_side_effect_assignment(expr);
-    adjust_expr(rhs);
   }
   else
     clang_c_adjust::adjust_side_effect(expr);
@@ -395,6 +416,12 @@ void clang_cpp_adjust::adjust_side_effect_throw(side_effect_exprt &expr)
   // ctor is called with a struct value where a pointer is expected.
   adjust_expr(expr.op0());
 
+  // [except.throw]/2: the operand undergoes array-to-pointer conversion, so
+  // the exception object is the pointer, not a copy of the array.
+  const typet &op_type = ns.follow(expr.op0().type());
+  if (op_type.is_array() || op_type.id() == "incomplete_array")
+    gen_typecast(ns, expr.op0(), pointer_typet(op_type.subtype()));
+
   const typet &exception_type = expr.op0().type();
 
   std::vector<irep_idt> ids;
@@ -417,92 +444,5 @@ void clang_cpp_adjust::convert_exception_id(
   std::vector<irep_idt> &ids,
   bool is_catch)
 {
-  if (type.id() == "pointer" || type.id() == "array")
-  {
-    if (type.reference())
-    {
-      convert_exception_id(type.subtype(), suffix, ids, is_catch);
-      return;
-    }
-    if (type.subtype().id() == "empty")
-    {
-      irep_idt identifier = "void_ptr";
-      ids.emplace_back(id2string(identifier) + suffix);
-    }
-    else
-    {
-      convert_exception_id(type.subtype(), "_ptr" + suffix, ids, is_catch);
-      return;
-    }
-  }
-  else if (type.id() == "symbol")
-  {
-    irep_idt identifier = type.identifier();
-
-    // Check if base class exists
-    typet t = ns.lookup(identifier)->get_type();
-
-    // only get the base class when throwing
-    if (t.id() == "struct" && !is_catch)
-    {
-      struct_typet struct_type = to_struct_type(t);
-      const exprt &bases =
-        static_cast<const exprt &>(struct_type.find("bases"));
-
-      // Throwing a derived class
-      if (bases.is_not_nil() && bases.get_sub().size())
-      {
-        // record the derived class
-        ids.emplace_back(id2string(identifier).substr(4) + suffix);
-
-        // record all the base classes id
-        for (const auto &i : bases.get_sub())
-        {
-          identifier = i.id();
-          ids.emplace_back(id2string(identifier).substr(4) + suffix);
-        }
-      }
-      else
-        ids.emplace_back(id2string(identifier).substr(4) + suffix);
-    }
-    else
-      ids.emplace_back(id2string(identifier) + suffix);
-  }
-  else if (type.ellipsis())
-  {
-    irep_idt identifier = "ellipsis";
-    ids.emplace_back(id2string(identifier) + suffix);
-  }
-  else if (type.id() == "noexcept")
-  {
-    irep_idt identifier = "noexcept";
-    ids.emplace_back(id2string(identifier) + suffix);
-  }
-
-  // add C++ type
-  std::string cpp_type = type.get("#cpp_type").as_string();
-  if (!cpp_type.empty())
-    ids.emplace_back(cpp_type + suffix);
-
-  // Fallback: an unusual catch parameter type (e.g. a function type, as in the
-  // ill-formed `catch (exception())`) matches none of the cases above and would
-  // leave `ids` empty, which callers such as adjust_catch dereference via
-  // `ids.front()`. Emit the type's own id so the result is never empty; such a
-  // synthetic id simply never matches a real throw, which is the intended
-  // behaviour for a catch clause that cannot name a throwable type.
-  if (ids.empty())
-    ids.emplace_back(id2string(type.id()) + suffix);
-}
-
-void clang_cpp_adjust::adjust_side_effect_function_call(
-  side_effect_expr_function_callt &expr)
-{
-  if (expr.operands().size() == 2 && expr.op0().id() == "cpp-pseudo-destructor")
-  {
-    adjust_cpp_pseudo_destructor_call(expr);
-  }
-  else
-  {
-    clang_c_adjust::adjust_side_effect_function_call(expr);
-  }
+  ::convert_exception_id(ns, type, suffix, ids, is_catch);
 }

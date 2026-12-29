@@ -4,11 +4,21 @@
 #include "iterator"
 #include "tuple"
 #include "utility"
+#include "stdexcept"
 
 #if __cplusplus >= 201703L
 #  define __ESBMC_ARRAY_CONSTEXPR_17 constexpr
 #else
 #  define __ESBMC_ARRAY_CONSTEXPR_17
+#endif
+
+// The relational operators loop, which a C++11 constexpr function body may not
+// do; relaxed constexpr arrived in C++14. The standard only makes these
+// constexpr in C++20 anyway (github #3387).
+#if __cplusplus >= 201402L
+#  define __ESBMC_ARRAY_CONSTEXPR_14 constexpr
+#else
+#  define __ESBMC_ARRAY_CONSTEXPR_14
 #endif
 
 namespace std
@@ -24,6 +34,11 @@ struct array
   typedef const value_type &const_reference;
   typedef value_type *pointer;
   typedef const value_type *const_pointer;
+  /* [array.overview]: iterator and const_iterator are required member types.
+   * begin()/end() already return pointer, and reverse_iterator below is built
+   * on pointer, so these are the matching names generic code asks for. */
+  typedef pointer iterator;
+  typedef const_pointer const_iterator;
   typedef std::reverse_iterator<pointer> reverse_iterator;
   typedef std::reverse_iterator<const_pointer> const_reverse_iterator;
 
@@ -39,14 +54,16 @@ struct array
     return elems[index];
   }
 
+  // [array.overview]: at throws out_of_range; a single return keeps the const
+  // overload a valid C++11 constexpr function.
   __ESBMC_ARRAY_CONSTEXPR_17 reference at(size_type index)
   {
-    return elems[index];
+    return index < N ? elems[index] : (throw std::out_of_range(), elems[0]);
   }
 
   constexpr const_reference at(size_type index) const
   {
-    return elems[index];
+    return index < N ? elems[index] : (throw std::out_of_range(), elems[0]);
   }
 
   constexpr size_type size() const noexcept
@@ -114,37 +131,35 @@ struct array
     return &elems[N];
   }
 
-#  if 0
   reverse_iterator rbegin() noexcept
   {
-    return std::make_reverse_iterator(end());
+    return reverse_iterator(end());
   }
 
   const_reverse_iterator rbegin() const noexcept
   {
-    return std::make_reverse_iterator(end());
+    return const_reverse_iterator(end());
   }
 
   reverse_iterator rend() noexcept
   {
-    return std::make_reverse_iterator(begin());
+    return reverse_iterator(begin());
   }
 
   const_reverse_iterator rend() const noexcept
   {
-    return std::make_reverse_iterator(begin());
+    return const_reverse_iterator(begin());
   }
 
   const_reverse_iterator crbegin() const noexcept
   {
-    return std::make_reverse_iterator(cend());
+    return const_reverse_iterator(cend());
   }
 
   const_reverse_iterator crend() const noexcept
   {
-    return std::make_reverse_iterator(cbegin());
+    return const_reverse_iterator(cbegin());
   }
-#  endif
 
   __ESBMC_ARRAY_CONSTEXPR_17 void fill(const_reference value)
   {
@@ -180,7 +195,8 @@ __ESBMC_ARRAY_CONSTEXPR_17 void swap(array<T, N> &a, array<T, N> &b) noexcept
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator==(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator==(const array<T, N> &a, const array<T, N> &b)
 {
   for (std::size_t i = 0; i < N; ++i)
   {
@@ -191,13 +207,15 @@ constexpr bool operator==(const array<T, N> &a, const array<T, N> &b)
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator!=(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator!=(const array<T, N> &a, const array<T, N> &b)
 {
   return !(a == b);
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator<(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator<(const array<T, N> &a, const array<T, N> &b)
 {
   for (std::size_t i = 0; i < N; ++i)
   {
@@ -210,19 +228,22 @@ constexpr bool operator<(const array<T, N> &a, const array<T, N> &b)
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator<=(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator<=(const array<T, N> &a, const array<T, N> &b)
 {
   return !(b < a);
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator>(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator>(const array<T, N> &a, const array<T, N> &b)
 {
   return b < a;
 }
 
 template <typename T, std::size_t N>
-constexpr bool operator>=(const array<T, N> &a, const array<T, N> &b)
+__ESBMC_ARRAY_CONSTEXPR_14 bool
+operator>=(const array<T, N> &a, const array<T, N> &b)
 {
   return !(a < b);
 }

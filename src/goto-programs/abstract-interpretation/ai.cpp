@@ -3,12 +3,18 @@
 
 #include "ai.h"
 
+#include <algorithm>
 #include <cassert>
+#include <functional>
 #include <memory>
 #include <sstream>
+#include <irep2/irep2_utils.h>
+#include <unordered_set>
 
-#include <util/std_code.h>
-#include <util/std_expr.h>
+#include <util/irep/std_code.h>
+#include <util/irep/std_expr.h>
+#include <util/base/prefix.h>
+#include <string_view>
 
 void ai_baset::output(const goto_functionst &goto_functions, std::ostream &out)
   const
@@ -69,6 +75,264 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
 {
   forall_goto_functions (it, goto_functions)
     initialize(it->second);
+  find_call_cycles(goto_functions);
+  taken.emplace();
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      get_address_taken(i_it->code, *taken);
+      get_address_taken(i_it->guard, *taken);
+    }
+  find_writes(goto_functions);
+}
+
+/* The first argument a body-less call that symex models may write through,
+ * or none: the input functions write past their format, its intrinsics and
+ * builtins anywhere. An intrinsic missing from read_only is assumed to write,
+ * which costs precision, never soundness. */
+std::optional<size_t> first_written_argument(const irep_idt &callee)
+{
+  static const std::unordered_set<std::string_view> read_only = {
+    "c:@F@__ESBMC_memcmp",
+    "c:@F@__ESBMC_memchr",
+    "c:@F@__ESBMC_r_ok",
+    "c:@F@__ESBMC_is_fresh",
+    "c:@F@__ESBMC_get_object_size",
+    "c:@F@__ESBMC_builtin_object_size"};
+  const std::string &id = callee.as_string();
+  if (id == "c:@F@scanf")
+    return 1;
+  if (id == "c:@F@sscanf" || id == "c:@F@fscanf")
+    return 2;
+  if (
+    read_only.count(id) ||
+    !(has_prefix(id, "c:@F@__ESBMC") || has_prefix(id, "c:@F@__builtin")))
+    return std::nullopt;
+  return 0;
+}
+
+/// Adds to @p w what assigning to @p target writes.
+static void add_target(const expr2tc &target, ai_baset::writest &w)
+{
+  if (is_if2t(target))
+  {
+    add_target(to_if2t(target).true_value, w);
+    add_target(to_if2t(target).false_value, w);
+    return;
+  }
+  expr2tc base = target;
+  while (is_member2t(base) || is_typecast2t(base) ||
+         (is_index2t(base) && !is_pointer_type(to_index2t(base).source_value)))
+    base = is_member2t(base)     ? to_member2t(base).source_value
+           : is_typecast2t(base) ? to_typecast2t(base).from
+                                 : to_index2t(base).source_value;
+  if (is_symbol2t(base))
+    w.symbols.insert(to_symbol2t(base).thename);
+  else
+    w.through_pointer = true;
+}
+
+void ai_baset::find_writes(const goto_functionst &goto_functions)
+{
+  function_writes.clear();
+  std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
+  forall_goto_functions (f_it, goto_functions)
+  {
+    writest &w = function_writes[f_it->first];
+    // Symex runs its own model of these whatever their body; the domain
+    // havocs what their arguments point to on the way in.
+    w.through_pointer = first_written_argument(f_it->first).has_value();
+    forall_goto_program_instructions (i_it, f_it->second.body)
+      switch (i_it->type)
+      {
+      case ASSIGN:
+        add_target(to_code_assign2t(i_it->code).target, w);
+        break;
+      case DECL:
+        w.symbols.insert(to_code_decl2t(i_it->code).value);
+        break;
+      case RETURN:
+      {
+        // The domain assigns the return value and havocs the parameters of
+        // the function the instruction names, which inlining keeps.
+        w.symbols.insert(fmt::format("c:{}:ret", i_it->function));
+        const auto f = goto_functions.function_map.find(i_it->function);
+        if (f != goto_functions.function_map.end())
+          for (const irep_idt &name :
+               to_code_type(f->second.type).argument_names)
+            w.symbols.insert(name);
+        break;
+      }
+      case FUNCTION_CALL:
+      {
+        const code_function_call2t &call = to_code_function_call2t(i_it->code);
+        if (!is_nil_expr(call.ret))
+          add_target(call.ret, w);
+        if (!is_symbol2t(call.function))
+        {
+          w.anything = true;
+          break;
+        }
+        const irep_idt &name = to_symbol2t(call.function).thename;
+        callees[f_it->first].push_back(name);
+        // A body-less callee may write what its pointer arguments reach.
+        const auto f = goto_functions.function_map.find(name);
+        if (f == goto_functions.function_map.end() || !f->second.body_available)
+          for (const expr2tc &arg : call.operands)
+            w.through_pointer |= is_pointer_type(arg);
+        break;
+      }
+      case GOTO:
+      case ASSUME:
+      case ASSERT:
+      case SKIP:
+      case LOCATION:
+      case DEAD:
+      case END_FUNCTION:
+      case ATOMIC_BEGIN:
+      case ATOMIC_END:
+      case LOOP_INVARIANT:
+      case NO_INSTRUCTION_TYPE:
+        break;
+      default:
+        w.through_pointer = true;
+      }
+  }
+
+  // A local another function writes by name, as a Python nonlocal does, is
+  // not private to its frame.
+  std::unordered_map<irep_idt, irep_idt, irep_id_hash> writer;
+  std::unordered_set<irep_idt, irep_id_hash> shared;
+  for (const auto &[f, w] : function_writes)
+    for (const irep_idt &symbol : w.symbols)
+    {
+      const auto [it, first] = writer.emplace(symbol, f);
+      if (!first && it->second != f)
+        shared.insert(symbol);
+    }
+  private_locals.clear();
+  forall_goto_functions (f_it, goto_functions)
+  {
+    std::vector<irep_idt> &ids = private_locals[f_it->first];
+    for (const expr2tc &decl : function_locals[f_it->first])
+      ids.push_back(to_code_decl2t(decl).value);
+    if (!is_nil_type(f_it->second.type))
+      for (const irep_idt &name :
+           to_code_type(f_it->second.type).argument_names)
+        ids.push_back(name);
+    std::erase_if(ids, [&](const irep_idt &id) {
+      return taken->count(id) || shared.count(id);
+    });
+  }
+
+  for (bool changed = true; changed;)
+  {
+    changed = false;
+    for (auto &[f, w] : function_writes)
+      for (const irep_idt &g : callees[f])
+      {
+        const auto it = function_writes.find(g);
+        if (g == f || it == function_writes.end())
+          continue;
+        const writest &c = it->second;
+        const size_t size = w.symbols.size();
+        w.symbols.insert(c.symbols.begin(), c.symbols.end());
+        changed |= w.symbols.size() != size ||
+                   (c.through_pointer && !w.through_pointer) ||
+                   (c.anything && !w.anything);
+        w.through_pointer |= c.through_pointer;
+        w.anything |= c.anything;
+      }
+  }
+}
+
+/// Tarjan's strongly connected components over the direct calls; a call
+/// through a function pointer never enters a body here (see
+/// do_function_call_rec), so it cannot close a cycle.
+void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
+{
+  call_site_function.clear();
+  call_cycle.clear();
+  function_locals.clear();
+
+  std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (i_it, f_it->second.body)
+      if (i_it->is_function_call())
+      {
+        call_site_function[&*i_it] = f_it->first;
+        const expr2tc &function = to_code_function_call2t(i_it->code).function;
+        if (is_symbol2t(function))
+          callees[f_it->first].push_back(to_symbol2t(function).thename);
+      }
+
+  struct numbert
+  {
+    unsigned index, lowlink;
+  };
+  std::unordered_map<irep_idt, numbert, irep_id_hash> number;
+  std::vector<irep_idt> stack;
+  std::unordered_set<irep_idt, irep_id_hash> on_stack;
+  unsigned cycles = 0;
+  std::function<void(const irep_idt &)> visit = [&](const irep_idt &f) {
+    const unsigned index = number.size();
+    number[f] = {index, index};
+    stack.push_back(f);
+    on_stack.insert(f);
+    auto calls = callees.find(f);
+    const std::vector<irep_idt> none;
+    const std::vector<irep_idt> &called =
+      calls == callees.end() ? none : calls->second;
+    for (const irep_idt &g : called)
+    {
+      if (!number.count(g))
+      {
+        visit(g);
+        number[f].lowlink = std::min(number[f].lowlink, number[g].lowlink);
+      }
+      else if (on_stack.count(g))
+        number[f].lowlink = std::min(number[f].lowlink, number[g].index);
+    }
+    if (number[f].lowlink != index)
+      return;
+    std::vector<irep_idt> component;
+    do
+    {
+      component.push_back(stack.back());
+      on_stack.erase(stack.back());
+      stack.pop_back();
+    } while (component.back() != f);
+    if (
+      component.size() == 1 &&
+      std::find(called.begin(), called.end(), f) == called.end())
+      return;
+    for (const irep_idt &g : component)
+      call_cycle[g] = cycles;
+    ++cycles;
+  };
+  forall_goto_functions (f_it, goto_functions)
+    if (!number.count(f_it->first))
+      visit(f_it->first);
+
+  forall_goto_functions (f_it, goto_functions)
+  {
+    std::vector<expr2tc> &locals = function_locals[f_it->first];
+    forall_goto_program_instructions (i_it, f_it->second.body)
+      if (i_it->is_decl())
+        locals.push_back(i_it->code);
+  }
+}
+
+const std::vector<expr2tc> *
+ai_baset::reentered_locals(const irep_idt &caller, const irep_idt &callee) const
+{
+  auto caller_cycle = call_cycle.find(caller);
+  auto callee_cycle = call_cycle.find(callee);
+  if (
+    caller_cycle == call_cycle.end() || callee_cycle == call_cycle.end() ||
+    caller_cycle->second != callee_cycle->second)
+    return nullptr;
+  return &function_locals.at(caller);
 }
 
 void ai_baset::finalize()
@@ -125,6 +389,8 @@ bool ai_baset::visit(
 
   goto_programt::const_targetst successors;
   goto_program.get_successors(l, successors);
+  if (continue_past_failed_assertions && l->is_assert() && successors.empty())
+    successors.push_back(std::next(l));
 
   for (const auto &to_l : successors)
   {
@@ -160,6 +426,19 @@ bool ai_baset::visit(
     {
       new_data = true;
       put_in_working_set(working_set, to_l);
+
+      // A recursive call site read the exit state before this change; revisit
+      // it so the new state reaches the code after the call.
+      if (to_l->is_end_function())
+        forall_goto_program_instructions (c, goto_program)
+          if (c->is_function_call())
+          {
+            const expr2tc &callee = to_code_function_call2t(c->code).function;
+            if (
+              is_symbol2t(callee) &&
+              reentered_locals(function_of(c), to_symbol2t(callee).thename))
+              put_in_working_set(working_set, c);
+          }
     }
   }
 
@@ -257,19 +536,19 @@ bool ai_baset::do_function_call_rec(
 
     return do_function_call(l_call, l_return, goto_functions, it, ns);
   }
-  /* As we do not have a points-to analysis, we can't know where a function pointer
-     will point-to. For now we will assume that it always points to a valid place.
-     However we will assume that the function will result the state (as we don't know)
-     what it does. */
+  /* As we do not have a points-to analysis, we can't know where a function
+     pointer will point-to. For now we will assume that it always points to a
+     valid place. However we will assume that the function will result the state
+     (as we don't know) what it does. */
 
   // TODO: We really should have a points-to for the AI.
   get_state(l_return);
   std::unique_ptr<statet> tmp_state(make_temporary_state(get_state(l_call)));
 
-  /* NOTE: Ideally we could let the domains deal with this with a more grained level.
-     For example, a function pointer that has no parameters can only affect global state.
-     However, I do not think its a good idea to optimize for a hacky behavior. Let's first
-     fix the AI. */
+  /* NOTE: Ideally we could let the domains deal with this with a more grained
+     level. For example, a function pointer that has no parameters can only
+     affect global state. However, I do not think its a good idea to optimize
+     for a hacky behavior. Let's first fix the AI. */
   tmp_state->make_entry();
   return merge(*tmp_state, l_call, l_return);
 }

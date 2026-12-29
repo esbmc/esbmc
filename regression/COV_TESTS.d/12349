@@ -1,0 +1,4 @@
+regression/python/github_12349
+regression/python/github_12349_fail
+regression/python/github_12349_slice_fail
+regression/python/github_12349_str_fail

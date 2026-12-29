@@ -1,0 +1,4 @@
+CORE
+cbmc_r_ok_int_pointer.goto
+--binary
+^VERIFICATION SUCCESSFUL$

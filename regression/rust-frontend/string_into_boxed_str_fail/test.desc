@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+assertion failed: bytes\[i\] != b'!'
+^VERIFICATION FAILED$

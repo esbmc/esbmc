@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 12 function .*$
+^  read of an invalid value$
+^VERIFICATION FAILED$

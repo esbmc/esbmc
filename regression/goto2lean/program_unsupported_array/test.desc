@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+^ERROR: goto2lean: unsupported type array$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+attempt to negate with overflow
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^\s+file .*main\.py line 12 column 0$
+^VERIFICATION FAILED$

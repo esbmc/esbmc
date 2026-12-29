@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a pthread_cleanup_pop without a pthread_cleanup_push before it in its function yet, at file .*main\.c line 18 column 3 function popper$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

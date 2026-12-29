@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 5 function .*unchecked_shl::precondition_check
+  unsafe precondition\(s\) violated: u32::unchecked_shl cannot overflow
+^VERIFICATION FAILED$

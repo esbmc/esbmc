@@ -1,0 +1,7 @@
+CORE
+
+--unwind 1 main.py
+^WARNING: broken module-import-failed:
+^VERIFICATION SUCCESSFUL$
+SEED_FILE broken.py f = open("/nonexistent/no_such_file"); f.close()
+SEED_FILE main.py def f(): import broken

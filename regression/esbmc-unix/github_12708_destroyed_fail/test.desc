@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^VERIFICATION FAILED$
+PASSED .*assertion rc == EPERM
+FAILED .*reached

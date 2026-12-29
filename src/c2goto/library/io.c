@@ -5,13 +5,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/types.h>
-
-#ifdef _MSVC
-#  include <BaseTsd.h>
-#  define ssize_t SSIZE_T
-#endif
 
 #ifdef _MINGW
 #  undef feof
@@ -46,7 +43,8 @@ int putchar(int c)
 __ESBMC_HIDE:;
   _Bool error;
   printf("%c", c);
-  return (error ? -1 : c);
+  // C11 7.21.7.3p3: returns the character written, i.e. (unsigned char)c.
+  return (error ? EOF : (unsigned char)c);
 }
 
 int puts(const char *s)
@@ -141,60 +139,86 @@ __ESBMC_HIDE:;
   // Set currently reading state
   __esbmc_currently_reading = 1;
 
-  // (rest of existing fgets implementation...)
-  _Bool early_termination = 0;
   // check for pre-conditions
   __ESBMC_assert(
     stream == stdin || stream != NULL,
     "the pointer to a file object must be a valid argument");
 
-  //do nothing, report error
+  // do nothing, report error
   if (size < 2)
     return NULL;
 
+  // C17 7.21.7.2: read at most size - 1 characters, keeping a newline; on
+  // end-of-file before any character, leave str unchanged and return NULL.
   int i = 0;
-  // add non-deterministic characters to str
-  for (i = 0; i <= (size - 1); i++)
+  while (i < size - 1)
   {
-    // produce non-deterministic character
     int character = getc(stream);
-    // stop if we get a new line character or an EOF
+    if (character == EOF)
+    {
+      if (i == 0)
+        return NULL;
+      break;
+    }
+    str[i++] = character;
     if (character == '\n')
-    {
-      // A newline character makes fgets stop reading,
-      // but it is considered a valid character by the function
-      // and included in the string copied to str
-      str[i] = '\n';
-      early_termination = 1;
       break;
-    }
-    else if (character == EOF)
-    {
-      // we end the loop based on non-determinism
-      early_termination = 1;
-      break;
-    }
-    // this should store the character
-    str[i] = character;
   }
-
-  // has the loop terminated before filling in all positions?
-  // note that the loop can stop at any iteration
-  if (early_termination)
-  {
-    // didn't we reach the total buffer size?
-    if (i < (size - 1))
-    {
-      // append a terminating '\0' to the next position and return
-      str[++i] = '\0';
-      return str;
-    }
-  }
-
-  // append a terminating '\0' to the last position and return
-  str[size - 1] = '\0';
-
+  str[i] = '\0';
   return str;
+}
+
+ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    stream == stdin || stream != NULL,
+    "the pointer to a file object must be a valid argument");
+
+  /* POSIX.1-2008 makes a null lineptr or n a "shall fail" [EINVAL], not
+   * undefined behaviour, so report it where the caller can see it rather than
+   * as a property violation on a portable program. */
+  if (lineptr == NULL || n == NULL)
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
+
+  __esbmc_currently_reading = 1;
+
+  /* Nothing left to read: -1, with *lineptr and *n as they were. POSIX allows
+   * that; glibc and musl allocate before reading instead, so a program that
+   * frees only after a success is correct under either and this model does
+   * not pick one. */
+  if (nondet_bool())
+    return -1;
+
+  /* 1 <= len <= SSIZE_MAX - 1. getline never returns 0, the cast below has to
+   * stay positive, and len + 1 must not wrap at any size_t width -- an
+   * unbounded draw does both on ILP32. */
+  size_t len;
+  __ESBMC_assume(len >= 1 && len <= (((size_t)-1) >> 1) - 1);
+
+  /* Hand back a fresh object rather than writing into the caller's: the bytes
+   * are the stream's, and keeping the old ones would let a second call prove
+   * the line came back unchanged. POSIX has *lineptr malloc-allocated exactly
+   * so getline may replace it. The capacity need only cover the line and its
+   * terminator; pinning it to len + 1 would be more precise than the spec. */
+  size_t cap;
+  __ESBMC_assume(cap >= len + 1);
+  char *buf = malloc(cap);
+  if (buf == NULL)
+  {
+    __esbmc_errno = 12; // ENOMEM
+    return -1;
+  }
+
+  free(*lineptr);
+  *lineptr = buf;
+  *n = cap;
+
+  buf[len] = '\0';
+  return (ssize_t)len;
 }
 
 size_t fread(void *ptr, size_t size, size_t nitems, FILE *stream)
@@ -234,6 +258,8 @@ __ESBMC_HIDE:;
 int fputs(const char *s, FILE *stream)
 {
 __ESBMC_HIDE:;
+  // C17 7.21.7.4p2: s is read up to and including its null character.
+  (void)strlen(s);
   // Clear reading state when writing
   __esbmc_currently_reading = 0;
 
@@ -275,11 +301,11 @@ __ESBMC_HIDE:;
 ssize_t read(int fildes, void *buf, size_t nbyte)
 {
 __ESBMC_HIDE:;
-  // For valid file descriptors, succeed with positive bytes read
+  // A valid read returns 0 at end-of-file or up to nbyte bytes (POSIX read())
   if (fildes >= 0 && buf != NULL && nbyte > 0)
   {
     ssize_t nread = nondet_long();
-    __ESBMC_assume(nread > 0 && nread <= nbyte);
+    __ESBMC_assume(nread >= 0 && (size_t)nread <= nbyte);
 
     size_t i;
     for (i = 0; i < nread; i++)
@@ -344,6 +370,18 @@ __ESBMC_HIDE:;
 size_t fwrite(const void *ptr, size_t size, size_t nitems, FILE *stream)
 {
 __ESBMC_HIDE:;
+  // C17 7.21.8.2p2: all size * nitems bytes are read; accessing the first and
+  // the last one checks the whole range lies within one live object. A
+  // product that overflows cannot fit any object.
+  size_t bytes;
+  if (__builtin_mul_overflow(size, nitems, &bytes))
+    bytes = SIZE_MAX;
+  if (bytes > 0)
+  {
+    const unsigned char *p = ptr;
+    (void)p[0];
+    (void)p[bytes - 1];
+  }
   size_t nwrite;
   __ESBMC_assume(nwrite <= nitems);
   return nwrite;
@@ -352,6 +390,7 @@ __ESBMC_HIDE:;
 int fputs_unlocked(const char *s, FILE *stream)
 {
 __ESBMC_HIDE:;
+  (void)strlen(s);
   // Always set pending data when fputs_unlocked is called with valid parameters
   if (stream != NULL)
   {
@@ -442,6 +481,12 @@ __ESBMC_HIDE:;
 off_t lseek(int fd, off_t offset, int whence)
 {
 __ESBMC_HIDE:;
+  if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END)
+  {
+    __esbmc_errno = 22; // EINVAL - invalid whence
+    return -1;
+  }
+
   // Check if this is a pipe file descriptor
   if (fd == __esbmc_pipe_fds[0] || fd == __esbmc_pipe_fds[1])
   {

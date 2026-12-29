@@ -21,23 +21,37 @@ void __ESBMC_set_thread_internal_data(
   struct __pthread_start_data data);
 
 #define __ESBMC_mutex_lock_field(a) ((a).__lock)
-#define __ESBMC_mutex_count_field(a) ((a).__count)
+#define __ESBMC_mutex_waiters(a) ((a).__count)
 #define __ESBMC_mutex_owner_field(a) ((a).__owner)
+#define __ESBMC_mutex_kind_field(a) ((a).__kind)
+#define __ESBMC_mutex_depth_field(a) ((a).__depth)
+#define __ESBMC_mutexattr_kind(a) ((a).__align)
 #define __ESBMC_cond_lock_field(a) ((a).__lock)
 #define __ESBMC_cond_futex_field(a) ((a).__futex)
 #define __ESBMC_cond_nwaiters_field(a) ((a).__nwaiters)
 #define __ESBMC_rwlock_readers(a) ((a)->__readers)
 #define __ESBMC_rwlock_writer(a) ((a)->__writer)
+#define __ESBMC_rwlock_waiters(a) ((a)->__waiters)
+#define __ESBMC_barrier_count(a) ((a)->__count)
+#define __ESBMC_barrier_arrived(a) ((a)->__arrived)
+#define __ESBMC_barrier_generation(a) ((a)->__generation)
+#define __ESBMC_barrier_waiters(a) ((a)->__waiters)
+#define __ESBMC_spin_lock_field(a) ((a)->__lock)
+#define __ESBMC_spin_waiters(a) ((a)->__waiters)
 
 /* Global tracking data. Should all initialize to 0 / false */
-__attribute__((annotate("__ESBMC_inf_size")))
-_Bool __ESBMC_pthread_thread_running[1];
+__attribute__((
+  annotate("__ESBMC_inf_size"))) _Bool __ESBMC_pthread_thread_running[1];
 
-__attribute__((annotate("__ESBMC_inf_size")))
-_Bool __ESBMC_pthread_thread_ended[1];
+__attribute__((
+  annotate("__ESBMC_inf_size"))) _Bool __ESBMC_pthread_thread_ended[1];
 
-__attribute__((annotate("__ESBMC_inf_size")))
-_Bool __ESBMC_pthread_thread_detach[1];
+__attribute__((
+  annotate("__ESBMC_inf_size"))) _Bool __ESBMC_pthread_thread_detach[1];
+
+/* Threads currently blocked in pthread_join waiting for thread[i] to end. */
+__attribute__((
+  annotate("__ESBMC_inf_size"))) unsigned int __ESBMC_pthread_join_waiters[1];
 
 __attribute__((
   annotate("__ESBMC_inf_size"))) void *__ESBMC_pthread_end_values[1];
@@ -52,17 +66,36 @@ unsigned short int __ESBMC_num_total_threads = 0;
 unsigned short int __ESBMC_num_threads_running = 0;
 unsigned short int __ESBMC_blocked_threads_count = 0;
 
+/* Cancels the blocked-count contributions of every thread waiting on one
+ * object. Waiter counts live in user-owned storage, so an uninitialised lock
+ * can feed an arbitrary value in here; clamping to 0 disables deadlock
+ * detection at this instant rather than for the rest of the run. */
+void __ESBMC_release_blocked_threads(unsigned int waiters)
+{
+__ESBMC_HIDE:;
+  __ESBMC_blocked_threads_count =
+    (waiters >= (unsigned int)__ESBMC_blocked_threads_count)
+      ? 0
+      : (unsigned short int)(__ESBMC_blocked_threads_count - waiters);
+}
+
 /* Per-thread cancellation state. All default to 0:
  *   cancel_requested = false
  *   cancelstate      = PTHREAD_CANCEL_ENABLE  (0)
  *   canceltype       = PTHREAD_CANCEL_DEFERRED (0) */
-__attribute__((annotate("__ESBMC_inf_size")))
-_Bool __ESBMC_pthread_cancel_requested[1];
+__attribute__((
+  annotate("__ESBMC_inf_size"))) _Bool __ESBMC_pthread_cancel_requested[1];
 
 __attribute__((
   annotate("__ESBMC_inf_size"))) int __ESBMC_pthread_cancelstate[1];
 
 __attribute__((annotate("__ESBMC_inf_size"))) int __ESBMC_pthread_canceltype[1];
+
+/* Whether any thread has been cancelled. Symex folds this scalar but not a read
+ * of the arrays above, so without it every cancellation point would explore
+ * pthread_exit. Not static: the scheduler ignores this file's statics, and a
+ * cancellation point depends on pthread_cancel. */
+_Bool __ESBMC_pthread_cancel_used = 0;
 
 pthread_t __ESBMC_get_thread_id(void);
 
@@ -79,67 +112,40 @@ typedef struct
 
 cleanup_entry_t __esbmc_cleanup_stack[1]
   __attribute__((annotate("__ESBMC_inf_size")));
-size_t __esbmc_cleanup_level[1] __attribute__((annotate("__ESBMC_inf_size")));
+/* Thread-local rather than an infinite array indexed by thread id, so that
+ * symex folds it and the handler loop in pthread_exit unrolls exactly. */
+static _Thread_local size_t __esbmc_cleanup_level;
 
 size_t __esbmc_get_cleanup_level(void)
 {
-  pthread_t tid = __ESBMC_get_thread_id();
-  return __esbmc_cleanup_level[tid];
+  return __esbmc_cleanup_level;
 }
 
 void __esbmc_set_cleanup_level(int level)
 {
-  pthread_t tid = __ESBMC_get_thread_id();
-  __esbmc_cleanup_level[tid] = level;
+  __esbmc_cleanup_level = level;
 }
 
-/************************** Infinite Array Implementation **************************/
+/* The pthread_once control whose init_routine this thread is running, or NULL.
+ * Not a cleanup handler: whether pthread_once runs the routine may be symbolic,
+ * and so would be the cleanup level that bounds the loop in pthread_exit. */
+static _Thread_local pthread_once_t *__ESBMC_once_running;
 
-/* These internal functions insert_key_value(), search_key() and delete_key()
- * need to be called in an atomic context. */
+/************************** Infinite Array Implementation
+ * **************************/
 
-typedef struct thread_key
-{
-  pthread_t thread;
-  pthread_key_t key;
-  const void *value;
-} __ESBMC_thread_key;
+/* Thread-specific data: one value per (thread, key), NULL until set, as a
+ * newly created key holds NULL in every thread (#9433). Keys are never
+ * reused, so at most __ESBMC_TSD_KEYS_MAX (glibc's PTHREAD_KEYS_MAX) exist. */
+#define __ESBMC_TSD_KEYS_MAX 1024
 
-__attribute__((annotate(
-  "__ESBMC_inf_size"))) static __ESBMC_thread_key __ESBMC_pthread_thread_key[1];
+__attribute__((
+  annotate("__ESBMC_inf_size"))) static void *__ESBMC_pthread_tsd[1];
 
-static void insert_key_value(pthread_key_t key, const void *value)
-{
-__ESBMC_HIDE:;
-  pthread_t thread = __ESBMC_get_thread_id();
-  __ESBMC_pthread_thread_key[thread].thread = thread;
-  __ESBMC_pthread_thread_key[thread].key = key;
-  __ESBMC_pthread_thread_key[thread].value = value;
-}
-
-static __ESBMC_thread_key *search_key(pthread_key_t key)
+static unsigned long tsd_index(pthread_key_t key)
 {
 __ESBMC_HIDE:;
-  pthread_t thread = __ESBMC_get_thread_id();
-  if (
-    __ESBMC_pthread_thread_key[thread].thread == thread &&
-    __ESBMC_pthread_thread_key[thread].key == key)
-  {
-    return &__ESBMC_pthread_thread_key[thread];
-  }
-  return NULL;
-}
-
-static int delete_key(__ESBMC_thread_key *l)
-{
-__ESBMC_HIDE:;
-  pthread_t thread = __ESBMC_get_thread_id();
-  if (&__ESBMC_pthread_thread_key[thread] == l)
-  {
-    __ESBMC_pthread_thread_key[thread].thread = 0; // Mark as empty
-    return 0;
-  }
-  return -1;
+  return (unsigned long)__ESBMC_get_thread_id() * __ESBMC_TSD_KEYS_MAX + key;
 }
 
 /************************** Thread creation and exit **************************/
@@ -164,27 +170,38 @@ __ESBMC_HIDE:;
   __ESBMC_num_threads_running--;
 }
 
+/* Called inside the thread-exit atomic section, which is released only
+ * around a destructor call: destructors are application code, so other
+ * threads interleave with them (#9434). */
+static _Bool tsd_destructor_pass(void)
+{
+__ESBMC_HIDE:;
+  _Bool called = 0;
+  for (unsigned long i = 0; i < __ESBMC_next_thread_key; ++i)
+  {
+    void (*destructor)(void *) = __ESBMC_thread_key_destructors[i];
+    void *value = __ESBMC_pthread_tsd[tsd_index(i)];
+    if (destructor && value)
+    {
+      __ESBMC_pthread_tsd[tsd_index(i)] = NULL;
+      __ESBMC_atomic_end();
+      destructor(value);
+      __ESBMC_atomic_begin();
+      called = 1;
+    }
+  }
+  return called;
+}
+
 void pthread_exec_key_destructors(void)
 {
 __ESBMC_HIDE:;
-  __ESBMC_atomic_begin();
-  // At thread exit, if a key value has a non-NULL destructor pointer,
-  // and the thread has a non-NULL value associated with that key,
-  // the value of the key is set to NULL, and then the function pointed to
-  // is called with the previously associated value as its sole argument.
-  // The order of destructor calls is unspecified if more than one destructor
-  // exists for a thread when it exits.
-  // source: https://linux.die.net/man/3/pthread_key_create
-  for (unsigned long i = 0; i < __ESBMC_next_thread_key; ++i)
-  {
-    __ESBMC_thread_key *l = search_key(i);
-    if (__ESBMC_thread_key_destructors[i] && l->value)
-    {
-      __ESBMC_thread_key_destructors[i]((void *)l->value);
-      delete_key(l);
-    }
-  }
-  __ESBMC_atomic_end();
+  // POSIX.1-2017 pthread_key_create: clear each non-NULL value, then call its
+  // destructor; repeat while destructors ran, for at most
+  // PTHREAD_DESTRUCTOR_ITERATIONS (4) passes. Unrolled rather than looped so
+  // that an unwind bound never truncates thread exit.
+  if (tsd_destructor_pass() && tsd_destructor_pass() && tsd_destructor_pass())
+    tsd_destructor_pass();
 }
 
 void pthread_trampoline(void)
@@ -203,15 +220,17 @@ __ESBMC_HIDE:;
   void *exit_val = startdata.func(startdata.start_arg);
 
   __ESBMC_atomic_begin();
+  pthread_exec_key_destructors();
   threadid = __ESBMC_get_thread_id();
   __ESBMC_pthread_end_values[threadid] = exit_val;
   __ESBMC_pthread_thread_ended[threadid] = 1;
   __ESBMC_num_threads_running--;
+  __ESBMC_release_blocked_threads(__ESBMC_pthread_join_waiters[threadid]);
+  __ESBMC_pthread_join_waiters[threadid] = 0;
   // A thread terminating during a search for a deadlock means there's no
   // deadlock or it can be found down a different path. Proof left as exercise
   // to the reader.
   __ESBMC_assume(__ESBMC_blocked_threads_count == 0);
-  pthread_exec_key_destructors();
   __ESBMC_terminate_thread();
   __ESBMC_atomic_end(); // Never reached; doesn't matter.
 
@@ -253,17 +272,29 @@ void pthread_exit(void *retval)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
 
-  // Run key destructors first
-  pthread_exec_key_destructors();
+  // POSIX.1-2017 pthread_once: a cancelled init_routine leaves the control as
+  // if pthread_once was never called. Only the innermost call is undone.
+  if (__ESBMC_once_running)
+    *__ESBMC_once_running = PTHREAD_ONCE_INIT;
 
-  // Run cleanup handlers
+  // POSIX.1-2017 pthread_exit: cleanup handlers run before TSD destructors.
+  // They are application code, so the atomic section is released around them
+  // and other threads interleave with them (#9434).
   while (pthread_cleanup_enabled && __esbmc_get_cleanup_level() > 0)
+  {
+    __ESBMC_atomic_end();
     pthread_cleanup_pop(1); // 1 means execute the handler
+    __ESBMC_atomic_begin();
+  }
+
+  pthread_exec_key_destructors();
 
   pthread_t threadid = __ESBMC_get_thread_id();
   __ESBMC_pthread_end_values[threadid] = retval;
   __ESBMC_pthread_thread_ended[threadid] = 1;
   __ESBMC_num_threads_running--;
+  __ESBMC_release_blocked_threads(__ESBMC_pthread_join_waiters[threadid]);
+  __ESBMC_pthread_join_waiters[threadid] = 0;
 
   // A thread terminating during a search for a deadlock means there's no
   // deadlock or it can be found down a different path. Proof left as exercise
@@ -282,15 +313,23 @@ __ESBMC_HIDE:;
   return __ESBMC_get_thread_id();
 }
 
+/** Whether a cancellation point must end the calling thread. Read it in an
+ *  atomic section and call pthread_exit after that section: an open one would
+ *  keep every other thread from running again. */
+_Bool __ESBMC_cancel_pending(void)
+{
+__ESBMC_HIDE:;
+  pthread_t tid = __ESBMC_get_thread_id();
+  return __ESBMC_pthread_cancel_used && __ESBMC_pthread_cancel_requested[tid] &&
+         __ESBMC_pthread_cancelstate[tid] == PTHREAD_CANCEL_ENABLE;
+}
+
 /** Deliver a pending cancellation if cancelstate is PTHREAD_CANCEL_ENABLE. */
 void pthread_testcancel(void)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  pthread_t tid = __ESBMC_get_thread_id();
-  _Bool should_cancel =
-    __ESBMC_pthread_cancel_requested[tid] &&
-    __ESBMC_pthread_cancelstate[tid] == PTHREAD_CANCEL_ENABLE;
+  _Bool should_cancel = __ESBMC_cancel_pending();
   __ESBMC_atomic_end();
   if (should_cancel)
     pthread_exit(PTHREAD_CANCELED);
@@ -302,6 +341,7 @@ int pthread_cancel(pthread_t th)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   __ESBMC_pthread_cancel_requested[(int)th] = 1;
+  __ESBMC_pthread_cancel_used = 1;
   __ESBMC_atomic_end();
   return 0;
 }
@@ -344,6 +384,7 @@ __ESBMC_HIDE:;
   _Bool ended = __ESBMC_pthread_thread_ended[(int)thread];
   if (!ended)
   {
+    __ESBMC_pthread_join_waiters[(int)thread]++;
     __ESBMC_blocked_threads_count++;
     // If there are now no more threads unblocked, croak.
     __ESBMC_assert(
@@ -369,22 +410,79 @@ int pthread_join_noswitch(pthread_t thread, void **retval)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  pthread_t self = __ESBMC_get_thread_id();
-  _Bool cancel = __ESBMC_pthread_cancel_requested[self] &&
-                 __ESBMC_pthread_cancelstate[self] == PTHREAD_CANCEL_ENABLE;
-  if (cancel)
+  _Bool cancel = __ESBMC_cancel_pending();
+  if (!cancel)
   {
-    __ESBMC_pthread_thread_ended[(int)thread] = 1;
-    pthread_exit(PTHREAD_CANCELED);
+    __ESBMC_assume(__ESBMC_pthread_thread_ended[(int)thread]);
+    if (retval)
+      *retval = __ESBMC_pthread_end_values[(int)thread];
   }
-  __ESBMC_assume(__ESBMC_pthread_thread_ended[(int)thread]);
-  if (retval)
-    *retval = __ESBMC_pthread_end_values[(int)thread];
   __ESBMC_atomic_end();
+  if (cancel)
+    pthread_exit(PTHREAD_CANCELED);
   return 0;
 }
 
 /************************* Mutex manipulation routines ************************/
+
+/* Set once a program asks for a mutex kind that has to know who the owner is.
+ * Every access to the owner, depth and kind fields below -- and to the
+ * attribute pointer in pthread_mutex_init -- is short-circuited by this flag,
+ * so a program that never calls pthread_mutexattr_settype keeps the plain
+ * boolean-lock model verbatim. That matters: symex resolves the may-null
+ * attribute pointer whenever pthread_mutex_init reads it, which poisons
+ * MPOR's dependency relation and tripled the interleavings explored on
+ * regression/esbmc-unix/github_6474 (3s -> 25s). */
+static _Bool __ESBMC_mutex_owner_tracking = 0;
+
+int pthread_mutexattr_init(pthread_mutexattr_t *attr)
+{
+__ESBMC_HIDE:;
+  __ESBMC_mutexattr_kind(*attr) = PTHREAD_MUTEX_DEFAULT;
+  return 0;
+}
+
+int pthread_mutexattr_destroy(pthread_mutexattr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int kind)
+{
+__ESBMC_HIDE:;
+  if (
+    kind != PTHREAD_MUTEX_NORMAL && kind != PTHREAD_MUTEX_RECURSIVE &&
+    kind != PTHREAD_MUTEX_ERRORCHECK && kind != PTHREAD_MUTEX_ADAPTIVE_NP)
+    return EINVAL;
+  if (kind == PTHREAD_MUTEX_RECURSIVE || kind == PTHREAD_MUTEX_ERRORCHECK)
+    __ESBMC_mutex_owner_tracking = 1;
+  __ESBMC_mutexattr_kind(*attr) = kind;
+  return 0;
+}
+
+int pthread_mutexattr_gettype(const pthread_mutexattr_t *attr, int *kind)
+{
+__ESBMC_HIDE:;
+  *kind = __ESBMC_mutexattr_kind(*attr);
+  return 0;
+}
+
+/* Reset the state a mutex carries independently of its kind. Shared by
+ * pthread_mutex_init and the lazy PTHREAD_MUTEX_INITIALIZER path, which must
+ * not clobber a kind an earlier pthread_mutex_init recorded. */
+static void __ESBMC_mutex_clear(pthread_mutex_t *mutex)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  __ESBMC_mutex_lock_field(*mutex) = 0;
+  // Re-initialising a contended mutex frees it, so release rather than drop.
+  __ESBMC_release_blocked_threads(__ESBMC_mutex_waiters(*mutex));
+  __ESBMC_mutex_waiters(*mutex) = 0;
+  __ESBMC_mutex_owner_field(*mutex) = 0;
+  __ESBMC_mutex_depth_field(*mutex) = 0;
+  __ESBMC_atomic_end();
+}
 
 int pthread_mutex_init(
   pthread_mutex_t *mutex,
@@ -392,9 +490,11 @@ int pthread_mutex_init(
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  __ESBMC_mutex_lock_field(*mutex) = 0;
-  __ESBMC_mutex_count_field(*mutex) = 0;
-  __ESBMC_mutex_owner_field(*mutex) = 0;
+  __ESBMC_mutex_clear(mutex);
+  int kind = PTHREAD_MUTEX_DEFAULT;
+  if (__ESBMC_mutex_owner_tracking && mutexattr)
+    kind = __ESBMC_mutexattr_kind(*mutexattr);
+  __ESBMC_mutex_kind_field(*mutex) = kind;
   __ESBMC_atomic_end();
   return 0;
 }
@@ -406,76 +506,174 @@ __ESBMC_HIDE:;
   // PTHREAD_MUTEX_INITIALIZER
   __ESBMC_atomic_begin();
   if (__ESBMC_mutex_lock_field(*mutex) == 0)
-    pthread_mutex_init(mutex, NULL);
+    __ESBMC_mutex_clear(mutex);
   __ESBMC_atomic_end();
   return 0;
 }
+
+/* Distinguished __ESBMC_mutex_relock result: the calling thread does not
+ * already hold the mutex, so the caller must take its normal path. */
+#define __ESBMC_MUTEX_NOT_HELD_BY_SELF (-1)
+
+/* Outcome of re-locking a mutex the calling thread already holds: 0 once the
+ * nesting depth has been bumped (PTHREAD_MUTEX_RECURSIVE), EDEADLK for
+ * PTHREAD_MUTEX_ERRORCHECK, and __ESBMC_MUTEX_NOT_HELD_BY_SELF otherwise --
+ * a PTHREAD_MUTEX_NORMAL relock really is a self-deadlock, so the caller
+ * models it as ordinary contention. */
+static int __ESBMC_mutex_relock(pthread_mutex_t *mutex)
+{
+__ESBMC_HIDE:;
+  if (
+    !__ESBMC_mutex_owner_tracking || __ESBMC_mutex_lock_field(*mutex) != 1 ||
+    __ESBMC_mutex_owner_field(*mutex) != (int)__ESBMC_get_thread_id())
+    return __ESBMC_MUTEX_NOT_HELD_BY_SELF;
+
+  int kind = __ESBMC_mutex_kind_field(*mutex);
+  if (kind == PTHREAD_MUTEX_ERRORCHECK)
+    return EDEADLK;
+  if (kind != PTHREAD_MUTEX_RECURSIVE)
+    return __ESBMC_MUTEX_NOT_HELD_BY_SELF;
+
+  __ESBMC_mutex_depth_field(*mutex)++;
+  return 0;
+}
+
+/* Record the acquisition so that a later relock can be attributed. */
+static void __ESBMC_mutex_acquire(pthread_mutex_t *mutex)
+{
+__ESBMC_HIDE:;
+  __ESBMC_mutex_lock_field(*mutex) = 1;
+  if (__ESBMC_mutex_owner_tracking)
+  {
+    __ESBMC_mutex_owner_field(*mutex) = (int)__ESBMC_get_thread_id();
+    __ESBMC_mutex_depth_field(*mutex) = 1;
+  }
+}
+
+/* Drop one nesting level. Returns whether the mutex is now free, in which
+ * case the caller is responsible for waking the threads blocked on it. */
+static _Bool __ESBMC_mutex_release(pthread_mutex_t *mutex)
+{
+__ESBMC_HIDE:;
+  if (__ESBMC_mutex_owner_tracking && __ESBMC_mutex_depth_field(*mutex) > 1)
+  {
+    __ESBMC_mutex_depth_field(*mutex)--;
+    return 0;
+  }
+  __ESBMC_mutex_lock_field(*mutex) = 0;
+  return 1;
+}
+
+/* An errorcheck or recursive mutex reports EPERM when the caller does not own
+ * it, which includes unlocking a mutex nobody holds (POSIX
+ * pthread_mutex_unlock). Using a destroyed mutex is undefined: denying it would
+ * leave a recursive one at -1, where the next lock prunes the path. */
+static _Bool __ESBMC_mutex_unlock_denied(pthread_mutex_t *mutex)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_mutex_owner_tracking &&
+         (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK ||
+          (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_RECURSIVE &&
+           __ESBMC_mutex_lock_field(*mutex) != -1)) &&
+         (__ESBMC_mutex_lock_field(*mutex) != 1 ||
+          __ESBMC_mutex_owner_field(*mutex) != (int)__ESBMC_get_thread_id());
+}
+
+/* The usage check of the unlock variants below. Unlocking a recursive mutex
+ * nobody holds returns EPERM, but is still reported as a likely bug. */
+static _Bool __ESBMC_mutex_unlock_allowed(pthread_mutex_t *mutex, _Bool denied)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_mutex_lock_field(*mutex) ||
+         (denied &&
+          __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK);
+}
+
+/* Every routine below has exactly one __ESBMC_atomic_end on every path: symex
+ * decrements the atomic-nesting counter for an ATOMIC_END instruction without
+ * consulting the path guard, so returning early out of an atomic block tears
+ * that block down for the paths that did not take the early exit. */
 
 int pthread_mutex_lock_noassert(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   pthread_mutex_initializer(mutex);
-  __ESBMC_assume(!__ESBMC_mutex_lock_field(*mutex));
-  __ESBMC_mutex_lock_field(*mutex) = 1;
+  int nested = __ESBMC_mutex_relock(mutex);
+  _Bool held_by_self = (nested != __ESBMC_MUTEX_NOT_HELD_BY_SELF);
+  if (!held_by_self)
+  {
+    __ESBMC_assume(!__ESBMC_mutex_lock_field(*mutex));
+    __ESBMC_mutex_acquire(mutex);
+  }
   __ESBMC_atomic_end();
-  return 0;
+  return held_by_self ? nested : 0;
 }
 
 int pthread_mutex_lock_nocheck(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
-  __ESBMC_atomic_begin();
-  pthread_mutex_initializer(mutex);
-  __ESBMC_assume(!__ESBMC_mutex_lock_field(*mutex));
-  __ESBMC_mutex_lock_field(*mutex) = 1;
-  __ESBMC_atomic_end();
-  return 0;
+  return pthread_mutex_lock_noassert(mutex);
 }
 
 int pthread_mutex_unlock_noassert(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  __ESBMC_mutex_lock_field(*mutex) = 0;
+  _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
+  if (!denied)
+    __ESBMC_mutex_release(mutex);
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
-  return 0;
+  return denied ? EPERM : 0;
 }
 
 int pthread_mutex_unlock_nocheck(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
+  _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
   __ESBMC_assert(
-    __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
-  __ESBMC_mutex_lock_field(*mutex) = 0;
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
+  if (!denied)
+    __ESBMC_mutex_release(mutex);
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
-  return 0;
+  return denied ? EPERM : 0;
 }
 
 int pthread_mutex_lock_check(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
-  _Bool unlocked = 1;
-
   __ESBMC_atomic_begin();
 
   pthread_mutex_initializer(mutex);
 
-  unlocked = (__ESBMC_mutex_lock_field(*mutex) == 0);
+  /* Re-locking a mutex we already own is only a deadlock for the default
+     kind; a recursive mutex nests and an errorcheck one reports EDEADLK. */
+  int nested = __ESBMC_mutex_relock(mutex);
+  _Bool held_by_self = (nested != __ESBMC_MUTEX_NOT_HELD_BY_SELF);
 
-  if (unlocked)
+  _Bool unlocked = held_by_self || (__ESBMC_mutex_lock_field(*mutex) == 0);
+
+  if (!held_by_self)
   {
-    __ESBMC_mutex_lock_field(*mutex) = 1;
-  }
-  else
-  {
-    // Deadlock foo
-    __ESBMC_blocked_threads_count++;
-    // No more threads to run -> croak.
-    __ESBMC_assert(
-      __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
-      "Deadlocked state in pthread_mutex_lock");
+    if (unlocked)
+    {
+      __ESBMC_mutex_acquire(mutex);
+    }
+    else
+    {
+      // Deadlock foo
+      __ESBMC_mutex_waiters(*mutex)++;
+      __ESBMC_blocked_threads_count++;
+      // No more threads to run -> croak.
+      __ESBMC_assert(
+        __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
+        "Deadlocked state in pthread_mutex_lock");
+    }
   }
 
   // Switch away for deadlock detection and so forth...
@@ -484,18 +682,27 @@ __ESBMC_HIDE:;
   // ... but don't allow execution further if it was locked.
   __ESBMC_assume(unlocked);
 
-  return 0;
+  return held_by_self ? nested : 0;
 }
 
 int pthread_mutex_unlock_check(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
+  _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
+
   __ESBMC_assert(
-    __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
-  __ESBMC_mutex_lock_field(*mutex) = 0;
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
+
+  if (!denied && __ESBMC_mutex_release(mutex))
+  {
+    __ESBMC_release_blocked_threads(__ESBMC_mutex_waiters(*mutex));
+    __ESBMC_mutex_waiters(*mutex) = 0;
+  }
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
-  return 0;
+  return denied ? EPERM : 0;
 }
 
 int pthread_mutex_trylock(pthread_mutex_t *mutex)
@@ -503,11 +710,21 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
 
-  int res = EBUSY;
+  /* A mutex the caller already owns nests when recursive; otherwise it is
+     busy -- trylock never reports EDEADLK. */
+  int res = __ESBMC_mutex_relock(mutex);
+  if (res != __ESBMC_MUTEX_NOT_HELD_BY_SELF)
+  {
+    if (res != 0)
+      res = EBUSY;
+    goto PTHREAD_MUTEX_TRYLOCK_END;
+  }
+
+  res = EBUSY;
   if (__ESBMC_mutex_lock_field(*mutex) != 0)
     goto PTHREAD_MUTEX_TRYLOCK_END;
 
-  pthread_mutex_lock(mutex);
+  __ESBMC_mutex_acquire(mutex);
   res = 0;
 
 PTHREAD_MUTEX_TRYLOCK_END:
@@ -523,15 +740,13 @@ int pthread_mutex_destroy_check(pthread_mutex_t *mutex)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   __ESBMC_assert(
-    __ESBMC_mutex_lock_field(*mutex) != 0, "attempt to destroy a locked mutex");
-  // Attempting to destroy a locked mutex results in undefined behavior.
-  __ESBMC_assert(
-    __ESBMC_mutex_lock_field(*mutex) == 1, "attempt to destroy a locked mutex");
-  __ESBMC_assert(
     __ESBMC_mutex_lock_field(*mutex) != -1,
     "attempt to destroy a previously destroyed mutex");
+  // 0 = unlocked, 1 = locked, -1 = destroyed. Destroying a locked mutex is
+  // undefined behaviour; only an initialised, unlocked mutex may be destroyed.
+  __ESBMC_assert(
+    __ESBMC_mutex_lock_field(*mutex) == 0, "attempt to destroy a locked mutex");
 
-  // It shall be safe to destroy an initialized mutex that is unlocked
   __ESBMC_mutex_lock_field(*mutex) = -1;
   __ESBMC_atomic_end();
   return 0;
@@ -542,6 +757,8 @@ int pthread_mutex_destroy(pthread_mutex_t *mutex)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   __ESBMC_mutex_lock_field(*mutex) = -1;
+  __ESBMC_release_blocked_threads(__ESBMC_mutex_waiters(*mutex));
+  __ESBMC_mutex_waiters(*mutex) = 0;
   __ESBMC_atomic_end();
   return 0;
 }
@@ -553,6 +770,9 @@ int pthread_rwlock_destroy(pthread_rwlock_t *lock)
 
 /************************ rwlock mainpulation routines ************************/
 
+/* Lock fields are sync-typed and no switch point, so every acquire yields
+ * (#9680). */
+
 int pthread_rwlock_init(
   pthread_rwlock_t *lock,
   const pthread_rwlockattr_t *attr)
@@ -561,6 +781,8 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   __ESBMC_rwlock_readers(lock) = 0;
   __ESBMC_rwlock_writer(lock) = 0;
+  __ESBMC_release_blocked_threads(__ESBMC_rwlock_waiters(lock));
+  __ESBMC_rwlock_waiters(lock) = 0;
   __ESBMC_atomic_end();
   return 0;
 }
@@ -571,7 +793,36 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   __ESBMC_assume(!__ESBMC_rwlock_writer(lock));
   __ESBMC_rwlock_readers(lock)++;
+  __ESBMC_yield();
   __ESBMC_atomic_end();
+  return 0;
+}
+
+int pthread_rwlock_rdlock_check(pthread_rwlock_t *lock)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+
+  _Bool acquired = !__ESBMC_rwlock_writer(lock);
+
+  if (acquired)
+  {
+    __ESBMC_rwlock_readers(lock)++;
+    __ESBMC_yield();
+  }
+  else
+  {
+    __ESBMC_rwlock_waiters(lock)++;
+    __ESBMC_blocked_threads_count++;
+    __ESBMC_assert(
+      __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
+      "Deadlocked state in pthread_rwlock_rdlock");
+  }
+
+  __ESBMC_atomic_end();
+
+  __ESBMC_assume(acquired);
+
   return 0;
 }
 
@@ -580,30 +831,30 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *lock)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
 
-  if (__ESBMC_rwlock_writer(lock) != 0)
+  int res = EBUSY;
+  if (!__ESBMC_rwlock_writer(lock))
   {
-    __ESBMC_atomic_end();
-    return EBUSY;
-  }
-  else
     __ESBMC_rwlock_readers(lock)++;
+    __ESBMC_yield();
+    res = 0;
+  }
   __ESBMC_atomic_end();
-
-  return 0;
+  return res;
 }
 
 int pthread_rwlock_trywrlock(pthread_rwlock_t *lock)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  if (__ESBMC_rwlock_writer(lock) != 0 || __ESBMC_rwlock_readers(lock) != 0)
+  int res = EBUSY;
+  if (!(__ESBMC_rwlock_writer(lock) || __ESBMC_rwlock_readers(lock)))
   {
-    __ESBMC_atomic_end();
-    return EBUSY;
+    __ESBMC_rwlock_writer(lock) = 1;
+    __ESBMC_yield();
+    res = 0;
   }
-  __ESBMC_rwlock_writer(lock) = 1;
   __ESBMC_atomic_end();
-  return 0;
+  return res;
 }
 
 int pthread_rwlock_unlock(pthread_rwlock_t *lock)
@@ -614,6 +865,16 @@ __ESBMC_HIDE:;
     __ESBMC_rwlock_writer(lock) = 0;
   else if (__ESBMC_rwlock_readers(lock) > 0)
     __ESBMC_rwlock_readers(lock)--;
+
+  /* A reader blocks only behind a writer and a writer excludes readers, so a
+   * fully free lock is exactly when every registered waiter could proceed. */
+  if (!__ESBMC_rwlock_writer(lock) && !__ESBMC_rwlock_readers(lock))
+  {
+    __ESBMC_release_blocked_threads(__ESBMC_rwlock_waiters(lock));
+    __ESBMC_rwlock_waiters(lock) = 0;
+  }
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return 0;
 }
@@ -625,6 +886,275 @@ __ESBMC_HIDE:;
   __ESBMC_assume(
     !(__ESBMC_rwlock_writer(lock) || __ESBMC_rwlock_readers(lock)));
   __ESBMC_rwlock_writer(lock) = 1;
+  __ESBMC_yield();
+  __ESBMC_atomic_end();
+  return 0;
+}
+
+int pthread_rwlock_wrlock_check(pthread_rwlock_t *lock)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+
+  _Bool acquired =
+    !(__ESBMC_rwlock_writer(lock) || __ESBMC_rwlock_readers(lock));
+
+  if (acquired)
+  {
+    __ESBMC_rwlock_writer(lock) = 1;
+    __ESBMC_yield();
+  }
+  else
+  {
+    __ESBMC_rwlock_waiters(lock)++;
+    __ESBMC_blocked_threads_count++;
+    __ESBMC_assert(
+      __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
+      "Deadlocked state in pthread_rwlock_wrlock");
+  }
+
+  __ESBMC_atomic_end();
+
+  __ESBMC_assume(acquired);
+
+  return 0;
+}
+
+// POSIX timed locks: a lock that can be taken at once is taken; otherwise the
+// wait either succeeds before the timeout or fails with ETIMEDOUT.
+int pthread_mutex_timedlock(
+  pthread_mutex_t *__restrict mutex,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_mutex_trylock(mutex) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_mutex_lock(mutex);
+}
+
+int pthread_rwlock_timedrdlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_tryrdlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_rdlock(lock);
+}
+
+int pthread_rwlock_timedwrlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_trywrlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_wrlock(lock);
+}
+
+/************************ barrier mainpulation routines ***********************/
+
+int pthread_barrierattr_init(pthread_barrierattr_t *attr)
+{
+  return 0;
+}
+
+int pthread_barrierattr_destroy(pthread_barrierattr_t *attr)
+{
+  return 0;
+}
+
+int pthread_barrierattr_getpshared(
+  const pthread_barrierattr_t *attr,
+  int *pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = PTHREAD_PROCESS_PRIVATE;
+  return 0;
+}
+
+int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared)
+{
+  return 0;
+}
+
+int pthread_barrier_init(
+  pthread_barrier_t *barrier,
+  const pthread_barrierattr_t *attr,
+  unsigned int count)
+{
+__ESBMC_HIDE:;
+  if (count == 0)
+    return EINVAL;
+
+  __ESBMC_atomic_begin();
+  __ESBMC_barrier_count(barrier) = count;
+  __ESBMC_barrier_arrived(barrier) = 0;
+  __ESBMC_barrier_generation(barrier) = 0;
+  __ESBMC_release_blocked_threads(__ESBMC_barrier_waiters(barrier));
+  __ESBMC_barrier_waiters(barrier) = 0;
+  __ESBMC_atomic_end();
+  return 0;
+}
+
+int pthread_barrier_destroy(pthread_barrier_t *barrier)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  __ESBMC_assert(
+    __ESBMC_barrier_arrived(barrier) == 0,
+    "attempt to destroy a barrier with waiting threads");
+  __ESBMC_barrier_count(barrier) = 0;
+  __ESBMC_atomic_end();
+  return 0;
+}
+
+static int
+__ESBMC_barrier_wait_impl(pthread_barrier_t *barrier, _Bool deadlock_check)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+
+  unsigned int generation = __ESBMC_barrier_generation(barrier);
+  int res = 0;
+
+  __ESBMC_barrier_arrived(barrier)++;
+
+  if (__ESBMC_barrier_arrived(barrier) == __ESBMC_barrier_count(barrier))
+  {
+    // Last to arrive: open the barrier and let this round's waiters through.
+    __ESBMC_barrier_arrived(barrier) = 0;
+    __ESBMC_barrier_generation(barrier)++;
+    __ESBMC_release_blocked_threads(__ESBMC_barrier_waiters(barrier));
+    __ESBMC_barrier_waiters(barrier) = 0;
+    res = PTHREAD_BARRIER_SERIAL_THREAD;
+  }
+  else
+  {
+    // Barrier fields are sync-typed, so no switch point occurs here (#9648).
+    __ESBMC_yield();
+    __ESBMC_barrier_waiters(barrier)++;
+    __ESBMC_blocked_threads_count++;
+    if (deadlock_check)
+      __ESBMC_assert(
+        __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
+        "Deadlocked state in pthread_barrier_wait");
+  }
+
+  __ESBMC_atomic_end();
+
+  // Only schedules in which this thread's round has since completed continue.
+  __ESBMC_assume(__ESBMC_barrier_generation(barrier) != generation);
+
+  return res;
+}
+
+int pthread_barrier_wait(pthread_barrier_t *barrier)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_barrier_wait_impl(barrier, 0);
+}
+
+int pthread_barrier_wait_check(pthread_barrier_t *barrier)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_barrier_wait_impl(barrier, 1);
+}
+
+/*********************** spinlock mainpulation routines ***********************/
+
+int pthread_spin_init(pthread_spinlock_t *lock, int pshared)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  __ESBMC_spin_lock_field(lock) = 0;
+  __ESBMC_release_blocked_threads(__ESBMC_spin_waiters(lock));
+  __ESBMC_spin_waiters(lock) = 0;
+  __ESBMC_atomic_end();
+  return 0;
+}
+
+int pthread_spin_destroy(pthread_spinlock_t *lock)
+{
+  return 0;
+}
+
+static int
+__ESBMC_spin_lock_impl(pthread_spinlock_t *lock, _Bool deadlock_check)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+
+  _Bool acquired = (__ESBMC_spin_lock_field(lock) == 0);
+
+  if (acquired)
+  {
+    __ESBMC_spin_lock_field(lock) = 1;
+  }
+  else
+  {
+    // A spinning thread never yields, so every thread spinning at once is a
+    // deadlock exactly as it is for a blocking mutex.
+    __ESBMC_spin_waiters(lock)++;
+    __ESBMC_blocked_threads_count++;
+    if (deadlock_check)
+      __ESBMC_assert(
+        __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
+        "Deadlocked state in pthread_spin_lock");
+  }
+
+  __ESBMC_atomic_end();
+
+  __ESBMC_assume(acquired);
+
+  return 0;
+}
+
+int pthread_spin_lock(pthread_spinlock_t *lock)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_spin_lock_impl(lock, 0);
+}
+
+int pthread_spin_lock_check(pthread_spinlock_t *lock)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_spin_lock_impl(lock, 1);
+}
+
+int pthread_spin_trylock(pthread_spinlock_t *lock)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+
+  int res = EBUSY;
+  if (__ESBMC_spin_lock_field(lock) == 0)
+  {
+    __ESBMC_spin_lock_field(lock) = 1;
+    res = 0;
+  }
+
+  __ESBMC_atomic_end();
+  return res;
+}
+
+int pthread_spin_unlock(pthread_spinlock_t *lock)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  __ESBMC_assert(
+    __ESBMC_spin_lock_field(lock), "must hold spinlock upon unlock");
+  __ESBMC_spin_lock_field(lock) = 0;
+  __ESBMC_release_blocked_threads(__ESBMC_spin_waiters(lock));
+  __ESBMC_spin_waiters(lock) = 0;
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return 0;
 }
@@ -683,7 +1213,7 @@ __ESBMC_HIDE:;
     _Bool _cancel = __ESBMC_pthread_cancel_requested[_ctid] &&
                     __ESBMC_pthread_cancelstate[_ctid] == PTHREAD_CANCEL_ENABLE;
     if (_cancel)
-      __ESBMC_mutex_lock_field(*mutex) = 0;
+      __ESBMC_mutex_clear(mutex);
     __ESBMC_atomic_end();
     if (_cancel)
       pthread_exit(PTHREAD_CANCELED);
@@ -695,8 +1225,10 @@ __ESBMC_HIDE:;
       __ESBMC_mutex_lock_field(*mutex),
       "caller must hold pthread mutex lock in pthread_cond_wait");
 
-  // Unlock mutex; register us as waiting on condvar; context switch
-  __ESBMC_mutex_lock_field(*mutex) = 0;
+  // Unlock mutex; register us as waiting on condvar; context switch.
+  // The mutex is dropped outright rather than by one nesting level: waiting
+  // on a recursive mutex is undefined behaviour (POSIX pthread_cond_wait).
+  __ESBMC_mutex_clear(mutex);
   __ESBMC_cond_lock_field(*cond) = 1;
 
   // Technically in the gap below, we are blocked. So mark ourselves thus. If
@@ -707,7 +1239,7 @@ __ESBMC_HIDE:;
   if (assrt)
     __ESBMC_assert(
       __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
-      "Deadlocked state in pthread_mutex_lock");
+      "Deadlocked state in pthread_cond_wait");
 
   __ESBMC_atomic_end();
 
@@ -719,18 +1251,18 @@ __ESBMC_HIDE:;
   _Bool signalled = __ESBMC_cond_lock_field(*cond) == 0;
 
   /**
-  * NOTE:
-  *
-  * When using condition variables there is always a boolean predicate
-  * involving shared variables associated with each condition wait that
-  * is true if the thread should proceed.
-  *
-  * Spurious wakeups from the pthread_cond_wait() or pthread_cond_timedwait()
-  * functions may occur. Since the return from pthread_cond_wait() or pthread_cond_timedwait()
-  * does not imply anything about the value of this predicate, the predicate should be re-evaluated
-  * upon such return.
-  *
-  */
+   * NOTE:
+   *
+   * When using condition variables there is always a boolean predicate
+   * involving shared variables associated with each condition wait that
+   * is true if the thread should proceed.
+   *
+   * Spurious wakeups from the pthread_cond_wait() or pthread_cond_timedwait()
+   * functions may occur. Since the return from pthread_cond_wait() or
+   * pthread_cond_timedwait() does not imply anything about the value of this
+   * predicate, the predicate should be re-evaluated upon such return.
+   *
+   */
   _Bool spurious_wakeup = nondet_bool();
   signalled |= spurious_wakeup;
 
@@ -767,6 +1299,20 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+// There is no clock to compare abstime against, so the timeout may come at
+// any time. The mutex is held on return in either case (POSIX
+// pthread_cond_timedwait).
+int pthread_cond_timedwait(
+  pthread_cond_t *__restrict cond,
+  pthread_mutex_t *__restrict mutex,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_cond_wait(cond, mutex);
+}
+
 /************************ key mainpulation routines ***********************/
 
 // The pthread_key_create() function shall create a thread-specific
@@ -779,13 +1325,33 @@ __ESBMC_HIDE:;
   __ESBMC_assert(
     key != NULL,
     "In pthread_key_create, key parameter must be different than NULL.");
-  // the value NULL shall be associated with the new key in all active threads
-  insert_key_value(__ESBMC_next_thread_key, NULL);
-  __ESBMC_thread_key_destructors[__ESBMC_next_thread_key] = destructor;
-  // store the newly created key value at *key
-  *key = __ESBMC_next_thread_key++;
+  int result = EAGAIN;
+  if (__ESBMC_next_thread_key < __ESBMC_TSD_KEYS_MAX)
+  {
+    __ESBMC_thread_key_destructors[__ESBMC_next_thread_key] = destructor;
+    // store the newly created key value at *key
+    *key = __ESBMC_next_thread_key++;
+    result = 0;
+  }
   __ESBMC_atomic_end();
-  return 0;
+  return result;
+}
+
+// POSIX pthread_key_delete: the destructor of a deleted key is no longer called
+// at thread exit. Values already bound stay in place, which is harmless since
+// using a deleted key is undefined.
+int pthread_key_delete(pthread_key_t key)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  int result = EINVAL;
+  if (key < __ESBMC_next_thread_key)
+  {
+    __ESBMC_thread_key_destructors[key] = NULL;
+    result = 0;
+  }
+  __ESBMC_atomic_end();
+  return result;
 }
 
 // The pthread_getspecific() function shall return
@@ -799,13 +1365,8 @@ __ESBMC_HIDE:;
   // If no thread-specific data value is associated with key,
   // then the value NULL shall be returned.
   void *result = NULL;
-  if (key <= __ESBMC_next_thread_key)
-  {
-    // Return the thread-specific data value associated
-    // with the given key.
-    __ESBMC_thread_key *l = search_key(key);
-    result = (l == NULL) ? NULL : (void *)l->value;
-  }
+  if (key < __ESBMC_next_thread_key)
+    result = __ESBMC_pthread_tsd[tsd_index(key)];
   __ESBMC_atomic_end();
   // No errors are returned from pthread_getspecific().
   return result;
@@ -819,11 +1380,10 @@ int pthread_setspecific(pthread_key_t key, const void *value)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  insert_key_value(key, value);
-  // The key value is invalid when value is NULL.
-  int result = (value == NULL) ? EINVAL : 0;
+  __ESBMC_pthread_tsd[tsd_index(key)] = (void *)value;
   __ESBMC_atomic_end();
-  return result;
+  // A NULL value is valid; POSIX's only mandatory error is ENOMEM.
+  return 0;
 }
 
 // The pthread_equal() function compares two thread identifiers.
@@ -839,6 +1399,44 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_end();
   // This function always succeeds.
   return res;
+}
+
+/************************ once routine ***********************/
+
+#define __ESBMC_ONCE_RUNNING 1
+#define __ESBMC_ONCE_DONE 2
+
+// Exactly one caller runs init_routine; every other caller returns only after
+// it has completed (POSIX pthread_once).
+int pthread_once(pthread_once_t *once_control, void (*init_routine)(void))
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  _Bool run = *once_control == PTHREAD_ONCE_INIT;
+  if (run)
+    *once_control = __ESBMC_ONCE_RUNNING;
+  __ESBMC_atomic_end();
+
+  if (run)
+  {
+    pthread_once_t *outer = __ESBMC_once_running;
+    __ESBMC_once_running = once_control;
+    init_routine();
+    __ESBMC_once_running = outer;
+    __ESBMC_atomic_begin();
+    *once_control = __ESBMC_ONCE_DONE;
+    __ESBMC_atomic_end();
+  }
+  else
+  {
+    // Atomic so that --data-races-check --partial-order, which takes an
+    // atomic section's accesses not to race, sees no race on once_control.
+    __ESBMC_atomic_begin();
+    __ESBMC_assume(*once_control == __ESBMC_ONCE_DONE);
+    __ESBMC_atomic_end();
+  }
+
+  return 0;
 }
 
 /************************ detach routine ***********************/
@@ -875,8 +1473,9 @@ __ESBMC_HIDE:;
  * to be called later if pthread_cleanup_pop is invoked with execute != 0.
  *
  * The cleanup handlers are stored in a large symbolic array divided into
- * chunks of size CLEANUP_STACK_CHUNK_SIZE per thread to avoid overlap between threads.
- * 
+ * chunks of size CLEANUP_STACK_CHUNK_SIZE per thread to avoid overlap between
+ * threads.
+ *
  * @param function Pointer to the cleanup function to be called.
  * @param arg      Argument to pass to the cleanup function.
  */
@@ -892,8 +1491,9 @@ void pthread_cleanup_push(void (*function)(void *), void *arg)
   size_t cleanup_level = __esbmc_get_cleanup_level();
 
   // Calculate the index for the cleanup entry in the symbolic infinite array.
-  // Each thread gets a separate chunk of CLEANUP_STACK_CHUNK_SIZE slots to avoid interference.
-  // Within the chunk, cleanup_level indexes the next free slot.
+  // Each thread gets a separate chunk of CLEANUP_STACK_CHUNK_SIZE slots to
+  // avoid interference. Within the chunk, cleanup_level indexes the next free
+  // slot.
   size_t index = tid * CLEANUP_STACK_CHUNK_SIZE + cleanup_level;
 
   // Store the cleanup function pointer and its argument at the calculated index
@@ -905,10 +1505,12 @@ void pthread_cleanup_push(void (*function)(void *), void *arg)
 }
 
 /**
- * Pop a cleanup handler from the current thread's cleanup stack and optionally execute it.
+ * Pop a cleanup handler from the current thread's cleanup stack and optionally
+ * execute it.
  *
  * This function removes the most recently pushed cleanup handler.
- * If execute is non-zero, it calls the cleanup function with the stored argument.
+ * If execute is non-zero, it calls the cleanup function with the stored
+ * argument.
  *
  * @param execute If non-zero, execute the popped cleanup handler.
  */
@@ -934,7 +1536,8 @@ void pthread_cleanup_pop(int execute)
 
   if (execute)
   {
-    // Calculate the index in the infinite symbolic cleanup stack for this thread and level
+    // Calculate the index in the infinite symbolic cleanup stack for this
+    // thread and level
     size_t index = tid * CLEANUP_STACK_CHUNK_SIZE + cleanup_level;
 
     // Retrieve the stored cleanup function and argument
@@ -998,6 +1601,8 @@ __ESBMC_HIDE:;
   pthread_t threadid = __ESBMC_get_thread_id();
   __ESBMC_pthread_thread_ended[threadid] = 1;
   __ESBMC_num_threads_running--;
+  __ESBMC_release_blocked_threads(__ESBMC_pthread_join_waiters[threadid]);
+  __ESBMC_pthread_join_waiters[threadid] = 0;
   // ``pthread_trampoline`` additionally assumes
   // ``__ESBMC_blocked_threads_count == 0`` to prune deadlocked
   // schedules from its own path; we deliberately omit that assume
@@ -1018,6 +1623,9 @@ __ESBMC_HIDE:;
   _Bool ended = __ESBMC_pthread_thread_ended[(int)thread];
   if (!ended)
   {
+    // Register as a waiter so __pyt_terminate can cancel this bump; without
+    // it the counter saturates and every later block looks like a deadlock.
+    __ESBMC_pthread_join_waiters[(int)thread]++;
     __ESBMC_blocked_threads_count++;
     // Deadlock if every running thread is now blocked.
     __ESBMC_assert(
@@ -1054,4 +1662,18 @@ __ESBMC_HIDE:;
   __ESBMC_assert(
     __ESBMC_blocked_threads_count != __ESBMC_num_threads_running,
     "Deadlocked state in threading.Lock.acquire");
+}
+
+/* Drains a threading.Lock's waiter count, called from ``Lock.release`` in
+ * ``models/threading_deadlock.py``. Mirrors what ``pthread_mutex_unlock_check``
+ * does with ``__ESBMC_mutex_waiters``: without it the bumps made by
+ * ``__ESBMC_pylock_block_and_check`` accumulate and a later, unrelated block
+ * reads as a deadlock (#6489). Named ``__pyt_*`` rather than ``__ESBMC_*``
+ * because symex intercepts the latter prefix in ``run_intrinsic`` and would
+ * never run this body.
+ */
+void __pyt_lock_release_waiters(unsigned int waiters)
+{
+__ESBMC_HIDE:;
+  __ESBMC_release_blocked_threads(waiters);
 }

@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 7 function .*
+  assertion failed: v == 0x0203_0405
+^VERIFICATION FAILED$

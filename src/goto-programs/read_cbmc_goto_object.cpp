@@ -1,12 +1,16 @@
 #include <goto-programs/read_cbmc_goto_object.h>
 #include <goto-programs/cbmc_adapter.h>
 #include <goto-programs/goto_functions.h>
+#include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/goto_program_irep.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/migrate.h>
-#include <util/message.h>
-#include <util/symbol.h>
+#include <irep2/irep2_utils.h>
+#include <util/lang/c_types.h>
+#include <util/config/config.h>
+#include <util/irep/migrate.h>
+#include <util/message/message.h>
+#include <util/irep/std_expr.h>
+#include <util/symtab/symbol.h>
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -49,10 +53,17 @@ unsigned cbmc_irep_readert::read_word()
     }
 
     if ((byte & 0x80) == 0)
-      break;
+      return static_cast<unsigned>(res);
   }
 
-  return static_cast<unsigned>(res);
+  // Falling out of the loop means the stream ended mid-varint: `in.get()` past
+  // EOF yields 0xff, whose continuation bit keeps the loop going until the
+  // stream goes bad. Returning the partial value silently produced ireps with
+  // no id, which migrate_expr then abort()ed on ("migrate expr failed") --
+  // reachable from any truncated goto-binary.
+  log_error("CBMC goto-binary: truncated varint (end of input)");
+  failed_ = true;
+  return 0;
 }
 
 std::string cbmc_irep_readert::read_string()
@@ -308,6 +319,162 @@ bool parse_cbmc_goto(
   return false;
 }
 
+// Constrain each object's base address to its ABI alignment. CBMC gives every
+// object a highly-aligned base (empirically ≥ any scalar's natural alignment),
+// but ESBMC only constrains objects whose type already carries an "alignment"
+// attribute -- the frontend padding pass sets it on aggregates, but a plain
+// `int x;` is left unconstrained. A cast such as `(uintptr_t)&x % 4 == 0` is
+// then satisfiable-false and ESBMC reports a spurious misalignment (roadmap
+// §4.3 / the corpus `NonNull::as_ref` mismatch). Setting the attribute the SMT
+// layer already honours (smt_memspace.cpp asserts base % alignment == 0) closes
+// that gap. max_alignment (the alignment of max_align_t) is >= the natural
+// alignment of every scalar type, so it satisfies every real alignment check
+// while matching CBMC's over-aligned bases; it is a power of two, so the base
+// is trivially placeable (no UNSAT). Scoped to the CBMC --binary reader, so
+// native frontends are unaffected. An existing (frontend/CBMC) alignment is
+// kept as-is.
+static void set_object_alignment(symbolt &symbol)
+{
+  if (symbol.is_type || symbol.get_type().is_code())
+    return;
+  typet type = symbol.get_type();
+  if (type.id().empty() || type.id() == "empty")
+    return;
+  if (type.find("alignment").is_not_nil())
+    return;
+  const BigInt align(config.ansi_c.max_alignment());
+  type.set("alignment", constant_exprt(align, size_type()));
+  symbol.set_type(std::move(type));
+}
+
+// lift_call_expressions evaluates a call ahead of the LOOP_INVARIANT marker,
+// which is faithful only where every evaluation of the invariant reaches it:
+// not past the first operand of a short-circuit operator, nor under a binder.
+// Kani lowers each loop invariant to such a call of a generated closure
+// (#11051).
+static bool
+has_unliftable_side_effect(const expr2tc &expr, bool conditional = false)
+{
+  if (is_nil_expr(expr))
+    return false;
+  if (is_sideeffect2t(expr))
+  {
+    if (
+      conditional ||
+      to_sideeffect2t(expr).kind != sideeffect2t::allockind::function_call)
+      return true;
+  }
+  else if (is_sideeffect_assign2t(expr))
+    return true;
+
+  if (is_forall2t(expr) || is_exists2t(expr))
+    conditional = true;
+  const bool short_circuit =
+    is_and2t(expr) || is_or2t(expr) || is_implies2t(expr) || is_if2t(expr);
+  bool found = false;
+  unsigned idx = 0;
+  expr->foreach_operand([&](const expr2tc &op) {
+    found = found || has_unliftable_side_effect(
+                       op, conditional || (short_circuit && idx > 0));
+    ++idx;
+  });
+  return found;
+}
+
+// The adapter lifts a back edge's #spec_loop_invariant to "loop_invariant": a
+// clause list from goto-cc, or one boolean expression. False when a clause
+// cannot be expressed; dropping the invariant is then sound.
+static bool build_invariant_marker(
+  const irept &invariant,
+  goto_programt::instructiont &marker)
+{
+  const bool is_clause_list = invariant.find("type").is_nil();
+  for (const irept &clause :
+       is_clause_list ? invariant.get_sub() : irept::subt{invariant})
+  {
+    expr2tc clause2;
+    try
+    {
+      migrate_expr(static_cast<const exprt &>(clause), clause2);
+    }
+    catch (const std::string &e)
+    {
+      log_warning("CBMC goto-binary: ignoring a loop invariant: {}", e);
+      return false;
+    }
+    if (has_unliftable_side_effect(clause2))
+    {
+      log_warning(
+        "CBMC goto-binary: ignoring a loop invariant with a side effect");
+      return false;
+    }
+    marker.add_loop_invariant(clause2);
+  }
+  return true;
+}
+
+// A target that cannot be migrated drops the clause, which only disables the
+// frame rule.
+static void
+build_assigns_targets(const irept &assigns, goto_programt::instructiont &marker)
+{
+  std::list<expr2tc> targets;
+  for (const irept &target : assigns.get_sub())
+  {
+    expr2tc target2;
+    try
+    {
+      migrate_expr(static_cast<const exprt &>(target), target2);
+    }
+    catch (const std::string &e)
+    {
+      log_warning("CBMC goto-binary: ignoring a loop assigns clause: {}", e);
+      return;
+    }
+    if (has_unliftable_side_effect(target2))
+    {
+      log_warning(
+        "CBMC goto-binary: ignoring a loop assigns clause with a side effect");
+      return;
+    }
+    targets.push_back(target2);
+  }
+  for (const expr2tc &target : targets)
+    marker.add_loop_assigns_target(target);
+}
+
+// Place each invariant as a LOOP_INVARIANT immediately before its loop head,
+// where goto_loop_invariant looks for the marker __ESBMC_loop_invariant
+// produces. Back edges keep targeting the head; a jump into the loop from
+// before it is moved onto the marker, or it would skip the base case check.
+static void add_loop_invariants(const irept &function_irep, goto_programt &body)
+{
+  auto ins = body.instructions.begin();
+  for (const irept &ins_irep : function_irep.get_sub())
+  {
+    const irept &invariant = ins_irep.find("loop_invariant");
+    goto_programt::instructiont marker(LOOP_INVARIANT);
+    if (
+      invariant.is_not_nil() && ins->is_backwards_goto() &&
+      build_invariant_marker(invariant, marker))
+    {
+      build_assigns_targets(ins_irep.find("loop_assigns"), marker);
+      const goto_programt::targett head = ins->targets.front();
+      marker.location = head->location;
+      marker.invariant_owner =
+        goto_programt::instructiont::invariant_ownert::cbmc_contract;
+      marker.function = head->function;
+      const goto_programt::targett placed =
+        body.instructions.insert(head, std::move(marker));
+      for (auto &from : body.instructions)
+        if (from.location_number < head->location_number)
+          std::replace(from.targets.begin(), from.targets.end(), head, placed);
+    }
+    ++ins;
+  }
+  body.update();
+}
+
 bool read_cbmc_goto_object(
   std::istream &in,
   const std::string &filename,
@@ -337,6 +504,7 @@ bool read_cbmc_goto_object(
         migrate_symbol_type(symbol);
     }
 
+    set_object_alignment(symbol);
     context.add(symbol);
   }
 
@@ -360,8 +528,8 @@ bool read_cbmc_goto_object(
     rounding_mode.static_lifetime = true;
     rounding_mode.file_local = false;
     rounding_mode.is_extern = false;
-    rounding_mode.set_type(int_type());
-    rounding_mode.set_value(gen_zero(int_type()));
+    rounding_mode.set_type(int_type2());
+    rounding_mode.set_value(gen_zero(int_type2()));
     context.add(rounding_mode);
   }
 
@@ -376,6 +544,7 @@ bool read_cbmc_goto_object(
       goto_functions.function_map.emplace(fname, goto_functiont());
     goto_functiont &f = goto_functions.function_map.at(fname);
     convert(named.second, f.body);
+    add_loop_invariants(named.second, f.body);
     f.body_available = f.body.instructions.size() > 0;
   }
 

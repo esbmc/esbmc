@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+removal index \(is \{\}\) should be < len \(is \{\}\)
+^VERIFICATION FAILED$

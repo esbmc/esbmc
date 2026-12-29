@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 4
+^VERIFICATION FAILED$
+^  FAILED +\[global\.assertion\.\d+\] +line 7 +assertion 

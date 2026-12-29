@@ -1,0 +1,4 @@
+regression/esbmc-solidity/github_13065
+regression/esbmc-solidity/github_13065_bound
+regression/esbmc-solidity/github_13065_fail
+regression/esbmc-solidity/github_13065_bound_fail

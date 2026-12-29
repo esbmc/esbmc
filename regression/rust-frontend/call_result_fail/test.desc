@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: second\(x, y\) == x
+^VERIFICATION FAILED$

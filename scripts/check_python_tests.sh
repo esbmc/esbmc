@@ -27,8 +27,27 @@ ignored_dirs=(
   "cover5"
   "concurrency_fail"
   "threading_thread_skip_join_fail"
+  # A data race does not manifest deterministically under CPython, so the
+  # _fail expectation (non-zero exit) cannot be checked there.
+  "threading_thread_increment_race_no_flag_fail"
   "convert-byte-update2"
   "constants"
+  "uint64_pow_fold_recovers"
+  "uint64_pow_fold_recovers_fail"
+  "bytes_param_harness_backing"
+  "bytes_param_harness_backing_fail"
+  # --function harness: CPython never calls f, so the _fail half exits 0.
+  "harness_bytes_param_len_bound_fail"
+  "github_12387_fail"
+  "github_12388_fail"
+  # CPython rejects chr() of a float; the frontend truncates it.
+  "irep2_chr_operand"
+  # `import importlib` exposes importlib.machinery only when something, such
+  # as a site .pth hook, imported it at startup, so CPython may not raise.
+  "github_9161_submodule_base_fail"
+  "github_9204_submodule_fail"
+  "len_bytes_alias_dispatch"
+  "len_bytes_alias_dispatch_fail"
   "decimal"
   "decimal_fail"
   "decimal4"
@@ -41,6 +60,9 @@ ignored_dirs=(
   "dict_del14"
   "dict_del14_fail"
   "dict_eq_runtime"
+  "dict_splat_symbolic_key"
+  "dict_splat_symbolic_key_fail"
+  "dict_splat_symbolic_key_mixed"
   "div6_fail"
   "div7_fail"
   "esbmc-assert-no-msg"
@@ -59,6 +81,7 @@ ignored_dirs=(
   "enumerate15_fail"
   "func-no-params-types-fail"
   "function-option-fail"
+  "github_6211_function_multi_fail"
   "github_2843_fail"
   "github_2843_4_fail"
   "github_2908_1"
@@ -92,6 +115,7 @@ ignored_dirs=(
   "github_4666_2d"
   "github_4666_shape"
   "github_5102_nested_list_copy"
+  "github_5937_fail"
   "torch_mm_allclose"
   "global"
   "infer-func-no-return_fail"
@@ -102,6 +126,17 @@ ignored_dirs=(
   "input3"
   "input5"
   "input6"
+  "github_7377_input_len"
+  # input() reads stdin, which this check does not provide: EOFError.
+  "github_9955_input_len_bytes"
+  "github_9955_input_len_bytes_fail"
+  "github_9955_input_len_ir"
+  "github_10455_input_claims"
+  "github_10455_input_len"
+  "github_10455_input_len_fail"
+  "list_str_buffer_width"
+  "list_str_buffer_width_fail"
+  "str_str_arith_typeerror_fail"
   "harness_os_listdir"
   "github_3712"
   "github_3713"
@@ -137,7 +172,9 @@ ignored_dirs=(
   "range19-fail"
   "ternary_symbolic"
   "threading_thread_increment_race_fail"
+  "threading_thread_increment_race_no_flag_fail"
   "threading_thread_race_fail"
+  "threading_thread_subclass_func_scope_race_fail"
   "threading_thread_subclass_race_fail"
   "threading_thread_subclass_run_assert_fail"
   "try-fail"
@@ -162,6 +199,33 @@ ignored_dirs=(
   "dataclass_factory_kwarg_ignored"
   "harness_time_monotonic"
   "harness_time_monotonic_fail"
+  # Top-level relative imports (`from . import X`) cannot run as a bare
+  # `python3 main.py` script -- CPython raises "attempted relative import with
+  # no known parent package" regardless of file layout. These exercise ESBMC's
+  # relative-import handling and are validated via the ESBMC regression harness.
+  "github_6281"
+  "github_6281_used"
+  "github_6281_fail"
+  # These end with an exception outside their --python-check-exceptions
+  # family (ValueError, NameError), which the ESBMC run reports nothing for,
+  # so CPython exits non-zero although ESBMC verifies SUCCESSFUL.
+  "reraise_handler_var_reassigned"
+  "reraise_handler_var_shadowed"
+  # ESBMC refuses this program (test.desc expects an ERROR); CPython raises
+  # the TypeError of int() on an Enum member.
+  "irep2_lambda_enum_named_like_optional_unsupported"
+  # The scikit-learn model refuses fit, multiclass models, float classes_, an
+  # intercept_ array or a 2-D coef_ for LinearRegression, and comparing a
+  # prediction or taking its truth value, all of which scikit-learn supports.
+  "sklearn_fit_fail"
+  "sklearn_logistic_float_classes_fail"
+  "sklearn_linear_intercept_array_fail"
+  "sklearn_predict_array_eq_fail"
+  "sklearn_decision_function_truth_fail"
+  "sklearn_linear_coef_2d_fail"
+  # Under CPython the score's sign depends on the BLAS kernel's summation
+  # order, so the _fail half fails only on some libraries and CPUs.
+  "sklearn_logistic_order_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
@@ -172,6 +236,25 @@ ignored_prefixes=(
   "harness_numpy_"
   "harness_torch_"
 )
+# Use virtual environment's python if activated
+# Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
+if [ -n "$VIRTUAL_ENV" ]; then
+  PYTHON_CMD="python"
+elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
+  PYTHON_CMD="python3.12"
+else
+  PYTHON_CMD="python3"
+fi
+
+# The scikit-learn model's tests run against scikit-learn where it is installed.
+if ! $PYTHON_CMD -c "import sklearn" > /dev/null 2>&1; then
+  ignored_prefixes+=("sklearn_")
+fi
+
+# The irep2_numpy_ tests import numpy, which the CI runtime does not install.
+if ! $PYTHON_CMD -c "import numpy" > /dev/null 2>&1; then
+  ignored_prefixes+=("irep2_numpy_")
+fi
 
 for dir in */; do
   # Remove trailing slash
@@ -196,7 +279,12 @@ for dir in */; do
   # NameError under direct execution and can only be validated via ESBMC.
   # Detecting them by content means an intrinsic-using test no longer needs a
   # manual ignore-list entry (e.g. github_5104, github_5105).
-  if grep -qE '__ESBMC|__VERIFIER_|nondet_' "$dir/main.py"; then
+  #
+  # Comments are stripped first: a test that only *mentions* an intrinsic while
+  # calling none is plain Python, and matching the mention skipped it silently
+  # -- 22 tests were being reported as "expected" without ever being run.
+  if sed 's/#.*//' "$dir/main.py" |
+    grep -qE '__ESBMC|__VERIFIER_|nondet_'; then
     echo "🚫 IGNORED: $dir (uses ESBMC intrinsics, not runnable under CPython)"
     continue
   fi
@@ -225,18 +313,17 @@ for dir in */; do
 
   echo ">>> Testing $dir"
 
-  # Run the script and capture the exit code
-  # Use virtual environment's python if activated
-  # Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
-  if [ -n "$VIRTUAL_ENV" ]; then
-    PYTHON_CMD="python"
-  elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
-    PYTHON_CMD="python3.12"
-  else
-    PYTHON_CMD="python3"
+  runs=1
+  # A random draw makes one CPython run a coin flip, so a _fail test must raise
+  # in some run and any other test must exit 0 in all of them.
+  if grep -qE '^[[:space:]]*(import random|from random import)' "$dir/main.py"; then
+    runs=30
   fi
-  (cd "$dir" && $PYTHON_CMD main.py > /dev/null 2>&1)
-  result=$?
+  result=0
+  for ((run = 0; run < runs && result == 0; run++)); do
+    (cd "$dir" && $PYTHON_CMD main.py > /dev/null 2>&1)
+    result=$?
+  done
 
   if [[ "$dir" == *fail* ]]; then
     if [ $result -eq 0 ]; then

@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--loop-invariant-check --unwind 5
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +18 +loop invariant inductive step$
+^VERIFICATION FAILED$

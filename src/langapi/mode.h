@@ -16,6 +16,7 @@ enum class language_idt : int
   JIMPLE,
   PYTHON,
   LD,
+  RUST,
 };
 
 const char *language_name(language_idt id);
@@ -43,45 +44,20 @@ languaget *new_cpp_language();
 languaget *new_solidity_language();
 languaget *new_python_language();
 languaget *new_ld_language();
+languaget *new_rust_language();
 
 // List of language entries, one can put in the mode table:
-#define LANGAPI_MODE_CLANG_C                                                   \
-  {                                                                            \
-    language_idt::C, &new_clang_c_language                                     \
-  }
-#define LANGAPI_MODE_CLANG_CPP                                                 \
-  {                                                                            \
-    language_idt::CPP, &new_clang_cpp_language                                 \
-  }
-#define LANGAPI_MODE_SOLAST                                                    \
-  {                                                                            \
-    language_idt::SOLIDITY, &new_solidity_language                             \
-  }
-#define LANGAPI_MODE_C                                                         \
-  {                                                                            \
-    language_idt::C, &new_ansi_c_language                                      \
-  }
-#define LANGAPI_MODE_CPP                                                       \
-  {                                                                            \
-    language_idt::CPP, &new_cpp_language                                       \
-  }
-#define LANGAPI_MODE_JIMPLE                                                    \
-  {                                                                            \
-    language_idt::JIMPLE, &new_jimple_language                                 \
-  }
-#define LANGAPI_MODE_PYTHON                                                    \
-  {                                                                            \
-    language_idt::PYTHON, &new_python_language                                 \
-  }
-#define LANGAPI_MODE_LD                                                        \
-  {                                                                            \
-    language_idt::LD, &new_ld_language                                         \
-  }
+#define LANGAPI_MODE_CLANG_C {language_idt::C, &new_clang_c_language}
+#define LANGAPI_MODE_CLANG_CPP {language_idt::CPP, &new_clang_cpp_language}
+#define LANGAPI_MODE_SOLAST {language_idt::SOLIDITY, &new_solidity_language}
+#define LANGAPI_MODE_C {language_idt::C, &new_ansi_c_language}
+#define LANGAPI_MODE_CPP {language_idt::CPP, &new_cpp_language}
+#define LANGAPI_MODE_JIMPLE {language_idt::JIMPLE, &new_jimple_language}
+#define LANGAPI_MODE_PYTHON {language_idt::PYTHON, &new_python_language}
+#define LANGAPI_MODE_LD {language_idt::LD, &new_ld_language}
+#define LANGAPI_MODE_RUST {language_idt::RUST, &new_rust_language}
 
-#define LANGAPI_MODE_END                                                       \
-  {                                                                            \
-    language_idt::NONE, NULL                                                   \
-  }
+#define LANGAPI_MODE_END {language_idt::NONE, NULL}
 
 std::unique_ptr<languaget> new_language(language_idt lang);
 

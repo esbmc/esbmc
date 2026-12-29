@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 70
+^VERIFICATION FAILED$
+dereference of an invalidated unordered_set iterator

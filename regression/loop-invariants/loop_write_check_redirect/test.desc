@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --loop-write-check
+^\s+UNKNOWN\s+\[main\.assertion\.4\]\s+line\s+11\s+loop write containment
+^VERIFICATION UNKNOWN$

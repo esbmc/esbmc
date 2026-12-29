@@ -14,10 +14,15 @@ Module: Unit tests for symbolt -- specifically the legacy / IREP2
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_type.h>
 #include <irep2/irep2_utils.h>
-#include <util/arith_tools.h>
-#include <util/migrate.h>
-#include <util/std_code.h>
-#include <util/symbol.h>
+#include <util/arith/arith_tools.h>
+#include <util/base/threads.h>
+#include <util/irep/migrate.h>
+#include <util/irep/std_code.h>
+#include <util/symtab/symbol.h>
+
+#include <barrier>
+#include <thread>
+#include <vector>
 
 SCENARIO(
   "Constructed symbol validity checks",
@@ -34,7 +39,7 @@ SCENARIO(
 
     THEN("Symbol should be well formed")
     {
-      //REQUIRE(symbol.is_well_formed());
+      // REQUIRE(symbol.is_well_formed());
     }
   }
 }
@@ -42,15 +47,15 @@ SCENARIO(
 // ---------------------------------------------------------------------------
 // is_code discriminator parity (B2 S5a precondition).
 //
-// The symbol-table source-of-truth flip (docs/irep2-migration.md, B2 §S5a)
-// turns `symbolt::type` into IREP2 storage and derives the legacy `typet`
+// The symbol-table source-of-truth flip (docs/roadmap/irep2-migration.md, B2
+// §S5a) turns `symbolt::type` into IREP2 storage and derives the legacy `typet`
 // lazily. Pipeline code discriminates function symbols from data symbols by
 // querying `is_code` on the type: today via `sym.get_type().is_code()` (legacy
 // irept walk), tomorrow via `is_code_type(sym.get_type2())` (IREP2 type-id
 // check). These tests pin the property that *both queries always agree*, on
 // every write path that S5a will reshape.
 //
-// The hazard documented in docs/irep2-migration.md is the
+// The hazard documented in docs/roadmap/irep2-migration.md is the
 // dual-role / static-lifetime case: a function symbol and a same-named
 // static_lifetime global have different `is_code` answers despite sharing
 // `base_name`. Both forms of the discriminator must distinguish them.
@@ -224,7 +229,8 @@ TEST_CASE(
 }
 
 // ---------------------------------------------------------------------------
-// Pre-V2 value-side parity (B2 V-track, docs/irep2-migration.md §V-track).
+// Pre-V2 value-side parity (B2 V-track, docs/roadmap/irep2-migration.md
+// §V-track).
 //
 // V2 will mirror S5a on the value side: `expr2tc value_` becomes the dominant
 // representation, the legacy `exprt` is derived lazily via migrate_expr_back
@@ -401,4 +407,105 @@ TEST_CASE(
   REQUIRE_FALSE(is_block(a.get_value2()));
   REQUIRE(b.get_value().is_code());
   REQUIRE(is_block(b.get_value2()));
+}
+
+namespace
+{
+// Runs `getter` on a fresh symbol from several threads released together, the
+// way --parallel-solving's solver threads read the shared symbol table.
+template <typename Setup, typename Getter>
+void read_concurrently(Setup setup, Getter getter)
+{
+  constexpr int threads = 8;
+  symbolt reference;
+  setup(reference);
+  const auto expected = getter(reference);
+
+  for (int round = 0; round < 200; ++round)
+  {
+    symbolt sym;
+    setup(sym);
+
+    std::vector<std::decay_t<decltype(expected)>> seen(threads);
+    std::barrier start(threads);
+    threads_scope scope;
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+      pool.emplace_back([&, t] {
+        start.arrive_and_wait();
+        seen[t] = getter(sym);
+      });
+    for (auto &t : pool)
+      t.join();
+
+    for (const auto &r : seen)
+      REQUIRE(r == expected);
+  }
+}
+
+typet make_legacy_struct_type()
+{
+  struct_typet st;
+  for (int i = 0; i < 16; ++i)
+    st.components().emplace_back(
+      "S::f" + std::to_string(i), "f" + std::to_string(i), int_type());
+  return st;
+}
+} // namespace
+
+TEST_CASE(
+  "symbolt: concurrent first reads of the lazy caches agree (#8565)",
+  "[core][utils][symbol]")
+{
+  read_concurrently(
+    [](symbolt &s) { s.set_type(make_legacy_struct_type()); },
+    [](const symbolt &s) -> const type2tc & { return s.get_type2(); });
+  read_concurrently(
+    [](symbolt &s) { s.set_type(migrate_type(make_legacy_struct_type())); },
+    [](const symbolt &s) -> const typet & { return s.get_type(); });
+  read_concurrently(
+    [](symbolt &s) { s.set_value(from_integer(7, int_type())); },
+    [](const symbolt &s) -> const expr2tc & { return s.get_value2(); });
+  read_concurrently(
+    [](symbolt &s) { s.set_value(gen_ulong(7)); },
+    [](const symbolt &s) -> const exprt & { return s.get_value(); });
+}
+
+TEST_CASE(
+  "symbolt: Python annotation types survive the on-disk form",
+  "[core][utils][symbol]")
+{
+  symbol_typet class_type("tag-A");
+  struct_typet by_value = to_struct_type(make_legacy_struct_type());
+  by_value.tag("tag-tuple_int");
+  const std::vector<typet> annotations = {
+    int_type(),
+    pointer_typet(class_type),
+    pointer_typet(bool_typet()),
+    pointer_typet(empty_typet()),
+    array_typet(signedbv_typet(8), from_integer(0, unsignedbv_typet(64))),
+    by_value};
+
+  symbolt written;
+  written.id = written.name = "x";
+  written.set_type(int_type());
+  for (const typet &t : annotations)
+    written.python_annotation_types.push_back(migrate_type(t));
+
+  irept on_disk;
+  written.to_irep(on_disk);
+
+  const irept::subt &stored = on_disk.find("python_annotations").get_sub();
+  REQUIRE(stored.size() == annotations.size());
+  for (std::size_t i = 0; i < annotations.size(); ++i)
+    REQUIRE(static_cast<const typet &>(stored[i]) == annotations[i]);
+
+  symbolt read;
+  read.python_annotation_types.push_back(get_bool_type());
+  read.from_irep(on_disk);
+  REQUIRE(read.python_annotation_types == written.python_annotation_types);
+
+  symbolt unannotated;
+  unannotated.to_irep(on_disk = irept());
+  REQUIRE(on_disk.find("python_annotations").is_nil());
 }

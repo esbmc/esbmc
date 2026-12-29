@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_cancel_state
+regression/esbmc-unix/partial_order_cancel_state_fail
+regression/esbmc-unix/partial_order_cancel_state_global
+regression/esbmc-unix/partial_order_cancel_state_global_fail
+regression/esbmc-unix/partial_order_reject_cancel

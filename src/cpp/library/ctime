@@ -1,1 +1,25 @@
+#pragma once
+
 #include <time.h>
+
+// [ctime.syn]: <ctime> declares the C time facilities in namespace std.
+// Mirrors the cstring/cstdlib models.
+namespace std
+{
+using ::clock_t;
+using ::size_t;
+using ::time_t;
+using ::timespec;
+using ::tm;
+
+using ::asctime;
+using ::clock;
+using ::ctime;
+using ::difftime;
+using ::gmtime;
+using ::localtime;
+using ::mktime;
+using ::strftime;
+using ::time;
+using ::timespec_get;
+} // namespace std

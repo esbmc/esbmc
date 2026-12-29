@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion return_value\$___python_str_cmp\$\d+ < 0$
+^VERIFICATION FAILED$

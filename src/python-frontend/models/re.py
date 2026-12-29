@@ -240,6 +240,35 @@ def try_match_dot_literal(pattern: str, pattern_len: int, string: str) -> int:
     return 1
 
 
+# Flag values as CPython's re module defines them.
+IGNORECASE: int = 2
+I: int = 2
+MULTILINE: int = 8
+M: int = 8
+DOTALL: int = 16
+S: int = 16
+UNICODE: int = 32
+U: int = 32
+VERBOSE: int = 64
+X: int = 64
+ASCII: int = 256
+A: int = 256
+
+
+def _flag_mode(pattern: str, flags: int) -> int:
+    """0: the flags change nothing for this model, 1: match case-insensitively
+    by lowering both sides, 2: not modelled, so the result is nondet.
+    UNICODE and ASCII only differ on non-ASCII text; lowering a pattern would
+    turn an escape such as \\D into \\d, so IGNORECASE needs a pattern without one."""
+    if (flags | 290) != 290:
+        return 2
+    if (flags & 2) == 0:
+        return 0
+    if "\\" in pattern:
+        return 2
+    return 1
+
+
 def match(pattern: str, string: str) -> bool:
     """
     Try to match pattern at the beginning of string
@@ -247,7 +276,7 @@ def match(pattern: str, string: str) -> bool:
     """
     pattern_len: int = len(pattern)
 
-    # Empty pattern
+    # Empty or single-char pattern: treated as an unconditional match (over-approximation)
     if pattern_len <= 1:
         return True
 
@@ -550,3 +579,86 @@ def fullmatch(pattern: str, string: str) -> bool:
     # For patterns with metacharacters, use nondeterministic behavior
     has_match: bool = __VERIFIER_nondet_bool()
     return has_match
+
+
+def _match_flags(pattern: str, string: str, flags: int) -> bool:
+    """re.match with a flags argument; the converter routes such calls here."""
+    mode: int = _flag_mode(pattern, flags)
+    if mode == 2:
+        return __VERIFIER_nondet_bool()
+    if mode == 1:
+        return match(pattern.lower(), string.lower())
+    return match(pattern, string)
+
+
+def _search_flags(pattern: str, string: str, flags: int) -> bool:
+    """re.search with a flags argument; the converter routes such calls here."""
+    mode: int = _flag_mode(pattern, flags)
+    if mode == 2:
+        return __VERIFIER_nondet_bool()
+    if mode == 1:
+        return search(pattern.lower(), string.lower())
+    return search(pattern, string)
+
+
+def _fullmatch_flags(pattern: str, string: str, flags: int) -> bool:
+    """re.fullmatch with a flags argument; the converter routes such calls here."""
+    mode: int = _flag_mode(pattern, flags)
+    if mode == 2:
+        return __VERIFIER_nondet_bool()
+    if mode == 1:
+        return fullmatch(pattern.lower(), string.lower())
+    return fullmatch(pattern, string)
+
+
+class Pattern:
+    """re.Pattern; its matchers return the same bool as the module functions."""
+
+    def __init__(self, pattern: str, flags: int) -> None:
+        self.pattern: str = pattern
+        self.flags: int = flags
+
+    def match(self, string: str) -> bool:
+        """re.match with this pattern and its flags."""
+        return _match_flags(self.pattern, string, self.flags)
+
+    def search(self, string: str) -> bool:
+        """re.search with this pattern and its flags."""
+        return _search_flags(self.pattern, string, self.flags)
+
+    def fullmatch(self, string: str) -> bool:
+        """re.fullmatch with this pattern and its flags."""
+        return _fullmatch_flags(self.pattern, string, self.flags)
+
+
+def compile(pattern: str, flags: int = 0) -> Pattern:
+    """Compile pattern; matching is deferred to the module matchers."""
+    return Pattern(pattern, flags)
+
+
+def _is_regex_meta(c: str) -> bool:
+    return (c == '.' or c == '^' or c == '$' or c == '*' or c == '+' or c == '?' or c == '{'
+            or c == '}' or c == '[' or c == ']' or c == '\\' or c == '|' or c == '(' or c == ')')
+
+
+def _has_regex_meta(pattern: str) -> bool:
+    """Whether pattern contains a character re gives a special meaning."""
+    i: int = 0
+    while i < len(pattern):
+        c: str = pattern[i]
+        if _is_regex_meta(c):
+            return True
+        i = i + 1
+    return False
+
+
+def sub(pattern: str, repl: str, string: str, count: int = 0, flags: int = 0) -> str:
+    """re.sub where pattern and repl have no special characters: it then
+    replaces the same occurrences as str.replace. Other patterns, a repl with
+    a backslash escape, flags and a negative count are not modelled."""
+    __ESBMC_assert(
+        not _has_regex_meta(pattern) and "\\" not in repl and flags == 0 and count >= 0,
+        "re.sub with a regex pattern, an escape in repl, flags or a negative count is not modelled")
+    if count == 0:
+        return string.replace(pattern, repl)
+    return string.replace(pattern, repl, count)

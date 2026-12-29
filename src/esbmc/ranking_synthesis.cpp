@@ -6,11 +6,11 @@
 #include <solvers/smt/smt_conv.h>
 #include <irep2/irep2_expr.h>
 #include <langapi/language_util.h>
-#include <util/c_types.h>
-#include <util/arith_tools.h>
-#include <util/expr_util.h>
-#include <util/message.h>
-#include <util/std_expr.h>
+#include <util/lang/c_types.h>
+#include <util/arith/arith_tools.h>
+#include <util/expr/expr_util.h>
+#include <util/message/message.h>
+#include <util/irep/std_expr.h>
 
 #include <algorithm>
 #include <functional>
@@ -124,9 +124,10 @@ struct loop_skipt
 };
 
 // Forward declarations: subst_parallel and apply_body are used by the
-// loop recognizer (for dereference substitution and not yet measure
-// derivation respectively) but are defined further down alongside the
-// other transition-relation helpers. reaches_head is reused by the
+// loop recognizer (subst_parallel for dereference substitution, apply_body
+// to express path conditions in pre-iteration state) but are defined
+// further down alongside the other transition-relation helpers.
+// reaches_head is reused by the
 // dominance-aware prefix scan below. touches_memory is used by
 // try_inline_pure_helper before its definition.
 expr2tc
@@ -329,28 +330,6 @@ bool touches_memory(const expr2tc &e, const std::set<expr2tc> &exempt_derefs)
   return found;
 }
 
-/// True if @p e contains any `sideeffect2t` subexpression (e.g. a NONDET
-/// call result, a malloc, a function-call result). Such expressions are
-/// opaque to our solver layer — bv-encoding a free sideeffect either
-/// stalls or behaves nondeterministically depending on the backend — so
-/// callers that need to feed expressions to the solver must reject them.
-/// Used by the path-condition builder after apply_body substitution may
-/// have inlined a `temp = NONDET(...)` prefix assignment into the IF
-/// guard.
-bool contains_sideeffect(const expr2tc &e)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_sideeffect2t(e))
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = contains_sideeffect(op);
-  });
-  return found;
-}
-
 /// Collect every `dereference2t` subexpression appearing in @p e into
 /// @p out (keyed structurally). Other memory operations (index, member,
 /// byte ops) are not collected — the caller separately rejects loops
@@ -452,19 +431,23 @@ prefix_defst scan_prefix_defs(
     if (skip)
     {
       auto skip_it = skip->by_head_locnum.find(it->location_number);
-      if (
-        skip_it != skip->by_head_locnum.end() &&
-        skip_it->second.back->location_number < head->location_number)
+      // A containing loop's modified symbols are dropped too: its
+      // back-edge re-enters its head after the body has run, so a def
+      // made before that head need not hold there.
+      if (skip_it != skip->by_head_locnum.end())
       {
         for (const irep_idt &n : skip_it->second.modified)
           out.defs.erase(n);
-        // The loop's exit-target label is the natural landing point
-        // after the loop exits; mark it as justified so the walker
-        // doesn't bail when it lands there.
-        if (skip_it->second.exit_target_locnum != 0)
-          justified_targets.insert(skip_it->second.exit_target_locnum);
-        it = std::next(skip_it->second.back);
-        continue;
+        if (skip_it->second.back->location_number < head->location_number)
+        {
+          // The loop's exit-target label is the natural landing point
+          // after the loop exits; mark it as justified so the walker
+          // doesn't bail when it lands there.
+          if (skip_it->second.exit_target_locnum != 0)
+            justified_targets.insert(skip_it->second.exit_target_locnum);
+          it = std::next(skip_it->second.back);
+          continue;
+        }
       }
     }
     if (it->is_target() && !justified_targets.count(it->location_number))
@@ -809,8 +792,9 @@ bool collect_straight_line(
     {
       std::vector<assignt> summary_assigns;
       goto_programt::const_targett advance_to;
-      if (try_emit_inner_summary_assigns(
-            it, loop_skip, *deref_map, summary_assigns, advance_to))
+      if (
+        try_emit_inner_summary_assigns(
+          it, loop_skip, *deref_map, summary_assigns, advance_to))
       {
         for (assignt &a : summary_assigns)
           out.push_back(std::move(a));
@@ -1218,7 +1202,8 @@ bool recognize_loop(
     std::vector<assignt> span;
     std::vector<assignt> then_arm, else_arm; // if !is_span
     expr2tc if_cond; // raw IF guard (NEGATION of the C-source if-condition):
-      // then-arm runs when !if_cond holds, else-arm when if_cond holds.
+                     // then-arm runs when !if_cond holds, else-arm when if_cond
+                     // holds.
     // Set when the THEN arm is an early-return out of the loop. The
     // path enumerator emits only the else-arm path with conjunct
     // `if_cond` (since the THEN side exits and contributes no
@@ -2091,14 +2076,6 @@ bool is_unsat(const expr2tc &formula, optionst &options, const namespacet &ns)
   return solver->dec_solve() == P_UNSATISFIABLE;
 }
 
-/// Derive a candidate difference measure m and its guard-implied lower
-/// bound L from a relational guard `a REL b`. For `a > b`, m = a - b
-/// and the guard implies m >= 1; for `a >= b`, m >= 0; `<`/`<=` swap
-/// the operands. The measure is computed in a type wide enough that the
-/// subtraction of the operand types cannot overflow — signed overflow
-/// would be UB and make the proof unsound. Returns false if the guard
-/// is not relational or its operands are not integer-typed (the
-/// difference/widening is only defined for integers).
 /// Build the widened-int64 difference `(int64)a - (int64)b` if both
 /// operands are scalar BV that we can safely lift without wraparound.
 /// Returns true on success and writes the lifted expression to @p out;
@@ -2238,30 +2215,6 @@ bool measure_candidates_from_guard(
     measure_from_disequality(atom, out);
   }
   return !out.empty();
-}
-
-/// Conjoin a list of atoms into a single expression (true if empty).
-expr2tc conjoin(const std::vector<expr2tc> &atoms)
-{
-  if (atoms.empty())
-    return gen_true_expr();
-  expr2tc r = atoms.front();
-  for (size_t i = 1; i < atoms.size(); ++i)
-    r = and2tc(r, atoms[i]);
-  return r;
-}
-
-/// Collect the symbol names referenced (free) in @p e.
-void collect_symbols(const expr2tc &e, std::set<irep_idt> &out)
-{
-  if (is_nil_expr(e))
-    return;
-  if (is_symbol2t(e))
-  {
-    out.insert(to_symbol2t(e).thename);
-    return;
-  }
-  e->foreach_operand([&](const expr2tc &op) { collect_symbols(op, out); });
 }
 
 /// Flatten a conjunction `a && b && ...` into its individual atoms,
@@ -2489,13 +2442,17 @@ prefix_seedst collect_seeds(
     if (loop_skip)
     {
       auto skip_it = loop_skip->by_head_locnum.find(it->location_number);
-      if (
-        skip_it != loop_skip->by_head_locnum.end() &&
-        skip_it->second.back->location_number < head->location_number)
+      // A containing loop's modified symbols are dropped too: its
+      // back-edge re-enters its head after the body has run, so a fact
+      // established before that head need not hold there.
+      if (skip_it != loop_skip->by_head_locnum.end())
       {
         invalidate_pending_by(skip_it->second.modified);
-        it = std::next(skip_it->second.back);
-        continue;
+        if (skip_it->second.back->location_number < head->location_number)
+        {
+          it = std::next(skip_it->second.back);
+          continue;
+        }
       }
     }
     if (it->is_target() && !justified_targets.count(it->location_number))
@@ -2526,7 +2483,7 @@ prefix_seedst collect_seeds(
           for (const expr2tc &a : atoms)
           {
             std::set<irep_idt> fv;
-            collect_symbols(a, fv);
+            collect_symbol_names(a, fv);
             if (fv.empty())
               continue;
             pending.push_back({a, std::move(fv)});
@@ -2631,7 +2588,7 @@ prefix_seedst collect_seeds(
         for (const expr2tc &a : atoms)
         {
           std::set<irep_idt> fv;
-          collect_symbols(a, fv);
+          collect_symbol_names(a, fv);
           if (fv.empty())
             continue;
           pending.push_back({a, std::move(fv)});
@@ -2868,7 +2825,7 @@ expr2tc synthesize_invariant(
     std::vector<expr2tc> cur;
     for (const auto &a : atoms)
       cur.push_back(a.atom);
-    expr2tc inv = conjoin(cur);
+    expr2tc inv = conjunction(cur);
     for (size_t i = 0; i < atoms.size(); ++i)
     {
       bool preserved = true;
@@ -2906,7 +2863,7 @@ expr2tc synthesize_invariant(
   std::vector<expr2tc> survivors;
   for (const auto &a : atoms)
     survivors.push_back(a.atom);
-  return conjoin(survivors);
+  return conjunction(survivors);
 }
 
 bool prove_loop_terminates(
@@ -2914,6 +2871,7 @@ bool prove_loop_terminates(
   const goto_programt &body,
   optionst &options,
   const namespacet &ns,
+  std::vector<expr2tc> &measures,
   const loop_skipt *loop_skip = nullptr)
 {
   // Candidate measures. A simple relational guard yields one candidate; a
@@ -2984,6 +2942,7 @@ bool prove_loop_terminates(
       "ranking function proved loop terminates: measure={} invariant={}",
       from_expr(ns, "", m),
       from_expr(ns, "", inv));
+    measures = {m};
     return true;
   }
 
@@ -3062,6 +3021,7 @@ bool prove_loop_terminates(
           from_expr(ns, "", m1),
           from_expr(ns, "", m2),
           from_expr(ns, "", inv));
+        measures = {m1, m2};
         return true;
       }
     }
@@ -3150,6 +3110,7 @@ bool prove_loop_terminates(
             from_expr(ns, "", m2),
             from_expr(ns, "", m3),
             from_expr(ns, "", inv));
+          measures = {m1, m2, m3};
           return true;
         }
       }
@@ -3157,6 +3118,55 @@ bool prove_loop_terminates(
   }
 
   return false;
+}
+
+/// @p e with every variable read in the witness's earlier state.
+expr2tc at_any_prev(const namespacet &ns, const expr2tc &e)
+{
+  if (is_symbol2t(e))
+    return symbol2tc(
+      e->type,
+      "\\at(" + from_expr(ns, "", e, presentationt::WITNESS) + ", AnyPrev)");
+  expr2tc out = e;
+  out.get()->Foreach_operand([&](expr2tc &op) { op = at_any_prev(ns, op); });
+  return out;
+}
+
+/// Whether @p e reads only program variables and integer constants, the only
+/// leaves at_any_prev moves to the earlier state. A dereference becomes a
+/// synthetic symbol (`$rank_deref$...`) that prints as its pointer, so
+/// `\at(p, AnyPrev)` would name the old pointer, not the value it pointed to.
+bool plain_measure(const namespacet &ns, const expr2tc &e)
+{
+  if (is_symbol2t(e))
+    return ns.lookup(to_symbol2t(e).thename) != nullptr;
+  if (is_constant_int2t(e))
+    return true;
+  if (
+    is_dereference2t(e) || is_index2t(e) || is_member2t(e) ||
+    is_address_of2t(e) || is_sideeffect2t(e))
+    return false;
+  bool plain = true, leaf = true;
+  e->foreach_operand([&](const expr2tc &op) {
+    leaf = false;
+    plain = plain && plain_measure(ns, op);
+  });
+  return plain && !leaf;
+}
+
+/// `\at(m, AnyPrev) > m` for each measure, as a disjunction: each disjunct is
+/// well-founded, and a lexicographic decrease satisfies the disjunction against
+/// every earlier state because that order is transitive.
+std::string
+transition_invariant(const namespacet &ns, const std::vector<expr2tc> &measures)
+{
+  std::string out;
+  for (const expr2tc &m : measures)
+    out +=
+      (out.empty() ? "" : " || ") +
+      from_expr(
+        ns, "", greaterthan2tc(at_any_prev(ns, m), m), presentationt::WITNESS);
+  return out;
 }
 
 /// Classification of the program's recursion structure.
@@ -3401,7 +3411,9 @@ bool prove_self_recursion_terminates(
 tvt try_prove_termination_by_ranking(
   goto_functionst &goto_functions,
   optionst &options,
-  const namespacet &ns)
+  const namespacet &ns,
+  std::vector<locationt> &terminating_loops,
+  std::vector<std::pair<locationt, std::string>> &transition_invariants)
 {
   // Classify recursion. Mutual recursion / function pointers are out of
   // scope (UNKNOWN). Self-recursion is handled per-function by a ranking
@@ -3449,6 +3461,7 @@ tvt try_prove_termination_by_ranking(
     }
   }
 
+  bool all_proved = true;
   Forall_goto_functions (f_it, goto_functions)
   {
     if (!f_it->second.body_available)
@@ -3458,13 +3471,6 @@ tvt try_prove_termination_by_ranking(
 
     goto_loopst loops(f_it->first, goto_functions, f_it->second);
 
-    // Pre-build the per-loop skip map: for each loop, an entry mapping
-    // its head's location number to its back-edge iterator and the
-    // names of every symbol it modifies. When we analyse a particular
-    // loop, we'll pass a filtered view that excludes that loop itself
-    // (the analysed loop must NOT be in its own skip map — that would
-    // make the entry walker step right over the loop and return empty
-    // seeds).
     // Pre-build the per-loop skip map: for each loop, an entry mapping
     // its head's location number to its back-edge iterator, the
     // names of every symbol it modifies, and its natural exit-target's
@@ -3526,15 +3532,47 @@ tvt try_prove_termination_by_ranking(
           skip.by_head_locnum.insert(kv);
 
       ranking_loopt rl;
-      if (!recognize_loop(loop, f_it->second.body, rl, &goto_functions, &skip))
-        return tvt(tvt::TV_UNKNOWN);
-      if (!prove_loop_terminates(rl, f_it->second.body, options, ns, &skip))
-        return tvt(tvt::TV_UNKNOWN);
+      std::vector<expr2tc> measures;
+      if (
+        !recognize_loop(loop, f_it->second.body, rl, &goto_functions, &skip) ||
+        !prove_loop_terminates(
+          rl, f_it->second.body, options, ns, measures, &skip))
+      {
+        all_proved = false;
+        continue;
+      }
+      terminating_loops.push_back(loop.get_original_loop_head()->location);
+
+      // A transition invariant compares against every earlier state at the
+      // loop head, so the measure alone holds only for a loop entered once.
+      // ponytail: top-level loops of main only; an inner loop or a loop in a
+      // callee would need the enclosing loops' measures in its invariant.
+      const auto head = loop.get_original_loop_head();
+      const auto back = loop.get_original_loop_exit();
+      const bool nested = std::any_of(
+        loops.get_loops().begin(),
+        loops.get_loops().end(),
+        [&](const loopst &outer) {
+          return outer.get_original_loop_head()->location_number <
+                   head->location_number &&
+                 outer.get_original_loop_exit()->location_number >
+                   back->location_number;
+        });
+      // A do-while loop has no instruction at its `do`, and the witness must
+      // name the loop statement, not the first statement of its body.
+      const bool bottom_tested = !is_true(back->guard);
+      if (
+        f_it->first == "c:@F@main" && !nested && !bottom_tested &&
+        std::all_of(measures.begin(), measures.end(), [&](const expr2tc &m) {
+          return plain_measure(ns, m);
+        }))
+        transition_invariants.emplace_back(
+          head->location, transition_invariant(ns, measures));
     }
   }
 
   // All loops proven terminating. With recursion ruled out above and
   // every natural loop ranked, no non-termination source remains
   // (vacuously true if there are no loops).
-  return tvt(tvt::TV_TRUE);
+  return all_proved ? tvt(tvt::TV_TRUE) : tvt(tvt::TV_UNKNOWN);
 }

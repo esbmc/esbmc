@@ -1,0 +1,5 @@
+CORE
+main.c
+--ir --yices
+a double lies strictly between 1 and 2
+^VERIFICATION FAILED$

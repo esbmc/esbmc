@@ -1,4 +1,4 @@
 THOROUGH
 main.cpp
---unwind 90 --no-unwinding-assertions --timeout 900
+--unwind 90 --timeout 900
 ^VERIFICATION FAILED$

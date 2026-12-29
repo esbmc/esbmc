@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+ptr::write_bytes requires
+^VERIFICATION FAILED$

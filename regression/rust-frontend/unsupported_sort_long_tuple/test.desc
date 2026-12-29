@@ -1,0 +1,4 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 4 function .*\n\s+stable sort of more than 20 non-scalar elements is not modelled$

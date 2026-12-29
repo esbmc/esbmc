@@ -16,6 +16,9 @@
 //
 // As a result, this particular class is due for some serious maintenance.
 
+#include <deque>
+#include <functional>
+#include <map>
 #include <set>
 #include <solvers/smt/smt_solver.h>
 #include <irep2/irep2.h>
@@ -70,7 +73,10 @@ public:
     const expr2tc &idx_expr = expr2tc()) const override;
   smt_astt select(smt_solver_baset *ctx, const expr2tc &idx) const override;
 
-  smt_astt eq_fixedsize(smt_solver_baset *ctx, const array_ast *other) const;
+  bool constrained_at_recorded_indexes() const override
+  {
+    return is_unbounded_array(sort);
+  }
 
   void dump() const override
   {
@@ -84,6 +90,9 @@ public:
   std::vector<smt_astt> array_fields;
   unsigned int base_array_id;
   unsigned int array_update_num;
+  // Set once a formula reads this array, as one --partial-order prepends
+  // before the array's defining assignment.
+  mutable bool read = false;
 
   array_convt *array_ctx;
 };
@@ -107,7 +116,6 @@ public:
   typedef smt_solver_baset::ast_vec ast_vect;
   typedef std::vector<ast_vect> array_update_vect;
 
-  // Fgasdf
   struct index_map_rec
   {
     expr2tc idx;
@@ -145,6 +153,14 @@ public:
     smt_astt init_val,
     unsigned long domain_width,
     smt_sortt arr_sort);
+  /** Gives the initial value of an array at an index, as a function of that
+   *  index. */
+  typedef std::function<smt_astt(const expr2tc &idx)> initial_readert;
+  /** Makes @p reader the source of @p array's initial value at each index
+   *  it is accessed at, in place of a free variable. */
+  void set_initial_reader(smt_astt array, initial_readert reader);
+  /** The indices recorded for @p array and every array joined to it. */
+  std::vector<expr2tc> joined_indexes(const array_ast *array);
   unsigned int new_array_id();
   void convert_array_assign(const array_ast *src, smt_astt sym);
   smt_astt mk_select(
@@ -185,14 +201,8 @@ public:
   // Array constraint beating
 
   void join_array_indexes();
+  void record_index(unsigned int arrid, const expr2tc &idx);
   void add_array_equalities();
-  void add_array_equality(
-    unsigned int arr1_id,
-    unsigned int arr2_id,
-    unsigned int arr1_update,
-    unsigned int arr2_update,
-    smt_astt &result,
-    unsigned int start_pos = 0);
   void execute_array_trans(
     array_update_vect &data,
     unsigned int arr,
@@ -229,7 +239,8 @@ public:
     unsigned int array_update_no,
     const smt_sort *subtype,
     unsigned int start_point,
-    smt_astt init_val = nullptr);
+    smt_astt init_val = nullptr,
+    const initial_readert *reader = nullptr);
   void add_initial_ackerman_constraints(
     const ast_vect &vals,
     const index_map_containert &idx_map,
@@ -327,9 +338,9 @@ public:
     unsigned int arr1_update_num;
     unsigned int arr2_update_num;
 
-    // Mutable to allow the creation of an equality without a symbol, then
-    // reading that from this structure.
-    mutable smt_astt result;
+    // Implies equality at every index in [0, bound_indexes).
+    smt_astt result;
+    unsigned int bound_indexes;
   };
 
   std::multimap<unsigned int, struct array_equality> array_equalities;
@@ -363,7 +374,10 @@ public:
         const array_ast *false_arr_ast; // yolo
         smt_astt cond;
       } i;
-    } u;
+      // No construction site fills the whole union, and inserting into
+      // array_updates copies its object representation ([class.copy.ctor]/16),
+      // which would produce an indeterminate value ([basic.indet]/2).
+    } u{};
     unsigned int ctx_level;
     unsigned int update_level;
     mutable bool converted;
@@ -415,9 +429,14 @@ public:
 
   array_of_val_containert array_of_vals;
 
+  // Map between base array identifiers and the readers that give their
+  // initial values, from set_initial_reader.
+  std::map<unsigned int, initial_readert> initial_readers;
+
   // Index map, between index expressions, and where the value for that index
   // actually sits in ast vectors.
-  std::vector<index_map_containert> expr_index_map;
+  // A deque, as converting an element may add an array while another is walked.
+  std::deque<index_map_containert> expr_index_map;
 
   // Storage of the sets of arrays that other arrays interact with.
   struct touched_array

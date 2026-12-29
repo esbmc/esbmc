@@ -7,8 +7,9 @@ next: /docs/python/overview
 ESBMC-Python is a frontend for [ESBMC](https://github.com/esbmc/esbmc) that
 enables formal verification of Python programs. It converts Python source code
 into ESBMC's internal representation, allowing the engine to apply bounded model
-checking and SMT-based reasoning to detect bugs, assertion violations, and
-undefined behavior.
+checking, k-induction and SMT-based reasoning to detect bugs, assertion
+violations, and undefined behavior, and to check functions against their
+contracts.
 
 {{< cards >}}
   {{< card link="/docs/python/overview" title="Overview" subtitle="Architecture, pipeline stages, and how the frontend works." >}}

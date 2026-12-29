@@ -1,0 +1,10 @@
+regression/k-induction/github_9788
+regression/k-induction/github_9788_fail
+regression/k-induction/github_9788_pointee_checked_fail
+regression/k-induction/github_9788_free_in_loop_fail
+regression/k-induction/github_9788_realloc_in_loop_fail
+regression/k-induction/github_9788_delete_in_loop_fail
+regression/k-induction/github_9788_delete_array_in_loop_fail
+regression/k-induction/pointer_write_heap_root_intrinsic_fail
+regression/k-induction/pointer_write_heap_root_dead_fail
+regression/k-induction/pointer_write_heap_fresh_leak_fail

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--symbol-table-too
+Rust does not support option symbol-table-too
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

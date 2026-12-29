@@ -6,11 +6,13 @@
 #  define _INC_TIME_INL
 #  define time crt_time
 #endif
+#include <limits.h>
 #include <time.h>
 #undef time
 #undef difftime
 #undef clock
 #undef mktime
+#undef timegm
 #undef localtime
 #undef gmtime
 #undef localtime_r
@@ -45,12 +47,16 @@
 time_t __VERIFIER_nondet_time_t();
 clock_t __VERIFIER_nondet_clock_t();
 
+void pthread_testcancel(void);
+
 /* ── Ghost state for localtime/mktime roundtrip ── */
 static struct tm __esbmc_localtime_buf;
 static time_t __esbmc_localtime_last_input;
 
-/* ── Ghost state for gmtime ── */
+/* ── Ghost state for gmtime/timegm roundtrip ── */
 static struct tm __esbmc_gmtime_buf;
+static time_t __esbmc_gmtime_last_input;
+static struct tm __esbmc_gmtime_out;
 
 /* ── Static string buffers for asctime/ctime ── */
 static char __esbmc_asctime_buf[26];
@@ -121,7 +127,9 @@ struct tm *gmtime(const time_t *timer)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(timer != NULL, "gmtime argument must not be NULL");
+  __esbmc_gmtime_last_input = *timer;
   __esbmc_fill_tm_nondet(&__esbmc_gmtime_buf);
+  __esbmc_gmtime_out = __esbmc_gmtime_buf;
   return &__esbmc_gmtime_buf;
 }
 
@@ -145,15 +153,10 @@ __ESBMC_HIDE:;
   return buf;
 }
 
-/* ── mktime ── */
-time_t mktime(struct tm *timeptr)
+/* Normalize tm_mon into [0,11], adjusting tm_year (closed-form) */
+static void __esbmc_normalize_tm_mon(struct tm *timeptr)
 {
 __ESBMC_HIDE:;
-  __ESBMC_assert(timeptr != NULL, "mktime argument must not be NULL");
-  if (timeptr == NULL)
-    return (time_t)-1;
-
-  /* Normalize tm_mon into [0,11], adjusting tm_year (closed-form) */
   int m = timeptr->tm_mon;
   if (m < 0 || m > 11)
   {
@@ -165,6 +168,17 @@ __ESBMC_HIDE:;
     timeptr->tm_year += years;
     timeptr->tm_mon = m - years * 12;
   }
+}
+
+/* ── mktime ── */
+time_t mktime(struct tm *timeptr)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(timeptr != NULL, "mktime argument must not be NULL");
+  if (timeptr == NULL)
+    return (time_t)-1;
+
+  __esbmc_normalize_tm_mon(timeptr);
 
   /* Roundtrip consistency: if called on the localtime static buffer,
      return the original time_t that produced it */
@@ -174,13 +188,124 @@ __ESBMC_HIDE:;
   return __VERIFIER_nondet_time_t();
 }
 
+static long long __esbmc_floor_div(long long a, long long b)
+{
+__ESBMC_HIDE:;
+  long long q = a / b;
+  if (a % b < 0)
+    --q;
+  return q;
+}
+
+/* Days between 1970-01-01 and y-m-d (m in [1,12]) in the proleptic Gregorian
+   calendar; days_from_civil/civil_from_days are H. Hinnant's "chrono-Compatible
+   Low-Level Date Algorithms". */
+static long long __esbmc_days_from_civil(long long y, long long m, long long d)
+{
+__ESBMC_HIDE:;
+  y -= m <= 2;
+  long long era = __esbmc_floor_div(y, 400);
+  long long yoe = y - era * 400;
+  long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+  long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+static void
+__esbmc_civil_from_days(long long z, long long *y, long long *m, long long *d)
+{
+__ESBMC_HIDE:;
+  z += 719468;
+  long long era = __esbmc_floor_div(z, 146097);
+  long long doe = z - era * 146097;
+  long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  long long mp = (5 * doy + 2) / 153;
+  *d = doy - (153 * mp + 2) / 5 + 1;
+  *m = mp < 10 ? mp + 3 : mp - 9;
+  *y = yoe + era * 400 + (*m <= 2);
+}
+
+/* ── timegm (GNU/BSD) ── */
+/* mktime's UTC counterpart, with no time zone or DST to account for, so every
+   field is normalised exactly: an out-of-range tm_sec carries into tm_min and
+   on up to tm_year, and tm_wday/tm_yday are recomputed from the result. */
+time_t timegm(struct tm *timeptr)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(timeptr != NULL, "timegm argument must not be NULL");
+  if (timeptr == NULL)
+    return (time_t)-1;
+
+  timeptr->tm_isdst = 0;
+  /* gmtime's buffer, unchanged since gmtime filled it, maps back to the
+     time gmtime was given. */
+  if (
+    timeptr == &__esbmc_gmtime_buf &&
+    timeptr->tm_sec == __esbmc_gmtime_out.tm_sec &&
+    timeptr->tm_min == __esbmc_gmtime_out.tm_min &&
+    timeptr->tm_hour == __esbmc_gmtime_out.tm_hour &&
+    timeptr->tm_mday == __esbmc_gmtime_out.tm_mday &&
+    timeptr->tm_mon == __esbmc_gmtime_out.tm_mon &&
+    timeptr->tm_year == __esbmc_gmtime_out.tm_year)
+    return __esbmc_gmtime_last_input;
+
+  long long mon_carry = __esbmc_floor_div(timeptr->tm_mon, 12);
+  long long secs =
+    timeptr->tm_sec + 60LL * timeptr->tm_min + 3600LL * timeptr->tm_hour;
+  long long day_carry = __esbmc_floor_div(secs, 86400);
+  long long days = __esbmc_days_from_civil(
+                     1900LL + timeptr->tm_year + mon_carry,
+                     timeptr->tm_mon - 12 * mon_carry + 1,
+                     1) +
+                   (timeptr->tm_mday - 1LL) + day_carry;
+  secs -= 86400 * day_carry;
+
+  long long y, m, d;
+  __esbmc_civil_from_days(days, &y, &m, &d);
+  long long t = days * 86400 + secs;
+  /* glibc fails with EOVERFLOW and leaves the date alone when the normalised
+     year does not fit tm_year or the result does not fit time_t. */
+  if (y - 1900 > INT_MAX || y - 1900 < INT_MIN || (time_t)t != t)
+    return (time_t)-1;
+
+  timeptr->tm_sec = secs % 60;
+  timeptr->tm_min = secs / 60 % 60;
+  timeptr->tm_hour = secs / 3600;
+  timeptr->tm_mday = d;
+  timeptr->tm_mon = m - 1;
+  timeptr->tm_year = y - 1900;
+  /* 1970-01-01 was a Thursday. */
+  timeptr->tm_wday = days - 7 * __esbmc_floor_div(days + 4, 7) + 4;
+  timeptr->tm_yday = days - __esbmc_days_from_civil(y, 1, 1);
+
+  return t;
+}
+
+/* C17 7.27.3.1: the result has the form "Sun Sep 16 01:03:52 1973\n\0";
+ * a year outside 1000-9999 is undefined behaviour, so it is always 25
+ * characters long. */
+static char *__esbmc_fill_asctime(char *buf)
+{
+__ESBMC_HIDE:;
+  for (int i = 0; i < 24; i++)
+  {
+    buf[i] = nondet_char();
+    __ESBMC_assume(buf[i] != '\0');
+  }
+  buf[3] = buf[7] = buf[10] = buf[19] = ' ';
+  buf[13] = buf[16] = ':';
+  buf[24] = '\n';
+  buf[25] = '\0';
+  return buf;
+}
+
 /* ── asctime ── */
 char *asctime(const struct tm *timeptr)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(timeptr != NULL, "asctime argument must not be NULL");
-  __esbmc_asctime_buf[25] = '\0';
-  return __esbmc_asctime_buf;
+  return __esbmc_fill_asctime(__esbmc_asctime_buf);
 }
 
 /* ── ctime ── */
@@ -188,8 +313,7 @@ char *ctime(const time_t *timer)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(timer != NULL, "ctime argument must not be NULL");
-  __esbmc_ctime_buf[25] = '\0';
-  return __esbmc_ctime_buf;
+  return __esbmc_fill_asctime(__esbmc_ctime_buf);
 }
 
 /* ── strftime ── */
@@ -231,8 +355,7 @@ char *asctime_r(const struct tm *timeptr, char *buf)
 __ESBMC_HIDE:;
   __ESBMC_assert(timeptr != NULL, "asctime_r timeptr must not be NULL");
   __ESBMC_assert(buf != NULL, "asctime_r buf must not be NULL");
-  buf[25] = '\0';
-  return buf;
+  return __esbmc_fill_asctime(buf);
 }
 
 /* ── ctime_r (POSIX reentrant) ── */
@@ -241,8 +364,7 @@ char *ctime_r(const time_t *timer, char *buf)
 __ESBMC_HIDE:;
   __ESBMC_assert(timer != NULL, "ctime_r timer must not be NULL");
   __ESBMC_assert(buf != NULL, "ctime_r buf must not be NULL");
-  buf[25] = '\0';
-  return buf;
+  return __esbmc_fill_asctime(buf);
 }
 
 /* ── strptime (POSIX string parsing) ── */
@@ -355,6 +477,7 @@ int clock_nanosleep(
   struct timespec *remain)
 {
 __ESBMC_HIDE:;
+  pthread_testcancel();
   __ESBMC_assert(request != NULL, "clock_nanosleep request must not be NULL");
 
   /* clk_id validation (CPU time clocks not allowed) */
@@ -390,6 +513,7 @@ __ESBMC_HIDE:;
 int nanosleep(const struct timespec *req, struct timespec *rem)
 {
 __ESBMC_HIDE:;
+  pthread_testcancel();
   __ESBMC_assert(req != NULL, "nanosleep req must not be NULL");
 
   /* Validate timespec */

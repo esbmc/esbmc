@@ -1,0 +1,7 @@
+properties:
+  # IEC 61131-3 R_TRIG: Q is true exactly in the scan CLK rises, which is what
+  # a rising-edge contact on the same variable senses (#7483).
+  - id: P1
+    kind: invariant
+    expression: "(Pulse && Edge) || (!Pulse && !Edge)"
+    description: "The R_TRIG fires exactly when the rising contact does"

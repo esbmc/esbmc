@@ -1,0 +1,5 @@
+CORE
+main.py
+--python-irep2-adjust-only --show-claims
+^  file .*main\.py line 2 column 0$
+\A(?![\s\S]*library/python)[\s\S]*\Z

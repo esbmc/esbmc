@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 10 function .*
+  dereference failure: Access to object out of bounds
+^VERIFICATION FAILED$

@@ -1,0 +1,4 @@
+CORE
+main.c
+--sv-comp --multi-property --parallel-solving --unwind 2
+^VERIFICATION SUCCESSFUL$

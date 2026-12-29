@@ -1,0 +1,6 @@
+CORE
+main.py
+--branch-coverage
+^Branches : 4$
+^Reached : 4$
+^Branch Coverage: 100%$

@@ -1,0 +1,11 @@
+#include <unordered_map>
+#include <cassert>
+
+int main()
+{
+  std::unordered_map<int, int> c;
+  c.insert({1, 1});
+  auto it = c.find(1);
+  c.rehash(64);
+  return it->second;
+}

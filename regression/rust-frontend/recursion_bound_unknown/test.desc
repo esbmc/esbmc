@@ -1,0 +1,4 @@
+CORE
+main.rs
+--k-induction --max-k-step 4
+^VERIFICATION UNKNOWN$

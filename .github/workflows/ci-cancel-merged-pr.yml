@@ -1,0 +1,22 @@
+name: Cancel CI on closed PR
+
+# Joining the PR workflow's concurrency group makes GitHub itself cancel that
+# PR's run. A job doing it would wait for a runner behind the runs it cancels.
+
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # A workflow needs a job; a skipped one takes no runner.
+  cancel:
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-slim
+    steps:
+    - run: exit 1

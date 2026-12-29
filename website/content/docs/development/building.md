@@ -9,8 +9,33 @@ heavier dependencies (LLVM/Clang, fmt, nlohmann-json, yaml-cpp and immer) are
 downloaded and built automatically with `-DDOWNLOAD_DEPENDENCIES=1` where the
 platform supports it.
 
+ESBMC needs CMake 3.22 or newer, a C++23 compiler, and LLVM/Clang 18 or newer;
+22 is the newest supported version. CMake stops with an error on an LLVM older
+than 18 and warns on one newer than 22 (`CMakeLists.txt`,
+`scripts/cmake/SetupLocalLLVM.cmake`).
+
 > [!NOTE] At least 6 GB of RAM is recommended. ESBMC is distributed mainly under
 > the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+When no solver is named on the command line, ESBMC uses the first one built in,
+in the order Bitwuzla, Boolector, Z3, CVC4, CVC5, MathSAT, Yices
+(`src/solvers/solve.cpp`). `scripts/build.sh` builds Bitwuzla, so it is the
+default there. To add it to the builds below, pass `-DENABLE_BITWUZLA=On`; with
+`-DDOWNLOAD_DEPENDENCIES=On` CMake downloads and builds Bitwuzla 0.9.0, which
+needs Meson (`src/solvers/bitwuzla/CMakeLists.txt`).
+
+Contributors validate a change with both Bitwuzla and Z3
+(`docs/agents/regression-tests.md`). CI checks that the C and C++ lines a pull
+request changes are formatted with clang-format 23
+(`scripts/install-format-hook.sh` installs a pre-commit hook, and `--fix`
+reformats committed lines); Python follows `.style.yapf`.
+`python3 scripts/complexity/ccn_report.py --gate` reports the cyclomatic
+complexity a branch adds; the check is advisory for now. `AGENTS.md` in the
+repository root collects these rules.
+
+Always configure into `build/` or a subdirectory of it, as every command on
+this page does. Never run CMake in the repository root: `.gitignore` covers
+only `build/`, so an in-tree build leaves hundreds of untracked files.
 
 For a build with several solvers, or CHERI/fuzzing support, see
 [Building with all solvers](#building-with-all-solvers) and
@@ -115,9 +140,8 @@ For Python, Solidity or IBEX support see
 brew install llvm@21 z3 boost cmake ninja python bison
 ```
 
-> [!NOTE] On macOS, `-DDOWNLOAD_DEPENDENCIES` must be combined with `-DLLVM_DIR`
-> so only the portable libraries are downloaded — the prebuilt LLVM/Z3 it would
-> otherwise fetch are Linux binaries.
+> [!NOTE] On macOS, `-DDOWNLOAD_DEPENDENCIES` downloads no LLVM. Without
+> `-DLLVM_DIR` it uses Homebrew's `llvm@22`.
 
 ### Get the source
 
@@ -132,10 +156,11 @@ cd esbmc
 cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 \
   -DLLVM_DIR=$(brew --prefix llvm@21)/lib/cmake/llvm \
   -DClang_DIR=$(brew --prefix llvm@21)/lib/cmake/clang \
-  -DZ3_DIR=$(brew --prefix z3) \
-  -DC2GOTO_SYSROOT=$(xcrun --show-sdk-path)
+  -DZ3_DIR=$(brew --prefix z3)
 ninja -C build
 ```
+
+The binary is written to `build/src/esbmc/esbmc`.
 
 {{% details title="Easiest: use the helper script" closed="true" %}} The
 repository ships `scripts/build-esbmc-mac.sh`, which creates the build folder,
@@ -148,8 +173,14 @@ optionally installs Boolector/Bitwuzla, and installs `esbmc` globally:
 {{% /details %}}
 
 {{% details title="Xcode SDK" closed="true" %}} A full Xcode or the Command Line
-Tools SDK is required. If `xcrun --show-sdk-path` fails, install the tools with
-`xcode-select --install`. {{% /details %}}
+Tools SDK is required — macOS keeps the C library headers inside the SDK rather
+than in `/usr/include`. CMake detects it automatically (`CMAKE_OSX_SYSROOT`,
+then `xcrun --show-sdk-path`) and stores it in `C2GOTO_SYSROOT`; pass
+`-DC2GOTO_SYSROOT=<path to MacOSX.sdk>` only to override that choice. If
+`xcrun --show-sdk-path` fails, install the tools with `xcode-select --install`.
+
+A build that ends up with no SDK fails while generating the libc models, with
+`complex.c:1:10: fatal error: 'complex.h' file not found`. {{% /details %}}
 
 {{% /steps %}} {{< /tab >}}
 
@@ -162,17 +193,18 @@ pkg install git cmake ninja python3 z3 bison flex boost-all
 ```
 
 ESBMC needs 32-bit libraries on FreeBSD — make sure the `lib32` set is
-installed.
+installed. ESBMC's CI does not build on FreeBSD, so these steps are not tested
+regularly.
 
 ### Provide an LLVM/Clang toolchain
 
-ESBMC's prebuilt LLVM download targets Linux, so fetch a FreeBSD LLVM release
-and point the build at it:
+ESBMC needs LLVM/Clang 18 or newer, and neither ESBMC's LLVM download nor the
+upstream LLVM releases provide a FreeBSD build of those versions. Install the
+`llvm18` package, which places LLVM and Clang (with their CMake files) under
+`/usr/local/llvm18`:
 
 ```sh
-fetch https://github.com/llvm/llvm-project/releases/download/llvmorg-16.0.0/clang+llvm-16.0.0-amd64-unknown-freebsd13.tar.xz
-tar xf clang+llvm-16.0.0-amd64-unknown-freebsd13.tar.xz
-mv clang+llvm-16.0.0-amd64-unknown-freebsd13 clang16
+pkg install llvm18
 ```
 
 ### Get the source, configure and build
@@ -180,9 +212,11 @@ mv clang+llvm-16.0.0-amd64-unknown-freebsd13 clang16
 ```sh
 git clone https://github.com/esbmc/esbmc.git && cd esbmc
 cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 -DZ3_DIR=/usr/local \
-  -DLLVM_DIR=$PWD/../clang16 -DClang_DIR=$PWD/../clang16
+  -DLLVM_DIR=/usr/local/llvm18/lib/cmake/llvm -DClang_DIR=/usr/local/llvm18/lib/cmake/clang
 ninja -C build
 ```
+
+The binary is written to `build/src/esbmc/esbmc`.
 
 {{% /steps %}} {{< /tab >}}
 
@@ -201,41 +235,28 @@ ninja -C build
 ### Install dependencies
 
 ```bat
-vcpkg.exe install boost-filesystem:x64-windows boost-date-time:x64-windows boost-test:x64-windows boost-multi-index:x64-windows boost-crc:x64-windows boost-property-tree:x64-windows boost-uuid:x64-windows
+vcpkg.exe install boost-filesystem:x64-windows-static boost-dll:x64-windows-static boost-multiprecision:x64-windows-static boost-date-time:x64-windows-static boost-test:x64-windows-static boost-multi-index:x64-windows-static boost-crc:x64-windows-static boost-property-tree:x64-windows-static boost-process:x64-windows-static boost-uuid:x64-windows-static boost-program-options:x64-windows-static boost-iostreams:x64-windows-static
 choco install winflexbison gnuwin32-coreutils.portable
 ```
 
-Also obtain [Z3](https://github.com/Z3Prover/z3/releases) and a prebuilt
-LLVM/Clang. The official LLVM releases do not ship the CMake modules ESBMC
-needs, so build LLVM from source (see below).
+LLVM/Clang (the upstream 22.1.4 Windows release) and Z3 are fetched by
+`-DDOWNLOAD_DEPENDENCIES=On`, so they are not installed here.
 
 ### Configure and build
 
-Open the CMake project in Visual Studio, set the configuration to **Release**,
-the toolchain to **msvc_x64_x64**, the triplet to **x64-windows**, and add the
-dependency paths to the CMake flags:
+From PowerShell in the source tree, with vcpkg installed at `C:\vcpkg`:
 
-```
--DLLVM_DIR=C:\Deps\llvm -DClang_DIR=C:\Deps\llvm -DZ3_DIR=C:\Deps\z3
-```
-
-{{% details title="Build LLVM/Clang from source on Windows" closed="true" %}}
-Download the `llvm-14.X.X.src` and `clang-14.X.X.src` archives from the
-[LLVM releases](https://releases.llvm.org/) and unpack each into its own
-space-free directory. Then, from the **x64 Native Tools Command Prompt for VS
-2019**:
-
-```bat
-mkdir llvm-14.0.6.src\build-release && cd llvm-14.0.6.src\build-release
-cmake .. -Thost=x64 -G "Visual Studio 16 2019" -A x64 ^
-  -DCMAKE_INSTALL_PREFIX=C:\Deps\llvm -DCMAKE_PREFIX_PATH=C:\Deps\llvm ^
-  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_LIBXML2=OFF ^
-  -DCMAKE_BUILD_TYPE=Release -DLLVM_USE_CRT_RELEASE=MT
-msbuild /m -p:Configuration=Release INSTALL.vcxproj
+```powershell
+mkdir build
+cd build
+cmake.exe .. -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX:PATH=C:/deps/esbmc -DDOWNLOAD_DEPENDENCIES=On -DENABLE_Z3=ON -DENABLE_SMTLIB=OFF
+cmake --build . --target INSTALL --config RelWithDebInfo
 ```
 
-Repeat for the `clang-14.X.X.src` tree (same flags) to install Clang into the
-same prefix. {{% /details %}}
+The `INSTALL` target puts the binary at `C:\deps\esbmc\bin\esbmc.exe`, from
+`CMAKE_INSTALL_PREFIX`. This mirrors `scripts/build.ps1`, which ESBMC's Windows
+CI runs; the script additionally enables the Python, Solidity and Jimple
+frontends and the regression tests.
 
 {{% details title="Build inside WSL" closed="true" %}} With
 [WSL](https://docs.microsoft.com/en-us/windows/wsl/install-win10) you can build
@@ -245,24 +266,73 @@ ESBMC exactly as on Linux — follow the **Ubuntu / Debian** tab. {{% /details %
 
 {{< /tabs >}}
 
+## Debugging the C++ frontend
+
+A debug build of Clang greatly helps when debugging ESBMC's Clang-based C++
+converter, since it lets you step into the Clang AST as ESBMC walks it. See
+[Rafael's guide](https://github.com/esbmc/esbmc/wiki/Windows-Build#llvm) for
+building LLVM from source.
+
 ## Dependency reference
 
-| package   | required | minimum version |
-| --------- | -------- | --------------- |
-| clang     | yes      | 18.0.0          |
-| boost     | yes      | 1.77            |
-| CMake     | yes      | 3.18.0          |
-| Boolector | no       | 3.2.2           |
-| CVC4      | no       | 1.8             |
-| CVC5      | no       | 1.1.2           |
-| MathSAT   | no       | 5.5.4           |
-| Yices     | no       | 2.6.4           |
-| Z3        | no       | 4.13.3          |
-| Bitwuzla  | no       | 0.9.0           |
+| package   | required | minimum checked by CMake | version in the recipes on this page |
+| --------- | -------- | ------------------------ | ----------------------------------- |
+| clang     | yes      | 18                       | 18 to 22                            |
+| boost     | yes      | not checked              | 1.77 or newer                       |
+| CMake     | yes      | 3.22                     |                                     |
+| Bitwuzla  | no       | 0.4                      | 0.9.0                               |
+| Boolector | no       | 3.2.0                    | 3.2.3                               |
+| CVC4      | no       | 1.6                      | commit `b826fc8ae95fc`              |
+| CVC5      | no       | 1.0.2                    | 1.1.2                               |
+| MathSAT   | no       | 5.5.4                    | 5.5.4                               |
+| Yices     | no       | 2.6.1                    | 2.6.4 (2.7 also supported)          |
+| Z3        | no       | 4.8.9                    | 4.13.3                              |
 
-The version requirements are stable but can change between releases. For all
+The minimum versions come from the `*_MIN_VERSION` checks in
+`src/solvers/*/CMakeLists.txt` and can change between releases. For all
 available CMake options, see
 [Options.cmake](https://github.com/esbmc/esbmc/blob/master/scripts/cmake/Options.cmake).
+
+## Building with sanitizers
+
+`-DENABLE_SANITIZERS=<list>` instruments the build, independently of
+`CMAKE_BUILD_TYPE`. It accepts a comma- or semicolon-separated list drawn from
+`address`, `thread`, `leak`, `memory` and `undefined` (the `asan` / `tsan` /
+`lsan` / `msan` / `ubsan` spellings are accepted too), and an unknown name is a
+configure error:
+
+```sh
+cmake -GNinja -Bbuild -S . -DDOWNLOAD_DEPENDENCIES=On -DENABLE_Z3=On \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_SANITIZERS=address,undefined
+```
+
+Only the instrumentation comes from this option; the optimisation and debug
+level stay with the build type, so any build type can be sanitized. ASan is
+built with `-fsanitize-recover=address`, so — combined with
+`ASAN_OPTIONS=halt_on_error=0` — a run reports several findings instead of
+aborting on the first. The older `-DCMAKE_BUILD_TYPE=Sanitizer` with
+`-DSANITIZER_TYPE=ASAN`, and `scripts/build.sh -s ASAN`, still work.
+
+## Building with profile-guided optimization
+
+With Clang or AppleClang, `-DESBMC_PGO=generate` builds an instrumented
+`esbmc` that writes a profile on every run, and `-DESBMC_PGO=use` rebuilds
+it with those profiles merged. Train it on programs like the ones you verify:
+
+```sh
+cmake -GNinja -Bbuild-gen -S . <your options> -DESBMC_PGO=generate
+ninja -C build-gen esbmc
+LLVM_PROFILE_FILE=$PWD/prof/esbmc-%p.profraw build-gen/src/esbmc/esbmc file.c
+llvm-profdata merge -o esbmc.profdata prof/*.profraw
+cmake -GNinja -Bbuild -S . <your options> -DESBMC_PGO=use \
+  -DESBMC_PGO_PROFILE=$PWD/esbmc.profdata
+ninja -C build esbmc
+```
+
+Use the `llvm-profdata` that matches the compiler (`xcrun llvm-profdata` with
+AppleClang). `ESBMC_PGO` cannot be combined with `ENABLE_COVERAGE`, and other
+compilers build without it, with a warning. How much it helps depends on how
+closely the training runs match the programs you verify.
 
 ## Optional frontends
 
@@ -285,6 +355,30 @@ Python type checks. {{% /details %}}
 verifies smart contracts against predefined safety properties (bounds, overflow,
 underflow) and user-defined assertions. {{% /details %}}
 
+{{% details title="Java and Kotlin (Jimple)" closed="true" %}} Add
+`-DENABLE_JIMPLE_FRONTEND=On` to the configure step. The frontend reads Jimple
+converted to JSON; see [Java and Kotlin](/docs/jimple) for producing the input.
+{{% /details %}}
+
+{{% details title="Ladder Diagram (IEC 61131-3)" closed="true" %}} Add
+`-DENABLE_LD_FRONTEND=On` to the configure step; see
+[Ladder Diagram usage](/docs/ld/usage). {{% /details %}}
+
+{{% details title="Rust (experimental)" closed="true" %}} Add
+`-DENABLE_RUST_FRONTEND=On -DRUSTC=<absolute path to rustc>` to the configure
+step ([#12025](https://github.com/esbmc/esbmc/pull/12025)), or pass `-R ON` to
+`scripts/build.sh`, which also installs the toolchain through `rustup`. The configure step
+(`src/rust-frontend/CMakeLists.txt`) stops with an error unless:
+
+- the host is Linux x86_64 or macOS arm64;
+- `RUSTC` is the pinned nightly toolchain, `nightly-2026-05-01` (rustc commit
+  `f53b654a8`), with its `rustc-dev` component installed.
+
+`ninja install` puts `esbmc-rust-driver` next to `esbmc`. Keep the two together.
+The helper links glibc dynamically even with `-DBUILD_STATIC=On`, so it needs a
+glibc at least as new as the build machine's.
+{{% /details %}}
+
 {{% details title="IBEX (interval constraint solving)" closed="true" %}} Enables
 `--goto-contractor`. Install IBEX following its
 [instructions](http://ibex-team.github.io/ibex-lib/install.html), then:
@@ -292,6 +386,11 @@ underflow) and user-defined assertions. {{% /details %}}
 ```sh
 cmake -GNinja -Bbuild -DENABLE_GOTO_CONTRACTOR=ON -DIBEX_DIR=path-to-ibex
 ```
+
+With `-DDOWNLOAD_DEPENDENCIES=On` and no `IBEX_DIR`, CMake downloads and builds
+IBEX 2.9.1 itself. That works on Linux x86_64 and macOS arm64, where
+`scripts/build.sh` turns the contractor on; IBEX's bundled math library does not
+support Linux ARM64 or Intel macOS.
 
 {{% /details %}}
 
@@ -446,13 +545,17 @@ cd esbmc && cmake -GNinja -Bbuild -DBUILD_TESTING=On -DENABLE_REGRESSION=On \
   -DBoolector_DIR=$PWD/../boolector-release -DZ3_DIR=$PWD/../z3 \
   -DENABLE_MATHSAT=ON -DMathsat_DIR=$PWD/../mathsat \
   -DENABLE_YICES=On -DYices_DIR=$PWD/../yices -DCVC4_DIR=$PWD/../cvc4 \
+  -DCVC5_DIR=$PWD/../cvc5 \
   -DGMP_DIR=$PWD/../gmp -DBitwuzla_DIR=$PWD/../bitwuzla-release \
   -DCMAKE_INSTALL_PREFIX:PATH=$PWD/../release
 ninja -C build && ninja -C build install
 ```
 
-ESBMC is installed into the `release` folder. Add `-DCMAKE_BUILD_TYPE=Debug` to
-enable ESBMC's internal assertions.
+`ninja -C build install` puts ESBMC in a `release` folder next to the `esbmc`
+checkout (`$PWD/../release` above), so from the checkout the binary is
+`../release/bin/esbmc`. Before installing, the same binary is at
+`build/src/esbmc/esbmc`. Add `-DCMAKE_BUILD_TYPE=Debug` to enable ESBMC's
+internal assertions.
 
 {{% /steps %}}
 
@@ -509,7 +612,7 @@ is invoked with `-DBUILD_STATIC=Off` (or the variable unset).
 
 When Clang is built with `CLANG_LINK_CLANG_DYLIB=On`, ESBMC links the dynamic
 `libclang-cpp` and does not bundle Clang's headers. Header bundling is
-controlled by `CLANG_HEADERS_BUNDLED` (`On`/`Off`/`detect`); the default
+controlled by `ESBMC_CLANG_HEADERS_BUNDLED` (`On`/`Off`/`detect`); the default
 `detect` bundles headers only for static Clang links. Not bundling speeds up
 source translation by avoiding a temporary header-extraction directory, but
 ESBMC must be recompiled when the system Clang is updated. {{% /details %}}
@@ -518,6 +621,13 @@ ESBMC must be recompiled when the system Clang is updated. {{% /details %}}
 CHERI-enabled ESBMC uses
 [CHERI Clang](https://github.com/CTSRD-CHERI/llvm-project) (release 20210817,
 clang 13). Build it, then configure ESBMC against it:
+
+> [!WARNING]
+>
+> ESBMC's configure step rejects LLVM/Clang older than 18, so
+> this clang 13 recipe (and the `clang-cheri-17` archive that
+> `-DESBMC_CHERI=On -DDOWNLOAD_DEPENDENCIES=On` fetches) currently fails at
+> configure time with `ESBMC requires LLVM/Clang >= 18`.
 
 ```sh
 wget https://github.com/CTSRD-CHERI/llvm-project/archive/refs/tags/cheri-rel-20210817.tar.gz

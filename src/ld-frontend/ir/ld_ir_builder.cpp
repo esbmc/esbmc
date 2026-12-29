@@ -11,9 +11,15 @@ LdIRNode LdIRBuilder::lower_element(const RungElement &elem)
     node.kind = LdIRNodeKind::ContactEval;
     node.variable = elem.contact.variable;
     node.contact_kind = elem.contact.kind;
-    node.rule = (elem.contact.kind == ContactKind::NormallyOpen)
-                  ? SosRule::NO_Contact_True
-                  : SosRule::NC_Contact_True;
+    node.contact_edge = elem.contact.edge;
+    if (elem.contact.edge == ContactEdge::Rising)
+      node.rule = SosRule::Rising_Contact;
+    else if (elem.contact.edge == ContactEdge::Falling)
+      node.rule = SosRule::Falling_Contact;
+    else
+      node.rule = (elem.contact.kind == ContactKind::NormallyOpen)
+                    ? SosRule::NO_Contact_True
+                    : SosRule::NC_Contact_True;
     break;
 
   case RungElementKind::Coil:
@@ -37,6 +43,7 @@ LdIRNode LdIRBuilder::lower_element(const RungElement &elem)
   case RungElementKind::TimerFB:
     node.kind = LdIRNodeKind::TimerStep;
     node.timer_kind = elem.timer_fb.kind;
+    node.timer_instance = elem.timer_fb.instance_name;
     node.timer_IN = elem.timer_fb.IN_var;
     node.timer_ET = elem.timer_fb.ET_var;
     node.timer_PT = elem.timer_fb.PT_var;
@@ -65,11 +72,22 @@ LdIRNode LdIRBuilder::lower_element(const RungElement &elem)
     node.ctr_CU = elem.counter_fb.CU_var;
     node.ctr_CD = elem.counter_fb.CD_var;
     node.ctr_R = elem.counter_fb.R_var;
+    node.ctr_LD = elem.counter_fb.LD_var;
     node.ctr_CV = elem.counter_fb.CV_var;
     node.ctr_PV = elem.counter_fb.PV_var;
     node.ctr_Q = elem.counter_fb.Q_var;
     node.rule = (elem.counter_fb.kind == FBKind::CTU) ? SosRule::CTU_Step
                                                       : SosRule::CTD_Step;
+    break;
+
+  case RungElementKind::EdgeFB:
+    node.kind = LdIRNodeKind::EdgeStep;
+    node.edge_kind = elem.edge_fb.kind;
+    node.edge_instance = elem.edge_fb.instance_name;
+    node.edge_CLK = elem.edge_fb.CLK_var;
+    node.edge_Q = elem.edge_fb.Q_var;
+    node.rule = (elem.edge_fb.kind == FBKind::R_TRIG) ? SosRule::R_TRIG_Step
+                                                      : SosRule::F_TRIG_Step;
     break;
 
   case RungElementKind::ArithFB:
@@ -118,9 +136,8 @@ LdIR LdIRBuilder::build(const LdAst &ast)
       ex.instance_name = inst.instance_name;
       ex.input_vars = def.input_vars;
       ex.local_vars = def.local_vars;
-      ex.output_var = def.output_var;
-      ex.output_kind = def.output_kind;
-      ex.in1_var = inst.in1_var;
+      ex.output_vars = def.output_vars;
+      ex.in_wires = inst.in_wires;
       ex.out_wires = inst.out_wires;
       ex.st_body = def.st_body;
       ir.user_fbs.push_back(ex);

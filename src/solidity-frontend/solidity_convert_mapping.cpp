@@ -7,15 +7,15 @@
 /// symbols for mapping state variables.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/mp_arith.h>
-#include <util/std_expr.h>
-#include <util/message.h>
+#include <util/lang/c_typecast.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_expr.h>
+#include <util/message/message.h>
 #include <fstream>
 
 void solidity_convertert::get_mapping_inf_arr_name(
@@ -30,9 +30,9 @@ void solidity_convertert::get_mapping_inf_arr_name(
 }
 
 /**
-	@target: target index access child json
-	return true if it's a mapping_set, including assign, assign+, tuple assign...
-	otherwise return false, representing mapping_get
+  @target: target index access child json
+  return true if it's a mapping_set, including assign, assign+, tuple assign...
+  otherwise return false, representing mapping_get
 */
 bool solidity_convertert::is_mapping_set_lvalue(const nlohmann::json &target)
 {
@@ -41,22 +41,38 @@ bool solidity_convertert::is_mapping_set_lvalue(const nlohmann::json &target)
   return target["lValueRequested"].get<bool>();
 }
 
+const nlohmann::json &
+solidity_convertert::get_mapping_type_name(const nlohmann::json &expr)
+{
+  if (expr.contains("referencedDeclaration"))
+  {
+    const nlohmann::json &decl =
+      find_decl_ref(expr["referencedDeclaration"].get<int>());
+    return decl.contains("typeName") ? decl["typeName"] : empty_json;
+  }
+  if (expr.value("nodeType", "") != "IndexAccess")
+    return empty_json;
+
+  const nlohmann::json &outer = get_mapping_type_name(expr["baseExpression"]);
+  if (outer.contains("valueType"))
+    return outer["valueType"];
+  return outer.contains("baseType") ? outer["baseType"] : empty_json;
+}
+
 bool solidity_convertert::get_mapping_key_value_type(
-  const nlohmann::json &map_node,
+  const nlohmann::json &type_name,
   typet &key_t,
   typet &value_t,
   SolidityGrammar::SolType &key_sol_type,
   SolidityGrammar::SolType &val_sol_type)
 {
-  assert(map_node.contains("typeName"));
-  if (get_type_description(
-        map_node["typeName"]["keyType"]["typeDescriptions"], key_t))
+  assert(type_name.contains("keyType"));
+  if (get_type_description(type_name["keyType"]["typeDescriptions"], key_t))
   {
     log_error("cannot get mapping key type");
     return true;
   }
-  if (get_type_description(
-        map_node["typeName"]["valueType"]["typeDescriptions"], value_t))
+  if (get_type_description(type_name["valueType"]["typeDescriptions"], value_t))
   {
     log_error("cannot get mapping value type");
     return true;
@@ -85,37 +101,11 @@ void solidity_convertert::get_bytesN_size(
   }
 }
 
-bool solidity_convertert::get_dynamic_pool(
-  const std::string &c_name,
-  exprt &pool)
+// The storage behind every `bytes` value. It is shared by all contracts, so a
+// value keeps its meaning when it is passed to another contract or a library.
+exprt solidity_convertert::get_dynamic_pool()
 {
-  exprt cur_this_expr;
-  if (current_functionDecl)
-  {
-    if (get_func_decl_this_ref(*current_functionDecl, cur_this_expr))
-      return true;
-  }
-  else
-  {
-    if (get_ctor_decl_this_ref(c_name, cur_this_expr))
-      return true;
-  }
-
-  pool = member_exprt(
-    cur_this_expr, "$dynamic_pool", symbol_typet(lib_prefix + "BytesPool"));
-
-  return false;
-}
-
-bool solidity_convertert::get_dynamic_pool(
-  const nlohmann::json &expr,
-  exprt &pool)
-{
-  std::string c_name;
-  get_current_contract_name(expr, c_name);
-  if (c_name.empty())
-    return true;
-  return get_dynamic_pool(c_name, pool);
+  return symbol_expr(*context.find_symbol("c:@sol_bytes_pool"));
 }
 
 /**
@@ -186,44 +176,7 @@ bool solidity_convertert::check_array_push_pop_length(
   return false;
 }
 
-// check if current contract have bytes (not bytesN) type
-bool solidity_convertert::has_contract_bytes(const nlohmann::json &node)
-{
-  if (node.is_object())
-  {
-    if (
-      node.contains("typeDescriptions") &&
-      node["typeDescriptions"].contains("typeString"))
-    {
-      const std::string &ts = node["typeDescriptions"]["typeString"];
-      // Match "bytes", "bytes storage pointer", "bytes memory", etc.
-      // Also match "string" variants since string uses BytesDynamic internally.
-      if (
-        ts == "bytes" || ts.substr(0, 6) == "bytes " || ts == "string" ||
-        ts.substr(0, 7) == "string ")
-        return true;
-    }
-
-    for (const auto &kv : node.items())
-    {
-      if (has_contract_bytes(kv.value()))
-        return true;
-    }
-  }
-  else if (node.is_array())
-  {
-    for (const auto &element : node)
-    {
-      if (has_contract_bytes(element))
-        return true;
-    }
-  }
-
-  return false;
-}
-
 void solidity_convertert::gen_mapping_key_typecast(
-  const std::string &c_name,
   exprt &pos,
   const locationt &location,
   const typet &key_type)
@@ -243,7 +196,7 @@ void solidity_convertert::gen_mapping_key_typecast(
       str2uint_call);
     str2uint_call.arguments().push_back(pos);
     pos = str2uint_call;
-    solidity_gen_typecast(ns, pos, unsignedbv_typet(256));
+    c_implicit_typecast(pos, unsignedbv_typet(256), ns);
     return;
   }
   // bytesN: use bytes_static_to_mapping_key
@@ -275,9 +228,7 @@ void solidity_convertert::gen_mapping_key_typecast(
 
     // get dynamic_pool from current contract instance
     // get this
-    exprt dynamic_pool_member;
-    if (get_dynamic_pool(c_name, dynamic_pool_member))
-      abort();
+    const exprt dynamic_pool_member = get_dynamic_pool();
 
     bytes_dynamic_call.arguments().push_back(dynamic_pool_member);
 
@@ -285,7 +236,7 @@ void solidity_convertert::gen_mapping_key_typecast(
     return;
   }
   // fallback for all others: keep old logic
-  solidity_gen_typecast(ns, pos, unsignedbv_typet(256));
+  c_implicit_typecast(pos, unsignedbv_typet(256), ns);
 }
 
 void solidity_convertert::xor_fold_key_to_64bit(exprt &key)
@@ -315,6 +266,84 @@ void solidity_convertert::xor_fold_key_to_64bit(exprt &key)
   key = fold_call;
 }
 
+bool solidity_convertert::get_mapping_array_handle_type(
+  const nlohmann::json &type_name,
+  typet &type)
+{
+  if (
+    !passes_mapping_arrays ||
+    !is_array_of_mappings({{"typeDescriptions", type_name}}))
+    return false;
+
+  // mapping(uint256 => uint256)[2] storage ref
+  const std::string type_string = type_name["typeString"].get<std::string>();
+  const size_t open = type_string.rfind('[');
+  const std::string size =
+    type_string.substr(open + 1, type_string.rfind(']') - open - 1);
+
+  type = symbol_typet(lib_prefix + "mapping_t");
+  set_sol_type(type, SolidityGrammar::SolType::MAPPING);
+  set_sol_array_size(type, size.empty() ? "0" : size);
+  return true;
+}
+
+exprt solidity_convertert::get_mapping_array_element(
+  const exprt &array,
+  const typet &array_t,
+  const exprt &pos,
+  const locationt &location)
+{
+  const typet slot_t = gen_pointer_type(symbol_typet(lib_prefix + "mapping_t"));
+  const typet index_t = unsignedbv_typet(256);
+  exprt index = pos;
+  c_implicit_typecast(index, index_t, ns);
+
+  side_effect_expr_function_callt call;
+  get_library_function_call_no_args(
+    "map_mapping_array_slot",
+    "c:@F@map_mapping_array_slot",
+    slot_t,
+    location,
+    call);
+  call.arguments().push_back(address_of_exprt(array));
+  call.arguments().push_back(index);
+  call.arguments().push_back(
+    from_integer(string2integer(get_sol_array_size(array_t)), index_t));
+  exprt element = dereference_exprt(call, slot_t);
+  element.location() = location;
+  return element;
+}
+
+exprt solidity_convertert::get_mapping_array_member(
+  const exprt &array,
+  const typet &array_t,
+  const std::string &member,
+  const locationt &location)
+{
+  const std::string size = get_sol_array_size(array_t);
+  if (member == "length" && size != "0")
+    return from_integer(string2integer(size), unsignedbv_typet(256));
+
+  const typet slot_t = gen_pointer_type(symbol_typet(lib_prefix + "mapping_t"));
+  typet return_t = empty_typet();
+  if (member == "length")
+    return_t = unsignedbv_typet(256);
+  else if (member == "push")
+    return_t = slot_t;
+
+  const std::string func_name = "map_mapping_array_" + member;
+  side_effect_expr_function_callt call;
+  get_library_function_call_no_args(
+    func_name, "c:@F@" + func_name, return_t, location, call);
+  call.arguments().push_back(address_of_exprt(array));
+  if (member != "push")
+    return call;
+
+  exprt element = dereference_exprt(call, slot_t);
+  element.location() = location;
+  return element;
+}
+
 /**
   index accesss could either be set or get:
   x[1]      => map_uint_get(&m, 1)
@@ -332,6 +361,32 @@ bool solidity_convertert::get_new_mapping_index_access(
   const locationt &location,
   exprt &new_expr)
 {
+  const bool is_array_value =
+    val_sol_type == SolidityGrammar::SolType::DYNARRAY;
+  if (is_array_value || val_sol_type == SolidityGrammar::SolType::MAPPING)
+  {
+    // x[1] => *map_mapping_slot(&x, 1) or *map_array_slot(&x, 1). The call
+    // stays in place: x[k][0] = f() reads k after f() has run.
+    const typet slot_t = gen_pointer_type(
+      is_array_value ? value_t : symbol_typet(lib_prefix + "mapping_t"));
+    const std::string func_name =
+      is_array_value ? "map_array_slot" : "map_mapping_slot";
+    side_effect_expr_function_callt call;
+    get_library_function_call_no_args(
+      func_name,
+      "c:@F@" + func_name,
+      is_array_value ? gen_pointer_type(pointer_typet(empty_typet())) : slot_t,
+      location,
+      call);
+    call.arguments().push_back(address_of_exprt(array));
+    call.arguments().push_back(pos);
+    exprt slot = call;
+    c_implicit_typecast(slot, slot_t, ns);
+    new_expr = dereference_exprt(slot, slot_t);
+    new_expr.location() = location;
+    return false;
+  }
+
   std::string val_flg;
   typet func_type;
   if (
@@ -362,6 +417,14 @@ bool solidity_convertert::get_new_mapping_index_access(
   }
   else
   {
+    if (passes_mappings)
+    {
+      // A write to a member of the value would only reach a copy of it.
+      log_error(
+        "Mappings to structs are not supported when a function takes or "
+        "returns a mapping");
+      return true;
+    }
     val_flg = "generic";
     // void *
     func_type = pointer_typet(empty_typet());
@@ -426,8 +489,8 @@ bool solidity_convertert::get_new_mapping_index_access(
       f_get_name, "c:@F@" + f_get_name, value_t, location, get_call);
     get_call.arguments().push_back(address_of_exprt(array));
     get_call.arguments().push_back(pos);
-    solidity_gen_typecast(ns, get_call, aux_type);
-    added_sym.set_value(get_call);
+    c_implicit_typecast(get_call, aux_type, ns);
+    added_sym.set_value(migrate_expr(get_call));
     decl.operands().push_back(get_call);
     move_to_front_block(decl);
 
@@ -457,7 +520,7 @@ bool solidity_convertert::get_new_mapping_index_access(
     get_aux_var(aux_name, aux_id);
     symbolt aux_sym;
     std::string debug_modulename = get_modulename_from_path(absolute_path);
-    typet aux_type = value_t; // struct *
+    typet aux_type = value_t; // struct value
     get_default_symbol(
       aux_sym, debug_modulename, aux_type, aux_name, aux_id, location);
     aux_sym.file_local = true;
@@ -484,7 +547,7 @@ bool solidity_convertert::get_new_mapping_index_access(
   else
   {
     // e.g. (int8)map_int_get(&arr, 1);
-    solidity_gen_typecast(ns, call, value_t);
+    c_implicit_typecast(call, value_t, ns);
     new_expr = call;
   }
 
@@ -555,7 +618,7 @@ void solidity_convertert::get_mapping_struct_function(
   code_declt decl(symbol_expr(added_sym));
   // for typcast
   side_effect_expr_function_callt temp_call = gen_call;
-  solidity_gen_typecast(ns, temp_call, aux_type);
+  c_implicit_typecast(temp_call, aux_type, ns);
   added_sym.set_value(temp_call);
   decl.operands().push_back(temp_call);
   // move to func body
@@ -613,7 +676,8 @@ void solidity_convertert::get_mapping_struct_function(
 }
 
 // invoking a function in the library
-// note that the function symbol might not be inside the symbol table at the moment
+// note that the function symbol might not be inside the symbol table at the
+// moment
 void solidity_convertert::get_library_function_call_no_args(
   const std::string &func_name,
   const std::string &func_id,
@@ -640,17 +704,6 @@ void solidity_convertert::get_library_function_call_no_args(
 
   call_expr.location() = l;
   new_expr = call_expr;
-}
-
-void solidity_convertert::get_malloc_function_call(
-  const locationt &loc,
-  side_effect_expr_function_callt &malc_call)
-{
-  const std::string malc_name = "malloc";
-  const std::string malc_id = "c:@F@malloc";
-  const symbolt &malc_sym = *context.find_symbol(malc_id);
-  get_library_function_call_no_args(
-    malc_name, malc_id, symbol_expr(malc_sym).type(), loc, malc_call);
 }
 
 void solidity_convertert::get_calloc_function_call(
@@ -684,25 +737,4 @@ void solidity_convertert::get_str_assign_function_call(
   const symbolt &func_sym = *context.find_symbol(func_id);
   get_library_function_call_no_args(
     func_name, func_id, symbol_expr(func_sym).type(), loc, _call);
-}
-
-void solidity_convertert::get_memcpy_function_call(
-  const locationt &loc,
-  side_effect_expr_function_callt &memc_call)
-{
-  const std::string memc_name = "memcpy";
-  const std::string memc_id = "c:@F@memcpy";
-  const symbolt &memc_sym = *context.find_symbol(memc_id);
-  get_library_function_call_no_args(
-    memc_name, memc_id, symbol_expr(memc_sym).type(), loc, memc_call);
-}
-
-// check if the function is a library function (defined in solidity.h)
-bool solidity_convertert::is_esbmc_library_function(const std::string &id)
-{
-  if (context.find_symbol(id) == nullptr)
-    return false;
-  if (id.compare(0, 3, "c:@") == 0)
-    return true;
-  return false;
 }

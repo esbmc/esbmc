@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_call_result_pointer_field
+regression/esbmc-unix/partial_order_call_result_pointer_field_fail
+regression/esbmc-unix/partial_order_heap_pointer_field
+regression/esbmc-unix/partial_order_heap_pointer_field_fail
+regression/esbmc-unix/partial_order_race_heap_pointer_field
+regression/esbmc-unix/partial_order_race_heap_pointer_field_fail

@@ -1,0 +1,5 @@
+CORE
+main.py
+--incremental-bmc --python-no-fold
+FAILED .*assertion c\[0\] != 2.5$
+^VERIFICATION FAILED$

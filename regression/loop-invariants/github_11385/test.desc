@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --multi-property --no-slice --cex-output trace.cex
+^VERIFICATION FAILED$
+CHECK_FILE base-k0-0-trace.cex absent function main thread 0\n-+\n  f_a =

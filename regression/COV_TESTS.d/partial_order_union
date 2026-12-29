@@ -1,0 +1,12 @@
+regression/esbmc-unix/partial_order_glibc_sem
+regression/esbmc-unix/partial_order_glibc_sem_fail
+regression/esbmc-unix/partial_order_race_glibc_sem
+regression/esbmc-unix/partial_order_race_glibc_sem_fail
+regression/esbmc-unix/partial_order_glibc_barrier
+regression/esbmc-unix/partial_order_glibc_barrier_fail
+regression/esbmc-unix/partial_order_race_glibc_barrier
+regression/esbmc-unix/partial_order_race_glibc_barrier_fail
+regression/esbmc-unix/partial_order_union
+regression/esbmc-unix/partial_order_union_fail
+regression/esbmc-unix/partial_order_race_union
+regression/esbmc-unix/partial_order_race_union_fail

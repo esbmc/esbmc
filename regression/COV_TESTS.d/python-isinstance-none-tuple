@@ -1,0 +1,4 @@
+regression/python/isinstance_tuple_scalar
+regression/python/isinstance_tuple_scalar_fail
+regression/python/isinstance_untyped_none
+regression/python/isinstance_untyped_none_fail

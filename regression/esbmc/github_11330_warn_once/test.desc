@@ -1,0 +1,6 @@
+CORE
+main.c
+--check-vacuity
+^WARNING: Vacuous discharge: claim 'pos at file .*main\.c line 5
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*Vacuous discharge: claim[\s\S]*Vacuous discharge: claim)[\s\S]*\Z

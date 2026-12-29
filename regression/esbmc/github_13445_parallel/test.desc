@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction-parallel --k-step-factor 2
+^ERROR: --k-step-factor is not supported with --k-induction-parallel$

@@ -65,14 +65,25 @@ bool python_dict_handler::is_dict_literal(const nlohmann::json &element) const
   return element.contains("_type") && element["_type"] == "Dict";
 }
 
-bool python_dict_handler::is_dict_type(const typet &type) const
+bool python_dict_handler::is_dict_type(const type2tc &type)
 {
-  if (!type.is_struct())
-    return false;
+  return is_struct_type(type) && to_struct_type(type).name == "__python_dict__";
+}
 
-  const struct_typet &struct_type = to_struct_type(type);
-  std::string tag = struct_type.tag().as_string();
-  return tag == "__python_dict__";
+bool python_dict_handler::is_dict_type(const typet &type)
+{
+  return type.is_struct() &&
+         is_dict_type(migrate_struct_name(to_struct_type(type)));
+}
+
+bool python_dict_handler::holds_dict_lists(const typet &type) const
+{
+  const namespacet &ns = converter_.name_space();
+  const typet t = ns.follow(type);
+  return is_dict_type(t) ||
+         (type_utils::is_optional_struct(t) &&
+          is_dict_type(
+            ns.follow(to_struct_type(t).get_component("value").type())));
 }
 
 struct_typet python_dict_handler::get_dict_struct_type()
@@ -99,7 +110,7 @@ struct_typet python_dict_handler::get_dict_struct_type()
   symbolt type_symbol;
   type_symbol.id = dict_type_name;
   type_symbol.name = dict_type_name;
-  type_symbol.set_type(dict_struct);
+  type_symbol.set_type(migrate_type(dict_struct));
   type_symbol.mode = "Python";
   type_symbol.is_type = true;
   symbol_table_.add(type_symbol);

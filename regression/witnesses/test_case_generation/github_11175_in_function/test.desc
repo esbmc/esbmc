@@ -1,0 +1,6 @@
+CORE
+main.py
+--generate-pytest-testcase
+^VERIFICATION FAILED$
+CHECK_FILE esbmc-pytest/test_main.py contains ^    check\(arg0\)$
+CHECK_FILE esbmc-pytest/test_main.py absent runpy

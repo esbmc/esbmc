@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*update\(\) argument must be a dict in ESBMC model$

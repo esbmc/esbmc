@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --unwind 3 --no-unwinding-assertions --data-races-check
+^VERIFICATION FAILED$
+data race on c:@x

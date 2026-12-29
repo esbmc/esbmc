@@ -1,0 +1,21 @@
+Description: Fetch CPM.cmake only when Boolector is downloaded
+ The Boolector build file downloaded CPM.cmake even with Boolector disabled,
+ and since v8.9 configuring stops if that fails. Package builds have no network.
+Author: Lucas C. Cordeiro <lucasccordeiro@gmail.com>
+Forwarded: no
+Last-Update: 2026-12-29
+---
+--- a/src/solvers/boolector/CMakeLists.txt
++++ b/src/solvers/boolector/CMakeLists.txt
+@@ -1,10 +1,10 @@
+ set(Boolector_MIN_VERSION "3.2.0")
+-include(CPM)
+ 
+ if(DEFINED Boolector_DIR)
+   set(ENABLE_BOOLECTOR ON)
+ else()
+   if(ENABLE_BOOLECTOR AND DOWNLOAD_DEPENDENCIES)
++    include(CPM)
+     # Sadly... Boolector requires some manual execution
+     # before invoking its scripts. Thus, we can't use
+     # FetchContent here

@@ -1,0 +1,4 @@
+regression/esbmc-cpp/bug_fixes/github_13437
+regression/esbmc-cpp/bug_fixes/github_13437_fail
+regression/esbmc-cpp/bug_fixes/github_13443
+regression/esbmc-cpp/bug_fixes/github_13443_fail

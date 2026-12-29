@@ -22,23 +22,12 @@ case:
 git switch -c v8.1
 ```
 
-### Update the Release Notes
-
-Update the release notes in `/scripts/release-notes.txt` to reflect the changes
-included in the new version.
-
-> [!TIP] Tip
->
-> You can use Claude or any other LLM for this, just use this command to get the
-> differences from the last tag
-> `git log v8.0..master --oneline > /tmp/commits-for-release.txt` (in this case
-> being `v8.0`) and instruct it to update the file for the next version.
-
 ### Update the Project Version
 
 Update the project version by modifying `/CMakeLists.txt`. Specifically the
-macros `ESBMC_VERSION_MAJOR`, `ESBMC_VERSION_MINOR`, `ESBMC_VERSION_PATCH` to
-include the desired version number.
+`VERSION` argument of the `project(ESBMC ...)` call (e.g. `VERSION 8.1.0`); CMake
+derives `ESBMC_VERSION_MAJOR`, `ESBMC_VERSION_MINOR` and `ESBMC_VERSION_PATCH`
+from it.
 
 ### Commit and Push to the Branch
 
@@ -46,7 +35,7 @@ Commit the changes and push them to the branch created earlier. Then submit a
 PR. Name the commit appropriately, in this case `update: bump version to v8.1`.
 
 ```sh
-git add scripts/release-notes.txt CMakeLists.txt
+git add CMakeLists.txt
 git commit -m "update: bump version to v8.1"
 git push
 ```
@@ -55,15 +44,14 @@ git push
 
 > [!NOTE]
 >
-> You can do this from the GitHub UI as well. But for convenience I show the
-> commands.
+> You can also create the PR from the GitHub web interface.
 
 Make sure to change the title and body to your version number.
 
 ```sh
 gh pr create \
     --title "update: bump version to v8.1" \
-    --body "Bump version to v8.1 and update release notes."
+    --body "Bump version to v8.1."
 ```
 
 ### Await PR to be Merged
@@ -88,12 +76,16 @@ git push --tags
 > [!IMPORTANT]
 >
 > Pushing a `v*` tag automatically triggers the
-> [Release](https://github.com/esbmc/esbmc/actions/workflows/release.yml)
+> [Release](https://github.com/esbmc/esbmc/actions/workflows/ci-release.yml)
 > workflow ("Upload Release Asset"). It builds every platform and creates a
 > **draft** GitHub release named after the tag (e.g. `ESBMC v8.1`), with the
-> canonical `esbmc-linux.zip`, `esbmc-windows.zip`, `esbmc-macos.zip` and
-> `esbmc.info` assets already attached. You do **not** need to run the workflow
-> manually, create the release by hand, or upload any artifacts yourself.
+> canonical `esbmc-linux.zip`, `esbmc-linux-armv8.zip`, `esbmc-windows.zip`,
+> `esbmc-macos.zip` and `esbmc.info` assets already attached. You do **not**
+> need to run the workflow manually, create the release by hand, or upload any
+> artifacts yourself.
+
+To try the release build first, run the workflow by hand on a branch other than
+`master`: it builds and checks every platform but publishes nothing.
 
 ### Publish the Draft Release
 
@@ -102,15 +94,19 @@ Wait for the Release workflow to finish, then open the repository’s
 release the workflow created for your tag.
 
 1. Confirm the attached assets are present: `esbmc-linux.zip`,
-   `esbmc-windows.zip`, `esbmc-macos.zip` and `esbmc.info`.
-2. Adjust the title if needed — the draft is created as `ESBMC v8.1`; past
-   releases use "Release 8.1" (note the missing v).
-3. Replace the placeholder description with a markdown version of the content
-   written in `/scripts/release-notes.txt` from earlier.
+   `esbmc-linux-armv8.zip`, `esbmc-windows.zip`, `esbmc-macos.zip` and
+   `esbmc.info`.
+2. Adjust the title if needed — the draft is created as `ESBMC v8.1`, the
+   form releases have used since v8.4 (v8.3 and earlier used "Release 8.3").
+3. Replace the placeholder description with release notes describing the
+   changes included in the new version.
 4. Publish the release.
 
 > [!TIP]
 >
-> You can use Claude or any other LLM to prepare the release description.
+> You can use Claude or any other LLM to prepare the release description. To get
+> the differences from the last tag, run
+> `git log v8.0..master --oneline > /tmp/commits-for-release.txt` (in this case
+> being `v8.0`) and let it write the notes from that.
 
 {{% /steps %}}

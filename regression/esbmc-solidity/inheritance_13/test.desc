@@ -1,4 +1,5 @@
 CORE
 contract.solast
 --sol contract.sol --k-induction --overflow-check --no-standard-checks --no-bounds-check --no-div-by-zero --cvc5
+REQUIRES cvc5
 ^VERIFICATION FAILED$

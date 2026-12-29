@@ -28,6 +28,10 @@ def __ESBMC_exp2(x: float) -> float:
     ...
 
 
+def __ESBMC_ldexp(x: float, i: int) -> float:
+    ...
+
+
 def __ESBMC_asinh(x: float) -> float:
     ...
 
@@ -45,6 +49,10 @@ def __ESBMC_trunc(x: float) -> float:
 
 
 def __ESBMC_hypot(x: float, y: float) -> float:
+    ...
+
+
+def __ESBMC_remainder(x: float, y: float) -> float:
     ...
 
 
@@ -108,10 +116,10 @@ def isnan(x: float) -> bool:
 
 
 def floor(x: float) -> int:
-    # infinity and NaN inputs cause assertion failures
-    # since they cannot be converted to integers.
-    assert not isinf(x), "Input cannot be infinity"
-    assert not isnan(x), "Input cannot be NaN"
+    if isinf(x):
+        raise OverflowError("cannot convert float infinity to integer")
+    if isnan(x):
+        raise ValueError("cannot convert float NaN to integer")
 
     if x >= 0:
         return int(x)
@@ -124,10 +132,10 @@ def floor(x: float) -> int:
 
 
 def ceil(x: float) -> int:
-    # infinity and NaN inputs cause assertion failures
-    # since they cannot be converted to integers.
-    assert not isinf(x), "Input cannot be infinity"
-    assert not isnan(x), "Input cannot be NaN"
+    if isinf(x):
+        raise OverflowError("cannot convert float infinity to integer")
+    if isnan(x):
+        raise ValueError("cannot convert float NaN to integer")
 
     if x <= 0:
         return int(x)
@@ -191,6 +199,25 @@ def sqrt(x: float) -> float:
     return __ESBMC_sqrt(x)
 
 
+def _range_checked(x: float, r: float) -> float:
+    if __ESBMC_isinf(r) and not __ESBMC_isinf(x):
+        raise OverflowError("math range error")
+    return r
+
+
+# The C models of exp, sinh and cosh can overflow before CPython does, so
+# compare the argument with the largest one CPython keeps finite.
+def _check_below(x: float, limit: float) -> None:
+    if x > limit and not __ESBMC_isinf(x):
+        raise OverflowError("math range error")
+
+
+# x / y has no remainder for an infinite x or a zero y; a NaN passes through.
+def _check_remainder(x: float, y: float) -> None:
+    if (__ESBMC_isinf(x) and not __ESBMC_isnan(y)) or (y == 0.0 and not __ESBMC_isnan(x)):
+        raise ValueError("math domain error")
+
+
 def exp(x: float) -> float:
     """
     Calculate e raised to the power of x
@@ -201,6 +228,7 @@ def exp(x: float) -> float:
     Returns:
         e^x
     """
+    _check_below(x, 709.782712893384)
     return __ESBMC_exp(x)
 
 
@@ -308,6 +336,12 @@ def prod(values: list[int], start: int = 1) -> int:
 def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool:
     if rel_tol < 0.0 or abs_tol < 0.0:
         raise ValueError("tolerances must be non-negative")
+    # The difference of two infinities is NaN, and an infinite limit admits
+    # every difference.
+    if a == b:
+        return True
+    if __ESBMC_isinf(a) or __ESBMC_isinf(b):
+        return False
     diff = a - b
     if diff < 0.0:
         diff = 0.0 - diff
@@ -320,13 +354,11 @@ def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) ->
     max_ab = abs_a
     if abs_b > max_ab:
         max_ab = abs_b
-    limit = rel_tol * max_ab
-    if abs_tol > limit:
-        limit = abs_tol
-    return diff <= limit
+    return diff <= rel_tol * max_ab or diff <= abs_tol
 
 
 def expm1(x: float) -> float:
+    _check_below(x, 709.782712893384)
     return __ESBMC_expm1(x)
 
 
@@ -337,6 +369,7 @@ def log1p(x: float) -> float:
 
 
 def exp2(x: float) -> float:
+    _check_below(x, 1023.9999999999999)
     return __ESBMC_exp2(x)
 
 
@@ -459,6 +492,7 @@ def fmod(x: float, y: float) -> float:
     """
     Floating-point remainder of x / y
     """
+    _check_remainder(x, y)
     return __ESBMC_fmod(x, y)
 
 
@@ -473,6 +507,7 @@ def sinh(x: float) -> float:
     """
     Calculate hyperbolic sine of x
     """
+    _check_below(__ESBMC_fabs(x), 710.4758600739439)
     return __ESBMC_sinh(x)
 
 
@@ -480,6 +515,7 @@ def cosh(x: float) -> float:
     """
     Calculate hyperbolic cosine of x
     """
+    _check_below(__ESBMC_fabs(x), 710.4758600739439)
     return __ESBMC_cosh(x)
 
 
@@ -506,9 +542,13 @@ def modf(x: float) -> tuple[float, float]:
     """
     Split x into fractional and integer parts
     """
+    if __ESBMC_isnan(x):
+        return (x, x)
+    # From 2**52 on every float is an integer, infinities included.
+    if __ESBMC_fabs(x) >= 4503599627370496.0:
+        return (__ESBMC_copysign(0.0, x), x)
     int_part: float = __ESBMC_trunc(x)
-    frac_part: float = x - int_part
-    return (frac_part, int_part)
+    return (__ESBMC_copysign(x - int_part, x), __ESBMC_copysign(int_part, x))
 
 
 def cbrt(x: float) -> float:
@@ -556,10 +596,10 @@ def erfc(x: float) -> float:
 def frexp(x: float) -> tuple[float, int]:
     """
     Split x into mantissa and exponent (x = m * 2**e),
-    with m in [0.5, 1.0) (or 0.0 if x == 0)
+    with abs(m) in [0.5, 1.0), or (x, 0) if x is zero, infinite or NaN
     """
-    if x == 0.0:
-        return (0.0, 0)
+    if x == 0.0 or __ESBMC_isinf(x) or __ESBMC_isnan(x):
+        return (x, 0)
 
     e: int = 0
     ax: float = x
@@ -594,14 +634,31 @@ def fsum(values: list[float]) -> float:
     """
     total: float = 0.0
     c: float = 0.0
+    infinities: float = 0.0
+    specials: float = 0.0
     i: int = 0
     n: int = len(values)
     while i < n:
-        y: float = values[i] - c
-        t: float = total + y
-        c = (t - total) - y
-        total = t
+        v: float = values[i]
+        if __ESBMC_isinf(v) or __ESBMC_isnan(v):
+            if __ESBMC_isinf(v):
+                infinities = infinities + v
+            specials = specials + v
+            # CPython drops the partial sums here.
+            total = 0.0
+            c = 0.0
+        else:
+            y: float = v - c
+            t: float = total + y
+            c = (t - total) - y
+            total = t
+            if __ESBMC_isinf(total):
+                raise OverflowError("intermediate overflow in fsum")
         i = i + 1
+    if __ESBMC_isnan(infinities):
+        raise ValueError("-inf + inf in fsum")
+    if specials != 0.0:
+        return specials
     return total
 
 
@@ -655,7 +712,7 @@ def ldexp(x: float, i: int) -> float:
     """
     if not isinstance(i, int):
         raise TypeError("i must be an integer")
-    return x * pow(2.0, float(i))
+    return _range_checked(x, __ESBMC_ldexp(x, i))
 
 
 def lgamma(x: float) -> float:
@@ -687,26 +744,8 @@ def remainder(x: float, y: float) -> float:
     """
     Return IEEE 754-style remainder of x with respect to y
     """
-    if y == 0.0:
-        raise ValueError("math domain error")
-
-    q: float = x / y
-    n_int: int = trunc(q)
-    n: float = n_int * 1.0
-    frac: float = q - n
-
-    if frac > 0.5:
-        n = n + 1.0
-    elif frac < -0.5:
-        n = n - 1.0
-    elif frac == 0.5 or frac == -0.5:
-        if fmod(n, 2.0) != 0.0:
-            if q > 0.0:
-                n = n + 1.0
-            else:
-                n = n - 1.0
-
-    return x - n * y
+    _check_remainder(x, y)
+    return __ESBMC_remainder(x, y)
 
 
 def sumprod(a: list[float], b: list[float]) -> float:
@@ -729,10 +768,12 @@ def ulp(x: float) -> float:
     """
     Return the value of the least significant bit of the float x
     """
-    if x == 0.0:
-        return pow(2.0, -1074.0)
-
     ax: float = fabs(x)
+    if __ESBMC_isinf(ax) or __ESBMC_isnan(ax):
+        return ax
+    # Below 2**-1021 the floats are 2**-1074 apart.
+    if ax < 4.450147717014403e-308:
+        return 5e-324
     _, e = frexp(ax)
     return ldexp(1.0, e - 53)
 
@@ -744,11 +785,17 @@ def nextafter(x: float, y: float) -> float:
     if isnan(x) or isnan(y):
         return float('nan')
     if x == y:
-        return x
+        return y
     if x == 0.0:
-        return copysign(pow(2.0, -1074.0), y)
+        return copysign(5e-324, y)
+    if __ESBMC_isinf(x):
+        return copysign(1.7976931348623157e308, x)
 
-    step: float = ulp(x)
+    ax: float = fabs(x)
+    step: float = ulp(ax)
+    # The floats below a normal power of two are half as far apart.
+    if (y < x) == (x > 0.0) and ax == step * 4503599627370496.0 and ax > 2.2250738585072014e-308:
+        step = step / 2.0
     if y < x:
         step = 0.0 - step
-    return x + step
+    return copysign(x + step, x)

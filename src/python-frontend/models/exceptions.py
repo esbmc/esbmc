@@ -5,7 +5,7 @@
 class BaseException:
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -15,7 +15,17 @@ class BaseException:
 class Exception(BaseException):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class KeyboardInterrupt(BaseException):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -25,7 +35,18 @@ class Exception(BaseException):
 class ValueError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+# numpy.linalg.LinAlgError, which NumPy derives from ValueError.
+class LinAlgError(ValueError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -35,7 +56,7 @@ class ValueError(Exception):
 class TypeError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -52,30 +73,70 @@ class AttributeError(Exception):
         return self.message
 
 
-class IndexError(Exception):
+class ArithmeticError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
         return self.message
 
 
-class KeyError(Exception):
+class FloatingPointError(ArithmeticError):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
         return self.message
 
 
-class ZeroDivisionError(Exception):
+class LookupError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class IndexError(LookupError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class KeyError(LookupError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class ZeroDivisionError(ArithmeticError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class OverflowError(ArithmeticError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -85,7 +146,7 @@ class ZeroDivisionError(Exception):
 class AssertionError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -95,7 +156,17 @@ class AssertionError(Exception):
 class NameError(Exception):
     message: str = ""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str = ""):
+        self.message: str = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class UnboundLocalError(NameError):
+    message: str = ""
+
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -106,7 +177,7 @@ class OSError(Exception):
     """Base class for I/O related errors"""
     message: str = ""
 
-    def __init__(self, message: str = "OS error"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -117,7 +188,7 @@ class FileNotFoundError(OSError):
     """Raised when a file or directory is not found"""
     message: str = ""
 
-    def __init__(self, message: str = "File not found"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -128,7 +199,7 @@ class FileExistsError(OSError):
     """Raised when trying to create a file or directory that already exists"""
     message: str = ""
 
-    def __init__(self, message: str = "File exists"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -139,7 +210,7 @@ class PermissionError(OSError):
     """Raised when an operation lacks the necessary permissions"""
     message: str = ""
 
-    def __init__(self, message: str = "Permission denied"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -160,7 +231,7 @@ class RuntimeError(Exception):
     """Base class for runtime errors"""
     message: str = ""
 
-    def __init__(self, message: str = "Runtime error"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -171,7 +242,7 @@ class NotImplementedError(RuntimeError):
     """Raised when an abstract method requires implementation"""
     message: str = ""
 
-    def __init__(self, message: str = "Method not implemented"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -183,7 +254,7 @@ class EOFError(Exception):  # noqa: A001
 
     message: str = ""
 
-    def __init__(self, message: str = "EOF when reading a line"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -196,7 +267,7 @@ class ImportError(Exception):
     name: str = ""
     path: str = ""
 
-    def __init__(self, message: str = "Import error", name: str = "", path: str = ""):
+    def __init__(self, message: str = "", name: str = "", path: str = ""):
         self.message: str = message
         self.name: str = name
         self.path: str = path
@@ -211,7 +282,7 @@ class ModuleNotFoundError(ImportError):
     name: str = ""
     path: str = ""
 
-    def __init__(self, message: str = "Module not found", name: str = "", path: str = ""):
+    def __init__(self, message: str = "", name: str = "", path: str = ""):
         self.message: str = message
         self.name: str = name
         self.path: str = path

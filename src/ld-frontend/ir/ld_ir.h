@@ -22,6 +22,7 @@ enum class LdIRNodeKind
   CoilAssign,  // assign coil output
   TimerStep,   // TON/TOF/TP fixed-tick step
   CounterStep, // CTU/CTD per-scan step
+  EdgeStep,    // R_TRIG/F_TRIG per-scan step
   ArithStep,   // arithmetic FB step
 };
 
@@ -34,9 +35,11 @@ struct LdIRNode
   // Fields used by ContactEval / CoilAssign
   std::string variable;
   ContactKind contact_kind = ContactKind::NormallyOpen;
+  ContactEdge contact_edge = ContactEdge::None;
   CoilKind coil_kind = CoilKind::Output;
 
   // Fields used by TimerStep
+  std::string timer_instance; // FB instance name (for shadow edge variable)
   std::string timer_IN;
   std::string timer_ET;
   std::string timer_PT;
@@ -48,10 +51,17 @@ struct LdIRNode
   std::string ctr_CU;
   std::string ctr_CD;
   std::string ctr_R;
+  std::string ctr_LD;
   std::string ctr_CV;
   std::string ctr_PV;
   std::string ctr_Q;
   FBKind ctr_kind = FBKind::CTU;
+
+  // Fields used by EdgeStep
+  std::string edge_instance; // FB instance name (for the M shadow variable)
+  std::string edge_CLK;
+  std::string edge_Q;
+  FBKind edge_kind = FBKind::R_TRIG;
 
   // Fields used by ArithStep
   std::string arith_IN1;
@@ -75,13 +85,12 @@ struct UserFBExec
 {
   std::string type_name;
   std::string instance_name;
-  std::vector<FBVarDecl> input_vars; // formal inputs (IN1, IN2, ...) + types
-  std::vector<FBVarDecl> local_vars; // FB locals (e.g. "i") + types
-  std::string output_var;
-  VarKind output_kind = VarKind::BOOL;
-  std::string in1_var;              // program var feeding IN1 ("" => nondet)
-  std::vector<FBOutWire> out_wires; // FB pin -> program variable assignments
-  std::string st_body;              // raw Structured Text
+  std::vector<FBVarDecl> input_vars;  // formal inputs (IN1, IN2, ...) + types
+  std::vector<FBVarDecl> local_vars;  // FB locals (e.g. "i") + types
+  std::vector<FBVarDecl> output_vars; // every formal output + types
+  std::vector<FBInWire> in_wires;     // input pin sources ("" => nondet)
+  std::vector<FBOutWire> out_wires;   // FB pin -> program variable assignments
+  std::string st_body;                // raw Structured Text
 };
 
 // Top-level IR: variable declarations + the ordered list of rungs.

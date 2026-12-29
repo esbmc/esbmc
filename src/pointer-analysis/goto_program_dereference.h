@@ -4,7 +4,7 @@
 #include <goto-programs/goto_functions.h>
 #include <pointer-analysis/dereference.h>
 #include <pointer-analysis/value_sets.h>
-#include <util/namespace.h>
+#include <util/symtab/namespace.h>
 
 class goto_program_dereferencet : protected dereference_callbackt
 {
@@ -47,7 +47,8 @@ protected:
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 
@@ -58,6 +59,7 @@ protected:
   }
 
   void get_value_set(const expr2tc &expr, value_setst::valuest &dest) override;
+  void points_to(const expr2tc &expr, value_setst::valuest &dest) override;
 
   void dereference_instruction(
     goto_programt::targett target,

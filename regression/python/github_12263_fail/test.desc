@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+assertion _esbmc_rs[0-9]+_r == 0

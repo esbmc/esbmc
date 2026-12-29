@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --infer-rounds --deadlock-check
+^ERROR: --infer-rounds cannot be combined with --deadlock-check$

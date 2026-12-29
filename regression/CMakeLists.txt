@@ -1,5 +1,6 @@
 # Adds tests as regression
 include(CTest)
+include(RegressionMemory)
 enable_testing()
 
 # Use Python3_EXECUTABLE if set (from build.sh), otherwise find Python
@@ -32,6 +33,37 @@ set(ESBMC_REGRESS_TIMEOUT_GRACE 30 CACHE STRING
 set(ESBMC_REGRESS_MEMORY_LIMIT 8192 CACHE STRING
     "Per-test virtual memory limit")
 
+# cov-regression: the minimal coverage suite. One test name per line;
+# together with the unit tests it covers exactly the lines the full
+# regression suite covers (100% parity, line-level verified).
+# A pull request lists its new tests in a file of its own under COV_TESTS.d,
+# so concurrent pull requests do not conflict at the end of COV_TESTS.
+file(GLOB cov_manifests CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/COV_TESTS.d/*")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/COV_TESTS")
+    list(PREPEND cov_manifests "${CMAKE_CURRENT_SOURCE_DIR}/COV_TESTS")
+endif()
+set(ESBMC_COV_TESTS "")
+foreach(manifest IN LISTS cov_manifests)
+    file(STRINGS "${manifest}" cov_manifest)
+    list(FILTER cov_manifest EXCLUDE REGEX "^#")
+    list(FILTER cov_manifest EXCLUDE REGEX "^[ \t]*$")
+    list(APPEND ESBMC_COV_TESTS ${cov_manifest})
+endforeach()
+
+# MEMORY_COST: "<test name> <GB>" per memory-heavy test, from
+# scripts/regression_memory.py. Each becomes a RESOURCE_GROUPS "mem" cost, which
+# ctest honours only under --resource-spec-file (see aux-build-unix.yml).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/MEMORY_COST" mem_cost_lines
+     REGEX "^[^#]")
+set(ESBMC_MEM_COST_TESTS "")
+set(ESBMC_MEM_COST_GB "")
+foreach(line IN LISTS mem_cost_lines)
+    string(REGEX MATCH "^(.+) ([0-9]+)$" _ "${line}")
+    list(APPEND ESBMC_MEM_COST_TESTS "${CMAKE_MATCH_1}")
+    list(APPEND ESBMC_MEM_COST_GB "${CMAKE_MATCH_2}")
+endforeach()
+
 option(ENABLE_SANITIZER_CI
     "Restrict regression to CORE mode for sanitizer-instrumented CI runs" OFF)
 
@@ -56,25 +88,154 @@ endif()
 math(EXPR ESBMC_REGRESS_CTEST_TIMEOUT
      "${ESBMC_REGRESS_TIMEOUT} + ${ESBMC_REGRESS_TIMEOUT_GRACE}")
 
+# Capabilities this host and build actually provide. A test declaring
+# "REQUIRES <name>" in its test.desc is reported SKIPPED where the name is
+# absent, rather than failing for a reason that has nothing to do with ESBMC
+# (issue #1400). Keep these names in sync with KNOWN_CAPABILITIES in
+# testing_tool.py, which rejects any name it does not recognise.
+include(CheckIncludeFile)
+set(ESBMC_TEST_CAPABILITIES "")
+
+check_include_file(uchar.h ESBMC_HAVE_UCHAR_H)
+if(ESBMC_HAVE_UCHAR_H)
+    list(APPEND ESBMC_TEST_CAPABILITIES uchar_h)
+endif()
+
+# --32 reads the bundled 32-bit libc that c2goto builds, not the host's own
+# headers, so the capability follows that build option rather than the host
+# CPU. Apple Silicon keeps it on and runs the --32 tests; the aarch64 Linux
+# build turns it off (scripts/build.sh), which is the case #1400 was filed
+# about.
+if(ESBMC_BUNDLE_LIBC AND ESBMC_BUNDLE_LIBC_32BIT)
+    list(APPEND ESBMC_TEST_CAPABILITIES arch32)
+endif()
+
+# A test whose input is x86-only: clang's SSE/MMX intrinsic headers reject any
+# other target, and x86 asm register constraints do not compile there.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|i[3-6]86)$")
+    list(APPEND ESBMC_TEST_CAPABILITIES arch_x86)
+endif()
+
+if(ESBMC_BUNDLE_LIBC)
+    list(APPEND ESBMC_TEST_CAPABILITIES bundled_libc)
+endif()
+
+# The bundled musl libm is only reached where the host's own <math.h> does not
+# shadow it. On Windows the UCRT headers declare cosf/pow themselves, so no
+# /esbmc-vfs libm source ever enters the goto program.
+if(NOT WIN32)
+    list(APPEND ESBMC_TEST_CAPABILITIES bundled_libm)
+endif()
+
+# value_sett::to_expr materialises a descriptor's offset through the host's
+# `unsigned long` (gen_ulong), so a negative offset wraps at 32 bits on LLP64
+# and at 64 bits elsewhere. The two constants get opposite out-of-bounds
+# verdicts, so a test pinning either one holds on LP64 hosts only.
+include(CheckTypeSize)
+check_type_size("long" ESBMC_SIZEOF_LONG)
+if(ESBMC_SIZEOF_LONG EQUAL 8)
+    list(APPEND ESBMC_TEST_CAPABILITIES lp64_host)
+endif()
+
+# A `z3` executable is on PATH. The smtlib backend reads model values from a
+# solver it spawns over a pipe (--smtlib-solver-prog), which it implements on
+# POSIX only -- see the _WIN32 arm of smtlib_convt::smtlib_convt. A linked z3
+# is not enough: the test names the program for a shell to look up.
+if(NOT WIN32)
+    find_program(ESBMC_TEST_Z3_BINARY z3)
+    if(ESBMC_TEST_Z3_BINARY)
+        list(APPEND ESBMC_TEST_CAPABILITIES z3_binary)
+    endif()
+endif()
+
+# A test can name a script with a shebang line as a program to run.
+if(NOT WIN32)
+    list(APPEND ESBMC_TEST_CAPABILITIES posix_host)
+endif()
+
+# The per-test budget is long enough for a test that takes minutes to solve.
+# ESBMC_REGRESS_TIMEOUT is one global number, so a test needing more than a
+# short leg allows has no way to ask for more; without this it is reported as
+# a hard timeout on every PR. The PR workflow sets 120 (build-unix.yml), the
+# default is 1200.
+if(ESBMC_REGRESS_TIMEOUT GREATER_EQUAL 600)
+    list(APPEND ESBMC_TEST_CAPABILITIES long_timeout)
+endif()
+
+# A test outside regression/cvc that selects the backend with --cvc5.
+if(ENABLE_CVC5)
+    list(APPEND ESBMC_TEST_CAPABILITIES cvc5)
+endif()
+
+string(REPLACE ";" "," ESBMC_TEST_CAPABILITIES_ARG "${ESBMC_TEST_CAPABILITIES}")
+message(STATUS "Regression capabilities: ${ESBMC_TEST_CAPABILITIES_ARG}")
+
+# Tests covering behaviour that is genuinely OS-specific -- resource limits,
+# threading, signals, memory mapping, filesystem semantics -- named as
+# "<folder>/<test>". The macOS CI leg runs only the python/ suite, so without
+# this a change of that kind passes on Linux and fails on macOS with no signal
+# from CI; #6617 was fixed twice for exactly that reason. These carry the
+# platform-sensitive label, which the macOS and Windows legs also select (#6619).
+set(ESBMC_PLATFORM_SENSITIVE_TESTS
+    # Deep expression nesting: needs the large-stack thread main.cpp spawns,
+    # since raising RLIMIT_STACK does not grow the main thread's stack on
+    # macOS even though setrlimit reports success (#6618).
+    esbmc/deep_binary_chain_pass
+    esbmc/deep_binary_chain_fail
+    # The NumPy model is found by its path, which is '\'-separated on
+    # Windows (#10272).
+    numpy/windows_model_path_column_view
+    numpy/windows_model_path_column_view_fail
+    numpy/windows_model_path_reversed_view_write
+    numpy/windows_model_path_reversed_view_write_fail
+    numpy/windows_model_path_sum
+    numpy/windows_model_path_sum_fail
+    numpy/windows_model_path_zeros_index
+    numpy/windows_model_path_zeros_index_fail)
+
+# An optional 5th argument names a backend to run the suite under. The tool
+# string is shlex-split by testing_tool.py, so the extra option rides along with
+# the binary; --default-solver only applies when the test itself names no
+# solver, leaving solver-specific tests on their own backend (esbmc/esbmc#1118).
 function(add_esbmc_regression_test folder modes test)
+    set(solver "${ARGN}")
     set(test_name "regression/${folder}/${test}")
+    set(tool "${ESBMC_BIN}")
+    set(extra_labels "")
+    if(solver)
+        set(test_name "${test_name}[${solver}]")
+        set(tool "${ESBMC_BIN} --default-solver=${solver}")
+        set(extra_labels ";cross-backend;cross-backend/${solver}")
+    endif()
+    if("${folder}/${test}" IN_LIST ESBMC_PLATFORM_SENSITIVE_TESTS)
+        string(APPEND extra_labels ";platform-sensitive")
+    endif()
+    if("${test_name}" IN_LIST ESBMC_COV_TESTS)
+        string(APPEND extra_labels ";cov-regression")
+    endif()
     add_test(NAME ${test_name}
              COMMAND ${Python_EXECUTABLE} ${ESBMC_REGRESSION_TOOL}
-                     --tool=${ESBMC_BIN}
+                     --tool=${tool}
                      --regression=${CMAKE_CURRENT_SOURCE_DIR}/${folder}
                      --modes ${modes}
                      --file=${test}
+                     --capabilities=${ESBMC_TEST_CAPABILITIES_ARG}
                      ${BENCHBRINGUP_ARGS}) # additional args for BENCHBRINGUP workflow
     # Timeout and memory limit are passed via environment
     set_tests_properties(${test_name}
       PROPERTIES SKIP_RETURN_CODE 10
       TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT}
-      ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
-      LABELS "regression;${folder}/")
+      LABELS "regression;${folder}/${extra_labels}")
+    esbmc_set_regression_environment(${test_name} ${ESBMC_REGRESS_TIMEOUT})
+    list(FIND ESBMC_MEM_COST_TESTS "${test_name}" mem_idx)
+    if(mem_idx GREATER -1)
+        list(GET ESBMC_MEM_COST_GB ${mem_idx} mem_gb)
+        set_tests_properties(${test_name} PROPERTIES RESOURCE_GROUPS "mem:${mem_gb}")
+    endif()
 endfunction()
 
 function(add_esbmc_regression folder modes)
-    subdirlist(SUBDIRS ${CMAKE_CURRENT_SOURCE_DIR}/${regression})
+    subdirlist(SUBDIRS ${CMAKE_CURRENT_SOURCE_DIR}/${folder})
     if(${folder} STREQUAL "quixbugs")
         list(REMOVE_ITEM SUBDIRS bucketsort)
     endif()
@@ -82,8 +243,12 @@ function(add_esbmc_regression folder modes)
         # WP3 benchmark dataset, not a CTest test (no test.desc)
         list(REMOVE_ITEM SUBDIRS benchmarks)
     endif()
+    if(${folder} STREQUAL "rust-frontend")
+        # Native-execution oracle, not a CTest test (no test.desc)
+        list(REMOVE_ITEM SUBDIRS oracle)
+    endif()
     foreach(test ${SUBDIRS})
-        add_esbmc_regression_test(${folder} "${modes}" ${test})
+        add_esbmc_regression_test(${folder} "${modes}" ${test} ${ARGN})
     endforeach()
 endfunction()
 
@@ -104,6 +269,17 @@ if(ENABLE_BITWUZLLOB AND ENABLE_SMTLIB AND NOT WIN32)
         message(WARNING "bitwuzllob regression suite disabled: no z3 binary found on PATH or in Z3_DIR")
     endif()
 endif()
+if(ENABLE_NEUROSYM AND ENABLE_SMTLIB AND NOT WIN32)
+    # Like bitwuzllob: the suite drives the backend through a z3-based sh
+    # stand-in for NeuroSym's batch mode (NeuroSym itself needs a Python +
+    # PyTorch checkout), so it needs a z3 binary and a POSIX shell.
+    find_program(ESBMC_NEUROSYM_TEST_Z3 z3 HINTS "${Z3_DIR}/bin" "${Z3_DIR}")
+    if(ESBMC_NEUROSYM_TEST_Z3)
+        set(REGRESSIONS_NEUROSYM neurosym)
+    else()
+        message(WARNING "neurosym regression suite disabled: no z3 binary found on PATH or in Z3_DIR")
+    endif()
+endif()
 if(ENABLE_CVC4)
     set(REGRESSIONS_CVC cvc)
 endif()
@@ -112,6 +288,9 @@ if(ENABLE_CVC5)
 endif()
 if(ENABLE_MATHSAT)
     set(REGRESSIONS_MATHSAT mathsat)
+endif()
+if(ENABLE_YICES)
+    set(REGRESSIONS_YICES yices)
 endif()
 if(ENABLE_SMTLIB)
     set(REGRESSIONS_SMTLIB smtlib)
@@ -131,14 +310,23 @@ endif()
 if(ENABLE_LD_FRONTEND)
     set(REGRESSIONS_LD ld)
 endif()
+if(ENABLE_RUST_FRONTEND)
+    set(REGRESSIONS_RUST rust-frontend)
+endif()
+if(ENABLE_LLM)
+    set(REGRESSIONS_LLM llm)
+endif()
 if(ENABLE_PYTHON_FRONTEND)
     set(REGRESSIONS_PYTHON python)
     set(REGRESSIONS_PYTHON_INTENSIVE python-intensive)
+    set(REGRESSIONS_CONSENSUS consensus)
     set(REGRESSIONS_MOPSA mopsa)
     set(REGRESSIONS_NUMPY numpy)
     set(REGRESSIONS_HUMANEVAL humaneval)
     set(REGRESSIONS_QUIXBUGS quixbugs)
+    set(REGRESSIONS_TYPEEVALPY typeevalpy)
     set(REGRESSIONS_PYTHON_COVERAGE python-coverage)
+    set(REGRESSIONS_PYTHON_CONTRACTS python-contracts)
     set(REGRESSIONS_AI_GENERATED_CODE ai-generated-code)
 endif()
 
@@ -165,13 +353,16 @@ set(REGRESSIONS_CPP03 esbmc-cpp/cpp
                       esbmc-cpp/algorithm
                       esbmc-cpp/deque
                       esbmc-cpp/list
+                      esbmc-cpp/forward_list
                       esbmc-cpp/map
                       esbmc-cpp/unordered_map
+                      esbmc-cpp/unordered_multimap
                       esbmc-cpp/multimap
                       esbmc-cpp/multiset
                       esbmc-cpp/priority_queue
                       esbmc-cpp/queue
                       esbmc-cpp/set
+                      esbmc-cpp/unordered_multiset
                       esbmc-cpp/unordered_set
                       esbmc-cpp/stack
                       esbmc-cpp/unix
@@ -208,6 +399,9 @@ set(REGRESSIONS_CPP17 esbmc-cpp17/cpp
 # list of C++20 test suites
 set(REGRESSIONS_CPP20 esbmc-cpp20/cpp)
 
+# list of C++23 test suites
+set(REGRESSIONS_CPP23 esbmc-cpp23/cpp)
+
 # enable test case geeneration
 set(TEST_GENERATION witnesses/test_case_generation)
 
@@ -226,11 +420,14 @@ if(APPLE)
                     k-induction
                     k-induction-parallel
                     termination
+                    multi-property-matrix
                     nonz3
                     ${REGRESSIONS_BITWUZLA}
                     ${REGRESSIONS_BITWUZLLOB}
+                    ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_Z3}
                     incremental-smt
                     ${REGRESSIONS_CPP03}
@@ -238,21 +435,29 @@ if(APPLE)
                     ${REGRESSIONS_CPP14}
                     ${REGRESSIONS_CPP17}
                     ${REGRESSIONS_CPP20}
+                    ${REGRESSIONS_CPP23}
                     extensions
                     ${REGRESSIONS_CHERI}
                     ${REGRESSIONS_PYTHON}
                     ${REGRESSIONS_PYTHON_INTENSIVE}
+                    ${REGRESSIONS_CONSENSUS}
                     ${REGRESSIONS_MOPSA}
                     ${REGRESSIONS_NUMPY}
                     ${REGRESSIONS_HUMANEVAL}
                     ${REGRESSIONS_QUIXBUGS}
+                    ${REGRESSIONS_TYPEEVALPY}
                     ${REGRESSIONS_PYTHON_COVERAGE}
+                    ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
+                    ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl
                     goto-transcoder
+                    goto2lean
                     loop-invariants
+                    field-sensitivity
        )
 elseif(WIN32)
     # FUTURE: Add floats-regression esbmc-cpp/cpp
@@ -263,12 +468,15 @@ elseif(WIN32)
                     floats
                     k-induction
                     termination
+                    multi-property-matrix
                     windows
                     ${REGRESSIONS_JIMPLE}
                     ${REGRESSIONS_BITWUZLA}
                     ${REGRESSIONS_BITWUZLLOB}
+                    ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     ltl
@@ -288,6 +496,7 @@ else()
                     floats-regression
                     k-induction
                     termination
+                    multi-property-matrix
                     csmith
                     k-induction-parallel
                     cuda/benchmarks
@@ -295,11 +504,14 @@ else()
                     nonz3
                     ${REGRESSIONS_BITWUZLA}
                     ${REGRESSIONS_BITWUZLLOB}
+                    ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     incremental-smt
+                    ${REGRESSIONS_CPP23}
                     ${REGRESSIONS_CPP20}
                     ${REGRESSIONS_CPP17}
                     ${REGRESSIONS_CPP14}
@@ -313,23 +525,31 @@ else()
                     ${REGRESSIONS_CHERI}
                     ${REGRESSIONS_PYTHON}
                     ${REGRESSIONS_PYTHON_INTENSIVE}
+                    ${REGRESSIONS_CONSENSUS}
                     ${REGRESSIONS_MOPSA}
                     ${REGRESSIONS_NUMPY}
                     ${REGRESSIONS_HUMANEVAL}
                     ${REGRESSIONS_QUIXBUGS}
+                    ${REGRESSIONS_TYPEEVALPY}
                     ${REGRESSIONS_PYTHON_COVERAGE}
+                    ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
+                    ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl
                     goto-coverage
                     goto-transcoder
+                    goto2lean
                     parallel-solving
                     loop-invariants
+                    field-sensitivity
                     function_contract
                     witnesses_validate/reachsafety-violationwitness
                     witnesses_validate/reachsafety-correctnesswitness
                     witnesses_validate/termination-violationwitness
+                    witnesses_validate/memsafety-violationwitness
        )
   else()
     set(REGRESSIONS $ENV{BENCHMARK_TO_RUN}) # run a single user-specified benchmark
@@ -339,6 +559,30 @@ else()
   endif()
 endif()
 
+# CORE is a budget, not just a verdict: no CORE test may exceed 30 seconds.
+# CORE is what every platform and every reduced configuration runs -- the
+# Windows and macOS legs below, and the CORE_REGRESSION_ONLY builds (coverage,
+# sanitizers) -- so a slow CORE test is paid for on every one of them, and it is
+# the set a contributor waits on before a PR can merge. A test that needs longer
+# belongs in THOROUGH, which runs on Linux only.
+#
+# Measure in the DebugOpt PR build, not in a coverage or sanitizer build. Those
+# instrument every basic block and run at -j4: the same tests measure a median
+# 4.0x slower there (p90 5.5x), so a 30s rule applied to their numbers demotes
+# tests that take 5s in the build that actually gates PRs.
+#
+# To re-check, take a green `Build ESBMC (ubuntu-24.04)` job and read the
+# durations ctest prints:
+#     gh api repos/esbmc/esbmc/actions/jobs/<job-id>/logs \
+#       | grep -oP 'Test\s+#\d+:\s+\S+\s+\.*\s+\S+\s+[\d.]+\s+sec'
+# then cross-reference each name against its test.desc first line; only CORE
+# rows count. 410 tests were moved CORE -> THOROUGH on this basis on 2026-09-09
+# (runs 34333868660 DebugOpt and 34322944627 coverage); nothing then exceeded
+# 30s in either configuration.
+#
+# The slow/very-slow lists further down are a different thing: they widen the
+# per-test *timeout* for tests that legitimately sit near the cap, and say
+# nothing about which mode a test belongs in.
 foreach(regression IN LISTS REGRESSIONS)
     if(WIN32 OR APPLE) # FUTURE: configure suites using an option
         set(MODES CORE KNOWNBUG FUTURE)
@@ -354,6 +598,41 @@ foreach(regression IN LISTS REGRESSIONS)
     endif()
     add_esbmc_regression("${regression}" "${MODES}")
 endforeach()
+
+# Cross-backend regression testing (esbmc/esbmc#1118). Off unless a backend is
+# named, so an ordinary build registers exactly the tests it did before. Each
+# named backend re-registers CROSS_BACKEND_SUITES as
+# `regression/<suite>/<test>[<backend>]`, labelled `cross-backend` and
+# `cross-backend/<backend>`, so one backend can be run on its own:
+#     cmake -DCROSS_BACKEND_SOLVERS="z3;bitwuzla" ...
+#     ctest -L "cross-backend/z3"
+# smtlib additionally needs a solver binary, which has to be supplied through
+# the same mechanism (--smtlib-solver-prog), and that program's own timeout can
+# change verdicts -- so it is deliberately not enabled by default here.
+set(CROSS_BACKEND_SOLVERS "" CACHE STRING
+    "Backends to additionally run CROSS_BACKEND_SUITES under, e.g. z3;bitwuzla")
+set(CROSS_BACKEND_SUITES "esbmc" CACHE STRING
+    "Suites re-run under every entry of CROSS_BACKEND_SOLVERS")
+
+if(CROSS_BACKEND_SOLVERS)
+    string(REPLACE " " ";" _available_solvers "${ESBMC_AVAILABLE_SOLVERS}")
+    list(REMOVE_ITEM _available_solvers "")
+
+    foreach(solver IN LISTS CROSS_BACKEND_SOLVERS)
+        if(NOT solver IN_LIST _available_solvers)
+            message(FATAL_ERROR
+                    "CROSS_BACKEND_SOLVERS names '${solver}', which this build "
+                    "does not have. Available: ${_available_solvers}")
+        endif()
+        foreach(suite IN LISTS CROSS_BACKEND_SUITES)
+            if(NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${suite}")
+                message(FATAL_ERROR "CROSS_BACKEND_SUITES names '${suite}', which is not a suite")
+            endif()
+            add_esbmc_regression("${suite}" "${MODES}" "${solver}")
+        endforeach()
+    endforeach()
+    message(STATUS "Cross-backend regression: ${CROSS_BACKEND_SUITES} x ${CROSS_BACKEND_SOLVERS}")
+endif()
 
 # Tests that legitimately run close to the per-test TIMEOUT on CI's Linux
 # runners (locally ~20-30s; CI ~75-110s; CI cap 120s, leaving no headroom).
@@ -386,13 +665,6 @@ set(_slow_regression_tests
     # budget. It stays KNOWNBUG; the larger inner timeout lets testing_tool
     # record the KNOWNBUG verdict instead of ctest hard-killing the run.
     "regression/humaneval/humaneval_90"
-    # humaneval_158 used to fast-abort with "__ESBMC_list_size ... got empty,
-    # expected pointer" when find_max()'s inline sorted(words)[0] subscript was
-    # lowered. With the materialise-the-call fix the abort is gone and ESBMC
-    # reaches the real sorted-with-key symex, which does not converge under the
-    # default budget. It stays KNOWNBUG; the larger inner timeout lets
-    # testing_tool record the KNOWNBUG verdict instead of ctest hard-killing.
-    "regression/humaneval/humaneval_158"
     # humaneval_39 used to fast-abort in get_significand_width when prime_fib's
     # math.sqrt() was applied to an any-typed value. With the nondet
     # over-approximation fix the abort is gone and ESBMC reaches the real
@@ -431,21 +703,6 @@ set(_slow_regression_tests
     # out at 120.02s in #5236, a run that does not touch its code path). Give it
     # the 2x budget like the other borderline quixbugs tests.
     "regression/quixbugs/lis_fail"
-    # knapsack(_fail) used to fast-fail with "max() arguments must be of
-    # comparable types" because the nested-list element of a defaultdict was
-    # mistyped. With the call-site nested-generic inference in #4830 the
-    # frontend now resolves the element types and ESBMC reaches the real
-    # (defaultdict + nested loop) symex, which does not converge under
-    # --incremental-bmc. These remain KNOWNBUG; the larger inner timeout lets
-    # testing_tool record the KNOWNBUG verdict instead of ctest hard-killing
-    # the run (see shortest_path_lengths note below; #4927).
-    "regression/quixbugs/knapsack"
-    "regression/quixbugs/knapsack_fail"
-    # problem1_fail runs the real DP body (nested loops + dp[-1] + max over a
-    # defaultdict-free list). It does not converge under --unwind 9, so it is
-    # marked FUTURE (BMC scalability); the larger inner timeout lets
-    # testing_tool record the FUTURE verdict instead of ctest hard-killing it.
-    "regression/python-intensive/problem1_fail"
     # next_permutation(_fail) used to fast-crash with "Tuple unpacking only
     # supports simple names, not Subscript". With subscript-target unpacking
     # support (#4792) the swap converts and ESBMC reaches the real nested-loop
@@ -454,6 +711,20 @@ set(_slow_regression_tests
     # verdict instead of ctest hard-killing the run.
     "regression/quixbugs/next_permutation"
     "regression/quixbugs/next_permutation_fail"
+    # powerset_fail reaches VERIFICATION FAILED since #8537 but takes 91-124s
+    # on the DebugOpt Linux runner, so the 120s cap kills it intermittently.
+    "regression/quixbugs/powerset_fail"
+    # Bitwuzla rebuilds p from two 32-bit halves of &x in each of the three
+    # claims: 98-104s on the DebugOpt Linux runner against the 120s cap.
+    "regression/esbmc/null_offset_stale_value_set"
+    # Verifies with the expected verdict but slowed 2.5x after #9294 (#9516):
+    # 9-33s to 44-68s on the DebugOpt Linux runner, and runner noise pushed it
+    # past the 120s cap on unrelated PRs.
+    "regression/esbmc-cpp/cpp/vector_reserve_realloc_nested"
+    # #10965 stops carrying a struct that holds a pointer, so flat_map's vector
+    # copies are no longer folded (#10982): ~20s locally, ~4.5x that on the
+    # DebugOpt Linux runner.
+    "regression/esbmc-cpp/cpp/github_7797_flat_map_update"
     # depth_first_search_fail builds a small Node graph and recurses over each
     # node's `successors` list. Under the object-model migration (#3067) every
     # instance is a heap Class* and a Class* read out of a list into a recursive
@@ -464,15 +735,16 @@ set(_slow_regression_tests
     # budget covers the DebugOpt Linux runner's slowdown. The points-to-precision
     # regression is tracked separately.
     "regression/quixbugs/depth_first_search_fail"
-    # breadth_first_search(_fail) used to fast-fail with
+    # breadth_first_search_fail used to fast-fail with
     # "NameError: name 'Queue' is not defined" because aliased deque imports
     # were not resolved. With PR #5008 the alias fix and popleft/appendleft
     # support land, so ESBMC now reaches the real BFS symex (deque + set +
-    # 6-node graph), which does not converge under --incremental-bmc due to
-    # the __memcpy_impl loop in the list OM (string.c:278). These stay
-    # KNOWNBUG; the larger inner timeout lets testing_tool record the KNOWNBUG
-    # verdict instead of ctest hard-killing the run.
-    "regression/quixbugs/breadth_first_search"
+    # 6-node graph). breadth_first_search does not converge under
+    # --incremental-bmc (the __memcpy_impl loop in the list OM, string.c:278),
+    # stays KNOWNBUG and passes by timing out, so it runs at the base budget.
+    # breadth_first_search_fail is CORE since #7235 and reaches its
+    # VERIFICATION FAILED at ~123s on the DebugOpt Linux runner, so the 2x
+    # budget is what keeps it off the 120s cap -- removing it flaps the test.
     "regression/quixbugs/breadth_first_search_fail"
     # reverse_linked_list used to fast-crash with a SIGSEGV when comparing a
     # None-handle (pointer-width int) against a by-value Node struct via ==.
@@ -482,6 +754,14 @@ set(_slow_regression_tests
     # It stays KNOWNBUG; the larger inner timeout lets testing_tool record the
     # KNOWNBUG verdict instead of ctest hard-killing the run.
     "regression/quixbugs/reverse_linked_list"
+    # github_2335_1 verifies SUCCESSFUL but sits exactly on the cap: ~30s
+    # locally, 120.15s on the DebugOpt Linux runner. Its cost is one k
+    # iteration of the --no-reachable-memory-leak closure over a 30-object heap
+    # (10 slots x 3 nodes), so bounding --k-step does not shrink it. With no
+    # headroom it flaps on runner jitter, and has timed out at exactly 120.15s
+    # in #6609 and #6611 -- neither of which touches its code path (#6611 adds
+    # only two test directories and no source at all).
+    "regression/esbmc/github_2335_1"
     # github_4435 was a soundness false alarm on the SV-COMP libvsync
     # bounded_mpmc_check_full benchmark; the underlying deref unit
     # mismatch is fixed by PR #4939, but the full benchmark
@@ -534,36 +814,44 @@ set(_slow_regression_tests
     # touch its code path. Give it the 2x budget so transient CI slowness does
     # not flap it.
     "regression/python/set_variadic_methods"
+    # github_4634 verifies SUCCESSFUL but searches without a k bound
+    # (--incremental-bmc --unlimited-k-steps, with --data-races-check and
+    # --state-hashing), so its cost is set by how many steps it takes to
+    # converge rather than by a fixed unwind. It measures ~107s locally
+    # against the 120s cap and timed out on the DebugOpt Linux runner in
+    # #7073 CI -- a comment-only change that cannot reach its code path.
+    "regression/esbmc/github_4634"
+    # nn-tanh_5_unsafe is a single --boolector float query: 16.7s on x86_64 but
+    # over the 120s cap on aarch64, where the whole floats-regression suite runs
+    # ~3x slower while the rest of the suite matches x86 to within 5%. The
+    # Boolector aarch64 FP slowdown is tracked in #7308; the 2x budget keeps the
+    # armv8 leg green meanwhile.
+    "regression/floats-regression/nn-tanh_5_unsafe"
+    "regression/consensus/get_subtree_index"
+    "regression/consensus/compute_shuffled_index"
+    # 70-116s on the DebugOpt Linux runner; hit the 120s cap in #10866 CI.
+    "regression/cuda/Supported_long_time/056_pass"
+    # 66-111s on the DebugOpt Linux runner at -j2. -j3 (#13219) takes the first
+    # to the 120s cap and the others within 11s of it.
+    "regression/quixbugs/shortest_path_lengths"
+    "regression/python/github_11484"
+    "regression/numpy/np_linalg_runtime_svd_hermitian_success"
 )
 math(EXPR ESBMC_REGRESS_CTEST_TIMEOUT_SLOW
      "${ESBMC_REGRESS_TIMEOUT_SLOW} + 30")
 
 # Tests that exceed even the 2x slow tier on Debug+Opt Linux runners.
-# shortest_path_lengths(_fail) used to fast-fail because defaultdict with
-# a lambda factory was unsupported; with #4765 the lambda factory is now
-# honoured and ESBMC actually verifies the triple-nested Floyd-Warshall
-# loop. shortest_path_lengths has long been KNOWNBUG (non-converging);
-# shortest_path_lengths_fail is now KNOWNBUG too because #5236 made the
-# `{(i, i): 0 for i in range(n)}` seed populate concrete keys instead of
-# nondet ones, so ESBMC reaches the real defaultdict + triple-nested-loop
-# symex, which no longer converges under --incremental-bmc (>900s locally,
-# was ~245s when the keys were nondet). The 3x inner timeout fires well
-# before the program completes and, being shorter than the outer ctest
-# TIMEOUT, lets testing_tool record the KNOWNBUG verdict instead of ctest
-# hard-killing the run.
 math(EXPR ESBMC_REGRESS_TIMEOUT_VERY_SLOW "${ESBMC_REGRESS_TIMEOUT} * 3")
 math(EXPR ESBMC_REGRESS_CTEST_TIMEOUT_VERY_SLOW
      "${ESBMC_REGRESS_TIMEOUT_VERY_SLOW} + 30")
 set(_very_slow_regression_tests
-    "regression/quixbugs/shortest_path_lengths"
-    "regression/quixbugs/shortest_path_lengths_fail"
     # humaneval_62 (derivative) verifies SUCCESSFUL but is heavy: its body is a
     # list comprehension over enumerate(xs) followed by a slice
     # ([(i * x) for i, x in enumerate(xs)][1:]) under --unwind 20, which unwinds
     # the list-OM loops 20x and feeds a large bit-vector query (encode ~16s +
     # Bitwuzla ~54s locally). It times out at the 120s per-test cap on the
     # DebugOpt static Linux runner; an assertions-on build measures ~248s, the
-    # same band as shortest_path_lengths above. Give it the 3x budget so it
+    # same band as the other tests in this tier. Give it the 3x budget so it
     # doesn't flap.
     "regression/humaneval/humaneval_62"
     # list-slice-step-reverse verifies SUCCESSFUL but is symex-bound (reverse
@@ -571,6 +859,12 @@ set(_very_slow_regression_tests
     # but on the DebugOpt Linux runner it is still mid-symex when the 120s cap
     # fires, so 2x has no guaranteed headroom; give it the 3x budget.
     "regression/python/list-slice-step-reverse"
+    # problem1_fail was FUTURE for scalability (#4932); it converges now, at
+    # ~90s under the harness on a local RelWithDebInfo build. humaneval_62
+    # above is ~70s locally against ~248s with assertions on, and that ratio
+    # puts this past the 2x tier's 240s (#7679). Its VmPeak is ~4.7GiB against
+    # the global 8GiB RLIMIT_AS, which has no per-test override.
+    "regression/python-intensive/problem1_fail"
 )
 
 foreach(_t IN LISTS _slow_regression_tests)
@@ -588,15 +882,15 @@ foreach(_t IN LISTS _slow_regression_tests)
         # wins the race (kill + grace + regex check time).
         set_tests_properties(${_t} PROPERTIES
           TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_SLOW}
-          ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT_SLOW};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
         )
+        esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_SLOW})
     endif()
 endforeach()
 foreach(_t IN LISTS _very_slow_regression_tests)
     if(TEST ${_t})
         set_tests_properties(${_t} PROPERTIES
           TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_VERY_SLOW}
-          ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT_VERY_SLOW};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
         )
+        esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_VERY_SLOW})
     endif()
 endforeach()

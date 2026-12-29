@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --deadlock-check --unwind 2 --no-unwinding-assertions --multi-property
+^VERIFICATION FAILED$
+^ *FAILED +\[t\.assertion\.1\] +line +15 +assertion 0$

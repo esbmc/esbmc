@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_array_rf
+regression/esbmc-unix/partial_order_array_rf_fail
+regression/esbmc-unix/partial_order_array_rf_symbolic_fail
+regression/esbmc-unix/partial_order_struct_rf
+regression/esbmc-unix/partial_order_struct_rf_fail

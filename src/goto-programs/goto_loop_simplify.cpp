@@ -1,24 +1,15 @@
+#include <goto-programs/goto_functions.h>
 #include <goto-programs/goto_loop_simplify.h>
 #include <goto-programs/loopst.h>
 #include <irep2/irep2_utils.h>
-#include <util/arith_tools.h>
+#include <util/arith/arith_tools.h>
+#include <util/base/prefix.h>
 #include <unordered_set>
 
 namespace
 {
 using inst_iter = goto_programt::instructionst::iterator;
 using name_set = std::unordered_set<irep_idt, irep_id_hash>;
-
-/// Collect names of every plain symbol2t reachable in @p expr.
-void collect_symbol_names(const expr2tc &expr, name_set &out)
-{
-  if (is_nil_expr(expr))
-    return;
-  if (is_symbol2t(expr))
-    out.insert(to_symbol2t(expr).thename);
-  expr->foreach_operand(
-    [&out](const expr2tc &e) { collect_symbol_names(e, out); });
-}
 
 /// Body-shape predicate. @p body_first is the first instruction inside
 /// the loop body; @p body_last is the back-edge instruction. Returns
@@ -480,18 +471,52 @@ std::optional<BigInt> compute_post_value(const counter_loop_info &c)
 /// once before the first guard test. Affects compute_post_value: for
 /// do-while we step `init` by `step` before applying the standard
 /// formula, modelling the at-least-one-iteration semantics.
+bool takes_address_of(const expr2tc &e, const irep_idt &name)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (
+    is_address_of2t(e) && is_symbol2t(to_address_of2t(e).ptr_obj) &&
+    to_symbol2t(to_address_of2t(e).ptr_obj).thename == name)
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || takes_address_of(op, name); });
+  return found;
+}
+
+/// Whether another thread may see `name`: it is not a local this function
+/// declares, or its address is taken.
+bool may_be_shared(const goto_programt &body, const irep_idt &name)
+{
+  bool declared = false;
+  for (const auto &i : body.instructions)
+  {
+    if (i.is_decl() && to_code_decl2t(i.code).value == name)
+      declared = true;
+    if (takes_address_of(i.code, name) || takes_address_of(i.guard, name))
+      return true;
+  }
+  return !declared;
+}
+
 bool try_step_recognition(
   goto_programt &body,
   inst_iter loop_head,
   inst_iter loop_exit,
   inst_iter body_first,
   const expr2tc &exit_guard,
-  bool is_dowhile)
+  bool is_dowhile,
+  bool threaded)
 {
   counter_loop_info info;
   if (!parse_guard(exit_guard, info))
     return false;
   const irep_idt induction_name = to_symbol2t(info.induction_sym).thename;
+  // Collapsing the loop would hide its intermediate values from the threads
+  // that may read the counter between iterations (#8712).
+  if (threaded && may_be_shared(body, induction_name))
+    return false;
   if (!parse_step(body_first, loop_exit, induction_name, info))
     return false;
   if (!parse_init(body.instructions.begin(), loop_head, induction_name, info))
@@ -553,15 +578,155 @@ bool try_step_recognition(
   return true;
 }
 
+/// A for/while loop: @p loop_head is a forward exit test that jumps to just
+/// past the unconditional back-edge @p loop_exit.
+bool is_top_test_loop(inst_iter loop_head, inst_iter loop_exit)
+{
+  return loop_head->is_goto() && !loop_head->is_backwards_goto() &&
+         is_true(loop_exit->guard) && loop_head->targets.size() == 1 &&
+         *loop_head->targets.begin() == std::next(loop_exit);
+}
+
+/// The builtins that atomically store their second argument and return the
+/// value they replaced.
+bool is_atomic_exchange(const expr2tc &function)
+{
+  if (!is_symbol2t(function))
+    return false;
+  const std::string name = to_symbol2t(function).thename.as_string();
+  return has_prefix(name, "c:@F@__atomic_exchange_n") ||
+         has_prefix(name, "c:@F@__c11_atomic_exchange") ||
+         has_prefix(name, "c:@F@__sync_lock_test_and_set");
+}
+
+bool inside(inst_iter it, inst_iter loop_head, inst_iter loop_exit)
+{
+  for (inst_iter i = loop_head;; ++i)
+  {
+    if (i == it)
+      return true;
+    if (i == loop_exit)
+      return false;
+  }
+}
+
+/// An instruction that neither computes nor transfers control.
+bool is_inert(const goto_programt::instructiont &i)
+{
+  return i.is_location() || i.is_skip() || i.is_decl() || i.type == DEAD;
+}
+
+/// A jump from inside [loop_head, loop_exit] to one target outside it.
+bool leaves_loop(inst_iter it, inst_iter loop_head, inst_iter loop_exit)
+{
+  return it->is_goto() && it->targets.size() == 1 &&
+         !inside(*it->targets.begin(), loop_head, loop_exit);
+}
+
+/// Finds, in the loop [loop_head, loop_exit), its one atomic exchange and,
+/// after it, its one test that leaves the loop; anything else but
+/// declarations makes it some other loop.
+bool exchange_loop_shape(
+  inst_iter loop_head,
+  inst_iter loop_exit,
+  inst_iter none,
+  inst_iter &exchange,
+  inst_iter &test)
+{
+  exchange = test = none;
+  for (inst_iter it = loop_head; it != loop_exit; ++it)
+  {
+    if (it != loop_head && it->is_target())
+      return false;
+    if (is_inert(*it))
+      continue;
+    if (
+      it->is_function_call() && exchange == none &&
+      is_atomic_exchange(to_code_function_call2t(it->code).function))
+      exchange = it;
+    else if (
+      exchange != none && test == none && leaves_loop(it, loop_head, loop_exit))
+      test = it;
+    else
+      return false;
+  }
+  return test != none;
+}
+
+/// Whether \p call stores a constant and \p guard reads only what it
+/// returned. A typecast reads the rounding mode, which the loop leaves alone.
+bool stores_constant_tests_result(
+  const code_function_call2t &call,
+  const expr2tc &guard)
+{
+  if (!is_symbol2t(call.ret) || call.operands.size() < 2)
+    return false;
+  name_set stored, tested;
+  collect_symbol_names(call.operands[1], stored);
+  collect_symbol_names(guard, tested);
+  stored.erase("c:@__ESBMC_rounding_mode");
+  tested.erase("c:@__ESBMC_rounding_mode");
+  return stored.empty() && tested == name_set{to_symbol2t(call.ret).thename};
+}
+
+/// A wait loop `while (exchange(p, v) <test>);`, whose body is one atomic
+/// exchange of a constant into a local and a test of that local that leaves
+/// the loop. An iteration that stays read `v` back, so it changed nothing
+/// and the next one starts from the same state: cut it with `assume(old !=
+/// v)`, which leaves a lock taken by another thread for that thread to
+/// release before this one tries (#9663).
+bool cut_idle_exchange(
+  goto_programt &body,
+  inst_iter loop_head,
+  inst_iter loop_exit)
+{
+  inst_iter exchange, test;
+  if (
+    !is_true(loop_exit->guard) ||
+    !loop_head_has_only_backedge_predecessor(body, loop_head, loop_exit) ||
+    !exchange_loop_shape(
+      loop_head, loop_exit, body.instructions.end(), exchange, test))
+    return false;
+
+  const code_function_call2t &call = to_code_function_call2t(exchange->code);
+  if (!stores_constant_tests_result(call, test->guard))
+    return false;
+
+  goto_programt::instructiont cut(ASSUME);
+  cut.guard =
+    notequal2tc(call.ret, typecast2tc(call.ret->type, call.operands[1]));
+  cut.location = loop_exit->location;
+  cut.function = loop_exit->function;
+  body.instructions.insert(std::next(test), cut);
+  return true;
+}
+
+/// cut_idle_exchange on every loop of \p body. Under --termination a thread
+/// that spins forever is the verdict, so nothing is cut.
+bool cut_idle_exchange_loops(goto_programt &body, const optionst &options)
+{
+  if (options.get_bool_option("termination"))
+    return false;
+  bool changed = false;
+  for (inst_iter it = body.instructions.begin(); it != body.instructions.end();
+       ++it)
+    if (it->is_backwards_goto() && it->targets.size() == 1)
+      changed |= cut_idle_exchange(body, *it->targets.begin(), it);
+  return changed;
+}
+
 /// One pass over a function. Returns true iff any loop was erased (so
 /// the caller can iterate to fixpoint).
-bool simplify_function_once(goto_functiont &fn, const optionst &options)
+bool simplify_function_once(
+  goto_functiont &fn,
+  const optionst &options,
+  bool threaded)
 {
   if (!fn.body_available)
     return false;
 
   goto_programt &body = fn.body;
-  bool changed = false;
+  bool changed = cut_idle_exchange_loops(body, options);
 
   for (inst_iter it = body.instructions.begin(); it != body.instructions.end();
        ++it)
@@ -621,18 +786,17 @@ bool simplify_function_once(goto_functiont &fn, const optionst &options)
     //   loop_head: body                   (no exit-test at top)
     //              IF cond GOTO loop_head (conditional back-edge)
     //
-    // Discrimination: if loop_head is a forward GOTO, it's the for/while
-    // exit IF — body starts after it, post-loop code starts at the IF's
-    // target. Otherwise it's do-while — body starts at loop_head, post-
-    // loop code starts after the back-edge.
+    // Discrimination: a for/while loop has an unconditional back-edge and a
+    // head that jumps to just past it — body starts after the head, post-loop
+    // code at the head's target. Anything else is do-while — body starts at
+    // loop_head, post-loop code after the back-edge. A do-while whose body
+    // opens with an `if` also starts with a forward GOTO (#9498).
     inst_iter body_first;
     inst_iter after_loop;
     expr2tc exit_guard;
     bool is_dowhile;
-    if (loop_head->is_goto() && !loop_head->is_backwards_goto())
+    if (is_top_test_loop(loop_head, loop_exit))
     {
-      if (loop_head->targets.size() != 1)
-        continue;
       body_first = std::next(loop_head);
       after_loop = *loop_head->targets.begin();
       // The IF's guard IS the exit condition (semantically: "GOTO E
@@ -711,8 +875,15 @@ bool simplify_function_once(goto_functiont &fn, const optionst &options)
     // type. A non-terminating loop cannot match the recognition
     // template, so the rewrite never converts a non-terminating
     // shape into a terminating one.
-    if (try_step_recognition(
-          body, loop_head, loop_exit, body_first, exit_guard, is_dowhile))
+    if (
+      try_step_recognition(
+        body,
+        loop_head,
+        loop_exit,
+        body_first,
+        exit_guard,
+        is_dowhile,
+        threaded))
     {
       changed = true;
       continue;
@@ -722,9 +893,12 @@ bool simplify_function_once(goto_functiont &fn, const optionst &options)
   return changed;
 }
 
-void simplify_function(goto_functiont &fn, const optionst &options)
+void simplify_function(
+  goto_functiont &fn,
+  const optionst &options,
+  bool threaded)
 {
-  while (simplify_function_once(fn, options))
+  while (simplify_function_once(fn, options, threaded))
     ;
 }
 } // namespace
@@ -770,11 +944,16 @@ void goto_loop_simplify(
     options.get_bool_option("condition-coverage-rm") ||
     options.get_bool_option("condition-coverage-claims-rm") ||
     options.get_bool_option("k-path-coverage") ||
-    options.get_bool_option("k-path-coverage-claims"))
+    options.get_bool_option("k-path-coverage-claims") ||
+    // --dead-code-check reuses the branch-coverage instrumentation and runs
+    // it after this pass; erasing a simplifiable loop (empty body, constant
+    // counter) here would drop the very branch directions it must probe.
+    options.get_bool_option("dead-code-check"))
     return;
 
+  const bool threaded = spawns_threads(goto_functions);
   Forall_goto_functions (it, goto_functions)
-    simplify_function(it->second, options);
+    simplify_function(it->second, options, threaded);
 
   goto_functions.update();
 }

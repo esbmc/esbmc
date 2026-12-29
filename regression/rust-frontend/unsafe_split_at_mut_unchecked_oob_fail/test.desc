@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  unsafe precondition\(s\) violated: slice::split_at_mut_unchecked requires the index to be within the slice
+^VERIFICATION FAILED$

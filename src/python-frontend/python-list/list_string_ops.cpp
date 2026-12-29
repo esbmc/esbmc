@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <python-frontend/string/char_utils.h>
 
 using namespace python_expr;
 
@@ -8,7 +9,8 @@ exprt python_list::build_split_list(
   const std::string &input,
   const std::string &separator,
   long long count,
-  bool from_right)
+  bool from_right,
+  bool bytes)
 {
   if (separator.empty())
   {
@@ -22,8 +24,8 @@ exprt python_list::build_split_list(
         "rsplit() with maxsplit and no separator is not supported");
 
     // Whitespace split: split on any whitespace and collapse runs.
-    auto is_space = [](char c) {
-      return std::isspace(static_cast<unsigned char>(c)) != 0;
+    auto is_space = [bytes](char c) {
+      return python_char_utils::is_space(static_cast<unsigned char>(c), !bytes);
     };
 
     if (count == 0)
@@ -227,10 +229,12 @@ exprt python_list::build_split_list(
   const exprt &input_expr,
   const std::string &separator,
   long long count,
-  bool from_right)
+  bool from_right,
+  bool bytes)
 {
   // For symbolic strings, we create a runtime call to __python_str_split
-  // This function will handle the splitting at runtime with symbolic constraints
+  // This function will handle the splitting at runtime with symbolic
+  // constraints
 
   // The runtime model splits left-to-right, so it only models rsplit() when no
   // maxsplit limits the result (rsplit() == split() then). A right-anchored
@@ -242,13 +246,15 @@ exprt python_list::build_split_list(
 
   locationt location = converter.get_location_from_decl(call_node);
 
-  // Create function symbol for __python_str_split if it doesn't exist
-  const std::string func_name = "c:@F@__python_str_split";
+  // Create the split model's symbol if it doesn't exist
+  const std::string func_name =
+    bytes ? "c:@F@__python_bytes_split" : "c:@F@__python_str_split";
   const symbolt *func_symbol = converter.symbol_table().find_symbol(func_name);
 
   if (!func_symbol)
   {
-    // Create function type: PyListObject* __python_str_split(char* str, char* sep, int maxsplit)
+    // Create function type: PyListObject* __python_str_split(char* str, char*
+    // sep, int maxsplit)
     code_typet func_type;
     func_type.return_type() = converter.get_type_handler().get_list_type();
 
@@ -267,7 +273,7 @@ exprt python_list::build_split_list(
     symbolt new_symbol;
     new_symbol.name = func_name;
     new_symbol.id = func_name;
-    new_symbol.set_type(func_type);
+    new_symbol.set_type(migrate_type(func_type));
     new_symbol.mode = "C";
     new_symbol.module = "python";
     new_symbol.location = location;
@@ -282,7 +288,7 @@ exprt python_list::build_split_list(
 
   // Argument 1: input string (ensure it's a pointer)
   exprt str_arg = input_expr;
-  if (str_arg.type().is_array())
+  if (is_array_type(migrate_type(str_arg.type())))
   {
     // Get address of first element
     str_arg = converter.get_string_handler().get_array_base_address(str_arg);
@@ -293,7 +299,7 @@ exprt python_list::build_split_list(
   std::string sep_to_use = separator.empty() ? "" : separator;
   exprt sep_expr =
     converter.get_string_builder().build_string_literal(sep_to_use);
-  if (sep_expr.type().is_array())
+  if (is_array_type(migrate_type(sep_expr.type())))
   {
     sep_expr = converter.get_string_handler().get_array_base_address(sep_expr);
   }
@@ -322,8 +328,8 @@ exprt python_list::build_split_list(
 
   // Record element type as string to ensure correct comparisons on parts[i].
   typet elem_type = converter.get_type_handler().build_array(char_type(), 0);
-  list_type_map[split_list.id.as_string()].push_back(
-    std::make_pair(std::string(), elem_type));
+  converter.get_element_type_registry().record(
+    split_list.id.as_string(), std::string(), elem_type);
 
   return build_symbol(split_list);
 }

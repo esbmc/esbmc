@@ -20,7 +20,8 @@ typedef BIGINT(256) int256_t;
 typedef unsigned BIGINT(256) uint256_t;
 typedef unsigned BIGINT(160) address_t;
 
-/* Dynamic bytes type — shared between solidity_bytes.c and solidity_builtins.c */
+/* Dynamic bytes type — shared between solidity_bytes.c and solidity_builtins.c
+ */
 typedef struct BytesDynamic
 {
   size_t offset;
@@ -28,6 +29,14 @@ typedef struct BytesDynamic
   size_t capacity;
   int initialized;
 } BytesDynamic;
+
+/* Storage of the dynamic bytes values — see solidity_bytes.c. Packed because
+ * --32 would otherwise pad the struct after its initializer is compiled. */
+typedef struct BytesPool
+{
+  unsigned char *pool;
+  size_t pool_cursor;
+} __attribute__((packed)) BytesPool;
 
 struct sol_llc_ret
 {

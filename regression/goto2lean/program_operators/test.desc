@@ -1,0 +1,18 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --no-div-by-zero-check
+^abbrev x0 : Expr \(\.bv 32\) := \.var 0 -- .*@x$
+\(\.bin \.udiv x[0-9]+ x[0-9]+\),
+\.assign \(t := \(\.bv 32\)\) 4 \(\.bin \.urem x4 x6\)
+\(\.bin \.sdiv x[0-9]+ x[0-9]+\),
+\.assign \(t := \(\.bv 32\)\) 0 \(\.bin \.srem x0 x2\)
+\(\.bin \.shl x[0-9]+ \(\.ite \(\.cmp \.sle \(\.lit 32#64\) (x[0-9]+)\) \(\.lit 32#32\) \(\.zext 32 \1\)\)\)
+\(\.bin \.ashr x[0-9]+ \(\.sext 64 x[0-9]+\)\)
+\(\.bin \.lshr x[0-9]+ 
+\(\.bin \.or \(\.bin \.and x[0-9]+ x[0-9]+\) \(\.bin \.xor x[0-9]+ x[0-9]+\)\)
+\(\.bin \.sub \(\.bin \.mul \(\.neg x[0-9]+\) \(\.bitnot x[0-9]+\)\) x[0-9]+\)
+\(\.sext 32 x[0-9]+\),
+\(\.zext 8 x[0-9]+\),
+\(\.ite \(\.cmp \.ne (x[0-9]+) \(\.lit 0#32\)\) \1 x[0-9]+\)
+\.assert \(\.cmp \.ult x[0-9]+ x[0-9]+\), -- [0-9]+: unsigned$
+\.assert \(\.cmp \.sle x[0-9]+ x[0-9]+\), -- [0-9]+: signed$

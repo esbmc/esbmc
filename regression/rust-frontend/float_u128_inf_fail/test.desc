@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: u128::MAX as f32 != f32::INFINITY
+^VERIFICATION FAILED$

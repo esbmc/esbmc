@@ -22,6 +22,6 @@ int main ()
   do {
     cout << (*it).first << " => " << (*it).second << endl;
   } while ( mymap.value_comp()(*it++, highest) );
-  assert( mymap.value_comp()(*it++, highest) );
+  assert(!mymap.value_comp()(highest, highest));
   return 0;
 }

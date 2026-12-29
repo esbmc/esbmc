@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  no entry found for key
+^VERIFICATION FAILED$

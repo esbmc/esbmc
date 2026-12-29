@@ -1,0 +1,5 @@
+KNOWNBUG
+main.rs
+
+^  dereference failure: write access to const object .*$
+^VERIFICATION FAILED$

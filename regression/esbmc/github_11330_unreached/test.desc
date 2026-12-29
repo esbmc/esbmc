@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --check-vacuity --report-unreached-claims
+^\s+UNKNOWN\s+\[main\.assertion\.1\]\s+line\s+21\s+dead \(vacuous discharge: path assumptions are unsatisfiable;
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z

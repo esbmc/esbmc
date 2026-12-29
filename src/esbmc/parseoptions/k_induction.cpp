@@ -18,22 +18,22 @@ extern "C"
 
 #include <esbmc/bmc.h>
 #include <esbmc/esbmc_parseoptions.h>
-#include <goto-symex/goto_symex.h>
-#include <goto-symex/goto_trace.h>
-#include <goto-symex/sarif.h>
-#include <util/cwe_mapping.h>
+#include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/trace/goto_trace.h>
+#include <goto-symex/trace/sarif.h>
+#include <util/base/cwe_mapping.h>
 #include <solvers/smt/smt_result.h>
 #include <solvers/smtlib/smtlib_conv.h>
 #include <solvers/solve.h>
 #include <cctype>
 #include <charconv>
 #include <clang-c-frontend/clang_c_language.h>
-#include <util/config.h>
-#include <util/filesystem.h>
+#include <util/config/config.h>
+#include <util/base/filesystem.h>
 #include <csignal>
 #include <cstdlib>
 #include <limits>
-#include <util/expr_util.h>
+#include <util/expr/expr_util.h>
 #include <iostream>
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
@@ -66,15 +66,15 @@ extern "C"
 #include <goto-programs/mark_decl_as_non_det.h>
 #include <goto-programs/assign_params_as_non_det.h>
 #include <goto2c/goto2c.h>
-#include <util/irep.h>
+#include <util/irep/irep.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <memory>
 #include <pointer-analysis/goto_program_dereference.h>
 #include <pointer-analysis/show_value_sets.h>
 #include <pointer-analysis/value_set_analysis.h>
-#include <util/symbol.h>
-#include <util/time_stopping.h>
+#include <util/symtab/symbol.h>
+#include <util/base/time_stopping.h>
 #include <goto-programs/goto_cfg.h>
 #include <langapi/language_util.h>
 #include <goto-programs/contracts/contracts.h>
@@ -112,6 +112,94 @@ struct resultt
   uint64_t k;
 };
 
+#ifndef _WIN32
+/** Tell the parent this child reached no answer. max_k_step is the sentinel the
+ *  parent initialises solution[] with and tests for a crashed child, so
+ *  reporting it keeps a failed run from being read as a completed one. */
+static void report_no_answer(int pipe_fd, resultt &r, uint64_t max_k_step)
+{
+  r.k = max_k_step;
+  auto const len = write(pipe_fd, &r, sizeof(r));
+  assert(len == sizeof(r) && "short write");
+  (void)len; // ndebug
+}
+
+/** Whether a base-case run found a bug. A run that only refutes the
+ *  loop-invariant abstraction found none, but leaves the base case unknown
+ *  while a larger k may still find a real bug (#7516). */
+static bool
+base_case_found_bug(smt_resultt res, const bmct &bmc, bool &unknown_base_case)
+{
+  if (res != P_SATISFIABLE)
+    return false;
+  if (!bmc.violates_only_the_abstraction())
+    return true;
+  unknown_base_case = true;
+  return false;
+}
+
+/** Tell the parent the base case found no bug, or no answer if one k left it
+ *  unknown. */
+static void report_base_case_end(
+  int pipe_fd,
+  resultt &r,
+  uint64_t no_answer_k,
+  bool unknown_base_case)
+{
+  if (unknown_base_case)
+  {
+    report_no_answer(pipe_fd, r, no_answer_k);
+    log_status("Base case process finished (no answer).\n");
+    return;
+  }
+
+  r.k = 0;
+  auto const len = write(pipe_fd, &r, sizeof(r));
+  assert(len == sizeof(r) && "short write");
+  (void)len; // ndebug
+  log_status("Base case process finished (no bug found).\n");
+}
+#endif
+
+/// Returns -1 when the child process can start its steps, otherwise the exit
+/// code it ends with.
+int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
+{
+  get_command_line_options(options);
+
+  if (get_goto_program(options, goto_functions))
+    return get_goto_program_status;
+
+  if (cmdline.isset("show-claims"))
+  {
+    const namespacet ns(context);
+    show_claims(ns, goto_functions);
+    return 0;
+  }
+
+  if (set_claims(goto_functions))
+    return 7;
+
+  if (
+    options.get_bool_option("partial-order") &&
+    prepare_partial_order(options, goto_functions))
+    return 1;
+  return -1;
+}
+
+// The base case catches up to a k another process reached, which a k that
+// skips values could jump past, so the processes keep the plain increment
+// (#13445).
+#ifndef _WIN32
+static void require_plain_k_step(const cmdlinet &cmdline)
+{
+  if (strtol(cmdline.getval("k-step-factor"), nullptr, 10) == 1)
+    return;
+  log_error("--k-step-factor is not supported with --k-induction-parallel");
+  exit(1);
+}
+#endif
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -121,6 +209,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   log_error("Windows does not support parallel kind");
   abort();
 #else
+  require_plain_k_step(cmdline);
+
   // Pipes for communication between processes
   int forward_pipe[2], backward_pipe[2];
 
@@ -179,22 +269,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
   if (process_type != PARENT)
   {
-    // Get full set of options
-    get_command_line_options(options);
-
-    // Generate goto functions and set claims
-    if (get_goto_program(options, goto_functions))
-      return 6;
-
-    if (cmdline.isset("show-claims"))
-    {
-      const namespacet ns(context);
-      show_claims(ns, goto_functions);
-      return 0;
-    }
-
-    if (set_claims(goto_functions))
-      return 7;
+    const int status = build_k_induction_child_program(options);
+    if (status >= 0)
+      return status;
   }
 
   // Get max number of iterations
@@ -210,9 +287,10 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   if (k_step_base >= max_k_step)
   {
     log_error(
-      "Please specify --base-k-step smaller than max-k-step if you want "
-      "to use incremental verification.");
-    abort();
+      "--base-k-step ({}) must be smaller than --max-k-step ({}).",
+      k_step_base,
+      max_k_step);
+    return 1;
   }
 
   // All processes were created successfully
@@ -335,7 +413,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         // Write result
         auto const len = write(backward_pipe[1], &r, sizeof(r));
         assert(len == sizeof(r) && "short write");
-        (void)len; //ndebug
+        (void)len; // ndebug
       }
 
       else if (
@@ -360,7 +438,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         // Write result
         auto const len = write(backward_pipe[1], &r, sizeof(r));
         assert(len == sizeof(r) && "short write");
-        (void)len; //ndebug
+        (void)len; // ndebug
       }
     }
 
@@ -436,6 +514,14 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Struct to keep the result
     struct resultt r = {process_type, 0};
 
+    /* The parent reads back its own max_k_step as "this child gave no answer"
+     * (see the crash check beside solution[FORWARD_CONDITION]). The loop below
+     * raises max_k_step when the parent asks for a larger k, so snapshot the
+     * value the parent still holds -- reporting the raised one is read as a
+     * bug at that k. */
+    const uint64_t no_answer_k = max_k_step;
+    bool unknown_base_case = false;
+
     // Run bmc and only send results in two occasions:
     // 1. A bug was found, we send the step where it was found
     // 2. It couldn't find a bug
@@ -455,18 +541,21 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       }
       catch (...)
       {
-        break;
+        /* break would fall through to the "no answer" report below, which the
+         * parent reads as a completed run. */
+        report_no_answer(forward_pipe[1], r, no_answer_k);
+        return false;
       }
 
       // Send information to parent if no bug was found
-      if (res == P_SATISFIABLE)
+      if (base_case_found_bug(res, bmc, unknown_base_case))
       {
         r.k = k_step;
 
         // Write result
         auto const len = write(forward_pipe[1], &r, sizeof(r));
         assert(len == sizeof(r) && "short write");
-        (void)len; //ndebug
+        (void)len; // ndebug
 
         log_status("Base case process finished (bug found).\n");
         return true;
@@ -517,14 +606,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       max_k_step = a_result.k + k_step_inc;
     }
 
-    // Send information to parent that a bug was not found
-    r.k = 0;
-
-    auto const len = write(forward_pipe[1], &r, sizeof(r));
-    assert(len == sizeof(r) && "short write");
-    (void)len; //ndebug
-
-    log_status("Base case process finished (no bug found).\n");
+    report_base_case_end(forward_pipe[1], r, no_answer_k, unknown_base_case);
     return false;
   }
 
@@ -565,7 +647,10 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       }
       catch (...)
       {
-        break;
+        /* break would fall through to the "no answer" report below, which the
+         * parent reads as a completed run. */
+        report_no_answer(forward_pipe[1], r, max_k_step);
+        return false;
       }
 
       if (options.get_bool_option("disable-forward-condition"))
@@ -579,7 +664,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         // Write result
         auto const len = write(forward_pipe[1], &r, sizeof(r));
         assert(len == sizeof(r) && "short write");
-        (void)len; //ndebug
+        (void)len; // ndebug
 
         log_status("Forward condition process finished (safety proven).");
         return false;
@@ -591,7 +676,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
     auto const len = write(forward_pipe[1], &r, sizeof(r));
     assert(len == sizeof(r) && "short write");
-    (void)len; //ndebug
+    (void)len; // ndebug
 
     log_status("Forward condition process finished (safety not proven).");
     return true;
@@ -625,6 +710,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       bmc.options.set_option("unwind", integer2string(k_step));
 
       log_status("Checking inductive step, k = {:d}", k_step);
+      record_base_case_cut_loops(options, goto_functions, k_step);
 
       // If an exception was thrown, we should abort the process
       smt_resultt res = P_ERROR;
@@ -634,7 +720,10 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       }
       catch (...)
       {
-        break;
+        /* break would fall through to the "no answer" report below, which the
+         * parent reads as a completed run. */
+        report_no_answer(forward_pipe[1], r, max_k_step);
+        return false;
       }
 
       if (options.get_bool_option("disable-inductive-step"))
@@ -648,7 +737,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         // Write result
         auto const len = write(forward_pipe[1], &r, sizeof(r));
         assert(len == sizeof(r) && "short write");
-        (void)len; //ndebug
+        (void)len; // ndebug
 
         log_status("Inductive process finished (safety proven).");
         return false;
@@ -660,7 +749,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
     auto const len = write(forward_pipe[1], &r, sizeof(r));
     assert(len == sizeof(r) && "short write");
-    (void)len; //ndebug
+    (void)len; // ndebug
 
     log_status("Inductive process finished (safety not proven).");
     return true;
@@ -698,6 +787,8 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("no-unwinding-assertions", true);
   options.set_option("partial-loops", false);
   options.set_option("unwind", integer2string(k_step));
+  options.set_option("kind-base-cut-loops", "");
+  options.set_option("kind-base-cut-loops-running", "");
 
   bmct bmc(goto_functions, options, context);
 
@@ -705,10 +796,25 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   switch (do_bmc(bmc))
   {
   case P_UNSATISFIABLE:
+    // start_bmc maps a counterexample against the invariant abstraction to
+    // UNSAT for the exit code; it does not refute the base case.
+    if (bmc.violates_only_the_abstraction())
+      break;
+    // Lets the inductive step at this k use the claims as its hypothesis
+    // (see goto-symex/engine/inductive_claims.cpp).
+    options.set_option(
+      "kind-base-cut-loops",
+      integer2string(k_step) + ":" +
+        options.get_option("kind-base-cut-loops-running"));
     return tvt(tvt::TV_FALSE);
 
-  case P_SMTLIB:
   case P_ERROR:
+    // A larger k only needs more memory, so no later base case can finish.
+    if (bmc.ran_out_of_memory)
+      options.set_option("base-case-out-of-memory", true);
+    break;
+
+  case P_SMTLIB:
     break;
 
   case P_SATISFIABLE:
@@ -721,6 +827,53 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   }
 
   return tvt(tvt::TV_UNKNOWN);
+}
+
+/// Publishes, for the inductive step at @p k_step, the loops the base case at
+/// that k cuts, from a symex of it alone (see inductive_claims.cpp).
+void esbmc_parseoptionst::record_base_case_cut_loops(
+  optionst &options,
+  goto_functionst &goto_functions,
+  uint64_t k_step)
+{
+  optionst base = options;
+  base.set_option("base-case", true);
+  base.set_option("inductive-step", false);
+  base.set_option("partial-loops", false);
+  base.set_option("unwind", integer2string(k_step));
+  base.set_option("kind-base-cut-loops-running", "");
+  base.set_option("multi-property", false);
+  base.set_option("smt-during-symex", false);
+  // The equation below is not a runtime_encoded_equationt, which these probes
+  // dereference (#12458, #13210).
+  for (const char *probe :
+       {"smt-symex-guard",
+        "smt-symex-assert",
+        "smt-symex-assume",
+        "smt-thread-guard"})
+    base.set_option(probe, false);
+
+  const namespacet ns(context);
+  reachability_treet art(
+    goto_functions,
+    ns,
+    base,
+    std::make_shared<symex_target_equationt>(ns),
+    context);
+  art.setup_for_new_explore();
+  try
+  {
+    art.get_next_formula();
+  }
+  catch (...)
+  {
+    // Without the record no claim becomes a hypothesis.
+    return;
+  }
+  options.set_option(
+    "kind-base-cut-loops",
+    integer2string(k_step) + ":" +
+      base.get_option("kind-base-cut-loops-running"));
 }
 
 // This checks whether "there is a set of inputs for which one of the loop
@@ -824,6 +977,7 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   options.set_option("unwind", integer2string(k_step));
 
   bmct bmc(goto_functions, options, context);
+  bmc.loop_invariants = reachable_state_invariants;
 
   log_progress("Checking inductive step, k = {:d}", k_step);
   smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
@@ -860,14 +1014,110 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   return tvt(tvt::TV_UNKNOWN);
 }
 
+// A base case of the program goto_recurrent_state instrumented: a failed check
+// is a loop state that comes back at its head, so the loop can run forever.
+// Returns that loop.
+std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
+  const optionst &options,
+  uint64_t k_step)
+{
+  // Witness validation must confirm the witness's own cycle, not any.
+  if (
+    recurrent_state_loops.empty() ||
+    options.get_bool_option("validate-violation-witness"))
+    return {};
+
+  // Symex assumes its dereference checks rather than dropping them, as a path
+  // past an invalid access crashes instead of looping. A run that fails
+  // another claim it still raises shows no recurrent state. The
+  // non-termination report writes the witness and the other outputs.
+  optionst run = options;
+  run.set_option("no-pointer-check", false);
+  run.set_option("no-bounds-check", false);
+  run.set_option("conv-assert-to-assume", true);
+  run.set_option("base-case", true);
+  run.set_option("forward-condition", false);
+  run.set_option("inductive-step", false);
+  run.set_option("no-unwinding-assertions", true);
+  run.set_option("partial-loops", false);
+  run.set_option("unwind", integer2string(k_step));
+  for (const char *unwanted :
+       {"memory-leak-check",
+        "data-races-check",
+        "deadlock-check",
+        "overflow-check",
+        "printf-check",
+        "struct-fields-check",
+        "volatile-check",
+        "unknown-method-args-check",
+        "generate-testcase",
+        "generate-json-report",
+        // violated_claim, read below, is only set where one trace is built.
+        "multi-property",
+        "parallel-solving",
+        "result-only"})
+    run.set_option(unwanted, false);
+  for (const char *output :
+       {"witness-output-yaml",
+        "witness-output-graphml",
+        "sarif-output",
+        "cex-output"})
+    run.set_option(output, "");
+
+  // Quiet, as the wrapper reads any "VERIFICATION FAILED" in the output as
+  // the verdict, and a failure this check rejects is none.
+  auto fails = [&] {
+    log_progress("Checking for a recurrent state, k = {:d}", k_step);
+    const VerbosityLevel verbosity = messaget::state.verbosity;
+    messaget::state.verbosity = std::min(verbosity, VerbosityLevel::Error);
+    bmct bmc(recurrent_state_program, run, context);
+    const bool failed = do_bmc(bmc) == P_SATISFIABLE;
+    messaget::state.verbosity = verbosity;
+    return failed && bmc.violated_claim == "recurrent state";
+  };
+  if (!fails())
+    return {};
+  if (recurrent_state_loops.size() == 1)
+    return recurrent_state_loops.front().entry;
+
+  // Name the loop: the one whose check fails on its own.
+  std::vector<expr2tc> guards;
+  for (const recurrent_state_loopt &loop : recurrent_state_loops)
+    guards.push_back(loop.check->guard);
+  std::optional<locationt> found;
+  for (size_t i = 0; !found && i < guards.size(); i++)
+  {
+    for (size_t j = 0; j < guards.size(); j++)
+      recurrent_state_loops[j].check->guard =
+        i == j ? guards[j] : gen_true_expr();
+    if (fails())
+      found = recurrent_state_loops[i].entry;
+  }
+  for (size_t j = 0; j < guards.size(); j++)
+    recurrent_state_loops[j].check->guard = guards[j];
+  return found;
+}
+
 // When k-induction exhausts all k-steps without a definitive result, run one
 // final per-VCC inductive-step check at the last k to identify which specific
-// properties could not be resolved, without impacting the main k-induction loop.
+// properties could not be resolved, without impacting the main k-induction
+// loop.
+//
+// Each claim is proved with the others as induction hypotheses, so a proof
+// counts only if they are proved too. The check is repeated without the claims
+// it could not prove until it proves every claim it assumes.
 void esbmc_parseoptionst::diagnose_unknown_properties(
   optionst &options,
   goto_functionst &goto_functions,
   const uint64_t k_step)
 {
+  // Only the multi-property k-induction path leaves per-claim outcomes
+  // undecided at the last k; every other strategy has already concluded.
+  if (
+    !options.get_bool_option("multi-property") ||
+    !options.get_bool_option("k-induction"))
+    return;
+
   if (options.get_bool_option("disable-inductive-step"))
     return;
 
@@ -895,11 +1145,31 @@ void esbmc_parseoptionst::diagnose_unknown_properties(
   options.set_option("unwind", integer2string(k_step));
   options.set_option("diagnose-unknown-properties", true);
 
-  bmct bmc(goto_functions, options, context);
-
   log_progress(
     "\nDiagnosing unresolved properties (inductive step, k = {:d}):", k_step);
-  do_bmc(bmc);
+
+  // Without the one table for all k steps, each pass clears what the previous
+  // one recorded.
+  const bool one_table = options.get_bool_option("k-step-property-table");
+  auto &verdicts = goto_functionst::property_verdicts;
+  const auto unproved_count = [&verdicts] {
+    return verdicts.unproved_count() +
+           goto_functionst::reported_verdicts.unproved_count();
+  };
+  const bool undecided_before = verdicts.is_incomplete();
+  std::size_t unproved_before;
+  do
+  {
+    unproved_before = unproved_count();
+    bmct bmc(goto_functions, options, context);
+    do_bmc(bmc);
+  } while (one_table && !verdicts.is_incomplete() &&
+           unproved_count() != unproved_before);
+
+  if (undecided_before)
+    verdicts.note_incomplete();
+  if (one_table)
+    verdicts.promote_unchecked_to_passed();
 
   options.set_option("base-case", saved_base_case);
   options.set_option("forward-condition", saved_forward_condition);

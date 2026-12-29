@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.round\(\) == x\.round_ties_even\(\)$
+^VERIFICATION FAILED$
