@@ -589,7 +589,11 @@ static std::string python_operator_symbol(const std::string &op)
     {"BitOr", "|"},
     {"BitXor", "^"},
     {"BitAnd", "&"},
-    {"MatMult", "@"}};
+    {"MatMult", "@"},
+    {"Lt", "<"},
+    {"LtE", "<="},
+    {"Gt", ">"},
+    {"GtE", ">="}};
 
   auto it = symbols.find(op);
   return it == symbols.end() ? op : it->second;
@@ -680,6 +684,76 @@ void python_converter::set_none_flag(
   code_assignt assign(flag, gen_boolean(stores_none));
   assign.location() = get_location_from_decl(ast_node);
   target_block.copy_to_operands(assign);
+}
+
+/// Whether an operand does not have \p op although lists do: a set and a range
+/// are modelled as lists, but a list has only `+` and `*`, and a range has
+/// neither. The expression that builds the operand tells them apart.
+bool python_converter::lacks_list_operator(
+  const std::string &op,
+  const nlohmann::json &left,
+  const nlohmann::json &right) const
+{
+  static const std::set<std::string> set_operators = {
+    "BitAnd", "BitOr", "BitXor", "Sub"};
+  const auto lacks = [&](const nlohmann::json &node) {
+    const std::string kind = node.value("_type", "");
+    if (kind == "List" || kind == "ListComp")
+      return set_operators.count(op) != 0;
+    return kind == "Call" && (op == "Add" || set_operators.count(op)) &&
+           node["func"].value("_type", "") == "Name" &&
+           node["func"]["id"] == "range" && names_python_builtin("range");
+  };
+  return lacks(left) || lacks(right);
+}
+
+/// Whether a numeric expression is a float whatever its names hold. A name
+/// alone never is: one that ESBMC types as float may hold an int.
+static bool is_always_float(const nlohmann::json &node)
+{
+  const std::string kind = node.value("_type", "");
+  if (kind == "Constant")
+    return node["value"].is_number_float();
+  if (kind == "UnaryOp")
+    return node["op"].value("_type", "") != "Not" &&
+           is_always_float(node["operand"]);
+  return kind == "BinOp" &&
+         (node["op"].value("_type", "") == "Div" ||
+          is_always_float(node["left"]) || is_always_float(node["right"]));
+}
+
+/// The TypeError CPython raises for an operator the operands do not have, or
+/// nil.
+exprt python_converter::operator_type_error(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &left,
+  const nlohmann::json &right)
+{
+  static const std::set<std::string> bitwise = {
+    "BitAnd", "BitOr", "BitXor", "LShift", "RShift"};
+  static const std::set<std::string> ordering = {"Lt", "LtE", "Gt", "GtE"};
+  const std::string kind = get_python_type_category(lhs.type());
+  const std::string other = get_python_type_category(rhs.type());
+
+  std::string message;
+  if ((op == "In" || op == "NotIn") && kind == "numeric" && other == "string")
+    message = "'in <string>' requires string as left operand, not " +
+              type_handler_.get_python_type_name(lhs.type());
+  else if (kind != other)
+    return nil_exprt();
+  else if (kind == "dict" && ordering.count(op))
+    message = "'" + python_operator_symbol(op) +
+              "' not supported between instances of 'dict' and 'dict'";
+  else if (
+    (kind == "numeric" && bitwise.count(op) &&
+     (is_always_float(left) || is_always_float(right))) ||
+    (kind == "list" && lacks_list_operator(op, left, right)))
+    message = "unsupported operand type(s) for " + python_operator_symbol(op);
+  else
+    return nil_exprt();
+  return get_exception_handler().gen_exception_raise("TypeError", message);
 }
 
 /// Entry point for a binary operation with a None operand. Rejects the
