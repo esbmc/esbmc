@@ -1193,6 +1193,11 @@ __ESBMC_HIDE:
 template <typename CharT, typename Traits, typename Alloc>
 inline istream &operator>>(istream &is, basic_string<CharT, Traits, Alloc> &str)
 {
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
   size_t n = is.width() > 0 ? is.width() : STRING_CAPACITY;
   is.width(0);
   if (__esbmc_string_input(str, n, -1) == 0)
@@ -3128,6 +3133,11 @@ template <typename CharT, typename Traits, typename Alloc>
 istream &
 getline(istream &is, basic_string<CharT, Traits, Alloc> &str, char delim)
 {
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
   size_t count = __esbmc_string_input(
     str, STRING_CAPACITY, static_cast<unsigned char>(delim));
   // The input can end before delim. Without any character, that is a failure.
