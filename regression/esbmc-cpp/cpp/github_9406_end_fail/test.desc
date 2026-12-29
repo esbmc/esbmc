@@ -2,4 +2,4 @@ CORE
 main.cpp
 --std c++17 --unwind 12
 ^VERIFICATION FAILED$
-Invalid argument: iterator out of range
+erase\(\) needs an iterator to an element
