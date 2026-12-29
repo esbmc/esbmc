@@ -21,3 +21,4 @@ regression/termination/ranking_callee_repoints_fail
 regression/termination/ranking_inner_do_while_fail
 regression/termination/ranking_inlined_result_fail
 regression/termination/ranking_inlined_result
+regression/termination/github_13747_mul
