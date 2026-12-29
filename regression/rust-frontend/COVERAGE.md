@@ -7712,3 +7712,33 @@ no FFI change, no C++ change and no shared code.
   output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%).
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Next run: that check in `mem::swap`; then a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
+
+## Validity of what `mem::swap` exchanges increment
+
+A false proof, so taken before new constructs; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change,
+no C++ change and no shared code.
+
+- Fixtures (new, 16): those in the matrix row.
+- GOTO (`mem_swap_invalid_second_fail`, `mem::swap::<Pair>`): `ASSERT _3->n.0.0 >= 1 && _3->n.0.0 <= 4294967295 && _3->c <= 1114111 &&
+  (_3->c < 55296 || _3->c > 57343)` (`read of an invalid value`), the same of `_4`, the overlap assertion, then `ASSIGN const#7=*_3`,
+  `ASSIGN *_3=*_4`, `ASSIGN *_4=const#7`.
+- Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3384/3384, Z3 4.8.12 3364/3364; 20 are pinned to Bitwuzla.
+  Unit tests: 1019/1019. Built with LLVM 18.1.3.
+- Of the 3368 fixtures on master, the driver writes other MIR for 58, which swap in a crate with `unsafe` code; for the others the same MIR or rejection.
+- Native oracle: 9/16 agree. The other 7, the `_fail` ones, are undefined behaviour without a panic; Miri (nightly-2026-05-01) reports each
+  at the same line.
+- Kani 0.69.0 (120 s): 8/16 agree. `mem_swap_valid_types_pass` times out, and Kani does not check validity by default, so it accepts the 7
+  `_fail` ones. With `-Z valid-value-checks` it fails 5 of them for an invalid value and does not support the type of
+  `mem_swap_invalid_payload_fail`. It accepts `mem_swap_invalid_element_fail`, as it accepts a plain read of that enum: it takes the
+  discriminants 1 and 4 for the range 1 to 4, and 2 is not one of them.
+- Mutation (both solvers): master fails the 7 `_fail` fixtures. Checking only `*x` fails 1, only `*y` 6, only the tag 9, skipping types whose
+  layout is not rustc's 1 (`mem_swap_invalid_payload_fail`), and checking `ptr::swap` too 1 (`mem_swap_invalid_untyped_pass`).
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for
+  all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- The rejected ones by first diagnostic: transmute in the crate 5, call 5, `unsafe` call 2, local type 2, `fn` pointer comparison 2, constant 2,
+  argument of an `extern` function 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitation, a false proof on master too: a read through a pointer or reference of a type whose layout is not rustc's is not checked.
+  `ptr::read` of a `Result<char, String>` whose `char` was overwritten with 0xD800 through a reference to it verifies; Miri reports it.
+- Next run: that read (`rust_layout` in `check_validity`, which `mem::swap` does not need); then a width or precision given by an argument
+  (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
