@@ -1,3 +1,11 @@
+esbmc (9.0.1+dfsg-1) noble; urgency=medium
+
+  * New upstream release 9.0.1.
+  * Add boolector-no-download.patch: configuring no longer downloads
+    CPM.cmake when Boolector is disabled, which failed without network access.
+
+ -- Lucas C. Cordeiro <lucasccordeiro@gmail.com>  Tue, 29 Dec 2026 06:00:00 +0000
+
 esbmc (8.4.0+dfsg-1) noble; urgency=medium
 
   * New upstream release 8.4.0.
