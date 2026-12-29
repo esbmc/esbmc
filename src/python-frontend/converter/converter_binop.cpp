@@ -5195,17 +5195,53 @@ exprt python_converter::build_bytes_repeat(
 
 exprt python_converter::bytes_operation(
   const std::string &op,
-  const exprt &lhs,
-  const exprt &rhs)
+  exprt &lhs,
+  exprt &rhs,
+  const nlohmann::json &element)
 {
-  const bool lhs_bytes = type_utils::is_bytes_array(lhs.type());
-  const bool rhs_bytes = type_utils::is_bytes_array(rhs.type());
   // `bytes + bytes` is concatenation (bytes.__add__).
-  if (op == "Add" && lhs_bytes && rhs_bytes)
-    return build_bytes_concat(lhs, rhs);
-  if (op != "Mult" || !lhs_bytes || rhs_bytes)
+  const bool rhs_bytes = type_utils::is_bytes_array(rhs.type());
+  if (
+    !type_utils::is_bytes_array(lhs.type()) ||
+    op != (rhs_bytes ? "Add" : "Mult"))
     return nil_exprt();
-  return build_bytes_repeat(lhs, rhs);
+
+  const auto combine = [&](const exprt &left, const exprt &right) {
+    return rhs_bytes ? build_bytes_concat(left, right)
+                     : build_bytes_repeat(left, right);
+  };
+  if (in_rhs_type_probe_ || !(has_side_effect(lhs) || has_side_effect(rhs)))
+    return combine(lhs, rhs);
+
+  // The result reads an operand once per byte, so a call in one is made first
+  // (#13925): ahead of the statement or, where Python may skip the operator,
+  // in the first byte of the result.
+  if (conditional_expr_depth_ == 0 && can_emit_operand_statement())
+  {
+    lhs = hoist_side_effecting_operand(lhs, element, "$bytes$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$bytes$");
+    return combine(lhs, rhs);
+  }
+  code_blockt calls;
+  const auto call_first = [&](const exprt &operand) -> exprt {
+    if (!has_side_effect(operand))
+      return operand;
+    const symbolt &tmp =
+      create_tmp_symbol(element, "$bytes$", operand.type(), exprt());
+    calls.copy_to_operands(code_assignt(symbol_expr(tmp), operand));
+    return symbol_expr(tmp);
+  };
+  const exprt left = call_first(lhs);
+  exprt result = combine(left, call_first(rhs));
+  if (result.has_operands())
+  {
+    calls.copy_to_operands(code_expressiont(result.op0()));
+    side_effect_exprt first("statement_expression", result.op0().type());
+    first.copy_to_operands(calls);
+    first.location() = get_location_from_decl(element);
+    result.op0() = first;
+  }
+  return result;
 }
 
 // Complex arrays are stored and indexed; no arithmetic over them is modelled.
@@ -6162,7 +6198,7 @@ exprt python_converter::handle_array_operations(
 
   // Route bytes here early, since bytes and a numpy array share the same
   // underlying `array of long_long_int_type` representation.
-  const exprt bytes = bytes_operation(op, lhs, rhs);
+  const exprt bytes = bytes_operation(op, lhs, rhs, element);
   if (!bytes.is_nil())
     return bytes;
 
