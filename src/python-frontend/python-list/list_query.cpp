@@ -307,16 +307,15 @@ exprt python_list::compare(
   assert(list_eq_func_sym);
 
   // Convert member expressions into temporary symbols
-  auto materialize_if_needed = [&](const exprt &e) -> exprt {
+  auto materialize_if_needed = [&](const exprt &operand) -> exprt {
+    // A call to a function is a statement: bind its result by calling it.
+    const exprt e = converter_.materialize_list_function_call(
+      operand, list_value_, *converter_.current_block);
     // Anything that is not already a symbol -- a member, or a call result such
     // as list(zip(...)) -- has no entry in the symbol table, and every use
     // below dereferences the looked-up symbol (#7555).
     if (e.id() != "symbol")
     {
-      const exprt bound = converter_.materialize_list_function_call(
-        e, list_value_, *converter_.current_block);
-      if (bound.id() == "symbol")
-        return bound;
       symbolt &temp_sym = converter_.create_tmp_symbol(
         list_value_, "$list_temp$", e.type(), exprt());
 
