@@ -325,6 +325,9 @@ At each call site, ESBMC replaces the call with three steps:
 2. **Havocs** the targets in `assigns` (models all possible side effects).
 3. **Assumes** the `ensures` clause (takes the postcondition as given).
 
+A call through a function pointer does the same, but a violated `requires` is
+reported at the function rather than at the call.
+
 The function body is never unrolled. This keeps the verification of the caller
 fast, at the cost of trusting the contract. If the contract is wrong, the caller
 verification may produce a false result — which is why enforce mode exists.

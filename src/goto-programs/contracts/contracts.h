@@ -117,7 +117,11 @@ public:
   /// CRITICAL: We must havoc everything the function might modify,
   /// otherwise the effects cannot propagate from the removed function body.
   /// \param to_replace Set of function names to replace with contracts
-  void replace_calls(const std::set<std::string> &to_replace);
+  /// \param entry_function The function verification starts from, whose body
+  ///        stays as it is; may be null
+  void replace_calls(
+    const std::set<std::string> &to_replace,
+    const symbolt *entry_function);
 
   /// \brief Drop the requires/ensures ASSUMEs of every function the passes
   /// above left in place: a clause of a function that is neither enforced nor
@@ -343,6 +347,22 @@ private:
     const goto_programt &function_body,
     goto_programt::targett call_instruction,
     goto_programt &caller_body);
+
+  /// \brief Give each function called through a pointer its contract as body
+  /// \param replaceable Goto keys of the functions whose calls are replaced
+  /// \param entry_function See replace_calls
+  /// \param to_delete Functions to delete, from which these are removed
+  void replace_address_taken_bodies(
+    const std::set<std::string> &replaceable,
+    const symbolt *entry_function,
+    std::set<irep_idt> &to_delete);
+
+  /// \brief A body that does what a replaced call of the function does
+  /// \param function_symbol Function whose contract \p function_body states
+  /// \param function_body Function body (to extract contracts from)
+  goto_programt contract_as_body(
+    const symbolt &function_symbol,
+    const goto_programt &function_body);
 
   /// \brief Extract requires clauses from function body
   /// \param function_body Function goto program

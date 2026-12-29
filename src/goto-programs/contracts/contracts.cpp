@@ -5268,7 +5268,67 @@ std::string code_contractst::diagnose_contract_target(
   return clause_call_reason(it->second.body);
 }
 
-void code_contractst::replace_calls(const std::set<std::string> &to_replace)
+goto_programt code_contractst::contract_as_body(
+  const symbolt &function_symbol,
+  const goto_programt &function_body)
+{
+  const type2tc type = migrate_symbol_type(function_symbol);
+  const code_type2t &code_type = to_code_type(type);
+  std::vector<expr2tc> args;
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
+    args.push_back(
+      symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
+
+  goto_programt body;
+  auto add = [&](goto_program_instruction_typet kind, const expr2tc &code) {
+    goto_programt::targett t = body.add_instruction(kind);
+    t->code = code;
+    t->location = function_symbol.location;
+    return t;
+  };
+
+  expr2tc result;
+  if (!is_empty_type(code_type.ret_type))
+  {
+    result = declare_local_symbol(
+      "__ESBMC_contract_result$" + id2string(function_symbol.id),
+      code_type.ret_type);
+    add(DECL, code_decl2tc(code_type.ret_type, to_symbol2t(result).thename));
+  }
+  goto_programt::targett call = add(
+    FUNCTION_CALL,
+    code_function_call2tc(result, symbol2tc(type, function_symbol.id), args));
+  if (!is_nil_expr(result))
+    add(RETURN, code_return2tc(result));
+  add(END_FUNCTION, expr2tc());
+
+  generate_replacement_at_call(function_symbol, function_body, call, body);
+  return body;
+}
+
+void code_contractst::replace_address_taken_bodies(
+  const std::set<std::string> &replaceable,
+  const symbolt *entry_function,
+  std::set<irep_idt> &to_delete)
+{
+  for (const irep_idt &id : collect_address_taken(goto_functions, context))
+  {
+    if (
+      !replaceable.count(id2string(id)) ||
+      (entry_function != nullptr && id == entry_function->id))
+      continue;
+
+    goto_programt &body = goto_functions.function_map.at(id).body;
+    goto_programt contract =
+      contract_as_body(*find_function_symbol(id2string(id)), body);
+    body.swap(contract);
+    to_delete.erase(id);
+  }
+}
+
+void code_contractst::replace_calls(
+  const std::set<std::string> &to_replace,
+  const symbolt *entry_function)
 {
   // Build a map of function names to their symbols, bodies, and IDs for quick
   // lookup Key: function name (e.g., "increment") Value: (symbol pointer, body
@@ -5385,6 +5445,11 @@ void code_contractst::replace_calls(const std::set<std::string> &to_replace)
         *func_sym, *func_body, calls_to_replace[i], it->second.body);
     }
   }
+
+  // A call through a pointer runs the body of its target, so that body becomes
+  // the contract.
+  replace_address_taken_bodies(
+    replaceable_funcs, entry_function, functions_to_delete);
 
   // Delete all replaced function definitions
   for (const auto &func_id : functions_to_delete)

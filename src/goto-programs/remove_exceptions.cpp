@@ -839,46 +839,6 @@ private:
 
   // ---- may-throw analysis ------------------------------------------------
 
-  /// Every function whose address the program takes, whether in a function
-  /// body or in a static initialiser -- a virtual table is the latter. A call
-  /// through a pointer can only land on one of these, so it needs exception
-  /// propagation only when one of them may throw. Treating *every* indirect
-  /// call as possibly-throwing instead costs a branch at each one: a C++
-  /// program whose only indirect calls are the virtual sink of <ostream> then
-  /// grows exception-propagation branches around every `cout << x`.
-  static std::set<irep_idt>
-  collect_address_taken(const goto_functionst &gf, const contextt &context)
-  {
-    std::set<irep_idt> taken;
-
-    std::function<void(const expr2tc &)> scan = [&](const expr2tc &e) {
-      if (is_nil_expr(e))
-        return;
-      if (is_address_of2t(e))
-      {
-        const expr2tc &obj = to_address_of2t(e).ptr_obj;
-        if (is_symbol2t(obj) && is_code_type(obj->type))
-          taken.insert(to_symbol2t(obj).thename);
-      }
-      e->foreach_operand(scan);
-    };
-
-    for (const auto &fn : gf.function_map)
-      if (fn.second.body_available)
-        for (const auto &ins : fn.second.body.instructions)
-        {
-          scan(ins.code);
-          scan(ins.guard);
-        }
-
-    // Virtual tables live in the symbol table, not in any body: without this
-    // the set would miss every virtual method and the result would be unsound.
-    context.foreach_operand(
-      [&scan](const symbolt &s) { scan(s.get_value2()); });
-
-    return taken;
-  }
-
   /// The direct call graph, the functions that raise directly, and the ones
   /// that call through a pointer. Built once and shared by the may-throw
   /// fixpoint and the entry-reachability walk.
