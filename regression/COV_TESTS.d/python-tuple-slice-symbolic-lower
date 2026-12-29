@@ -2,3 +2,4 @@ regression/python/tuple_call_compare_empty
 regression/python/tuple_call_compare_empty_fail
 regression/python/tuple_slice_symbolic_lower
 regression/python/tuple_slice_symbolic_bounds
+regression/python/tuple_slice_symbolic_upper_loop
