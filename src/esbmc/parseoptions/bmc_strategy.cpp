@@ -509,15 +509,31 @@ static bool may_follow_base_case(const optionst &options, const tvt &base_case)
 // smaller one, so a factor above 1 skips bounds without missing a violation
 // (#13445). It does not skip @p last_inductive_step, past which no inductive
 // step runs, or @p max.
+//
+// Under --k-step-max-jump, a nonzero @p max_jump, only a base case that ended
+// with every path @p inside_loop lets the factor skip bounds, by at most
+// @p max_jump: a slightly larger bound rarely decides the program there
+// (#13762). A skipped bound can delay an answer, never change it.
 static uint64_t next_k_step(
   uint64_t k,
   uint64_t factor,
   uint64_t inc,
+  uint64_t max_jump,
+  bool inside_loop,
   uint64_t last_inductive_step,
   uint64_t max)
 {
-  constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
-  uint64_t next = k > (top - inc) / factor ? top : k * factor + inc;
+  auto advance = [k](uint64_t by, uint64_t add) {
+    constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
+    return k > (top - add) / by ? top : k * by + add;
+  };
+  uint64_t next = advance(factor, inc);
+  if (max_jump > 0)
+  {
+    const uint64_t step = advance(1, inc);
+    next =
+      inside_loop ? std::max(step, std::min(next, advance(1, max_jump))) : step;
+  }
   if (factor > 1)
     for (const uint64_t stop : {last_inductive_step, max})
       if (k < stop && stop < next)
@@ -722,6 +738,8 @@ int esbmc_parseoptionst::do_bmc_strategy(
     strtoul(cmdline.getval("k-step-factor"), nullptr, 10);
   const uint64_t last_inductive_step =
     strtoul(cmdline.getval("max-inductive-step"), nullptr, 10);
+  const uint64_t max_jump =
+    strtoul(cmdline.getval("k-step-max-jump"), nullptr, 10);
 
   // Get the start of the base-case, default 1
   unsigned k_step_base = strtoul(cmdline.getval("base-k-step"), nullptr, 10);
@@ -757,6 +775,8 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // remaining properties, so we must remember the failure for the final
   // verdict.
   bool any_violation_found = false;
+
+  drop_unproved_interval_bounds(options, goto_functions);
 
   // One property table for the whole run, rather than one per k step with the
   // ids renumbered per equation. The calls to
@@ -796,7 +816,13 @@ int esbmc_parseoptionst::do_bmc_strategy(
   uint64_t last_k_step = k_step_base;
   for (uint64_t k_step = k_step_base; k_step <= max_k_step;
        k_step = next_k_step(
-         k_step, k_step_factor, k_step_inc, last_inductive_step, max_k_step))
+         k_step,
+         k_step_factor,
+         k_step_inc,
+         max_jump,
+         options.get_bool_option("base-case-inside-loop"),
+         last_inductive_step,
+         max_k_step))
   {
     last_k_step = k_step;
     // k-induction
