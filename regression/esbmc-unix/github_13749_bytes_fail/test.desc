@@ -1,0 +1,6 @@
+CORE
+main.c
+--data-races-check-only --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[worker\.data-race\.[0-9]+\] +line +9 +R/W data race on c:@w$
+^\*\* 1 of [0-9]+ properties failed

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--loop-invariant-check
+loop invariant too weak
+^VERIFICATION UNKNOWN$

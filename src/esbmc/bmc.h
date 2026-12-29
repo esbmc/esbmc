@@ -72,6 +72,10 @@ public:
   /// The comment of the claim the last counterexample violated.
   std::string violated_claim;
 
+  /// Whether a formula was solved with nonlinear operations abstracted, which
+  /// leaves a satisfiable answer inconclusive (#13763).
+  mutable std::atomic<bool> abstracted_nonlinear{false};
+
   /// Whether the run stopped on std::bad_alloc.
   bool ran_out_of_memory = false;
 
