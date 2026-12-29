@@ -496,6 +496,24 @@ bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
          vd.hasInit() && !vd.hasConstantInitialization();
 }
 
+/// Whether the definition @p vd takes its symbol's place in the order, and its
+/// contents, from an earlier declaration.
+static bool defines_init_order(const clang::VarDecl &vd)
+{
+  // A C initializer is constant, so it depends only on the compound literals it
+  // has, whose symbols are added with it (#13806).
+  if (!vd.getASTContext().getLangOpts().CPlusPlus)
+    return true;
+
+  // C++ class static members are inserted when the class body is processed
+  // (in declaration order), but their out-of-class definitions appear later
+  // in textual order, and the later definition supplies the complete type
+  // (e.g. an array's real size). In AST, nodes are also generated for the
+  // template instantiation, already initialized — skip those.
+  return vd.isStaticDataMember() && vd.isOutOfLine() &&
+         vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation;
+}
+
 /// The static-storage arm of get_var: converts @p vd's initializer and adds
 /// @p symbol to the context.
 bool clang_c_convertert::get_static_var_init(
@@ -572,23 +590,10 @@ bool clang_c_convertert::get_static_var_init(
       aggregate_without_init = false;
   }
 
-  if (vd.isStaticDataMember() && vd.isOutOfLine())
-  {
-    // Reorder to respect definition order for static_lifetime_init().
-    // C++ class static members are inserted when the class body is processed
-    // (in declaration order), but their out-of-class definitions appear later
-    // in textual order, and the later definition supplies the complete type
-    // (e.g. an array's real size). Erase the incomplete declaration-order
-    // symbol so move_symbol_to_context below re-adds the complete one at the
-    // end — both replacing its contents and fixing the init order.
-    symbolt *s = context.find_symbol(symbol.id);
-    if (
-      s &&
-      vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation)
-      // In AST, nodes are also generated for the template instantiation,
-      // already initialized — skip those.
-      context.erase_symbol(s->id);
-  }
+  // Erased, the symbol is added again at the end, where static_lifetime_init()
+  // initializes it after what its initializer reads.
+  if (defines_init_order(vd) && context.find_symbol(symbol.id))
+    context.erase_symbol(symbol.id);
 
   aggregate_without_init &= !dynamic_local_init;
   added_symbol = context.move_symbol_to_context(symbol);
@@ -700,9 +705,12 @@ clang_c_convertert::elided_copy_source(const clang::Expr &init)
 
 bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
 {
-  // Get type
+  // Get type. An array declared without a size takes it from a later
+  // declaration (C17 6.2.7p4), which the last one's type includes.
   typet t;
-  if (get_type(vd.getType(), t))
+  const clang::VarDecl &sized =
+    vd.getType()->isIncompleteArrayType() ? *vd.getMostRecentDecl() : vd;
+  if (get_type(sized.getType(), t))
     return true;
 
   // Check if we annotated it to have an infinity size
@@ -755,8 +763,7 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
     location_begin);
 
   symbol.lvalue = true;
-  symbol.static_lifetime =
-    (vd.getStorageClass() == clang::SC_Static) || vd.hasGlobalStorage();
+  symbol.static_lifetime = vd.hasGlobalStorage();
   // extern variables with initializers are no longer considered extern
   // in the resulting object file by at least gcc.
   // See TC linking-8 or try readelf -s on main_init_extern.o
@@ -814,7 +821,74 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   }
 
   new_expr = decl;
+  return add_cleanup(vd, *added_symbol);
+}
+
+/// GCC's cleanup attribute: the call of the cleanup function with @p var's
+/// address, which goto_convert runs wherever @p var's scope ends. Like the
+/// init guard, it is kept in the symbol table so it survives the
+/// declaration's round trip through IREP2.
+bool clang_c_convertert::add_cleanup(
+  const clang::VarDecl &vd,
+  const symbolt &var)
+{
+  const auto *attr = vd.getAttr<clang::CleanupAttr>();
+  if (attr == nullptr)
+    return false;
+
+  const clang::FunctionDecl &fd = *attr->getFunctionDecl();
+  code_function_callt call;
+  typet parameter;
+  if (
+    get_decl_ref(fd, call.function()) ||
+    get_type(fd.getParamDecl(0)->getType(), parameter))
+    return true;
+
+  exprt argument = address_of_exprt(symbol_expr(var));
+  gen_typecast(ns, argument, parameter);
+  call.arguments().push_back(argument);
+  call.location() = var.location;
+
+  symbolt cleanup;
+  cleanup.id = var.id.as_string() + "$cleanup";
+  cleanup.name = var.name.as_string() + "$cleanup";
+  cleanup.set_type(empty_typet());
+  cleanup.mode = var.mode;
+  cleanup.module = var.module;
+  cleanup.location = var.location;
+  cleanup.file_local = true;
+  cleanup.set_value(call);
+  context.move_symbol_to_context(cleanup);
   return false;
+}
+
+// Clang 22 keeps a constructor/destructor priority as an expression, older
+// releases as an int.
+[[maybe_unused]] static long
+attribute_priority(int priority, const clang::ASTContext &)
+{
+  return priority;
+}
+
+[[maybe_unused]] static long
+attribute_priority(const clang::Expr *priority, const clang::ASTContext &ctx)
+{
+  if (priority == nullptr)
+    return clang::ConstructorAttr::DefaultPriority;
+  return priority->EvaluateKnownConstInt(ctx).getExtValue();
+}
+
+// GCC calls a constructor function before main and a destructor function
+// after main returns or exit() is called, by priority (clang_c_maint).
+static void annotate_constructor_destructor(
+  const clang::FunctionDecl &fd,
+  const clang::ASTContext &ctx,
+  code_typet &type)
+{
+  if (const auto *attr = fd.getAttr<clang::ConstructorAttr>())
+    type.set("#constructor", attribute_priority(attr->getPriority(), ctx));
+  if (const auto *attr = fd.getAttr<clang::DestructorAttr>())
+    type.set("#destructor", attribute_priority(attr->getPriority(), ctx));
 }
 
 bool clang_c_convertert::get_function_signature(
@@ -851,6 +925,8 @@ bool clang_c_convertert::get_function_signature(
       }
     }
   }
+
+  annotate_constructor_destructor(fd, *ASTContext, type);
 
   // Record the C++ exception specification (noexcept / dynamic throw(...)) as
   // function-boundary metadata on the type. No-op for C.
@@ -4189,8 +4265,17 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     new_expr = code_skipt();
     break;
 
-  // GCC or MS Assembly instruction. We ignore them
+  // GCC assembly instruction: only its operands are modeled
   case clang::Stmt::GCCAsmStmtClass:
+  {
+    const auto &asm_stmt = static_cast<const clang::GCCAsmStmt &>(stmt);
+    config.ansi_c.has_hidden_writes = true;
+    if (get_gcc_asm_stmt(asm_stmt, new_expr))
+      return true;
+    break;
+  }
+
+  // MS assembly instruction. We ignore it
   case clang::Stmt::MSAsmStmtClass:
     config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
@@ -4896,12 +4981,11 @@ bool clang_c_convertert::get_cast_expr(
   case clang::CK_FloatingCast:
 
   case clang::CK_ToVoid:
-
-  case clang::CK_PointerToBoolean:
-  case clang::CK_PointerToIntegral:
     gen_typecast(ns, expr, type);
     break;
 
+  case clang::CK_PointerToBoolean:
+  case clang::CK_PointerToIntegral:
   case clang::CK_BitCast:
   case clang::CK_LValueBitCast:
     // A decayed function designator still has code type until the adjust pass
@@ -4909,8 +4993,12 @@ bool clang_c_convertert::get_cast_expr(
     // (#10820).
     if (expr.type().is_code())
       expr = typecast_exprt(expr, type);
-    else
+    else if (
+      cast.getCastKind() == clang::CK_BitCast ||
+      cast.getCastKind() == clang::CK_LValueBitCast)
       convert_bit_cast(ns, expr, type);
+    else
+      gen_typecast(ns, expr, type);
     break;
 
   // Member-pointer casts. ESBMC stores data-member pointers as plain pointers
@@ -5713,6 +5801,75 @@ bool clang_c_convertert::get_atomic_expr(
   fake_call.function() = symbol_exprt("c:@F@" + name, t);
   fake_call.function().name(name);
   new_expr.swap(fake_call);
+  return false;
+}
+
+/* The input operand tied to `output` by a matching constraint ("0" or
+ * "[name]"), which starts in the same register; -1 if there is none. */
+static int tied_input(const clang::GCCAsmStmt &asm_stmt, unsigned output)
+{
+  const std::string number = std::to_string(output);
+  const std::string name = "[" + asm_stmt.getOutputName(output).str() + "]";
+  for (unsigned i = 0; i < asm_stmt.getNumInputs(); ++i)
+  {
+    const std::string constraint(asm_stmt.getInputConstraint(i));
+    if (constraint == number || (name != "[]" && constraint == name))
+      return i;
+  }
+  return -1;
+}
+
+bool clang_c_convertert::get_gcc_asm_stmt(
+  const clang::GCCAsmStmt &asm_stmt,
+  exprt &new_expr)
+{
+  locationt location;
+  get_start_location_from_stmt(asm_stmt, location);
+
+  // ESBMC does not interpret the assembly text, so an output operand may hold
+  // any value afterwards. An empty template runs no instruction: a "+"
+  // operand then keeps its value, and an output tied to an input gets the
+  // input's value.
+  const bool no_code =
+    asm_stmt.generateAsmString(*ASTContext).find_first_not_of(" \t\n") ==
+    std::string::npos;
+
+  code_blockt block;
+  for (unsigned i = 0; i < asm_stmt.getNumOutputs(); ++i)
+  {
+    if (no_code && asm_stmt.isOutputPlusConstraint(i))
+      continue;
+
+    exprt output;
+    if (get_expr(*asm_stmt.getOutputExpr(i), output))
+      return true;
+
+    exprt value = side_effect_expr_nondett(output.type());
+    const int input = no_code ? tied_input(asm_stmt, i) : -1;
+    if (input >= 0)
+    {
+      if (get_expr(*asm_stmt.getInputExpr(input), value))
+        return true;
+      gen_typecast(ns, value, output.type());
+    }
+
+    code_assignt assign(output, value);
+    assign.location() = location;
+    block.move_to_operands(assign);
+  }
+
+  // Havocking all memory is not modeled; an empty template writes none.
+  for (unsigned i = 0; !no_code && i < asm_stmt.getNumClobbers(); ++i)
+    if (std::string(asm_stmt.getClobber(i)) == "memory")
+      log_warning(
+        "{}: memory that inline assembly writes under a \"memory\" clobber "
+        "is not modeled and keeps its old value",
+        location.as_string());
+
+  if (block.operands().empty())
+    new_expr = code_skipt();
+  else
+    new_expr = block;
   return false;
 }
 

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^warning: no body for extern function sensor: it is assumed to return, with any value, and may write any extern static mut and what its &mut arguments point to, which it does not keep$
+^VERIFICATION SUCCESSFUL$

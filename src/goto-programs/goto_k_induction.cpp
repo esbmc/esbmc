@@ -725,6 +725,8 @@ void assume_loop_entry_cond_before_loop(
   instruction.guard = guard;
   instruction.inductive_step_instruction = true;
   instruction.location = loop_head->location;
+  // The head may be the ASSUME of an interval bound, which this is not.
+  instruction.location.remove("comment");
   goto_function.body.instructions.insert(loop_head, instruction);
 }
 
@@ -954,31 +956,6 @@ bool names(const loopst::loop_varst &vars, const irep_idt &name)
   return std::any_of(vars.begin(), vars.end(), [&name](const expr2tc &v) {
     return is_symbol2t(v) && to_symbol2t(v).thename == name;
   });
-}
-
-/// Whether \p code allocates; on the stack too unless \p heap_only.
-bool allocates(const expr2tc &code, bool heap_only = false)
-{
-  bool found = false;
-  for_each_subexpr(code, [&found, heap_only](const expr2tc &e) {
-    if (!is_sideeffect2t(e))
-      return;
-    switch (to_sideeffect2t(e).kind)
-    {
-    case sideeffect2t::allockind::alloca:
-      found |= !heap_only;
-      break;
-    case sideeffect2t::allockind::malloc:
-    case sideeffect2t::allockind::realloc:
-    case sideeffect2t::allockind::cpp_new:
-    case sideeffect2t::allockind::cpp_new_arr:
-      found = true;
-      break;
-    default:
-      break;
-    }
-  });
-  return found;
 }
 
 /// Whether an expression has no side effect but a nondet value.
@@ -2646,23 +2623,6 @@ bool pin_havoced_pointers(
       return false;
   }
   return true;
-}
-
-/// Whether \p code frees heap memory, as a realloc may.
-bool frees(const expr2tc &code)
-{
-  if (is_nil_expr(code))
-    return false;
-  if (
-    is_code_free2t(code) || is_code_cpp_delete2t(code) ||
-    is_code_cpp_del_array2t(code))
-    return true;
-  bool found = false;
-  for_each_subexpr(code, [&found](const expr2tc &e) {
-    found |= is_sideeffect2t(e) &&
-             to_sideeffect2t(e).kind == sideeffect2t::allockind::realloc;
-  });
-  return found;
 }
 
 /// Whether some reachable function runs code that \p does at an instruction

@@ -1070,6 +1070,16 @@ void collect_symbols(
 /// A cone past this many assignments costs more to encode again than the
 /// persistent solver costs to solve, which has them encoded already.
 constexpr size_t max_scratch_cone = 100;
+
+/// One solve of a symex question, held to --smt-symex-probe-time-limit: a
+/// question only prunes, so it may give up where the final check may not.
+smt_resultt solve_question(smt_convt &solver)
+{
+  const std::string limit =
+    config.options.get_option("smt-symex-probe-time-limit");
+  return limit.empty() ? solver.dec_solve()
+                       : solver.dec_solve_within(std::stoul(limit));
+}
 } // namespace
 
 bool runtime_encoded_equationt::ask_scratch_solver(
@@ -1127,11 +1137,11 @@ bool runtime_encoded_equationt::ask_scratch_solver(
   solver.assert_expr(path);
   solver.push_ctx();
   solver.assert_expr(question);
-  const smt_resultt asserted = solver.dec_solve();
+  const smt_resultt asserted = solve_question(solver);
   solver.pop_ctx();
   solver.push_ctx();
   solver.assert_expr(not2tc(question));
-  const smt_resultt negated = solver.dec_solve();
+  const smt_resultt negated = solve_question(solver);
   solver.pop_ctx();
 
   const std::optional<tvt> result = question_verdict(asserted, negated);
@@ -1173,11 +1183,11 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // results are true, false, both.
   push_ctx();
   conv.assert_expr(question);
-  const smt_resultt asserted = conv.dec_solve();
+  const smt_resultt asserted = solve_question(conv);
   pop_ctx();
   push_ctx();
   conv.assert_expr(not2tc(question));
-  const smt_resultt negated = conv.dec_solve();
+  const smt_resultt negated = solve_question(conv);
   pop_ctx();
 
   const std::optional<tvt> verdict = question_verdict(asserted, negated);

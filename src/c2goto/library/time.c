@@ -7,6 +7,7 @@
 #  define time crt_time
 #endif
 #include <limits.h>
+#include <string.h>
 #include <time.h>
 #undef time
 #undef difftime
@@ -52,6 +53,13 @@ void pthread_testcancel(void);
 /* ── Ghost state for localtime/mktime roundtrip ── */
 static struct tm __esbmc_localtime_buf;
 static time_t __esbmc_localtime_last_input;
+static struct tm __esbmc_localtime_out;
+static _Bool __esbmc_localtime_called;
+
+/* ── Ghost state for repeated mktime calls ── */
+static struct tm __esbmc_mktime_out;
+static time_t __esbmc_mktime_last_result;
+static _Bool __esbmc_mktime_called;
 
 /* ── Ghost state for gmtime/timegm roundtrip ── */
 static struct tm __esbmc_gmtime_buf;
@@ -96,13 +104,22 @@ __ESBMC_HIDE:;
 }
 
 /* ── difftime ── */
+/* high - low for high >= low, which can exceed the range of time_t */
+static unsigned long long __esbmc_time_distance(time_t high, time_t low)
+{
+__ESBMC_HIDE:;
+  if (high >= 0 && low < 0)
+    return (unsigned long long)high + (unsigned long long)-(low + 1) + 1;
+  return high - low;
+}
+
 double difftime(time_t end, time_t beginning)
 {
 __ESBMC_HIDE:;
   if (end >= beginning)
-    return (double)(end - beginning);
+    return (double)__esbmc_time_distance(end, beginning);
   else
-    return -(double)(beginning - end);
+    return -(double)__esbmc_time_distance(beginning, end);
 }
 
 /* ── clock ── */
@@ -119,6 +136,8 @@ __ESBMC_HIDE:;
   __ESBMC_assert(timer != NULL, "localtime argument must not be NULL");
   __esbmc_localtime_last_input = *timer;
   __esbmc_fill_tm_nondet(&__esbmc_localtime_buf);
+  __esbmc_localtime_out = __esbmc_localtime_buf;
+  __esbmc_localtime_called = 1;
   return &__esbmc_localtime_buf;
 }
 
@@ -153,21 +172,94 @@ __ESBMC_HIDE:;
   return buf;
 }
 
-/* Normalize tm_mon into [0,11], adjusting tm_year (closed-form) */
-static void __esbmc_normalize_tm_mon(struct tm *timeptr)
+/* Years below are biased by a multiple of the 400-year cycle, so that every int
+   tm_year gives a non-negative year, and days are counted from 1 March of
+   biased year 0. Unsigned arithmetic that never wraps keeps the overflow claims
+   raised in here few. */
+#define __ESBMC_YEAR_BIAS (400 * 10000000LL)
+#define __ESBMC_EPOCH_DAY (146097 * 10000000LL + 719468)
+
+/* Days up to y-m-d (m in [1,12]) in the proleptic Gregorian calendar;
+   days_from_civil/civil_from_days are H. Hinnant's "chrono-Compatible
+   Low-Level Date Algorithms". */
+static unsigned long long
+__esbmc_days_from_civil(unsigned long long y, unsigned m, unsigned d)
 {
 __ESBMC_HIDE:;
-  int m = timeptr->tm_mon;
-  if (m < 0 || m > 11)
-  {
-    int years;
-    if (m >= 0)
-      years = m / 12;
-    else
-      years = -((-m + 11) / 12);
-    timeptr->tm_year += years;
-    timeptr->tm_mon = m - years * 12;
-  }
+  y -= m <= 2;
+  unsigned yoe = y % 400;
+  unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+  return y / 400 * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+}
+
+static void __esbmc_civil_from_days(
+  unsigned long long days,
+  unsigned long long *y,
+  unsigned *m,
+  unsigned *d)
+{
+__ESBMC_HIDE:;
+  unsigned doe = days % 146097;
+  unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  unsigned mp = (5 * doy + 2) / 153;
+  *d = doy - (153 * mp + 2) / 5 + 1;
+  *m = mp < 10 ? mp + 3 : mp - 9;
+  *y = days / 146097 * 400 + yoe + (*m <= 2);
+}
+
+/* Whether the calendar time in t is the one in saved. */
+static _Bool __esbmc_same_date(const struct tm *t, const struct tm *saved)
+{
+__ESBMC_HIDE:;
+  return t->tm_sec == saved->tm_sec && t->tm_min == saved->tm_min &&
+         t->tm_hour == saved->tm_hour && t->tm_mday == saved->tm_mday &&
+         t->tm_mon == saved->tm_mon && t->tm_year == saved->tm_year;
+}
+
+/* Moves the date by shift seconds and normalises every field: an out-of-range
+   tm_sec carries into tm_min and on up to tm_year, and tm_wday/tm_yday are
+   recomputed. Sets *result to the date's time in a zone offset seconds ahead of
+   UTC. Like glibc's EOVERFLOW, fails and leaves the date alone when the year
+   does not fit tm_year or the time does not fit time_t. */
+static _Bool
+__esbmc_normalize_tm(struct tm *timeptr, int shift, int offset, time_t *result)
+{
+__ESBMC_HIDE:;
+  /* rest stays below 2^48 in magnitude. */
+  const long long rest_bias = 1LL << 48;
+  unsigned long long months =
+    12LL * timeptr->tm_year + timeptr->tm_mon + 12 * (__ESBMC_YEAR_BIAS + 1900);
+  long long rest = 86400 * (timeptr->tm_mday - 1LL) +
+                   3600LL * timeptr->tm_hour + 60LL * timeptr->tm_min +
+                   timeptr->tm_sec + shift;
+  unsigned long long secs =
+    86400 * __esbmc_days_from_civil(months / 12, months % 12 + 1, 1) +
+    (unsigned long long)(rest + rest_bias) - rest_bias;
+  unsigned long long days = secs / 86400;
+  unsigned sec_of_day = secs % 86400;
+
+  unsigned long long y;
+  unsigned m, d;
+  __esbmc_civil_from_days(days, &y, &m, &d);
+  /* secs is below 2^62; the mask makes that plain to the overflow check. */
+  long long t =
+    (long long)(secs & ((1ULL << 62) - 1)) - 86400 * __ESBMC_EPOCH_DAY - offset;
+  const unsigned long long min_year = __ESBMC_YEAR_BIAS + 1900 + INT_MIN;
+  if (y < min_year || y - min_year > UINT_MAX || (time_t)t != t)
+    return 0;
+
+  timeptr->tm_sec = sec_of_day % 60;
+  timeptr->tm_min = sec_of_day / 60 % 60;
+  timeptr->tm_hour = sec_of_day / 3600;
+  timeptr->tm_mday = d;
+  timeptr->tm_mon = m - 1;
+  timeptr->tm_year = (long long)(unsigned)(y - min_year) + INT_MIN;
+  /* Day 0 is a Wednesday. */
+  timeptr->tm_wday = (days + 3) % 7;
+  timeptr->tm_yday = days - __esbmc_days_from_civil(y, 1, 1);
+  *result = t;
+  return 1;
 }
 
 /* ── mktime ── */
@@ -178,58 +270,46 @@ __ESBMC_HIDE:;
   if (timeptr == NULL)
     return (time_t)-1;
 
-  __esbmc_normalize_tm_mon(timeptr);
-
-  /* Roundtrip consistency: if called on the localtime static buffer,
-     return the original time_t that produced it */
-  if (timeptr == &__esbmc_localtime_buf)
+  /* A date that localtime or mktime produced is already normalised and maps
+     back to its time. */
+  if (
+    __esbmc_localtime_called &&
+    __esbmc_same_date(timeptr, &__esbmc_localtime_out) &&
+    timeptr->tm_isdst == __esbmc_localtime_out.tm_isdst)
+  {
+    *timeptr = __esbmc_localtime_out;
     return __esbmc_localtime_last_input;
+  }
+  if (
+    __esbmc_mktime_called && __esbmc_same_date(timeptr, &__esbmc_mktime_out) &&
+    timeptr->tm_isdst == __esbmc_mktime_out.tm_isdst)
+  {
+    *timeptr = __esbmc_mktime_out;
+    return __esbmc_mktime_last_result;
+  }
 
-  return __VERIFIER_nondet_time_t();
-}
+  /* The time zone is unknown. mktime moves the clock when tm_isdst disagrees
+     with the zone or a clock change skipped the time. Moves of up to two hours
+     in steps of 30 minutes are modelled; the few historical ones outside that,
+     such as the day Samoa skipped in 2011, are not. */
+  int half_hours = nondet_int();
+  __ESBMC_assume(half_hours >= -4 && half_hours <= 4);
+  /* POSIX TZ allows an offset of up to 24:59:59, plus an hour of DST. */
+  int offset = nondet_int();
+  __ESBMC_assume(offset > -26 * 3600 && offset < 26 * 3600);
+  time_t result;
+  if (!__esbmc_normalize_tm(timeptr, half_hours * 1800, offset, &result))
+    return (time_t)-1;
 
-static long long __esbmc_floor_div(long long a, long long b)
-{
-__ESBMC_HIDE:;
-  long long q = a / b;
-  if (a % b < 0)
-    --q;
-  return q;
-}
-
-/* Days between 1970-01-01 and y-m-d (m in [1,12]) in the proleptic Gregorian
-   calendar; days_from_civil/civil_from_days are H. Hinnant's "chrono-Compatible
-   Low-Level Date Algorithms". */
-static long long __esbmc_days_from_civil(long long y, long long m, long long d)
-{
-__ESBMC_HIDE:;
-  y -= m <= 2;
-  long long era = __esbmc_floor_div(y, 400);
-  long long yoe = y - era * 400;
-  long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
-  long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return era * 146097 + doe - 719468;
-}
-
-static void
-__esbmc_civil_from_days(long long z, long long *y, long long *m, long long *d)
-{
-__ESBMC_HIDE:;
-  z += 719468;
-  long long era = __esbmc_floor_div(z, 146097);
-  long long doe = z - era * 146097;
-  long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  long long mp = (5 * doy + 2) / 153;
-  *d = doy - (153 * mp + 2) / 5 + 1;
-  *m = mp < 10 ? mp + 3 : mp - 9;
-  *y = yoe + era * 400 + (*m <= 2);
+  timeptr->tm_isdst = nondet_bool();
+  __esbmc_mktime_out = *timeptr;
+  __esbmc_mktime_last_result = result;
+  __esbmc_mktime_called = 1;
+  return result;
 }
 
 /* ── timegm (GNU/BSD) ── */
-/* mktime's UTC counterpart, with no time zone or DST to account for, so every
-   field is normalised exactly: an out-of-range tm_sec carries into tm_min and
-   on up to tm_year, and tm_wday/tm_yday are recomputed from the result. */
+/* mktime's UTC counterpart, with no time zone or DST to account for. */
 time_t timegm(struct tm *timeptr)
 {
 __ESBMC_HIDE:;
@@ -242,44 +322,11 @@ __ESBMC_HIDE:;
      time gmtime was given. */
   if (
     timeptr == &__esbmc_gmtime_buf &&
-    timeptr->tm_sec == __esbmc_gmtime_out.tm_sec &&
-    timeptr->tm_min == __esbmc_gmtime_out.tm_min &&
-    timeptr->tm_hour == __esbmc_gmtime_out.tm_hour &&
-    timeptr->tm_mday == __esbmc_gmtime_out.tm_mday &&
-    timeptr->tm_mon == __esbmc_gmtime_out.tm_mon &&
-    timeptr->tm_year == __esbmc_gmtime_out.tm_year)
+    __esbmc_same_date(timeptr, &__esbmc_gmtime_out))
     return __esbmc_gmtime_last_input;
 
-  long long mon_carry = __esbmc_floor_div(timeptr->tm_mon, 12);
-  long long secs =
-    timeptr->tm_sec + 60LL * timeptr->tm_min + 3600LL * timeptr->tm_hour;
-  long long day_carry = __esbmc_floor_div(secs, 86400);
-  long long days = __esbmc_days_from_civil(
-                     1900LL + timeptr->tm_year + mon_carry,
-                     timeptr->tm_mon - 12 * mon_carry + 1,
-                     1) +
-                   (timeptr->tm_mday - 1LL) + day_carry;
-  secs -= 86400 * day_carry;
-
-  long long y, m, d;
-  __esbmc_civil_from_days(days, &y, &m, &d);
-  long long t = days * 86400 + secs;
-  /* glibc fails with EOVERFLOW and leaves the date alone when the normalised
-     year does not fit tm_year or the result does not fit time_t. */
-  if (y - 1900 > INT_MAX || y - 1900 < INT_MIN || (time_t)t != t)
-    return (time_t)-1;
-
-  timeptr->tm_sec = secs % 60;
-  timeptr->tm_min = secs / 60 % 60;
-  timeptr->tm_hour = secs / 3600;
-  timeptr->tm_mday = d;
-  timeptr->tm_mon = m - 1;
-  timeptr->tm_year = y - 1900;
-  /* 1970-01-01 was a Thursday. */
-  timeptr->tm_wday = days - 7 * __esbmc_floor_div(days + 4, 7) + 4;
-  timeptr->tm_yday = days - __esbmc_days_from_civil(y, 1, 1);
-
-  return t;
+  time_t result;
+  return __esbmc_normalize_tm(timeptr, 0, 0, &result) ? result : (time_t)-1;
 }
 
 /* C17 7.27.3.1: the result has the form "Sun Sep 16 01:03:52 1973\n\0";
@@ -330,7 +377,15 @@ __ESBMC_HIDE:;
   size_t result = nondet_uint();
   __ESBMC_assume(result <= maxsize - 1);
   if (result > 0)
+  {
+    /* C17 7.27.3.5: result characters come before the terminating null. They
+       are copied, not stored in a loop, because a loop over a large buffer does
+       not converge under --incremental-bmc. */
+    char text[result];
+    __ESBMC_assume(text[0] != '\0');
+    memcpy(s, text, result);
     s[result] = '\0';
+  }
   return result;
 }
 
@@ -382,9 +437,11 @@ __ESBMC_HIDE:;
   _Bool success = nondet_bool();
   if (success)
   {
-    /* On success, return pointer to first unprocessed character.
-       For soundness, we return s (conservative: might have parsed nothing) */
-    return (char *)s;
+    /* The first character not parsed, which is the terminating null when the
+       whole string matched. */
+    size_t parsed = nondet_ulong();
+    __ESBMC_assume(parsed <= strlen(s));
+    return (char *)s + parsed;
   }
   return (char *)0;
 }
@@ -655,6 +712,24 @@ __ESBMC_HIDE:;
   return 3; /* ESRCH - no such process */
 }
 
+/* POSIX gives a time zone abbreviation at least three characters; six is
+   _POSIX_TZNAME_MAX, and longer ones are not modelled. */
+static char __esbmc_tzname_buf[2][7];
+
+static char *__esbmc_fill_tzname(char *buf)
+{
+__ESBMC_HIDE:;
+  buf[0] = nondet_char();
+  buf[1] = nondet_char();
+  buf[2] = nondet_char();
+  __ESBMC_assume(buf[0] != '\0' && buf[1] != '\0' && buf[2] != '\0');
+  buf[3] = nondet_char();
+  buf[4] = nondet_char();
+  buf[5] = nondet_char();
+  buf[6] = '\0';
+  return buf;
+}
+
 /* ── tzset (POSIX) ── */
 void tzset(void)
 {
@@ -663,7 +738,8 @@ __ESBMC_HIDE:;
   daylight = nondet_int();
   __ESBMC_assume(daylight == 0 || daylight == 1);
   timezone = nondet_long();
-  /* tzname pointers remain unchanged (implementation-defined static strings) */
+  tzname[0] = __esbmc_fill_tzname(__esbmc_tzname_buf[0]);
+  tzname[1] = __esbmc_fill_tzname(__esbmc_tzname_buf[1]);
 }
 
 /* ── getdate (POSIX XSI) ── */
