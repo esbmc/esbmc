@@ -1,0 +1,4 @@
+regression/esbmc-unix/rand_r
+regression/esbmc-unix/rand_r_fail
+regression/esbmc-unix/reallocarray
+regression/esbmc-unix/reallocarray_fail

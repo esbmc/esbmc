@@ -690,6 +690,24 @@ __ESBMC_HIDE:;
   return nondet_uint() % ((unsigned)RAND_MAX + 1);
 }
 
+int rand_r(unsigned int *seedp)
+{
+__ESBMC_HIDE:;
+  *seedp = nondet_uint();
+  return rand();
+}
+
+void *reallocarray(void *ptr, size_t nmemb, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size && nmemb > SIZE_MAX / size)
+  {
+    __ESBMC_set_errno(ENOMEM);
+    return NULL;
+  }
+  return realloc(ptr, nmemb * size);
+}
+
 long random(void)
 {
 __ESBMC_HIDE:;
