@@ -588,6 +588,9 @@ protected:
   bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
+  /// Notes, for --k-step-max-jump, a base case that --unwind cuts in a loop
+  /// with every path still inside it; @p guard is the loop's own.
+  void record_base_case_inside_loop(const expr2tc &guard);
 
   /**
    *  Encode unwinding assertions and assumption.
@@ -1977,6 +1980,14 @@ protected:
     const dereference_callbackt::internal_item &item,
     const expr2tc &operand,
     uint64_t store_bytes,
+    const guard2tc &stored);
+  /** Point the `char *` one %ms, %m[ or %mc conversion writes through `operand`
+   *  at a fresh heap buffer: of `store_bytes` bytes, or when that is 0 of a
+   *  string of up to `field_width` characters, or any number if that is 0. */
+  void symex_scanf_allocate(
+    const expr2tc &operand,
+    uint64_t store_bytes,
+    uint64_t field_width,
     const guard2tc &stored);
   /** Symbolic implementation of va_arg */
   void symex_va_arg(
