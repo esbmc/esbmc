@@ -650,6 +650,21 @@ public:
   }
 #endif
 
+#if __cplusplus > 202002L
+  bool contains(basic_string_view<CharT, Traits> x) const
+  {
+    return find(x.data(), 0, x.size()) != npos;
+  }
+  bool contains(CharT c) const
+  {
+    return find(c) != npos;
+  }
+  bool contains(const CharT *s) const
+  {
+    return find(s) != npos;
+  }
+#endif
+
   basic_string<CharT, Traits, Alloc> &
   assign(const basic_string<CharT, Traits, Alloc> &s);
   basic_string<CharT, Traits, Alloc> &assign(const char *s, size_t n);

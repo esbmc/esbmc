@@ -253,6 +253,20 @@ public:
       return false;
     return Traits::compare(str + (len - sv.len), sv.str, sv.len) == 0;
   }
+#  if __cplusplus > 202002L
+  bool contains(basic_string_view sv) const
+  {
+    return find(sv) != npos;
+  }
+  bool contains(CharT c) const
+  {
+    return find(basic_string_view(&c, 1)) != npos;
+  }
+  bool contains(const CharT *s) const
+  {
+    return find(basic_string_view(s)) != npos;
+  }
+#  endif
 
   size_t find(basic_string_view sv, size_t pos = 0) const
   {
