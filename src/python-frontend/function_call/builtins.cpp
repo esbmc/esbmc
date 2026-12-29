@@ -940,6 +940,12 @@ exprt function_call_expr::handle_isinstance() const
       return migrate_expr_back(equality2tc(obj2, gen_zero(obj2->type)));
     }
 
+    // A number is never a tuple, whose type has no value to compare with.
+    if (
+      type_name == "tuple" &&
+      type_handler_.is_numeric_scalar_type(obj_expr.type()))
+      return gen_zero(typet("bool"));
+
     // Regular type checking
     typet expected_type = type_handler_.get_typet(type_name, 0);
     if (expected_type.is_nil())
