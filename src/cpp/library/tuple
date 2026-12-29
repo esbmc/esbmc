@@ -146,7 +146,7 @@ struct __storage<__indices<std::size_t, I...>, Types...> : __leaf<I, Types>...
   }
 
   template <typename T, typename U>
-  static constexpr bool __decide_leaf(const T &a, const U &b, bool &less)
+  static constexpr bool __decide_leaf(T &a, U &b, bool &less)
   {
     if (a < b)
       return less = true;

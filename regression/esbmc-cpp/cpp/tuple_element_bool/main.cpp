@@ -4,16 +4,39 @@ int nondet_int();
 struct Flag
 {
   bool set;
-  explicit operator bool() const { return set; }
+  explicit operator bool() const
+  {
+    return set;
+  }
 };
-struct Key { int v; };
-Flag operator==(const Key &a, const Key &b) { return Flag{a.v == b.v}; }
-Flag operator<(const Key &a, const Key &b) { return Flag{a.v < b.v}; }
-struct Base { int value; Base() : value(7) {} };
+struct Key
+{
+  int v;
+};
+Flag operator==(const Key &a, const Key &b)
+{
+  return Flag{a.v == b.v};
+}
+Flag operator<(const Key &a, const Key &b)
+{
+  return Flag{a.v < b.v};
+}
+struct Base
+{
+  int value;
+  Base() : value(7)
+  {
+  }
+};
 struct Entry : Base, std::tuple<Key>
 {
-  Entry(int k) : std::tuple<Key>(Key{k}) {}
-  int get_value() const { return value; }
+  Entry(int k) : std::tuple<Key>(Key{k})
+  {
+  }
+  int get_value() const
+  {
+    return value;
+  }
 };
 int main()
 {
