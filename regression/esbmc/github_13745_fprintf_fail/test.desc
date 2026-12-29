@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion fprintf\(input, "x"\) >= 0$
+^VERIFICATION FAILED$
