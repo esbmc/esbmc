@@ -99,6 +99,17 @@ public:
 
 namespace std
 {
+// The input can end, or hold something other than a value of the target type.
+inline istream &__extracted(istream &is)
+{
+  is._gcount = 0;
+  if (nondet_bool())
+    is.setstate(ios::eofbit);
+  if (nondet_bool())
+    is.setstate(ios::failbit);
+  return is;
+}
+
 // As with ostream, the spec says that these functions are explicitly
 // declared and defined, not templated.
 istream &operator>>(istream &is, bool &val)
@@ -109,103 +120,88 @@ istream &operator>>(istream &is, bool &val)
     boolalpha(is);
   }
   val = nondet_bool();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, char &val)
 {
   val = nondet_char();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, signed char &val)
 {
   val = nondet_schar();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, unsigned char &val)
 {
   val = nondet_uchar();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, short &val)
 {
   val = nondet_short();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, unsigned short &val)
 {
   val = nondet_ushort();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, int &val)
 {
   val = nondet_int();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, unsigned int &val)
 {
   val = nondet_uint();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 #if defined(__clang__) || __WORDSIZE == 64
 istream &operator>>(istream &is, long &val)
 {
   val = nondet_long();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, unsigned long &val)
 {
   val = nondet_ulong();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 #endif
 #if __cplusplus >= 201103L
 istream &operator>>(istream &is, long long &val)
 {
   val = nondet_llong();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, unsigned long long &val)
 {
   val = nondet_ullong();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 #endif
 istream &operator>>(istream &is, float &val)
 {
   val = nondet_float();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 istream &operator>>(istream &is, double &val)
 {
   val = nondet_double();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 #if defined(__clang__)
 istream &operator>>(istream &is, long double &val)
 {
   val = nondet_ldouble();
-  is._gcount = 0;
-  return is;
+  return __extracted(is);
 }
 #endif
 istream &operator>>(istream &is, void *&val)
 {
-  is._gcount = 0;
-  return is;
+  val = reinterpret_cast<void *>(nondet_ulong());
+  return __extracted(is);
 }
 
 // Delightful special cases.
