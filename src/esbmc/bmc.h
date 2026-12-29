@@ -79,7 +79,7 @@ public:
   /// Whether the run stopped on std::bad_alloc.
   bool ran_out_of_memory = false;
 
-  /** Mirrors reachability_treet::cs_bound_pruned; valid after start_bmc(). */
+  /** Mirrors reachability_treet::cs_bound_pruned; set once run() returns. */
   bool cs_bound_pruned = false;
 
   virtual smt_resultt start_bmc();
@@ -354,6 +354,7 @@ private:
   /// claim discharged vacuously, the LTL monitor instrumented, and, under a
   /// k-step strategy, every row of the run's table Passed.
   bool proves_the_program() const;
+  bool fc_cut_by_context_bound() const;
   bool proves_loop_invariants() const;
 
   /// Whether \p res establishes that *every* property holds, as opposed to a

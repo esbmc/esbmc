@@ -1,0 +1,6 @@
+regression/esbmc-unix/github_8555
+regression/esbmc-unix/github_8555_kinduction
+regression/esbmc-unix/github_8555_parallel
+regression/esbmc-unix/github_8555_multi_property
+regression/esbmc-unix/github_8555_fail
+regression/esbmc-unix/github_8555_safe

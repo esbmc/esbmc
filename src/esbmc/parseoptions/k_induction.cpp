@@ -654,7 +654,10 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         return false;
       }
 
-      if (options.get_bool_option("disable-forward-condition"))
+      // A pruned forward condition recurs at every k (#8555).
+      if (
+        options.get_bool_option("disable-forward-condition") ||
+        bmc.cs_bound_pruned)
         break;
 
       // Send information to parent if no bug was found
@@ -920,6 +923,14 @@ tvt esbmc_parseoptionst::does_forward_condition_hold(
 
   // Restore the no assertion flag, before checking the other steps
   options.set_option("no-assertions", no_assertions);
+
+  // The pruning recurs at every k, so the forward condition can never prove
+  // the program under this bound; only the base case is left (#8555).
+  if (bmc.cs_bound_pruned)
+  {
+    options.set_option("disable-forward-condition", true);
+    return tvt(tvt::TV_UNKNOWN);
+  }
 
   switch (res)
   {

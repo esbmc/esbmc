@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --context-bound 10 --max-k-step 4
+^Solution found by the forward condition; all states are reachable \(k = 3\)$
+^VERIFICATION SUCCESSFUL$
