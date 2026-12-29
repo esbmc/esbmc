@@ -223,10 +223,10 @@ constexpr auto ssize(const C &c)
   return static_cast<
     common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>>(c.size());
 }
-template <class T, ptrdiff_t N>
-constexpr ptrdiff_t ssize(const T (&)[N]) noexcept
+template <class T, ptrdiff_t _Np>
+constexpr ptrdiff_t ssize(const T (&)[_Np]) noexcept
 {
-  return N;
+  return _Np;
 }
 #  endif
 
