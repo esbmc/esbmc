@@ -110,4 +110,10 @@ void srandom(unsigned int seed);
 
 void srand(unsigned int s);
 
+#ifndef _WIN32
+/* POSIX.1-2008 */
+int mkstemp(char *name);
+char *mkdtemp(char *name);
+#endif
+
 __ESBMC_C_CPP_END

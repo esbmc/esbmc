@@ -1,0 +1,2 @@
+regression/esbmc-unix/stdio_temporary_files
+regression/esbmc-unix/stdio_temporary_files_fail

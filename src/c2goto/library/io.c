@@ -15,6 +15,8 @@
 #  undef ferror
 #endif
 
+void __VERIFIER_nondet_memory(void *mem, size_t size);
+
 /* True when ESBMC runs in SV-COMP mode (--sv-comp). Lowered to a constant by
  * symex from the runtime option, so fopen/fclose can skip malloc/free for
  * SV-COMP without a separate build of this model. */
@@ -602,6 +604,87 @@ __ESBMC_HIDE:;
   __ESBMC_assume(fd >= 0);
   return fd;
 }
+
+int remove(const char *pathname)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? 0 : __ESBMC_io_error();
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? 0 : __ESBMC_io_error();
+}
+
+/* Any name that fits in L_tmpnam bytes. */
+char *tmpnam(char *str)
+{
+__ESBMC_HIDE:;
+  static char name[L_tmpnam];
+  if (nondet_bool())
+    return NULL;
+  if (!str)
+    str = name;
+  size_t len = nondet_ulong();
+  __ESBMC_assume(len >= 1 && len < L_tmpnam);
+  __VERIFIER_nondet_memory(str, len);
+  __ESBMC_assume(str[0] != '\0');
+  str[len] = '\0';
+  return str;
+}
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+static char __esbmc_name_char(void)
+{
+__ESBMC_HIDE:;
+  char c = nondet_char();
+  __ESBMC_assume(
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+  return c;
+}
+
+/* POSIX.1-2017 mkstemp: replaces the six X that end NAME. */
+static _Bool __esbmc_fill_name(char *name)
+{
+__ESBMC_HIDE:;
+  size_t len = strlen(name);
+  char *x = name + len - 6;
+  if (
+    len < 6 || x[0] != 'X' || x[1] != 'X' || x[2] != 'X' || x[3] != 'X' ||
+    x[4] != 'X' || x[5] != 'X')
+  {
+    __esbmc_errno = 22; // EINVAL
+    return 0;
+  }
+  x[0] = __esbmc_name_char();
+  x[1] = __esbmc_name_char();
+  x[2] = __esbmc_name_char();
+  x[3] = __esbmc_name_char();
+  x[4] = __esbmc_name_char();
+  x[5] = __esbmc_name_char();
+  return 1;
+}
+
+int mkstemp(char *name)
+{
+__ESBMC_HIDE:;
+  return __esbmc_fill_name(name) ? open(name, 0) : -1;
+}
+
+char *mkdtemp(char *name)
+{
+__ESBMC_HIDE:;
+  if (!__esbmc_fill_name(name))
+    return NULL;
+  if (nondet_bool())
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  return name;
+}
+#endif
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
