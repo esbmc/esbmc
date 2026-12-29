@@ -11,6 +11,7 @@
 #include <util/irep/std_types.h>
 #include <util/symtab/symbol_generator.h>
 #include <unordered_map>
+#include <unordered_set>
 
 // Forward dec, to avoid bringing in clang headers
 namespace clang
@@ -20,6 +21,7 @@ class ASTContext;
 class SourceManager;
 class FunctionDecl;
 class Decl;
+class DeclContext;
 class LabelDecl;
 class VarDecl;
 class ParmVarDecl;
@@ -522,6 +524,17 @@ protected:
     std::string &id) const;
 
   bool is_unlowered_libc_builtin(const std::string &name) const;
+
+  /// The structs and unions of C whose tag an earlier file defines with other
+  /// members. A tag has no linkage (C11 6.2.2p6), so both are valid.
+  std::unordered_set<const clang::RecordDecl *> later_tags;
+
+  void collect_later_tags(
+    const clang::DeclContext &context,
+    std::unordered_set<std::string> &seen);
+
+  /// What tells RECORD from the struct of the earlier file, or nothing.
+  std::string later_tag_suffix(const clang::RecordDecl &record);
 };
 
 #endif /* CLANG_C_FRONTEND_CLANG_C_CONVERT_H_ */
