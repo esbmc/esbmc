@@ -258,6 +258,7 @@ private:
     // [unord.req.general]: rehashing invalidates iterators, not references, so
     // the elements stay put and each iterator records the count it was made at.
     size_type rehashes_ = 0;
+    size_type buckets_ = 1;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -324,8 +325,10 @@ public:
 
     ~unordered_map() { size_ = 0; }
 
-    explicit unordered_map(size_type /*bucket_count*/)
-        : size_(0), erased_(0), dead_(0) {}
+    explicit unordered_map(size_type n) : size_(0), erased_(0), dead_(0)
+    {
+      rehash(n);
+    }
 
     unordered_map(std::initializer_list<value_type> init)
         : size_(0), erased_(0), dead_(0) {
@@ -584,34 +587,44 @@ public:
         return find_index(key) != MAX_SIZE;
     }
 
-    // Bucket interface
+    // Bucket interface: there are no buckets, so all elements are in the first.
+    // The count starts at 1, as a program must not rely on more, and grows to
+    // keep load_factor() within max_load_factor().
     size_type bucket_count() const noexcept {
-        return 1;
+      return size_ > buckets_ ? size_ : buckets_;
     }
-    
-    size_type bucket_size(size_type /*bucket_index*/) const {
-        return size_ - erased_;
+
+    size_type bucket_size(size_type bucket_index) const
+    {
+      return bucket_index == 0 ? size_ - erased_ : 0;
     }
-    
+
     size_type bucket(const Key& /*key*/) const {
         return 0;
     }
 
     // Hash policy
-    double load_factor() const noexcept {
-        return static_cast<double>(size_ - erased_) / MAX_SIZE;
+    float load_factor() const noexcept
+    {
+      return static_cast<float>(size_ - erased_) / bucket_count();
     }
-    
-    double max_load_factor() const noexcept {
-        return 1.0;
+
+    float max_load_factor() const noexcept
+    {
+      return 1.0f;
     }
-    
+
     void reserve(size_type count) {
         rehash(count);
     }
 
-    void rehash(size_type /*count*/) {
-        ++rehashes_;
+    void rehash(size_type count)
+    {
+      if (count > buckets_)
+      {
+        buckets_ = count;
+      }
+      ++rehashes_;
     }
 
     // Observers
