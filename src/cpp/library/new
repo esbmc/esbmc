@@ -69,3 +69,5 @@ const nothrow_t nothrow = {};
 
 void *operator new(size_t count, const std::nothrow_t &) OM_NOEXCEPT;
 void *operator new[](size_t count, const std::nothrow_t &) OM_NOEXCEPT;
+void operator delete(void *ptr, const std::nothrow_t &) OM_NOEXCEPT;
+void operator delete[](void *ptr, const std::nothrow_t &) OM_NOEXCEPT;

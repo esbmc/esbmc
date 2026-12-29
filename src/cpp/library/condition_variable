@@ -1,6 +1,7 @@
 #ifndef STL_CONDITION_VARIABLE
 #define STL_CONDITION_VARIABLE
 
+#include <chrono>
 #include <pthread.h>
 #include <mutex>
 #include "OM_compiler_defs.h"
@@ -9,17 +10,31 @@
 // so a wait/notify pair gets the same semantics -- including the "caller must
 // hold the mutex" check in pthread_cond_wait -- that the C model implements.
 //
-// Not modelled: the timed waits (wait_for/wait_until and cv_status), which
-// ESBMC has no clock to block against, and condition_variable_any, which would
-// need a lock type the pthread condvar cannot take.
+// ESBMC has no clock, so a timed wait may end at any time, for either reason.
+// It takes no notification away from another waiter.
+//
+// Not modelled: condition_variable_any, which would need a lock type the
+// pthread condvar cannot take.
 
 #if __cplusplus >= 201103L
 
 namespace std
 {
+enum class cv_status
+{
+  no_timeout,
+  timeout
+};
+
 class condition_variable
 {
   pthread_cond_t __c;
+
+  static void __let_others_run(unique_lock<mutex> &lk)
+  {
+    lk.unlock();
+    lk.lock();
+  }
 
   condition_variable(const condition_variable &);
   condition_variable &operator=(const condition_variable &);
@@ -59,6 +74,46 @@ public:
   {
     while (!pred())
       wait(lk);
+  }
+
+  template <class Rep, class Period>
+  cv_status
+  wait_for(unique_lock<mutex> &lk, const chrono::duration<Rep, Period> &)
+  {
+    __let_others_run(lk);
+    return __VERIFIER_nondet_bool() ? cv_status::timeout
+                                    : cv_status::no_timeout;
+  }
+
+  // The other threads can make every step they need in one gap, so one is
+  // enough for the loop that [thread.condition.condvar] describes.
+  template <class Rep, class Period, class Pred>
+  bool wait_for(
+    unique_lock<mutex> &lk,
+    const chrono::duration<Rep, Period> &,
+    Pred pred)
+  {
+    if (pred())
+      return true;
+    __let_others_run(lk);
+    return pred();
+  }
+
+  template <class Clock, class Duration>
+  cv_status wait_until(
+    unique_lock<mutex> &lk,
+    const chrono::time_point<Clock, Duration> &t)
+  {
+    return wait_for(lk, t.time_since_epoch());
+  }
+
+  template <class Clock, class Duration, class Pred>
+  bool wait_until(
+    unique_lock<mutex> &lk,
+    const chrono::time_point<Clock, Duration> &t,
+    Pred pred)
+  {
+    return wait_for(lk, t.time_since_epoch(), pred);
   }
 
   native_handle_type native_handle()

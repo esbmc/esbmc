@@ -719,6 +719,12 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest,
     const std::string &bs_name);
+  bool do_operator_new_delete(
+    const std::string &base_name,
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest);
   void do_operator_new(
     const exprt &lhs,
     const exprt &function,

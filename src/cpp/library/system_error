@@ -2,15 +2,15 @@
 #define STL_SYSTEM_ERROR
 
 #include "stdexcept"
+#include "type_traits"
 #include "OM_compiler_defs.h"
 
 // Model of <system_error> (github #5868 lists it among the missing headers).
 // error_code carries a value and a category; the two standard categories are
 // distinct singletons so codes from different categories never compare equal.
 //
-// Not modelled: message() strings, which would need the string model for no
-// verification benefit, and error_category::equivalent. A user-defined
-// category cannot customise default_error_condition either; see below.
+// Not modelled: error_category::equivalent. A user-defined category cannot
+// customise default_error_condition either; see below.
 
 #if __cplusplus >= 201103L
 
@@ -98,6 +98,24 @@ enum class errc
 
 class error_category;
 class error_code;
+class error_condition;
+
+// [system.error.syn]: a program specializes these for its own enumerations,
+// and make_error_code and make_error_condition are then found next to them.
+template <class E>
+struct is_error_code_enum : false_type
+{
+};
+template <class E>
+struct is_error_condition_enum : false_type
+{
+};
+template <>
+struct is_error_condition_enum<errc> : true_type
+{
+};
+error_code make_error_code(errc e) OM_NOEXCEPT;
+error_condition make_error_condition(errc e) OM_NOEXCEPT;
 
 // [syserr.errcondition]: a portable condition -- the same shape as error_code
 // but compared against it through the category's mapping, so a
@@ -110,7 +128,13 @@ class error_condition
 
 public:
   error_condition() OM_NOEXCEPT;
-  error_condition(errc e) OM_NOEXCEPT;
+  template <
+    class E,
+    typename enable_if<is_error_condition_enum<E>::value, int>::type = 0>
+  error_condition(E e) OM_NOEXCEPT
+  {
+    *this = make_error_condition(e);
+  }
 
   error_condition(int v, const error_category &c) OM_NOEXCEPT : __v(v), __c(&c)
   {
@@ -134,6 +158,8 @@ public:
     return *__c;
   }
 
+  string message() const;
+
   explicit operator bool() const OM_NOEXCEPT
   {
     return __v != 0;
@@ -148,6 +174,7 @@ public:
   }
 
   virtual const char *name() const OM_NOEXCEPT = 0;
+  virtual string message(int v) const = 0;
 
   // [syserr.errcat.virtuals]. Not virtual: an overridden virtual returning a
   // struct that carries `this` is mis-dereferenced (esbmc #6749), so a
@@ -172,6 +199,10 @@ public:
   {
     return "generic";
   }
+  string message(int v) const
+  {
+    return strerror(v);
+  }
 };
 
 class __system_category : public error_category
@@ -180,6 +211,10 @@ public:
   const char *name() const OM_NOEXCEPT
   {
     return "system";
+  }
+  string message(int v) const
+  {
+    return strerror(v);
   }
 };
 
@@ -205,9 +240,9 @@ inline error_condition::error_condition() OM_NOEXCEPT
 {
 }
 
-inline error_condition::error_condition(errc e) OM_NOEXCEPT
-  : __v((int)e), __c(&__generic_category_instance)
+inline string error_condition::message() const
 {
+  return __c->message(__v);
 }
 
 inline void error_condition::clear() OM_NOEXCEPT
@@ -247,8 +282,12 @@ public:
   {
   }
 
-  error_code(errc e) OM_NOEXCEPT : __v((int)e), __c(&__generic_category_instance)
+  template <
+    class E,
+    typename enable_if<is_error_code_enum<E>::value, int>::type = 0>
+  error_code(E e) OM_NOEXCEPT
   {
+    *this = make_error_code(e);
   }
 
   void assign(int v, const error_category &c) OM_NOEXCEPT
@@ -276,6 +315,11 @@ public:
   error_condition default_error_condition() const OM_NOEXCEPT
   {
     return __c->default_error_condition(__v);
+  }
+
+  string message() const
+  {
+    return __c->message(__v);
   }
 
   explicit operator bool() const OM_NOEXCEPT
@@ -350,6 +394,21 @@ public:
 
   system_error(error_code ec, const char *what_arg)
     : runtime_error(what_arg), __ec(ec)
+  {
+  }
+
+  system_error(error_code ec, const string &what_arg)
+    : runtime_error(what_arg), __ec(ec)
+  {
+  }
+
+  system_error(int v, const error_category &c)
+    : runtime_error("system_error"), __ec(v, c)
+  {
+  }
+
+  system_error(int v, const error_category &c, const char *what_arg)
+    : runtime_error(what_arg), __ec(v, c)
   {
   }
 

@@ -8,6 +8,7 @@
 #include "cstddef" /* ptrdiff_t */
 #include "definitions.h"
 #include "iterator_tags.h"
+#include "erase_if.h"
 #include "type_traits"
 #include "vector"
 #if __cplusplus >= 201103L
@@ -1059,6 +1060,20 @@ bool operator>=(const list<T, Allocator> &x, const list<T, Allocator> &y)
 {
   return !(x < y);
 }
+
+#if __cplusplus >= 202002L
+template <class T, class Alloc, class Pred>
+typename list<T, Alloc>::size_type erase_if(list<T, Alloc> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class T, class Alloc, class U>
+typename list<T, Alloc>::size_type erase(list<T, Alloc> &c, const U &value)
+{
+  return __erase_if(c, [&](const auto &x) { return x == value; });
+}
+#endif
 
 } // namespace std
 

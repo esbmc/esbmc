@@ -54,22 +54,27 @@ returning_function(const python_converter &converter, const symbolt &dict)
     converter.get_ast_json());
   const nlohmann::json value =
     decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
-  return value.is_object() && value.value("_type", "") == "Call" &&
-             value["func"].value("_type", "") == "Name"
-           ? value["func"]["id"].get<std::string>()
-           : "";
+  if (!value.is_object() || value.value("_type", "") != "Call")
+    return "";
+  const nlohmann::json &func = value["func"];
+  const std::string kind = func.value("_type", "");
+  return kind == "Name"        ? func["id"].get<std::string>()
+         : kind == "Attribute" ? func["attr"].get<std::string>()
+                               : "";
 }
 
-// Whether @p dict is bound to the result of a call to a function this module
-// defines, which may hold a float or bool key no recorded key type shows.
+// Whether @p dict is bound to the result of a call to a function or a method
+// this module defines, which may hold a float or bool key no recorded key type
+// shows.
 static bool returned_by_module_function(
   const python_converter &converter,
   const symbolt &dict)
 {
   const std::string function = returning_function(converter, dict);
-  return !function.empty() && !json_utils::try_find_function(
-                                 converter.get_ast_json()["body"], function)
-                                 .empty();
+  const nlohmann::json &body = converter.get_ast_json()["body"];
+  return !function.empty() &&
+         (!json_utils::try_find_function(body, function).empty() ||
+          json_utils::any_class_defines_method(body, function));
 }
 
 bool python_dict_handler::may_hold_other_number_key(
@@ -476,10 +481,10 @@ exprt python_dict_handler::handle_dict_subscript(
     // V.3: build the not-found check (index == SIZE_MAX) in IREP2.
     const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
     const constant_exprt size_max(size_max_val, size_type());
-    expr2tc idx2, max2;
-    migrate_expr(build_symbol(index_var), idx2);
+    expr2tc max2;
     migrate_expr(size_max, max2);
-    exprt key_not_found = migrate_expr_back(equality2tc(idx2, max2));
+    exprt key_not_found =
+      migrate_expr_back(equality2tc(symbol_expr2tc(index_var), max2));
 
     std::string keyerror_msg = "KeyError: key not found in dictionary";
     std::string keyerror_type_str = "KeyError";

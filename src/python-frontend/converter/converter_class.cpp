@@ -84,11 +84,10 @@ exprt python_converter::make_enum_member_struct_expr(
   // integer value symbol and the char* name pointer), so migrating them
   // round-trips exactly. Re-attach the struct type afterwards: migrate_type
   // does not carry the frontend struct's component attributes.
-  expr2tc value_member, name_member;
-  migrate_expr(symbol_expr(int_sym), value_member);
+  expr2tc name_member;
   migrate_expr(name_ptr, name_member);
 
-  std::vector<expr2tc> members{std::move(value_member), std::move(name_member)};
+  std::vector<expr2tc> members{symbol_expr2tc(int_sym), std::move(name_member)};
   exprt struct_val =
     migrate_expr_back(constant_struct2tc(migrate_type(st), members));
   struct_val.type() = st;

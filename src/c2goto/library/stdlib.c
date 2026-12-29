@@ -142,6 +142,7 @@ __ESBMC_HIDE:;
 DIV_DEF(div, div_t, int)
 DIV_DEF(ldiv, ldiv_t, long int)
 DIV_DEF(lldiv, lldiv_t, long long int)
+DIV_DEF(imaxdiv, imaxdiv_t, intmax_t) /* C99 7.8.2.2 */
 
 #undef DIV_DEF
 
