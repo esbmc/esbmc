@@ -1,7 +1,8 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-28):** phases 1 to 3 merged; #10990 is closed, and what
-remains of phase 4 is tracked in #13865; phase 5
+**Status (2026-12-29):** phases 1 to 3 merged; #10990 is closed, and what
+remains of phase 4 is tracked in #13865, where the ConcurrencySafety run
+definition now passes `--partial-order` on `unreach-call`; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5 is
 a no-go (2026-12-28); `--lock-order-check`, `--k-induction`,
@@ -90,7 +91,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-28.
+**Last updated:** 2026-12-29.
 
 ## 1. Goal
 
@@ -599,6 +600,9 @@ a task it did not decide never reached the default command. It now takes
 half of the run's limit, which the wrapper's `--time-limit` gives, 900 s
 unless set; `scripts/benchexec.sh` passes its `TIMEOUT` there, since
 benchexec's `-T` changes the limit without telling the tool.
+
+`ConcurrencySafety.xml` passes `--partial-order` to the wrapper in its
+`unreach-call` run definition; the other three keep the default command.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
