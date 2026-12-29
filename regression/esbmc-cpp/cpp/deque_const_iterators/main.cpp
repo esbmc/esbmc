@@ -1,5 +1,6 @@
 #include <cassert>
 #include <deque>
+#include <type_traits>
 
 int nondet_int();
 
@@ -13,5 +14,11 @@ int main()
   assert(*i == d[2]);
   ++i;
   assert(*i == 2 && *(d.crend() - 1) == 1);
+  static_assert(std::is_same<decltype(*d.rbegin()), const int &>::value, "");
+
+  std::deque<int> e{3, 4};
+  *e.rbegin() = 5;
+  i = e.rbegin();
+  assert(*i == 5 && e[1] == 5);
   return 0;
 }

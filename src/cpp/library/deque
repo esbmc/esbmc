@@ -334,29 +334,32 @@ public:
     }
   };
 
-  class reverse_iterator
+  // E is T, or const T in a const_reverse_iterator.
+  template <class E>
+  class __reverse_iterator
   {
   public:
-    T *pointer;
+    E *pointer;
     int pos;
-    T *vec_pos;
+    E *vec_pos;
     const deque *owner;
     int made;
-    reverse_iterator(const reverse_iterator &i)
-    {
-      pointer = i.pointer;
-      pos = i.pos;
-      vec_pos = i.vec_pos;
-      owner = i.owner;
-      made = i.made;
-    }
-    reverse_iterator() : owner(0), made(0)
+    // The copy constructor, and for a const E also the conversion.
+    __reverse_iterator(const __reverse_iterator<T> &i)
+      : pointer(i.pointer),
+        pos(i.pos),
+        vec_pos(i.vec_pos),
+        owner(i.owner),
+        made(i.made)
     {
     }
-    reverse_iterator(
-      T *ppointer,
+    __reverse_iterator() : owner(0), made(0)
+    {
+    }
+    __reverse_iterator(
+      E *ppointer,
       int ppos,
-      T *pvec_pos,
+      E *pvec_pos,
       const deque *powner = 0,
       int pmade = 0)
     {
@@ -366,17 +369,7 @@ public:
       pos = ppos;
       vec_pos = pvec_pos;
     }
-    reverse_iterator &operator=(const reverse_iterator &i)
-    {
-      pointer = i.pointer;
-      pos = i.pos;
-      vec_pos = i.vec_pos;
-      owner = i.owner;
-      made = i.made;
-      return *this;
-    }
-
-    T *operator->() const
+    E *operator->() const
     {
       __ESBMC_assert(
         owner == 0 || owner->__is_live(pos, made),
@@ -384,7 +377,7 @@ public:
       return pointer;
     }
 
-    T &operator*() const
+    E &operator*() const
     {
       __ESBMC_assert(
         owner == 0 || owner->__is_live(pos, made),
@@ -393,7 +386,7 @@ public:
     }
 
     // Pre-increment: move backwards through the container
-    reverse_iterator &operator++()
+    __reverse_iterator &operator++()
     {
       --pointer;
       --pos;
@@ -402,9 +395,9 @@ public:
     }
 
     // Post-increment: move backwards through the container
-    reverse_iterator operator++(int)
+    __reverse_iterator operator++(int)
     {
-      reverse_iterator buffer = *this;
+      __reverse_iterator buffer = *this;
       --pointer;
       --pos;
       made = __moved(owner, made);
@@ -412,7 +405,7 @@ public:
     }
 
     // Pre-decrement: move forwards through the container
-    reverse_iterator &operator--()
+    __reverse_iterator &operator--()
     {
       ++pointer;
       ++pos;
@@ -421,9 +414,9 @@ public:
     }
 
     // Post-decrement: move forwards through the container
-    reverse_iterator operator--(int)
+    __reverse_iterator operator--(int)
     {
-      reverse_iterator buffer = *this;
+      __reverse_iterator buffer = *this;
       ++pointer;
       ++pos;
       made = __moved(owner, made);
@@ -431,51 +424,51 @@ public:
     }
 
     // Comparison operators - compare pointers
-    bool operator==(const reverse_iterator &i) const
+    bool operator==(const __reverse_iterator &i) const
     {
       return (pointer == i.pointer);
     }
 
-    bool operator!=(const reverse_iterator &i) const
+    bool operator!=(const __reverse_iterator &i) const
     {
       return (pointer != i.pointer);
     }
 
-    bool operator<(const reverse_iterator &i) const
+    bool operator<(const __reverse_iterator &i) const
     {
       // For reverse iterators, < means greater pointer address
       // because we're going backwards
       return (pointer > i.pointer);
     }
 
-    bool operator>(const reverse_iterator &i) const
+    bool operator>(const __reverse_iterator &i) const
     {
       return (pointer < i.pointer);
     }
 
-    bool operator<=(const reverse_iterator &i) const
+    bool operator<=(const __reverse_iterator &i) const
     {
       return (pointer >= i.pointer);
     }
 
-    bool operator>=(const reverse_iterator &i) const
+    bool operator>=(const __reverse_iterator &i) const
     {
       return (pointer <= i.pointer);
     }
 
-    reverse_iterator operator+(int n) const
+    __reverse_iterator operator+(int n) const
     {
-      return reverse_iterator(
+      return __reverse_iterator(
         pointer - n, pos - n, vec_pos, owner, __moved(owner, made));
     }
 
-    reverse_iterator operator-(int n) const
+    __reverse_iterator operator-(int n) const
     {
-      return reverse_iterator(
+      return __reverse_iterator(
         pointer + n, pos + n, vec_pos, owner, __moved(owner, made));
     }
 
-    reverse_iterator &operator+=(int n)
+    __reverse_iterator &operator+=(int n)
     {
       pointer -= n;
       pos -= n;
@@ -483,7 +476,7 @@ public:
       return *this;
     }
 
-    reverse_iterator &operator-=(int n)
+    __reverse_iterator &operator-=(int n)
     {
       pointer += n;
       pos += n;
@@ -492,7 +485,8 @@ public:
     }
   };
 
-  typedef reverse_iterator const_reverse_iterator;
+  typedef __reverse_iterator<T> reverse_iterator;
+  typedef __reverse_iterator<const T> const_reverse_iterator;
 
   // types:
   typedef T &reference;
@@ -708,7 +702,7 @@ public:
   }
   const_reverse_iterator rbegin() const
   {
-    T *elements = const_cast<T *>(buf);
+    const T *elements = buf;
     return const_reverse_iterator(
       elements + _size, _size, elements, this, _edits.count);
   }
@@ -726,7 +720,7 @@ public:
   }
   const_reverse_iterator rend() const
   {
-    T *elements = const_cast<T *>(buf);
+    const T *elements = buf;
     return const_reverse_iterator(elements, 0, elements, this, _edits.count);
   }
   const_reverse_iterator crbegin() const
