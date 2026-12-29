@@ -1,0 +1,6 @@
+regression/python/for_literal_tuples_of_sizes_len
+regression/python/for_literal_tuples_of_sizes_len_fail
+regression/python/for_literal_tuples_of_sizes_sum
+regression/python/for_literal_tuples_of_sizes_sum_fail
+regression/python/for_literal_tuples_of_sizes_elements
+regression/python/for_literal_tuples_of_sizes_elements_fail

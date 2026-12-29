@@ -1174,6 +1174,84 @@ uninitialized_fill_n(ForwardIterator first, Size n, const T &value)
 }
 #endif
 
+#if __cplusplus >= 201703L
+// [specialized.destroy]
+template <class T>
+void destroy_at(T *p);
+
+template <class ForwardIterator>
+void destroy(ForwardIterator first, ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::std::destroy_at(::std::addressof(*first));
+}
+
+template <class T>
+void destroy_at(T *p)
+{
+#  if __cplusplus >= 202002L
+  if constexpr (is_array_v<T>)
+    ::std::destroy(::std::begin(*p), ::std::end(*p));
+  else
+#  endif
+    p->~T();
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator destroy_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::std::destroy_at(::std::addressof(*first));
+  return first;
+}
+
+// [uninitialized.construct.default], [uninitialized.construct.value]
+template <class ForwardIterator>
+void uninitialized_default_construct(
+  ForwardIterator first,
+  ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type;
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator uninitialized_default_construct_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type;
+  return first;
+}
+
+template <class ForwardIterator>
+void uninitialized_value_construct(ForwardIterator first, ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type();
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator uninitialized_value_construct_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type();
+  return first;
+}
+#endif
+
+#if __cplusplus >= 202002L
+// [specialized.construct]
+template <class T, class... Args>
+constexpr T *construct_at(T *p, Args &&...args)
+{
+  return ::new (static_cast<void *>(p)) T(::std::forward<Args>(args)...);
+}
+#endif
+
 } // namespace std
 
 #endif

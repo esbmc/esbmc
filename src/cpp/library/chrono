@@ -412,6 +412,66 @@ time_point_cast(const time_point<Clock, Duration> &t)
   return time_point<Clock, ToDur>(duration_cast<ToDur>(t.time_since_epoch()));
 }
 
+#  if __cplusplus >= 201703L
+// [time.duration.cast]: the greatest ToDur that is not after d, the least that
+// is not before it, and the nearest one, which is the even one in a tie.
+template <class ToDur, class Rep, class Period>
+constexpr ToDur floor(const duration<Rep, Period> &d)
+{
+  ToDur t = duration_cast<ToDur>(d);
+  return t > d ? t - ToDur(1) : t;
+}
+
+template <class ToDur, class Rep, class Period>
+constexpr ToDur ceil(const duration<Rep, Period> &d)
+{
+  ToDur t = duration_cast<ToDur>(d);
+  return t < d ? t + ToDur(1) : t;
+}
+
+template <class ToDur, class Rep, class Period>
+constexpr ToDur round(const duration<Rep, Period> &d)
+{
+  static_assert(
+    !treat_as_floating_point<typename ToDur::rep>::value,
+    "round needs an integer representation");
+  ToDur lo = chrono::floor<ToDur>(d);
+  ToDur hi = lo + ToDur(1);
+  auto below = d - lo;
+  auto above = hi - d;
+  if (below == above)
+    return lo.count() % 2 == 0 ? lo : hi;
+  return below < above ? lo : hi;
+}
+
+// [time.duration.alg]
+template <class Rep, class Period>
+constexpr duration<Rep, Period> abs(duration<Rep, Period> d)
+{
+  static_assert(numeric_limits<Rep>::is_signed, "abs needs a signed type");
+  return d >= d.zero() ? d : -d;
+}
+
+// [time.point.cast]
+template <class ToDur, class Clock, class Duration>
+constexpr time_point<Clock, ToDur> floor(const time_point<Clock, Duration> &t)
+{
+  return time_point<Clock, ToDur>(chrono::floor<ToDur>(t.time_since_epoch()));
+}
+
+template <class ToDur, class Clock, class Duration>
+constexpr time_point<Clock, ToDur> ceil(const time_point<Clock, Duration> &t)
+{
+  return time_point<Clock, ToDur>(chrono::ceil<ToDur>(t.time_since_epoch()));
+}
+
+template <class ToDur, class Clock, class Duration>
+constexpr time_point<Clock, ToDur> round(const time_point<Clock, Duration> &t)
+{
+  return time_point<Clock, ToDur>(chrono::round<ToDur>(t.time_since_epoch()));
+}
+#  endif
+
 template <class Clock, class Duration1, class Rep2, class Period2>
 constexpr time_point<
   Clock,

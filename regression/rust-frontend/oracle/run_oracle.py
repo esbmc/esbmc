@@ -94,15 +94,42 @@ PROPERTY = re.compile(
     r"^Violated property:\n\s+file (?P<file>\S+) line (?P<line>\d+)[^\n]*\n"
     r"\s+(?P<msg>[^\n]*)", re.M)
 
-PRINT = re.compile(r"\be?print(?:ln)?!")
+PRINT = re.compile(r"\b(?:e?print(?:ln)?|dbg)!")
 # Enough for the formatting loops of the fixtures that print.
 KANI_PRINT_UNWIND = 20
+# Kani replaces `eprintln!` but not `dbg!`, whose write to stderr it does not support. Unlike
+# std's, this one prints each value before it evaluates the next.
+KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
+            "($v:expr) => { match $v { v => { eprintln!(\"{:#?}\", &&v); v } } }; "
+            "($($v:expr),+) => { ($(dbg!($v)),+,) }; } ")
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
     "align_offset_loop_pass": 18,
     "align_offset_loop_fail": 18,
     "align_to_loop_pass": 34,
     "align_to_loop_fail": 34,
+    "format_derived_precision_fail": 45,
+    "format_derived_precision_pass": 45,
+    "format_precision_capacity_fail": 20,
+    "format_precision_capacity_pass": 20,
+    "format_precision_fail": 20,
+    "format_precision_pass": 20,
+    "format_precision_scalar_fail": 20,
+    "format_precision_scalar_pass": 20,
+    "format_precision_symbolic_fail": 20,
+    "format_precision_symbolic_pass": 20,
+    "format_precision_width_fail": 20,
+    "format_user_precision_fail": 20,
+    "format_user_precision_pass": 20,
+    "print_count_fail": 20,
+    "print_count_pass": 20,
+    "print_count_user_fail": 20,
+    "print_user_precision_fail": 20,
+    "print_user_precision_pass": 20,
+    "string_write_precision_fail": 20,
+    "string_write_precision_pass": 20,
+    "string_write_precision_symbolic_fail": 20,
+    "string_write_precision_symbolic_pass": 20,
     "slice_concat_str_pass": 6,
     "slice_concat_str_fail": 5,
     "slice_concat_vec_pass": 6,
@@ -536,7 +563,7 @@ class Fixture:
                 text = text.replace(f"{declaration};", blank, 1)
                 text = text.replace(f'#[link_name = "{link_name}"]', "", 1)
                 unsafe = "" if declaration.startswith("safe ") else "unsafe "
-                defs += f"\n{unsafe}fn {name}({params}){returns} {{ {body} }}"
+                defs += f'\n{unsafe}extern "C" fn {name}({params}){returns} {{ {body} }}'
             else:
                 defs += (f'\n#[export_name = "{link_name or name}"] '
                          f'extern "C" fn __oracle_{name}({params}){returns} {{ {body} }}')
@@ -774,6 +801,8 @@ class Fixture:
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
+        if "dbg!" in text:
+            text = KANI_DBG + text
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
         proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *flags],

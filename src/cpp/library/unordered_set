@@ -5,8 +5,9 @@
 #if __cplusplus >= 201103L
 
 #include <initializer_list>
-#include <utility>
-#include <memory> /* std::allocator, for the Allocator parameter */
+#  include "erase_if.h"
+#  include <utility>
+#  include <memory> /* std::allocator, for the Allocator parameter */
 
 namespace std {
 
@@ -52,32 +53,36 @@ public:
     friend class unordered_set<Key, Hash, KeyEqual>;
 
 private:
+    // The past-the-end position. It is not the slot count, which grows: insert
+    // may leave iterators valid ([unord.req.general]), end() included.
+    static const size_t END = SIZE_MAX;
     const Key* data_;
     const unsigned long long* dead_;
     const size_t* rehashes_;
+    const size_t* size_;
     size_t pos_;
-    size_t size_;
     size_t made_at_;
 
 public:
     // Constructors
     esbmc_unordered_set_iterator()
-        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
-          made_at_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), size_(nullptr),
+          pos_(END), made_at_(0) {}
 
     esbmc_unordered_set_iterator(const Key* data, const unsigned long long* dead,
-                                 const size_t* rehashes, size_t position,
-                                 size_t size)
-        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
-          size_(size), made_at_(*rehashes) {}
+                                 const size_t* rehashes, const size_t* size,
+                                 size_t position)
+        : data_(data), dead_(dead), rehashes_(rehashes), size_(size),
+          pos_(position < *size ? position : END), made_at_(*rehashes) {}
 
     bool is_valid() const {
-        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+        return pos_ != END && pos_ < *size_ && !((*dead_ >> pos_) & 1) &&
+               made_at_ == *rehashes_;
     }
 
     // Valid, or past the end: what either end of a range may be.
     bool is_valid_bound() const {
-        return is_valid() || (pos_ >= size_ && made_at_ == *rehashes_);
+        return is_valid() || (pos_ == END && made_at_ == *rehashes_);
     }
 
     // Dereference operators
@@ -98,8 +103,11 @@ public:
         __ESBMC_assert(is_valid(),
                        "increment of an invalidated unordered_set iterator");
         ++pos_;
-        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
+        while (pos_ < *size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
+        }
+        if (pos_ >= *size_) {
+            pos_ = END;
         }
         return *this;
     }
@@ -203,7 +211,7 @@ private:
     }
 
     iterator make_iterator(size_type idx) const {
-        return iterator(data_, &dead_, &rehashes_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     void copy_elements(const unordered_set& other) {
@@ -558,7 +566,7 @@ private:
     }
 
     iterator make_iterator(size_type idx) const {
-        return iterator(data_, &dead_, &rehashes_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     void copy_elements(const unordered_multiset& other) {
@@ -692,6 +700,22 @@ public:
     hasher hash_function() const { return hash_function_; }
     key_equal key_eq() const { return equal_function_; }
 };
+
+#  if __cplusplus >= 202002L
+template <class K, class H, class E, class A, class Pred>
+typename unordered_set<K, H, E, A>::size_type
+erase_if(unordered_set<K, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class K, class H, class E, class A, class Pred>
+typename unordered_multiset<K, H, E, A>::size_type
+erase_if(unordered_multiset<K, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+#  endif
 
 } // namespace std
 

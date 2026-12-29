@@ -1911,7 +1911,7 @@ void goto_symext::add_memory_leak_checks()
         return;
 
       const size_t entries_before = globals.size();
-      va.get_entries_rec(name, "", migrate_type_back(obj->type), globals);
+      va.get_entries_rec(name, "", obj->type, globals);
 
       /* Read the contents only of an object whose type named no pointer
        * sub-component: where it did, the entries just appended already yield

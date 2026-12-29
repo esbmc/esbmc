@@ -19,6 +19,7 @@ from preprocessor.literal_eval_inlining import inline_literal_eval
 from preprocessor.coroutine_lowering import lower_coroutines
 from preprocessor.array_typecodes import route_array_typecodes
 from preprocessor.bytearray_lowering import lower_bytearray
+from preprocessor.bytes_lowering import lower_bytes_methods
 from preprocessor.counter_lowering import lower_counter_iterables
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
@@ -616,6 +617,7 @@ class ModuleRewriteMixin:
         lower_coroutines(node, self.module_name)
         route_array_typecodes(node, self.module_name)
         lower_bytearray(node, self.module_name)
+        lower_bytes_methods(node)
         lower_check_type(node, self.module_name)
         lower_builtin_open(node, self.module_name)
         _rename_shadowed_classes(node)

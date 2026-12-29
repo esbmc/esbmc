@@ -1,0 +1,3 @@
+regression/esbmc-cpp11/cpp/operator_delete_call
+regression/esbmc-cpp11/cpp/operator_delete_call_fail
+regression/esbmc-cpp11/cpp/operator_new_nothrow_call

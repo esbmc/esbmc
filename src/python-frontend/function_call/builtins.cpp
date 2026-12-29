@@ -538,12 +538,12 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   // the id of every pointer that is not a str or a list.
   const exprt untyped_id =
     from_integer(std::hash<std::string>{}(""), size_type());
+  const expr2tc type_id2 = symbol_expr2tc(*item_type_id);
   if (converter_.can_emit_runtime_guard())
   {
-    expr2tc id2, untyped2;
-    migrate_expr(symbol_expr(*item_type_id), id2);
+    expr2tc untyped2;
     migrate_expr(untyped_id, untyped2);
-    const exprt typed = migrate_expr_back(notequal2tc(id2, untyped2));
+    const exprt typed = migrate_expr_back(notequal2tc(type_id2, untyped2));
     code_assertt refusal(typed);
     refusal.location() = converter_.get_location_from_decl(call_);
     refusal.location().user_provided(true);
@@ -553,8 +553,7 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   const exprt list = typecast_exprt(obj, list_type);
   const exprt is_tuple =
     python_list(converter_, call_).build_is_tuple_call(list);
-  expr2tc type_id2, list_id2, list2, tuple2;
-  migrate_expr(symbol_expr(*item_type_id), type_id2);
+  expr2tc list_id2, list2, tuple2;
   migrate_expr(list_id, list_id2);
   migrate_expr(list, list2);
   migrate_expr(is_tuple, tuple2);

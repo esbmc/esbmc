@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("\{name:4\.2\}"\)\.as_str\(\) == "abc "
+^VERIFICATION FAILED$

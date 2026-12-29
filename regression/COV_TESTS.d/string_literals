@@ -1,0 +1,3 @@
+regression/esbmc-cpp14/cpp/string_literals
+regression/esbmc-cpp14/cpp/string_literals_fail
+regression/esbmc-cpp17/cpp/string_view_literals

@@ -14,6 +14,7 @@
 #include <solvers/smt/smt_conv.h>
 #include <util/base/picosha2.h>
 #include <util/base/prefix.h>
+#include <util/irep/pad_names.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 
 #include <boost/version.hpp>
@@ -2133,6 +2134,85 @@ static unsigned long nondet_number(const std::string &name)
   return digits < name.size() ? std::stoul(name.substr(digits)) : ULONG_MAX;
 }
 
+static bool has_padding(const type2tc &type)
+{
+  if (is_array_type(type))
+    return has_padding(to_array_type(type).subtype);
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const auto &names = struct_union_member_names(type);
+  const auto &members = struct_union_members(type);
+  return std::any_of(
+           names.begin(),
+           names.end(),
+           [](const irep_idt &n) { return is_padding_name(n.as_string()); }) ||
+         std::any_of(members.begin(), members.end(), has_padding);
+}
+
+/// Whether `expr` depends on what padding holds: it reads a padding member, or
+/// a union that holds one, or gives an object with padding to an operation that
+/// does more than select from it or copy it, e.g. a cast to an integer.
+static bool reads_padding(
+  const expr2tc &expr,
+  std::unordered_set<expr2tc, irep2_hash> &visited)
+{
+  if (!expr || !visited.insert(expr).second)
+    return false;
+  bool moves = false;
+  switch (expr->expr_id)
+  {
+  case expr2t::address_of_id:
+    return false;
+  case expr2t::member_id:
+  {
+    const member2t &m = to_member2t(expr);
+    if (
+      is_padding_name(m.member.as_string()) ||
+      (is_union_type(m.source_value) && has_padding(m.source_value->type)))
+      return true;
+  }
+    [[fallthrough]];
+  case expr2t::index_id:
+  case expr2t::if_id:
+  case expr2t::with_id:
+  case expr2t::constant_struct_id:
+  case expr2t::constant_array_id:
+  case expr2t::constant_array_of_id:
+    moves = true;
+    break;
+  default:
+    break;
+  }
+  bool found = false;
+  expr->foreach_operand([&](const expr2tc &e) {
+    found = found || (e && !moves && has_padding(e->type)) ||
+            reads_padding(e, visited);
+  });
+  return found;
+}
+
+static void mark_padding_read(
+  std::vector<collected_nondet_value> &inputs,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  if (
+    std::none_of(
+      inputs.begin(), inputs.end(), [](const collected_nondet_value &v) {
+        return has_padding(v.type);
+      }))
+    return;
+  std::unordered_set<expr2tc, irep2_hash> visited;
+  const bool read = std::any_of(
+    target.SSA_steps.begin(), target.SSA_steps.end(), [&](const auto &step) {
+      return !step.ignore && smt_conv.l_get(step.guard).is_true() &&
+             reads_padding(
+               step.is_assignment() ? step.rhs : step.cond, visited);
+    });
+  for (collected_nondet_value &v : inputs)
+    v.padding_read = read;
+}
+
 std::vector<collected_nondet_value> collect_enumeration_inputs(
   const symex_target_equationt &target,
   smt_convt &smt_conv)
@@ -2170,6 +2250,7 @@ std::vector<collected_nondet_value> collect_enumeration_inputs(
     if (has_prefix(name, "nondet$") && seen.insert(name).second)
       results.push_back(model_value(sym, target, smt_conv));
   }
+  mark_padding_read(results, target, smt_conv);
   std::stable_sort(
     results.begin(),
     results.end(),
@@ -2179,7 +2260,10 @@ std::vector<collected_nondet_value> collect_enumeration_inputs(
   return results;
 }
 
-static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
+/// Whether `sym` holds `value`, leaving padding out unless the run depends on
+/// it.
+static expr2tc
+same_value(const expr2tc &sym, const expr2tc &value, bool padding_read)
 {
   if (is_floatbv_type(sym->type))
   {
@@ -2200,7 +2284,8 @@ static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
         conj,
         same_value(
           index2tc(subtype, sym, to_with2t(v).update_field),
-          to_with2t(v).update_value));
+          to_with2t(v).update_value,
+          padding_read));
     return conj;
   }
 
@@ -2214,7 +2299,9 @@ static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
     expr2tc conj = gen_true_expr();
     for (size_t i = 0; i < elems.size(); ++i)
       conj = and2tc(
-        conj, same_value(index2tc(subtype, sym, gen_ulong(i)), elems[i]));
+        conj,
+        same_value(
+          index2tc(subtype, sym, gen_ulong(i)), elems[i], padding_read));
     return conj;
   }
 
@@ -2225,10 +2312,13 @@ static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
       to_constant_struct2t(value).datatype_members;
     expr2tc conj = gen_true_expr();
     for (size_t i = 0; i < members.size(); ++i)
-      conj = and2tc(
-        conj,
-        same_value(
-          member2tc(st.members[i], sym, st.member_names[i]), members[i]));
+      if (padding_read || !is_padding_name(st.member_names[i].as_string()))
+        conj = and2tc(
+          conj,
+          same_value(
+            member2tc(st.members[i], sym, st.member_names[i]),
+            members[i],
+            padding_read));
     return conj;
   }
 
@@ -2265,7 +2355,7 @@ expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
   expr2tc conj;
   for (const auto &n : nondets)
   {
-    expr2tc eq = same_value(n.symbol_expr, n.value_expr);
+    expr2tc eq = same_value(n.symbol_expr, n.value_expr, n.padding_read);
     conj = conj ? expr2tc(and2tc(conj, eq)) : eq;
   }
   return not2tc(conj);

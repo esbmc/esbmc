@@ -209,6 +209,14 @@ exprt string_builder::ensure_null_terminated_string(exprt &e)
   if (e.type().is_array() && type_utils::is_char_integer(e.type().subtype()))
     return e;
 
+  // The C models read chars up to a NUL; a bytes object holds wider integers.
+  if (
+    (e.type().is_array() || e.type().is_pointer()) &&
+    is_bv_type(type_utils::scalar_kind(e.type().subtype())) &&
+    !type_utils::is_char_integer(e.type().subtype()))
+    throw std::runtime_error(
+      "unsupported: a str operation on a bytes object or an array");
+
   // Single character constant - convert to null-terminated string
   const type2tc e_type = python_expr::scalar_probe_type(e.type());
   if (

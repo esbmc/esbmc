@@ -5,9 +5,10 @@
 #if __cplusplus >= 201103L
 
 #include <initializer_list>
-#include <utility>
-#include <memory> /* std::allocator, for the Allocator parameter */
-#include <stdexcept>
+#  include "erase_if.h"
+#  include <utility>
+#  include <memory> /* std::allocator, for the Allocator parameter */
+#  include <stdexcept>
 
 namespace std {
 
@@ -53,27 +54,32 @@ public:
     // Grant friend access to unordered_map
     friend class unordered_map<Key, Value, Hash, KeyEqual>;
 
+    // The past-the-end position. It is not the slot count, which grows: insert
+    // may leave iterators valid ([unord.req.general]), end() included.
+    static const size_t END = SIZE_MAX;
+
     // Make members public for compatibility
     value_type* data_;
     const unsigned long long* dead_;
     const size_t* rehashes_;
+    const size_t* size_;
     size_t pos_;
-    size_t size_;
     size_t made_at_;
 
     // Constructors
     esbmc_unordered_map_iterator()
-        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
-          made_at_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), size_(nullptr),
+          pos_(END), made_at_(0) {}
 
     esbmc_unordered_map_iterator(value_type* data, const unsigned long long* dead,
-                                 const size_t* rehashes, size_t position,
-                                 size_t size)
-        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
-          size_(size), made_at_(*rehashes) {}
+                                 const size_t* rehashes, const size_t* size,
+                                 size_t position)
+        : data_(data), dead_(dead), rehashes_(rehashes), size_(size),
+          pos_(position < *size ? position : END), made_at_(*rehashes) {}
 
     bool is_valid() const {
-        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+        return pos_ != END && pos_ < *size_ && !((*dead_ >> pos_) & 1) &&
+               made_at_ == *rehashes_;
     }
 
     // Dereference operators
@@ -94,8 +100,11 @@ public:
         __ESBMC_assert(is_valid(),
                        "increment of an invalidated unordered_map iterator");
         ++pos_;
-        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
+        while (pos_ < *size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
+        }
+        if (pos_ >= *size_) {
+            pos_ = END;
         }
         return *this;
     }
@@ -129,37 +138,42 @@ public:
     // Grant friend access to unordered_map
     friend class unordered_map<Key, Value, Hash, KeyEqual>;
 
+    // The past-the-end position. It is not the slot count, which grows: insert
+    // may leave iterators valid ([unord.req.general]), end() included.
+    static const size_t END = SIZE_MAX;
+
     // Make members public for compatibility
     const value_type* data_;
     const unsigned long long* dead_;
     const size_t* rehashes_;
+    const size_t* size_;
     size_t pos_;
-    size_t size_;
     size_t made_at_;
 
     // Constructors
     esbmc_unordered_map_const_iterator()
-        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
-          made_at_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), size_(nullptr),
+          pos_(END), made_at_(0) {}
 
     esbmc_unordered_map_const_iterator(const value_type* data, const unsigned long long* dead,
-                                       const size_t* rehashes, size_t position,
-                                       size_t size)
-        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
-          size_(size), made_at_(*rehashes) {}
+                                       const size_t* rehashes, const size_t* size,
+                                       size_t position)
+        : data_(data), dead_(dead), rehashes_(rehashes), size_(size),
+          pos_(position < *size ? position : END), made_at_(*rehashes) {}
     
     // Conversion from non-const iterator
     esbmc_unordered_map_const_iterator(const esbmc_unordered_map_iterator<Key, Value, Hash, KeyEqual>& other)
         : data_(other.data_), dead_(other.dead_), rehashes_(other.rehashes_),
-          pos_(other.pos_), size_(other.size_), made_at_(other.made_at_) {}
+          size_(other.size_), pos_(other.pos_), made_at_(other.made_at_) {}
 
     bool is_valid() const {
-        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+        return pos_ != END && pos_ < *size_ && !((*dead_ >> pos_) & 1) &&
+               made_at_ == *rehashes_;
     }
 
     // Valid, or past the end: what either end of a range may be.
     bool is_valid_bound() const {
-        return is_valid() || (pos_ >= size_ && made_at_ == *rehashes_);
+        return is_valid() || (pos_ == END && made_at_ == *rehashes_);
     }
 
     // Dereference operators
@@ -180,8 +194,11 @@ public:
         __ESBMC_assert(is_valid(),
                        "increment of an invalidated unordered_map iterator");
         ++pos_;
-        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
+        while (pos_ < *size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
+        }
+        if (pos_ >= *size_) {
+            pos_ = END;
         }
         return *this;
     }
@@ -285,11 +302,11 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, &rehashes_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, &rehashes_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     void copy_elements(const unordered_map& other) {
@@ -708,11 +725,11 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, &rehashes_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, &rehashes_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, &size_, idx);
     }
 
     void copy_elements(const unordered_multimap& other) {
@@ -856,6 +873,22 @@ public:
     hasher hash_function() const { return hash_function_; }
     key_equal key_eq() const { return equal_function_; }
 };
+
+#  if __cplusplus >= 202002L
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_map<K, V, H, E, A>::size_type
+erase_if(unordered_map<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_multimap<K, V, H, E, A>::size_type
+erase_if(unordered_multimap<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+#  endif
 
 } // namespace std
 

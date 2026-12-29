@@ -77,6 +77,21 @@ public:
     pthread_create(&__t, OM_NULLPTR, f, arg);
   }
 
+  thread(thread &&o) OM_NOEXCEPT : __t(o.__t), __joinable(o.__joinable)
+  {
+    o.__joinable = false;
+  }
+
+  thread &operator=(thread &&o) OM_NOEXCEPT
+  {
+    __ESBMC_assert(
+      !__joinable, "std::thread assigned to while joinable ([thread.assign])");
+    __t = o.__t;
+    __joinable = o.__joinable;
+    o.__joinable = false;
+    return *this;
+  }
+
   ~thread()
   {
     // [thread.thread.destr]/1: terminate() if still joinable. Model it as a
