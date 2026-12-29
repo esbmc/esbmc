@@ -1033,39 +1033,156 @@ static expr2tc project_index(const expr2tc &arm, size_t i)
   return i < m.size() ? m[i] : expr2tc();
 }
 
+/// The number of rows of the array @p t, when it is constant and @p t has at
+/// most @p bound elements over all its dimensions.
+static std::optional<uint64_t> row_count(const type2tc &t, unsigned bound)
+{
+  const std::optional<BigInt> elems = array_element_count(t);
+  if (!elems || *elems > bound)
+    return {};
+  return to_constant_int2t(to_array_type(t).array_size).value.to_uint64();
+}
+
+/// @p read, an object read out of the name just defined, as a literal of reads
+/// of its scalars: a read of a whole aggregate does not propagate. Nil past
+/// @p budget scalars, or at a type whose positions cannot be named.
+static expr2tc spell_out_read(const expr2tc &read, unsigned &budget)
+{
+  std::vector<expr2tc> elems;
+  if (is_struct_type(read))
+  {
+    const struct_type2t &st = to_struct_type(read->type);
+    for (size_t i = 0; i < st.members.size(); i++)
+    {
+      elems.push_back(spell_out_read(
+        member2tc(st.members[i], read, st.member_names[i]), budget));
+      if (is_nil_expr(elems.back()))
+        return expr2tc();
+    }
+    return constant_struct2tc(read->type, elems);
+  }
+  if (is_array_type(read))
+  {
+    const std::optional<uint64_t> rows = row_count(read->type, budget);
+    if (!rows)
+      return expr2tc();
+    for (uint64_t i = 0; i < *rows; i++)
+    {
+      elems.push_back(spell_out_read(
+        index2tc(to_array_type(read->type).subtype, read, gen_ulong(i)),
+        budget));
+      if (is_nil_expr(elems.back()))
+        return expr2tc();
+    }
+    return constant_array2tc(read->type, elems);
+  }
+  if (budget == 0)
+    return expr2tc();
+  budget--;
+  return read;
+}
+
+static expr2tc merge_arms(
+  const goto_symex_statet &state,
+  const expr2tc &taken,
+  const expr2tc &other,
+  const expr2tc &read);
+
 /// Decompose a merge into per-position values, or nothing when no position
 /// agrees -- a rebuild that names every position folds nothing. @p project
 /// reads a position out of one arm, @p read_of names the read a disagreeing
-/// position is pinned to.
+/// position is pinned to, unless a position inside it agrees.
 template <typename project_t, typename read_oft>
 static std::optional<std::vector<expr2tc>> split_phi(
   const goto_symex_statet &state,
-  const if2t &phi,
+  const expr2tc &true_arm,
+  const expr2tc &false_arm,
   size_t count,
   project_t project,
   read_oft read_of)
 {
   std::vector<expr2tc> elems;
   elems.reserve(count);
-  bool pinned_any = false;
   bool agreed_any = false;
   for (size_t i = 0; i < count; i++)
   {
-    const expr2tc taken = project(phi.true_value, i);
+    const expr2tc taken = project(true_arm, i);
+    const expr2tc other = project(false_arm, i);
     if (
-      !is_nil_expr(taken) && taken == project(phi.false_value, i) &&
+      !is_nil_expr(taken) && taken == other &&
       state.constant_propagation(taken))
     {
       agreed_any = true;
       elems.push_back(taken);
       continue;
     }
-    pinned_any = true;
-    elems.push_back(read_of(i));
+    const expr2tc read = read_of(i);
+    expr2tc value = merge_arms(state, taken, other, read);
+    agreed_any |= !is_nil_expr(value);
+    if (is_nil_expr(value))
+    {
+      unsigned budget = pinned_array_bound;
+      value = spell_out_read(read, budget);
+    }
+    elems.push_back(is_nil_expr(value) ? read : value);
   }
-  if (!pinned_any || !agreed_any)
+  if (!agreed_any)
     return {};
   return elems;
+}
+
+/// The object @p read, which holds @p taken after one arm and @p other after
+/// the other, rebuilt position by position; nil when no position agrees.
+static expr2tc merge_arms(
+  const goto_symex_statet &state,
+  const expr2tc &taken,
+  const expr2tc &other,
+  const expr2tc &read)
+{
+  // The reads are built from all three, so all three must name the same
+  // positions; a phi whose arms are not the assigned object is not one of ours.
+  if (
+    is_nil_expr(taken) || is_nil_expr(other) || taken->type != read->type ||
+    other->type != read->type)
+    return expr2tc();
+
+  // Rebuilt as a literal, not as a `with` over one arm: the literal is a normal
+  // form, so the carried value stays one node per position however many merges
+  // the loop makes. A `with` chain accumulates one node per disagreeing
+  // position per merge instead, which measures superlinear as the bound rises.
+  if (is_struct_type(read))
+  {
+    const struct_type2t &st = to_struct_type(read->type);
+    const auto elems = split_phi(
+      state,
+      taken,
+      other,
+      st.members.size(),
+      [&](const expr2tc &arm, size_t i) {
+        return project_member(arm, i, st.member_names[i]);
+      },
+      [&](size_t i) {
+        return member2tc(st.members[i], read, st.member_names[i]);
+      });
+    return elems ? constant_struct2tc(read->type, *elems) : expr2tc();
+  }
+  if (is_array_type(read))
+  {
+    const array_type2t &at = to_array_type(read->type);
+    const std::optional<uint64_t> rows =
+      row_count(read->type, pinned_array_bound);
+    if (!rows)
+      return expr2tc();
+    const auto elems = split_phi(
+      state,
+      taken,
+      other,
+      *rows,
+      [](const expr2tc &arm, size_t i) { return project_index(arm, i); },
+      [&](size_t i) { return index2tc(at.subtype, read, gen_ulong(i)); });
+    return elems ? constant_array2tc(read->type, *elems) : expr2tc();
+  }
+  return expr2tc();
 }
 
 /// Pin a merge. phi_function spells a branch that wrote one member as
@@ -1075,8 +1192,9 @@ static std::optional<std::vector<expr2tc>> split_phi(
 /// #7597. Rebuild it position by position: where the two arms agree the value
 /// is the branch's regardless of `g` and folds, and where they differ the
 /// position becomes a read of the name just defined, which denotes the merged
-/// value and cannot grow across iterations. An array decomposes the same way;
-/// pin_symbolic_updates has already capped its element count.
+/// value and cannot grow across iterations. The positions of a nested struct or
+/// array decompose the same way, so a constant beside the written one folds at
+/// any depth.
 static expr2tc pin_phi_members(
   const goto_symex_statet &state,
   const expr2tc &rhs,
@@ -1086,52 +1204,11 @@ static expr2tc pin_phi_members(
     return expr2tc();
 
   const if2t &phi = to_if2t(rhs);
-  // The reads below are built from all three, so all three must name the same
-  // positions; a phi whose arms are not the assigned object is not one of ours.
-  if (
-    phi.true_value->type != l2_lhs->type ||
-    phi.false_value->type != l2_lhs->type)
-    return expr2tc();
-
-  // Rebuilt as a literal, not as a `with` over one arm: the literal is a normal
-  // form, so the carried value stays one node per position however many merges
-  // the loop makes. A `with` chain accumulates one node per disagreeing
-  // position per merge instead, which measures superlinear as the bound rises.
-  std::optional<std::vector<expr2tc>> elems;
-  if (is_struct_type(l2_lhs))
-  {
-    const struct_type2t &st = to_struct_type(l2_lhs->type);
-    elems = split_phi(
-      state,
-      phi,
-      st.members.size(),
-      [&](const expr2tc &arm, size_t i) {
-        return project_member(arm, i, st.member_names[i]);
-      },
-      [&](size_t i) {
-        return member2tc(st.members[i], l2_lhs, st.member_names[i]);
-      });
-  }
-  else if (is_array_type(l2_lhs))
-  {
-    const array_type2t &at = to_array_type(l2_lhs->type);
-    const std::optional<BigInt> count = array_element_count(l2_lhs->type);
-    if (!count)
-      return expr2tc();
-    elems = split_phi(
-      state,
-      phi,
-      count->to_uint64(),
-      [](const expr2tc &arm, size_t i) { return project_index(arm, i); },
-      [&](size_t i) { return index2tc(at.subtype, l2_lhs, gen_ulong(i)); });
-  }
-  if (!elems)
-    return expr2tc();
-
-  expr2tc rebuilt = is_struct_type(l2_lhs)
-                      ? constant_struct2tc(l2_lhs->type, *elems)
-                      : constant_array2tc(l2_lhs->type, *elems);
-  return state.constant_propagation(rebuilt) ? rebuilt : expr2tc();
+  const expr2tc rebuilt =
+    merge_arms(state, phi.true_value, phi.false_value, l2_lhs);
+  return !is_nil_expr(rebuilt) && state.constant_propagation(rebuilt)
+           ? rebuilt
+           : expr2tc();
 }
 
 /// Pin the chain's refused updates, rebuilding from the base up. An update to a
