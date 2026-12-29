@@ -2029,6 +2029,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || string_drain_method(tcx, def, &["next", "next_back", "last"])
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
+                        || slice_join_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -3002,6 +3003,23 @@ fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "std::slice::<impl [T]>::sort_by_key"
             ))
 }
+// `concat` and `join` of a slice, alloc's impls for slices of strings and of
+// slices, the function the former share, and their closures.
+fn slice_join_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let def = tcx.typeck_root_def_id(def);
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (tcx.def_path(def).to_string_no_crate_verbose() == "::str::join_generic_copy"
+            || matches!(
+                tcx.def_path_str(def).as_str(),
+                "std::slice::<impl [T]>::concat"
+                    | "std::slice::<impl [T]>::join"
+                    | "std::str::<impl std::slice::Concat<str> for [S]>::concat"
+                    | "std::str::<impl std::slice::Join<&str> for [S]>::join"
+                    | "<[V] as std::slice::Concat<T>>::concat"
+                    | "<[V] as std::slice::Join<&T>>::join"
+                    | "<[V] as std::slice::Join<&[T]>>::join"
+            ))
+}
 // An item of core's `slice::sort`, the sorts themselves.
 fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -3879,13 +3897,23 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
+// or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
+// `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
 // `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
-    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let owner = body.source.def_id();
+    let copy_from_slice =
+        || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl";
+    let integer = |t: &Ty<'tcx>| {
+        matches!(t.kind(), ty::RawPtr(p, _) if match p.kind() {
+            ty::Adt(_, args) if maybe_uninit(tcx, *p) => {
+                copy_from_slice() && args.type_at(0).is_integral()
+            }
+            _ => p.is_integral(),
+        })
+    };
     let in_vec_deque = || {
         tcx.def_path(owner).data.iter().any(|d| {
             d.data

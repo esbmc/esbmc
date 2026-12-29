@@ -4384,6 +4384,25 @@ static const expr2tc *tested_value(const expr2tc &cond, bool &holds)
   return cast || is_if2t(*tested) ? tested : nullptr;
 }
 
+static void collect_excluded(
+  const expr2tc &cond,
+  const expr2tc &e,
+  std::set<BigInt> &excluded);
+
+/// Move the bounds \p lo and \p hi inwards past the values in \p excluded.
+static void skip_excluded(
+  const std::set<BigInt> &excluded,
+  BigInt &lo,
+  BigInt &hi,
+  bool have_lo,
+  bool have_hi)
+{
+  while (have_hi && excluded.count(hi))
+    --hi;
+  while (have_lo && excluded.count(lo))
+    ++lo;
+}
+
 /// Whether narrow_by_condition would read a `?:` in \p cond.
 static bool reads_choice(const expr2tc &cond)
 {
@@ -4414,8 +4433,10 @@ static void narrow_by_arm(
   bool relations)
 {
   std::optional<simplify_assumptions> selected, holds;
+  std::set<BigInt> excluded;
   if (!is_nil_expr(given) && !reads_choice(given))
   {
+    collect_excluded(given, e, excluded);
     if (relations)
       selected.emplace(given);
     narrow_by_condition(given, e, lo, hi, have_lo, have_hi, relations);
@@ -4423,6 +4444,8 @@ static void narrow_by_arm(
   if (relations && is_and2t(arm))
     holds.emplace(arm);
   narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
+  collect_excluded(arm, e, excluded);
+  skip_excluded(excluded, lo, hi, have_lo, have_hi);
 }
 
 /// Tighten [\p lo, \p hi] by the range covering two arms, either of which may
@@ -4453,10 +4476,12 @@ static void narrow_by_either(
       relations);
     return;
   }
-  BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
-  bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
+  // Each arm starts from the range so far, whose ends it may exclude.
+  BigInt alo = lo, ahi = hi, blo = lo, bhi = hi;
+  bool have_alo = have_lo, have_ahi = have_hi;
+  bool have_blo = have_lo, have_bhi = have_hi;
   narrow_by_arm(given_1, arm_1, e, alo, ahi, have_alo, have_ahi, relations);
-  if (!have_alo && !have_ahi)
+  if (have_alo == have_lo && have_ahi == have_hi && alo == lo && ahi == hi)
     return;
   narrow_by_arm(given_2, arm_2, e, blo, bhi, have_blo, have_bhi, relations);
   if (have_ahi && have_bhi)
@@ -4716,10 +4741,7 @@ static void narrow_by_assumptions(
     narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, follow);
     collect_excluded(cond, e, excluded);
   });
-  while (have_hi && excluded.count(hi))
-    --hi;
-  while (have_lo && excluded.count(lo))
-    ++lo;
+  skip_excluded(excluded, lo, hi, have_lo, have_hi);
   if (outermost)
     followed.clear();
 }
