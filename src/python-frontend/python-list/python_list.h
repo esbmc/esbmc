@@ -1455,6 +1455,10 @@ private:
     const nlohmann::json &slice_node,
     bool literal_zero_step);
 
+  exprt symbolic_step_list_slice(
+    const exprt &array,
+    const nlohmann::json &slice_node);
+  exprt record_slice_elem_types(const exprt &array, const exprt &sliced);
   exprt str_slice_step(
     const nlohmann::json &slice_node,
     long long step_val,
