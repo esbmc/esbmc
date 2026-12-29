@@ -3872,19 +3872,22 @@ expr2tc ashr2t::do_simplify() const
   return do_bit_munge_operation<ashr2t>(op, type, side_1, side_2);
 }
 
-/* Under --ir the solver does not fold a bitcast, so a frexp or ldexp that goes
- * through the bits of a constant would stay symbolic. */
+/* Reads the bits of a constant float, or a float from constant bits. Without
+ * --ir, the bits of a NaN stay open: the solver decides whether its floats keep
+ * them. */
 static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
 {
   const unsigned width = from->type->get_width();
-  if (
-    !config.options.get_bool_option("int-encoding") ||
-    type->get_width() != width || (width != 32 && width != 64))
+  if (type->get_width() != width || (width != 32 && width != 64))
     return expr2tc();
+  const bool fold_nan = config.options.get_bool_option("int-encoding");
 
   if (is_constant_floatbv2t(from) && is_bv_type(type))
   {
-    BigInt bits = to_constant_floatbv2t(from).value.pack();
+    const ieee_floatt &value = to_constant_floatbv2t(from).value;
+    if (value.is_NaN() && !fold_nan)
+      return expr2tc();
+    BigInt bits = value.pack();
     if (is_signedbv_type(type) && bits >= BigInt::power2(width - 1))
       bits -= BigInt::power2(width);
     return constant_int2tc(type, bits);
@@ -3896,6 +3899,8 @@ static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
       bits += BigInt::power2(width);
     ieee_floatt value(to_floatbv_type(type));
     value.unpack(bits);
+    if (value.is_NaN() && !fold_nan)
+      return expr2tc();
     return constant_floatbv2tc(value);
   }
   return expr2tc();
