@@ -5,6 +5,8 @@
 #include "ios"
 #include "definitions.h"
 #include "cstdio"
+#include "climits"
+#include "cfloat"
 
 // Extraction has no input to read, so it yields an unconstrained value of the
 // target type. Leaving the operand at its prior value proved properties that
@@ -99,6 +101,45 @@ public:
 
 namespace std
 {
+// Read a number, or fail: because the stream already had, because the input
+// ends, or because it holds something else or a number out of range. As in
+// [facet.num.get.virtuals], val is then unchanged, zero or the nearest limit.
+template <class T>
+inline istream &__extract_number(istream &is, T &val, T input, T least, T most)
+{
+  is._gcount = 0;
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  if (nondet_bool())
+    is.setstate(ios::eofbit);
+  if (nondet_bool())
+  {
+    val = input;
+    return is;
+  }
+  is.setstate(ios::failbit);
+  if (nondet_bool())
+    val = nondet_bool() ? T() : nondet_bool() ? least : most;
+  return is;
+}
+
+// Read a character, or fail and leave val unchanged.
+template <class T>
+inline istream &__extract_character(istream &is, T &val, T input)
+{
+  is._gcount = 0;
+  if (!is.good())
+    is.setstate(ios::failbit);
+  else if (nondet_bool())
+    is.setstate(ios::eofbit | ios::failbit);
+  else
+    val = input;
+  return is;
+}
+
 // As with ostream, the spec says that these functions are explicitly
 // declared and defined, not templated.
 istream &operator>>(istream &is, bool &val)
@@ -108,104 +149,78 @@ istream &operator>>(istream &is, bool &val)
   {
     boolalpha(is);
   }
-  val = nondet_bool();
-  is._gcount = 0;
-  return is;
+  return __extract_number<bool>(is, val, nondet_bool(), false, true);
 }
 istream &operator>>(istream &is, char &val)
 {
-  val = nondet_char();
-  is._gcount = 0;
-  return is;
+  return __extract_character<char>(is, val, nondet_char());
 }
 istream &operator>>(istream &is, signed char &val)
 {
-  val = nondet_schar();
-  is._gcount = 0;
-  return is;
+  return __extract_character<signed char>(is, val, nondet_schar());
 }
 istream &operator>>(istream &is, unsigned char &val)
 {
-  val = nondet_uchar();
-  is._gcount = 0;
-  return is;
+  return __extract_character<unsigned char>(is, val, nondet_uchar());
 }
 istream &operator>>(istream &is, short &val)
 {
-  val = nondet_short();
-  is._gcount = 0;
-  return is;
+  return __extract_number<short>(is, val, nondet_short(), SHRT_MIN, SHRT_MAX);
 }
 istream &operator>>(istream &is, unsigned short &val)
 {
-  val = nondet_ushort();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned short>(
+    is, val, nondet_ushort(), 0, USHRT_MAX);
 }
 istream &operator>>(istream &is, int &val)
 {
-  val = nondet_int();
-  is._gcount = 0;
-  return is;
+  return __extract_number<int>(is, val, nondet_int(), INT_MIN, INT_MAX);
 }
 istream &operator>>(istream &is, unsigned int &val)
 {
-  val = nondet_uint();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned int>(is, val, nondet_uint(), 0, UINT_MAX);
 }
 #if defined(__clang__) || __WORDSIZE == 64
 istream &operator>>(istream &is, long &val)
 {
-  val = nondet_long();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long>(is, val, nondet_long(), LONG_MIN, LONG_MAX);
 }
 istream &operator>>(istream &is, unsigned long &val)
 {
-  val = nondet_ulong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned long>(is, val, nondet_ulong(), 0, ULONG_MAX);
 }
 #endif
 #if __cplusplus >= 201103L
 istream &operator>>(istream &is, long long &val)
 {
-  val = nondet_llong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long long>(
+    is, val, nondet_llong(), LLONG_MIN, LLONG_MAX);
 }
 istream &operator>>(istream &is, unsigned long long &val)
 {
-  val = nondet_ullong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned long long>(
+    is, val, nondet_ullong(), 0, ULLONG_MAX);
 }
 #endif
 istream &operator>>(istream &is, float &val)
 {
-  val = nondet_float();
-  is._gcount = 0;
-  return is;
+  return __extract_number<float>(is, val, nondet_float(), -FLT_MAX, FLT_MAX);
 }
 istream &operator>>(istream &is, double &val)
 {
-  val = nondet_double();
-  is._gcount = 0;
-  return is;
+  return __extract_number<double>(is, val, nondet_double(), -DBL_MAX, DBL_MAX);
 }
 #if defined(__clang__)
 istream &operator>>(istream &is, long double &val)
 {
-  val = nondet_ldouble();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long double>(
+    is, val, nondet_ldouble(), -LDBL_MAX, LDBL_MAX);
 }
 #endif
 istream &operator>>(istream &is, void *&val)
 {
-  is._gcount = 0;
-  return is;
+  void *input = reinterpret_cast<void *>(nondet_ulong());
+  return __extract_number<void *>(is, val, input, 0, 0);
 }
 
 // Delightful special cases.
