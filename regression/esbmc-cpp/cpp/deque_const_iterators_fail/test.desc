@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++11 --unwind 6
+assertion .*i != 7
+^VERIFICATION FAILED$
