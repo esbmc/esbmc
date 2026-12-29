@@ -143,10 +143,45 @@ union __slot
   }
 };
 
-template <class>
-struct __dependent_false : false_type
+// [variant.ctor]/14: a value of type T goes to the alternative that overload
+// resolution would pick, among those that T initializes without narrowing.
+template <class A>
+struct __array_of_one
 {
+  A __v[1];
 };
+
+template <size_t I, class T, class A, class = void>
+struct __candidate
+{
+  static void __select();
+};
+template <size_t I, class T, class A>
+struct __candidate<
+  I,
+  T,
+  A,
+  void_t<decltype(__array_of_one<A>{{std::declval<T>()}})>>
+{
+  static integral_constant<size_t, I> __select(A);
+};
+
+template <size_t I, class T, class... Ts>
+struct __candidates
+{
+  static void __select();
+};
+template <size_t I, class T, class A, class... Ts>
+struct __candidates<I, T, A, Ts...> : __candidate<I, T, A>,
+                                      __candidates<I + 1, T, Ts...>
+{
+  using __candidate<I, T, A>::__select;
+  using __candidates<I + 1, T, Ts...>::__select;
+};
+
+template <class T, class... Ts>
+using __choice =
+  decltype(__candidates<0, T, Ts...>::__select(std::declval<T>()));
 
 } // namespace __variant_detail
 
@@ -209,25 +244,26 @@ public:
   /* [variant.ctor]/13 and [variant.assign]/11: the converting constructor and
    * assignment shall not participate in overload resolution when the argument
    * is the variant itself. Unconstrained, they are a better match than the
-   * copy operations for a non-const lvalue, so `variant w = v;` went through
-   * __assign, matched no alternative, and left w with index 0 and an empty
-   * slot -- a silent wrong answer rather than a diagnostic. */
+   * copy operations for a non-const lvalue, so `variant w = v;` would store v
+   * as an alternative. */
   template <
     class T,
     class = typename enable_if<
-      !is_same<typename decay<T>::type, variant>::value>::type>
+      !is_same<typename decay<T>::type, variant>::value>::type,
+    size_t I = __variant_detail::__choice<T &&, Types...>::value>
   variant(T &&v) : __idx_(variant_npos)
   {
-    __assign<T, false>(std::forward<T>(v));
+    __set<I, false>(std::forward<T>(v));
   }
 
   template <
     class T,
     class = typename enable_if<
-      !is_same<typename decay<T>::type, variant>::value>::type>
+      !is_same<typename decay<T>::type, variant>::value>::type,
+    size_t I = __variant_detail::__choice<T &&, Types...>::value>
   variant &operator=(T &&v)
   {
-    __assign<T, true>(std::forward<T>(v));
+    __set<I, true>(std::forward<T>(v));
     return *this;
   }
 
@@ -328,26 +364,6 @@ private:
     if (i == 0)
       return __set<0, Assign>(std::forward<V>(o).__s0_.__v);
     __destroy();
-  }
-
-  // The slot for the alternative whose type matches the decayed argument.
-  template <class T, bool Assign>
-  void __assign(T &&v)
-  {
-    using D = typename decay<T>::type;
-    if constexpr (is_same<D, __S0>::value)
-      __set<0, Assign>(std::forward<T>(v));
-    else if constexpr (is_same<D, __S1>::value)
-      __set<1, Assign>(std::forward<T>(v));
-    else if constexpr (is_same<D, __S2>::value)
-      __set<2, Assign>(std::forward<T>(v));
-    else if constexpr (is_same<D, __S3>::value)
-      __set<3, Assign>(std::forward<T>(v));
-    else
-      static_assert(
-        __variant_detail::__dependent_false<D>::value,
-        "this <variant> OM requires the assigned type to match an alternative "
-        "exactly; no converting selection is modelled");
   }
 };
 
