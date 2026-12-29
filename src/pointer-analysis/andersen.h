@@ -329,6 +329,14 @@ protected:
   /// rest may write through any pointer operand.
   void handle_other(const expr2tc &code, unsigned location_number);
 
+  /// Lowers a call to a memory intrinsic whose effect is known: what symex
+  /// runs for it, or the __mem*_impl body it falls back to. False for any
+  /// other callee.
+  bool handle_memory_intrinsic(
+    const irep_idt &callee,
+    const code_function_call2t &call,
+    unsigned location_number);
+
   /// Binds arguments to formals and the return value to the LHS.
   void handle_function_call(
     const code_function_call2t &call,
