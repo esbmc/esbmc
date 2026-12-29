@@ -76,6 +76,12 @@ wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wmemset(wchar_t *s, wchar_t c, size_t n);
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
+size_t wcsnlen(const wchar_t *s, size_t maxlen);
+size_t wcsspn(const wchar_t *s, const wchar_t *accept);
+size_t wcscspn(const wchar_t *s, const wchar_t *reject);
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n);
+wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr);
+wchar_t *wcsdup(const wchar_t *s);
 int mbsinit(const mbstate_t *ps);
 
 /* C11 7.29.2.3/7.29.2.7. The format is not interpreted: ESBMC's printf
