@@ -205,7 +205,7 @@ static bool type_may_hold_pointer(const type2tc &type)
   return false;
 }
 
-static bool same_l1_object(const symbol2t &a, const symbol2t &b)
+bool same_l1_object(const symbol2t &a, const symbol2t &b)
 {
   return a.thename == b.thename && a.level1_num == b.level1_num &&
          a.thread_num == b.thread_num;
