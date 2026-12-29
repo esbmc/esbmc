@@ -1,3 +1,4 @@
+regression/esbmc-unix/getcwd_allocates
 regression/esbmc-unix/getcwd_readlink
 regression/esbmc-unix/getcwd_readlink_fail
 regression/esbmc-unix/getcwd_write_fail

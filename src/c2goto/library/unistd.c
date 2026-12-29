@@ -28,15 +28,20 @@ __ESBMC_HIDE:;
     __ESBMC_fail_errno();
     return NULL;
   }
-  if (!buf)
+  if (buf)
   {
-    if (!size)
-      size = 4096;
-    buf = malloc(size);
-    if (!buf)
-      return NULL;
+    __esbmc_any_string(buf, size);
+    return buf;
   }
-  __esbmc_any_string(buf, size);
+  if (!size)
+    size = 4096;
+  buf = malloc(size);
+  if (!buf)
+    return NULL;
+  // A new object holds any bytes, so a loop that writes them is not needed.
+  size_t len = nondet_ulong();
+  __ESBMC_assume(len < size);
+  buf[len] = 0;
   return buf;
 }
 
