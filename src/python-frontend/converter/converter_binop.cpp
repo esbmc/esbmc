@@ -4052,10 +4052,10 @@ exprt python_converter::checked_erased_int(
 
   // Symex answers from what the value points to, and refuses, as #8315 does,
   // when it cannot tell.
-  expr2tc value2, int2;
+  expr2tc value2;
   migrate_expr(operand, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("int", 0)), int2);
-  code_assertt check(migrate_expr_back(isinstance2tc(value2, int2)));
+  code_assertt check(
+    migrate_expr_back(isinstance2tc(value2, gen_zero(long_long_int_type2()))));
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
