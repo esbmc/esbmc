@@ -1,9 +1,9 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-29):** phases 1 to 3 merged; #10990 is closed, and what
-remains of phase 4 is tracked in #13865, where the ConcurrencySafety run
-definition now passes `--partial-order` on `unreach-call`, and on
-`no-data-race` once a benchexec run confirms it; phase 5
+remains of phase 4 is tracked in #13865, where the SV-COMP wrapper now
+tries `--partial-order` on threaded `unreach-call` tasks by default, and on
+`no-data-race` ones once a benchexec run confirms it; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5 is
 a no-go (2026-12-28); `--lock-order-check`, `--k-induction`,
@@ -81,7 +81,7 @@ Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
-raise its unwinding bound, and the SV-COMP wrapper runs it on request. The
+raise its unwinding bound, and the SV-COMP wrapper runs it by default. The
 effort figures are estimates.
 Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
 SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
@@ -600,10 +600,12 @@ half of the run's limit, which the wrapper's `--time-limit` gives, 900 s
 unless set; `scripts/benchexec.sh` passes its `TIMEOUT` there, since
 benchexec's `-T` changes the limit without telling the tool.
 
-`ConcurrencySafety.xml` passes `--partial-order` to the wrapper in its
-`unreach-call` and `no-data-race` run definitions; the other two keep the
-default command. The `no-data-race` one is measured by a benchexec run before
-it is merged.
+The wrapper's flag is on by default, and `--no-partial-order` turns it off.
+A flag in one category's run definition would hold only for the run
+definitions that carry it, and SV-COMP's own benchmark definition for ESBMC
+would need the same change; the wrapper already limits the attempt to
+threaded `unreach-call` and `no-data-race` tasks. The `no-data-race` part is
+measured by a benchexec run before it is merged.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints

@@ -1,5 +1,6 @@
 regression/python/github_13679
 regression/python/github_13679_base_only
+regression/python/github_13679_ctor_def_refused
 regression/python/github_13679_def_call_refused
 regression/python/github_13679_fail
 regression/python/github_13679_init
@@ -7,4 +8,12 @@ regression/python/github_13679_init_attr
 regression/python/github_13679_init_fail
 regression/python/github_13679_init_two_classes
 regression/python/github_13679_put_refused
+regression/python/github_13679_self
+regression/python/github_13679_self_fail
+regression/python/github_13679_self_override
+regression/python/github_13679_self_param
+regression/python/github_13679_self_two_classes_refused
+regression/python/github_13679_temp
+regression/python/github_13679_temp_fail
+regression/python/github_13679_temp_two_classes_refused
 regression/python/github_13679_two_classes_refused

@@ -136,7 +136,11 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   auto user = _options.option_values.find("z3-opt");
   if (user != _options.option_values.end())
     for (const std::string &kv : user->second)
+    {
       set_user_param(p, kv);
+      if (kv.rfind("timeout=", 0) == 0)
+        timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
+    }
   // Z3 checks the parameters when the solver first runs, so a name or value
   // it rejects reaches error_handler.
   solver.set(p);
@@ -191,6 +195,14 @@ smt_resultt z3_convt::dec_solve()
 
   log_warning("Z3 solver returned unknown: {}", solver.reason_unknown());
   return P_ERROR;
+}
+
+smt_resultt z3_convt::dec_solve_within(unsigned ms)
+{
+  solver.set("timeout", std::min(ms, timeout_ms));
+  const smt_resultt result = dec_solve();
+  solver.set("timeout", timeout_ms);
+  return result;
 }
 
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)

@@ -687,6 +687,10 @@ private:
   exprt handle_list_method() const;
   exprt none_if_assigned(exprt call) const;
   exprt handle_list_append() const;
+  void record_appended_type(
+    const symbolt &list,
+    const nlohmann::json &arg,
+    const exprt &value) const;
   exprt handle_typed_list_method() const;
   exprt handle_list_insert() const;
   exprt handle_list_extend() const;
@@ -706,7 +710,24 @@ private:
   /// did.
   bool refuse_skipped_ordering(const typet &t) const;
   /// The same for each element type recorded for @p list_id.
-  void refuse_skipped_ordering(const std::string &list_id) const;
+  bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// The type of the tuples recorded for @p list_id, or nullopt when it holds
+  /// no tuple. Throws when its elements differ in type.
+  std::optional<typet> sorted_tuple_type(const std::string &list_id) const;
+  /// The call sorting @p list, whose elements are of @p tuple_type, in place
+  /// in Python's order. Throws for an item that is not an int or a float.
+  code_function_callt tuple_sort_call(
+    const typet &tuple_type,
+    const exprt &list,
+    const exprt &reverse) const;
+  /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
+  /// the typed models cannot read, as a reordered copy; nullopt otherwise,
+  /// and for sorted() when @p ordering_refused, the elements' ordering having
+  /// been refused already.
+  std::optional<exprt> reorder_by_copy(
+    const exprt &list_arg,
+    const typet &elem_type,
+    bool ordering_refused) const;
   exprt handle_list_reverse() const;
   exprt handle_list_count() const;
   exprt handle_list_index() const;
@@ -1299,6 +1320,10 @@ protected:
 /// Convert a code_function_callt to a side_effect_expr_function_callt so it
 /// can be used as a value expression (e.g., as an operand of if_exprt).
 exprt to_value_expr(const exprt &arg, const namespacet &ns);
+
+/// A call converted as a statement, as a side-effect expression: goto-convert
+/// hoists it in evaluation order (short-circuit, loop guards).
+exprt call_as_value(const exprt &call);
 
 /// The address passed for the array \p arg: for a str, its first character.
 exprt array_argument_address(const exprt &arg);

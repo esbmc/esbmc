@@ -108,7 +108,8 @@ private:
         uninhabited,
         niche_path,
         validity,
-        size] = value;
+        size,
+        is_bucket] = value;
     fields(
       kind,
       pointee,
@@ -125,7 +126,8 @@ private:
       uninhabited,
       niche_path,
       validity,
-      size);
+      size,
+      is_bucket);
   }
 
   void decode(rust_projectiont &value)

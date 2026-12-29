@@ -14,6 +14,10 @@
 
 
 def randint(a: int, b: int) -> int:
+    # CPython raises on an empty range; the assume below would instead
+    # silently cut the path, hiding every check after the call.
+    if b < a:
+        raise ValueError("empty range in randint()")
     value: int = nondet_int()
     __ESBMC_assume(value >= a and value <= b)
     return value  # Ensures value is within [a, b]

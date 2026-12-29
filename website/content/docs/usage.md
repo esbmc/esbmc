@@ -675,6 +675,14 @@ large `--k-step` would skip. With a factor above 1, k also stops at
 `--max-inductive-step` and `--max-k-step`. `--k-induction-parallel` rejects a
 factor other than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
 
+`--k-step-max-jump N` restricts the factor to where it skips nothing useful.
+ESBMC then multiplies k only after a base case that ended with every path still
+inside a loop, as in the first iterations of `for (i = 0; i < 300; i++)`, and
+raises it by at most N; after any other base case k grows by `--k-step`. With
+`--k-step-factor 2 --k-step-max-jump 1000`, a bug at k = 2 outside such a loop
+is still found at k = 2. The limit N is there because memory use grows with k
+([#13762](https://github.com/esbmc/esbmc/issues/13762)).
+
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
 loop, ESBMC reads the value each of the loop's variables had where the
@@ -683,6 +691,17 @@ assertion that the loop does not reach that state. Only the inductive step
 checks it, so it is never reported as a property of the program
 ([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
 when one of those variables is an array or a pointer.
+
+`--abstract-nonlinear-step` runs each inductive step first with every product,
+quotient and remainder of two non-constant integers as an uninterpreted
+function: equal operands give equal results, and nothing else is known. A proof
+of that step holds for the program. Otherwise ESBMC runs the step again with
+exact arithmetic, as it always does for the base case and the forward
+condition. It helps when a claim needs only that equal factors have equal
+products, and costs a second solver call when the claim needs more. It has no
+effect with `--termination`, `--multi-property`, `--bidirectional`,
+`--show-cex` or `--k-induction-parallel`
+([#13763](https://github.com/esbmc/esbmc/issues/13763)).
 
 A forward condition or an inductive step that fails prints no counterexample,
 since it starts from a state the program may never reach. `--show-cex` prints
@@ -2535,6 +2554,15 @@ does not recognise is reported as a Bitwuzla error
 `--z3 --z3-opt relevancy=2`. It is applied after ESBMC's own defaults
 (`relevancy=0`, `model=true`, `proof=false`), so it can override them, and a
 parameter Z3 does not recognise is reported as a Z3 error.
+
+`--smt-symex-probe-time-limit ms` gives each solver check that symbolic
+execution makes under `--smt-thread-guard`, `--smt-symex-guard`,
+`--smt-symex-assert` or `--smt-symex-assume` at most `ms` milliseconds. A check
+that runs out of time keeps both of its outcomes, as one the solver cannot
+decide does, so only its pruning is lost; the final check has no such limit.
+Bitwuzla and Z3 apply it, and the other backends ignore it. A time limit given
+with `--bitwuzla-opt` or `--z3-opt` still applies to every check. The option is
+off by default ([#12432](https://github.com/esbmc/esbmc/issues/12432)).
 
 Floating-point arithmetic is encoded with the SMT floating-point theory
 (`fp.add`, `fp.lt`, …) on every backend that offers it — Bitwuzla, Z3, MathSAT,

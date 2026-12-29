@@ -288,6 +288,14 @@ public:
    *  @return Result code of the call to the solver. */
   virtual smt_resultt dec_solve() = 0;
 
+  /** dec_solve, giving up with P_ERROR after @p ms milliseconds where the
+   *  backend can limit one solve (Bitwuzla and Z3); others have no limit. */
+  virtual smt_resultt dec_solve_within(unsigned ms)
+  {
+    (void)ms;
+    return dec_solve();
+  }
+
   /** Solve with each boolean ast in @p assumptions held true for this query
    *  only. Backends without support abort; check supports_assumptions(). */
   virtual smt_resultt dec_solve_assuming(const ast_vec &assumptions);
@@ -987,6 +995,15 @@ public:
   bool pointer_repr_applies(const type2tc &ptr_type, const type2tc &bv_type);
   /** Convert the given expr to AST, then assert that AST */
   void assert_expr(const expr2tc &e);
+  /** Under the abstract-nonlinear option, @p expr -- a product, quotient or
+   *  remainder of two non-constant integers -- as an uninterpreted function of
+   *  its operands; null for any other expression or without the
+   *  option. Unsatisfiability of the result carries over to the exact formula,
+   *  satisfiability does not. */
+  smt_astt abstract_nonlinear(const expr2tc &expr);
+  /** Whether abstract_nonlinear replaced anything. */
+  bool abstracted_nonlinear = false;
+
   /** Record every division's operand pair in @p expr, recursively.
    *  convert_modulus lowers a remainder compositionally only when its
    *  operands appear here; unconditional lowering costs 3-5x on

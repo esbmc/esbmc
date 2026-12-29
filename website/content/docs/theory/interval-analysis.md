@@ -54,6 +54,16 @@ it:
   `--interval-analysis-ibex-contractor`: control how assumptions, guards and
   contractors refine the abstract states
 
+Under `--k-induction` the inductive step assumes the bounds this analysis
+derives. `--check-interval-bounds` makes ESBMC prove them first: each bound
+at a loop head must hold where the loop is entered and be preserved by one
+iteration, each other bound must hold where it is assumed, and a bound without
+such a proof is dropped. A bound that rests on one of the program's assertions
+is dropped too, since that assertion is not proved yet. ESBMC then also stops
+folding expressions to their intervals. The price is one more solver query, and
+one for each bound dropped
+([#13765](https://github.com/esbmc/esbmc/issues/13765)).
+
 Use `--interval-analysis-dump` (or `--interval-analysis-csv-dump`) to print the
 intervals the analysis inferred, which is useful for understanding why a path
 was or was not pruned.

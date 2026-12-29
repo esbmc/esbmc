@@ -1657,7 +1657,7 @@ class PartialOrderVerifyTest(unittest.TestCase):
     SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
 
     def run_wrapper(self, po_output, default_output, po_delay=0, extra_args=()):
-        """Run the wrapper with --partial-order on a stand-in esbmc that
+        """Run the wrapper on a stand-in esbmc that
         answers a --partial-order run with po_output, or sleeps po_delay
         seconds without answering, and any other with default_output."""
         with tempfile.TemporaryDirectory() as d:
@@ -1674,8 +1674,8 @@ class PartialOrderVerifyTest(unittest.TestCase):
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
-                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", "--partial-order",
-                 *extra_args, "task.c"],
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", *extra_args,
+                 "task.c"],
                 capture_output=True, text=True, check=True, cwd=d).stdout
             with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
                 calls = f.read().splitlines()
@@ -1687,6 +1687,13 @@ class PartialOrderVerifyTest(unittest.TestCase):
             self.assertEqual(verdict, expected)
             self.assertEqual(len(calls), 1)
             self.assertIn("--partial-order", calls[0])
+
+    def test_no_partial_order_runs_only_the_default_command(self):
+        verdict, calls = self.run_wrapper(self.SUCCESSFUL, self.FAILED,
+                                          extra_args=("--no-partial-order",))
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--partial-order", calls[0])
 
     def test_no_verdict_falls_back_to_the_default_command(self):
         verdict, calls = self.run_wrapper("ERROR: Timed out\n", self.FAILED)
