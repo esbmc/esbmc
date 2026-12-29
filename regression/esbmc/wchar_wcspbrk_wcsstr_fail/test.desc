@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 6 --multi-property
+^  PASSED .*main\.assertion\.1.*exact$
+^  FAILED .*main\.assertion\.2.*nondet$
+^VERIFICATION FAILED$
