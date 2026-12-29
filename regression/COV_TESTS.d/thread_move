@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/cpp/thread_move
+regression/esbmc-cpp11/cpp/thread_move_fail

@@ -8,6 +8,7 @@
 #include "iterator_tags.h"
 #include "iterator"
 #include "string_view"
+#include "cerrno"
 #include "cstring"
 #include "cstdio"
 #include "cassert"
@@ -480,7 +481,29 @@ public:
       made = i.made;
     }
 
-    //operator adds n positions on ptr address, and returns its address value
+    const_iterator &operator--()
+    {
+      return *this -= 1;
+    }
+
+    const_iterator operator--(int)
+    {
+      const_iterator buffer(*this);
+      *this -= 1;
+      return buffer;
+    }
+
+    const_iterator &operator+=(int n)
+    {
+      ptr += n;
+      pos += n;
+      return *this;
+    }
+
+    const_iterator &operator-=(int n)
+    {
+      return *this += -n;
+    }
   };
 
 #if __cplusplus >= 201103L
@@ -509,10 +532,9 @@ public:
   }
 #endif
   basic_string(
-    const basic_string<CharT, Traits, Alloc> &str,
+    const basic_string<CharT, Traits, Alloc> &s,
     size_t pos,
-    size_t n);
-  basic_string(basic_string<CharT, Traits, Alloc> &s, size_t n);
+    size_t n = npos);
   basic_string(size_t n, char c);
   explicit basic_string(int len);
 
@@ -542,14 +564,7 @@ public:
   }
 
   char *c_str() const;
-  bool operator>(basic_string<CharT, Traits, Alloc> &a);
-  bool operator<(basic_string<CharT, Traits, Alloc> &a);
-  // The const char* relational overloads are non-member free templates (like
-  // operator==/!=), not members: a member operator>(const char*) would be
-  // ambiguous with the free operator>(basic_string&, const char*) for s > "lit".
-  bool operator>=(basic_string<CharT, Traits, Alloc> &a);
   bool operator>=(const char *lhs) const;
-  bool operator<=(basic_string<CharT, Traits, Alloc> &a);
   bool operator<=(const char *lhs) const;
   basic_string<CharT, Traits, Alloc> &
   operator=(basic_string<CharT, Traits, Alloc> &str);
@@ -566,6 +581,21 @@ public:
   char &operator[](size_t pos);
   const char &operator[](size_t pos) const;
   void push_back(char c);
+#if __cplusplus >= 201103L
+  void pop_back()
+  {
+  __ESBMC_HIDE:
+    __ESBMC_assert(
+      this->_size > 0,
+      "basic_string::pop_back() failed: basic_string is empty");
+    this->str[--this->_size] = '\0';
+    this->_erases++;
+  }
+  // A non-binding request ([string.capacity]).
+  void shrink_to_fit()
+  {
+  }
+#endif
   void reserve(size_t n = 0);
   char &at(size_t pos);
   const char &at(size_t pos) const;
@@ -594,7 +624,8 @@ public:
     size_t pos = 0) const;
   size_t find_first_of(const char *s, size_t pos = 0) const;
   size_t find_first_of(char c, size_t pos = 0) const;
-  size_t find(basic_string<CharT, Traits, Alloc> &s, size_t pos = 0) const;
+  size_t
+  find(const basic_string<CharT, Traits, Alloc> &s, size_t pos = 0) const;
   size_t find(const char *s, size_t pos = 0) const;
   size_t find(const char *s, size_t pos, size_t n) const;
   size_t find(char c, size_t pos = 0) const;
@@ -647,6 +678,21 @@ public:
       if (this->str[off + i] != s[i])
         return false;
     return true;
+  }
+#endif
+
+#if __cplusplus > 202002L
+  bool contains(basic_string_view<CharT, Traits> x) const
+  {
+    return find(x.data(), 0, x.size()) != npos;
+  }
+  bool contains(CharT c) const
+  {
+    return find(c) != npos;
+  }
+  bool contains(const CharT *s) const
+  {
+    return find(s) != npos;
   }
 #endif
 
@@ -732,16 +778,15 @@ public:
   size_t capacity() const;
   size_t max_size() const;
   size_t size() const;
-  size_t rfind(basic_string<CharT, Traits, Alloc> &s, size_t pos = npos) const;
+  size_t
+  rfind(const basic_string<CharT, Traits, Alloc> &s, size_t pos = npos) const;
   size_t rfind(const char *s, size_t pos = npos) const;
-  size_t rfind(char *s) const;
   size_t rfind(char c, size_t pos = npos) const;
   size_t rfind(const char *s, size_t pos, size_t n) const;
   size_t find_last_of(
     const basic_string<CharT, Traits, Alloc> &s,
     size_t pos = npos) const;
   size_t find_last_of(const char *s, size_t pos = npos) const;
-  size_t find_last_of(char *s) const;
   size_t find_last_of(char c, size_t pos = npos) const;
   size_t find_first_not_of(
     const basic_string<CharT, Traits, Alloc> &s,
@@ -755,78 +800,26 @@ public:
   size_t find_last_not_of(char c, size_t pos = npos) const;
   basic_string<CharT, Traits, Alloc> &erase(size_t pos = 0, size_t n = npos);
   basic_string<CharT, Traits, Alloc> &erase(size_t pos, size_t n, char *tmp);
-  basic_string<CharT, Traits, Alloc> &erase(iterator it)
+  // [string.erase]: these return the iterator after what is erased, and an
+  // empty range may be at the end.
+  iterator erase(const_iterator it)
   {
-    __ESBMC_assert(it.pos >= 0, "The parameter must be greater than zero");
-    int pos = it.pos;
-    int n = 1;
-    int i, k, len = this->length();
-    __ESBMC_assert(pos < len, "overflow");
-    int lenOne = pos + 1;
-    char one[STRING_CAPACITY];
-    for (i = 0; i < pos; i++)
-    {
-      one[i] = this->str[i];
-    }
-    int lenTwo = (len - (pos + n)) + 1;
-    char two[STRING_CAPACITY];
-    for (k = 0, i = pos + n; i < len; i++, k++)
-    {
-      two[k] = this->str[i];
-    }
-    int totalLen = len - n;
-    this->_size = totalLen;
-    this->_erases++;
-    for (i = 0; i < lenOne - 1; i++)
-    {
-      this->str[i] = one[i];
-    }
-    for (k = 0; k < lenTwo - 1; k++, i++)
-    {
-      this->str[i] = two[k];
-    }
-    this->str[i] = '\0';
-    return *this;
+    size_t pos = it.pos;
+    __ESBMC_assert(
+      it.pos >= 0 && pos < this->length(), "erase of an invalid iterator");
+    this->erase(pos, 1);
+    return this->begin() + pos;
   }
 
-  basic_string<CharT, Traits, Alloc> &erase(iterator begin, iterator end)
+  iterator erase(const_iterator first, const_iterator last)
   {
+    size_t pos = first.pos;
     __ESBMC_assert(
-      begin.pos >= 0, "The first parameter must be greater than zero");
-    __ESBMC_assert(
-      end.pos >= 0, "The second parameter must be greater than zero");
-    int pos = begin.pos;
-    int i, k, len = this->length();
-    __ESBMC_assert(
-      end.pos <= len, "The second parameter must be less than zero");
-    /* [begin, end) -- end is not itself erased. */
-    int n = end.pos - begin.pos;
-    __ESBMC_assert(pos < len, "overflow");
-    int lenOne = pos + 1;
-    char one[STRING_CAPACITY];
-    for (i = 0; i < pos; i++)
-    {
-      one[i] = this->str[i];
-    }
-    int lenTwo = (len - (pos + n)) + 1;
-    char two[STRING_CAPACITY];
-    for (k = 0, i = pos + n; i < len; i++, k++)
-    {
-      two[k] = this->str[i];
-    }
-    int totalLen = len - n;
-    this->_size = totalLen;
-    this->_erases++;
-    for (i = 0; i < lenOne - 1; i++)
-    {
-      this->str[i] = one[i];
-    }
-    for (k = 0; k < lenTwo - 1; k++, i++)
-    {
-      this->str[i] = two[k];
-    }
-    this->str[i] = '\0';
-    return *this;
+      first.pos >= 0 && first.pos <= last.pos &&
+        (size_t)last.pos <= this->length(),
+      "erase of an invalid range");
+    this->erase(pos, last.pos - first.pos);
+    return this->begin() + pos;
   }
 
   basic_string<CharT, Traits, Alloc> &
@@ -969,6 +962,31 @@ public:
   {
     return reverse_iterator(begin());
   }
+
+#if __cplusplus >= 201103L
+  typedef ::std::reverse_iterator<const_iterator> const_reverse_iterator;
+
+  const_iterator cbegin() const
+  {
+    return begin();
+  }
+
+  const_iterator cend() const
+  {
+    return end();
+  }
+
+  const_reverse_iterator crbegin() const
+  {
+    return const_reverse_iterator(cend());
+  }
+
+  const_reverse_iterator crend() const
+  {
+    return const_reverse_iterator(cbegin());
+  }
+#endif
+
   template <class T>
   basic_string<CharT, Traits, Alloc> &assign(T first, T last)
   {
@@ -1019,8 +1037,128 @@ public:
   }
 #endif
 
+#if __cplusplus >= 201703L
+  /* The members that take anything that converts to a string_view, unless it
+   * converts to const CharT * too. */
+  typedef basic_string_view<CharT, Traits> __view;
+  template <class T>
+  using __if_view = typename enable_if<
+    is_convertible<const T &, __view>::value &&
+    !is_convertible<const T &, const CharT *>::value>::type;
+
+  template <class T, class = __if_view<T>>
+  basic_string(const T &t, size_t pos, size_t n)
+    : basic_string(__view(t).substr(pos, n))
+  {
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &operator=(const T &t)
+  {
+    return *this = basic_string(__view(t));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &operator+=(const T &t)
+  {
+    return *this += basic_string(__view(t));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &assign(const T &t)
+  {
+    return assign(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &
+  assign(const T &t, size_t pos, size_t n = npos)
+  {
+    return assign(basic_string(__view(t).substr(pos, n)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &append(const T &t)
+  {
+    return append(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &
+  append(const T &t, size_t pos, size_t n = npos)
+  {
+    return append(basic_string(__view(t).substr(pos, n)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &insert(size_t pos, const T &t)
+  {
+    return insert(pos, basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  basic_string<CharT, Traits, Alloc> &replace(size_t pos, size_t n, const T &t)
+  {
+    return replace(pos, n, basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  size_t find(const T &t, size_t pos = 0) const
+  {
+    __view v = t;
+    return find(v.data(), pos, v.size());
+  }
+  template <class T, class = __if_view<T>>
+  size_t rfind(const T &t, size_t pos = npos) const
+  {
+    __view v = t;
+    return rfind(v.data(), pos, v.size());
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_first_of(const T &t, size_t pos = 0) const
+  {
+    return find_first_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_last_of(const T &t, size_t pos = npos) const
+  {
+    return find_last_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_first_not_of(const T &t, size_t pos = 0) const
+  {
+    return find_first_not_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  size_t find_last_not_of(const T &t, size_t pos = npos) const
+  {
+    return find_last_not_of(basic_string(__view(t)), pos);
+  }
+  template <class T, class = __if_view<T>>
+  int compare(const T &t) const
+  {
+    return compare(basic_string(__view(t)));
+  }
+  template <class T, class = __if_view<T>>
+  int compare(size_t pos, size_t n, const T &t) const
+  {
+    return substr(pos, n).compare(t);
+  }
+#endif
+
 private:
 };
+
+#if __cplusplus >= 202002L
+template <class CharT, class Traits, class Alloc, class Pred>
+size_t erase_if(basic_string<CharT, Traits, Alloc> &c, Pred pred)
+{
+  basic_string<CharT, Traits, Alloc> kept;
+  for (size_t i = 0; i < c.size(); ++i)
+    if (!pred(c[i]))
+      kept += c[i];
+  size_t n = c.size() - kept.size();
+  c = kept;
+  return n;
+}
+
+template <class CharT, class Traits, class Alloc, class U>
+size_t erase(basic_string<CharT, Traits, Alloc> &c, const U &value)
+{
+  return erase_if(c, [&](CharT x) { return x == value; });
+}
+#endif
 
 typedef basic_string<char> string;
 // Declaration-level model: the underlying storage is char-based, which is
@@ -1030,6 +1168,32 @@ typedef basic_string<wchar_t> wstring;
 #if __cplusplus >= 201103L
 typedef basic_string<char16_t> u16string;
 typedef basic_string<char32_t> u32string;
+
+#  if __cplusplus >= 201402L
+// [basic.string.literals]
+inline namespace literals
+{
+inline namespace string_literals
+{
+inline string operator""s(const char *s, size_t n)
+{
+  return string(s, n);
+}
+inline wstring operator""s(const wchar_t *s, size_t n)
+{
+  return wstring(s, n);
+}
+inline u16string operator""s(const char16_t *s, size_t n)
+{
+  return u16string(s, n);
+}
+inline u32string operator""s(const char32_t *s, size_t n)
+{
+  return u32string(s, n);
+}
+} // namespace string_literals
+} // namespace literals
+#  endif
 #endif
 } // namespace std
 
@@ -1104,22 +1268,19 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc>::basic_string(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
+  size_t pos,
   size_t n)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(n < s.length(), "basic_string overflow");
-  __ESBMC_assert(s.str != NULL, "invalid basic_string");
-  int i, j;
+  // [string.cons]: as substr, out_of_range only if pos > size()
+  if (pos > s._size)
+    throw std::out_of_range();
 
-  // Avoid allocating a negative amount.
-  int sz = s._size - n + 1;
-  if (sz < 0)
-    sz = 0;
-  this->_size = s._size - n;
-  for (i = n, j = 0; s.str[i] != '\0'; i++, j++)
-    this->str[j] = s.str[i];
-  str[j] = '\0';
+  _size = n < s._size - pos ? n : s._size - pos;
+  for (size_t i = 0; i < _size; i++)
+    str[i] = s.str[pos + i];
+  str[_size] = '\0';
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -1164,9 +1325,44 @@ operator<<(ostream &o, typename basic_string<CharT, Traits, Alloc>::iterator &)
   return o;
 }
 
+// Store up to n arbitrary characters other than delim, or other than white
+// space if delim is negative, in str and return how many. As elsewhere in this
+// model, a string is shorter than STRING_CAPACITY.
 template <typename CharT, typename Traits, typename Alloc>
-inline istream &operator>>(istream &is, basic_string<CharT, Traits, Alloc>)
+static size_t __esbmc_string_input(
+  basic_string<CharT, Traits, Alloc> &str,
+  size_t n,
+  int delim)
 {
+__ESBMC_HIDE:
+  size_t count = nondet_ulong();
+  __ESBMC_assume(count <= n && count < STRING_CAPACITY);
+  // Every position is written, since stopping at count is slow with Z3.
+  __ESBMC_unroll(STRING_CAPACITY);
+  for (size_t i = 0; i < STRING_CAPACITY; i++)
+  {
+    char c = nondet_char();
+    __ESBMC_assume(
+      i >= count || (delim < 0 ? c != ' ' && (c < '\t' || c > '\r')
+                               : c != static_cast<char>(delim)));
+    str.str[i] = i < count ? c : '\0';
+  }
+  str._size = count;
+  return count;
+}
+
+template <typename CharT, typename Traits, typename Alloc>
+inline istream &operator>>(istream &is, basic_string<CharT, Traits, Alloc> &str)
+{
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  size_t n = is.width() > 0 ? is.width() : STRING_CAPACITY;
+  is.width(0);
+  if (__esbmc_string_input(str, n, -1) == 0)
+    is.setstate(ios::failbit);
   return is;
 }
 
@@ -1204,14 +1400,6 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator>(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) > 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
 bool operator>(
   const basic_string<CharT, Traits, Alloc> &lhs,
   const basic_string<CharT, Traits, Alloc> &rhs)
@@ -1229,10 +1417,6 @@ __ESBMC_HIDE:
   return __esbmc_string_order(lhs, rhs) < 0;
 }
 
-// [string.cmp]: all six comparisons are non-member and take const&. The <= and
-// >= members below cover only non-const operands -- a non-template member wins
-// the tie against these templates -- so without these two, comparing a pair of
-// const strings does not compile.
 template <typename CharT, typename Traits, typename Alloc>
 bool operator<=(
   const basic_string<CharT, Traits, Alloc> &lhs,
@@ -1251,48 +1435,52 @@ __ESBMC_HIDE:
   return __esbmc_string_order(lhs, rhs) >= 0;
 }
 
+#if __cplusplus >= 202002L
 template <typename CharT, typename Traits, typename Alloc>
-bool operator>(const char *lhs, basic_string<CharT, Traits, Alloc> &rhs)
+strong_ordering operator<=>(
+  const basic_string<CharT, Traits, Alloc> &lhs,
+  const basic_string<CharT, Traits, Alloc> &rhs)
+{
+__ESBMC_HIDE:
+  return __esbmc_string_order(lhs, rhs) <=> 0;
+}
+
+template <typename CharT, typename Traits, typename Alloc>
+strong_ordering
+operator<=>(const basic_string<CharT, Traits, Alloc> &lhs, const CharT *rhs)
+{
+__ESBMC_HIDE:
+  return __esbmc_string_order(lhs.str, lhs._size, rhs, Traits::length(rhs)) <=>
+         0;
+}
+#endif
+
+template <typename CharT, typename Traits, typename Alloc>
+bool operator>(const char *lhs, const basic_string<CharT, Traits, Alloc> &rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs, strlen(lhs), rhs.str, rhs._size) > 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool operator>(basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
+bool operator>(const basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs.str, lhs._size, rhs, strlen(rhs)) > 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator<(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) < 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool operator<(const char *lhs, basic_string<CharT, Traits, Alloc> &rhs)
+bool operator<(const char *lhs, const basic_string<CharT, Traits, Alloc> &rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs, strlen(lhs), rhs.str, rhs._size) < 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool operator<(basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
+bool operator<(const basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs.str, lhs._size, rhs, strlen(rhs)) < 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator>=(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) >= 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -1300,14 +1488,6 @@ bool basic_string<CharT, Traits, Alloc>::operator>=(const char *lhs) const
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(this->str, this->_size, lhs, strlen(lhs)) >= 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator<=(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) <= 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -1935,7 +2115,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 size_t basic_string<CharT, Traits, Alloc>::find(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos) const
 {
 __ESBMC_HIDE:
@@ -2727,12 +2907,6 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-size_t basic_string<CharT, Traits, Alloc>::find_last_of(char *s) const
-{
-  return find_last_of(static_cast<const char *>(s), npos);
-}
-
-template <typename CharT, typename Traits, typename Alloc>
 size_t
 basic_string<CharT, Traits, Alloc>::find_last_of(char c, size_t pos) const
 {
@@ -2778,7 +2952,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 size_t basic_string<CharT, Traits, Alloc>::rfind(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos) const
 {
 __ESBMC_HIDE:
@@ -2861,48 +3035,6 @@ basic_string<CharT, Traits, Alloc>::rfind(const char *s, size_t pos) const
 __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
   return rfind(s, pos, strlen(s));
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-size_t basic_string<CharT, Traits, Alloc>::rfind(char *s) const
-{
-__ESBMC_HIDE:
-  int pos = 0;
-  //__ESBMC_assert((pos < this->length()) && (pos >= 0),
-  //"overflow");
-  __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  size_t i, j, k;
-  int num = 0;
-  int lim = pos;
-
-  int len = this->length();
-  char s1[STRING_CAPACITY];
-  strcpy(s1, this->str);
-
-  int slen = strlen(s);
-  char s2[STRING_CAPACITY];
-  strcpy(s2, s);
-
-  for (i = len - 1; i >= lim; i--)
-  {
-    for (k = i, j = slen - 1; j >= 0; j--)
-    {
-      if (s1[k] != s2[j])
-      {
-        break;
-      }
-      else
-      {
-        num++;
-        if (num == slen)
-        {
-          return k;
-        }
-        k--;
-      }
-    }
-  }
-  return -1;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -3096,9 +3228,26 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 istream &
-getline(istream &is, basic_string<CharT, Traits, Alloc> &str, char delim);
+getline(istream &is, basic_string<CharT, Traits, Alloc> &str, char delim)
+{
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  size_t count = __esbmc_string_input(
+    str, STRING_CAPACITY, static_cast<unsigned char>(delim));
+  // The input can end before delim. Without any character, that is a failure.
+  if (nondet_bool())
+    is.setstate(count == 0 ? ios::eofbit | ios::failbit : ios::eofbit);
+  return is;
+}
+
 template <typename CharT, typename Traits, typename Alloc>
-istream &getline(istream &is, basic_string<CharT, Traits, Alloc> &str);
+istream &getline(istream &is, basic_string<CharT, Traits, Alloc> &str)
+{
+  return getline(is, str, '\n');
+}
 
 // N4659 [string.conversions]/7: the value printed as by sprintf with the
 // overload's own length modifier, so no overload narrows through int.
@@ -3149,44 +3298,45 @@ std::string to_string(unsigned long value)
   return to_string((unsigned long long)value);
 }
 
-std::string to_string(float value)
+// The same for a floating-point value, which is as printf's %f.
+std::string to_string(double value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
+  char buffer[OSTREAM_CAPACITY];
+  _ostream_ftoa(value, 6, ios_base::fixed, buffer);
   return string(buffer);
 }
 
-std::string to_string(double value)
+std::string to_string(float value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
-  return string(buffer);
+  return to_string((double)value);
 }
 
 std::string to_string(long double value)
 {
-  char buffer[50];
-  itoa(value, buffer, 10);
-  return string(buffer);
+  return to_string((double)value);
 }
 
-/* [string.conversions]. Only stoi and stof were modelled, and both ignored
- * `pos`, which must receive the index of the first unconverted character.
- *
- * The standard has these throw invalid_argument when no conversion happens;
- * OM code cannot throw a catchable exception (#6338), so the model asserts.
- * Out-of-range values are not diagnosed: the underlying strto* saturate, and
- * adding the check would raise new claims on programs that verify today. */
-#define OM_STOI(fn, type, cfn)                                                 \
+/* [string.conversions]/4: there is nothing to convert, or the type cannot hold
+ * the value. The model of strtod does not say when a value is too large, so
+ * neither do stof, stod and stold. `pos` receives the index of the first
+ * character that is not converted. */
+#define OM_STOI(fn, type, cfn, ctype)                                          \
   inline type fn(const std::string &str, size_t *pos = 0, int base = 10)       \
   {                                                                            \
     const char *c_str = str.c_str();                                           \
     char *endptr;                                                              \
-    type result = static_cast<type>(cfn(c_str, &endptr, base));                \
-    __ESBMC_assert(endptr != c_str, "No digits in input string");              \
+    int saved = errno;                                                         \
+    errno = 0;                                                                 \
+    ctype result = cfn(c_str, &endptr, base);                                  \
+    bool overflow = errno == ERANGE;                                           \
+    errno = saved;                                                             \
+    if (endptr == c_str)                                                       \
+      throw std::invalid_argument();                                           \
+    if (overflow || result != static_cast<type>(result))                       \
+      throw std::out_of_range();                                               \
     if (pos != 0)                                                              \
       *pos = static_cast<size_t>(endptr - c_str);                              \
-    return result;                                                             \
+    return static_cast<type>(result);                                          \
   }
 
 #define OM_STOF(fn, type, cfn)                                                 \
@@ -3195,17 +3345,18 @@ std::string to_string(long double value)
     const char *c_str = str.c_str();                                           \
     char *endptr;                                                              \
     type result = cfn(c_str, &endptr);                                         \
-    __ESBMC_assert(endptr != c_str, "No digits in input string");              \
+    if (endptr == c_str)                                                       \
+      throw std::invalid_argument();                                           \
     if (pos != 0)                                                              \
       *pos = static_cast<size_t>(endptr - c_str);                              \
     return result;                                                             \
   }
 
-OM_STOI(stoi, int, std::strtol)
-OM_STOI(stol, long, std::strtol)
-OM_STOI(stoul, unsigned long, std::strtoul)
-OM_STOI(stoll, long long, std::strtoll)
-OM_STOI(stoull, unsigned long long, std::strtoull)
+OM_STOI(stoi, int, std::strtol, long)
+OM_STOI(stol, long, std::strtol, long)
+OM_STOI(stoul, unsigned long, std::strtoul, unsigned long)
+OM_STOI(stoll, long long, std::strtoll, long long)
+OM_STOI(stoull, unsigned long long, std::strtoull, unsigned long long)
 
 OM_STOF(stof, float, std::strtof)
 OM_STOF(stod, double, std::strtod)

@@ -2741,10 +2741,9 @@ exprt string_handler::build_string_index_result(
   converter_.add_instruction(assign);
 
   // V.3: build the `find_result == -1` not-found check in IREP2.
-  expr2tc fr2;
-  migrate_expr(build_symbol(find_result), fr2);
-  exprt not_found = migrate_expr_back(
-    equality2tc(fr2, from_integer(BigInt(-1), migrate_type(int_type()))));
+  exprt not_found = migrate_expr_back(equality2tc(
+    symbol_expr2tc(find_result),
+    from_integer(BigInt(-1), migrate_type(int_type()))));
   exprt raise = python_exception_utils::make_exception_raise(
     type_handler_, "ValueError", "substring not found", &location);
 

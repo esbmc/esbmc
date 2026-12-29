@@ -1,0 +1,2 @@
+regression/esbmc-cpp/set/set_erase_iterator
+regression/esbmc-cpp/set/set_erase_iterator_fail

@@ -5,6 +5,8 @@
 #include "ios"
 #include "definitions.h"
 #include "cstdio"
+#include "climits"
+#include "cfloat"
 
 // Extraction has no input to read, so it yields an unconstrained value of the
 // target type. Leaving the operand at its prior value proved properties that
@@ -90,6 +92,38 @@ public:
 
   static streamsize _gcount;
 
+  // As the sentry of [istream.sentry]: a stream that is not good fails.
+  bool _ready()
+  {
+    if (!good())
+      setstate(failbit);
+    return good();
+  }
+
+  static const int _any = 256, _space = 257;
+
+  // Store up to n arbitrary characters at s, none of them delim, which can also
+  // be _any (nothing excluded) or _space, and return how many.
+  static streamsize _store(char *s, streamsize n, int delim)
+  {
+    if (n <= 0)
+      return 0;
+    streamsize count = nondet_long();
+    __ESBMC_assume(count >= 0 && count <= n);
+    // The last one first, so that a buffer that is too small is reported at any
+    // unwinding bound.
+    if (count > 0)
+      s[count - 1] = 0;
+    for (streamsize i = 0; i < n && i < count; ++i)
+    {
+      char c = nondet_char();
+      bool space = c == ' ' || (c >= '\t' && c <= '\r');
+      __ESBMC_assume(delim == _space ? !space : c != delim);
+      s[i] = c;
+    }
+    return count;
+  }
+
   istream(const istream &);            // disabled
   istream &operator=(const istream &); // disabled
   unsigned int _filesize; // as in ostream (#7540)
@@ -99,6 +133,45 @@ public:
 
 namespace std
 {
+// Read a number, or fail: because the stream already had, because the input
+// ends, or because it holds something else or a number out of range. As in
+// [facet.num.get.virtuals], val is then unchanged, zero or the nearest limit.
+template <class T>
+inline istream &__extract_number(istream &is, T &val, T input, T least, T most)
+{
+  is._gcount = 0;
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  if (nondet_bool())
+    is.setstate(ios::eofbit);
+  if (nondet_bool())
+  {
+    val = input;
+    return is;
+  }
+  is.setstate(ios::failbit);
+  if (nondet_bool())
+    val = nondet_bool() ? T() : nondet_bool() ? least : most;
+  return is;
+}
+
+// Read a character, or fail and leave val unchanged.
+template <class T>
+inline istream &__extract_character(istream &is, T &val, T input)
+{
+  is._gcount = 0;
+  if (!is.good())
+    is.setstate(ios::failbit);
+  else if (nondet_bool())
+    is.setstate(ios::eofbit | ios::failbit);
+  else
+    val = input;
+  return is;
+}
+
 // As with ostream, the spec says that these functions are explicitly
 // declared and defined, not templated.
 istream &operator>>(istream &is, bool &val)
@@ -108,104 +181,78 @@ istream &operator>>(istream &is, bool &val)
   {
     boolalpha(is);
   }
-  val = nondet_bool();
-  is._gcount = 0;
-  return is;
+  return __extract_number<bool>(is, val, nondet_bool(), false, true);
 }
 istream &operator>>(istream &is, char &val)
 {
-  val = nondet_char();
-  is._gcount = 0;
-  return is;
+  return __extract_character<char>(is, val, nondet_char());
 }
 istream &operator>>(istream &is, signed char &val)
 {
-  val = nondet_schar();
-  is._gcount = 0;
-  return is;
+  return __extract_character<signed char>(is, val, nondet_schar());
 }
 istream &operator>>(istream &is, unsigned char &val)
 {
-  val = nondet_uchar();
-  is._gcount = 0;
-  return is;
+  return __extract_character<unsigned char>(is, val, nondet_uchar());
 }
 istream &operator>>(istream &is, short &val)
 {
-  val = nondet_short();
-  is._gcount = 0;
-  return is;
+  return __extract_number<short>(is, val, nondet_short(), SHRT_MIN, SHRT_MAX);
 }
 istream &operator>>(istream &is, unsigned short &val)
 {
-  val = nondet_ushort();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned short>(
+    is, val, nondet_ushort(), 0, USHRT_MAX);
 }
 istream &operator>>(istream &is, int &val)
 {
-  val = nondet_int();
-  is._gcount = 0;
-  return is;
+  return __extract_number<int>(is, val, nondet_int(), INT_MIN, INT_MAX);
 }
 istream &operator>>(istream &is, unsigned int &val)
 {
-  val = nondet_uint();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned int>(is, val, nondet_uint(), 0, UINT_MAX);
 }
 #if defined(__clang__) || __WORDSIZE == 64
 istream &operator>>(istream &is, long &val)
 {
-  val = nondet_long();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long>(is, val, nondet_long(), LONG_MIN, LONG_MAX);
 }
 istream &operator>>(istream &is, unsigned long &val)
 {
-  val = nondet_ulong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned long>(is, val, nondet_ulong(), 0, ULONG_MAX);
 }
 #endif
 #if __cplusplus >= 201103L
 istream &operator>>(istream &is, long long &val)
 {
-  val = nondet_llong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long long>(
+    is, val, nondet_llong(), LLONG_MIN, LLONG_MAX);
 }
 istream &operator>>(istream &is, unsigned long long &val)
 {
-  val = nondet_ullong();
-  is._gcount = 0;
-  return is;
+  return __extract_number<unsigned long long>(
+    is, val, nondet_ullong(), 0, ULLONG_MAX);
 }
 #endif
 istream &operator>>(istream &is, float &val)
 {
-  val = nondet_float();
-  is._gcount = 0;
-  return is;
+  return __extract_number<float>(is, val, nondet_float(), -FLT_MAX, FLT_MAX);
 }
 istream &operator>>(istream &is, double &val)
 {
-  val = nondet_double();
-  is._gcount = 0;
-  return is;
+  return __extract_number<double>(is, val, nondet_double(), -DBL_MAX, DBL_MAX);
 }
 #if defined(__clang__)
 istream &operator>>(istream &is, long double &val)
 {
-  val = nondet_ldouble();
-  is._gcount = 0;
-  return is;
+  return __extract_number<long double>(
+    is, val, nondet_ldouble(), -LDBL_MAX, LDBL_MAX);
 }
 #endif
 istream &operator>>(istream &is, void *&val)
 {
-  is._gcount = 0;
-  return is;
+  void *input = reinterpret_cast<void *>(nondet_ulong());
+  return __extract_number<void *>(is, val, input, 0, 0);
 }
 
 // Delightful special cases.
@@ -222,11 +269,37 @@ istream &operator>>(istream &is, ios_base &(*pf)(ios_base &))
 
 // These are also defined to be non-member functions by the spec.
 
-istream &operator>>(istream &is, char *s)
+// Store a word of fewer than n characters at s.
+inline istream &__extract_word(istream &is, char *s, streamsize n)
 {
-  is._gcount = 0;
+  if (!is._ready())
+    return is;
+  is.width(0);
+  streamsize count = istream::_store(s, n - 1, istream::_space);
+  // At the end of the input the sentry fails, and s is not changed.
+  if (count > 0 || nondet_bool())
+    s[count] = 0;
+  if (count == 0)
+    is.setstate(ios::failbit);
   return is;
 }
+
+#if __cplusplus > 201703L
+template <size_t _Np>
+istream &operator>>(istream &is, char (&s)[_Np])
+{
+  streamsize size = _Np;
+  return __extract_word(
+    is, s, is.width() > 0 && is.width() < size ? is.width() : size);
+}
+#else
+// Without a width(), a word that is too long for the buffer is not reported.
+istream &operator>>(istream &is, char *s)
+{
+  streamsize size = __ESBMC_get_object_size(s) - __ESBMC_POINTER_OFFSET(s);
+  return __extract_word(is, s, is.width() > 0 ? is.width() : size);
+}
+#endif
 #if 0
   // platform-dependant difference right now.
   istream& operator>> (istream& is, signed char *s)
@@ -237,53 +310,78 @@ istream &operator>>(istream &is, char *s)
 
 istream &operator>>(istream &is, const smanip &val)
 {
-  is._gcount = 0;
+  // The others do not change what this model reads.
+  if (val._kind == smanip::_setw)
+    is.width(val._arg);
   return is;
 }
 
 int istream::get()
 {
-  _gcount = 1;
-  if (nondet_bool())
-  {
-    return (int)nondet_char();
-  }
-  else
-    return EOF;
+  int c = peek();
+  _gcount = c == EOF ? 0 : 1;
+  if (c == EOF)
+    setstate(failbit);
+  return c;
 }
 
-//istream& get(char str[], int n)
+istream &istream::get(char &c)
+{
+  int next = get();
+  if (next != EOF)
+    c = next;
+  return *this;
+}
+
 istream &istream::get(char *s, streamsize n)
 {
-#if 0
-    char *out[nondet_uint() % n];
-    str = out;
-#endif
-  _gcount = n;
+  return get(s, n, '\n');
+}
+
+// Leaves delim in the stream.
+istream &istream::get(char *s, streamsize n, char delim)
+{
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n - 1, delim) : 0;
+  if (n > 0)
+    s[_gcount] = 0;
+  if (!ready)
+    return *this;
+  if (_gcount < n - 1 && nondet_bool())
+    setstate(eofbit);
+  if (_gcount == 0)
+    setstate(failbit);
   return *this;
 }
 
 istream &istream::getline(char *s, streamsize n)
 {
-  _gcount = n;
-  return *this;
+  return getline(s, n, '\n');
 }
+
 istream &istream::getline(char *s, streamsize n, char delim)
 {
-  _gcount = n;
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n - 1, delim) : 0;
+  if (n > 0)
+    s[_gcount] = 0;
+  if (!ready)
+    return *this;
+  if (n > 0 && nondet_bool())
+    ++_gcount; // delim, which is extracted but not stored
+  else if (_gcount < n - 1 || nondet_bool())
+    setstate(_gcount == 0 ? eofbit | failbit : eofbit);
+  else
+    setstate(failbit); // n - 1 characters without delim
   return *this;
 }
 
 istream &istream::read(char *s, streamsize n)
 {
-#if 0
-    char *out[nondet_uint() % size];
-    str = out;
-#endif
-  //    	size_t slen = strlen(s);
-  _gcount = n;
-  //	if(slen<=n) _gcount = slen;
-  //	else _gcount = n;
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n, _any) : 0;
+  if (ready && _gcount < n)
+    setstate(eofbit | failbit);
   return *this;
 }
 
@@ -299,19 +397,18 @@ streamsize istream::gcount() const
 
 int istream::peek()
 {
-  _gcount = 1;
-  return nondet_uint();
+  _gcount = 0;
+  // The next character as an unsigned char, or EOF.
+  if (good() && nondet_bool())
+    return nondet_uchar();
+  // [istream.sentry]: a stream that is not good fails.
+  setstate(good() ? eofbit : failbit);
+  return EOF;
 }
 
 streamsize istream::readsome(char *s, streamsize n)
 {
-#if 0
-    size_t len = strlen(s);
-    if(n<=len) _gcount = n;
-    else _gcount = len;
-#else
-  _gcount = n;
-#endif
+  _gcount = _ready() ? _store(s, n, _any) : 0;
   return _gcount;
 }
 

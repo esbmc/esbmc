@@ -12666,10 +12666,8 @@ exprt python_converter::get_block(
         // Replace test with: size != 0 (non-empty dict is truthy)
         // V.3: build `$dict_size$ != 0` in IREP2, back-migrating once
         // (mirrors the list/string truthiness paths above).
-        expr2tc size2;
-        migrate_expr(symbol_expr(size_result), size2);
-        exprt is_not_empty = migrate_expr_back(
-          notequal2tc(size2, gen_zero(migrate_type(size_type()))));
+        exprt is_not_empty = migrate_expr_back(notequal2tc(
+          symbol_expr2tc(size_result), gen_zero(migrate_type(size_type()))));
         is_not_empty.location() = location;
         test = is_not_empty;
       }

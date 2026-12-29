@@ -356,9 +356,9 @@ bitfield}`), `symex_goto`, `symex_function_call*`,
 
 **C7. `symex_target_equationt`** — the SSA step list, `convert` (incl. the
 `vacuity_mode` encoding), `clear_assertions`, `push_ctx`/`pop_ctx`,
-`reconstruct_symbolic_expression`/`replace_rec`, `check_for_duplicate_assigns`,
-`clone`. **C7′. `runtime_encoded_equationt`** — incremental variant with
-`scoped_end_points`, `cvt_progress`, `ask_solver_question`.
+`check_for_duplicate_assigns`, `clone`. **C7′. `runtime_encoded_equationt`** —
+incremental variant with `scoped_end_points`, `cvt_progress`,
+`ask_solver_question`.
 
 **C8. Slicers** (`slice.{h,cpp}`) — `symex_slicet` (reverse taint + per-index
 array-store elision), `simple_slice`, `claim_slicer`.

@@ -1784,7 +1784,8 @@ class CoreVisitorsMixin:
         split = self._split_linspace_retstep(node)
         if split is not None:
             return [self.visit(statement) for statement in split]
-        bound = self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
+        bound = (self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
+                 or self._bind_value_before_index(node))
         if bound is None:
             return None
         statements = []
@@ -1826,6 +1827,27 @@ class CoreVisitorsMixin:
         bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value.value)
         ast.copy_location(bind, node)
         node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    def _may_have_effect(self, node):
+        """Whether @p node calls anything but a builtin that only reads."""
+        return any(
+            isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in
+                                             self._PURE_LIST_CONSUMERS - {"next", "print"})
+            for n in ast.walk(node))
+
+    def _bind_value_before_index(self, node):
+        """Split `d[f()] = g()` into `t = g()` and `d[f()] = t`, the order CPython
+        runs it in (#13732)."""
+        if not (any(
+                isinstance(target, ast.Subscript) and self._may_have_effect(target)
+                for target in node.targets) and self._may_have_effect(node.value)):
+            return None
+        name = f"ESBMC_value_{self._next_unpack_tmp_id()}"
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=node.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node.value)
         ast.fix_missing_locations(bind)
         return bind
 

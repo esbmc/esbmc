@@ -58,8 +58,6 @@ Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Not covered
 - The first insert into an empty container. `bucket_count()` is 1 in the model, so
   it cannot rehash, but the standard lets a new container start with none.
 - A copy takes over the bucket count, which the standard does not promise.
-- `bucket_count()` stays 1 after a `reserve`; #14062 changes that, and edits
-  the same lines of `rehash`.
 - An iterator into a container that is then assigned to or swapped, and an erased
   slot that a later `insert` reuses.
 
