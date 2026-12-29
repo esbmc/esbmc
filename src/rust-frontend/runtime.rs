@@ -1204,6 +1204,16 @@ pub mod format {
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
     }
+    /// The end of a `print!`, whose output is not modelled.
+    #[inline]
+    pub fn printed(_: Vec<u8>, result: fmt::Result) {
+        if result.is_err() {
+            panic!(
+                "a formatting trait implementation returned an error when the underlying \
+                 stream did not"
+            );
+        }
+    }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
     #[allow(unsafe_code)]
@@ -1219,28 +1229,81 @@ pub mod format {
 
 /// `std::collections::HashMap`, to which the driver redirects std's types and
 /// methods by name. Type parameters are matched by name too. Entries are found
-/// by `==` alone, so the driver admits only keys whose `Hash` agrees with it.
-///
-/// If the crate has `unsafe` code or raw pointers, it could observe that the table
-/// moves its entries when it grows, or stores one where another was removed. The
-/// driver then takes `moving_collections`, where each entry has a box of its own.
-/// Its nodes do not move, so that symex knows their number. That box makes Z3 much
-/// slower, so the other crates do not have it.
+/// by `==` alone, so the driver admits only keys whose `Hash` agrees with it, and
+/// only hashers that give equal keys the same hash.
 pub mod collections {
-    type Place<K, V> = Slot<K, V>;
-    fn place<K, V>(slot: Slot<K, V>) -> Place<K, V> {
-        slot
-    }
-    const ENTRIES_MOVE: bool = false;
+    use crate::tables::{fixed::*, random::*};
     include!("collections.rs");
 }
 pub mod moving_collections {
-    type Place<K, V> = Box<Slot<K, V>>;
-    fn place<K, V>(slot: Slot<K, V>) -> Place<K, V> {
-        Box::new(slot)
-    }
-    const ENTRIES_MOVE: bool = true;
+    use crate::tables::{moving::*, random::*};
     include!("collections.rs");
+}
+pub mod hashed_collections {
+    use crate::tables::{fixed::*, hashed::*};
+    include!("collections.rs");
+}
+pub mod moving_hashed_collections {
+    use crate::tables::{hashed::*, moving::*};
+    include!("collections.rs");
+}
+/// How the modules above differ.
+mod tables {
+    pub mod fixed {
+        pub type Place<T> = T;
+        pub fn place<T>(slot: T) -> Place<T> {
+            slot
+        }
+        pub const ENTRIES_MOVE: bool = false;
+    }
+    /// If the crate has `unsafe` code or raw pointers, it could observe that the table
+    /// moves its entries when it grows, or stores one where another was removed. Here
+    /// each entry has a box of its own. Its nodes do not move, so that symex knows
+    /// their number. That box makes Z3 much slower, so the other crates do not have it.
+    pub mod moving {
+        pub type Place<T> = Box<T>;
+        pub fn place<T>(slot: T) -> Place<T> {
+            Box::new(slot)
+        }
+        pub const ENTRIES_MOVE: bool = true;
+    }
+    /// For crates whose maps all have std's `RandomState`.
+    pub mod random {
+        pub type Order = Vec<usize>;
+        pub type State<S> = std::marker::PhantomData<S>;
+        // Not functions, as each call makes Z3 slower.
+        macro_rules! stored {
+            ($order:expr) => {
+                $order
+            };
+        }
+        macro_rules! state {
+            () => {
+                PhantomData
+            };
+        }
+        pub(crate) use {state, stored};
+        pub const HASHES: bool = false;
+    }
+    /// For crates that name another hasher, which runs wherever std's map runs it, as
+    /// it may panic. A map is as large as std's for each hasher, which leaves only a
+    /// pointer for its order.
+    pub mod hashed {
+        pub type Order = Box<Vec<usize>>;
+        pub type State<S> = std::mem::MaybeUninit<S>;
+        macro_rules! stored {
+            ($order:expr) => {
+                Box::new($order)
+            };
+        }
+        macro_rules! state {
+            () => {
+                State::uninit()
+            };
+        }
+        pub(crate) use {state, stored};
+        pub const HASHES: bool = true;
+    }
 }
 
 #[allow(unsafe_code)]
