@@ -423,6 +423,229 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/***************************** Thread attributes ******************************/
+
+/* What a pthread_attr_t holds. A program preprocessed elsewhere brings its own
+ * pthread_attr_t, so nothing but its size is assumed: 56 bytes, or 36 where a
+ * long has 32 bits. The members are stored one by one, since 36 bytes are not a
+ * multiple of the size of this struct. */
+struct __ESBMC_thread_attr
+{
+  void *stack_end;
+  size_t stack_size;
+  size_t guard_size;
+  int priority;
+  unsigned char detach_state;
+  unsigned char inherit_sched;
+  unsigned char scope;
+  unsigned char policy;
+};
+
+#define __ESBMC_attr(a) ((struct __ESBMC_thread_attr *)(a))
+
+/* The values of Linux, for the checks below. */
+enum
+{
+  __ESBMC_STACK_MIN = 16384, // PTHREAD_STACK_MIN
+  __ESBMC_SCHED_OTHER = 0,
+  __ESBMC_SCHED_FIFO = 1,
+  __ESBMC_SCHED_RR = 2,
+  __ESBMC_PRIORITY_MIN = 1, // of SCHED_FIFO and SCHED_RR
+  __ESBMC_PRIORITY_MAX = 99
+};
+
+int pthread_attr_init(pthread_attr_t *attr)
+{
+__ESBMC_HIDE:;
+  struct __ESBMC_thread_attr *a = __ESBMC_attr(attr);
+  a->stack_end = NULL;
+  // The default sizes depend on the system.
+  size_t stack_size = nondet_ulong();
+  __ESBMC_assume(stack_size >= __ESBMC_STACK_MIN);
+  a->stack_size = stack_size;
+  a->guard_size = nondet_ulong();
+  a->priority = 0;
+  a->detach_state = PTHREAD_CREATE_JOINABLE;
+  a->inherit_sched = PTHREAD_INHERIT_SCHED;
+  a->scope = PTHREAD_SCOPE_SYSTEM;
+  a->policy = __ESBMC_SCHED_OTHER;
+  return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_attr_setdetachstate(pthread_attr_t *attr, int state)
+{
+__ESBMC_HIDE:;
+  if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED)
+    return EINVAL;
+  __ESBMC_attr(attr)->detach_state = state;
+  return 0;
+}
+
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *state)
+{
+__ESBMC_HIDE:;
+  *state = __ESBMC_attr(attr)->detach_state;
+  return 0;
+}
+
+int pthread_attr_setguardsize(pthread_attr_t *attr, size_t size)
+{
+__ESBMC_HIDE:;
+  __ESBMC_attr(attr)->guard_size = size;
+  return 0;
+}
+
+int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
+{
+__ESBMC_HIDE:;
+  *size = __ESBMC_attr(attr)->guard_size;
+  return 0;
+}
+
+int pthread_attr_setinheritsched(pthread_attr_t *attr, int inherit)
+{
+__ESBMC_HIDE:;
+  if (inherit != PTHREAD_INHERIT_SCHED && inherit != PTHREAD_EXPLICIT_SCHED)
+    return EINVAL;
+  __ESBMC_attr(attr)->inherit_sched = inherit;
+  return 0;
+}
+
+int pthread_attr_getinheritsched(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict inherit)
+{
+__ESBMC_HIDE:;
+  *inherit = __ESBMC_attr(attr)->inherit_sched;
+  return 0;
+}
+
+int pthread_attr_setschedpolicy(pthread_attr_t *attr, int policy)
+{
+__ESBMC_HIDE:;
+  if (
+    policy != __ESBMC_SCHED_OTHER && policy != __ESBMC_SCHED_FIFO &&
+    policy != __ESBMC_SCHED_RR)
+    return EINVAL;
+  __ESBMC_attr(attr)->policy = policy;
+  return 0;
+}
+
+int pthread_attr_getschedpolicy(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict policy)
+{
+__ESBMC_HIDE:;
+  *policy = __ESBMC_attr(attr)->policy;
+  return 0;
+}
+
+/* The priority is the only member of a sched_param, but its name differs
+ * between versions of glibc. */
+int pthread_attr_setschedparam(
+  pthread_attr_t *__restrict attr,
+  const struct sched_param *__restrict param)
+{
+__ESBMC_HIDE:;
+  int priority = *(const int *)param;
+  _Bool other = __ESBMC_attr(attr)->policy == __ESBMC_SCHED_OTHER;
+  if (
+    priority < (other ? 0 : __ESBMC_PRIORITY_MIN) ||
+    priority > (other ? 0 : __ESBMC_PRIORITY_MAX))
+    return EINVAL;
+  __ESBMC_attr(attr)->priority = priority;
+  return 0;
+}
+
+int pthread_attr_getschedparam(
+  const pthread_attr_t *__restrict attr,
+  struct sched_param *__restrict param)
+{
+__ESBMC_HIDE:;
+  *(int *)param = __ESBMC_attr(attr)->priority;
+  return 0;
+}
+
+int pthread_attr_setscope(pthread_attr_t *attr, int scope)
+{
+__ESBMC_HIDE:;
+  // Linux knows no other scope.
+  if (scope == PTHREAD_SCOPE_PROCESS)
+    return ENOTSUP;
+  return scope == PTHREAD_SCOPE_SYSTEM ? 0 : EINVAL;
+}
+
+int pthread_attr_getscope(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict scope)
+{
+__ESBMC_HIDE:;
+  *scope = __ESBMC_attr(attr)->scope;
+  return 0;
+}
+
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size < __ESBMC_STACK_MIN)
+    return EINVAL;
+  __ESBMC_attr(attr)->stack_size = size;
+  return 0;
+}
+
+int pthread_attr_getstacksize(
+  const pthread_attr_t *__restrict attr,
+  size_t *__restrict size)
+{
+__ESBMC_HIDE:;
+  *size = __ESBMC_attr(attr)->stack_size;
+  return 0;
+}
+
+int pthread_attr_setstackaddr(pthread_attr_t *attr, void *end)
+{
+__ESBMC_HIDE:;
+  __ESBMC_attr(attr)->stack_end = end;
+  return 0;
+}
+
+int pthread_attr_getstackaddr(
+  const pthread_attr_t *__restrict attr,
+  void **__restrict end)
+{
+__ESBMC_HIDE:;
+  *end = __ESBMC_attr(attr)->stack_end;
+  return 0;
+}
+
+int pthread_attr_setstack(pthread_attr_t *attr, void *start, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size < __ESBMC_STACK_MIN)
+    return EINVAL;
+  __ESBMC_attr(attr)->stack_size = size;
+  __ESBMC_attr(attr)->stack_end = (char *)start + size;
+  return 0;
+}
+
+int pthread_attr_getstack(
+  const pthread_attr_t *__restrict attr,
+  void **__restrict start,
+  size_t *__restrict size)
+{
+__ESBMC_HIDE:;
+  char *end = __ESBMC_attr(attr)->stack_end;
+  *size = __ESBMC_attr(attr)->stack_size;
+  *start = end ? end - *size : NULL;
+  return 0;
+}
+
 /************************* Mutex manipulation routines ************************/
 
 /* Set once a program asks for a mutex kind that has to know who the owner is.

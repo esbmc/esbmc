@@ -40,8 +40,10 @@ typedef int32_t __clockid_t;
 
 typedef unsigned long int pthread_t;
 
+/* The size of glibc's, which library/pthread_lib.c relies on. */
 typedef union pthread_attr_t
 {
+  char __size[sizeof(long int) == 8 ? 56 : 36];
   long int __align;
 } pthread_attr_t;
 
@@ -401,7 +403,6 @@ extern int pthread_attr_getstacksize (__const pthread_attr_t *__restrict
 extern int pthread_attr_setstacksize (pthread_attr_t *__attr,
 				      size_t __stacksize);
 
-#ifdef __USE_XOPEN2K
 /* Return the previously set address for the stack.  */
 extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
 				  void **__restrict __stackaddr,
@@ -412,7 +413,6 @@ extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
    address will make the implementation on some architectures impossible.  */
 extern int pthread_attr_setstack (pthread_attr_t *__attr, void *__stackaddr,
 				  size_t __stacksize);
-#endif
 
 /* Functions for scheduling control.  */
 

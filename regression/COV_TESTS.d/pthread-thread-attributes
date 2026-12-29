@@ -1,0 +1,4 @@
+regression/esbmc-unix/pthread_attr
+regression/esbmc-unix/pthread_attr_fail
+regression/esbmc-unix/pthread_attr_own_type
+regression/esbmc-unix/pthread_attr_own_type_small
