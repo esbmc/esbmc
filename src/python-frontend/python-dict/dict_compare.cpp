@@ -33,7 +33,7 @@ exprt python_dict_handler::compare(
   result_decl.location() = location;
   converter_.add_instruction(result_decl);
 
-  // The type_ids of int, float and bool, so that __ESBMC_dict_eq compares
+  // The type_ids of int, float, bool and list, so that __ESBMC_dict_eq compares
   // values of those types by value (Python's `1 == 1.0 == True`) instead of
   // rejecting them on a type_id or byte mismatch.
   code_function_callt dict_eq_call;
@@ -46,7 +46,8 @@ exprt python_dict_handler::compare(
     rhs_values,
     type_handler_.tagged_scalar_type_id(long_long_int_type()),
     type_handler_.tagged_scalar_type_id(double_type()),
-    type_handler_.tagged_scalar_type_id(bool_type())};
+    type_handler_.tagged_scalar_type_id(bool_type()),
+    type_handler_.tagged_scalar_type_id(list_type)};
   dict_eq_call.type() = bool_type();
   dict_eq_call.location() = location;
   converter_.add_instruction(dict_eq_call);

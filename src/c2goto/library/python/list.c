@@ -2174,7 +2174,8 @@ bool __ESBMC_dict_eq(
   const PyListObject *rhs_values,
   size_t int_type_id,
   size_t float_type_id,
-  size_t bool_type_id)
+  size_t bool_type_id,
+  size_t list_type_id)
 {
   if (!lhs_keys || !lhs_values || !rhs_keys || !rhs_values)
     return false;
@@ -2205,8 +2206,6 @@ bool __ESBMC_dict_eq(
     const PyObject *rhs_value = &rhs_values->items[rhs_idx];
 
     // None values are stored as (value=NULL, size=0).
-    // Treat them separately from the size==0 list-pointer path below,
-    // which would otherwise dereference NULL.
     const bool lhs_is_none = (lhs_value->value == NULL && lhs_value->size == 0);
     const bool rhs_is_none = (rhs_value->value == NULL && rhs_value->size == 0);
     if (lhs_is_none || rhs_is_none)
@@ -2214,19 +2213,17 @@ bool __ESBMC_dict_eq(
       if (lhs_is_none != rhs_is_none)
         return false;
     }
-    // setdefault list (size==0, raw PyListObject*) vs literal list (size>0,
-    // pointer-to-PyListObject*): normalise both sides and use list_eq.
-    // Restricted to asymmetric size to leave symmetric size==0 payloads
-    // (e.g. nested dict pointers) on the byte-compare path.
-    else if ((lhs_value->size == 0) != (rhs_value->size == 0))
+    // A list value is a pointer to its list, which differs between equal lists.
+    else if (
+      lhs_value->type_id == list_type_id && rhs_value->type_id == list_type_id)
     {
-      const PyListObject *lhs_list =
-        (lhs_value->size == 0) ? (const PyListObject *)lhs_value->value
-                               : *(const PyListObject **)lhs_value->value;
-      const PyListObject *rhs_list =
-        (rhs_value->size == 0) ? (const PyListObject *)rhs_value->value
-                               : *(const PyListObject **)rhs_value->value;
-      if (!__ESBMC_list_eq(lhs_list, rhs_list, 0, 0, 0, 0))
+      if (!__ESBMC_list_eq(
+            *(const PyListObject **)lhs_value->value,
+            *(const PyListObject **)rhs_value->value,
+            list_type_id,
+            0,
+            float_type_id,
+            0))
         return false;
     }
     else if (
