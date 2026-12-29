@@ -6,3 +6,6 @@ regression/esbmc-cpp/cpp/tuple_257_elements
 regression/esbmc-cpp/cpp/tuple_257_elements_fail
 regression/esbmc-cpp/cpp/tuple_compare_cxx11
 regression/esbmc-cpp/cpp/tuple_compare_cxx11_fail
+regression/esbmc-cpp20/cpp/tuple_three_way
+regression/esbmc-cpp20/cpp/tuple_three_way_fail
+regression/esbmc-cpp/cpp/tuple_compare_lengths_cxx11_fail
