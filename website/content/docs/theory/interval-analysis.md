@@ -47,12 +47,26 @@ it:
 - `--interval-analysis-extrapolate` / `--interval-analysis-narrowing`: widening
   and narrowing to make fixpoint computation over loops terminate and then
   recover precision; `--interval-analysis-extrapolate-limit N` (default 3) sets
-  how many times a loop head may change before it is widened
+  how many times a loop head may change before it is widened, and
+  `--interval-analysis-extrapolate-return-limit N` (default 10000) does the same
+  for the point where a call returns. Without
+  `--interval-analysis-extrapolate` nothing is widened, so with
+  `--interval-analysis-arithmetic` the analysis may not terminate
 - `--interval-analysis-assume-asserts`: after an assertion that symbolic
   execution checks, narrow the state to the assertion's condition
 - `--interval-analysis-eval-assumptions`, `--interval-analysis-no-contract` and
   `--interval-analysis-ibex-contractor`: control how assumptions, guards and
   contractors refine the abstract states
+
+Under `--k-induction` the inductive step assumes the bounds this analysis
+derives. `--check-interval-bounds` makes ESBMC prove them first: each bound
+at a loop head must hold where the loop is entered and be preserved by one
+iteration, each other bound must hold where it is assumed, and a bound without
+such a proof is dropped. A bound that rests on one of the program's assertions
+is dropped too, since that assertion is not proved yet. ESBMC then also stops
+folding expressions to their intervals. The price is one more solver query, and
+one for each bound dropped
+([#13765](https://github.com/esbmc/esbmc/issues/13765)).
 
 Use `--interval-analysis-dump` (or `--interval-analysis-csv-dump`) to print the
 intervals the analysis inferred, which is useful for understanding why a path
