@@ -14,6 +14,7 @@ using ::strtod;
 using ::strtof;
 using ::strtold;
 
+using ::_Exit;
 using ::abort;
 using ::abs;
 using ::atexit;
@@ -73,6 +74,10 @@ using ::ldiv_t;
 using ::lldiv_t;
 using ::size_t;
 
+#if __cplusplus >= 201103L
+using ::at_quick_exit;
+using ::quick_exit;
+#endif
 #if __cplusplus >= 201703L
 using ::aligned_alloc;
 #endif

@@ -92,6 +92,29 @@ __ESBMC_HIDE:;
   __ESBMC_memory_leak_checks();
   __ESBMC_assume(0);
 }
+
+static __ESBMC_atexit_key
+  __attribute__((annotate("__ESBMC_inf_size"))) __ESBMC_at_quick_exit_key[1];
+static size_t __ESBMC_at_quick_exit_count = 0;
+
+int at_quick_exit(void (*func)(void))
+{
+__ESBMC_HIDE:;
+  __ESBMC_at_quick_exit_key[__ESBMC_at_quick_exit_count++].atexit_func = func;
+  return 0;
+}
+
+/* C11 7.22.4.7: runs the at_quick_exit handlers only, in reverse order. */
+void quick_exit(int status)
+{
+__ESBMC_HIDE:;
+  while (__ESBMC_at_quick_exit_count > 0)
+  {
+    __ESBMC_at_quick_exit_count--;
+    __ESBMC_at_quick_exit_key[__ESBMC_at_quick_exit_count].atexit_func();
+  }
+  _Exit(status);
+}
 #pragma clang diagnostic pop
 
 void *__memset_impl(void *s, int c, size_t n);
