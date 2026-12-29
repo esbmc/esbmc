@@ -435,6 +435,36 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
   return to_symbol2t(obj).thename;
 }
 
+/// An object passed by value belongs to the function that \p code calls. It
+/// destroys its parameter, which it may have moved out of, so the original
+/// must not be destroyed as well. A function without a body destroys nothing.
+void goto_convertt::transfer_arguments(const expr2tc &code)
+{
+  const code_function_call2t &call = to_code_function_call2t(code);
+  if (is_symbol2t(call.function))
+  {
+    const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
+    if (!callee || callee->get_value().is_nil())
+      return;
+  }
+
+  // Leave out what an ellipsis takes, as that is no parameter.
+  std::size_t left = is_code_type(call.function->type)
+                       ? to_code_type(call.function->type).arguments.size()
+                       : 0;
+  for (const expr2tc &argument : call.operands)
+  {
+    if (left-- == 0)
+      return;
+    if (!is_nil_expr(argument) && is_symbol2t(argument))
+      for (codet &entry : targets.destructor_stack)
+        if (
+          is_destructor_entry(entry) &&
+          destructor_entry_symbol(entry) == to_symbol2t(argument).thename)
+          entry = code_skipt();
+  }
+}
+
 /// Attach to \p call the cleanup an exception leaving it runs: the automatic
 /// objects constructed since the nearest enclosing try, newest first
 /// ([except.ctor]/1), as convert_throw unwinds for a throw in this function.
@@ -442,6 +472,7 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
 /// constructor call builds is left out: it was never constructed.
 void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
 {
+  transfer_arguments(call.code);
   const destructor_stackt &stack = targets.destructor_stack;
   const irep_idt constructed = constructed_symbol(call.code, ns);
   irept unwind;
@@ -452,6 +483,8 @@ void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
     if (!constructed.empty() && destructor_entry_symbol(entry) == constructed)
       continue;
     const irep_idt &statement = entry.get_statement();
+    if (statement == "skip")
+      continue;
     if (statement != "dead" && statement != "function_call")
       return;
     has_destructor |= runs_at_exit(entry);
@@ -3087,6 +3120,10 @@ void goto_convertt::unwind_destructor_stack(
 
     // pop now to avoid doing this again
     destructor_stack.pop_back();
+
+    // the function that got this object has destroyed it
+    if (d_code.get_statement() == "skip")
+      continue;
 
     convert(d_code, dest);
   }
