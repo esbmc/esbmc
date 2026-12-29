@@ -4918,7 +4918,8 @@ No verdict changes on the 517 existing crates of Ch1, 2, 6, 10, 16, 17 and 18 th
 
 **Z3 time.** Z3 needs over 200 s for the fixture `format_debug_hash_map_order_pass` with the fold, and 40 s without it. Its formula
 is smaller with the fold (324 claims left, not 364), and Z3's random seeds 1 to 5 take 17 to 42 s, against 30 to 84 s on master, so
-only the default seed is unlucky. The fixture sets seed 1.
+only the default seed is unlucky there. CI has Z3 4.8.12, where seed 1 takes 127 and 139 s of CPU, over the 120 s limit, seed 2
+24 s and the default 36 s. The fixture sets seed 2, which takes 33 s on 4.13.3.
 
 **All crates on master.** The 3554 crates of `ch*_harnesses.py`, Bitwuzla, 6 s, 4 jobs beside a build, so the time limit hides some
 verdicts of the entries above: 2890 (81.3%) the expected verdict, 0 wrong, 547 (15.4%) none, 117 (3.3%) rejected. The rejections by
