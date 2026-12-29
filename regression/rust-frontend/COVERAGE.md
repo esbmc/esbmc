@@ -48,6 +48,7 @@ limitations.
 | `hint::select_unpredictable` and the intrinsic of that name on scalars and thin raw pointers (core's `binary_search`, `binary_search_by`, `partition_point` on slices) | `if2t` on the condition, assigned to the result | supported (esbmc#12542) | `select_unpredictable_*`, `binary_search_*` | the unselected value has no drop glue; other types stay rejected |
 | thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects", accepted when either operand is null), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*`, `null_ptr_pass` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
 | `==` and `!=` of thin raw pointers into two different objects, in the crate, `ptr::eq`, `ptr::addr_eq`, `ptr_eq` of `Rc`, `Arc` and their `Weak`s, `NonNull` | the assertion of the row above also accepts two pointers that are each `valid_object2t` with `pointer_offset2t` below the object's entry in the global array `__ESBMC_rust_extent`, indexed by `pointer_object2t`. The entry is the size of the object, assigned where the crate borrows a local or a static and where the heap allocates; 0 otherwise | supported (this PR) | `ptr_eq_*`, `ptr_order_objects_fail` | bytes of two live objects have different addresses in any layout. Whatever Rust leaves open still fails the assertion: one past the end, constants, zero-sized objects, types whose layout is not rustc's, ended or freed objects, a local moved out of and not borrowed again, locals of core's bodies, `<` and its like. `StorageLive` and `StorageDead` are lowered without `unsafe` too when a program has such a comparison. The result is `same_object2t` or a null operand, and equal addresses, so that symex folds it for two objects it knows |
+| `Cell::swap` of any two cells (esbmc#14080) | in core's body, the comparison of the two references is `Op::SameAddress` without the assertion of the rows above: `same_object2t` and equal addresses. The overlap check after it compares the addresses as integers | supported (this PR) | `github_14080_*`, `cell_swap_*` | two live cells in different objects have different addresses, unless they are zero-sized, and then the swap does nothing whichever way they compare. A dangling reference fails where the crate makes it (`cell_swap_dangling_fail`), overlapping cells at core's panic (`cell_swap_overlap_fail`) |
 | `==` of pointers to two nodes of a `BTreeMap` or `BTreeSet`, with which `range` and `range_mut` find the end (esbmc#13657) | as in the row above, but each pointer must be `valid_object2t` with `pointer_offset2t` 0; `__ESBMC_rust_extent` is not used | supported (this PR) | `github_13657_*`, `btree_map_range_*` | such a pointer is to the start of a node on the heap, which is not zero-sized in any layout, so keys and values whose layout is not rustc's are accepted too |
 | `==` and `!=` of raw pointers and `NonNull`s that std compares for the crate: the elements of a `Vec`, array, slice, `VecDeque`, `LinkedList` or `BTreeMap` in `==`, `contains`, `starts_with`, `dedup` or `Iterator::eq` (esbmc#13705) | as in the row for two different objects: every `eq` of std has its assertion, whoever calls it (`ne` of pointers calls `eq`) | supported (this PR) | `github_13705_*`, `pointer_elements_*` | std compares the ends of a range with the operator in another function, whose assertion stays that of pointers into one object. `<` and its like on such elements still need one object |
 | raw pointer constants other than null and the address of a mutable static (`16 as *const u8`), wide raw pointer comparisons (`*const [T]`), other `unsafe` operations | none | rejected | `unsupported_raw_pointer_constant`, `unsupported_raw_slice_pointer_compare` | `unsupported_unsafe_*` for the unsafe operations; `unsupported Rust raw pointer operation` / `constant`: a wide comparison also compares the metadata |
@@ -7683,3 +7684,32 @@ of the Kani suite. No irep2 extension, no FFI change, no C++ change and no share
 - Limitations: those in the matrix row. `CharSearcher` keeps the `char`'s UTF-8 bytes in an array that symex does not fold, so `find` and
   `match_indices` with a `char` return a symbolic index even for constant text; that is why `replace` needs `--incremental-bmc` there.
 - Next run: a constant index from a `char` search of constant text, `Cow` (its type is rejected), or a `&String` as a pattern.
+
+## `Cell::swap` increment (esbmc#14080)
+
+A false alarm on safe code, so taken before new constructs; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension,
+no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 10): those in the matrix row.
+- A false proof found in review, before merging: a `#![no_std]` crate's own `std::cell::Cell::swap` passed for core's
+  (`cell_swap_user_type_fail`).
+- GOTO (`github_14080_pass`, `Cell::<u8>::swap`): `ASSIGN _3=(SAME-OBJECT(_4, _5) || _4 == 0 || _5 == 0) && (unsigned long int)_4 ==
+  (unsigned long int)_5`, `IF _3 == 0 THEN GOTO 1`; then `ASSIGN diff=other - self` or `self - other`, `ASSIGN _6=diff >= 1`,
+  `IF _6 == 0 THEN GOTO 3`, `3: ASSERT 0` with core's message on overlapping cells.
+- Rust fixtures, `scripts/ci/rust_regressions.sh` (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3368/3368, Z3 4.13.3 3348/3348; 20 are pinned to
+  Bitwuzla. `cell_swap_user_type_fail`, added during that run, passed under Bitwuzla afterwards.
+  Unit tests: 1017/1017. Built with LLVM 18.1.3.
+- The driver writes the same output as master `6bfe86f61` for the other 3358 fixtures.
+- Native oracle: 7/10 agree. `cell_swap_overlap_fail` panics with the same message at a line of core, as `swap` is not `#[track_caller]`.
+  `cell_swap_dangling_fail` is undefined behaviour without a panic; Miri (nightly-2026-05-01) reports it at the same line.
+  `cell_swap_user_type_fail` pins a result Rust leaves open, as `ptr_eq_one_past_end_fail` does.
+- Kani 0.69.0: 7/9 agree, not run on `cell_swap_user_type_fail`. It fails the other 2 too: the overlap at a line of core with a placeholder message, the dangling reference
+  at the same line under another name.
+- Mutation (both solvers): master fails 6 of the 10 (`github_14080_*`, `cell_swap_{branch,types,zero_sized}_*`); the comparison inverted fails 7 (`cell_swap_branch_fail` only under Z3). With every `==` of raw
+  pointers lowered this way, `ptr_eq_constant_fail` and `ptr_eq_zero_sized_fail` fail (Bitwuzla only). Without the check that the function is not the crate's, `cell_swap_user_type_fail` fails.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none calls `Cell::swap`, and the driver writes the same
+  output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%).
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitation, also of `mem::swap` on master: a swap of a value invalid for its type (a `Cell<bool>` over the byte 2) is not reported
+  (Miri does); reading it afterwards is.
+- Next run: that check in `mem::swap`; then a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
