@@ -103,6 +103,16 @@ protected:
     const guard2tc &guard,
     const locationt &loc);
 
+  /// Which arithmetic claim @p expr gets.
+  enum class arithmetic_claimt
+  {
+    none,
+    overflow,
+    underflow
+  };
+
+  arithmetic_claimt arithmetic_claim(const expr2tc &expr, bool is_signed) const;
+
   void overflow_check(
     const expr2tc &expr,
     const guard2tc &guard,
@@ -557,6 +567,61 @@ static expr2tc no_underflow_claim(const expr2tc &expr, bool is_signed)
   return or2tc(not2tc(overflow2tc(expr)), not2tc(negative));
 }
 
+/// Whether @p expr is one the arithmetic checks cover. Shifts right, types
+/// they skip and C++20 shifts, whose overflow is defined wrapping, are not.
+static bool arithmetic_check_applies(
+  const expr2tc &expr,
+  const locationt &loc,
+  const namespacet &ns)
+{
+  // Don't check shift right
+  if (is_lshr2t(expr) || is_ashr2t(expr))
+    return false;
+
+  if (solidity_skips_overflow_check(expr, loc) || wraps_signed(expr, loc))
+    return false;
+
+  // First, check type.
+  const type2tc &type = ns.follow(expr->type);
+  if (!is_signedbv_type(type) && !is_unsignedbv_type(type))
+    return false;
+
+  // Don't check pointer overflow
+  if (is_pointer_type(*expr->get_sub_expr(0)))
+    return false;
+
+  // C++20 [expr.shift]/2 (P0907R4/P1236R1) defines signed left-shift as the
+  // unique value congruent to E1 * 2^E2 modulo 2^N for any valid E2, removing
+  // both the negative-E1 UB and the result-overflow UB from earlier standards.
+  // Under C++20+ all signed left-shift overflow is well-defined wrapping.
+  if (
+    is_shl2t(expr) && is_signedbv_type(*expr->get_sub_expr(0)) &&
+    config.language.cpp_std >= cxx_stdt::cpp20)
+    return false;
+
+  return true;
+}
+
+// --unsigned-overflow-check extends the signed check to unsigned types;
+// --ub-shift-check covers the overflow of a signed left shift only. In
+// Solidity shifts are skipped above, so there --ub-shift-check keeps
+// enabling the arithmetic claims it enabled before the check was split.
+goto_checkt::arithmetic_claimt
+goto_checkt::arithmetic_claim(const expr2tc &expr, bool is_signed) const
+{
+  const bool shift_overflows = enable_ub_shift_check && is_shl2t(expr);
+  const bool full =
+    enable_unsigned_overflow_check ||
+    (config.language.lid == language_idt::SOLIDITY
+       ? enable_overflow_check || enable_ub_shift_check
+       : is_signed && (enable_overflow_check || shift_overflows));
+  if (full)
+    return arithmetic_claimt::overflow;
+  const bool underflow =
+    is_signed ? enable_signed_underflow_check : enable_unsigned_underflow_check;
+  return underflow ? arithmetic_claimt::underflow : arithmetic_claimt::none;
+}
+
 void goto_checkt::overflow_check(
   const expr2tc &expr,
   const guard2tc &guard,
@@ -569,51 +634,22 @@ void goto_checkt::overflow_check(
     !enable_unsigned_underflow_check && !reverts)
     return;
 
-  // Don't check shift right
-  if (is_lshr2t(expr) || is_ashr2t(expr))
+  if (!arithmetic_check_applies(expr, loc, ns))
     return;
 
-  if (solidity_skips_overflow_check(expr, loc) || wraps_signed(expr, loc))
-    return;
-
-  // First, check type.
-  const type2tc &type = ns.follow(expr->type);
-  const bool is_signed = is_signedbv_type(type);
-  if (!is_signed && !is_unsignedbv_type(type))
-    return;
-
-  // Don't check pointer overflow
-  if (is_pointer_type(*expr->get_sub_expr(0)))
-    return;
-
-  // C++20 [expr.shift]/2 (P0907R4/P1236R1) defines signed left-shift as the
-  // unique value congruent to E1 * 2^E2 modulo 2^N for any valid E2, removing
-  // both the negative-E1 UB and the result-overflow UB from earlier standards.
-  // Under C++20+ all signed left-shift overflow is well-defined wrapping.
-  if (
-    is_shl2t(expr) && is_signedbv_type(*expr->get_sub_expr(0)) &&
-    config.language.cpp_std >= cxx_stdt::cpp20)
-    return;
-
-  // --unsigned-overflow-check extends the signed check to unsigned types;
-  // --ub-shift-check covers the overflow of a signed left shift only. In
-  // Solidity shifts are skipped above, so there --ub-shift-check keeps
-  // enabling the arithmetic claims it enabled before the check was split.
-  const bool shift_overflows = enable_ub_shift_check && is_shl2t(expr);
-  const bool full =
-    enable_unsigned_overflow_check ||
-    (config.language.lid == language_idt::SOLIDITY
-       ? enable_overflow_check || enable_ub_shift_check
-       : is_signed && (enable_overflow_check || shift_overflows));
-  if (full)
+  const bool is_signed = is_signedbv_type(ns.follow(expr->type));
+  switch (arithmetic_claim(expr, is_signed))
+  {
+  case arithmetic_claimt::overflow:
     add_guarded_claim(
       no_overflow_claim(expr),
       "arithmetic overflow on " + get_expr_id(expr),
       "overflow",
       loc,
       guard);
-  else if (
-    is_signed ? enable_signed_underflow_check : enable_unsigned_underflow_check)
+    break;
+
+  case arithmetic_claimt::underflow:
   {
     const expr2tc no_underflow = no_underflow_claim(expr, is_signed);
     if (!is_nil_expr(no_underflow))
@@ -623,6 +659,11 @@ void goto_checkt::overflow_check(
         "overflow",
         loc,
         guard);
+    break;
+  }
+
+  case arithmetic_claimt::none:
+    break;
   }
 
   // Solidity >=0.8 reverts on overflow, so the code after a checked operation
