@@ -844,6 +844,12 @@ public:
     push_back(T(std::forward<Args>(args)...));
     return buf[_size - 1];
   }
+
+  template <class... Args>
+  iterator emplace(const_iterator position, Args &&...args)
+  {
+    return insert(buf + (position - buf), T(std::forward<Args>(args)...));
+  }
 #endif
 
   // Non-binding request to reduce capacity; leaving the buffer as-is is a
