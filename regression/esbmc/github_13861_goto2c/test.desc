@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2c
+^void  free\(void \* p\);
