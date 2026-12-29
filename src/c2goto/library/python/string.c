@@ -94,8 +94,21 @@ __ESBMC_HIDE:;
   return c1 - c2;
 }
 
-// Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
-// letters.
+// Whether the UTF-8 character at `s` is a letter from U+00C0 to U+027F. Python
+// classifies by code point, so any other character beyond ASCII is left open
+// by the predicates below (#13737).
+static _Bool __python_is_latin_letter(const char *s)
+{
+__ESBMC_HIDE:;
+  unsigned char c = (unsigned char)*s;
+  if (c < 0xC3 || c > 0xC9)
+    return 0;
+  unsigned char next = (unsigned char)s[1];
+  // The multiplication and division signs are U+00D7 and U+00F7.
+  return (next & 0xC0) == 0x80 && !(c == 0xC3 && (next & 0xDF) == 0x97);
+}
+
+// Python string isalpha - exact for ASCII and the Latin letters.
 _Bool __python_str_isalpha(const char *s)
 {
 __ESBMC_HIDE:;
@@ -106,26 +119,15 @@ __ESBMC_HIDE:;
   {
     unsigned char c = (unsigned char)*s;
 
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+    if (c >= 0x80)
     {
+      if (!__python_is_latin_letter(s))
+        return nondet_bool();
       s++;
-      continue;
     }
-
-    if (c <= 0x7F)
+    else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
       return 0;
-
-    if (c >= 0xC2 && c <= 0xDF)
-    {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        s += 2;
-        continue;
-      }
-    }
-
-    return 0;
+    s++;
   }
 
   return 1;
@@ -175,6 +177,8 @@ __ESBMC_HIDE:;
 
   while (*s)
   {
+    if ((unsigned char)*s >= 0x80 && !__python_is_latin_letter(s))
+      return nondet_bool();
     if (!isdigit((unsigned char)*s))
       return 0;
     s++;
@@ -213,10 +217,7 @@ __ESBMC_HIDE:;
 }
 
 // Python string isalnum - true iff the string is non-empty and every
-// character is a letter (ASCII A-Z / a-z) or a digit (0-9). Matches
-// Python's CPython behaviour on the ASCII subset; broader Unicode
-// category coverage is deliberately out of scope (consistent with the
-// existing isalpha/isdigit/isspace models in this file).
+// character is a letter or a digit. Exact for ASCII and the Latin letters.
 _Bool __python_str_isalnum(const char *s)
 {
 __ESBMC_HIDE:;
@@ -226,8 +227,14 @@ __ESBMC_HIDE:;
   while (*s)
   {
     unsigned char c = (unsigned char)*s;
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9')))
+    if (c >= 0x80)
+    {
+      if (!__python_is_latin_letter(s))
+        return nondet_bool();
+      s++;
+    }
+    else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9')))
       return 0;
     s++;
   }
@@ -527,15 +534,15 @@ __ESBMC_HIDE:;
     if (c >= 'a' && c <= 'z')
       has_cased = 1;
 
-    if (c >= 0xC2 && c <= 0xDF)
+    if (c >= 0x80)
     {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        has_cased = 1;
-        s += 2;
-        continue;
-      }
+      // From U+00C0 to U+00FF, a capital's second byte is below 0x9F.
+      if (c != 0xC3 || !__python_is_latin_letter(s))
+        return nondet_bool();
+      if ((unsigned char)s[1] < 0x9F)
+        return 0;
+      has_cased = 1;
+      s++;
     }
 
     s++;
@@ -546,8 +553,7 @@ __ESBMC_HIDE:;
 
 // Python string isupper - true iff every cased character is uppercase
 // and there is at least one cased character. Mirrors __python_str_islower
-// with the cases swapped; UTF-8 continuation bytes after a 0xC2..0xDF
-// lead are treated as cased (best-effort Latin-1 supplement coverage).
+// with the cases swapped.
 _Bool __python_str_isupper(const char *s)
 {
 __ESBMC_HIDE:;
@@ -566,15 +572,15 @@ __ESBMC_HIDE:;
     if (c >= 'A' && c <= 'Z')
       has_cased = 1;
 
-    if (c >= 0xC2 && c <= 0xDF)
+    if (c >= 0x80)
     {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        has_cased = 1;
-        s += 2;
-        continue;
-      }
+      // From U+00C0 to U+00FF, a capital's second byte is below 0x9F.
+      if (c != 0xC3 || !__python_is_latin_letter(s))
+        return nondet_bool();
+      if ((unsigned char)s[1] >= 0x9F)
+        return 0;
+      has_cased = 1;
+      s++;
     }
 
     s++;

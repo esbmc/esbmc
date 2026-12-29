@@ -3723,7 +3723,7 @@ exprt string_handler::handle_string_isalnum(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     // Prefer the runtime operational model __python_str_isalnum when
     // available -- symex's CP folds the call on concrete arguments
@@ -3765,7 +3765,7 @@ exprt string_handler::handle_string_isupper(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     // Prefer the runtime operational model __python_str_isupper when
     // available -- symex's CP folds the call when concrete values flow
@@ -3808,7 +3808,7 @@ exprt string_handler::handle_string_isnumeric(
   const locationt &location)
 {
   std::string input;
-  if (!try_extract_const_string_expr(string_obj, input))
+  if (!try_extract_const_string_expr(string_obj, input) || !is_ascii(input))
   {
     log_debug(
       "python-string", "isnumeric() on non-constant receiver: nondet bool");

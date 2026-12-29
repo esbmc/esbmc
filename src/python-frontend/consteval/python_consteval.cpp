@@ -209,6 +209,19 @@ static bool is_str_only_method(const std::string &m)
   return m == "casefold" || m == "isdecimal" || m == "isprintable";
 }
 
+// Whether the bytes of @p recv decide its method @p m. A str predicate goes by
+// code point, which a character beyond ASCII needs a Unicode table for.
+static bool folds_by_bytes(const PyConstValue &recv, const std::string &m)
+{
+  if (recv.from_bytes)
+    return !is_str_only_method(m);
+  return !m.starts_with("is") || m == "isascii" ||
+         std::all_of(
+           recv.string_val.begin(), recv.string_val.end(), [](unsigned char c) {
+             return c < 0x80;
+           });
+}
+
 // A comparison of two STRINGs. bytes never equal a str; ordering them raises
 // TypeError, which is left to the converter.
 static std::optional<bool> compare_strings(
@@ -1659,7 +1672,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       {
         const std::string &s = recv->string_val;
         const std::string &m = node["func"]["attr"].get<std::string>();
-        if (recv->from_bytes && is_str_only_method(m))
+        if (!folds_by_bytes(*recv, m))
           return std::nullopt;
         const auto &args_arr = node["args"];
         const bool str_ws = !recv->from_bytes;
