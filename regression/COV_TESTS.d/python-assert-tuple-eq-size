@@ -1,3 +1,4 @@
 regression/python/assert_tuple_eq_call_size
 regression/python/assert_tuple_eq_size_in_try
 regression/python/assert_tuple_eq_call_size_fail
+regression/python/assert_tuple_eq_size_in_try_fail
