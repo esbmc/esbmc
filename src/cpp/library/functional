@@ -498,6 +498,13 @@ struct binary_function
   typedef Result result_type;
 };
 
+template <typename Arg, typename Result>
+struct unary_function
+{
+  typedef Arg argument_type;
+  typedef Result result_type;
+};
+
 /* [functional.syn]: from C++14 the operation functors default to void, and
  * <void> is a transparent specialisation that compares/combines its operands
  * at their own types. Older modes keep the concrete default this model has
@@ -513,7 +520,7 @@ struct binary_function
 
 // Arithmetic Operations
 template <typename T = OM_FN_DEFAULT>
-struct plus
+struct plus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -522,7 +529,7 @@ struct plus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct minus
+struct minus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -531,7 +538,7 @@ struct minus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct multiplies
+struct multiplies : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -540,7 +547,7 @@ struct multiplies
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct divides
+struct divides : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -549,7 +556,7 @@ struct divides
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct modulus
+struct modulus : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -558,7 +565,7 @@ struct modulus
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct negate
+struct negate : unary_function<T, T>
 {
   OM_CONSTEXPR T operator()(const T &a) const
   {
@@ -568,7 +575,7 @@ struct negate
 
 // Comparison Operations
 template <typename T = OM_FN_DEFAULT>
-struct equal_to
+struct equal_to : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -577,7 +584,7 @@ struct equal_to
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct not_equal_to
+struct not_equal_to : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -586,7 +593,7 @@ struct not_equal_to
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct greater
+struct greater : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -595,7 +602,7 @@ struct greater
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct less
+struct less : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -604,7 +611,7 @@ struct less
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct greater_equal
+struct greater_equal : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -613,7 +620,7 @@ struct greater_equal
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct less_equal
+struct less_equal : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -623,7 +630,7 @@ struct less_equal
 
 // Logical Operations
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_and
+struct logical_and : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -632,7 +639,7 @@ struct logical_and
 };
 
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_or
+struct logical_or : binary_function<T, T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a, const T &b) const
   {
@@ -641,7 +648,7 @@ struct logical_or
 };
 
 template <typename T = OM_FN_DEFAULT_BOOL>
-struct logical_not
+struct logical_not : unary_function<T, bool>
 {
   OM_CONSTEXPR bool operator()(const T &a) const
   {
@@ -651,7 +658,7 @@ struct logical_not
 
 // Bitwise Operations
 template <typename T = OM_FN_DEFAULT>
-struct bit_and
+struct bit_and : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -660,7 +667,7 @@ struct bit_and
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_or
+struct bit_or : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -669,7 +676,7 @@ struct bit_or
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_xor
+struct bit_xor : binary_function<T, T, T>
 {
   OM_CONSTEXPR T operator()(const T &a, const T &b) const
   {
@@ -678,7 +685,7 @@ struct bit_xor
 };
 
 template <typename T = OM_FN_DEFAULT>
-struct bit_not
+struct bit_not : unary_function<T, T>
 {
   OM_CONSTEXPR T operator()(const T &a) const
   {
@@ -918,6 +925,277 @@ struct bit_not<void>
   }
 };
 #endif // __cplusplus >= 201402L
+
+#if __cplusplus < 202002L
+// [negators], removed in C++20
+template <class Predicate>
+class unary_negate
+  : public unary_function<typename Predicate::argument_type, bool>
+{
+  Predicate __pred;
+
+public:
+  OM_CONSTEXPR explicit unary_negate(const Predicate &pred) : __pred(pred)
+  {
+  }
+  OM_CONSTEXPR bool operator()(const typename Predicate::argument_type &x) const
+  {
+    return !__pred(x);
+  }
+};
+
+template <class Predicate>
+OM_CONSTEXPR unary_negate<Predicate> not1(const Predicate &pred)
+{
+  return unary_negate<Predicate>(pred);
+}
+
+template <class Predicate>
+class binary_negate : public binary_function<
+                        typename Predicate::first_argument_type,
+                        typename Predicate::second_argument_type,
+                        bool>
+{
+  Predicate __pred;
+
+public:
+  OM_CONSTEXPR explicit binary_negate(const Predicate &pred) : __pred(pred)
+  {
+  }
+  OM_CONSTEXPR bool operator()(
+    const typename Predicate::first_argument_type &x,
+    const typename Predicate::second_argument_type &y) const
+  {
+    return !__pred(x, y);
+  }
+};
+
+template <class Predicate>
+OM_CONSTEXPR binary_negate<Predicate> not2(const Predicate &pred)
+{
+  return binary_negate<Predicate>(pred);
+}
+#endif
+
+#if __cplusplus < 201703L
+// [depr.lib.binders] and [depr.adaptors], removed in C++17
+template <class Operation>
+class binder1st : public unary_function<
+                    typename Operation::second_argument_type,
+                    typename Operation::result_type>
+{
+protected:
+  Operation op;
+  typename Operation::first_argument_type value;
+
+public:
+  binder1st(
+    const Operation &x,
+    const typename Operation::first_argument_type &y)
+    : op(x), value(y)
+  {
+  }
+  typename Operation::result_type
+  operator()(const typename Operation::second_argument_type &x) const
+  {
+    return op(value, x);
+  }
+};
+
+template <class Operation, class T>
+binder1st<Operation> bind1st(const Operation &op, const T &x)
+{
+  return binder1st<Operation>(op, typename Operation::first_argument_type(x));
+}
+
+template <class Operation>
+class binder2nd : public unary_function<
+                    typename Operation::first_argument_type,
+                    typename Operation::result_type>
+{
+protected:
+  Operation op;
+  typename Operation::second_argument_type value;
+
+public:
+  binder2nd(
+    const Operation &x,
+    const typename Operation::second_argument_type &y)
+    : op(x), value(y)
+  {
+  }
+  typename Operation::result_type
+  operator()(const typename Operation::first_argument_type &x) const
+  {
+    return op(x, value);
+  }
+};
+
+template <class Operation, class T>
+binder2nd<Operation> bind2nd(const Operation &op, const T &x)
+{
+  return binder2nd<Operation>(op, typename Operation::second_argument_type(x));
+}
+
+template <class Arg, class Result>
+class pointer_to_unary_function : public unary_function<Arg, Result>
+{
+  Result (*__f)(Arg);
+
+public:
+  explicit pointer_to_unary_function(Result (*f)(Arg)) : __f(f)
+  {
+  }
+  Result operator()(Arg x) const
+  {
+    return __f(x);
+  }
+};
+
+template <class Arg, class Result>
+pointer_to_unary_function<Arg, Result> ptr_fun(Result (*f)(Arg))
+{
+  return pointer_to_unary_function<Arg, Result>(f);
+}
+
+template <class Arg1, class Arg2, class Result>
+class pointer_to_binary_function : public binary_function<Arg1, Arg2, Result>
+{
+  Result (*__f)(Arg1, Arg2);
+
+public:
+  explicit pointer_to_binary_function(Result (*f)(Arg1, Arg2)) : __f(f)
+  {
+  }
+  Result operator()(Arg1 x, Arg2 y) const
+  {
+    return __f(x, y);
+  }
+};
+
+template <class Arg1, class Arg2, class Result>
+pointer_to_binary_function<Arg1, Arg2, Result> ptr_fun(Result (*f)(Arg1, Arg2))
+{
+  return pointer_to_binary_function<Arg1, Arg2, Result>(f);
+}
+
+// What mem_fun and mem_fun_ref return, for a member function without and with
+// an argument. F is the type of the pointer to it, and T is const if the
+// function is.
+template <class F, class Result, class T>
+class __mem_fun : public unary_function<T *, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun(F f) : __f(f)
+  {
+  }
+  Result operator()(T *x) const
+  {
+    return (x->*__f)();
+  }
+};
+
+template <class F, class Result, class T, class Arg>
+class __mem_fun1 : public binary_function<T *, Arg, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun1(F f) : __f(f)
+  {
+  }
+  Result operator()(T *x, Arg arg) const
+  {
+    return (x->*__f)(arg);
+  }
+};
+
+template <class F, class Result, class T>
+class __mem_fun_ref : public unary_function<T, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun_ref(F f) : __f(f)
+  {
+  }
+  Result operator()(T &x) const
+  {
+    return (x.*__f)();
+  }
+};
+
+template <class F, class Result, class T, class Arg>
+class __mem_fun1_ref : public binary_function<T, Arg, Result>
+{
+  F __f;
+
+public:
+  explicit __mem_fun1_ref(F f) : __f(f)
+  {
+  }
+  Result operator()(T &x, Arg arg) const
+  {
+    return (x.*__f)(arg);
+  }
+};
+
+template <class Result, class T>
+__mem_fun<Result (T::*)(), Result, T> mem_fun(Result (T::*f)())
+{
+  return __mem_fun<Result (T::*)(), Result, T>(f);
+}
+
+template <class Result, class T>
+__mem_fun<Result (T::*)() const, Result, const T> mem_fun(Result (T::*f)()
+                                                            const)
+{
+  return __mem_fun<Result (T::*)() const, Result, const T>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1<Result (T::*)(Arg), Result, T, Arg> mem_fun(Result (T::*f)(Arg))
+{
+  return __mem_fun1<Result (T::*)(Arg), Result, T, Arg>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1<Result (T::*)(Arg) const, Result, const T, Arg>
+mem_fun(Result (T::*f)(Arg) const)
+{
+  return __mem_fun1<Result (T::*)(Arg) const, Result, const T, Arg>(f);
+}
+
+template <class Result, class T>
+__mem_fun_ref<Result (T::*)(), Result, T> mem_fun_ref(Result (T::*f)())
+{
+  return __mem_fun_ref<Result (T::*)(), Result, T>(f);
+}
+
+template <class Result, class T>
+__mem_fun_ref<Result (T::*)() const, Result, const T>
+mem_fun_ref(Result (T::*f)() const)
+{
+  return __mem_fun_ref<Result (T::*)() const, Result, const T>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1_ref<Result (T::*)(Arg), Result, T, Arg>
+mem_fun_ref(Result (T::*f)(Arg))
+{
+  return __mem_fun1_ref<Result (T::*)(Arg), Result, T, Arg>(f);
+}
+
+template <class Result, class T, class Arg>
+__mem_fun1_ref<Result (T::*)(Arg) const, Result, const T, Arg>
+mem_fun_ref(Result (T::*f)(Arg) const)
+{
+  return __mem_fun1_ref<Result (T::*)(Arg) const, Result, const T, Arg>(f);
+}
+
+#endif
 
 #if __cplusplus >= 201103L
 // Simplified std::invoke model.
