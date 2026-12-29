@@ -16,6 +16,7 @@
 
 #include <utility> /* std::move */
 #include "type_traits" /* enable_if, is_integral */
+#include "erase_if.h"
 #include <new>     /* placement-new */
 #if __cplusplus >= 201103L
 #  include <initializer_list>
@@ -1081,6 +1082,20 @@ private:
   {
   }
 };
+
+#if __cplusplus >= 202002L
+template <class T, class Alloc, class Pred>
+typename vector<T, Alloc>::size_type erase_if(vector<T, Alloc> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class T, class Alloc, class U>
+typename vector<T, Alloc>::size_type erase(vector<T, Alloc> &c, const U &value)
+{
+  return __erase_if(c, [&](const auto &x) { return x == value; });
+}
+#endif
 
 } // namespace std
 

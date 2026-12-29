@@ -2328,9 +2328,7 @@ exprt python_list::build_remove_list_call(
 
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.
-  expr2tc rr2;
-  migrate_expr(build_symbol(remove_ret), rr2);
-  guard.cond() = migrate_expr_back(not2tc(rr2));
+  guard.cond() = migrate_expr_back(not2tc(symbol_expr2tc(remove_ret)));
   guard.then_case() = throw_code;
   guard.location() = elem_info.location;
   guard.location().property("skipped");

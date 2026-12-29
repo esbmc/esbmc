@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--unwind 6
+erase of an invalid iterator
+^VERIFICATION FAILED$
