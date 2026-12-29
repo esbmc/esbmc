@@ -27,9 +27,23 @@ public:
     return get_guard_symbol_expr(entry.original_expr);
   }
 
-  expr2tc get_assertion(const rw_sett::entryt &entry)
+  // The value that records a write in its flag. Two conditional writes of one
+  // statement can name the same object, so the one not taken keeps the flag.
+  expr2tc get_w_guard_value(const rw_sett::entryt &entry)
   {
-    return not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (entry.get_guard().is_true())
+      return gen_true_expr();
+    return or2tc(get_w_guard_expr(entry), entry.get_guard().as_expr());
+  }
+
+  // An access that is conditional races only when its guard holds. The guard is
+  // read again here, so it counts only if its value is the statement's own.
+  expr2tc get_assertion(const rw_sett::entryt &entry, const rw_sett &rw_set)
+  {
+    expr2tc no_race = not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (!rw_set.may_change_unreported(entry.get_guard().as_expr()))
+      entry.get_guard().guard_expr(no_race);
+    return no_race;
   }
 
   void add_initialization(goto_programt &goto_program);
@@ -739,8 +753,8 @@ void add_race_assertions(
 
           goto_programt::targett t = goto_program.insert(i_it);
           t->type = ASSIGN;
-          t->code =
-            code_assign2tc(guard_expr, e_it->second.get_guard().as_expr());
+          t->code = code_assign2tc(
+            guard_expr, w_guards.get_w_guard_value(e_it->second));
           t->location = original_instruction.location;
           i_it = ++t;
 
@@ -806,7 +820,7 @@ void add_race_assertions(
       {
         goto_programt::targett t = goto_program.insert(i_it);
 
-        t->make_assertion(w_guards.get_assertion(e_it->second));
+        t->make_assertion(w_guards.get_assertion(e_it->second, rw_set));
         t->location = original_instruction.location;
         t->location.user_provided(false);
         t->location.comment(e_it->second.get_comment());
@@ -821,7 +835,7 @@ void add_race_assertions(
         t->type = ASSIGN;
         t->code = code_assign2tc(
           w_guards.get_w_guard_expr(e_it->second),
-          e_it->second.get_guard().as_expr());
+          w_guards.get_w_guard_value(e_it->second));
 
         t->location = original_instruction.location;
         i_it = ++t;
