@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 8 --no-pointer-check --no-bounds-check --no-align-check
+^Generated [0-9]+ VCC\(s\), 0 remaining after simplification
+^VERIFICATION SUCCESSFUL$
