@@ -7743,3 +7743,28 @@ no C++ change and no shared code.
   `ptr::read` of a `Result<char, String>` whose `char` was overwritten with 0xD800 through a reference to it verifies; Miri reports it.
 - Next run: that read (`rust_layout` in `check_validity`, which `mem::swap` does not need); then a width or precision given by an argument
   (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
+
+## Validity of reads whose layout is not rustc's increment
+
+A false proof, so taken before new constructs; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change,
+no C++ change and no shared code: the driver now emits the existing assertion for these types too.
+
+- Fixtures (new, 14): those in the matrix row.
+- GOTO (`validity_layout_deref_fail`, `sum`): `ASSERT item->discriminant == 0 && item->Letter.0 <= 1114111 && (item->Letter.0 < 55296 ||
+  item->Letter.0 > 57343) || item->discriminant == 1 && item->Number.0 >= 1 && .. && ((unsigned long int)item->Number.0 & 3) == 0 && ..`
+  (`read of an invalid value`), before the copy `ASSIGN item=*item`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3397/3398, Z3 4.13.3 3376/3378; 20 are pinned to
+  Bitwuzla. The others ran out of time and verify with a longer limit: `memrchr_rfind_pass` in 163 s (Bitwuzla, as with master's
+  driver) and 199 s (Z3), `format_debug_hash_map_order_pass` in 172 s (Z3). Unit tests: 1019/1019. Built with LLVM 18.1.3.
+- Of the 3384 fixtures on master, the driver writes other MIR for 37, whose verdicts stay as expected; for the others the same MIR or a rejection.
+- Native oracle: 8/14 agree. The other 6, the `_fail` ones, are undefined behaviour without a panic; Miri (nightly-2026-05-01) reports each
+  at the same read, and no undefined behaviour in the 8 `_pass` ones.
+- Kani 0.69.0: 6/14 agree. It accepts 5 `_fail` ones, as it does not check validity by default; with `-Z valid-value-checks` it does not
+  support their types. It crashes on `validity_layout_map_pass`, and the oracle's copies of `validity_layout_coroutine_*` do not compile in its default edition.
+- Mutation (both solvers): master's driver fails the 6 `_fail` fixtures; without the check of `*p` 5 fail, without that of `read_volatile` 1.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): 355 (43.9%) lower, the frontend rejects 22 (2.7%)
+  and rustc 432 (53.4%), the same with master's driver. The MIR of 2 changes, `ThreadLocalRef/main.rs::{test_bool,test_i32}`, which still verify.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: the false alarm in the matrix row. A read of a large array of enums that hold a reference is slower: 21 s instead of 1 s for
+  4096 elements.
+- Next run: a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), `carrying_add` (esbmc#14130), or `Cow`.
