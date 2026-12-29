@@ -173,12 +173,12 @@ static const expr2tc *propagation_passthrough(const expr2tc &e)
   return nullptr;
 }
 
-/// Arithmetic whose result is known once its operands are. Only add used to be
-/// treated that way, so `n = sizeof(a) / sizeof(a[0])` was not propagated and a
-/// loop bounded by n never exited under --no-simplify, where do_simplify no
-/// longer folds the division to a literal first (#6778). The stored value
-/// stays unfolded, so the flag still decides the encoding; it is
-/// branch_decision_guard that folds it to decide the exit.
+/// Arithmetic whose result is known once its operands are. Otherwise, under
+/// --no-simplify, where do_simplify doesn't fold the division to a literal
+/// first, `n = sizeof(a) / sizeof(a[0])` would not be propagated and a loop
+/// bounded by n would never exit (#6778). The stored value stays unfolded, so
+/// the flag still decides the encoding; branch_decision_guard folds it to
+/// decide the exit.
 static bool is_const_foldable_arith(const expr2tc &e)
 {
   return is_add2t(e) || is_sub2t(e) || is_mul2t(e) || is_div2t(e) ||
@@ -260,16 +260,15 @@ static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
   return found;
 }
 
-/// The types a read may be carried at. Scalars, and fixed-size struct, union or
-/// array aggregates: a read of a whole member denotes it exactly and folds a
+/// The types a read may be carried at: scalars, and fixed-size struct, union or
+/// array aggregates. A read of a whole member denotes it exactly and folds a
 /// sibling the same way, which is what a write into an array member needs
 /// (#7597). Infinite-size arrays stay out through type_has_constant_size, and
 /// oversized nests through array_may_propagate, because a read at a symbolic
-/// index inlines the whole constant. A union
-/// is admitted as a read only, for the reason given at the return below. A
-/// pointer stays out because carrying one resolves a later dereference against
-/// the wrong object, a false "Incorrect alignment when accessing data object"
-/// on the iterator read in
+/// index inlines the whole constant. A union is admitted as a read only, for
+/// the reason given at the return below. A pointer stays out because carrying
+/// one resolves a later dereference against the wrong object, a false
+/// "Incorrect alignment when accessing data object" on the iterator read in
 /// regression/esbmc-cpp/cpp/github_5868_list_iterator_adl.
 static bool immutable_read_type(const expr2tc &e)
 {
@@ -279,21 +278,15 @@ static bool immutable_read_type(const expr2tc &e)
     return false;
   if (is_array_type(e->type))
     return array_may_propagate(e);
-  // A union too, but only as a *read*: member2t::do_simplify steps past a
-  // `with` whose source is a union at no member, and fold_union_member_read
-  // projects out of a constant_union2t only, so a read folds no cross-member
-  // access and the aliasing a carried union literal would expose does not
-  // arise. It is the enclosing object's other members this keeps foldable.
+  // A union too, but only as a *read*: member2t::do_simplify never steps past a
+  // `with` whose source is a union, and fold_union_member_read projects only
+  // out of a constant_union2t. So a read folds no cross-member access, and the
+  // aliasing that a carried union literal would expose does not arise. Carrying
+  // it keeps the enclosing object's other members foldable.
   return (is_struct_type(e->type) || is_union_type(e->type)) &&
          !type_may_hold_pointer(e->type);
 }
 
-/// A value that can never change once recorded: a level2 SSA generation
-/// (assigned once), a nondet$ free variable (never assigned; no level2
-/// generation is minted for it), or a member / fixed-index read out of one.
-/// Unlike constant_propagation's bare-symbol nondet$ exclusion, the value
-/// here sits inside a recorded aggregate, so the read folds to the free
-/// variable the trace shows anyway.
 /// `&v`, `&v.m` or `&v[i]`, nested, with every index a constant or a level2
 /// bitvector symbol under casts: the address of a fixed object at a fixed
 /// offset.
@@ -363,7 +356,13 @@ static bool is_immutable_conditional_address(const expr2tc &e)
          is_fixed_address(choice.true_value) &&
          is_fixed_address(choice.false_value);
 }
-
+/// A value that can never change once recorded: an immutable address or
+/// conditional address, a level2 SSA generation (assigned once), a nondet$ free
+/// variable (never assigned; no level2 generation is minted for it), or a
+/// member / fixed-index read out of one of the latter two. Unlike
+/// constant_propagation's bare-symbol nondet$ exclusion, the value here sits
+/// inside a recorded aggregate, so the read folds to the free variable the
+/// trace shows anyway.
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
@@ -539,12 +538,11 @@ static expr2tc read_of_field(const expr2tc &l2_lhs, const expr2tc &field)
       return expr2tc();
     return member2tc(struct_union_members(l2_lhs->type)[*c], l2_lhs, name);
   }
-  // Everything else stays unpropagated exactly as before #7597. A `_Complex`
-  // updates like a struct but names no members to read its components back by.
-  // A union is excluded on purpose rather than for want of a spelling: its
-  // members alias, so member2t::do_simplify will not step past a union `with`
-  // and a carried value folds no cross-member read -- pinning one would change
-  // what propagates while buying no fold that any test could observe.
+  // Nothing else is read back. A `_Complex` updates like a struct but names no
+  // members to read its components by. A union is excluded on purpose: its
+  // members alias, so member2t::do_simplify will not step past a union `with`,
+  // and pinning one would change what propagates without folding any
+  // cross-member read.
   return expr2tc();
 }
 
@@ -641,9 +639,8 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
     if (s.thename == "NULL")
       return true;
 
-    // By propagation nondet symbols, we can achieve some speed up but the
-    // counterexample will be missing a lot of information, so not really worth
-    // it
+    // Propagating nondet symbols would be somewhat faster, but the
+    // counterexample would miss a lot of information.
     if (s.thename.as_string().find("nondet$symex::nondet") != std::string::npos)
       return false;
   }
@@ -678,11 +675,9 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
   if (is_with2t(expr))
   {
     if (incremental_strategy_active())
-      // When this option is enabled, the constant propagation
-      // with feature will significantly impact performance.
-      // More importantly, the use of incremental-BMC / k-induction does not
-      // heavily rely on constants to determine the boundaries. Even if there is
-      // a known loop size, esbmc starts unwinding from min k
+      // Carrying a `with` significantly slows these strategies, and they
+      // don't heavily rely on constants to find loop bounds: they unwind from
+      // the minimum k even if the loop size is known.
       return false;
 
     // Handle WITH chains for structs where all updates are constants
@@ -1309,9 +1304,8 @@ static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
 }
 
 /// `table[i]` or `table[i].m` for a small address table, which level2t::rename
-/// carries so that
-/// `(T *)a` folds to a read of a pointer table. Everything in it is an address
-/// or null, so no generation can go stale.
+/// carries so that `(T *)a` folds to a read of a pointer table. Everything in
+/// it is an address or null, so no generation can go stale.
 static bool is_address_table_read(const expr2tc &e)
 {
   std::optional<unsigned> field;
@@ -1419,7 +1413,7 @@ void goto_symex_statet::assignment(
   assert(is_symbol2t(lhs));
   symbol2t &lhs_sym = to_symbol2t(lhs);
 
-  // identifier should be l0 or l1, make sure it's l1
+  // The identifier must be l0 or l1; make sure it's l1.
 
   assert(
     lhs_sym.rlevel != symbol_renaming_level::level2 &&
@@ -1541,12 +1535,9 @@ void goto_symex_statet::rename_type(expr2tc &expr)
   if (is_nil_expr(expr))
     return;
 
-  /* Rename the types of sub-expressions FIRST. Kinds like with2t carry an
-   * invariant that their own `type` equals `source_value->type`; if we
-   * rebuilt the parent's type before recursing, the new parent would
-   * point at a still-un-renamed source_value and the consistency check
-   * would (rightly) fire. Recurse first so source_value's type is
-   * already in its renamed form by the time we rebuild the parent. */
+  /* Operands first: rebuilding an expression checks invariants such as with2t's
+   * type being its source_value's, so the operand must already have its renamed
+   * type. */
   expr->Foreach_operand([this](expr2tc &expr) { rename_type(expr); });
   rename_own_type(expr);
 }
@@ -1817,12 +1808,10 @@ void goto_symex_statet::fixup_renamed_type(
     if (origsubtype == newsubtype)
       return;
 
-    // We can't rename pointers to incomplete types (symbol subtypes, or arrays
-    // thereof), because here we'd end up trying to get a concrete type for
-    // them, which is incorrect. If either subtype has no width, treat it as
-    // unresolvable and insert a typecast (which might be needless). If the
-    // renaming process has changed the size of the pointer subtype, this will
-    // break all kinds of pointer arith; insert a cast too.
+    // Cast if the pointee's width changed, which would break pointer
+    // arithmetic, or if either pointee has no width (a symbolic type, or an
+    // array of non-constant size), so that the two can't be compared. The
+    // latter cast may be needless.
     const std::optional<unsigned int> origsize = pointee_width(origsubtype);
     const std::optional<unsigned int> newsize = pointee_width(newsubtype);
     if (!origsize || !newsize || *origsize != *newsize)
@@ -1830,9 +1819,8 @@ void goto_symex_statet::fixup_renamed_type(
   }
   else if (is_scalar_type(orig_type) && is_scalar_type(expr->type))
   {
-    // If we're a BV and have changed size, then we're quite likely to cause
-    // an SMT problem later on. Immediately cast. Also if we've gratuitously
-    // changed sign.
+    // A change of width, or of a bitvector's sign, is likely to cause an SMT
+    // problem later on, so cast back.
     if (
       orig_type->get_width() != expr->type->get_width() ||
       (is_bv_type(orig_type) && is_bv_type(expr->type) &&
