@@ -294,6 +294,7 @@ limitations.
 | `esbmc::loop_invariant(\|\| condition)` right before a loop of the crate, checked with `--loop-invariant-check` | `rust_opt::loop_invariant`: a call of the closure on a copy of its environment (`code_function_call2t`) and `__ESBMC_loop_invariant` of the result; the shared pass repeats the call at each check. Nothing is emitted unless an invariant option is on. No irep2 extension | supported (PR vrs/loop-invariant) | `loop_invariant_*`, `unsupported_loop_invariant_fn` | one call per loop, an earlier one is dropped with a warning; a closure that may write memory is rejected; a loop that may free memory, or writes through a pointer the havoc cannot follow, is unwound, with a warning; a slice reference or an enum that the loop reassigns gives a false alarm |
 | `concat` and `join` of slices of strings (any `Borrow<str>`), slices, arrays and `Vec`s; `copy_from_slice` of `MaybeUninit`s of integers | alloc's own MIR, with its overflow and bounds panics. `join` of strings copies `MaybeUninit<u8>`s, a `union_type2t`: the checked element loop of `ptr::copy_nonoverlapping`, `code_assign2t` through a `dereference2t` for each | supported (this PR) | `slice_concat_*`, `slice_join_*`, `core_uninit_copy_*`, `unsupported_uninit_rotate` | an uninitialised element may be copied and stays uninitialised (`core_uninit_copy_read_fail`). A `Borrow` impl whose second answer is longer than its first panics, as in std (`slice_join_borrow_grows_fail`). A string whose length symex cannot fold, such as one held in a `Vec` or chosen by a nondet value, gets no verdict: the copy loop is unwound without bound, as for `push_str` and `String::clone` before. The deprecated `connect` and core's other copies of `MaybeUninit`s (`rotate_left`) are rejected; modelling the latter made `rotate_left` read FAILED on valid programs |
 | `str::replace`, `replacen`, `repeat`, `to_ascii_uppercase` and `to_ascii_lowercase`; `[T]::repeat`; `[u8]::to_ascii_uppercase` and `to_ascii_lowercase` | alloc's own MIR (`str_builder_item`). `repeat` copies the buffer onto its own tail with the checked copy of `ptr::copy_nonoverlapping`: the non-overlap `code_assert2t`, then `code_assign2t` through a `dereference2t` for each element, or `__ESBMC_memcpy` for integers. `replace` of a `char` makes an `ascii::Char` from a byte with a `transmute`: a `code_assign2t` of the discriminant, as core has checked the range | supported (this PR) | `str_replace_*`, `str_replacen_*`, `str_repeat_*`, `slice_repeat_*`, `str_to_ascii_case_*`, `slice_to_ascii_case_*`, `unsupported_str_replace_string`, `unsupported_str_to_uppercase` | an uninitialised element may be repeated and stays uninitialised (`slice_repeat_uninit_fail`). Plain BMC gives no verdict when symex cannot fold a length: a symbolic count of `repeat`, a text chosen by a nondet value, and any `char` pattern unless both it and the replacement are one ASCII character. `--incremental-bmc` decides small cases (`str_replace_char_*`). Rejected: a `&String` as the pattern, as in `find`, `to_uppercase` and `to_lowercase`, and patterns that need Unicode tables (`char::is_alphabetic`) |
+| validity of the two values that `mem::swap` exchanges (`Cell::swap`, `RefCell::swap` and library code that calls it included) | the `rust_opt::valid_value` assertion of the rows above on `*x` and on `*y`, before the overlap check and the three assignments. No irep2 extension | supported (this PR) | `mem_swap_invalid_*`, `mem_swap_valid_types_pass`, `cell_swap_invalid_*`, `refcell_swap_invalid_fail` | in a crate with `unsafe` code. Core's `typed_swap_nonoverlapping` requires both to be values of `T`. Types whose layout is not rustc's are checked too (`mem_swap_invalid_payload_*`), unlike a read through a pointer: a pointer to a field reaches the value. `ptr::swap` copies bytes, so it is not checked, nor are the bytes of a `MaybeUninit` (`mem_swap_invalid_untyped_pass`) |
 
 ## Kani suite
 
@@ -7710,6 +7711,34 @@ no FFI change, no C++ change and no shared code.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none calls `Cell::swap`, and the driver writes the same
   output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%).
 - Coverage: no C++ line is added; the driver's is unmeasured.
-- Limitation, also of `mem::swap` on master: a swap of a value invalid for its type (a `Cell<bool>` over the byte 2) is not reported
-  (Miri does); reading it afterwards is.
 - Next run: that check in `mem::swap`; then a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
+
+## Validity of what `mem::swap` exchanges increment
+
+A false proof, so taken before new constructs; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change,
+no C++ change and no shared code.
+
+- Fixtures (new, 16): those in the matrix row.
+- GOTO (`mem_swap_invalid_second_fail`, `mem::swap::<Pair>`): `ASSERT _3->n.0.0 >= 1 && _3->n.0.0 <= 4294967295 && _3->c <= 1114111 &&
+  (_3->c < 55296 || _3->c > 57343)` (`read of an invalid value`), the same of `_4`, the overlap assertion, then `ASSIGN const#7=*_3`,
+  `ASSIGN *_3=*_4`, `ASSIGN *_4=const#7`.
+- Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3384/3384, Z3 4.8.12 3364/3364; 20 are pinned to Bitwuzla.
+  Unit tests: 1019/1019. Built with LLVM 18.1.3.
+- Of the 3368 fixtures on master, the driver writes other MIR for 58, which swap in a crate with `unsafe` code; for the others the same MIR or rejection.
+- Native oracle: 9/16 agree. The other 7, the `_fail` ones, are undefined behaviour without a panic; Miri (nightly-2026-05-01) reports each
+  at the same line.
+- Kani 0.69.0 (120 s): 8/16 agree. `mem_swap_valid_types_pass` times out, and Kani does not check validity by default, so it accepts the 7
+  `_fail` ones. With `-Z valid-value-checks` it fails 5 of them for an invalid value and does not support the type of
+  `mem_swap_invalid_payload_fail`. It accepts `mem_swap_invalid_element_fail`, as it accepts a plain read of that enum: it takes the
+  discriminants 1 and 4 for the range 1 to 4, and 2 is not one of them.
+- Mutation (both solvers): master fails the 7 `_fail` fixtures. Checking only `*x` fails 1, only `*y` 6, only the tag 9, skipping types whose
+  layout is not rustc's 1 (`mem_swap_invalid_payload_fail`), and checking `ptr::swap` too 1 (`mem_swap_invalid_untyped_pass`).
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for
+  all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- The rejected ones by first diagnostic: transmute in the crate 5, call 5, `unsafe` call 2, local type 2, `fn` pointer comparison 2, constant 2,
+  argument of an `extern` function 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitation, a false proof on master too: a read through a pointer or reference of a type whose layout is not rustc's is not checked.
+  `ptr::read` of a `Result<char, String>` whose `char` was overwritten with 0xD800 through a reference to it verifies; Miri reports it.
+- Next run: that read (`rust_layout` in `check_validity`, which `mem::swap` does not need); then a width or precision given by an argument
+  (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.

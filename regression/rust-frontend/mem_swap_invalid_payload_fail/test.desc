@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 7 function rust::std::mem::swap::<std::result::Result<char, std::string::String>>$
+^  read of an invalid value$
+^VERIFICATION FAILED$
