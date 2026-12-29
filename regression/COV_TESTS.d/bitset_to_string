@@ -1,2 +1,3 @@
 regression/esbmc-cpp/cpp/bitset_to_string
 regression/esbmc-cpp/cpp/bitset_to_string_fail
+regression/esbmc-cpp/cpp/bitset_to_string_overflow

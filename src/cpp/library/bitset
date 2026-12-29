@@ -5,6 +5,7 @@
 #include "utility"
 #include "iterator"
 #include "string"
+#include "stdexcept"
 #include "cassert"
 
 namespace std
@@ -201,10 +202,7 @@ public:
     for (size_t i = 1; i < WORD_COUNT; ++i)
     {
       if (data[i] != 0)
-      {
-        // Value too large - would throw overflow_error in real implementation
-        assert(false && "bitset value too large for unsigned long");
-      }
+        throw std::overflow_error("bitset::to_ulong");
     }
     return data[0];
   }
@@ -219,8 +217,8 @@ public:
     {
       if (i * BITS_PER_WORD < sizeof(result) * 8)
         result |= (unsigned long long)data[i] << (i * BITS_PER_WORD);
-      else
-        assert(data[i] == 0 && "bitset value too large for unsigned long long");
+      else if (data[i] != 0)
+        throw std::overflow_error("bitset::to_ullong");
     }
     return result;
   }
