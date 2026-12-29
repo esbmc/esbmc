@@ -5441,11 +5441,52 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(global)
     }
+    // Any value of `t`, built field by field. None if `t` holds anything but
+    // integers, floats and bools in structs, tuples and arrays, or is larger than
+    // 4096 bytes: each field takes a statement.
+    fn any_value(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let t = self
+            .tcx
+            .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+            .ok()?;
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
+        if layout.size.bytes() > 4096 {
+            return None;
+        }
+        let fields = match t.kind() {
+            _ if t.is_unit() => return Some(FfiOperand::bits(Type::Unit, 0)),
+            ty::Bool | ty::Int(_) | ty::Uint(_) | ty::Float(_) => {
+                let value = FfiOperand {
+                    ty: scalar(t)?,
+                    ..Default::default()
+                };
+                return self.build(t, 0, Op::Nondet, value);
+            }
+            ty::Array(element, len) => {
+                let len = len.try_to_target_usize(self.tcx).filter(|&n| n <= 4096)?;
+                vec![*element; len as usize]
+            }
+            ty::Tuple(ts) => ts.to_vec(),
+            ty::Adt(def, args) if def.is_struct() && !has_model(self.tcx, t) => {
+                def.all_fields().map(|f| f.ty(self.tcx, args)).collect()
+            }
+            _ => return None,
+        };
+        let values = fields.into_iter().map(|t| self.any_value(t));
+        let values = values.collect::<Option<Vec<_>>>()?;
+        self.build_aggregate(t, values.into())
+    }
     // The effects of a call of an `extern` function of the crate, whose definition
     // the frontend cannot see: it may read what a reference points to and write
-    // each `extern` `static mut`. Other memory of the crate is out of its reach,
-    // since it gets no pointer it may write through, no address is exposed and it
-    // can name nothing of the crate but `main`, which it is assumed not to call.
+    // what a `&mut` one does and each `extern` `static mut`. Other memory of the
+    // crate is out of its reach, since it gets no other pointer it may write
+    // through, no address is exposed and it can name nothing of the crate but
+    // `main`, which it is assumed not to call. It is also assumed not to keep a
+    // `&mut` past the call, as a later one could then write through it. A `&mut`
+    // whose declared lifetime may outlast the call is rejected: one that is not
+    // late-bound, or that another part of the signature names, which can imply
+    // that it is `'static` (`PhantomData<&'static &'a ()>`).
     fn extern_call(
         &self,
         id: DefId,
@@ -5471,9 +5512,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if scalar(result).is_none() || result.is_char() {
             return self.fail(span, "result of an extern function");
         }
-        for arg in args {
+        let signature = tcx.liberate_late_bound_regions(id, tcx.fn_sig(id).skip_binder());
+        let declared = signature.inputs();
+        let lent = |t: Ty<'tcx>| {
+            let ty::Ref(region, ..) = *t.kind() else {
+                return false;
+            };
+            let named_inside = |t: &Ty<'tcx>| {
+                let inside = t.builtin_deref(false).unwrap_or(*t);
+                tcx.any_free_region_meets(&inside, |r| r == region)
+            };
+            matches!(region.kind(), ty::ReLateParam(_)) && !declared.iter().any(named_inside)
+        };
+        let mut written = vec![];
+        for (i, arg) in args.iter().enumerate() {
             let t = arg.node.ty(&self.body.local_decls, tcx);
+            let lent = declared.get(i).is_some_and(|&t| lent(t));
             let pointee = match *t.kind() {
+                ty::Ref(_, pointee, ty::Mutability::Mut) if lent && pointee.is_sized(tcx, env) => {
+                    Some(pointee)
+                }
                 ty::Ref(_, pointee, ty::Mutability::Not)
                     if pointee.is_sized(tcx, env) && pointee.is_freeze(tcx, env) =>
                 {
@@ -5497,11 +5555,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 if self.build(pointee, 0, Op::Use, read).is_none() {
                     return self.fail(span, "argument of an extern function");
                 }
+                if t.is_mutable_ptr() {
+                    written.push((read, pointee));
+                }
             }
+        }
+        for (dst, pointee) in written {
+            let Some(lhs) = self.any_value(pointee) else {
+                return self.fail(span, "argument of an extern function");
+            };
+            self.pending.borrow_mut().push(Statement {
+                op: Op::Use,
+                dst,
+                lhs,
+                ..Default::default()
+            });
         }
         if self.types.borrow_mut().extern_calls.insert(id) {
             eprintln!(
-                "warning: no body for extern function {}: it is assumed to return, with any value, and may write any extern static mut",
+                "warning: no body for extern function {}: it is assumed to return, with any value, and may write any extern static mut and what its &mut arguments point to, which it does not keep",
                 tcx.item_name(id)
             );
         }
