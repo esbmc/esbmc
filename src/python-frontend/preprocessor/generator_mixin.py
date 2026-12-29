@@ -2383,8 +2383,14 @@ class GeneratorMixin:
         literal tuple struct type), we **unpack** the tuple and compare each
         element individually:
 
-            _u0, _u1, ... = expr
+            _t = expr
+            assert len(_t) == n
+            _u0, _u1, ... = _t
             assert _u0 == c0 and _u1 == c1 and ...
+
+        The length is asserted first: an ``expr`` of another length makes the
+        assertion fail, as in CPython, instead of the unpacking raising a
+        ValueError that an enclosing ``except`` could catch.
 
         Tuple unpacking is implemented in ESBMC via struct member access
         (``element_0``, ``element_1``, ...), so each unpacked variable carries
@@ -2409,19 +2415,34 @@ class GeneratorMixin:
 
         # Generate unique names for the unpacked elements.
         unpack_names = [f"ESBMC_assert_unpack_{counter}_{i}" for i in range(n)]
+        whole_name = f"ESBMC_assert_unpack_{counter}"
 
-        # Build: ESBMC_assert_unpack_N_0, ESBMC_assert_unpack_N_1, ... = expr
-        unpack_targets = [ast.Name(id=name, ctx=ast.Store()) for name in unpack_names]
-        unpack_target_tuple = ast.Tuple(elts=unpack_targets, ctx=ast.Store())
-        ast.copy_location(unpack_target_tuple, source_node)
-
-        unpack_assign = ast.Assign(
-            targets=[unpack_target_tuple],
+        whole_assign = ast.Assign(
+            targets=[ast.Name(id=whole_name, ctx=ast.Store())],
             value=copy.deepcopy(expr_side),
             type_comment=None,
         )
-        ast.copy_location(unpack_assign, source_node)
-        ast.fix_missing_locations(unpack_assign)
+        length_check = ast.Assert(
+            test=ast.Compare(
+                left=ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                              args=[ast.Name(id=whole_name, ctx=ast.Load())],
+                              keywords=[]),
+                ops=[ast.Eq()],
+                comparators=[ast.Constant(value=n)],
+            ),
+            msg=copy.deepcopy(source_node.msg),
+        )
+
+        # Build: ESBMC_assert_unpack_N_0, ESBMC_assert_unpack_N_1, ... = whole
+        unpack_targets = [ast.Name(id=name, ctx=ast.Store()) for name in unpack_names]
+        unpack_assign = ast.Assign(
+            targets=[ast.Tuple(elts=unpack_targets, ctx=ast.Store())],
+            value=ast.Name(id=whole_name, ctx=ast.Load()),
+            type_comment=None,
+        )
+        for stmt in (whole_assign, length_check, unpack_assign):
+            ast.copy_location(stmt, source_node)
+            ast.fix_missing_locations(stmt)
 
         # Build element-wise comparisons: _u0 == c0 and _u1 == c1 ...
         comparisons = []
@@ -2442,7 +2463,7 @@ class GeneratorMixin:
             ast.copy_location(new_test, source_node)
             ast.fix_missing_locations(new_test)
 
-        return [unpack_assign], new_test
+        return [whole_assign, length_check, unpack_assign], new_test
 
     def _is_assert_literal_shape(self, node):
         if isinstance(node, ast.Constant):
