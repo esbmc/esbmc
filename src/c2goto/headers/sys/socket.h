@@ -77,8 +77,10 @@ struct sockaddr_storage {
     char        __ss_pad2[112]; // cppcheck-suppress unusedStructMember
 };
 
-#ifndef __iovec_defined
+/* The guards of glibc and of Apple (sys/_types/_iovec_t.h) */
+#if !defined(__iovec_defined) && !defined(_STRUCT_IOVEC)
 #define __iovec_defined 1
+#define _STRUCT_IOVEC
 
 /* I/O vector for scatter/gather I/O */
 struct iovec {
