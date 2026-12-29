@@ -1267,9 +1267,44 @@ operator<<(ostream &o, typename basic_string<CharT, Traits, Alloc>::iterator &)
   return o;
 }
 
+// Store up to n arbitrary characters other than delim, or other than white
+// space if delim is negative, in str and return how many. As elsewhere in this
+// model, a string is shorter than STRING_CAPACITY.
 template <typename CharT, typename Traits, typename Alloc>
-inline istream &operator>>(istream &is, basic_string<CharT, Traits, Alloc>)
+static size_t __esbmc_string_input(
+  basic_string<CharT, Traits, Alloc> &str,
+  size_t n,
+  int delim)
 {
+__ESBMC_HIDE:
+  size_t count = nondet_ulong();
+  __ESBMC_assume(count <= n && count < STRING_CAPACITY);
+  // Every position is written, since stopping at count is slow with Z3.
+  __ESBMC_unroll(STRING_CAPACITY);
+  for (size_t i = 0; i < STRING_CAPACITY; i++)
+  {
+    char c = nondet_char();
+    __ESBMC_assume(
+      i >= count || (delim < 0 ? c != ' ' && (c < '\t' || c > '\r')
+                               : c != static_cast<char>(delim)));
+    str.str[i] = i < count ? c : '\0';
+  }
+  str._size = count;
+  return count;
+}
+
+template <typename CharT, typename Traits, typename Alloc>
+inline istream &operator>>(istream &is, basic_string<CharT, Traits, Alloc> &str)
+{
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  size_t n = is.width() > 0 ? is.width() : STRING_CAPACITY;
+  is.width(0);
+  if (__esbmc_string_input(str, n, -1) == 0)
+    is.setstate(ios::failbit);
   return is;
 }
 
@@ -3135,9 +3170,26 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 istream &
-getline(istream &is, basic_string<CharT, Traits, Alloc> &str, char delim);
+getline(istream &is, basic_string<CharT, Traits, Alloc> &str, char delim)
+{
+  if (!is.good())
+  {
+    is.setstate(ios::failbit);
+    return is;
+  }
+  size_t count = __esbmc_string_input(
+    str, STRING_CAPACITY, static_cast<unsigned char>(delim));
+  // The input can end before delim. Without any character, that is a failure.
+  if (nondet_bool())
+    is.setstate(count == 0 ? ios::eofbit | ios::failbit : ios::eofbit);
+  return is;
+}
+
 template <typename CharT, typename Traits, typename Alloc>
-istream &getline(istream &is, basic_string<CharT, Traits, Alloc> &str);
+istream &getline(istream &is, basic_string<CharT, Traits, Alloc> &str)
+{
+  return getline(is, str, '\n');
+}
 
 // N4659 [string.conversions]/7: the value printed as by sprintf with the
 // overload's own length modifier, so no overload narrows through int.
