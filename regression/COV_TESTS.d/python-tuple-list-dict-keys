@@ -2,3 +2,4 @@ regression/python/dict_tuple_call_key_subscript
 regression/python/dict_tuple_call_key_subscript_fail
 regression/python/dict_tuple_call_key_str
 regression/python/dict_tuple_call_key_str_fail
+regression/python/dict_tuple_call_key_loop
