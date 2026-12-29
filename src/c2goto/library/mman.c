@@ -1,13 +1,26 @@
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
 #  include <errno.h>
 #  include <stdlib.h>
+#  include <string.h>
 #  include <sys/mman.h>
 
 // Sets errno to any positive value (io.c).
 void __ESBMC_fail_errno(void);
+void __VERIFIER_nondet_memory(void *mem, size_t size);
+
+/* Whether LENGTH bytes at ADDR are a part of one mapping. */
+static _Bool __esbmc_is_mapped(void *addr, size_t length)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_is_dynamic[__ESBMC_POINTER_OBJECT(addr)] &&
+         __ESBMC_alloc[__ESBMC_POINTER_OBJECT(addr)] &&
+         length <= __builtin_object_size(addr, 0);
+}
 
 /* A mapping is a new object: zero without a file, and of any contents with one.
- * Sharing it with a file or another process is not modelled. */
+ * Sharing it with a file or another process is not modelled. With MAP_FIXED, it
+ * replaces a part of the mapping at ADDR; an address outside of all mappings is
+ * not kept. */
 void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
 __ESBMC_HIDE:;
@@ -15,6 +28,19 @@ __ESBMC_HIDE:;
   {
     errno = EINVAL;
     return MAP_FAILED;
+  }
+  if (flags & MAP_FIXED && __esbmc_is_mapped(addr, length))
+  {
+    if (nondet_bool())
+    {
+      __ESBMC_fail_errno();
+      return MAP_FAILED;
+    }
+    if (flags & MAP_ANONYMOUS)
+      memset(addr, 0, length);
+    else
+      __VERIFIER_nondet_memory(addr, length);
+    return addr;
   }
   void *p = flags & MAP_ANONYMOUS ? calloc(1, length) : malloc(length);
   if (!p || nondet_bool())
