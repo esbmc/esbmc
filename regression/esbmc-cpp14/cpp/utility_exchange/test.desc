@@ -1,4 +1,4 @@
 CORE
 main.cpp
---unwind 3
+--std c++14 --unwind 3
 ^VERIFICATION SUCCESSFUL$
