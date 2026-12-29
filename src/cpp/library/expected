@@ -3,6 +3,7 @@
 
 #include "type_traits"
 #include "utility"
+#include "exception"
 
 // Minimal C++23 <expected> operational model: enough for code that
 // returns std::expected<T,E>, constructs from T or from std::unexpected,
@@ -68,12 +69,77 @@ public:
 template <class E>
 unexpected(E) -> unexpected<E>;
 
+template <class E>
+class bad_expected_access;
+
+template <>
+class bad_expected_access<void> : public exception
+{
+protected:
+  bad_expected_access() noexcept
+  {
+  }
+
+public:
+  const char *what() const noexcept override
+  {
+    return "bad access to std::expected without expected value";
+  }
+};
+
+template <class E>
+class bad_expected_access : public bad_expected_access<void>
+{
+  E __err_;
+
+public:
+  explicit bad_expected_access(E e) : __err_(std::move(e))
+  {
+  }
+
+  E &error() & noexcept
+  {
+    return __err_;
+  }
+  const E &error() const & noexcept
+  {
+    return __err_;
+  }
+  E &&error() && noexcept
+  {
+    return std::move(__err_);
+  }
+  const E &&error() const && noexcept
+  {
+    return std::move(__err_);
+  }
+};
+
 template <class T, class E>
 class expected
 {
   bool __has_;
   T __val_;
   E __err_;
+
+  // [expected.object.obs]: value() throws, the other observers have a
+  // precondition. The checks are ifs, as a constant expression must not call
+  // __ESBMC_assert.
+  constexpr void __need_value() const
+  {
+    if (!__has_)
+      __ESBMC_assert(false, "expected: access to the value of an error");
+  }
+  constexpr void __need_error() const
+  {
+    if (__has_)
+      __ESBMC_assert(false, "expected: error() without an error");
+  }
+  constexpr void __value_or_throw() const
+  {
+    if (!__has_)
+      throw bad_expected_access<E>(__err_);
+  }
 
 public:
   using value_type = T;
@@ -134,61 +200,75 @@ public:
 
   constexpr T &value() &
   {
+    __value_or_throw();
     return __val_;
   }
   constexpr const T &value() const &
   {
+    __value_or_throw();
     return __val_;
   }
   constexpr T &&value() &&
   {
+    __value_or_throw();
     return std::move(__val_);
   }
   constexpr const T &&value() const &&
   {
+    __value_or_throw();
     return std::move(__val_);
   }
 
   constexpr E &error() & noexcept
   {
+    __need_error();
     return __err_;
   }
   constexpr const E &error() const & noexcept
   {
+    __need_error();
     return __err_;
   }
   constexpr E &&error() && noexcept
   {
+    __need_error();
     return std::move(__err_);
   }
   constexpr const E &&error() const && noexcept
   {
+    __need_error();
     return std::move(__err_);
   }
 
   constexpr T &operator*() & noexcept
   {
+    __need_value();
     return __val_;
   }
   constexpr const T &operator*() const & noexcept
   {
+    __need_value();
     return __val_;
   }
   constexpr T &&operator*() && noexcept
   {
+    __need_value();
     return std::move(__val_);
   }
   constexpr const T &&operator*() const && noexcept
   {
+    __need_value();
     return std::move(__val_);
   }
 
   constexpr T *operator->() noexcept
   {
+    __need_value();
     return &__val_;
   }
   constexpr const T *operator->() const noexcept
   {
+    __need_value();
     return &__val_;
   }
 

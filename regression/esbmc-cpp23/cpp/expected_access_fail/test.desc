@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++23
+^  expected: access to the value of an error$
+^VERIFICATION FAILED$
