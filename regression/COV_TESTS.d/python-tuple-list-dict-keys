@@ -5,3 +5,4 @@ regression/python/dict_tuple_call_key_str_fail
 regression/python/dict_tuple_call_key_loop
 regression/python/dict_tuple_call_key_loop_fail
 regression/python/dict_tuple_call_key_literal
+regression/python/dict_tuple_call_key_literal_fail
