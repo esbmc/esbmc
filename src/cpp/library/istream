@@ -243,13 +243,19 @@ istream &operator>>(istream &is, const smanip &val)
 
 int istream::get()
 {
-  _gcount = 1;
-  if (nondet_bool())
-  {
-    return (int)nondet_char();
-  }
-  else
-    return EOF;
+  int c = peek();
+  _gcount = c == EOF ? 0 : 1;
+  if (c == EOF)
+    setstate(failbit);
+  return c;
+}
+
+istream &istream::get(char &c)
+{
+  int next = get();
+  if (next != EOF)
+    c = next;
+  return *this;
 }
 
 //istream& get(char str[], int n)
@@ -299,8 +305,13 @@ streamsize istream::gcount() const
 
 int istream::peek()
 {
-  _gcount = 1;
-  return nondet_uint();
+  _gcount = 0;
+  // The next character as an unsigned char, or EOF.
+  if (good() && nondet_bool())
+    return nondet_uchar();
+  // [istream.sentry]: a stream that is not good fails.
+  setstate(good() ? eofbit : failbit);
+  return EOF;
 }
 
 streamsize istream::readsome(char *s, streamsize n)
