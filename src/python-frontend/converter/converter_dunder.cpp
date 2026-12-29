@@ -689,6 +689,39 @@ void python_converter::end_path_as_unsupported(
   add_instruction(code_assumet(never));
 }
 
+// The class whose constructor call made the instance @p operand holds; empty
+// when it is anything else, or of a class this file does not fully define.
+std::string python_converter::new_instance_class(const exprt &operand) const
+{
+  if (
+    !operand.is_symbol() ||
+    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    return "";
+  const std::string class_name = class_name_of(ns.follow(operand.type()));
+  return class_mro(class_name) ? class_name : "";
+}
+
+exprt python_converter::compare_new_instances(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const bool identity = op == "Is" || op == "IsNot";
+  if (!identity && op != "Eq" && op != "NotEq")
+    return nil_exprt();
+  for (const exprt *operand : {&lhs, &rhs})
+  {
+    const std::string class_name = new_instance_class(*operand);
+    if (
+      class_name.empty() ||
+      (!identity && (find_dunder_method(class_name, "__eq__") ||
+                     find_dunder_method(class_name, "__ne__"))))
+      return nil_exprt();
+  }
+  const bool same = lhs.identifier() == rhs.identifier();
+  return gen_boolean(same == (op == "Eq" || op == "Is"));
+}
+
 exprt python_converter::dispatch_dunder_operator(
   const std::string &op,
   exprt &lhs,
@@ -766,7 +799,7 @@ exprt python_converter::dispatch_dunder_operator(
   }
 
   if (!lacks_binary_dunder(op, lhs, rhs))
-    return nil_exprt();
+    return compare_new_instances(op, lhs, rhs);
   static const std::map<std::string, std::string> symbols = {
     {"Add", "+"},
     {"Sub", "-"},
