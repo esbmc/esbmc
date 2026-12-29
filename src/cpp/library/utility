@@ -107,6 +107,37 @@ constexpr T &&forward(remove_reference_t<T> &&t) noexcept
   return static_cast<T &&>(t);
 }
 
+// move_if_noexcept: copies where moving can throw. <type_traits> includes this
+// header, so its traits are not available here.
+template <
+  class T,
+  bool =
+    !__is_nothrow_constructible(T, T &&) && __is_constructible(T, const T &)>
+struct __move_or_copy
+{
+  typedef T &&type;
+};
+template <class T>
+struct __move_or_copy<T, true>
+{
+  typedef const T &type;
+};
+template <class T>
+constexpr typename __move_or_copy<T>::type move_if_noexcept(T &t) noexcept
+{
+  return static_cast<typename __move_or_copy<T>::type>(t);
+}
+
+#  if __cplusplus >= 201703L
+template <class T>
+constexpr const T &as_const(T &t) noexcept
+{
+  return t;
+}
+template <class T>
+void as_const(const T &&) = delete;
+#  endif
+
 // swap (uses move; C++11+)
 template <class T>
 void swap(T &a, T &b) noexcept
