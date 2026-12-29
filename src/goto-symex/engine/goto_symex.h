@@ -588,6 +588,9 @@ protected:
   bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
+  /// Notes, for --k-step-max-jump, a base case that --unwind cuts in a loop
+  /// with every path still inside it; @p guard is the loop's own.
+  void record_base_case_inside_loop(const expr2tc &guard);
 
   /**
    *  Encode unwinding assertions and assumption.

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  attempted to format a map value before its key
+^VERIFICATION FAILED$

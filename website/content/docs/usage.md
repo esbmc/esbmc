@@ -675,6 +675,14 @@ large `--k-step` would skip. With a factor above 1, k also stops at
 `--max-inductive-step` and `--max-k-step`. `--k-induction-parallel` rejects a
 factor other than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
 
+`--k-step-max-jump N` restricts the factor to where it skips nothing useful.
+ESBMC then multiplies k only after a base case that ended with every path still
+inside a loop, as in the first iterations of `for (i = 0; i < 300; i++)`, and
+raises it by at most N; after any other base case k grows by `--k-step`. With
+`--k-step-factor 2 --k-step-max-jump 1000`, a bug at k = 2 outside such a loop
+is still found at k = 2. The limit N is there because memory use grows with k
+([#13762](https://github.com/esbmc/esbmc/issues/13762)).
+
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
 loop, ESBMC reads the value each of the loop's variables had where the
