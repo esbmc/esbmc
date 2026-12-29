@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: s\[2\] != 1000$
+^VERIFICATION FAILED$
