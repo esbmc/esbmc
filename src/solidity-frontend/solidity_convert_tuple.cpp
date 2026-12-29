@@ -7,15 +7,15 @@
 /// returns.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/i2string.h>
-#include <util/mp_arith.h>
-#include <util/std_expr.h>
-#include <util/message.h>
+#include <util/lang/c_typecast.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/base/i2string.h>
+#include <util/arith/mp_arith.h>
+#include <util/irep/std_expr.h>
+#include <util/message/message.h>
 #include <fstream>
 
 bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
@@ -60,7 +60,7 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
                  : ast_node["returnParameters"]["parameters"];
 
   // populate params
-  //TODO: flatten the nested tuple (e.g. ((x,y),z) = (func(),1); )
+  // TODO: flatten the nested tuple (e.g. ((x,y),z) = (func(),1); )
   size_t counter = 0;
   for (const auto &arg : args.items())
   {
@@ -87,7 +87,7 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
 
     // construct comp
     comp.type() = mem_type;
-    comp.type().set("#member_name", t.tag());
+    comp.type().member_name(t.tag());
     comp.identifier(mem_id);
     comp.name(mem_name);
     comp.pretty_name(mem_name);
@@ -238,6 +238,16 @@ bool solidity_convertert::get_tuple_function_ref(
   }
   else if (ast_node["nodeType"] == "MemberAccess")
   {
+    if (
+      ast_node.contains("expression") &&
+      ast_node["expression"].value("name", "") == "super")
+    {
+      const nlohmann::json &func = find_super_function(ast_node);
+      if (func.empty())
+        return true;
+      // The function may not have been converted yet.
+      return get_tuple_definition(func) || get_tuple_instance(func, new_expr);
+    }
     ref_decl_id = ast_node["referencedDeclaration"].get<int>();
   }
   else
@@ -263,8 +273,8 @@ bool solidity_convertert::get_tuple_function_ref(
     return false;
   }
 
-  // For cross-contract calls, the tuple instance is in the callee's contract scope.
-  // Search all contracts for the tuple instance.
+  // For cross-contract calls, the tuple instance is in the callee's contract
+  // scope. Search all contracts for the tuple instance.
   for (const auto &contract_name : contractNamesList)
   {
     std::string alt_id = "sol:@C@" + contract_name + "@" + name;
@@ -279,7 +289,8 @@ bool solidity_convertert::get_tuple_function_ref(
   return true;
 }
 
-// Knowing that there is a component x in the struct_tuple_instance A, we construct A.x
+// Knowing that there is a component x in the struct_tuple_instance A, we
+// construct A.x
 bool solidity_convertert::get_tuple_member_call(
   const irep_idt instance_id,
   const exprt &comp,
@@ -387,10 +398,12 @@ void solidity_convertert::get_string_assignment(
 
 /*
   lhs: code_blockt — each operand is a target expr or nil (omitted slot)
-  rhs: tuple_return / tuple_instance — a struct symbol with mem0, mem1, ... components
+  rhs: tuple_return / tuple_instance — a struct symbol with mem0, mem1, ...
+  components
 
-  Uses explicit position-based matching: LHS position i maps to RHS component "mem{i}".
-  This is robust regardless of which positions are omitted on either side.
+  Uses explicit position-based matching: LHS position i maps to RHS component
+  "mem{i}". This is robust regardless of which positions are omitted on either
+  side.
 */
 bool solidity_convertert::construct_tuple_assigments(
   const nlohmann::json &expr,
@@ -408,12 +421,15 @@ bool solidity_convertert::construct_tuple_assigments(
   {
     // (x,y) = func();
     // => func() populates tuple instance; then extract members
-    // The function call JSON is in "rightHandSide" (Assignment) or "initialValue" (VarDeclStmt)
+    // The function call JSON is in "rightHandSide" (Assignment) or
+    // "initialValue" (VarDeclStmt)
     const nlohmann::json *rhs_call_json = nullptr;
     if (expr.contains("rightHandSide"))
-      rhs_call_json = &expr["rightHandSide"];
+      rhs_call_json = &strip_parentheses(expr["rightHandSide"]);
     else if (expr.contains("initialValue"))
-      rhs_call_json = &expr["initialValue"];
+      rhs_call_json = &strip_parentheses(expr["initialValue"]);
+    else if (expr.contains("expression")) // return func();
+      rhs_call_json = &strip_parentheses(expr["expression"]);
 
     if (rhs_call_json && rhs_call_json->contains("expression"))
     {
@@ -437,8 +453,9 @@ bool solidity_convertert::construct_tuple_assigments(
 
   // Build component lookup for the RHS struct.
   // For generated tuple structs, components are named "mem0", "mem1", etc.
-  // For library structs (sol_llc_ret), components have their own names (x, y, ...).
-  // We build both a name map and a positional list of non-padding components.
+  // For library structs (sol_llc_ret), components have their own names (x, y,
+  // ...). We build both a name map and a positional list of non-padding
+  // components.
   const struct_typet &rhs_struct = to_struct_type(new_rhs.type());
   std::map<std::string, exprt> rhs_by_name;
   std::vector<exprt> rhs_by_pos; // non-padding components in order
@@ -446,10 +463,27 @@ bool solidity_convertert::construct_tuple_assigments(
   {
     std::string cname = comp.get_name().as_string();
     rhs_by_name[cname] = comp;
-    // Skip padding components (anon_pad$N)
+    // Skip padding components (anon_pad#N)
     if (cname.find("anon_pad") == std::string::npos)
       rhs_by_pos.push_back(comp);
   }
+
+  // A call has no components to tell which of its values are in storage
+  const nlohmann::json targets =
+    expr.contains("leftHandSide")
+      ? strip_parentheses(expr["leftHandSide"]).value("components", empty_json)
+      : expr.value("declarations", empty_json);
+  const char *value_key =
+    expr.contains("rightHandSide") ? "rightHandSide" : "initialValue";
+  const nlohmann::json sources =
+    expr.contains(value_key)
+      ? strip_parentheses(expr[value_key]).value("components", empty_json)
+      : empty_json;
+  const auto get_type = [](const nlohmann::json &list, size_t i) {
+    return i < list.size() && !list[i].is_null()
+             ? list[i].value("typeDescriptions", empty_json)
+             : empty_json;
+  };
 
   // Match LHS targets to RHS components by position
   std::set<exprt> assigned_symbol;
@@ -492,10 +526,58 @@ bool solidity_convertert::construct_tuple_assigments(
       continue;
     }
 
+    copy_struct_across_storage(
+      get_type(targets, i), get_type(sources, i), lop.location(), rop, &lop);
     assigned_symbol.insert(lop);
     get_tuple_assignment(expr, lop, rop);
   }
   return false;
+}
+
+// (x) is a one-component TupleExpression, as is ((x, y))
+const nlohmann::json &
+solidity_convertert::strip_parentheses(const nlohmann::json &expr)
+{
+  const nlohmann::json *node = &expr;
+  while (node->value("nodeType", "") == "TupleExpression" &&
+         !node->value("isInlineArray", false) &&
+         (*node)["components"].size() == 1)
+    node = &(*node)["components"][0];
+  return *node;
+}
+
+bool solidity_convertert::is_tuple_literal(const nlohmann::json &expr)
+{
+  return expr.value("nodeType", "") == "TupleExpression" &&
+         !expr.value("isInlineArray", false);
+}
+
+// Copy a tuple component once the statements emitted so far have run
+exprt solidity_convertert::snapshot_tuple_component(
+  const exprt &value,
+  const locationt &location)
+{
+  const exprt copy = new_aux_symbol(value.type(), location);
+  code_declt decl(copy);
+  decl.copy_to_operands(value);
+  decl.location() = location;
+  if (current_functionDecl)
+    move_to_back_block(decl);
+  else
+    move_to_initializer(decl);
+  return copy;
+}
+
+// The target of ((i, a[i]), c) = ... is fixed before i is assigned
+void solidity_convertert::freeze_indices(
+  exprt &target,
+  const locationt &location)
+{
+  if (!target.is_index() && !target.is_member() && !target.is_typecast())
+    return;
+  freeze_indices(target.op0(), location);
+  if (target.is_index() && !target.op1().is_constant())
+    target.op1() = snapshot_tuple_component(target.op1(), location);
 }
 
 bool solidity_convertert::flatten_nested_tuple_assignment(
@@ -503,120 +585,101 @@ bool solidity_convertert::flatten_nested_tuple_assignment(
   const nlohmann::json &lhs_json,
   const nlohmann::json &rhs_json)
 {
-  // Flatten nested tuple assignments by walking LHS and RHS in parallel.
-  // For each leaf LHS target, resolve the corresponding RHS value and assign.
-  //
-  // Example: ((a, b), c) = (getPair(), 30)
-  //   LHS components: [TupleExpression(a,b), Identifier(c)]
-  //   RHS components: [FunctionCall(getPair), Literal(30)]
-  //   Result: call getPair() → a = tuple.mem0, b = tuple.mem1, c = 30
+  // e.g. ((a, b), c) = (getPair(), 30)
+  // The right-hand side is evaluated in full before the first assignment, so
+  // that ((a, b), c) = ((b, a), 30) swaps.
+  std::vector<std::pair<exprt, exprt>> assignments;
+  if (collect_tuple_assignments(expr, lhs_json, rhs_json, assignments))
+    return true;
+  for (const auto &[target, value] : assignments)
+    get_tuple_assignment(expr, target, value);
+  return false;
+}
 
-  assert(lhs_json.value("nodeType", "") == "TupleExpression");
-  assert(lhs_json.contains("components"));
+bool solidity_convertert::collect_tuple_assignments(
+  const nlohmann::json &expr,
+  const nlohmann::json &lhs_json,
+  const nlohmann::json &rhs_json,
+  std::vector<std::pair<exprt, exprt>> &assignments)
+{
+  locationt location;
+  get_location_from_node(expr, location);
+
+  const auto get_target = [&](const nlohmann::json &node, exprt &target) {
+    if (get_expr(node, node["typeDescriptions"], target))
+      return true;
+    freeze_indices(target, location);
+    return false;
+  };
+
+  if (!is_tuple_literal(lhs_json))
+  {
+    exprt target, value;
+    if (
+      get_target(lhs_json, target) ||
+      get_expr(rhs_json, rhs_json["typeDescriptions"], value))
+      return true;
+    // array literals are only copied by the assignment itself
+    if (
+      !value.is_constant() && value.id() != "string-constant" &&
+      get_sol_type(value.type()) != SolidityGrammar::SolType::ARRAY_LITERAL)
+      value = snapshot_tuple_component(value, location);
+    assignments.emplace_back(target, value);
+    return false;
+  }
 
   const auto &lhs_comps = lhs_json["components"];
-  const auto &rhs_comps = rhs_json["components"];
-
-  for (size_t i = 0; i < lhs_comps.size(); i++)
+  if (is_tuple_literal(rhs_json))
   {
-    if (lhs_comps[i].is_null())
-      continue; // omitted slot
-
-    if (i >= rhs_comps.size())
+    const auto &rhs_comps = rhs_json["components"];
+    if (lhs_comps.size() > rhs_comps.size())
     {
       log_error("nested tuple: LHS has more components than RHS");
       return true;
     }
-
-    if (lhs_comps[i].value("nodeType", "") == "TupleExpression")
-    {
-      // Nested LHS: ((a, b), ...) — RHS must be a tuple-returning function call
-      const auto &rhs_val = rhs_comps[i];
-      typet rhs_t;
-      if (get_type_description(rhs_val["typeDescriptions"], rhs_t))
+    for (size_t i = 0; i < lhs_comps.size(); i++)
+      if (
+        !lhs_comps[i].is_null() && collect_tuple_assignments(
+                                     expr,
+                                     strip_parentheses(lhs_comps[i]),
+                                     strip_parentheses(rhs_comps[i]),
+                                     assignments))
         return true;
-
-      if (get_sol_type(rhs_t) == SolidityGrammar::SolType::TUPLE_RETURNS)
-      {
-        // RHS is a function call returning tuple.
-        // 1. Call the function (populates its tuple instance)
-        exprt func_call;
-        if (get_expr(rhs_val, rhs_val["typeDescriptions"], func_call))
-          return true;
-        get_tuple_function_call(func_call);
-
-        // 2. Find the tuple instance for this function
-        assert(rhs_val.contains("expression"));
-        exprt tuple_inst;
-        if (get_tuple_function_ref(rhs_val["expression"], tuple_inst))
-          return true;
-
-        // 3. Assign inner LHS targets from the tuple instance members
-        const struct_typet &inner_struct = to_struct_type(tuple_inst.type());
-        const auto &inner_lhs_comps = lhs_comps[i]["components"];
-        size_t mem_idx = 0;
-        for (size_t j = 0; j < inner_lhs_comps.size(); j++)
-        {
-          if (inner_lhs_comps[j].is_null())
-          {
-            mem_idx++;
-            continue;
-          }
-
-          // Find component by name "mem{j}"
-          std::string mem_name = "mem" + std::to_string(j);
-          bool found = false;
-          for (const auto &comp : inner_struct.components())
-          {
-            if (comp.get_name().as_string() == mem_name)
-            {
-              exprt target;
-              if (get_expr(
-                    inner_lhs_comps[j],
-                    inner_lhs_comps[j]["typeDescriptions"],
-                    target))
-                return true;
-
-              exprt member;
-              if (get_tuple_member_call(tuple_inst.identifier(), comp, member))
-                return true;
-
-              get_tuple_assignment(expr, target, member);
-              found = true;
-              break;
-            }
-          }
-          if (!found)
-          {
-            log_error(
-              "nested tuple: cannot find inner component '{}'", mem_name);
-            return true;
-          }
-          mem_idx++;
-        }
-      }
-      else
-      {
-        // Nested LHS but RHS is a tuple literal — recurse
-        if (flatten_nested_tuple_assignment(expr, lhs_comps[i], rhs_comps[i]))
-          return true;
-      }
-    }
-    else
-    {
-      // Leaf LHS target — direct assignment
-      exprt target;
-      if (get_expr(lhs_comps[i], lhs_comps[i]["typeDescriptions"], target))
-        return true;
-
-      exprt value;
-      if (get_expr(rhs_comps[i], rhs_comps[i]["typeDescriptions"], value))
-        return true;
-
-      get_tuple_assignment(expr, target, value);
-    }
+    return false;
   }
 
+  // The call fills the tuple instance of the callee, which the next call to
+  // the same function overwrites.
+  exprt func_call, instance;
+  if (
+    !rhs_json.contains("expression") ||
+    get_expr(rhs_json, rhs_json["typeDescriptions"], func_call) ||
+    get_tuple_function_ref(rhs_json["expression"], instance))
+    return true;
+  get_tuple_function_call(func_call);
+
+  const auto &members = to_struct_type(instance.type()).components();
+  for (size_t i = 0; i < lhs_comps.size(); i++)
+  {
+    if (lhs_comps[i].is_null())
+      continue;
+
+    const std::string name = "mem" + std::to_string(i);
+    const auto comp = std::find_if(
+      members.begin(), members.end(), [&name](const exprt &member) {
+        return member.name() == name;
+      });
+    exprt target, member;
+    if (
+      comp == members.end() || get_target(lhs_comps[i], target) ||
+      get_tuple_member_call(instance.identifier(), *comp, member))
+    {
+      log_error("nested tuple: cannot assign component '{}'", name);
+      return true;
+    }
+    assignments.emplace_back(
+      target, snapshot_tuple_component(member, location));
+  }
   return false;
 }
 

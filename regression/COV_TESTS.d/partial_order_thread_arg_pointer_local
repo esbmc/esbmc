@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_thread_arg_pointer_local
+regression/esbmc-unix/partial_order_thread_arg_pointer_local_fail
+regression/esbmc-unix/partial_order_race_thread_arg_pointer_local
+regression/esbmc-unix/partial_order_race_thread_arg_pointer_local_fail

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+attempt to divide with overflow
+^VERIFICATION FAILED$

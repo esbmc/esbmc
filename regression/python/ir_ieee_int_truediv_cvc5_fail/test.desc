@@ -1,0 +1,4 @@
+CORE
+main.py
+--ir-ieee --cvc5
+^VERIFICATION FAILED$

@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 4 function .*
+  copy_from_slice: source slice length \({}\) does not match destination slice length \({}\)
+^VERIFICATION FAILED$

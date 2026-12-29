@@ -1,0 +1,4 @@
+CORE
+main.rs
+--bitwuzla --incremental-bmc --max-k-step 8
+^VERIFICATION SUCCESSFUL$

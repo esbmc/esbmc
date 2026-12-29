@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+^VERIFICATION UNKNOWN$
+cannot havoc what a loop writes through a pointer

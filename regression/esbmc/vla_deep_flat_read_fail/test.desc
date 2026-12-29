@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  FAILED .* assertion .* != 7$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

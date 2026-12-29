@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 23 function rust::main
+assertion failed: unsafe \{ DROPS \} == 2
+^VERIFICATION FAILED$

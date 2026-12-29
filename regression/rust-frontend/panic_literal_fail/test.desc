@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::main$
+^\s+literal only$
+^VERIFICATION FAILED$

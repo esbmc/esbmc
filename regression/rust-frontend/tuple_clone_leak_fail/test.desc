@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+^Violated property:\n\s+\n\s+dereference failure: forgotten memory: dynamic_[0-9]+_value$
+^VERIFICATION FAILED$

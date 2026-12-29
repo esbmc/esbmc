@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 13 function rust::main$
+assertion failed: s as i128 == i128::MAX - 1
+^VERIFICATION FAILED$

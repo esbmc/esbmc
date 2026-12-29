@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust call at .* called at .*main\.rs:4:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

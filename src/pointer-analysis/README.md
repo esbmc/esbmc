@@ -462,7 +462,8 @@ Steps:
 Failed symbols are fresh free variables named `symex::invalid_object<N>`
 (`invalid_counter` is `thread_local` to keep names unique under parallel
 symex). They serve as well-typed placeholder rvalues so the formula remains
-valid when the access is guaranteed to fail.
+valid when the access is guaranteed to fail. Scalar reads of one unresolvable
+location share a symbol until memory may change (`unresolved_read`).
 
 #### 3. Reference building — `build_reference_to` / `build_reference_rec`
 
@@ -575,7 +576,8 @@ builders use to prune cases (especially for array element accesses).
 When the dereferencing code cannot produce a sensible reference — unknown
 points-to, bad base type, etc. — it falls back to a fresh free symbol of the
 required type, declared in the context passed to `dereferencet`'s
-constructor. Names are `symex::invalid_object<N>`, where `N` is drawn from a
+constructor, unless symex still holds the symbol an earlier read of the same
+location got. Names are `symex::invalid_object<N>`, where `N` is drawn from a
 `thread_local` counter. The pre-existing `failed_symbol` machinery on
 pointer types (queried via `dereference_callbackt::has_failed_symbol`) is
 flagged as legacy in `dereference.h` and will be removed.
@@ -690,9 +692,16 @@ still runs but the bounds assertion becomes reachable and reportable.
 
 * `dereference_callbackt::has_failed_symbol` is documented as legacy in
   `dereference.h`.
-* `dereference_callbackt::rename` exists for future expansion and is
-  currently a no-op; a FIXME in `build_reference_to` notes a benchmarking
-  task before enabling it.
+* `dereference_callbackt::rename`'s default implementation is a no-op; the
+  symex override performs SSA renaming and constant substitution. It is
+  invoked on index operands in `dereference_expr_nonscalar` so indices with
+  symex-known values fold to constants and take the constant-offset
+  reference path (#7311). Indices mentioning a symbol bound by an enclosing
+  quantifier are excluded, as the callback has no quantifier context; a
+  quantifier whose binder is not `address_of(symbol)` names no such symbol,
+  so its whole body is excluded instead (`dereferencet::quantifier_scopet`).
+  A disabled block in `build_reference_to` notes a benchmarking task before
+  doing the same for whole-access offsets.
 * `value_sett::object_numbering` is global state (per-thread). Cross-thread
   serialisation of value sets is not supported.
 * The static analyser's dynamic-object handling is approximate; see the

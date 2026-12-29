@@ -1,0 +1,4 @@
+regression/python/github_12207
+regression/python/github_12207_fail
+regression/python/github_12207_own_value_fail
+regression/python/github_12207_shared_fail

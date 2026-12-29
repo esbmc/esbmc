@@ -1,0 +1,7 @@
+properties:
+  # R_TRIG's Q lasts one scan: with Btn held for two scans, Q drops while Btn
+  # stays true, so Q does not follow Btn's level (#7483).
+  - id: P1
+    kind: invariant
+    expression: "(Pulse && Btn) || (!Pulse && !Btn)"
+    description: "Pulse follows Btn"

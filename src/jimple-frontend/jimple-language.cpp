@@ -2,6 +2,7 @@
 #include <jimple-frontend/jimple-language.h>
 
 #include <c2goto/cprover_library.h>
+#include <clang-c-frontend/clang_c_main.h>
 
 languaget *new_jimple_language()
 {
@@ -48,53 +49,16 @@ unsigned jimple_languaget::default_flags(presentationt) const
   return 0;
 }
 
-static inline void init_variable(codet &dest, const symbolt &sym)
-{
-  const exprt &value = sym.get_value();
-
-  if (value.is_nil())
-    return;
-
-  assert(!value.type().is_code());
-
-  exprt symbol("symbol", sym.get_type());
-  symbol.identifier(sym.id);
-
-  code_assignt code(symbol, sym.get_value());
-  code.location() = sym.location;
-
-  dest.move_to_operands(code);
-}
-
-static inline void static_lifetime_init(const contextt &context, codet &dest)
-{
-  dest = code_blockt();
-
-  // Do assignments based on "value".
-  context.foreach_operand_in_order([&dest](const symbolt &s) {
-    if (s.static_lifetime)
-      init_variable(dest, s);
-  });
-
-  // call designated "initialization" functions
-  context.foreach_operand_in_order([&dest](const symbolt &s) {
-    if (s.get_type().initialization() && s.get_type().is_code())
-    {
-      code_function_callt function_call;
-      function_call.function() = symbol_expr(s);
-      dest.move_to_operands(function_call);
-    }
-  });
-}
-
-static void
-add_global_static_variable(contextt &ctx, const typet t, std::string name)
+static void add_global_static_variable(
+  contextt &ctx,
+  const type2tc &t,
+  const std::string &name)
 {
   // TODO: Maybe they should be part of Jimple context?
   std::string id = "c:@" + name;
   symbolt symbol;
   symbol.mode = "C";
-  symbol.set_type(std::move(t));
+  symbol.set_type(t);
   symbol.name = name;
   symbol.id = id;
 
@@ -102,26 +66,23 @@ add_global_static_variable(contextt &ctx, const typet t, std::string name)
   symbol.static_lifetime = true;
   symbol.is_extern = false;
   symbol.file_local = false;
-  {
-    exprt v = gen_zero(t, true);
-    v.zero_initializer(true);
-    symbol.set_value(std::move(v));
-  }
+  // Drops the legacy `#zero_initializer` marker, which no IREP2 node models and
+  // only Solidity's converter reads (#4715).
+  symbol.set_value(gen_zero(t, true));
 
-  symbolt &added_symbol = *ctx.move_symbol_to_context(symbol);
-  code_declt decl(symbol_expr(added_symbol));
+  ctx.move_symbol_to_context(symbol);
 }
 
 void jimple_languaget::add_intrinsics(contextt &context)
 {
-  auto type1 = array_typet(bool_type(), exprt("infinity"));
+  const type2tc type1 = array_type2tc(get_bool_type(), expr2tc(), true);
   add_global_static_variable(context, type1, "__ESBMC_alloc");
   add_global_static_variable(context, type1, "__ESBMC_is_dynamic");
 
-  auto type2 = array_typet(size_type(), exprt("infinity"));
+  const type2tc type2 = array_type2tc(size_type2(), expr2tc(), true);
   add_global_static_variable(context, type2, "__ESBMC_alloc_size");
 
-  add_global_static_variable(context, int_type(), "__ESBMC_rounding_mode");
+  add_global_static_variable(context, int_type2(), "__ESBMC_rounding_mode");
 }
 
 void jimple_languaget::setup_main(contextt &context)
@@ -164,7 +125,7 @@ void jimple_languaget::setup_main(contextt &context)
   }
 
   codet init_code;
-  static_lifetime_init(context, init_code);
+  clang_c_maint(context).static_lifetime_init(context, init_code);
 
   init_code.make_block();
 
@@ -185,13 +146,16 @@ void jimple_languaget::setup_main(contextt &context)
   // add "main"
   symbolt new_symbol;
 
-  code_typet main_type;
-  main_type.return_type() = empty_typet();
-
   new_symbol.id = "__ESBMC_main";
   new_symbol.name = "__ESBMC_main";
-  new_symbol.set_type(std::move(main_type));
-  new_symbol.set_value(std::move(init_code));
+  new_symbol.set_type(code_type2tc(
+    std::vector<type2tc>{},
+    get_empty_type(),
+    std::vector<irep_idt>{},
+    /*ellipsis=*/false));
+  expr2tc init_code2;
+  migrate_expr(init_code, init_code2);
+  new_symbol.set_value(init_code2);
 
   if (context.move(new_symbol))
   {

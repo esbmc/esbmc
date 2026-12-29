@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-simplify --show-vcc
+^VERIFICATION CONDITIONS:$
+^  where \$shared0 := 

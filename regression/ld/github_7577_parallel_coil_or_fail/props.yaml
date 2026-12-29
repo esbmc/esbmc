@@ -1,0 +1,5 @@
+properties:
+  - id: P1
+    kind: invariant
+    expression: "!Y || A"
+    description: "The B branch alone energises the coil"

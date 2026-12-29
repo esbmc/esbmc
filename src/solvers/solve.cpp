@@ -20,6 +20,7 @@ solver_creator create_new_mathsat_solver;
 solver_creator create_new_yices_solver;
 solver_creator create_new_bitwuzla_solver;
 solver_creator create_new_bitwuzllob_solver;
+solver_creator create_new_neurosym_solver;
 
 static const std::unordered_map<std::string, solver_creator *> esbmc_solvers = {
 #ifdef SMTLIB
@@ -50,15 +51,20 @@ static const std::unordered_map<std::string, solver_creator *> esbmc_solvers = {
   {"bitwuzla", create_new_bitwuzla_solver},
 #endif
 #ifdef BITWUZLLOB
-  {"bitwuzllob", create_new_bitwuzllob_solver}
+  {"bitwuzllob", create_new_bitwuzllob_solver},
+#endif
+#ifdef NEUROSYM
+  {"neurosym", create_new_neurosym_solver}
 #endif
 };
 
-// Order encodes default priority: first compiled-in entry (excluding smtlib)
-// is selected when no solver is explicitly requested.
+// Order encodes default priority: the first compiled-in entry that is not
+// smtlib, bitwuzllob or neurosym is selected when no solver is explicitly
+// requested (those three depend on external programs; see pick_default_solver).
 static const std::string all_solvers[] = {
   "smtlib",
   "bitwuzllob",
+  "neurosym",
   "bitwuzla",
   "boolector",
   "z3",
@@ -68,14 +74,26 @@ static const std::string all_solvers[] = {
   "mathsat",
   "yices"};
 
-static std::string pick_default_solver()
+static std::string first_builtin_solver()
 {
   for (const std::string &name : all_solvers)
   {
-    // smtlib and bitwuzllob depend on external programs the user must
-    // configure, so they are never picked implicitly.
-    if (name == "smtlib" || name == "bitwuzllob" || !esbmc_solvers.count(name))
+    // smtlib, bitwuzllob and neurosym depend on external programs the user
+    // must configure, so they are never picked implicitly.
+    if (
+      name == "smtlib" || name == "bitwuzllob" || name == "neurosym" ||
+      !esbmc_solvers.count(name))
       continue;
+    return name;
+  }
+  return "";
+}
+
+static std::string pick_default_solver()
+{
+  std::string name = first_builtin_solver();
+  if (!name.empty())
+  {
     log_status("No solver specified; defaulting to {}", name);
     return name;
   }
@@ -107,6 +125,38 @@ static std::string resolve_user_solver_choice(const optionst &options)
   return solver_name;
 }
 
+bool solver_built_in(const std::string &name)
+{
+  return esbmc_solvers.count(name) > 0;
+}
+
+std::string effective_solver_name(const optionst &options)
+{
+  std::string name = resolve_user_solver_choice(options);
+#ifdef Z3
+  if (
+    name.empty() && options.get_bool_option("int-encoding") &&
+    esbmc_solvers.count("z3"))
+    return "z3";
+#endif
+  return name.empty() ? first_builtin_solver() : name;
+}
+
+bool solver_supports_fp_format(
+  const std::string &solver_name,
+  unsigned exponent,
+  unsigned fraction)
+{
+  if (solver_name != "bitwuzla")
+    return true;
+  /* Bitwuzla is built without --fpexp, so only the IEEE interchange formats
+   * Float16, Float32, Float64 and Float128 are available. */
+  return (exponent == 5 && fraction == 10) ||
+         (exponent == 8 && fraction == 23) ||
+         (exponent == 11 && fraction == 52) ||
+         (exponent == 15 && fraction == 112);
+}
+
 void check_solver_availability(const optionst &options)
 {
   std::string solver_name = resolve_user_solver_choice(options);
@@ -119,7 +169,7 @@ void check_solver_availability(const optionst &options)
   log_error(
     "The {} solver has not been built into this version of ESBMC, sorry",
     solver_name);
-  abort();
+  exit(6);
 }
 
 static solver_creator &
@@ -163,7 +213,7 @@ pick_solver(std::string &solver_name, const optionst &options)
   if (
     options.get_bool_option("int-encoding") &&
     (solver_name == "bitwuzla" || solver_name == "bitwuzllob" ||
-     solver_name == "boolector"))
+     solver_name == "neurosym" || solver_name == "boolector"))
   {
     log_error(
       "Integer/real arithmetic (--ir / --ir-ieee) requires a solver that "
@@ -181,7 +231,7 @@ pick_solver(std::string &solver_name, const optionst &options)
   log_error(
     "The {} solver has not been built into this version of ESBMC, sorry",
     solver_name);
-  abort();
+  exit(6);
 }
 
 smt_convt *create_solver(
@@ -205,28 +255,22 @@ smt_convt *create_solver(
   // options were given, use that by default
   if (tuple_api != nullptr && !node_flat && !sym_flat)
     ctx->set_tuple_iface(tuple_api);
-  // Use the node flattener if specified
-  else if (node_flat)
-    ctx->set_tuple_iface(new smt_tuple_node_flattener(ctx, ns));
-  // Use the symbol flattener if specified
-  else if (sym_flat)
-    ctx->set_tuple_iface(new smt_tuple_sym_flattener(ctx, ns));
-  // Default: node flattener
+  else if (sym_flat && !node_flat)
+    ctx->set_tuple_iface(std::make_unique<smt_tuple_sym_flattener>(ctx, ns));
+  // Default, and --tuple-node-flattener: node flattener
   else
-    ctx->set_tuple_iface(new smt_tuple_node_flattener(ctx, ns));
+    ctx->set_tuple_iface(std::make_unique<smt_tuple_node_flattener>(ctx, ns));
 
   // Pick an array flattener to use. Again, pick the solver native one by
   // default, or the one specified, or if none of the above then use the built
   // in arrays -> to BV flattener.
   if (array_api != nullptr && !array_flat)
     ctx->set_array_iface(array_api);
-  else if (array_flat)
-    ctx->set_array_iface(new array_convt(ctx));
   else
-    ctx->set_array_iface(new array_convt(ctx));
+    ctx->set_array_iface(std::make_unique<array_convt>(ctx));
 
   if (fp_api == nullptr || fp_to_bv)
-    ctx->set_fp_conv(new fp_convt(ctx));
+    ctx->set_fp_conv(std::make_unique<fp_convt>(ctx));
   else
     ctx->set_fp_conv(fp_api);
 

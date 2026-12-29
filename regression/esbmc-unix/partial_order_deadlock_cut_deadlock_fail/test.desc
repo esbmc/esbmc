@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --deadlock-check --unwind 2 --multi-property
+^VERIFICATION FAILED$
+^ *PASSED +\[main\.deadlock\.1\] +line +24 +Deadlocked state$
+^ *FAILED +\[t2\.assertion\.1\] +line +14 +unwinding assertion loop

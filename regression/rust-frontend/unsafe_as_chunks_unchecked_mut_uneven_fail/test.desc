@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  unsafe precondition\(s\) violated: slice::as_chunks_unchecked requires `N != 0` and the slice to split exactly into `N`-element chunks
+^VERIFICATION FAILED$

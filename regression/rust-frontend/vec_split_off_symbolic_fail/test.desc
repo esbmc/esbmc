@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  assertion failed: at == 2 \|\| tail\[0\] != 2$
+^VERIFICATION FAILED$

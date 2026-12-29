@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --z3 --data-races-check --unwind 3
+^VERIFICATION SUCCESSFUL$

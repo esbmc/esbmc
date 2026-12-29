@@ -1,0 +1,4 @@
+CORE
+cbmc_array_set_heap_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.1\] +line +10 +byte fill$

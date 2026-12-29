@@ -17,15 +17,13 @@
 // monadic and_then / or_else / transform; in_place / unexpect tags;
 // and reference-typed expected<T&,E>.
 
+// C++23 header: libstdc++ and libc++ both expand it to nothing in an
+// older language mode rather than erroring, so a translation unit that
+// includes it unconditionally still compiles (github #3387).
+#if __cplusplus >= 202302L
+
 namespace std
 {
-
-// Tag for the in-place T constructor.
-struct in_place_t
-{
-  explicit constexpr in_place_t() = default;
-};
-inline constexpr in_place_t in_place{};
 
 // Tag for the in-place E constructor.
 struct unexpect_t
@@ -207,5 +205,7 @@ public:
 };
 
 } // namespace std
+
+#endif // __cplusplus >= 202302L
 
 #endif

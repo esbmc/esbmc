@@ -1,0 +1,7 @@
+CORE
+main.c
+--incremental-bmc --multi-property --max-k-step 5
+^Solution found by the forward condition
+^\s+PASSED\s+\[rd\.array-bounds-violated\.1\]\s+line 7\s
+^\s+PASSED\s+\[rd\.array-bounds-violated\.2\]\s+line 7\s
+^VERIFICATION SUCCESSFUL$

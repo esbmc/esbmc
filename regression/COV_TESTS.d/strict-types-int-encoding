@@ -1,0 +1,3 @@
+regression/python/strict_types_ir_ieee
+regression/python/strict_types_ir_ieee_float_arg
+regression/python/strict_types_bytes_len

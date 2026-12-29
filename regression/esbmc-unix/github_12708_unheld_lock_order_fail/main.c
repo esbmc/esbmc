@@ -1,0 +1,20 @@
+/* #12708: refusing the unlock of a recursive mutex nobody holds does not
+ * discharge the usage check that the caller holds the lock. */
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+
+pthread_mutex_t m;
+
+int main(void)
+{
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  pthread_mutex_init(&m, &attr);
+  pthread_mutex_lock(&m);
+  pthread_mutex_unlock(&m);
+  int rc = pthread_mutex_unlock(&m);
+  assert(rc == EPERM);
+  return 0;
+}

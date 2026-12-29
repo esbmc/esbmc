@@ -1,13 +1,14 @@
 #include <ld-frontend/ld_language.h>
+#include <ld-frontend/ld_scan_loop.h>
 #include <ld-frontend/parser/plcopen_xml_parser.h>
 #include <ld-frontend/semantics/type_checker.h>
 #include <ld-frontend/ir/ld_ir_builder.h>
 #include <ld-frontend/ir_gen/ld_converter.h>
 #include <ld-frontend/property/yaml_property_parser.h>
 #include <ld-frontend/property/property_encoder.h>
-#include <util/c_expr2string.h>
-#include <util/config.h>
-#include <util/message.h>
+#include <util/config/config.h>
+#include <util/message/message.h>
+#include <algorithm>
 #include <iostream>
 
 languaget *new_ld_language()
@@ -86,20 +87,24 @@ bool ld_languaget::typecheck(contextt &context, const std::string & /*module*/)
       property_encoder encoder(context, ast_.source_file);
       code_blockt prop_code = encoder.encode(props_);
 
-      symbolt *scan_sym = context.find_symbol("ld::scan_loop");
+      symbolt *scan_sym = context.find_symbol(ld_scan_loop_id);
       if (scan_sym && !prop_code.operands().empty())
       {
-        // scan_loop body is a code_blockt whose only operand is the while loop.
+        // The while loop may follow set-up statements (--ld-closed-world
+        // havocs shared variables before it); skipping the properties when it
+        // was not first made every verdict vacuous.
         exprt scan_val = scan_sym->get_value();
-        if (
-          !scan_val.operands().empty() &&
-          to_code(scan_val.operands().front()).get_statement() == "while")
-        {
-          codet &loop = static_cast<codet &>(scan_val.operands().front());
-          code_whilet &whl = static_cast<code_whilet &>(loop);
-          for (const auto &op : prop_code.operands())
-            whl.body().copy_to_operands(op);
-        }
+        auto loop = std::find_if(
+          scan_val.operands().begin(),
+          scan_val.operands().end(),
+          [](const exprt &op) {
+            return to_code(op).get_statement() == "while";
+          });
+        assert(loop != scan_val.operands().end());
+        code_whilet &whl =
+          static_cast<code_whilet &>(static_cast<codet &>(*loop));
+        for (const auto &op : prop_code.operands())
+          whl.body().copy_to_operands(op);
         scan_sym->set_value(scan_val);
       }
     }
@@ -114,41 +119,6 @@ bool ld_languaget::typecheck(contextt &context, const std::string & /*module*/)
   }
 
   return false;
-}
-
-bool ld_languaget::from_expr(
-  const exprt &expr,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_expr2string(expr, ns, flags);
-  return false;
-}
-
-bool ld_languaget::from_type(
-  const typet &type,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_type2string(type, ns, flags);
-  return false;
-}
-
-unsigned ld_languaget::default_flags(presentationt target) const
-{
-  unsigned f = 0;
-  switch (target)
-  {
-  case presentationt::HUMAN:
-    f |= c_expr2stringt::SHORT_ZERO_COMPOUNDS;
-    break;
-  case presentationt::WITNESS:
-    f |= c_expr2stringt::UNIQUE_FLOAT_REPR;
-    break;
-  }
-  return f;
 }
 
 void ld_languaget::show_parse(std::ostream &out)

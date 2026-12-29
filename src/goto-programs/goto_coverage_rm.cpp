@@ -20,13 +20,10 @@ void goto_coverage_rm::remove_sideeffect()
           it->location.property().as_string() == "instrumented assertion" &&
           it->location.user_provided() == true)
         {
-          expr2tc &temp_guard = it->guard;
-          exprt guard = migrate_expr_back(temp_guard);
-          remove_sideeffects(guard, tmp_program);
+          remove_sideeffects(it->guard, tmp_program);
 
           // insert before it
           goto_program.destructive_insert(it, tmp_program);
-          migrate_expr(guard, temp_guard);
         }
       }
     }

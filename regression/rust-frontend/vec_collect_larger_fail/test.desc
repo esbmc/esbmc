@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: c\[1\] == Some\(true\)$
+^VERIFICATION FAILED$

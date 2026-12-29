@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::main\n\s+assertion failed: l\.try_write\(\)\.is_ok\(\)
+^VERIFICATION FAILED$

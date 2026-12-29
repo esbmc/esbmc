@@ -35,7 +35,10 @@ boolector_convt::boolector_convt(const namespacet &ns, const optionst &options)
   btor = boolector_new();
   boolector_set_opt(btor, BTOR_OPT_MODEL_GEN, 1);
   boolector_set_opt(btor, BTOR_OPT_AUTO_CLEANUP, 1);
-  if (options.get_bool_option("smt-during-symex"))
+  if (
+    options.get_bool_option("smt-during-symex") ||
+    options.get_bool_option("smt-assumptions") ||
+    options.get_bool_option("all-witnesses"))
     boolector_set_opt(btor, BTOR_OPT_INCREMENTAL, 1);
   boolector_set_abort(error_handler);
 }
@@ -76,6 +79,26 @@ smt_resultt boolector_convt::dec_solve()
   return P_ERROR;
 }
 
+smt_resultt boolector_convt::dec_solve_assuming(const ast_vec &assumptions)
+{
+  pre_solve();
+
+  for (smt_astt a : assumptions)
+    boolector_assume(btor, to_solver_smt_ast<btor_smt_ast>(a)->a);
+
+  int result = boolector_sat(btor);
+  if (result == BOOLECTOR_SAT)
+    return P_SATISFIABLE;
+  if (result == BOOLECTOR_UNSAT)
+    return P_UNSATISFIABLE;
+  return P_ERROR;
+}
+
+bool boolector_convt::is_unsat_assumption(smt_astt a)
+{
+  return boolector_failed(btor, to_solver_smt_ast<btor_smt_ast>(a)->a);
+}
+
 const std::string boolector_convt::solver_text()
 {
   std::string ss = "Boolector ";
@@ -83,7 +106,7 @@ const std::string boolector_convt::solver_text()
   return ss;
 }
 
-void boolector_convt::assert_ast(smt_astt a)
+void boolector_convt::assert_ast_in_solver(smt_astt a)
 {
   boolector_assert(btor, to_solver_smt_ast<btor_smt_ast>(a)->a);
 }
@@ -646,21 +669,22 @@ smt_astt boolector_convt::mk_ite(smt_astt cond, smt_astt t, smt_astt f)
     t->sort);
 }
 
-bool boolector_convt::get_bool(smt_astt a)
+tvt boolector_convt::get_bool(smt_astt a)
 {
   const btor_smt_ast *ast = to_solver_smt_ast<btor_smt_ast>(a);
   const char *result = boolector_bv_assignment(btor, ast->a);
 
   assert(result != NULL && "Boolector returned null bv assignment string");
 
-  bool res;
+  // A default-constructed tvt holds an indeterminate value, not TV_UNKNOWN.
+  tvt res(tvt::TV_UNKNOWN);
   switch (*result)
   {
   case '1':
-    res = true;
+    res = tvt(true);
     break;
   case '0':
-    res = false;
+    res = tvt(false);
     break;
   default:
     log_error("Can't get boolean value from Boolector");

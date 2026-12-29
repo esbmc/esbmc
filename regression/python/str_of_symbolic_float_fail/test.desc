@@ -1,0 +1,5 @@
+THOROUGH
+main.py
+
+REQUIRES long_timeout
+^VERIFICATION FAILED$

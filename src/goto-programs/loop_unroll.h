@@ -1,8 +1,8 @@
 #ifndef ESBMC_GOTO_ALGORITHMS_H
 #define ESBMC_GOTO_ALGORITHMS_H
 
-#include <util/algorithms.h>
-#include <util/message.h>
+#include <goto-programs/goto_functions_algorithm.h>
+#include <util/message/message.h>
 #include <unordered_set>
 
 /**
@@ -31,7 +31,8 @@ protected:
    * @param loop
    * @return int negative means error, positive is the quantity to unroll
    */
-  virtual int get_loop_bounds(loopst &loop) = 0;
+  virtual int
+  get_loop_bounds(loopst &loop, const goto_programt &goto_program) = 0;
 };
 
 /**
@@ -81,7 +82,7 @@ public:
 protected:
   // Sets an upper limit for the quantity of loops
   const size_t unroll_limit;
-  int get_loop_bounds(loopst &loop) override;
+  int get_loop_bounds(loopst &loop, const goto_programt &goto_program) override;
 
 private:
   unsigned number_of_bounded_loops = 0;

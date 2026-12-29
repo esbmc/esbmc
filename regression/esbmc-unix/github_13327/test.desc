@@ -1,0 +1,5 @@
+CORE
+main.c
+--context-bound 2 --no-pointer-check --no-bounds-check --multi-property --smt-during-symex --smt-symex-guard
+^  PASSED +\[main\.assertion\.1\] .*q is p$
+^VERIFICATION SUCCESSFUL$

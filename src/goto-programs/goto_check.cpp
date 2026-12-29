@@ -1,19 +1,23 @@
 #include <goto-programs/goto_check.h>
 #include <cctype>
-#include <util/c_expr2string.h>
+#include <unordered_map>
+#include <util/lang/c_builtins.h>
+#include <util/lang/c_expr2string.h>
+#include <util/lang/c_types.h>
 #include <langapi/language_util.h>
-#include <util/arith_tools.h>
-#include <util/array_name.h>
-#include <util/base_type.h>
-#include <util/config.h>
-#include <util/expr_util.h>
+#include <util/arith/arith_tools.h>
+#include <util/expr/array_name.h>
+#include <util/expr/base_type.h>
+#include <util/config/config.h>
+#include <util/expr/expr_util.h>
 #include <irep2/irep2_guard.h>
-#include <util/i2string.h>
-#include <util/location.h>
-#include <util/migrate.h>
-#include <util/mp_arith.h>
-#include <util/python_types.h>
-#include <util/std_types.h>
+#include <util/base/i2string.h>
+#include <util/irep/location.h>
+#include <util/irep/pad_names.h>
+#include <util/irep/migrate.h>
+#include <util/arith/mp_arith.h>
+#include <util/lang/python_types.h>
+#include <util/irep/std_types.h>
 
 class goto_checkt
 {
@@ -22,6 +26,8 @@ public:
     : ns(_ns),
       options(_options),
       disable_bounds_check(options.get_bool_option("no-bounds-check")),
+      disable_pointer_arith_check(
+        options.get_bool_option("no-pointer-arith-check")),
       disable_pointer_check(options.get_bool_option("no-pointer-check")),
       disable_div_by_zero_check(
         options.get_bool_option("no-div-by-zero-check")),
@@ -35,7 +41,10 @@ public:
       enable_ub_shift_check(options.get_bool_option("ub-shift-check")),
       enable_nan_check(options.get_bool_option("nan-check")),
       enable_is_instance_check(options.get_bool_option("is-instance-check")),
-      enable_clz_zero_check(options.get_bool_option("clz-zero-check"))
+      enable_clz_zero_check(options.get_bool_option("clz-zero-check")),
+      disable_fp_conversion_check(
+        options.get_bool_option("no-fp-conversion-check")),
+      disable_fp_overflow_check(options.get_bool_option("no-fp-overflow-check"))
   {
   }
 
@@ -53,15 +62,34 @@ protected:
     const locationt &loc,
     bool address);
 
+  /// Check the index2t @p index whose address is formed (#10787).
+  void check_index_address(
+    const expr2tc &index,
+    guard2tc &guard,
+    const locationt &loc,
+    bool one_past);
+
   void div_by_zero_check(
     const expr2tc &expr,
     const guard2tc &guard,
     const locationt &loc);
 
+  /// @p address: @p expr only forms an address; @p one_past: the address may
+  /// also be one past the last element (C11 6.5.6p8).
   void bounds_check(
     const expr2tc &expr,
     const guard2tc &guard,
-    const locationt &loc);
+    const locationt &loc,
+    bool address = false,
+    bool one_past = false);
+
+  void add_index_claims(
+    const index2t &ind,
+    const type2tc &t,
+    const guard2tc &guard,
+    const locationt &loc,
+    bool address,
+    bool one_past);
 
   void pointer_rel_check(
     const expr2tc &expr,
@@ -79,6 +107,12 @@ protected:
     const locationt &loc);
 
   void cast_overflow_check(
+    const expr2tc &expr,
+    const guard2tc &guard,
+    const locationt &loc);
+
+  /** check a floating-point value converts into the destination integer type */
+  void fp_to_int_range_check(
     const expr2tc &expr,
     const guard2tc &guard,
     const locationt &loc);
@@ -117,15 +151,14 @@ protected:
 
   expr2tc build_python_isinstance_check(
     const expr2tc &value_expr,
-    const typet &annotated_type) const;
+    const type2tc &annotated_type) const;
 
-  expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
-
-  bool python_should_skip_type_assertion(const typet &annotated_type) const;
-
-  typet resolve_python_effective_type(const typet &annotated_type) const;
-
-  expr2tc build_python_type_operand(const typet &type) const;
+  /// Solidity 0.8 checked arithmetic reverts when @p expr does not hold; like
+  /// any other revert, that ends the path.
+  void add_revert_assumption(
+    const expr2tc &expr,
+    const locationt &loc,
+    const guard2tc &guard);
 
   void add_guarded_claim(
     const expr2tc &expr,
@@ -136,8 +169,12 @@ protected:
 
   goto_programt new_code;
   std::set<expr2tc> assertions;
+  /// A divisor that every way into the current instruction has tested
+  /// nonzero, or nil.
+  expr2tc nonzero_divisor;
 
   bool disable_bounds_check;
+  bool disable_pointer_arith_check;
   bool disable_pointer_check;
   bool disable_div_by_zero_check;
   bool disable_pointer_relation_check;
@@ -148,6 +185,8 @@ protected:
   bool enable_nan_check;
   bool enable_is_instance_check;
   bool enable_clz_zero_check;
+  bool disable_fp_conversion_check;
+  bool disable_fp_overflow_check;
 };
 
 void goto_checkt::div_by_zero_check(
@@ -167,6 +206,9 @@ void goto_checkt::div_by_zero_check(
   else
     side_2 = to_modulus2t(expr).side_2;
 
+  if (side_2 == nonzero_divisor)
+    return;
+
   expr2tc zero = gen_zero(side_2->type);
   assert(!is_nil_expr(zero));
 
@@ -183,7 +225,7 @@ void goto_checkt::float_overflow_check(
   const guard2tc &guard,
   const locationt &loc)
 {
-  if (!enable_overflow_check)
+  if (!enable_overflow_check || disable_fp_overflow_check)
     return;
 
   // First, check type.
@@ -257,11 +299,112 @@ void goto_checkt::float_overflow_check(
   }
 }
 
+/// C11 6.3.1.4p1 and [conv.fpint]/1: converting a floating value whose integral
+/// part is not representable in the destination integer type is undefined.
+/// cast_overflow_check's bitvector check is gated on --int-encoding, so in the
+/// default mode this conversion went unchecked (#7572). A NaN operand fails
+/// both comparisons, which is right -- it is equally undefined.
+///
+/// --no-fp-conversion-check exists for SV-COMP: its no-overflow property is
+/// only about signed-integer arithmetic, and the rules say so explicitly --
+/// "Hence, conversions to signed-integer types do not violate this property."
+/// esbmc-wrapper.py reports any violated property under that run as
+/// FALSE_OVERFLOW, so leaving this on turns a real conversion UB into a wrong
+/// competition verdict.
+void goto_checkt::fp_to_int_range_check(
+  const expr2tc &expr,
+  const guard2tc &guard,
+  const locationt &loc)
+{
+  if (
+    !enable_overflow_check || disable_fp_conversion_check ||
+    !is_typecast2t(expr))
+    return;
+
+  const typecast2t &fp_cast = to_typecast2t(expr);
+  const type2tc &src_type = ns.follow(fp_cast.from->type);
+  const type2tc &dst_type = ns.follow(expr->type);
+  if (!is_floatbv_type(src_type))
+    return;
+
+  const bool is_signed = is_signedbv_type(dst_type);
+  if (!is_signed && !is_unsignedbv_type(dst_type))
+    return;
+
+  // 6.3.1.4p1 constrains the *integral part* after truncation toward zero, not
+  // the value, so the defined operands are the open interval (MIN - 1, MAX +
+  // 1): (unsigned)-0.5f is 0, and (int)-2147483648.5 is INT_MIN. Getting the
+  // lower bound closed reported both as undefined, which cost an SV-COMP
+  // incorrect-false on float-benchs/bary_diverge.
+  const unsigned int w = dst_type->get_width();
+  const BigInt lo = is_signed ? -power(2, w - 1) : BigInt(0);
+  const BigInt hi = is_signed ? power(2, w - 1) : power(2, w);
+
+  // MIN - 1 is representable only while the source significand can hold it.
+  // Where it cannot, from_integer would round it to MIN and the strict bound
+  // would then exclude MIN itself -- but no float lies between MIN - 1 and MIN
+  // there, so the closed bound already describes the same set of operands.
+  const expr2tc lo_open = from_integer(lo - 1, src_type);
+  const bool lo_open_exact =
+    to_constant_floatbv2t(lo_open).value.to_integer() == lo - 1;
+
+  add_guarded_claim(
+    and2tc(
+      lo_open_exact ? expr2tc(greaterthan2tc(fp_cast.from, lo_open))
+                    : expr2tc(greaterthanequal2tc(
+                        fp_cast.from, from_integer(lo, src_type))),
+      lessthan2tc(fp_cast.from, from_integer(hi, src_type))),
+    "floating-point conversion out of range of " + get_type_id(dst_type) +
+      " on " + get_expr_id(expr),
+    "overflow",
+    loc,
+    guard);
+}
+
+/// Whether integer @p value lies outside @p dst's range; @p value must be
+/// wider than @p dst, or unsigned and as wide. overflow_cast tests only the
+/// unsigned range of its width, so a signed destination is spelled out in
+/// @p value's own type (#8661).
+static expr2tc narrowing_overflow(const expr2tc &value, const type2tc &dst)
+{
+  const unsigned int width = dst->get_width();
+  if (!is_signedbv_type(dst))
+    return overflow_cast2tc(value, width);
+  if (is_unsignedbv_type(value->type))
+    return overflow_cast2tc(value, width - 1);
+  const BigInt half = BigInt::power2(width - 1);
+  return or2tc(
+    lessthan2tc(value, constant_int2tc(value->type, -half)),
+    greaterthan2tc(value, constant_int2tc(value->type, half - 1)));
+}
+
+/// Under --ir an integer cast is the identity, but the simplifier folds a
+/// constant cast with wrap-around, so a signed destination checks the source
+/// rather than the result (#8661). Nil when the cast cannot overflow.
+static expr2tc int_encoding_cast_overflow(
+  const expr2tc &cast,
+  const type2tc &dst_type,
+  const type2tc &src_type)
+{
+  const unsigned int dst_width = dst_type->get_width();
+  if (!is_signedbv_type(dst_type) || !is_bv_type(src_type))
+    return overflow_cast2tc(cast, dst_width);
+
+  const unsigned int src_width = src_type->get_width();
+  if (
+    src_width < dst_width ||
+    (src_width == dst_width && is_signedbv_type(src_type)))
+    return expr2tc();
+  return narrowing_overflow(to_typecast2t(cast).from, dst_type);
+}
+
 void goto_checkt::cast_overflow_check(
   const expr2tc &expr,
   const guard2tc &guard,
   const locationt &loc)
 {
+  fp_to_int_range_check(expr, guard, loc);
+
   // For Solidity, narrowing casts (e.g. uint256 → uint8) need overflow checks
   // even in bitvector mode. Only apply to user .sol code, not C library models.
   bool is_solidity = (config.language.lid == language_idt::SOLIDITY);
@@ -291,22 +434,22 @@ void goto_checkt::cast_overflow_check(
   expr2tc cast_overflow;
   std::string claim_msg;
 
+  const typecast2t &cast = to_typecast2t(expr);
+  const type2tc &src_type = ns.follow(cast.from->type);
   if (is_solidity)
   {
     // Solidity: check the inner operand (before wrap) against the destination
     // width — required for narrowing casts like uint256 → uint8.
-    const typecast2t &cast = to_typecast2t(expr);
-    const type2tc &src_type = ns.follow(cast.from->type);
-    if (!is_signedbv_type(src_type) && !is_unsignedbv_type(src_type))
+    if (!is_bv_type(src_type) || dst_width >= src_type->get_width())
       return;
-    if (dst_width >= src_type->get_width())
-      return;
-    cast_overflow = overflow_cast2tc(cast.from, dst_width);
+    cast_overflow = narrowing_overflow(cast.from, resolved_type);
     claim_msg = "Narrowing cast overflow on ";
   }
   else
   {
-    cast_overflow = overflow_cast2tc(expr, dst_width);
+    cast_overflow = int_encoding_cast_overflow(expr, resolved_type, src_type);
+    if (is_nil_expr(cast_overflow))
+      return;
     claim_msg = "Cast arithmetic overflow on ";
   }
 
@@ -316,24 +459,88 @@ void goto_checkt::cast_overflow_check(
     cast_overflow, claim_msg + get_expr_id(expr), "overflow", loc, guard);
 }
 
+/* Solidity checks no arithmetic inside an unchecked block, and never checks a
+ * shift: its result is truncated (Solidity docs, Types, "Shifts"). Nor does a
+ * remainder overflow: type(int).min % -1 is 0. */
+static bool
+solidity_skips_overflow_check(const expr2tc &expr, const locationt &loc)
+{
+  return config.language.lid == language_idt::SOLIDITY &&
+         (loc.get("#sol_unchecked") == "1" || is_shl2t(expr) ||
+          is_modulus2t(expr));
+}
+
+/* Atomic read-modify-write on a signed type wraps silently (C11 7.17.7.5p3;
+ * GCC gives its __sync/__atomic builtins the same semantics). Their names are
+ * reserved, so a body under one is the frontend's model of that builtin. */
+static bool wraps_signed(const expr2tc &expr, const locationt &loc)
+{
+  const std::string &function = loc.function().as_string();
+  return is_signedbv_type(expr->type) &&
+         (has_prefix(function, "__sync_") ||
+          has_prefix(function, "__atomic_") ||
+          has_prefix(function, "__c11_atomic_"));
+}
+
+static expr2tc overflow_expr(const expr2tc &expr)
+{
+  if (is_neg2t(expr))
+    return overflow_neg2tc(to_neg2t(expr).value);
+  // abs overflows exactly when negating its operand does (C11 7.22.6.1p2).
+  if (is_abs2t(expr))
+    return overflow_neg2tc(to_abs2t(expr).value);
+  return overflow2tc(expr);
+}
+
+// The claim that `expr` does not overflow. Before C++20, [expr.shift]/2
+// (CWG 1457, which clang also applies to C++98) defines a signed shift of a
+// non-negative E1 when E1 * 2^E2 fits the corresponding unsigned type, so only
+// shifting a bit past the top overflows; `1 << 31` does not. A negative E1 or
+// an out-of-range E2 is the undefined-shift check's.
+static expr2tc no_overflow_claim(const expr2tc &expr)
+{
+  if (
+    !is_shl2t(expr) || !is_signedbv_type(*expr->get_sub_expr(0)) ||
+    config.language.cpp_std < cxx_stdt::cpp98)
+  {
+    expr2tc overflow = overflow_expr(expr);
+    make_not(overflow);
+    return overflow;
+  }
+  const expr2tc &e1 = to_shl2t(expr).side_1;
+  const expr2tc &e2 = to_shl2t(expr).side_2;
+  const type2tc u = get_uint_type(e1->type->get_width());
+  const expr2tc width =
+    constant_int2tc(e2->type, BigInt(e1->type->get_width()));
+  return or2tc(
+    or2tc(
+      lessthan2tc(e1, gen_zero(e1->type)),
+      or2tc(
+        lessthan2tc(e2, gen_zero(e2->type)), greaterthanequal2tc(e2, width))),
+    lessthanequal2tc(
+      typecast2tc(u, e1),
+      lshr2tc(
+        u,
+        constant_int2tc(u, power(2, e1->type->get_width()) - 1),
+        typecast2tc(u, e2))));
+}
+
 void goto_checkt::overflow_check(
   const expr2tc &expr,
   const guard2tc &guard,
   const locationt &loc)
 {
-  if (
-    !enable_overflow_check && !enable_unsigned_overflow_check &&
-    !enable_ub_shift_check)
+  const bool reverts = loc.get("#sol_checked") == "1";
+  const bool reports = enable_overflow_check ||
+                       enable_unsigned_overflow_check || enable_ub_shift_check;
+  if (!reports && !reverts)
     return;
 
   // Don't check shift right
   if (is_lshr2t(expr) || is_ashr2t(expr))
     return;
 
-  // Skip overflow checks inside Solidity unchecked blocks
-  if (
-    config.language.lid == language_idt::SOLIDITY &&
-    loc.get("#sol_unchecked") == "1")
+  if (solidity_skips_overflow_check(expr, loc) || wraps_signed(expr, loc))
     return;
 
   // First, check type.
@@ -361,17 +568,32 @@ void goto_checkt::overflow_check(
     config.language.cpp_std >= cxx_stdt::cpp20)
     return;
 
-  // add overflow subgoal
-  expr2tc overflow =
-    is_neg2t(expr) ? overflow_neg2tc(to_neg2t(expr).value) : overflow2tc(expr);
-  make_not(overflow);
+  const expr2tc claim = no_overflow_claim(expr);
+  if (reports)
+    add_guarded_claim(
+      claim,
+      "arithmetic overflow on " + get_expr_id(expr),
+      "overflow",
+      loc,
+      guard);
+  if (reverts)
+    add_revert_assumption(claim, loc, guard);
+}
 
-  add_guarded_claim(
-    overflow,
-    "arithmetic overflow on " + get_expr_id(expr),
-    "overflow",
-    loc,
-    guard);
+void goto_checkt::add_revert_assumption(
+  const expr2tc &expr,
+  const locationt &loc,
+  const guard2tc &guard)
+{
+  expr2tc e = expr;
+  base_type(e, ns);
+  simplify(e);
+  if (is_true(e))
+    return;
+
+  goto_programt::targett t = new_code.add_instruction(ASSUME);
+  t->guard = guard.is_true() ? e : implies2tc(guard.as_expr(), e);
+  t->location = loc;
 }
 
 void goto_checkt::input_overflow_check_int(
@@ -394,6 +616,21 @@ void goto_checkt::input_overflow_check_arr(
   {
     buf_overflow = true;
   }
+}
+
+/* The object whose type bounds what a scanf conversion may write through arg:
+ * the member or array row arg points into, else its base variable. */
+static expr2tc scanf_target(const expr2tc &arg, const expr2tc &base)
+{
+  expr2tc e = arg;
+  while (is_typecast2t(e))
+    e = to_typecast2t(e).from;
+  if (!is_address_of2t(e))
+    return base;
+  expr2tc obj = to_address_of2t(e).ptr_obj;
+  if (is_index2t(obj))
+    obj = to_index2t(obj).source_value;
+  return is_member2t(obj) || is_index2t(obj) ? obj : base;
 }
 
 void goto_checkt::input_overflow_check(
@@ -430,7 +667,8 @@ void goto_checkt::input_overflow_check(
   const std::string fmt = to_constant_string2t(base_expr).value.as_string();
 
   // obtain the length limits in the format string
-  // TODO: A specific class for the scanf/fscanf format string(e.g scanf_formattert)
+  // TODO: A specific class for the scanf/fscanf format string(e.g
+  // scanf_formattert)
   long unsigned int pos = 0;
   std::vector<std::string> limits;
 
@@ -486,6 +724,7 @@ void goto_checkt::input_overflow_check(
 
   // obtain the arguments name list
   std::vector<irep_idt> arg_names;
+  std::vector<expr2tc> targets;
 
   for (long unsigned int i = fmt_idx + 1; i <= number_of_format_args + fmt_idx;
        i++)
@@ -513,6 +752,7 @@ void goto_checkt::input_overflow_check(
       arg_name = to_symbol2t(base_expr).thename;
 
     arg_names.push_back(arg_name);
+    targets.push_back(scanf_target(func_call.operands[i], base_expr));
   }
 
   if (limits.size() > arg_names.size())
@@ -539,10 +779,6 @@ void goto_checkt::input_overflow_check(
     if (limits.at(i) == "BOUNDED")
       continue;
 
-    const symbolt &arg = *ns.lookup(arg_names.at(i));
-    const irep_idt type_id = arg.get_type().id();
-    std::string width;
-
     // if no length limits, then we treat it as a buffer overflow
     if (limits.at(i) == "INF")
     {
@@ -553,25 +789,28 @@ void goto_checkt::input_overflow_check(
       break;
     }
 
-    if (type_id == "array")
+    const expr2tc &target = targets.at(i);
+    const type2tc &t = target->type;
+    const BigInt limit = string2integer(limits.at(i));
+    if (is_array_type(t))
     {
-      width = to_array_type(arg.get_type()).size().cformat().as_string();
-      input_overflow_check_arr(
-        string2integer(width), string2integer(limits.at(i)), buf_overflow);
+      // A VLA or incomplete array has no size to check the width against.
+      const expr2tc &size = to_array_type(t).array_size;
+      if (is_constant_int2t(size))
+        input_overflow_check_arr(
+          to_constant_int2t(size).value, limit, buf_overflow);
     }
-    else if (type_id == "unsignedbv" || type_id == "signedbv")
+    else if (is_bv_type(t))
+      input_overflow_check_int(t->get_width(), limit, buf_overflow);
+    else if (is_fractional_type(t))
     {
-      width = arg.get_type().width().as_string();
-      input_overflow_check_int(
-        string2integer(width), string2integer(limits.at(i)), buf_overflow);
+      // TODO: check a float's width; skip it, not the arguments after it.
+      continue;
     }
-    else if (type_id == "floatbv" || type_id == "fixedbv")
+    else if (is_pointer_type(t) && is_symbol2t(target))
     {
-      // TODO
-      break;
-    }
-    else if (type_id == "pointer")
-    {
+      const symbolt &arg = *ns.lookup(arg_names.at(i));
+      std::string width;
       // remove typecast
       assert(arg.get_value().is_typecast());
       const exprt out_operands = to_typecast_expr(arg.get_value()).op();
@@ -585,8 +824,7 @@ void goto_checkt::input_overflow_check(
         const exprt &it = operands[0];
         width = integer2string(
           binary2integer(it.value().as_string(), it.id() == "signedbv"));
-        input_overflow_check_arr(
-          string2integer(width), string2integer(limits.at(i)), buf_overflow);
+        input_overflow_check_arr(string2integer(width), limit, buf_overflow);
       }
 
       else if (operands[0].operands().size() == 2)
@@ -607,8 +845,7 @@ void goto_checkt::input_overflow_check(
         if (elem.id() == typet::t_signedbv || elem.id() == typet::t_unsignedbv)
         {
           width = elem.width().as_string();
-          input_overflow_check_int(
-            string2integer(width), string2integer(limits.at(i)), buf_overflow);
+          input_overflow_check_int(string2integer(width), limit, buf_overflow);
         }
 
         else if (elem.id() == typet::t_floatbv || elem.id() == typet::t_fixedbv)
@@ -624,11 +861,10 @@ void goto_checkt::input_overflow_check(
         return;
     }
     else
-      log_status(
-        "Unsupported type {}, skip overflow checking", type_id.as_string());
+      log_status("Unsupported type {}, skip overflow checking", get_type_id(t));
   }
 
-  if (buf_overflow) // FIX ME! add assert(0) to output the error msg
+  if (buf_overflow)
   {
     goto_programt::targett t = new_code.add_instruction(ASSERT);
     t->guard = gen_false_expr();
@@ -649,10 +885,12 @@ void goto_checkt::shift_check(
 
   // Negative shift distance and distance >= width are UB per C11 §6.5.7p3
   // and C++ [expr.shift]/1. Run the UB-distance assertions whenever the user
-  // asked for shift UB checks or for general overflow checking.
+  // asked for shift UB checks or for general overflow checking. Solidity
+  // defines a shift by any count (Solidity docs, Types, "Shifts").
   if (
-    !enable_ub_shift_check && !enable_overflow_check &&
-    !enable_unsigned_overflow_check)
+    (!enable_ub_shift_check && !enable_overflow_check &&
+     !enable_unsigned_overflow_check) ||
+    config.language.lid == language_idt::SOLIDITY)
     return;
 
   assert(is_lshr2t(expr) || is_ashr2t(expr) || is_shl2t(expr));
@@ -671,17 +909,6 @@ void goto_checkt::shift_check(
   // get a signedness mismatch in the lessthan2tc below
   expr2tc left_op_type_size =
     constant_int2tc(right_op_type, BigInt(left_op_type->get_width()));
-#ifndef NDEBUG
-  // Be paranoid and verify that the size is the same regardless of which type we're using for the
-  // constant. In theory, we could have different signedness or width, but in practice
-  // those differences should not be relevant as the relevant numbers e.g. 32 or 64 can't
-  // cause wraparound issues.
-  expr2tc check2 = (equality2tc(
-    constant_int2tc(left_op_type, BigInt(left_op_type->get_width())),
-    constant_int2tc(right_op_type, BigInt(left_op_type->get_width()))));
-  simplify(check2);
-  assert(is_true(check2));
-#endif
 
   expr2tc right_op_size_check = lessthan2tc(right_op, left_op_type_size);
 
@@ -764,24 +991,42 @@ expr2tc goto_checkt::build_python_type_assertion(
   const expr2tc &value_expr,
   const symbolt &symbol) const
 {
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const expr2tc optional = python_optional_struct(value_expr, ns);
+  expr2tc held = value_expr;
+  if (!is_nil_expr(optional))
+  {
+    const type2tc followed = ns.follow(optional->type);
+    const unsigned value =
+      *struct_union_get_component_number(followed, "value");
+    held =
+      member2tc(to_struct_type(followed).members[value], optional, "value");
+    // A literal casts its value to T; check the value as written.
+    if (is_constant_struct2t(optional))
+      held = to_constant_struct2t(optional).datatype_members[value];
+    if (is_constant_struct2t(optional) && is_typecast2t(held))
+      held = to_typecast2t(held).from;
+  }
+
   std::vector<expr2tc> checks;
   bool allow_none = false;
-  for (const auto &annot_type : symbol.python_annotation_types)
+  const type2tc none = migrate_type(none_type());
+  for (const type2tc &annot_type : symbol.python_annotation_types)
   {
-    if (annot_type == none_type())
+    if (annot_type == none)
     {
       allow_none = true;
       continue;
     }
 
-    expr2tc check = build_python_isinstance_check(value_expr, annot_type);
+    expr2tc check = build_python_isinstance_check(held, annot_type);
     if (!is_nil_expr(check))
       checks.push_back(check);
   }
 
   if (allow_none)
   {
-    expr2tc none_check = build_python_is_none_check(value_expr);
+    expr2tc none_check = python_none_check(value_expr, ns);
     if (!is_nil_expr(none_check))
       checks.push_back(none_check);
   }
@@ -797,133 +1042,23 @@ expr2tc goto_checkt::build_python_type_assertion(
 
 expr2tc goto_checkt::build_python_isinstance_check(
   const expr2tc &value_expr,
-  const typet &annotated_type) const
+  const type2tc &annotated_type) const
 {
-  if (python_should_skip_type_assertion(annotated_type))
+  if (should_skip_type_assertion(annotated_type))
     return expr2tc();
 
-  typet effective = resolve_python_effective_type(annotated_type);
-  expr2tc type_operand = build_python_type_operand(effective);
-  if (is_nil_expr(type_operand))
-    return expr2tc();
-
-  return isinstance2tc(value_expr, type_operand);
-}
-
-expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
-{
-  const type2tc &original_type = value_expr->type;
-  type2tc resolved_type = ns.follow(original_type);
-
-  auto is_optional_struct = [](const type2tc &type) -> bool {
-    if (!is_struct_type(type))
-      return false;
-
-    const struct_type2t &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.name.as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return member2tc(get_bool_type(), value_expr, "is_none");
-
-  if (is_pointer_type(resolved_type))
+  // A list or an instance is annotated by a pointer to its struct.
+  type2tc effective = ns.follow(annotated_type);
+  if (is_pointer_type(effective))
   {
-    const type2tc &subtype = to_pointer_type(resolved_type).subtype;
-    type2tc followed_subtype = ns.follow(subtype);
-    if (is_optional_struct(followed_subtype))
-    {
-      expr2tc deref = dereference2tc(followed_subtype, value_expr);
-      return member2tc(get_bool_type(), deref, "is_none");
-    }
-
-    expr2tc null_expr = gen_zero(original_type);
-    return equality2tc(value_expr, null_expr);
+    const type2tc pointee = ns.follow(to_pointer_type(effective).subtype);
+    if (is_struct_type(pointee))
+      effective = pointee;
   }
 
-  if (resolved_type == migrate_type(none_type()))
-    return gen_true_expr();
-
-  return expr2tc();
-}
-
-bool goto_checkt::python_should_skip_type_assertion(
-  const typet &annotated_type) const
-{
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
-
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
-}
-
-typet goto_checkt::resolve_python_effective_type(
-  const typet &annotated_type) const
-{
-  typet effective = ns.follow(annotated_type);
-
-  if (effective.id() == "pointer")
-  {
-    typet pointed = ns.follow(effective.subtype());
-    if (pointed.is_symbol())
-    {
-      const symbolt *type_symbol = ns.lookup(pointed);
-      if (type_symbol != nullptr)
-        pointed = type_symbol->get_type();
-    }
-
-    if (pointed.id() == "struct")
-      effective = pointed;
-  }
-
-  if (effective.id() == "symbol")
-  {
-    const symbolt *type_symbol = ns.lookup(effective);
-    if (type_symbol != nullptr)
-      effective = type_symbol->get_type();
-  }
-
-  return effective;
-}
-
-expr2tc goto_checkt::build_python_type_operand(const typet &type) const
-{
-  typet followed = ns.follow(type);
-
-  // Empty type means we don't have enough information to build a meaningful
-  // isinstance operand. Skip and let the caller drop this check.
-  if (followed.id() == "empty")
-    return expr2tc();
-
-  if (followed.id() == "symbol")
-  {
-    const symbolt *symbol = ns.lookup(followed);
-    if (symbol == nullptr)
-      return expr2tc();
-    type2tc symbol_type = migrate_symbol_type(*symbol);
-    return symbol2tc(symbol_type, symbol->id);
-  }
-
-  type2tc type2 = migrate_type(followed);
-  return gen_zero(type2);
+  return is_empty_type(effective)
+           ? expr2tc()
+           : isinstance2tc(value_expr, gen_zero(effective));
 }
 
 void goto_checkt::pointer_rel_check(
@@ -940,43 +1075,141 @@ void goto_checkt::pointer_rel_check(
     is_pointer_type(*expr->get_sub_expr(0)) &&
     is_pointer_type(*expr->get_sub_expr(1)))
   {
-    // add same-object subgoal
+    // Relational comparison is only well-defined when both operands point
+    // into the same array object (or one past its end); otherwise it is
+    // undefined behaviour (C11 6.5.8p5).
     expr2tc side_1 = *expr->get_sub_expr(0);
     expr2tc side_2 = *expr->get_sub_expr(1);
 
     expr2tc same_object = same_object2tc(side_1, side_2);
     add_guarded_claim(
-      same_object, "Same object violation", "pointer", loc, guard);
+      same_object,
+      "Relational comparison between pointers is only valid for pointers "
+      "to the same object",
+      "pointer",
+      loc,
+      guard);
   }
 }
 
-static bool has_dereference(const expr2tc &expr)
+// Trailing padding is appended after the declared members (padding.cpp, the
+// `pad(components, components.end(), ...)` calls), so the last declared member
+// is the last non-`anon_pad#` entry. That one name is enough: of the four pad
+// kinds add_padding mints, `anon_bit_field_pad#` is only appended to a struct
+// that *ends* in bit-fields, `ext_int_pad#` only ever follows an _ExtInt
+// member, and the union pad is union-only -- none of them can follow a trailing
+// array. The `char qux[1]` case in regression/esbmc/github_6508_safe pins this.
+static bool is_trailing_member(const type2tc &t, const irep_idt &name)
+{
+  const std::vector<irep_idt> names = struct_union_member_names(t);
+
+  auto it = names.rbegin();
+  while (it != names.rend() && has_prefix(*it, pad_prefix))
+    ++it;
+
+  return it != names.rend() && *it == name;
+}
+
+// True when `expr` may designate storage extending past its declared type,
+// i.e. a trailing member reached through a pointer. That is the struct-hack
+// idiom -- `struct { int n; T qux[1]; }` allocated with room for more than one
+// `qux` -- where the declared array bound does not govern the object actually
+// allocated (see 82b5ce54f7). An interior member array cannot be over-allocated
+// that way, so its declared bound does apply (C11 6.5.6p8).
+static bool may_be_over_allocated(const expr2tc &expr, const namespacet &ns)
 {
   if (is_dereference2t(expr))
     return true;
 
-  if (is_index2t(expr) && is_pointer_type(to_index2t(expr).source_value))
-    // This is an index of a pointer, which is a dereference
-    return true;
+  if (is_index2t(expr))
+    // An index into a pointer is a dereference; an index into a real array
+    // selects a fixed-size element, which cannot be over-allocated.
+    return is_pointer_type(to_index2t(expr).source_value);
 
-  // Recurse through all subsequent source objects, which are always operand
-  // zero.
-  bool found = false;
-  expr->foreach_operand(
-    [&found](const expr2tc &e) { found |= has_dereference(e); });
+  if (is_typecast2t(expr))
+    return may_be_over_allocated(to_typecast2t(expr).from, ns);
 
-  return found;
+  if (is_bitcast2t(expr))
+    return may_be_over_allocated(to_bitcast2t(expr).from, ns);
+
+  if (is_member2t(expr))
+  {
+    const member2t &memb = to_member2t(expr);
+    const type2tc &t = ns.follow(memb.source_value->type);
+    // A union's storage is deliberately shared, so reaching a larger sibling
+    // member through a smaller one is legitimate rather than an overflow.
+    return (is_union_type(t) || is_trailing_member(t, memb.member)) &&
+           may_be_over_allocated(memb.source_value, ns);
+  }
+
+  return false;
+}
+
+// An unsigned index widened to a signed type cannot be negative; --ir does
+// not know that (#9225).
+static bool is_widened_unsigned(const expr2tc &index)
+{
+  return is_typecast2t(index) &&
+         is_unsignedbv_type(to_typecast2t(index).from) &&
+         to_typecast2t(index).from->type->get_width() <
+           index->type->get_width();
+}
+
+// A VLA's size may not fit the index type (#8048), so compare in a type that
+// holds both.
+static expr2tc
+address_upper_bound(const expr2tc &index, const expr2tc &size, bool one_past)
+{
+  type2tc wide = get_int_type(
+    std::max(index->type->get_width(), size->type->get_width()) + 1);
+  expr2tc i = typecast2tc(wide, index);
+  expr2tc n = typecast2tc(wide, size);
+  return one_past ? lessthanequal2tc(i, n) : lessthan2tc(i, n);
+}
+
+void goto_checkt::add_index_claims(
+  const index2t &ind,
+  const type2tc &t,
+  const guard2tc &guard,
+  const locationt &loc,
+  bool address,
+  bool one_past)
+{
+  std::string name = (address ? "pointer arithmetic out of bounds: "
+                              : "array bounds violated: ") +
+                     array_name(ns, ind.source_value);
+  const std::string property = address ? "pointer arithmetic" : "array bounds";
+  const expr2tc &the_index = ind.index;
+
+  // Lower bound: index must be non-negative (>= 0)
+  expr2tc zero = gen_zero(the_index->type);
+  assert(!is_nil_expr(zero));
+
+  if (!(address && is_widened_unsigned(the_index)))
+  {
+    expr2tc lower = greaterthanequal2tc(the_index, zero);
+    add_guarded_claim(lower, name + " lower bound", property, loc, guard);
+  }
+
+  assert(is_array_type(t) || is_vector_type(t));
+
+  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
+                                               : to_vector_type(t).array_size;
+
+  const expr2tc upper =
+    address ? address_upper_bound(the_index, array_size, one_past)
+            : lessthan2tc(the_index, typecast2tc(the_index->type, array_size));
+  add_guarded_claim(upper, name + " upper bound", property, loc, guard);
 }
 
 void goto_checkt::bounds_check(
   const expr2tc &expr,
   const guard2tc &guard,
-  const locationt &loc)
+  const locationt &loc,
+  bool address,
+  bool one_past)
 {
-  (void)guard;
-  (void)loc;
-
-  if (disable_bounds_check)
+  if (disable_bounds_check || (address && disable_pointer_arith_check))
     return;
 
   if (!is_index2t(expr))
@@ -1005,36 +1238,20 @@ void goto_checkt::bounds_check(
   if (is_pointer_type(t))
     return; // done by the pointer code
 
-  // Otherwise, if there's a dereference in the array source, this bounds check
-  // should be performed by the symex-time dereferencing code, as the base thing
-  // being accessed may be anything.
-  if (has_dereference(ind.source_value))
+  // Otherwise, if the object really being accessed may be larger than its
+  // declared type, defer to the symex-time dereferencing code, which bounds
+  // the allocation rather than the type. That only happens for a trailing
+  // member reached through a pointer; for an interior one the declared bound
+  // governs, and the symex-time check misses the overflow entirely because it
+  // still lands inside the enclosing object (issue #6508).
+  if (may_be_over_allocated(ind.source_value, ns))
     return;
 
   // We can't check bounds of an infinite sized array
   if (is_array_type(t) && to_array_type(t).size_is_infinite)
     return;
 
-  std::string name =
-    "array bounds violated: " + array_name(ns, ind.source_value);
-  const expr2tc &the_index = ind.index;
-
-  // Lower bound access should be greater than zero
-  expr2tc zero = gen_zero(the_index->type);
-  assert(!is_nil_expr(zero));
-
-  expr2tc lower = greaterthanequal2tc(the_index, zero);
-  add_guarded_claim(lower, name + " lower bound", "array bounds", loc, guard);
-
-  assert(is_array_type(t) || is_vector_type(t));
-
-  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
-                                               : to_vector_type(t).array_size;
-
-  // Cast size to index type
-  expr2tc casted_size = typecast2tc(the_index->type, array_size);
-  expr2tc upper = lessthan2tc(the_index, casted_size);
-  add_guarded_claim(upper, name + " upper bound", "array bounds", loc, guard);
+  add_index_claims(ind, t, guard, loc, address, one_past);
 }
 
 void goto_checkt::add_guarded_claim(
@@ -1067,6 +1284,17 @@ void goto_checkt::add_guarded_claim(
   }
 }
 
+void goto_checkt::check_index_address(
+  const expr2tc &index,
+  guard2tc &guard,
+  const locationt &loc,
+  bool one_past)
+{
+  check_rec(to_index2t(index).source_value, guard, loc, true);
+  check_rec(to_index2t(index).index, guard, loc, false);
+  bounds_check(index, guard, loc, true, one_past);
+}
+
 void goto_checkt::check_rec(
   const expr2tc &expr,
   guard2tc &guard,
@@ -1085,8 +1313,8 @@ void goto_checkt::check_rec(
       break;
 
     case expr2t::index_id:
-      check_rec(to_index2t(expr).source_value, guard, loc, true);
-      check_rec(to_index2t(expr).index, guard, loc, false);
+      // The element is designated, not read: &a[i].f needs i < size.
+      check_index_address(expr, guard, loc, false);
       break;
 
     default:
@@ -1101,11 +1329,28 @@ void goto_checkt::check_rec(
   switch (expr->expr_id)
   {
   case expr2t::address_of_id:
-    check_rec(to_address_of2t(expr).ptr_obj, guard, loc, true);
+  {
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    // The frontend writes &a[i] of array type as &a[i][0]; the zero indexes add
+    // no offset, so a[i] keeps the one-past allowance below.
+    while (is_index2t(obj) && is_index2t(to_index2t(obj).source_value) &&
+           is_constant_int2t(to_index2t(obj).index) &&
+           to_constant_int2t(to_index2t(obj).index).value.is_zero())
+      obj = to_index2t(obj).source_value;
+    if (!is_index2t(obj))
+    {
+      check_rec(obj, guard, loc, true);
+      return;
+    }
+    // &a[i] is a + i, which may point one past the end (C11 6.5.6p8).
+    check_index_address(obj, guard, loc, true);
     return;
+  }
 
   case expr2t::and_id:
   case expr2t::or_id:
+  // `a => b` evaluates b only under a, as `a && b` does (#10941).
+  case expr2t::implies_id:
   {
     assert(is_bool_type(expr));
 
@@ -1161,10 +1406,11 @@ void goto_checkt::check_rec(
 
   case expr2t::forall_id:
   case expr2t::exists_id:
+  case expr2t::array_lambda_id:
     // A quantifier binds a fresh logical variable ranging over its whole type;
     // its body is a pure predicate, not executed code. Runtime safety checks
-    // (bounds, overflow, div-by-zero) over the bound variable are meaningless --
-    // e.g. a[i] inside `forall i . (0 <= i < n) ==> a[i] == 0` is not a real
+    // (bounds, overflow, div-by-zero) over the bound variable are meaningless
+    // -- e.g. a[i] inside `forall i . (0 <= i < n) ==> a[i] == 0` is not a real
     // out-of-bounds access, since i is universally quantified, not a concrete
     // index. CBMC likewise emits no such checks inside a quantifier body. Skip
     // the whole node so the array theory (not goto_check) models the body.
@@ -1196,6 +1442,7 @@ void goto_checkt::check_rec(
     /* fallthrough */
 
   case expr2t::neg_id:
+  case expr2t::abs_id:
   case expr2t::add_id:
   case expr2t::sub_id:
   case expr2t::mul_id:
@@ -1245,13 +1492,13 @@ void goto_checkt::clz_zero_check(const expr2tc &code, const locationt &loc)
   if (!is_symbol2t(call.function))
     return;
 
-  // __builtin_clz/clzl/clzll(0) is undefined behaviour (GCC); assert the
-  // argument is non-zero. Matched exactly so the two-argument __builtin_clzg is
-  // not caught.
+  // A zero argument is undefined for __builtin_clz*/ctz* (GCC); assert it is
+  // non-zero. The two-argument clzg/ctzg name their own result at zero, so the
+  // arity test below leaves them alone, and ffs and clrsb are defined there
+  // outright.
   const std::string name = to_symbol2t(call.function).thename.as_string();
-  if (
-    name != "c:@F@__builtin_clz" && name != "c:@F@__builtin_clzl" &&
-    name != "c:@F@__builtin_clzll")
+  const bit_scan_endt kind = bit_scan_builtin(name);
+  if (kind != bit_scan_endt::leading && kind != bit_scan_endt::trailing)
     return;
 
   if (call.operands.size() != 1)
@@ -1262,31 +1509,121 @@ void goto_checkt::clz_zero_check(const expr2tc &code, const locationt &loc)
   guard2tc guard;
   add_guarded_claim(
     nonzero,
-    "__builtin_clz of zero is undefined",
+    "__builtin_clz/ctz of zero is undefined",
     "undef-behavior",
     loc,
     guard);
 }
 
+static bool has_checked_operand(const expr2tc &code)
+{
+  return is_code_expression2t(code) || is_code_free2t(code) ||
+         is_code_cpp_delete2t(code) || is_code_cpp_del_array2t(code);
+}
+
+/// The first instruction from @p it that k-induction did not add. Its havocs
+/// and entry-condition ASSUME restate expressions the program evaluates, and
+/// checks, elsewhere; a check placed on them would run in the base case too,
+/// on the state before the loop.
+static goto_programt::instructionst::iterator skip_inductive_step(
+  goto_programt::instructionst::iterator it,
+  goto_programt::instructionst::iterator end)
+{
+  while (it != end && it->inductive_step_instruction)
+    ++it;
+  return it;
+}
+
+using incoming_jumpst = std::unordered_map<
+  const goto_programt::instructiont *,
+  std::vector<const goto_programt::instructiont *>>;
+
+/// The jumps into each instruction of a Python @p program; none otherwise.
+static incoming_jumpst incoming_jumps(const goto_programt &program)
+{
+  incoming_jumpst jumps;
+  if (config.language.lid != language_idt::PYTHON)
+    return jumps;
+  for (const goto_programt::instructiont &i : program.instructions)
+    if (i.is_goto())
+      for (const goto_programt::targett &t : i.targets)
+        jumps[&*t].push_back(&i);
+  return jumps;
+}
+
+/// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
+static expr2tc nonzero_operand(const expr2tc &guard)
+{
+  expr2tc side_1, side_2;
+  if (is_notequal2t(guard))
+  {
+    side_1 = to_notequal2t(guard).side_1;
+    side_2 = to_notequal2t(guard).side_2;
+  }
+  else if (is_not2t(guard) && is_equality2t(to_not2t(guard).value))
+  {
+    side_1 = to_equality2t(to_not2t(guard).value).side_1;
+    side_2 = to_equality2t(to_not2t(guard).value).side_2;
+  }
+  else
+    return expr2tc();
+  if (is_false(side_2))
+    return side_1;
+  return is_false(side_1) ? side_2 : expr2tc();
+}
+
+/// The divisor that every jump into @p it tests nonzero, when nothing falls
+/// through into it, or nil. The Python frontend lowers a division to
+/// `IF !(d == 0) THEN GOTO it`, a ZeroDivisionError raise ending in a jump, and
+/// the division at `it`; its C division-by-zero claim cannot fail (#10455).
+static expr2tc guarded_divisor(
+  goto_programt::const_targett it,
+  const goto_programt &program,
+  const incoming_jumpst &jumps)
+{
+  const auto found = jumps.find(&*it);
+  if (found == jumps.end() || it == program.instructions.begin())
+    return expr2tc();
+  const goto_programt::instructiont &previous = *std::prev(it);
+  if (!previous.is_goto() || !is_true(previous.guard))
+    return expr2tc();
+  expr2tc divisor;
+  for (const goto_programt::instructiont *jump : found->second)
+  {
+    // A jump that claims were inserted before has moved; its node holds them.
+    if (!jump->is_goto())
+      return expr2tc();
+    const expr2tc tested = nonzero_operand(jump->guard);
+    if (is_nil_expr(tested) || (!is_nil_expr(divisor) && tested != divisor))
+      return expr2tc();
+    divisor = tested;
+  }
+  return divisor;
+}
+
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
+  const incoming_jumpst jumps = incoming_jumps(goto_program);
+  const goto_programt::instructionst::iterator end =
+    goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
   for (goto_programt::instructionst::iterator it =
-         goto_program.instructions.begin();
-       it != goto_program.instructions.end();
-       ++it)
+         skip_inductive_step(goto_program.instructions.begin(), end);
+       it != end;
+       it = skip_inductive_step(std::next(it), end))
   {
     goto_programt::instructiont &i = *it;
     const locationt &loc = i.location;
 
     new_code.clear();
     assertions.clear();
+    nonzero_divisor = guarded_divisor(it, goto_program, jumps);
 
     check(i.guard, loc);
 
     if (i.is_other())
     {
-      if (is_code_expression2t(i.code))
+      if (has_checked_operand(i.code))
       {
         check(i.code, loc);
       }
@@ -1327,9 +1664,8 @@ void goto_checkt::goto_check(goto_programt &goto_program)
                  is_signedbv_type(inner_type)) &&
                 inner_type->get_width() < outer_type->get_width())
               {
-                unsigned int narrow_width = inner_type->get_width();
                 expr2tc cast_overflow =
-                  overflow_cast2tc(assign.source, narrow_width);
+                  narrowing_overflow(assign.source, inner_type);
                 make_not(cast_overflow);
                 guard2tc guard;
                 add_guarded_claim(

@@ -4,9 +4,12 @@ next: /docs/setup
 ---
 
 ESBMC is an SMT-based bounded model checker for C, C++, CUDA, CHERI, Python,
-Solidity, Java and Kotlin. It detects — or proves the absence of — runtime
-errors and verifies user-defined assertions, without requiring pre- or
-post-conditions.
+Solidity, Java, Kotlin and Ladder Diagram programs, with an experimental Rust
+frontend. It detects runtime errors and violations of
+user-defined assertions, without requiring pre- or post-conditions. When every
+loop is fully unwound, or k-induction or loop invariants close the proof, it
+also proves their absence; otherwise a result holds up to the unwinding bound
+(see [Unwinding Assertions](/docs/usage#unwinding-assertions)).
 
 New here? Start with [Setup](/docs/setup), then the
 [Build Guide](/docs/development/building) and [Usage](/docs/usage).
@@ -18,15 +21,16 @@ By default, ESBMC checks for:
 - User-specified assertion failures
 - Out-of-bounds array access
 - Illegal pointer dereferences (null, out-of-bounds, double-free, misalignment)
-- Integer overflow
-- Floating-point NaN
 - Division by zero
-- Memory leaks
+
+Other checks are enabled by options, among them arithmetic overflow
+(`--overflow-check`), floating-point NaN (`--nan-check`) and memory leaks
+(`--memory-leak-check`).
 
 For concurrent (pthread) programs it can additionally check for deadlock, data
-races, atomicity violations and lock-ordering issues by explicitly exploring
-thread interleavings. Each reported violation is annotated with its matching
-[CWE identifier](/docs/cwe-mapping).
+races, atomicity violations and lock-ordering issues by exploring thread
+interleavings. A violation of a built-in check is annotated with its
+[CWE identifiers](/docs/cwe-mapping).
 
 ## Explore the docs
 
@@ -37,8 +41,12 @@ thread interleavings. Each reported violation is annotated with its matching
 {{< card link="/docs/function-contracts" title="Function Contracts" >}}
 {{< card link="/docs/loop-invariants" title="Loop Invariants" >}}
 {{< card link="/docs/coverage" title="Coverage" >}}
+{{< card link="/docs/proof-cache" title="Proof Cache" >}}
+{{< card link="/docs/integrations" title="Editor Integration" >}}
 {{< card link="/docs/c-cpp" title="C / C++" >}}
 {{< card link="/docs/python" title="Python" >}}
+{{< card link="/docs/jimple" title="Java / Kotlin" >}}
+{{< card link="/docs/rust" title="Rust (experimental)" >}}
 {{< card link="/docs/ld" title="Ladder Diagram" >}}
 {{< card link="/docs/solidity" title="Solidity" >}}
 {{< card link="/docs/cwe-mapping" title="CWE Mapping" >}}

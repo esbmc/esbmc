@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --std c23 --clang-c-irep2-adjust-only
+^ERROR: goto2lean: unsupported bitnot with an operand of another width$

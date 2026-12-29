@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust transmute in the crate at .*main\.rs:6:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

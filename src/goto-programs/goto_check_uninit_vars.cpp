@@ -3,10 +3,10 @@
 #include <map>
 #include <set>
 #include <vector>
-#include <util/c_types.h>
-#include <util/migrate.h>
-#include <util/prefix.h>
-#include <util/symbol_generator.h>
+#include <util/lang/c_types.h>
+#include <util/irep/migrate.h>
+#include <util/base/prefix.h>
+#include <util/symtab/symbol_generator.h>
 
 namespace
 {
@@ -343,7 +343,7 @@ bool goto_check_uninit_vars::runOnFunction(
     }
 
     auto emit_assert = [&](const expr2tc &guard, const shadow_record &rec) {
-      auto t = new_code.add_instruction(ASSERT);
+      auto t = new_code.add_instruction(claim_kind());
       t->guard = guard;
       t->location = it->location;
       t->location.comment("use of uninitialized variable: " + rec.user_name);

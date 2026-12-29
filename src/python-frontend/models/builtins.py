@@ -9,11 +9,6 @@
 # This module is itself the source of max() / min() for the verification
 # model. Rewriting the explicit branch forms here as max()/min() would
 # create a self-reference: the model would call into itself.
-# def abs(x:float) -> float:
-#     if x >= 0:
-#         return x
-#     else:
-#         return -x
 
 
 def all(iterable: list[Any]) -> bool:
@@ -275,14 +270,27 @@ def sum(iterable: list[int], start: int = 0) -> int:
 
 
 def sum_float(iterable: list[float], start: float = 0.0) -> float:
-    """Return start plus the sum of all elements in an iterable of floats."""
+    """Return start plus the sum of all elements in an iterable of floats.
+
+    Neumaier summation, as CPython >= 3.12 does (#9407)."""
     result: float = start
+    compensation: float = 0.0
     i: int = 0
     length: int = len(iterable)
     while i < length:
         element: float = iterable[i]
-        result = result + element
+        total: float = result + element
+        result_mag: float = result if result >= 0.0 else -result
+        element_mag: float = element if element >= 0.0 else -element
+        if result_mag >= element_mag:
+            compensation = compensation + ((result - total) + element)
+        else:
+            compensation = compensation + ((element - total) + result)
+        result = total
         i = i + 1
+    # An infinite or NaN compensation would turn an overflowed sum into NaN.
+    if compensation != 0.0 and compensation - compensation == 0.0:
+        result = result + compensation
     return result
 
 
@@ -298,29 +306,14 @@ def sorted(iterable: list[int], reverse: bool = False) -> list[int]:
         result.append(iterable[i])
         i = i + 1
 
-    # Bubble sort ascending (simple and verifier-friendly)
-    n: int = len(result)
-    i = 0
-    while i < n:
-        j: int = 0
-        while j < n - 1 - i:
-            if result[j] > result[j + 1]:
-                # Swap
-                temp: int = result[j]
-                result[j] = result[j + 1]
-                result[j + 1] = temp
-            j = j + 1
-        i = i + 1
-
-    # Reverse in place for descending order.
+    # Python's sort is stable for reverse=True as well: reverse, sort
+    # ascending, reverse back, as CPython does, so equal elements keep their
+    # order. list.sort() lowers to the insertion sort of the C list model.
     if reverse:
-        i = 0
-        half: int = n // 2
-        while i < half:
-            t: int = result[i]
-            result[i] = result[n - 1 - i]
-            result[n - 1 - i] = t
-            i = i + 1
+        result.reverse()
+    result.sort()
+    if reverse:
+        result.reverse()
 
     return result
 
@@ -335,26 +328,11 @@ def sorted_float(iterable: list[float], reverse: bool = False) -> list[float]:
         result.append(iterable[i])
         i = i + 1
 
-    n: int = len(result)
-    i = 0
-    while i < n:
-        j: int = 0
-        while j < n - 1 - i:
-            if result[j] > result[j + 1]:
-                temp: float = result[j]
-                result[j] = result[j + 1]
-                result[j + 1] = temp
-            j = j + 1
-        i = i + 1
-
     if reverse:
-        i = 0
-        half: int = n // 2
-        while i < half:
-            t: float = result[i]
-            result[i] = result[n - 1 - i]
-            result[n - 1 - i] = t
-            i = i + 1
+        result.reverse()
+    result.sort()
+    if reverse:
+        result.reverse()
 
     return result
 
@@ -369,26 +347,11 @@ def sorted_str(iterable: list[str], reverse: bool = False) -> list[str]:
         result.append(iterable[i])
         i = i + 1
 
-    n: int = len(result)
-    i = 0
-    while i < n:
-        j: int = 0
-        while j < n - 1 - i:
-            if result[j] > result[j + 1]:
-                temp: str = result[j]
-                result[j] = result[j + 1]
-                result[j + 1] = temp
-            j = j + 1
-        i = i + 1
-
     if reverse:
-        i = 0
-        half: int = n // 2
-        while i < half:
-            t: str = result[i]
-            result[i] = result[n - 1 - i]
-            result[n - 1 - i] = t
-            i = i + 1
+        result.reverse()
+    result.sort()
+    if reverse:
+        result.reverse()
 
     return result
 
@@ -426,3 +389,14 @@ def reversed_str(iterable: list[str]) -> list[str]:
         result.append(iterable[i])
         i = i - 1
     return result
+
+
+def _starred_arity_error() -> int:
+    # The frontend calls this when a starred argument does not fill the
+    # callee's remaining parameters.
+    raise TypeError("starred argument does not match the parameter count")
+
+
+def _call_type_error(message: str) -> int:
+    # The frontend calls this in place of a call whose arguments do not bind.
+    raise TypeError(message)

@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 6 --smt-during-symex --smt-symex-guard
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] .*no reuse$

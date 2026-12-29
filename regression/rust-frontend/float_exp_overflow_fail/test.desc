@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.exp\(\)\.is_finite\(\)
+^VERIFICATION FAILED$

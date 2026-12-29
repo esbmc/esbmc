@@ -1,0 +1,6 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 3 --no-unwinding-assertions --multi-property
+^  FAILED +\[add\.assertion\.1\]
+^  FAILED +\[sub\.assertion\.1\]
+^VERIFICATION FAILED$

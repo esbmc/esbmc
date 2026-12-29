@@ -49,8 +49,11 @@ void wait_time(int t)
 int notify_event(void)
 {
 __ESBMC_atomic_begin();
-  return 1;
+  int notified = 1;
 __ESBMC_atomic_end();
+  // Return only after the atomic section ends: a return inside it leaves
+  // the thread atomic, so no other thread could run again.
+  return notified;
 }
 
 #endif /* _ECSC_H */

@@ -1,0 +1,3 @@
+regression/python/ir_right_shift_past_63
+regression/python/ir_right_shift_past_63_fail
+regression/ir-ra/ir-right-shift-past-63

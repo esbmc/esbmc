@@ -1,0 +1,6 @@
+properties:
+  # R_TRIG's Q lasts one scan, so it does not follow a held Btn (#7483).
+  - id: P1
+    kind: invariant
+    expression: "(Rise && Btn) || (!Rise && !Btn)"
+    description: "Rise follows Btn"

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+assertion failed: b\[0\] != 7
+^VERIFICATION FAILED$

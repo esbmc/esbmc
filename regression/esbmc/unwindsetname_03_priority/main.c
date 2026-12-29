@@ -9,7 +9,7 @@ void test_priority() {
 
   __ESBMC_assume(limit == 10);
 
-  // This is loop 1
+  // Loop 2 globally: --show-loops numbers the atexit handler loop first
   for (i = 0; i < limit; i++) {
     sum += i;
   }

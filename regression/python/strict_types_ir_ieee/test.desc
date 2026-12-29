@@ -1,0 +1,4 @@
+CORE
+main.py
+--strict-types --ir-ieee --z3
+^VERIFICATION SUCCESSFUL$

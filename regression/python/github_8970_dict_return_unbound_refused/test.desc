@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^\s+FAILED\s+\[\w+\.assertion\.\d+\]\s+line\s+11\s+uncaught exception: UnboundLocalError$
+^VERIFICATION FAILED$

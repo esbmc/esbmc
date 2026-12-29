@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --deadlock-check --unwind 2
+^VERIFICATION FAILED$
+^ *FAILED +\[f\.assertion\.1\] +line +8 +unwinding assertion loop

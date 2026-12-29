@@ -1,0 +1,5 @@
+CORE
+main.py
+
+line +4 .*uncaught exception: ZeroDivisionError
+^VERIFICATION FAILED$

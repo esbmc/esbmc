@@ -8,9 +8,9 @@
 #include <set>
 #include <vector>
 #include <irep2/irep2_utils.h>
-#include <util/location.h>
-#include <util/namespace.h>
-#include <util/std_code.h>
+#include <util/irep/location.h>
+#include <util/symtab/namespace.h>
+#include <util/irep/std_code.h>
 
 #define forall_goto_program_instructions(it, program)                          \
   for (goto_programt::instructionst::const_iterator it =                       \
@@ -55,6 +55,11 @@ typedef enum
 
 std::ostream &operator<<(std::ostream &, goto_program_instruction_typet);
 
+/// Comment on the GOTO and SKIP that bracket a loop invariant operand's side
+/// effects, which run only when the operand is evaluated (#12290).
+inline constexpr const char *guarded_effects_marker =
+  "loop invariant guarded side effects";
+
 /*! \brief A generic container class for a control flow graph
            for one function, in the form of a goto-program
     \ingroup gr_goto_programs
@@ -63,7 +68,7 @@ class goto_programt
 {
 public:
   /*! \brief copy constructor
-      \param[in] src an empty goto program
+      \param[in] src the goto program to copy from
   */
   inline goto_programt(const goto_programt &src)
   {
@@ -76,7 +81,7 @@ public:
   }
 
   /*! \brief assignment operator
-      \param[in] src an empty goto program
+      \param[in] src the goto program to copy from
   */
   inline goto_programt &operator=(const goto_programt &src)
   {
@@ -90,7 +95,7 @@ public:
   bool hide;
 
   /*! \brief Container for an instruction of the goto-program
-  */
+   */
   class instructiont
   {
   public:
@@ -116,6 +121,7 @@ public:
     {
       std::list<expr2tc> invariants;
       std::list<expr2tc> assigns_targets; // for frame rule enforcement
+      expr2tc decreases;                  // the loop's variant, if any
     };
     std::unique_ptr<loop_contract_datat> loop_contract_data;
 
@@ -126,7 +132,7 @@ public:
       return *loop_contract_data;
     }
 
-    //! the target for gotos and for start_thread nodes
+    //! the targets for gotos and catch
     typedef std::list<class instructiont>::iterator targett;
     typedef std::list<class instructiont>::const_iterator const_targett;
     typedef std::list<targett> targetst;
@@ -166,8 +172,40 @@ public:
 
     // Set by optimize_guarded_gotos when "IF !cond GOTO skip; GOTO target" is
     // folded into "IF cond GOTO target". The guard is then the positive source
-    // condition, so GOTO-taken means the branch body (original target) IS reached.
+    // condition, so GOTO-taken means the branch body (original target) IS
+    // reached.
     bool flipped_guard;
+
+    // Set on the nondet assignments a loop-invariant schema emits: the
+    // standalone --loop-invariant-check havoc in place of a loop, and the
+    // combined pass's verification-branch havoc. A claim violated on a path
+    // that runs one of them is checked against the invariant's
+    // over-approximation, so the violation means the invariant is too weak to
+    // carry the claim, not that the program can reach the state (issues #7480,
+    // #10641). A boolean rather than a test on location.comment(), which is
+    // user-visible text rather than an interface.
+    bool loop_invariant_havoc;
+
+    // Set by goto_k_induction on the back edge of a loop whose havoc covers
+    // every state the loop reaches. The inductive step then assumes that
+    // loop exits at the unwinding bound, despite --partial-loops (#1320).
+    bool exits_at_bound;
+
+    // Set by goto_k_induction on a claim it restates at a loop head for the
+    // inductive step, and on each copy: the node the claim first occupied,
+    // whose property both report as. Compared, never dereferenced.
+    const instructiont *restates = nullptr;
+
+    // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker
+    // sits immediately before its own loop head, so the extractor binds it
+    // only there (#7690).
+    enum class invariant_ownert : unsigned char
+    {
+      user,
+      synthesis,
+      cbmc_contract
+    };
+    invariant_ownert invariant_owner;
 
     // Set by convert_switch: decimal strings of all case constants whose
     // target is this GOTO, used by witness waypoint matching.  Contains more
@@ -191,6 +229,10 @@ public:
       inductive_step_instruction = false;
       inductive_assertion = false;
       flipped_guard = false;
+      loop_invariant_havoc = false;
+      exits_at_bound = false;
+      restates = nullptr;
+      invariant_owner = invariant_ownert::user;
     }
 
     inline void make_goto()
@@ -370,6 +412,9 @@ public:
         inductive_step_instruction(false),
         inductive_assertion(false),
         flipped_guard(false),
+        loop_invariant_havoc(false),
+        exits_at_bound(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -384,6 +429,9 @@ public:
         inductive_step_instruction(false),
         inductive_assertion(false),
         flipped_guard(false),
+        loop_invariant_havoc(false),
+        exits_at_bound(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -410,6 +458,10 @@ public:
         inductive_step_instruction(other.inductive_step_instruction),
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
+        loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
         loop_number(other.loop_number),
@@ -441,6 +493,10 @@ public:
         inductive_step_instruction(other.inductive_step_instruction),
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
+        loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
         loop_number(other.loop_number),
@@ -479,6 +535,10 @@ public:
         inductive_step_instruction, instruction.inductive_step_instruction);
       std::swap(inductive_assertion, instruction.inductive_assertion);
       std::swap(flipped_guard, instruction.flipped_guard);
+      std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
+      std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(restates, instruction.restates);
+      std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
       // Swap location_number too — same copy-assign-through-swap
       // reasoning as for labels.
@@ -510,6 +570,16 @@ public:
     {
       return loop_contract_data ? loop_contract_data->assigns_targets
                                 : std::list<expr2tc>{};
+    }
+
+    void set_loop_decreases(const expr2tc &variant)
+    {
+      assert(is_loop_invariant());
+      loop_contract_payload().decreases = variant;
+    }
+    expr2tc get_loop_decreases() const
+    {
+      return loop_contract_data ? loop_contract_data->decreases : expr2tc();
     }
 
     //! A globally unique number to identify a program location.
@@ -637,7 +707,7 @@ public:
     return --tmp;
   }
 
-  //! Adds an instruction of given type at the end.
+  //! Adds a copy of the given instruction at the end.
   //! \return The newly added instruction.
   inline targett add_instruction(instructiont &instruction)
   {
@@ -741,6 +811,20 @@ public:
 bool operator<(
   const goto_programt::const_targett i1,
   const goto_programt::const_targett i2);
+
+/// Whether \p it is the last case test of a switch, so failing it takes the
+/// default. convert_switch emits the tests back to back, separated only by
+/// checks on the switch value, and ends them with the default jump (or the
+/// SKIP that optimize_guarded_gotos leaves of it).
+inline bool is_last_switch_case_test(goto_programt::const_targett it)
+{
+  if (it->switch_case_ids.empty())
+    return false;
+  do
+    ++it;
+  while (it->is_assert() || it->is_assume());
+  return !it->is_goto() || it->switch_case_ids.empty();
+}
 
 struct const_target_hash
 {

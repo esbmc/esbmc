@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --memory-leak-check
+^VERIFICATION FAILED$
+^  dereference failure: forgotten memory: dynamic_2_value$

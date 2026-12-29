@@ -15,9 +15,10 @@
  *  Mutators maintain the expr2tc base incrementally as the and-chain
  *  of the current conjuncts (matching the historic
  *  guardt::g_expr/build_guard_expr split), so as_expr() and implicit
- *  conversions are pure reads. A default-constructed guard has an
- *  empty list and a nil base; as_expr() then short-circuits to
- *  `gen_true_expr()` without touching the base.
+ *  conversions are pure reads. goto_symext::prefix_index keys a cache on
+ *  this chain's nodes and relies on it being left-leaning. A
+ * default-constructed guard has an empty list and a nil base; as_expr() then
+ * short-circuits to `gen_true_expr()` without touching the base.
  *
  *  Invariant: `guard_list` is treated as a set of conjuncts — no
  *  duplicates are expected since `x && x ≡ x`. operator-= and
@@ -73,6 +74,7 @@ private:
    *  after operator-= / operator|= installs a fresh list. Asserts that
    *  the base is nil (callers reset it first). */
   void build_guard_expr();
+  static guard2tc &or_by_common_conjuncts(guard2tc &g1, const guard2tc &g2);
   void set_guard_list_and_rebuild(guard_seq &&new_guard_list);
   void set_guard_list_and_base(guard_seq &&new_guard_list, const expr2tc &base);
 

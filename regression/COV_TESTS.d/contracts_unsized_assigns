@@ -1,0 +1,4 @@
+regression/function_contract/assigns_fam_replace
+regression/function_contract/assigns_fam_replace_fail
+regression/function_contract/assigns_vla_replace
+regression/function_contract/assigns_vla_replace_fail

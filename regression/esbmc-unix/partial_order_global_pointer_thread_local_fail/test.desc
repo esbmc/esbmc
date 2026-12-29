@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^VERIFICATION FAILED$
+accessed expired variable pointer `l'

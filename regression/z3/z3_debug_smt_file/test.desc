@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --z3-debug --z3-debug-dump-file /dev/null --z3-debug-smt-file /dev/stdout
+^\(set-info :smt-lib-version 2.6\)$
+^VERIFICATION SUCCESSFUL$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a\.rotate_left\(1\)\.get\(\) == x << 1
+^VERIFICATION FAILED$

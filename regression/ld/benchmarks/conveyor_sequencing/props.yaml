@@ -14,9 +14,15 @@ properties:
     expression: "Emergency_Stop && Conveyor_Running"
     description: "Conveyor must not run when Emergency_Stop is active"
 
+  # The conveyor only ever runs off a confirmed timer output, which in turn
+  # only holds while its enable is held. This pins TON's enable conjunct: a
+  # timer whose Q latches after IN drops would satisfy P4-P6 but not this.
   - id: P7
-    kind: response
-    trigger: Start_Button
-    response: Conveyor_Running
-    max_scans: 5
-    justification: "TON1_PT is set to 2 ticks; worst-case response including timer confirmation is 3 scans plus 2 scan margin"
+    kind: invariant
+    expression: "!Conveyor_Running || TON1_Q"
+    description: "Conveyor runs only on a confirmed timer output"
+
+  - id: P8
+    kind: invariant
+    expression: "!TON1_Q || TON1_IN"
+    description: "Timer output is held only while its enable is held"

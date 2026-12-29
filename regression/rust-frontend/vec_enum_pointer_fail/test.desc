@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: matches!\(v\[1\], E::B\(2, y\) if y != 7\)$
+^VERIFICATION FAILED$

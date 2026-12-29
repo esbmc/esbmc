@@ -22,6 +22,13 @@ We provide background materials and publications to help you understand what ESB
 
 Our main website is [esbmc.org](http://esbmc.org). 
 
+### Using ESBMC in industry?
+
+If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
+
+* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
+* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
+
 ### Features
 
 ESBMC detects software errors by simulating a finite prefix of the program's execution with all possible inputs. Classes of implementation errors that can be detected include:
@@ -58,6 +65,15 @@ Many SMT solvers are currently supported:
 
 In addition, ESBMC can be configured to use the SMTLIB interactive text format with a pipe to communicate with an arbitrary solver process, although there are not insignificant overheads involved.
 
+Two further backends drive external one-shot solver processes over SMT-LIB2 files (built by default via `-DENABLE_BITWUZLLOB=On` / `-DENABLE_NEUROSYM=On`; the external program is only needed at runtime):
+
+ * `--bitwuzllob` runs Bitwuzla on the massively parallel Mallob platform (`--bitwuzllob-prog`, default `mallob -mono=%f -mono-app=SMT`).
+ * `--neurosym` runs NeuroSym, a neural-guided SMT solver (a GAN proposes candidate models, with a Z3 fallback preserving soundness and completeness) for the QF_BV fragment (`--neurosym-prog`, default `python main.py %f`, run from a NeuroSym checkout with Python, PyTorch and Z3 installed). ESBMC flattens arrays, structs and floating-point to pure bit-vectors for it; integer/real mode (`--ir`) is not supported.
+
+Both are one-shot backends: incremental strategies (`--k-induction`, `--incremental-bmc`, ...) are rejected, and counterexamples require a local interactive SMT-LIB2 model solver (`--bitwuzllob-model-prog` / `--neurosym-model-prog`, e.g. `"z3 -in"`) or `--result-only`.
+
+ESBMC can also translate the GOTO program it builds to Lean 4 (`--goto2lean`, an experimental prototype). The result is a set of Lean definitions and a theorem stating that no assertion fails, including ESBMC's own checks such as array bounds and overflow. Lean then proves the theorem or prints a counterexample, using `bv_decide` for loop-free programs or a loop invariant supplied by the user or an LLM. The translation works on any front end that produces a GOTO program and has been tested with C, C++ and Python; anything outside the supported fragment is rejected rather than translated approximately. See [Lean Translation](https://esbmc.github.io/docs/lean/).
+
 ## Installing ESBMC
 
 ### Ubuntu
@@ -72,9 +88,27 @@ sudo apt install esbmc
 
 This method is recommended for general users and supports Ubuntu 22.04 (Jammy) and 24.04 (Noble).
 
+### Homebrew (macOS and Linux)
+
+```
+brew install esbmc
+```
+
+This installs `esbmc` together with its bundled SMT solvers (Z3, Bitwuzla).
+
 ### GitHub Release
 
 You can also download the latest ESBMC binary for Ubuntu and Windows from the [releases page](https://github.com/esbmc/esbmc/releases).
+
+## Editor and tool integration
+
+Three companion front-ends run ESBMC outside the terminal:
+
+- **Visual Studio Code** — the [ESBMC extension](https://github.com/esbmc/vscode-esbmc) verifies the file you are editing and reports results in the integrated terminal.
+- **Web interface** — [ESBMC-Web](https://github.com/esbmc/esbmc-web) is a self-hosted browser GUI for C, C++ and Python, with a flag picker and an interactive dashboard for violations and counterexamples.
+- **Claude Code** — the [ESBMC plugin](https://github.com/esbmc/agent-marketplace) provides `/verify` and `/audit` commands, a verification skill, reference documentation, and examples.
+
+See [Editor and tool integration](https://esbmc.github.io/docs/integrations) for details, and the [GitHub Action](https://esbmc.github.io/docs/github-action) to run ESBMC in CI.
 
 ## Building ESBMC
 
@@ -203,6 +237,30 @@ VERIFICATION FAILED
 ESBMC-Python will parse the Python code, generate an Abstract Syntax Tree (AST), perform type inference, and translate it into the GOTO intermediate representation for symbolic execution and verification.
 For detailed information about Python support, please take a look at the [Python Frontend Documentation](src/python-frontend/README.md).
 
+### Verification intrinsics
+
+Harnesses and stubs written by hand can include [`esbmc.h`](include/esbmc.h), installed alongside the binary, for the supported spelling of ESBMC's intrinsics — `ESBMC_assume`, `ESBMC_assert`, `ESBMC_alloca`, `ESBMC_same_object`, `ESBMC_unreachable`, `ESBMC_unroll`, `ESBMC_atomic_begin` / `ESBMC_atomic_end` and `ESBMC_yield`:
+
+```c
+#include <esbmc.h>
+
+int nondet_int(void);
+
+int main(void)
+{
+  int x = nondet_int();
+  ESBMC_assume(x > 10);
+  ESBMC_assert(x > 5, "the assumption carries");
+  return 0;
+}
+```
+
+```
+$ esbmc main.c -I /usr/local/include
+```
+
+The header requires `__ESBMC_execution`, which ESBMC defines on every run, so including it under any other compiler is a hard error rather than a pile of undefined intrinsics.
+
 ## Tutorials
 
 We provide a short video that explains ESBMC: 
@@ -255,7 +313,7 @@ Overall SV-COMP score over time, by per-benchmark time budget. Regenerated by
 ## Awards
 
 * Distinguished Paper Award at ASE'24
-* 35 awards from international competitions on software verification (SV-COMP) and testing (Test-Comp) 2012-2024 at TACAS/FASE (Strength: Bug Finding and Code Coverage).
+* 43 awards from international competitions on software verification (SV-COMP) and testing (Test-Comp) 2012-2026 at TACAS/FASE (Strength: Bug Finding, Code Coverage, and Safety Verification).
 * Most Influential Paper Award at ASE’23
 * Best Tool Paper Award at SBSeg'23
 * Best Paper Award at SBESC’15
@@ -278,13 +336,9 @@ We'd be extremely happy to receive contributions to improve ESBMC (under the ter
 
 Please review the [developer documentation](https://esbmc.github.io/blob/master/CONTRIBUTIONS.md) if you want to contribute to ESBMC.
 
-## Claude Code Plugin
-
-A [Claude Code](https://docs.anthropic.com/claude-code) plugin for ESBMC is available at [esbmc/agent-marketplace](https://github.com/esbmc/agent-marketplace). It provides `/verify` and `/audit` commands, a verification skill, reference documentation, and examples for using ESBMC within Claude Code.
-
 ## Differences from CBMC
 
-ESBMC is a fork of CBMC v2.9 (2008), the C Bounded Model Checker. The primary differences between the two are described [here](https://esbmc.github.io#cbmc-differences).
+ESBMC is a fork of CBMC v2.9 (2008), the C Bounded Model Checker. Little of that code remains: in ESBMC v8.7, 11,091 of the 361,641 lines of C/C++ code under `src/` (about 3%) still match CBMC's 2011 code, against 77,712 lines (about 60%) in ESBMC 1.15.1 (2011). Code renamed or restructured since is not counted, so these figures are a lower bound. [`scripts/cbmc_overlap.py`](scripts/cbmc_overlap.py) reproduces them. The primary differences between the two are described [here](https://esbmc.github.io#cbmc-differences).
 
 ## Acknowledgments
 

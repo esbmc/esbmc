@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 11 function .*\n\s+user-provided comparison function does not correctly implement a total order$
+^VERIFICATION FAILED$

@@ -60,11 +60,8 @@ protected:
   // natively, emitting `dest` without the whole-body legacy round-trip and
   // inheriting each `code_*2t::location` onto its value operands at
   // consumption (design D3; Phase B proved this reproduces the round-trip's
-  // locations byte-identically). Returns true iff every statement kind in
-  // `body2` is supported by the native dispatcher; returns false — leaving
-  // `dest` untouched — the moment it meets an unsupported kind, so the caller
-  // falls back to `goto_convert_rec` and flag-on stays byte-identical to
-  // flag-off until the native path is complete. Gated on --irep2-native-body.
+  // locations byte-identically). Returns false, leaving `dest` untouched, if
+  // the dispatcher declines a statement; convert_function aborts on that.
   bool try_convert_body_native(const expr2tc &body2, goto_programt &dest);
 
   // Consume one IREP2 statement `code2` natively, appending to `dest`. Returns
@@ -73,7 +70,16 @@ protected:
   // walk and falls back to `goto_convert_rec`. A member so it can reuse the
   // inherited goto_convertt machinery (has_sideeffect / is_atomic_symbol /
   // has_atomic_read / ns) to gate the value-statement kinds.
-  bool convert_native_rec(const expr2tc &code2, goto_programt &dest);
+  bool convert_native_rec(
+    const expr2tc &code2,
+    goto_programt &dest,
+    const locationt &inherited);
+  // convert_native_rec, then convert_full_expression's unwind for an
+  // expression statement.
+  bool convert_native_full_expression(
+    const expr2tc &code2,
+    goto_programt &dest,
+    const locationt &inherited);
 
   void wallop_type_impl(
     irep_idt name,

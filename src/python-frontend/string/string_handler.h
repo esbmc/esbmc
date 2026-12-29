@@ -1,12 +1,12 @@
 #ifndef PYTHON_FRONTEND_STRING_HANDLER_H
 #define PYTHON_FRONTEND_STRING_HANDLER_H
 
-#include <util/expr.h>
-#include <util/std_types.h>
-#include <util/arith_tools.h>
-#include <util/c_types.h>
-#include <util/context.h>
-#include <util/message.h>
+#include <util/irep/expr.h>
+#include <util/irep/std_types.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
+#include <util/symtab/context.h>
+#include <util/message/message.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -80,7 +80,72 @@ public:
    * conclude a specific functional result, but we cannot wrongly conclude
    * SAFE either).
    */
+  /// repr() of a constant f-string operand under !r / !a, or empty when the
+  /// spelling is one this does not fold. Only an int's digits and a string
+  /// needing no escape are folded: reproducing CPython's quote choice and
+  /// escaping here would be easy to get subtly wrong (#7559).
+  static std::string fstring_repr_of_constant(const nlohmann::json &operand);
+
+  /// The rendered part for an f-string replacement field carrying a !r / !a
+  /// conversion: the folded repr where possible, else a sound nondet string.
+  exprt build_fstring_conversion(
+    const nlohmann::json &value,
+    int conversion,
+    const exprt &operand,
+    const locationt &location);
+
+  /// repr() of a runtime value, or nil when its type has no model: a number
+  /// or bool renders as str() does, a str through __python_str_repr. For an
+  /// ASCII value this is also ascii().
+  exprt build_repr(const exprt &value, const locationt &location);
+
+  /// Copy a string array into a fresh temporary and return the temporary.
+  /// Symex bounds a string model's loops only over a named object: a
+  /// literal's address does not constant-propagate into the callee (#7559).
+  exprt bind_string_to_tmp(
+    const exprt &str,
+    const std::string &name,
+    const locationt &location);
+
+  /// The rendered text of one f-string replacement field.
+  exprt format_fstring_part(const nlohmann::json &value);
+
   exprt build_nondet_string_fallback(const locationt &location);
+  exprt untyped_to_string(
+    const exprt &value,
+    const locationt &location,
+    bool repr = false);
+
+  /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
+  exprt build_nondet_string(const locationt &location);
+
+  /// CPython's default object repr, @p prefix followed by the address as 1 to
+  /// 16 nondet lowercase hex digits and ">".
+  exprt build_default_object_repr(
+    const std::string &prefix,
+    const locationt &location);
+
+  /// The nondet str buffer size: --nondet-str-length plus the NUL.
+  static int nondet_str_buffer_size();
+  void assume_length_in_buffer(
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_no_nul_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_printable_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
 
   /**
    * @brief Extract string content from array operands
@@ -119,6 +184,21 @@ public:
    */
   exprt
   apply_format_specification(const exprt &expr, const std::string &format);
+
+  /// A spec on a value not folded at conversion time: a fixed-point float
+  /// through its model, anything else as a nondet string.
+  exprt format_runtime_value(const exprt &expr, const std::string &format);
+
+  /// The text of an int in base 10, or 2^shift when shift is not 0, through
+  /// __python_wide_int_to_base when --ir types it wider than 64 bits; nil for
+  /// any other operand.
+  exprt wide_int_to_text(
+    const exprt &expr,
+    int shift,
+    char prefix = 0,
+    bool upper = false,
+    int width = 0,
+    char fill = ' ');
 
   /**
    * @brief Convert f-string JSON to expression
@@ -165,7 +245,8 @@ public:
    * @param lhs Left operand
    * @param rhs Right operand
    * @param element JSON element with location info
-   * @return Comparison expression or nil_exprt to continue with standard comparison
+   * @return Comparison expression or nil_exprt to continue with standard
+   * comparison
    */
   exprt handle_string_comparison(
     const std::string &op,
@@ -201,10 +282,8 @@ public:
 
   /**
    * @brief Handle string repetition
-   * @param op multiply operator (Eq, Mult)
    * @param lhs Left operand
    * @param rhs Right operand
-   * @param element JSON element with location info
    * @return Repetition expression
    */
   exprt handle_string_repetition(exprt &lhs, exprt &rhs);
@@ -239,6 +318,18 @@ public:
    * - "-".join(list_var) -> joined string
    */
   exprt handle_str_join(const nlohmann::json &call_json);
+  exprt join_unfoldable_iterable(
+    const exprt &separator,
+    const nlohmann::json &call_json);
+
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
+
+  /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
+  /// raise for an element that is known not to be a str, nil otherwise.
+  exprt convert_join_items(
+    const nlohmann::json &elements,
+    std::vector<exprt> &elem_exprs);
 
   /**
    * @brief Dispatch and handle string attribute method calls.
@@ -250,6 +341,43 @@ public:
   exprt handle_string_attribute_call(const nlohmann::json &call_json);
 
   /**
+   * @brief The str a tagged receiver of str-only method `method` holds,
+   * after raising AttributeError on the paths where it holds another type.
+   * Any other receiver is returned unchanged.
+   */
+  exprt read_tagged_str_receiver(
+    const exprt &receiver,
+    const std::string &method,
+    const nlohmann::json &call_json);
+
+  /**
+   * @brief The str a tagged argument of str method `method` holds, after
+   * raising TypeError on the paths where it holds another type. Any other
+   * argument is returned unchanged.
+   */
+  exprt read_tagged_str_argument(
+    const exprt &argument,
+    const std::string &method,
+    const locationt &location);
+
+  /// @p receiver, held in a temporary when it is not a symbol, so that it can
+  /// be read more than once; @p refusal stops the conversion where it cannot.
+  exprt held_tagged_receiver(
+    const exprt &receiver,
+    const nlohmann::json &call_json,
+    const std::string &refusal);
+
+  /// The char pointer of the str @p tagged holds, behind a guard raising
+  /// @p exception with @p message where it holds another type. @p refusal
+  /// stops the conversion where no guard can be planted.
+  exprt read_tagged_str(
+    const exprt &tagged,
+    const std::string &exception,
+    const std::string &message,
+    const std::string &refusal,
+    const locationt &location);
+
+  /**
    * @brief Try fast-path folding for len() when argument is string-like.
    *
    * Returns non-nil when a compile-time or cheap symbolic shortcut is
@@ -259,6 +387,9 @@ public:
   exprt try_handle_len_string_fast_path(
     const nlohmann::json &call_json,
     const exprt &arg_expr);
+  exprt char_array_type_length(const exprt &arg_expr) const;
+  /// The code points of the str @p str points to, counted at run time.
+  exprt codepoint_length(const exprt &str);
 
   // String method operations
 
@@ -318,6 +449,9 @@ public:
    */
   exprt
   handle_string_isdigit(const exprt &string_obj, const locationt &location);
+
+  exprt
+  handle_string_isascii(const exprt &string_obj, const locationt &location);
 
   /**
    * @brief Handle str.isalpha() method
@@ -396,7 +530,8 @@ public:
    * @brief Handle Python's str.islower() method
    * @param string_obj Expression representing the string or character to check
    * @param location Source location for error reporting
-   * @return Boolean expression: true if all cased chars are lowercase, false otherwise
+   * @return Boolean expression: true if all cased chars are lowercase, false
+   * otherwise
    */
   exprt
   handle_string_islower(const exprt &string_obj, const locationt &location);
@@ -580,7 +715,7 @@ public:
   handle_string_casefold(const exprt &string_obj, const locationt &location);
 
   /**
-   * @brief Handle str.count() method (constant-only support)
+   * @brief Handle str.count() method (constant fold, else runtime model)
    */
   exprt handle_string_count(
     const exprt &string_obj,
@@ -671,6 +806,20 @@ public:
   exprt handle_string_isnumeric(
     const exprt &string_obj,
     [[maybe_unused]] const locationt &location);
+
+  exprt
+  handle_string_isdecimal(const exprt &string_obj, const locationt &location);
+
+  exprt
+  handle_string_istitle(const exprt &string_obj, const locationt &location);
+
+  exprt
+  handle_string_isprintable(const exprt &string_obj, const locationt &location);
+
+  exprt call_str_predicate_model(
+    const std::string &name,
+    const exprt &string_obj,
+    const locationt &location);
 
   /**
    * @brief Handle str.isidentifier() method
@@ -850,6 +999,12 @@ public:
   handle_ord_conversion(const exprt &string_obj, const locationt &location);
 
 private:
+  exprt compare_str_or_none(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
+
   python_converter &converter_;
   contextt &symbol_table_;
   type_handler &type_handler_;
@@ -862,6 +1017,13 @@ private:
 
   // Helper methods for internal use
   bool try_extract_const_string_expr(const exprt &expr, std::string &out);
+  exprt format_runtime_padding(
+    const exprt &expr,
+    const std::string &format,
+    const std::string &presentation,
+    int width,
+    char align,
+    char fill);
 
   /**
    * @brief Create a character array expression
@@ -872,6 +1034,10 @@ private:
   exprt make_char_array_expr(
     const std::vector<unsigned char> &chars,
     const typet &type);
+
+  exprt constant_to_string(const exprt &expr);
+
+  exprt pointer_to_string(const exprt &expr);
 
   exprt build_string_index_result(
     const nlohmann::json &call,
@@ -893,9 +1059,18 @@ private:
   std::string ensure_string_function_symbol(const std::string &function_name);
 
   symbolt *find_cached_symbol(const std::string &symbol_id);
+  const symbolt *find_foldable_symbol(const std::string &symbol_id);
+  exprt symbol_to_string(const exprt &expr);
   symbolt *find_cached_c_function_symbol(const std::string &symbol_id);
-  exprt try_len_fast_path_from_constant_arg(const nlohmann::json &arg_json);
+  exprt try_len_fast_path_from_constant_arg(
+    const nlohmann::json &arg_json,
+    const exprt &arg_expr);
   exprt try_len_fast_path_from_name_arg(const nlohmann::json &arg_json);
+  bool is_single_binding(const std::string &var_name);
+  exprt recorded_length(const nlohmann::json &arg_json, const exprt &arg_expr);
+  exprt type_or_parameter_length(
+    const nlohmann::json &call_json,
+    const exprt &arg_expr);
 
   /**
    * @brief Convert float bits to string representation
@@ -909,21 +1084,23 @@ private:
     std::size_t width,
     int precision);
 
+public:
+  /// A one-character str holding the char `expr`.
+  exprt char_to_string(const exprt &expr);
+
   /**
-   * @brief Render a constant double as CPython's str()/repr() would, or return
-   *        nullopt when the result cannot be produced exactly.
+   * @brief Render a constant double as CPython's str()/repr() would: the
+   *        shortest decimal string that reads back as the same double.
    *
-   * The frontend renders floats with a fixed 6-decimal format, which diverges
-   * from CPython's shortest round-trip repr and would otherwise fold to a WRONG
-   * constant string (verifying a false assertion SUCCESSFUL): precision loss
-   * (str(0.333333333) would give "0.333333") and notation (CPython uses
-   * exponential outside [1e-4, 1e16): str(1e-5) == "1e-05", str(1e16) ==
-   * "1e+16"). Fold only when provably CPython's repr: the value is zero or in
-   * CPython's fixed-notation range AND the 6-decimal rendering round-trips to
-   * the exact same double. Otherwise return nullopt so callers emit a sound
-   * nondet string rather than a wrong constant.
+   * A whole value below 1e16 gets the "N.0" spelling; every other finite value
+   * (and nan/inf) uses the fewest %g significant digits that round-trip, which
+   * reproduces CPython's shortest repr and its fixed/exponential cut-over. This
+   * is total: it renders every double, so str()/repr() and f-string
+   * interpolation fold to the exact CPython string for inexact values too
+   * (str(0.1 + 0.2) == "0.30000000000000004", str(1e-5) == "1e-05"). The caller
+   * still emits a nondet string for a 32-bit float or a nondet value.
    */
-  static std::optional<std::string> cpython_float_str(double d);
+  static std::string cpython_float_str(double d);
 };
 
 #endif // PYTHON_FRONTEND_STRING_HANDLER_H

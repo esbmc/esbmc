@@ -1,0 +1,4 @@
+CORE
+main.py
+--goto-functions-only
+^\s+ASSERT .*<= 2.*Unsupported: rjust\(\) symbolic width may require padding

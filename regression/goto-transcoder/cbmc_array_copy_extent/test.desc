@@ -1,0 +1,4 @@
+CORE
+cbmc_array_copy_extent.goto
+--binary
+^VERIFICATION SUCCESSFUL$

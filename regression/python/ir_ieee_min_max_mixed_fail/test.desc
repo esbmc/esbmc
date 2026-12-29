@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir-ieee --z3
+Unsupported: max\(\) of ints and floats selecting an int that a float may not hold
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --check-vacuity
+^WARNING: Vacuous discharge: claim 'post at file .*main\.c line 9
+^VERIFICATION UNKNOWN$

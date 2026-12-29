@@ -147,9 +147,26 @@ static void* asyncIOCompletion (ExtendedParamBlock pbAsyncPtr_thread)
 inline bool _PR_MD_GET_INTSOFF() { return PR_FALSE; }
 
 
+/* pthread_create takes void *(*)(void *): run each routine through a wrapper
+   of that type. readWriteProc's arguments are left nondeterministic. */
+static void *readWriteProc_thread(void *arg)
+{
+  PRFileDesc fd;
+  void *buf;
+  PRUint32 bytes;
+  IOOperation op;
+  readWriteProc(fd, buf, bytes, op);
+  return NULL;
+}
+
+static void *asyncIOCompletion_thread(void *arg)
+{
+  return asyncIOCompletion(0);
+}
+
 int main() {
   pthread_t t1, t2;
-  pthread_create(&t1, NULL, readWriteProc, NULL);
-  pthread_create(&t2, NULL, asyncIOCompletion, NULL);
+  pthread_create(&t1, NULL, readWriteProc_thread, NULL);
+  pthread_create(&t2, NULL, asyncIOCompletion_thread, NULL);
   return 0;
 }

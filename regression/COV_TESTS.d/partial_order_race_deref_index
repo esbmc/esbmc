@@ -1,0 +1,8 @@
+regression/esbmc-unix/partial_order_race_deref_index
+regression/esbmc-unix/partial_order_race_deref_index_fail
+regression/esbmc-unix/partial_order_race_deref_index_heap
+regression/esbmc-unix/partial_order_race_deref_index_heap_fail
+regression/esbmc-unix/partial_order_race_deref_index_read
+regression/esbmc-unix/partial_order_race_deref_index_read_fail
+regression/esbmc-unix/partial_order_race_deref_index_shared
+regression/esbmc-unix/partial_order_race_deref_index_shared_fail

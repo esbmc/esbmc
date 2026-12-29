@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: b\[0\].wide == b\[1\].wide
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --spin-loop-reduction --unwind 1
+^VERIFICATION FAILED$
+^  unwinding assertion loop \d+$

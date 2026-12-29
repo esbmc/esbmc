@@ -1,0 +1,4 @@
+CORE
+main.py
+--incremental-bmc
+^ERROR: .*main\.py:5: enumerate\(\) with a nested unpacking target is unsupported here: the start argument is not a constant integer$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+input.c
+Rust does not support mixed-language or multiple source inputs
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

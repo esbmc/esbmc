@@ -3,10 +3,14 @@
 #include <ctype.h>
 
 #undef strcpy
+#undef stpcpy
+#undef strlcpy
+#undef memccpy
 #undef strncpy
 #undef strcat
 #undef strncat
 #undef strlen
+#undef strnlen
 #undef strcmp
 #undef strncmp
 #undef strchr
@@ -41,6 +45,49 @@ __ESBMC_HIDE:;
   }
 
   return dst;
+}
+
+char *stpcpy(char *dst, const char *src)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(src != NULL, "Source pointer is null");
+  size_t i = 0;
+  for (;; ++i)
+  {
+    dst[i] = src[i];
+    if (src[i] == '\0')
+      break;
+  }
+  return dst + i;
+}
+
+size_t strlcpy(char *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(src != NULL, "Source pointer is null");
+  size_t len = strlen(src);
+  if (n != 0)
+  {
+    size_t copy = len < n - 1 ? len : n - 1;
+    for (size_t i = 0; i < copy; ++i)
+      dst[i] = src[i];
+    dst[copy] = '\0';
+  }
+  return len;
+}
+
+void *memccpy(void *dst, const void *src, int c, size_t n)
+{
+__ESBMC_HIDE:;
+  unsigned char *d = (unsigned char *)dst;
+  const unsigned char *s = (const unsigned char *)src;
+  for (size_t i = 0; i < n; ++i)
+  {
+    d[i] = s[i];
+    if (s[i] == (unsigned char)c)
+      return d + i + 1;
+  }
+  return NULL;
 }
 
 char *strncpy(char *dst, const char *src, size_t n)
@@ -90,6 +137,15 @@ size_t strlen(const char *s)
 __ESBMC_HIDE:;
   size_t len = 0;
   while (s[len] != 0)
+    len++;
+  return len;
+}
+
+size_t strnlen(const char *s, size_t maxlen)
+{
+__ESBMC_HIDE:;
+  size_t len = 0;
+  while (len < maxlen && s[len] != 0)
     len++;
   return len;
 }
@@ -263,6 +319,23 @@ __ESBMC_HIDE:;
   return str;
 }
 
+char *strsep(char **stringp, const char *delim)
+{
+__ESBMC_HIDE:;
+  char *begin = *stringp;
+  if (begin == NULL)
+    return NULL;
+  char *end = strpbrk(begin, delim);
+  if (end)
+  {
+    *end = '\0';
+    *stringp = end + 1;
+  }
+  else
+    *stringp = NULL;
+  return begin;
+}
+
 char *strdup(const char *str)
 {
 __ESBMC_HIDE:;
@@ -272,6 +345,25 @@ __ESBMC_HIDE:;
   if (cpy == ((void *)0))
     return 0;
   strcpy(cpy, str);
+  return cpy;
+}
+
+char *strndup(const char *str, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = 0;
+  while (len < n && str[len] != '\0')
+    ++len;
+  char *cpy = (char *)malloc(len + 1);
+  if (cpy == ((void *)0))
+    return 0;
+  size_t i = 0;
+  while (i < n && str[i] != '\0')
+  {
+    cpy[i] = str[i];
+    ++i;
+  }
+  cpy[i] = '\0';
   return cpy;
 }
 
@@ -353,6 +445,14 @@ int __memcmp_impl(const void *s1, const void *s2, size_t n)
 __ESBMC_HIDE:;
   int res = 0;
   const unsigned char *sc1 = s1, *sc2 = s2;
+  // C17 7.24.4.1p2 compares the first n characters of both objects, with no
+  // early stop as strncmp has, so all n bytes must be readable (#9449).
+  if (n != 0)
+  {
+    unsigned char last1 = sc1[n - 1], last2 = sc2[n - 1];
+    (void)last1;
+    (void)last2;
+  }
   while (n != 0)
   {
     res = (*sc1++) - (*sc2++);

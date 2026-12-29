@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-pointer-check --k-induction --max-k-step 6
+^VERIFICATION FAILED$
+FAILED +\[main\.assertion\.2\] +line 19

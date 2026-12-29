@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --no-pointer-check --no-bounds-check --ts-pdr --ts-fallback bidirectional --max-k-step 20
+^Not a transition system; falling back to bidirectional k-induction$
+^VERIFICATION SUCCESSFUL$

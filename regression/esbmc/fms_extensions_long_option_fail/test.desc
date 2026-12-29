@@ -1,0 +1,5 @@
+CORE
+main.c
+--fms-extensions -Wno-microsoft-anon-tag
+^  anonymous member holds 4$
+^VERIFICATION FAILED$

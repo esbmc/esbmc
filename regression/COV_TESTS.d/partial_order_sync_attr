@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_c11_current
+regression/esbmc-unix/partial_order_c11_current_fail
+regression/esbmc-unix/partial_order_sync_attr
+regression/esbmc-unix/partial_order_sync_attr_fail

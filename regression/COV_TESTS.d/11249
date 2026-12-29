@@ -1,0 +1,8 @@
+regression/esbmc/github_11249
+regression/esbmc/github_11249_rows_fail
+regression/esbmc/github_11249_3d_fail
+regression/esbmc/github_11249_struct_fail
+regression/esbmc/github_11249_large_fail
+regression/esbmc/github_11249_incomplete_fail
+regression/esbmc/github_11249_vla_fail
+regression/esbmc/github_11249_vla_rows_fail

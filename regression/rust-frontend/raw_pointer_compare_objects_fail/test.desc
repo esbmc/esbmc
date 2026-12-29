@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+main\.rs line 7 function rust::main$
+^  distance or comparison of pointers to different objects$

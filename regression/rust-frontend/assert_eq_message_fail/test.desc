@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function rust::main$
+assertion `left == right` failed: a = \{\} is odd
+^VERIFICATION FAILED$

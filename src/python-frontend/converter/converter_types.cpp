@@ -1,65 +1,89 @@
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
-#include <python-frontend/tuple_handler.h>
-#include <python-frontend/type_utils.h>
+#include <python-frontend/python_expr_builder.h>
+#include <python-frontend/tuple/tuple_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
-#include <util/c_types.h>
-#include <util/message.h>
-#include <util/migrate.h>
-#include <util/python_types.h>
+#include <util/lang/c_types.h>
+#include <util/message/message.h>
+#include <util/irep/migrate.h>
+#include <util/lang/python_types.h>
 
 #include <algorithm>
 #include <cctype>
 #include <functional>
 #include <set>
 
+/// \p expr as an addressable value: a call producing an optional is stored in a
+/// temporary first.
+exprt python_converter::materialize_optional(
+  const exprt &expr,
+  const nlohmann::json &element)
+{
+  // A member can only be taken of an addressable value. When the optional is
+  // produced by a call used directly in a comparison -- e.g. f(...) == 2 --
+  // the operand is the call itself (a code_function_callt statement, or a
+  // side-effect call expression), and member_exprt(<call>, "value") is
+  // malformed: it aborts during goto migration (member2t requires a
+  // struct/union/complex source). Materialise the call result into a
+  // temporary first, mirroring the already-working assigned path
+  // (r = f(...); r.value == 2). See #4807.
+  exprt base = expr;
+  if (base.is_code() && base.is_function_call())
+    base = to_value_expr(base, name_space());
+
+  if (base.id() == "sideeffect")
+  {
+    symbolt &tmp =
+      create_tmp_symbol(element, "$optional_tmp$", base.type(), exprt());
+    code_declt decl(symbol_expr(tmp));
+    decl.location() = base.location();
+    add_instruction(decl);
+
+    code_assignt assign(symbol_expr(tmp), base);
+    assign.location() = base.location();
+    add_instruction(assign);
+    base = symbol_expr(tmp);
+  }
+  return base;
+}
+
 exprt python_converter::unwrap_optional_if_needed(
   const exprt &expr,
   const nlohmann::json &element)
 {
-  if (!expr.type().is_struct())
+  if (!type_utils::is_optional_struct(expr.type()))
     return expr;
 
-  const struct_typet &struct_type = to_struct_type(expr.type());
-  std::string tag = struct_type.tag().as_string();
+  // Extract the value field. V.3: IREP2 member access (round-trip).
+  expr2tc b2;
+  migrate_expr(materialize_optional(expr, element), b2);
+  // build_optional_type pads the payload; other tuples stay unpadded.
+  return tuple_handler_->strip_padding(migrate_expr_back(member2tc(
+    migrate_type(to_struct_type(expr.type()).get_component("value").type()),
+    b2,
+    "value")));
+}
 
-  if (tag.starts_with("tag-Optional_"))
-  {
-    // A member can only be taken of an addressable value. When the optional is
-    // produced by a call used directly in a comparison -- e.g. f(...) == 2 --
-    // the operand is the call itself (a code_function_callt statement, or a
-    // side-effect call expression), and member_exprt(<call>, "value") is
-    // malformed: it aborts during goto migration (member2t requires a
-    // struct/union/complex source). Materialise the call result into a
-    // temporary first, mirroring the already-working assigned path
-    // (r = f(...); r.value == 2). See #4807.
-    exprt base = expr;
-    if (base.is_code() && base.is_function_call())
-      base = to_value_expr(base, name_space());
-
-    if (base.id() == "sideeffect")
-    {
-      symbolt &tmp =
-        create_tmp_symbol(element, "$optional_tmp$", base.type(), exprt());
-      code_declt decl(symbol_expr(tmp));
-      decl.location() = base.location();
-      add_instruction(decl);
-
-      code_assignt assign(symbol_expr(tmp), base);
-      assign.location() = base.location();
-      add_instruction(assign);
-      base = symbol_expr(tmp);
-    }
-
-    // Extract the value field. V.3: IREP2 member access (round-trip).
-    expr2tc b2;
-    migrate_expr(base, b2);
-    return migrate_expr_back(
-      member2tc(migrate_type(struct_type.components()[1].type()), b2, "value"));
-  }
-
-  return expr;
+exprt python_converter::optional_tuple_payload(
+  const exprt &value,
+  const nlohmann::json &element,
+  const std::string &message)
+{
+  if (!type_utils::is_optional_struct(value.type()))
+    return value;
+  const typet &payload =
+    to_struct_type(value.type()).get_component("value").type();
+  if (!tuple_handler_->is_tuple_type(ns.follow(payload)))
+    return value;
+  const exprt optional = materialize_optional(value, element);
+  emit_guarded_raise(
+    member_exprt(optional, "is_none", bool_type()),
+    "TypeError",
+    message,
+    get_location_from_decl(element));
+  return unwrap_optional_if_needed(optional, element);
 }
 
 exprt python_converter::wrap_in_optional(
@@ -68,27 +92,63 @@ exprt python_converter::wrap_in_optional(
 {
   assert(optional_type.is_struct());
   const struct_typet &struct_type = to_struct_type(optional_type);
-  const bool is_none = value.type() == none_type();
+  // A `x if c else None` ternary is already an optional.
+  if (
+    value.type().is_struct() &&
+    struct_name_of(value.type()) == struct_name_of(struct_type))
+    return value;
+  const bool is_none = type_utils::is_none_type(value.type());
 
   // V.3: build the optional value { is_none, value } in IREP2, back-migrating
   // once. Both members are already-built value exprs (a bool literal and either
   // the wrapped value or a zero of the field type), so a constant_struct2t over
   // the migrated operands round-trips exactly through migrate. Re-attach the
-  // full struct type afterwards: migrate_type drops the frontend-only
-  // #python_aggregate_kind="optional" marker that later dispatch reads with no
-  // tag fallback -- mirroring build_shape_tuple_expr / get_tuple_expr.
-  expr2tc value_member;
-  migrate_expr(
-    is_none ? gen_zero(struct_type.components()[1].type()) : value,
-    value_member);
-
-  std::vector<expr2tc> members{
-    is_none ? gen_true_expr() : gen_false_expr(), std::move(value_member)};
+  // full struct type: the seam drops the components' `access`
+  // (build_optional_type), which is part of the type's identity.
+  std::vector<expr2tc> members;
+  for (const auto &component : struct_type.components())
+  {
+    expr2tc member;
+    if (component.get_name() == "is_none")
+      member = is_none ? gen_true_expr() : gen_false_expr();
+    else if (component.get_name() == "value" && !is_none)
+      // A call converts as a statement, which goto conversion does not hoist
+      // out of a struct: store the value it returns (#12776).
+      migrate_expr(to_value_expr(value, ns), member);
+    else
+      // Follow a class payload's symbol type: gen_zero has no zero for the
+      // symbol itself, and a nil payload crashes symex (#12356).
+      migrate_expr(gen_zero(ns.follow(component.type())), member);
+    members.push_back(std::move(member));
+  }
 
   exprt optional_value =
     migrate_expr_back(constant_struct2tc(migrate_type(struct_type), members));
   optional_value.type() = struct_type;
   return optional_value;
+}
+
+exprt python_converter::wrap_stored_if_optional(
+  const exprt &value,
+  const typet &type)
+{
+  if (!type_utils::is_optional_struct(type) || value.is_code())
+    return value;
+  // None and a scalar read are wrapped too: retyping the variable to either
+  // one drops the None flag on the other path (#8248).
+  if (type_utils::is_none_type(value.type()))
+    return wrap_in_optional(value, type);
+  const typet &value_type = to_struct_type(type).get_component("value").type();
+  // A dict stored into its Optional<dict> is wrapped as a scalar is (#9081).
+  // migrate_type drops the layout "alignment" attribute that only one of the
+  // two types may carry, so the comparison does not depend on it.
+  if (
+    migrate_type(ns.follow(value.type())) ==
+    migrate_type(ns.follow(value_type)))
+    return wrap_in_optional(value, type);
+  if (!type_utils::is_optional_scalar(value.type()))
+    return value;
+  return wrap_in_optional(typecast_exprt(value, value_type), type);
 }
 
 // Extract non-None type from union
@@ -118,7 +178,8 @@ python_converter::extract_non_none_type(const nlohmann::json &annotation_node)
           std::string subscript_type = value_node["id"].get<std::string>();
           if (subscript_type == "Literal")
             return "__LITERAL__"; // Special marker for Literal types
-          // For Sequence[str], List[int], etc., return "list" as the concrete type
+          // For Sequence[str], List[int], etc., return "list" as the concrete
+          // type
           if (subscript_type == "Sequence" || subscript_type == "List")
             return "list";
           // For other generic types, return the base type
@@ -174,6 +235,267 @@ python_converter::extract_non_none_type(const nlohmann::json &annotation_node)
     inner_type = extract_type(right);
 
   return inner_type;
+}
+
+/// `Callable[[A, B], R]` as `R (*)(A, B)`, which parses as
+/// Subscript(slice=Tuple([List([A, B]), R])). Carrying the signature lets a
+/// call through the value recover the return type; a bare `Callable`, or one
+/// whose signature is not spelled, keeps the generic function pointer, whose
+/// empty return type leaves every call through it nondet.
+typet python_converter::get_callable_type(
+  const nlohmann::json &annotation,
+  const nlohmann::json &stmt)
+{
+  code_typet fn_type;
+  const nlohmann::json &slice = annotation["slice"];
+  if (
+    slice.is_object() && slice.value("_type", "") == "Tuple" &&
+    slice.contains("elts") && slice["elts"].size() == 2 &&
+    slice["elts"][0].value("_type", "") == "List")
+  {
+    for (const auto &arg : slice["elts"][0]["elts"])
+    {
+      // A str parameter is a char pointer, as a def's own is (#12998).
+      const typet type = get_type_from_annotation(arg, stmt);
+      fn_type.arguments().push_back(
+        code_typet::argumentt(
+          type.is_array() ? gen_pointer_type(type.subtype()) : type));
+    }
+    fn_type.return_type() = get_type_from_annotation(slice["elts"][1], stmt);
+  }
+
+  return fn_type.return_type().is_nil()
+           ? type_handler_.get_typet(std::string("Callable"))
+           : gen_pointer_type(fn_type);
+}
+
+namespace
+{
+/// Whether a union names both a scalar and a container member. Such a union has
+/// no single representative type here; a class or unrecognised member name
+/// counts as neither, leaving those unions as they were.
+bool mixes_scalar_and_container(const std::set<std::string> &names)
+{
+  static const std::set<std::string> scalars = {
+    "int", "float", "bool", "str", "complex"};
+  // Only containers whose arguments --strict-types can match by annotation.
+  static const std::set<std::string> containers = {
+    "list", "List", "dict", "Dict", "tuple", "Tuple"};
+
+  bool has_scalar = false;
+  bool has_container = false;
+  for (const std::string &name : names)
+  {
+    has_scalar = has_scalar || scalars.count(name);
+    has_container = has_container || containers.count(name);
+  }
+  return has_scalar && has_container;
+}
+
+bool is_literal_subscript(const nlohmann::json &node)
+{
+  return node.contains("_type") && node["_type"] == "Subscript" &&
+         node.contains("value") && node["value"].is_object() &&
+         node["value"].contains("id") && node["value"]["id"] == "Literal";
+}
+
+/// The name a single union member contributes, or "" when it names no type.
+/// `re.Match[str]` contributes "Match" and `List[int]` contributes "List", so
+/// members differing only in their parameters count once.
+std::string union_member_name(const nlohmann::json &node)
+{
+  if (node.contains("id"))
+    return node["id"].get<std::string>();
+
+  const std::string node_type = node.value("_type", "");
+
+  if (node_type == "Attribute" && node.contains("attr"))
+    return node["attr"].get<std::string>();
+
+  if (
+    node_type == "Subscript" && node.contains("value") &&
+    node["value"].is_object())
+    return union_member_name(node["value"]);
+
+  return "";
+}
+
+bool is_none_annotation(const nlohmann::json &node)
+{
+  return node.contains("_type") && node["_type"] == "Constant" &&
+         node.contains("value") && node["value"].is_null();
+}
+
+/// Names every member of a (possibly chained) union. `|` is left-associative,
+/// so `A | B | C` nests as BinOp(BinOp(A, B), C).
+void collect_union_member_names(
+  const nlohmann::json &node,
+  std::set<std::string> &names,
+  bool &contains_none)
+{
+  if (!node.is_object())
+    return;
+
+  if (is_none_annotation(node))
+  {
+    contains_none = true;
+    return;
+  }
+
+  std::string name = union_member_name(node);
+  if (!name.empty())
+    names.insert(name);
+
+  if (node.value("_type", "") == "BinOp")
+  {
+    if (node.contains("left"))
+      collect_union_member_names(node["left"], names, contains_none);
+    if (node.contains("right"))
+      collect_union_member_names(node["right"], names, contains_none);
+  }
+}
+} // namespace
+
+/// The single member a union narrows to, once it is known that its members
+/// share a representation. `T | None` over a primitive T is an Optional<T>;
+/// everything else is a pointer, which is how None is spelled for it.
+typet python_converter::narrow_union_to_member(const std::string &member_name)
+{
+  typet base_type = type_handler_.get_typet(member_name);
+
+  if (type_utils::is_optional_scalar(base_type))
+    return type_handler_.build_optional_type(base_type);
+
+  // List types are already pointers.
+  if (type_handler::is_list_type(base_type))
+    return base_type;
+
+  return gen_pointer_type(base_type);
+}
+
+/// A PEP 604 (`int | list[int]`) union annotation. This frontend is
+/// monomorphic, so a union mixing a scalar with a container has no
+/// representative type: narrowing `int | list[int]` to its leftmost member
+/// typed the parameter `Optional[int]`, which no list matched (#7876).
+typet python_converter::get_union_type_from_annotation(
+  const nlohmann::json &annotation_node,
+  const nlohmann::json &element)
+{
+  std::string inner_type = extract_non_none_type(annotation_node);
+
+  if (inner_type == "__LITERAL__")
+  {
+    const auto &left = annotation_node["left"];
+    const auto &right = annotation_node["right"];
+    return get_type_from_annotation(
+      is_literal_subscript(left) ? left : right, element);
+  }
+
+  // An external module type (e.g. re.Match[str] | None) stays opaque.
+  if (inner_type == "__EXTERNAL_TYPE__" || inner_type.empty())
+    return any_type();
+
+  std::set<std::string> type_names;
+  bool contains_none = false;
+  collect_union_member_names(annotation_node, type_names, contains_none);
+
+  // Several named types plus None: an untyped pointer, as before. It must not
+  // become opaque, where a 0 or False argument would read as None.
+  if (type_names.size() > 1 && contains_none)
+    return gen_pointer_type(char_type());
+
+  // A scalar alongside a list, dict or tuple has no common representation, so
+  // neither the Optional wrapper nor the leftmost member describes the
+  // parameter. Stay opaque instead (#7876).
+  if (mixes_scalar_and_container(type_names))
+    return any_type();
+
+  return narrow_union_to_member(inner_type);
+}
+
+/// Optional[C[...]] for a subscripted container C: a list or set is already
+/// a pointer, so NULL represents None; a tuple or dict is a struct value with
+/// no NULL to spare, so it gets the Optional<T> struct a scalar does (#8017).
+/// Empty for any other C.
+typet python_converter::optional_container_type(const nlohmann::json &slice)
+{
+  if (slice.value("_type", "") != "Subscript")
+    return typet();
+  const std::string container = slice["value"].value("id", "");
+  if (
+    container == "List" || container == "list" || container == "Set" ||
+    container == "set")
+    return type_handler_.get_list_type();
+  if (
+    container == "Tuple" || container == "tuple" || container == "Dict" ||
+    container == "dict")
+    return type_handler_.build_optional_type(
+      get_type_from_annotation(slice, slice));
+  return typet();
+}
+
+typet python_converter::get_optional_type(const nlohmann::json &slice)
+{
+  std::string inner_type;
+
+  // Optional[List]: slice is a Name node
+  if (slice.contains("id"))
+    inner_type = slice["id"].get<std::string>();
+  // Optional["List"]: forward reference string; slice is a Constant node
+  else if (
+    slice.contains("_type") && slice["_type"] == "Constant" &&
+    slice.contains("value") && slice["value"].is_string())
+    inner_type = slice["value"].get<std::string>();
+
+  if (!inner_type.empty())
+  {
+    // If inner_type is a user-defined class, return its struct symbol type
+    // rather than a built-in type (e.g., avoid mapping "List" to PyListObj).
+    const typet base_type = json_utils::is_class(inner_type, *ast_json)
+                              ? typet(symbol_typet("tag-" + inner_type))
+                              : type_handler_.get_typet(inner_type);
+    // A number or bool has no NULL to spare for None: it gets the Optional<T>
+    // struct `T | None` does, not a T* holding the value (#8016).
+    if (type_utils::is_optional_scalar(base_type))
+      return type_handler_.build_optional_type(base_type);
+    // A list is already a reference, NULL for None, as in Optional[List[T]].
+    if (type_handler::is_list_type(base_type))
+      return base_type;
+    return gen_pointer_type(base_type);
+  }
+
+  return optional_container_type(slice);
+}
+
+/// A set is held as a list, so set[T] and FrozenSet[T] take the list type.
+static bool names_list_annotation(const std::string &name)
+{
+  static const std::set<std::string> names = {
+    "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
+  return names.count(name) != 0;
+}
+
+/// The type an annotation spelling class \p name stands for. A class of a
+/// module with no model has no type of its own, so the value is opaque.
+typet python_converter::named_annotation_type(
+  const nlohmann::json &annotation_node,
+  const std::string &name,
+  size_t type_size)
+{
+  if (annotation_node.value("unmodelled_class", false))
+    return any_type();
+  return type_handler_.get_typet(name, type_size);
+}
+
+typet python_converter::dict_annotation_value_type(
+  const nlohmann::json &annotation)
+{
+  if (
+    !annotation.is_object() || annotation.value("_type", "") != "Subscript" ||
+    !annotation["slice"].contains("elts") ||
+    annotation["slice"]["elts"].size() != 2)
+    return typet();
+  return get_type_from_annotation(annotation["slice"]["elts"][1], annotation);
 }
 
 typet python_converter::get_type_from_annotation(
@@ -246,7 +568,7 @@ typet python_converter::get_type_from_annotation(
 
     std::string value_id = get_value_id();
 
-    if (value_id == "list" || value_id == "List")
+    if (names_list_annotation(value_id))
       return type_handler_.get_list_type();
 
     if (value_id == "dict" || value_id == "Dict")
@@ -309,15 +631,16 @@ typet python_converter::get_type_from_annotation(
                                  TypeFlags &flags,
                                  bool &has_string,
                                  bool &has_none) {
+        const type2tc kind = type_utils::scalar_kind(type);
         if (type == gen_pointer_type(char_type()))
           has_string = true;
-        else if (type == double_type())
+        else if (kind == double_type2())
           flags.has_float = true;
-        else if (type == long_long_int_type())
+        else if (kind == long_long_int_type2())
           flags.has_int = true;
-        else if (type == bool_type())
+        else if (is_bool_type(kind))
           flags.has_bool = true;
-        else if (type == none_type())
+        else if (type_utils::is_none_type(type))
           has_none = true;
         else if (type == pointer_type())
         {
@@ -349,7 +672,8 @@ typet python_converter::get_type_from_annotation(
         {
           return get_type_from_annotation(slice, element);
         }
-        // Handle Literal with single value (e.g., Literal["foo"] or Literal[NAME])
+        // Handle Literal with single value (e.g., Literal["foo"] or
+        // Literal[NAME])
         if (slice["_type"] == "Constant" && slice.contains("value"))
         {
           // Bignum literal annotation: tagged Constants carry a null value
@@ -464,30 +788,9 @@ typet python_converter::get_type_from_annotation(
         annotation_node.contains("slice") &&
         annotation_node["slice"].is_object())
       {
-        const auto &slice = annotation_node["slice"];
-        std::string inner_type;
-
-        // Optional[List]: slice is a Name node
-        if (slice.contains("id"))
-          inner_type = slice["id"].get<std::string>();
-        // Optional["List"]: forward reference string; slice is a Constant node
-        else if (
-          slice.contains("_type") && slice["_type"] == "Constant" &&
-          slice.contains("value") && slice["value"].is_string())
-          inner_type = slice["value"].get<std::string>();
-
-        if (!inner_type.empty())
-        {
-          typet base_type;
-          // If inner_type is a user-defined class, return its struct symbol type
-          // rather than a built-in type (e.g., avoid mapping "List" to PyListObj).
-          if (json_utils::is_class(inner_type, *ast_json))
-            base_type = symbol_typet("tag-" + inner_type);
-          else
-            base_type = type_handler_.get_typet(inner_type);
-          // Always use pointer type for Optional to properly represent None
-          return gen_pointer_type(base_type);
-        }
+        const typet optional_type = get_optional_type(annotation_node["slice"]);
+        if (!optional_type.id().empty())
+          return optional_type;
       }
     }
 
@@ -505,113 +808,7 @@ typet python_converter::get_type_from_annotation(
     return type_handler_.get_list_type(element);
   }
   else if (annotation_node["_type"] == "BinOp")
-  {
-    // Handle union types such as str | None (PEP 604 syntax)
-    std::string inner_type = extract_non_none_type(annotation_node);
-
-    // Special handling for Literal types in unions
-    if (inner_type == "__LITERAL__")
-    {
-      // Find the Literal node and recursively process it
-      const auto &left = annotation_node["left"];
-      const auto &right = annotation_node["right"];
-
-      // Helper to check if a node is a Literal subscript
-      auto is_literal_subscript = [](const nlohmann::json &node) -> bool {
-        return node.contains("_type") && node["_type"] == "Subscript" &&
-               node.contains("value") && node["value"].is_object() &&
-               node["value"].contains("id") && node["value"]["id"] == "Literal";
-      };
-
-      const auto &literal_node = is_literal_subscript(left) ? left : right;
-
-      return get_type_from_annotation(literal_node, element);
-    }
-
-    // Special handling for external module types (e.g., re.Match[str] | None)
-    // Treat them as opaque pointers (any_type)
-    if (inner_type == "__EXTERNAL_TYPE__")
-    {
-      return any_type();
-    }
-
-    if (inner_type.empty())
-    {
-      // All types were None or couldn't be extracted - use any_type (void*)
-      return any_type();
-    }
-
-    // Count the number of distinct type names in the union
-    std::set<std::string> type_names;
-    std::function<void(const nlohmann::json &)> collect_types;
-    bool contains_none = false;
-    collect_types = [&](const nlohmann::json &node) {
-      // Guard: only process objects
-      if (!node.is_object())
-        return;
-
-      if (
-        node.contains("_type") && node["_type"] == "Constant" &&
-        node.contains("value") && node["value"].is_null())
-      {
-        // This is None, skip it
-        contains_none = true;
-        return;
-      }
-      if (node.contains("id"))
-        type_names.insert(node["id"].get<std::string>());
-      // Handle Attribute nodes (e.g., re.Match in re.Match[str])
-      if (
-        node.contains("_type") && node["_type"] == "Attribute" &&
-        node.contains("attr"))
-        type_names.insert(node["attr"].get<std::string>());
-      // Handle Subscript nodes (e.g., re.Match[str], List[int])
-      if (node.contains("_type") && node["_type"] == "Subscript")
-      {
-        if (node.contains("value") && node["value"].is_object())
-        {
-          const auto &value_node = node["value"];
-          if (value_node.contains("id"))
-            type_names.insert(value_node["id"].get<std::string>());
-          else if (
-            value_node.contains("_type") &&
-            value_node["_type"] == "Attribute" && value_node.contains("attr"))
-            type_names.insert(value_node["attr"].get<std::string>());
-        }
-      }
-      if (node.contains("_type") && node["_type"] == "BinOp")
-      {
-        if (node.contains("left"))
-          collect_types(node["left"]);
-        if (node.contains("right"))
-          collect_types(node["right"]);
-      }
-    };
-    collect_types(annotation_node);
-
-    // If we have multiple types, treat as untyped pointer
-    // This preserves the original behavior for type checking
-    if (type_names.size() > 1 && contains_none)
-      return gen_pointer_type(char_type());
-
-    // Treat T | ... | None as Optional[T]
-    typet base_type = type_handler_.get_typet(inner_type);
-
-    // Single type + None: use Optional wrapper for primitives only
-    if (
-      base_type == long_long_int_type() || base_type == long_long_uint_type() ||
-      base_type == double_type() || base_type == bool_type())
-    {
-      return type_handler_.build_optional_type(base_type);
-    }
-
-    // List types are already pointers
-    if (base_type == type_handler_.get_list_type())
-      return base_type;
-
-    // For other types (e.g., classes, strings), use pointer type
-    return gen_pointer_type(base_type);
-  }
+    return get_union_type_from_annotation(annotation_node, element);
   else if (
     annotation_node["_type"] == "Constant" || annotation_node["_type"] == "Str")
   {
@@ -619,7 +816,8 @@ typet python_converter::get_type_from_annotation(
     if (annotation_node["value"].is_null())
       return none_type();
 
-    // Handle string annotations like "CoordinateData | None" (forward references)
+    // Handle string annotations like "CoordinateData | None" (forward
+    // references)
     std::string type_string = annotation_node["value"].get<std::string>();
     type_string = type_utils::remove_quotes(type_string);
     // Support PEP 604 unions inside string annotations: "T | None"
@@ -680,16 +878,12 @@ typet python_converter::get_type_from_annotation(
       typet base_type = type_handler_.get_typet(base_type_name);
 
       // Single type + None: use Optional wrapper for primitives only
-      if (
-        contains_none &&
-        (base_type == long_long_int_type() ||
-         base_type == long_long_uint_type() || base_type == double_type() ||
-         base_type == bool_type()))
+      if (contains_none && type_utils::is_optional_scalar(base_type))
       {
         return type_handler_.build_optional_type(base_type);
       }
 
-      if (base_type == type_handler_.get_list_type())
+      if (type_handler::is_list_type(base_type))
         return base_type;
 
       if (contains_none)
@@ -702,7 +896,8 @@ typet python_converter::get_type_from_annotation(
   }
   else if (
     annotation_node["_type"] == "Attribute" && annotation_node.contains("attr"))
-    return type_handler_.get_typet(annotation_node["attr"].get<std::string>());
+    return named_annotation_type(
+      annotation_node, annotation_node["attr"].get<std::string>());
   else if (annotation_node.contains("id"))
   {
     std::string type_id = annotation_node["id"].get<std::string>();
@@ -746,36 +941,77 @@ typet python_converter::infer_tuple_struct_from_value(
 
   for (const auto &elt : value_node["elts"])
   {
-    typet elem_type;
-    const std::string elt_kind = elt.value("_type", "");
-
-    if (elt_kind == "Constant" && elt.contains("value"))
-    {
-      const auto &v = elt["value"];
-      if (v.is_boolean())
-        elem_type = bool_type();
-      else if (v.is_number_integer())
-        elem_type = long_long_int_type();
-      else if (v.is_number_float())
-        elem_type = double_type();
-      else if (v.is_string())
-        elem_type = gen_pointer_type(char_type());
-    }
-    else if (elt_kind == "Name" && elt.contains("id"))
-    {
-      const std::string name = elt["id"].get<std::string>();
-      auto it = param_annotations.find(name);
-      if (it != param_annotations.end())
-        elem_type = get_type_from_annotation(it->second, elt);
-    }
-
-    if (elem_type.is_nil() || elem_type.id().as_string().empty())
-      elem_type = any_type();
-
-    elem_types.push_back(elem_type);
+    const typet elem_type = tuple_element_type(elt, param_annotations);
+    elem_types.push_back(
+      elem_type.is_nil() || elem_type.id().empty() ? any_type() : elem_type);
   }
 
   return tuple_handler_->create_tuple_struct_type(elem_types);
+}
+
+/// A str operand of any length decays to a char pointer, as in an IfExp.
+static bool decay_str_operand(typet &type)
+{
+  if (!type.is_array() || !type_utils::is_string_type(type))
+    return false;
+  type = pointer_typet(type.subtype());
+  return true;
+}
+
+/// The type of a tuple literal's element @p elt, or an empty typet when it is
+/// not known from the literal and @p param_annotations alone.
+typet python_converter::tuple_element_type(
+  const nlohmann::json &elt,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const std::string kind = elt.value("_type", "");
+  if (kind == "Constant" && elt.contains("value"))
+  {
+    const auto &v = elt["value"];
+    if (v.is_boolean())
+      return bool_type();
+    if (v.is_number_integer())
+      return long_long_int_type();
+    if (v.is_number_float())
+      return double_type();
+    if (v.is_string())
+      return gen_pointer_type(char_type());
+    return typet();
+  }
+  if (kind == "Name")
+  {
+    auto it = param_annotations.find(elt.value("id", ""));
+    if (it == param_annotations.end())
+      return typet();
+    // A str parameter has the type of a str literal: its annotation names an
+    // array of no particular length.
+    typet type = get_type_from_annotation(it->second, elt);
+    decay_str_operand(type);
+    return type;
+  }
+  return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
+}
+
+/// `(a, a + 1)`: arithmetic on numbers has the type Python gives it. A slot
+/// left Any instead stores the number through a pointer, which the solver
+/// handles far more slowly (#8918's hexiom).
+typet python_converter::tuple_binop_type(
+  const nlohmann::json &binop,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const typet l = tuple_element_type(binop["left"], param_annotations);
+  const typet r = tuple_element_type(binop["right"], param_annotations);
+  const std::string op = binop["op"].value("_type", "");
+  const type2tc l2 = python_expr::scalar_probe_type(l);
+  const type2tc r2 = python_expr::scalar_probe_type(r);
+  const auto is_number = [](const type2tc &t) {
+    return is_signedbv_type(t) || is_floatbv_type(t);
+  };
+  if (!is_number(l2) || !is_number(r2) || op == "Pow" || op == "MatMult")
+    return typet();
+  if (op == "Div" || is_floatbv_type(l2) || is_floatbv_type(r2))
+    return double_type();
+  return l;
 }
 
 exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
@@ -793,6 +1029,7 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
   typet found_type = empty_typet();
   assert(found_type.is_empty());
 
+  bool has_bool = false, has_str = false;
   for (exprt e : bool_op.operands())
   {
     // First, try to solve the underlying type...
@@ -800,10 +1037,14 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
       e = extract_type_from_boolean_op(e);
 
     typet operand_type = e.type();
-    if (operand_type.is_empty() || operand_type.is_bool())
+    const bool operand_is_bool =
+      is_bool_type(python_expr::scalar_probe_type(operand_type));
+    has_bool |= operand_is_bool;
+    if (operand_type.is_empty() || operand_is_bool)
       continue;
 
-    // Arrays are special, they have a length property which we don't care about right now
+    has_str |= decay_str_operand(operand_type) ||
+               type_utils::is_string_type(operand_type);
     if (operand_type.is_array())
       return gen_zero(any_type());
 
@@ -818,5 +1059,8 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
     }
   }
 
+  // A bool operand can be the result, and a bool is not a char pointer.
+  if (has_str && has_bool)
+    return gen_zero(any_type());
   return found_type.is_empty() ? gen_zero(any_type()) : gen_zero(found_type);
 }

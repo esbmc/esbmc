@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: s.as_bytes\(\)\[i \+ 1\] == old
+^VERIFICATION FAILED$

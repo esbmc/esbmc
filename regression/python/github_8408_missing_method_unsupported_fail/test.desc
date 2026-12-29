@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 5 --multi-property
+uncaught exception: AttributeError
+^VERIFICATION FAILED$

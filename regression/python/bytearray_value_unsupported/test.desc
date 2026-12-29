@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:1:7: unsupported: using bytearray as a value is not modelled$

@@ -1,0 +1,7 @@
+regression/python/irep2_binop_erased_int
+regression/python/irep2_binop_erased_int_fail
+regression/python/irep2_binop_float_erased_unsupported
+regression/python/irep2_pow_float_exponent_overflow
+regression/python/irep2_pow_float_exponent_overflow_fail
+regression/numpy/irep2_binop_bool_int8_success
+regression/numpy/irep2_binop_bool_int8_fail

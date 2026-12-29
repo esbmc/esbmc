@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: unsafe \{ q\.offset_from\(p\) \} != 1
+^VERIFICATION FAILED$

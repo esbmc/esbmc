@@ -1,0 +1,15 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 3 --no-unwinding-assertions --multi-property
+^  FAILED +\[cast8\.assertion\.1\]
+^  FAILED +\[castint\.assertion\.1\]
+^  FAILED +\[shl\.assertion\.1\]
+^  FAILED +\[assign\.assertion\.1\]
+^  FAILED +\[inc\.assertion\.1\]
+^  FAILED +\[cond\.assertion\.1\]
+^  FAILED +\[skipped\.assertion\.1\]
+^  FAILED +\[mod\.assertion\.1\]
+^  FAILED +\[modassign\.assertion\.1\]
+^  FAILED +\[member\.assertion\.1\]
+^  FAILED +\[ret\.assertion\.1\]
+^VERIFICATION FAILED$

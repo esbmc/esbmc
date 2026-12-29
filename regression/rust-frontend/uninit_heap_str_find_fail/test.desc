@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  read of uninitialised memory$
+^VERIFICATION FAILED$

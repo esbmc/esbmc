@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 3 function rust::main\n\s+assertion failed: s\.as_bytes\(\)\[2\] == b'd'$
+^VERIFICATION FAILED$

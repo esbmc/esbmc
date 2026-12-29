@@ -84,7 +84,13 @@ __ESBMC_HIDE:;
 void __ESBMC_default_unexpected_handler()
 {
 __ESBMC_HIDE:;
-  std::terminate();
+  // No-op: with no user handler installed, a violated dynamic exception
+  // specification must terminate, but that decision is owned by the GOTO
+  // exception lowering, which asserts it directly (FAILED) when this returns
+  // without throwing. Calling std::terminate() here instead would route through
+  // a custom std::set_terminate handler that could end the path (abort ->
+  // assume(0)) and silently swallow the violation. std::unexpected() still
+  // terminates for a direct user call via its own trailing terminate().
 }
 
 inline std::terminate_handler &__ESBMC_terminate_handler_ref()
@@ -300,12 +306,12 @@ __ESBMC_HIDE:;
   terminate();
 }
 
-// Both forms are defined unconditionally: the OM library is compiled at a single
-// fixed standard (no --std flag), so a __cplusplus guard could omit a body that a
-// user program built at a different standard still references — the same
-// on-demand-linking gap that the set_unexpected/unexpected models hit. Providing
-// the entry points always is harmless: conformant code at the wrong standard
-// cannot name the form the standard removed, so it stays dead.
+// Both forms are defined unconditionally: the OM library is compiled at a
+// single fixed standard (no --std flag), so a __cplusplus guard could omit a
+// body that a user program built at a different standard still references — the
+// same on-demand-linking gap that the set_unexpected/unexpected models hit.
+// Providing the entry points always is harmless: conformant code at the wrong
+// standard cannot name the form the standard removed, so it stays dead.
 bool uncaught_exception() noexcept
 {
 __ESBMC_HIDE:;

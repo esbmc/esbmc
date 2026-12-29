@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.powf\(y\) > 1\.0
+^VERIFICATION FAILED$

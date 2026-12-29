@@ -18,7 +18,7 @@ esbmc example.c --branch-coverage
 # Condition coverage
 esbmc example.c --condition-coverage
 
-# Assertion coverage (use a sound unwinding strategy, e.g. k-induction)
+# Assertion coverage (unwind loops far enough; see the note below)
 esbmc example.c --k-induction --assertion-coverage
 
 # Branch + function-entry coverage
@@ -67,8 +67,8 @@ Reached : 1
 Branch Coverage: 50%
 ```
 
-The **Branch Coverage: 50%** shows incomplete coverage. The output indicates
-that `n <= 0` is needed to cover the else branch.
+The **Branch Coverage: 50%** shows incomplete coverage: covering the `else`
+branch needs a call with `n <= 0`.
 
 **Full coverage example:**
 
@@ -94,6 +94,32 @@ The **Branch Coverage: 100%** indicates all branches have been tested.
 
 **Listing reached branches.** Add `--branch-coverage-claims` to print each
 reached branch guard with its source location alongside the summary.
+
+**Accumulating coverage across runs.** `--coverage-covered-set FILE` keeps a
+JSON record of the branches reached so far, keyed by the branch condition and
+its source location. ESBMC reads the file at the start of a branch-coverage run,
+does not instrument the branches it lists again, and writes the merged set back
+at the end. The denominator is still every branch in the program, so a branch
+counts once however many runs reach it:
+
+```bash
+$ esbmc prog.c --branch-coverage --coverage-covered-set covered.json   # prog.c reaches one branch
+Branches : 2
+Reached : 1
+Branch Coverage: 50%
+$ esbmc prog.c --branch-coverage --coverage-covered-set covered.json   # prog.c edited to reach the other
+Branches : 2
+Reached : 2
+Branch Coverage: 100%
+```
+
+**Runs that do not finish.** When a branch-coverage run is stopped by
+`--timeout`, `SIGTERM` or `SIGINT`, ESBMC still prints the `[Coverage]` block
+with what it has reached so far, marked as partial:
+
+```
+Branch Coverage: 50% (partial: run terminated before verification concluded)
+```
 
 ### Condition Coverage
 
@@ -170,12 +196,11 @@ against the short-circuit-aware default.
 Assertion coverage verifies that all assertions in the code are reached. This
 ensures every validation check is exercised by some input.
 
-> **Note.** Use a sound unwinding strategy when running assertion coverage. The
+> **Note.** Unwind loops far enough when running assertion coverage. The
 > examples below pair `--assertion-coverage` with `--k-induction` so that all
 > loop iterations are considered; bounded `--unwind N` works too, provided `N`
-> is large enough for the program. With `--k-induction`, ESBMC prints a
-> `[Coverage]` block per phase (base case, forward condition, inductive step);
-> the final block is the verdict.
+> is large enough for the program. With `--k-induction`, ESBMC prints one
+> `[Coverage]` block when the run ends.
 
 **Example:**
 
@@ -378,8 +403,8 @@ Coverage analysis is supported for:
 
 - **C** - All C features supported by ESBMC
 - **C++** - All C++ features supported by ESBMC
-- **Python** - Full Python frontend support
-- **Solidity** - Full Solidity frontend support
+- **Python** - The Python subset the [Python frontend](/docs/python) supports
+- **Solidity** - Builds with the Solidity frontend
 
 ## Interpreting Coverage Results
 
@@ -397,13 +422,42 @@ ESBMC reports:
 
 ### Understanding the Output
 
-Coverage analysis uses verification internally to determine reachability. You
-may see `VERIFICATION SUCCESSFUL` or `VERIFICATION FAILED` in the output, but
-these are intermediate messages during coverage computation, not indicators of
-program correctness.
+Coverage analysis uses verification internally to determine reachability, but it
+reports in reachability terms rather than verification ones. Each goal is
+announced as `✓ REACHED` or `- UNREACHED`, the witness trace is headed
+`[Reachability trace]` rather than `[Counterexample]`, and the run closes with a
+coverage verdict instead of `VERIFICATION SUCCESSFUL` / `VERIFICATION FAILED`:
 
-**What matters:** The coverage percentage (e.g., "Branch Coverage: 75%") **Less
-relevant:** VERIFICATION status (just shows coverage tool operation)
+```bash
+$ esbmc example.c --multi-property --assertion-coverage
+...
+✓ REACHED: 'assertion 1 at file example.c line 3 column 3 function main'
+✓ REACHED: 'assertion 2 at file example.c line 4 column 3 function main'
+Coverage goals: 2 ✓ 2 reached
+...
+COVERAGE ANALYSIS COMPLETE
+```
+
+The closing line says whether the percentages above were actually measured:
+
+| Verdict | Meaning |
+|---|---|
+| `COVERAGE ANALYSIS COMPLETE` | Every coverage goal got a definitive reachable/unreachable answer, so the percentages are exact. |
+| `COVERAGE ANALYSIS INCOMPLETE` | Some goals were never decided, or the program was not fully explored, so the percentages are **lower bounds**. |
+
+`INCOMPLETE` prints the reason underneath — for example `--multi-fail-fast` cut
+the run short, the solver returned no result, `--smt-formula-only` solved
+nothing, the assertion-instance total was non-deterministic, or the run hit its
+maximum k step. Both outcomes exit 0: an incomplete measurement is not a program
+defect.
+
+A coverage run does not verify the program, so a claim outside the coverage
+instrumentation that ESBMC happens to refute along the way is not reported as a
+failure. It is not swallowed either — the run warns and names each such claim,
+and re-running without the coverage flag reports them properly.
+
+**What matters:** the coverage percentage, qualified by the `COMPLETE` /
+`INCOMPLETE` line.
 
 ## Python Examples
 
@@ -481,6 +535,7 @@ $ esbmc example.py --k-induction --assertion-coverage
 [Coverage]
 
 Total Asserts: 1
+Unreached Asserts: 0
 Total Assertion Instances: 1
 Reached Assertion Instances: 1
 Assertion Instances Coverage: 100%
@@ -489,9 +544,11 @@ Assertion Instances Coverage: 100%
 ## Technical Notes
 
 - Coverage analysis in ESBMC uses **symbolic execution** and **SMT solving**
-- Unlike traditional testing tools, ESBMC **determines path reachability** and
-  calculates exact coverage percentages
-- All paths are explored **automatically** without manual test case writing
+- Unlike traditional testing tools, ESBMC **determines path reachability**; the
+  percentages are exact when the run ends `COVERAGE ANALYSIS COMPLETE` and
+  lower bounds otherwise
+- All paths up to the unwinding bound are explored **automatically**, without
+  writing test cases
 - Coverage analysis adds false assertions to test each branch/condition
 - Verification time increases with code complexity
 
@@ -552,6 +609,39 @@ the guard makes feasible.
 $ esbmc example.c --k-induction --assertion-coverage --no-cov-asserts
 ```
 
+## Negating Assertions
+
+An assertion that no path reaches holds without checking anything. Use
+**`--negating-property function[:line]`** to find one: it replaces each
+`assert(cond)` in `function` with `assert(!cond)`, and with a line number only
+those on that line (all of the function's assertions if none is there). If
+both an assertion and its negation verify, no path reaches it.
+
+```c
+#include <assert.h>
+int nondet_int(void);
+int main(void)
+{
+  int x = nondet_int();
+  if (x > 10 && x < 5)
+    assert(x == 7);
+  if (x > 10)
+    assert(x != 0);
+  return 0;
+}
+```
+
+Both assertions hold, but only the second one is reached:
+
+```bash
+$ esbmc example.c                              # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:7   # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:9   # VERIFICATION FAILED
+```
+
+For a Solidity program, the function may be qualified with its contract; see
+[Solidity usage](/docs/solidity/usage).
+
 ## JSON Output and HTML Report
 
 ESBMC supports exporting and formatting coverage summaries. First, use
@@ -568,7 +658,7 @@ Next, run the Python script located in the ESBMC **scripts** directory:
 $ python3 scripts/cov-report.py cov-report.json -o .
 ```
 
-![Figure: Example LCOV-style HTML coverage report generated by cov-report.py.](../../static/images/cov.png)
+![Figure: Example LCOV-style HTML coverage report generated by cov-report.py.](/images/cov.png)
 
 This script reads the JSON file produced by `esbmc --cov-report-json` and
 generates an LCOV-style HTML report, including annotated source code and

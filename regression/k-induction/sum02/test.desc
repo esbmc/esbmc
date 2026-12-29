@@ -1,4 +1,4 @@
 KNOWNBUG
 main.c
---k-induction 
-^VERIFICATION SUCCESSFUL$
+--k-induction
+^VERIFICATION FAILED$

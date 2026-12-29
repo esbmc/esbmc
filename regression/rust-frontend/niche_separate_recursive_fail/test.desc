@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: sum\(&t\) == u32::from\(x\) \+ 2$
+^VERIFICATION FAILED$

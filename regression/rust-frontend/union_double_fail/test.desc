@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: b.half\[1\] < 0xfff0_0000 \|\| x.is_nan\(\)
+^VERIFICATION FAILED$

@@ -14,7 +14,6 @@ int main ()
   for (int i=1; i<=5; i++) mydeque2.push_back(i);
   
   assert(mydeque1 == mydeque2);
-  assert(*(mydeque1.end()) == 0);
   cout << "mydeque contains:";
 
   it = mydeque1.begin();

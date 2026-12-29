@@ -1,7 +1,9 @@
+#include <python-frontend/model_path.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/symbol_id.h>
-#include <util/config.h>
-#include <util/std_code.h>
+#include <util/config/config.h>
+#include <util/irep/std_code.h>
 
 #include <boost/filesystem.hpp>
 
@@ -29,7 +31,16 @@ symbolt python_converter::create_symbol(
   symbol.mode = "Python";
   symbol.module = module;
   symbol.location = location;
-  symbol.set_type(type);
+  // Legacy where the seam loses data: a class struct its methods and its
+  // components' access, and a `bytes` array its #cpp_type tag, which
+  // migrate_type_back does not restore on arrays.
+  if (type.is_code() || (type.is_pointer() && type.subtype().is_code()))
+    python_expr::set_function_type(symbol, type);
+  else if (
+    type.is_struct() || type.is_union() || type_utils::is_bytes_array(type))
+    symbol.set_type(type);
+  else
+    python_expr::set_symbol_type_if_carried(symbol, type);
   symbol.name = name;
   symbol.id = id;
   return symbol;
@@ -111,25 +122,62 @@ bool python_converter::is_coverage_mode() const
          config.options.get_bool_option("branch-function-coverage-claims");
 }
 
+/// Every mode that must see the original assert and its call. Beyond the
+/// coverage modes, --dead-code-check keeps a verdict and so is deliberately
+/// not part of is_coverage_mode() (#6387), but folding the assert would drop
+/// the call and report everything reachable only through it as CWE-561
+/// (#7268).
+bool python_converter::is_assert_fold_disabled() const
+{
+  return is_coverage_mode() ||
+         config.options.get_bool_option("assertion-coverage") ||
+         config.options.get_bool_option("assertion-coverage-claims") ||
+         config.options.get_bool_option("dead-code-check");
+}
+
 bool python_converter::is_pytest_generation_mode() const
 {
   return config.options.get_bool_option("generate-pytest-testcase");
 }
 
+bool python_converter::is_program_file(const std::string &file) const
+{
+  // The file(s) under verification are never a model — not even when passed
+  // by a bare relative name (e.g. `main.py`) that the no-directory heuristic
+  // in is_model_file() would otherwise misread as a model. That
+  // misclassification disabled `and`/`or` short-circuit lowering for the main
+  // module, so a guard like `x is None or x.field is None` was emitted as an
+  // eager compound operand and the verdict flipped depending on whether the
+  // source was given by relative or absolute path (QuixBugs detect_cycle).
+  if (file == main_python_file)
+    return true;
+
+  // Extra positional Python files passed on the command line (github #6211)
+  // are translation units of the same program, not imported/model files, and
+  // must be exempted from the model heuristic the same way main_python_file
+  // is.
+  if (extra_asts_)
+  {
+    for (const auto &extra_ast : *extra_asts_)
+    {
+      if (
+        extra_ast.contains("filename") &&
+        extra_ast["filename"].get<std::string>() == file)
+        return true;
+    }
+  }
+
+  return false;
+}
+
 bool python_converter::is_model_file(const nlohmann::json &node) const
 {
-  const std::string file = get_location_from_decl(node).file().as_string();
-  // The file under verification is never a model — not even when it is passed
-  // by a bare relative name (e.g. `main.py`) that the no-directory heuristic
-  // below would otherwise misread as a model. That misclassification disabled
-  // `and`/`or` short-circuit lowering for the main module, so a guard like
-  // `x is None or x.field is None` was emitted as an eager compound operand and
-  // the verdict flipped depending on whether the source was given by relative
-  // or absolute path (QuixBugs detect_cycle).
-  if (file == main_python_file)
+  const std::string location = get_location_from_decl(node).file().as_string();
+  if (is_program_file(location))
     return false;
 
-  if (file.find("/models/") != std::string::npos)
+  const std::string file = model_path::normalised(location);
+  if (model_path::in_models(file))
     return true;
 
   if (file.find('/') == std::string::npos)
@@ -142,7 +190,7 @@ bool python_converter::is_model_file(const nlohmann::json &node) const
   const std::string suffix = "/models/" + file;
   for (const auto &entry : imported_modules)
   {
-    const std::string &path = entry.second;
+    const std::string path = model_path::normalised(entry.second);
     if (
       path.size() >= suffix.size() &&
       path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0)
@@ -175,4 +223,119 @@ void python_converter::append_models_from_directory(
       imported_modules[it->path().stem().string()] = it->path().string();
     }
   }
+}
+
+static bool holds_non_ascii_str(const nlohmann::json &node)
+{
+  if (!node.is_structured())
+    return false;
+  // A str expression statement, such as a docstring, is never indexed.
+  if (
+    node.is_object() && node.value("_type", "") == "Expr" &&
+    node.contains("value") && node["value"].value("_type", "") == "Constant" &&
+    node["value"].contains("value") && node["value"]["value"].is_string())
+    return false;
+  if (
+    node.is_object() && node.value("_type", "") == "Constant" &&
+    node.contains("value") && node["value"].is_string())
+  {
+    const std::string &text = node["value"].get_ref<const std::string &>();
+    return std::any_of(text.begin(), text.end(), [](char c) {
+      return static_cast<unsigned char>(c) >= 0x80;
+    });
+  }
+  return std::any_of(node.begin(), node.end(), holds_non_ascii_str);
+}
+
+bool python_converter::has_non_ascii_str_literal() const
+{
+  if (!non_ascii_str_literal_)
+    non_ascii_str_literal_ =
+      holds_non_ascii_str(*entry_ast_) ||
+      (extra_asts_ != nullptr &&
+       std::any_of(
+         extra_asts_->begin(), extra_asts_->end(), holds_non_ascii_str));
+  return *non_ascii_str_literal_;
+}
+
+// Whether `text`, read as a printf-style format, has a `%c` conversion, which
+// may carry a key, flags, a width and a precision: `%(k)-1.1c`.
+static bool has_char_conversion(const std::string &text)
+{
+  size_t at = text.find('%');
+  while (at != std::string::npos)
+  {
+    const size_t spec =
+      text.compare(at, 2, "%(") == 0 ? text.find(')', at) : at + 1;
+    const size_t conversion = text.find_first_not_of(")-+ .0123456789", spec);
+    if (conversion == std::string::npos)
+      return false;
+    if (text[conversion] == 'c')
+      return true;
+    at = text.find('%', conversion + 1);
+  }
+  return false;
+}
+
+// Whether the module `node` spells a NUL, or names a way to build one: chr(0),
+// bytes.decode() and `%c`.
+static bool may_build_nul(const nlohmann::json &node)
+{
+  if (node.is_string())
+  {
+    const std::string &text = node.get_ref<const std::string &>();
+    return text == "chr" || text == "decode" || has_char_conversion(text) ||
+           text.find('\0') != std::string::npos;
+  }
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), may_build_nul);
+}
+
+bool python_converter::any_program_ast(
+  bool (*holds)(const nlohmann::json &)) const
+{
+  return holds(*entry_ast_) ||
+         std::any_of(
+           module_ast_pool_.begin(),
+           module_ast_pool_.end(),
+           [&](const auto &module) {
+             return !model_path::in_models(
+                      module.second.value("filename", "")) &&
+                    holds(module.second);
+           }) ||
+         (extra_asts_ != nullptr &&
+          std::any_of(extra_asts_->begin(), extra_asts_->end(), holds));
+}
+
+bool python_converter::may_hold_nul_str() const
+{
+  if (!nul_str_)
+    nul_str_ = any_program_ast(may_build_nul);
+  return *nul_str_;
+}
+
+/// Whether code under \p node may tell two equal strings apart by identity.
+static bool may_observe_identity(const nlohmann::json &node)
+{
+  const auto is_constant = [](const nlohmann::json &operand) {
+    return operand.value("_type", "") == "Constant";
+  };
+  const std::string type = node.is_object() ? node.value("_type", "") : "";
+  if (type == "Name" && node["id"] == "id")
+    return true;
+  if (type == "Compare" && !is_constant(node["left"]))
+    for (size_t i = 0; i < node["ops"].size(); ++i)
+      if (
+        node["ops"][i]["_type"].get<std::string>().starts_with("Is") &&
+        !is_constant(node["comparators"][i]))
+        return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), may_observe_identity);
+}
+
+bool python_converter::program_observes_identity() const
+{
+  if (!observes_identity_)
+    observes_identity_ = any_program_ast(may_observe_identity);
+  return *observes_identity_;
 }

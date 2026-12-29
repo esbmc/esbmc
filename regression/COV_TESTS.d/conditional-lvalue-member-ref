@@ -1,0 +1,2 @@
+regression/esbmc-cpp/cpp/conditional_lvalue_member_ref
+regression/esbmc-cpp/cpp/conditional_lvalue_member_ref_fail

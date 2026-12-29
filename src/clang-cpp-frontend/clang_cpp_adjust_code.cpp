@@ -1,24 +1,14 @@
 #include <functional>
+#include <utility>
 
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
 #include <clang-c-frontend/typecast.h>
-#include <util/arith_tools.h>
-#include <util/c_types.h>
-#include <util/exception_specification.h>
-#include <util/message.h>
-#include <util/std_expr.h>
-
-void clang_cpp_adjust::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
+#include <util/arith/arith_tools.h>
+#include <util/expr/expr_util.h>
+#include <util/lang/c_types.h>
+#include <util/lang/exception_specification.h>
+#include <util/message/message.h>
+#include <util/irep/std_expr.h>
 
 void clang_cpp_adjust::adjust_code(codet &code)
 {
@@ -27,6 +17,19 @@ void clang_cpp_adjust::adjust_code(codet &code)
   if (statement == "cpp-catch")
   {
     adjust_catch(code);
+  }
+  else if (
+    statement == "cpp-throw" && code.find("exception_list").get_sub().empty())
+  {
+    // A throw side effect that went through an IREP2 round-trip before
+    // adjustment (e.g. the Python frontend's guard inside a statement
+    // expression) comes back in this code form; derive its exception_list
+    // as for the side effect, or remove_exceptions reads an empty one.
+    side_effect_exprt throw_expr("cpp-throw");
+    throw_expr.operands() = code.operands();
+    adjust_side_effect_throw(throw_expr);
+    code.operands() = throw_expr.operands();
+    code.set("exception_list", throw_expr.find("exception_list"));
   }
   else
     clang_c_adjust::adjust_code(code);
@@ -105,6 +108,9 @@ void clang_cpp_adjust::adjust_switch_case_ops(
     code_switch_caset &sc = to_code_switch_case(c);
     if (!sc.is_default() && sc.case_op().type() != switch_type)
       gen_typecast(ns, sc.case_op(), switch_type);
+    const exprt &range_hi = std::as_const(sc).case_range_hi();
+    if (range_hi.is_not_nil() && range_hi.type() != switch_type)
+      gen_typecast(ns, sc.case_range_hi(), switch_type);
 
     adjust_switch_case_ops(sc.code(), switch_type);
     return;
@@ -191,34 +197,6 @@ void clang_cpp_adjust::adjust_for(codet &code)
     clang_c_adjust::adjust_for(code);
 }
 
-// Recursively locate the constructor-call side-effect inside a declaration
-// initializer.  Mirrors find_constructor_call in clang_cpp_main.cpp: for a
-// `temporary_object` the call lives under the named "initializer" sub-irep
-// (not an operand), so unwrap that before recursing into operands.
-static const exprt *find_constructor_call(const exprt &e)
-{
-  if (
-    e.id() == "sideeffect" && e.statement() == "function_call" &&
-    e.get_bool("constructor"))
-    return &e;
-
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-  {
-    const irept &init = e.initializer();
-    if (init.is_not_nil())
-      if (
-        const exprt *c =
-          find_constructor_call(static_cast<const exprt &>(init)))
-        return c;
-  }
-
-  forall_operands (it, e)
-    if (const exprt *c = find_constructor_call(*it))
-      return c;
-
-  return nullptr;
-}
-
 void clang_cpp_adjust::adjust_decl_block(codet &code)
 {
   codet new_block("decl-block");
@@ -246,9 +224,9 @@ void clang_cpp_adjust::adjust_decl_block(codet &code)
     // initialisers instead, and must NOT be fanned out (that would construct
     // every element with element 0's arguments).
     // Static-storage locals (function-local statics, e.g. `static B a[2];`)
-    // are constructed by static_lifetime_init, not from the function body, so
-    // leave their declaration untouched -- expanding here would construct them
-    // a second time on every call.
+    // are constructed once, by static_lifetime_init or by goto_convert's
+    // guarded first-pass initialisation, so leave their declaration untouched
+    // -- expanding here would construct them again on every call.
     const bool is_static_local = code_decl.op0().is_symbol() && [&] {
       const symbolt *s =
         ns.lookup(to_symbol_expr(code_decl.op0()).get_identifier());
@@ -327,40 +305,9 @@ void clang_cpp_adjust::adjust_catch(codet &code)
   {
     // The following operands are the catchs
     adjust_expr(*it);
-    code_blockt &block = to_code_block(to_code(*it));
 
-    std::vector<irep_idt> ids;
-    convert_exception_id(block.type(), "", ids);
-
-    block.type() = code_typet();
-    block.set("exception_id", ids.front());
+    // The id was computed at conversion time (§3.13); the type carried it only
+    // for that, so it goes back to being a plain block.
+    to_code_block(to_code(*it)).type() = code_typet();
   }
-}
-
-void clang_cpp_adjust::finalize_exception_specification(typet &type)
-{
-  if (
-    type.get(exception_specificationt::kind_attribute()) != "dynamic" ||
-    type.find("exception_spec_decl").is_nil())
-    return;
-
-  // Resolve each declared exception type to its exception id. As in the old
-  // throw_decl handling, we keep only the leading id per declared type (the
-  // literal type itself); base classes are expanded at the throw site.
-  irept &decl = type.add("exception_spec_decl");
-  irept resolved;
-  for (const auto &op : decl.get_sub())
-  {
-    std::vector<irep_idt> ids;
-    convert_exception_id(static_cast<const typet &>(op), "", ids);
-    if (!ids.empty())
-    {
-      irept entry;
-      entry.id(ids.front());
-      resolved.get_sub().push_back(entry);
-    }
-  }
-
-  type.set(exception_specificationt::types_attribute(), resolved);
-  type.remove("exception_spec_decl");
 }

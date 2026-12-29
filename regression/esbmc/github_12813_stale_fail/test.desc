@@ -1,0 +1,7 @@
+CORE
+main.c
+--multi-property
+^\s+FAILED\s+\[main\.assertion\.\d+\]\s+line\s+26\s+assertion y == 2
+^\s+FAILED\s+\[main\.invalid-pointer-dereference\.\d+\]\s+line\s+34\s+dereference failure: invalid pointer
+^\s+FAILED\s+\[main\.invalid-pointer-dereference\.\d+\]\s+line\s+38\s+dereference failure: invalid pointer
+^VERIFICATION FAILED$

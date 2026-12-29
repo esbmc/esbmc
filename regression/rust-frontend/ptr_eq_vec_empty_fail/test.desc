@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+main\.rs line 4 function rust::main$
+^  assertion failed: a\.as_ptr\(\) != b\.as_ptr\(\)$

@@ -1,0 +1,4 @@
+CORE
+main.c
+--function g --enforce-contract g --replace-call-with-contract add --unwind 4
+^VERIFICATION SUCCESSFUL$

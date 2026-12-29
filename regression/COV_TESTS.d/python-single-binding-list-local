@@ -1,0 +1,3 @@
+regression/python/list_local_bound_in_loop
+regression/python/list_local_bound_in_loop_fail
+regression/python/sorted_key_func_rebound_fail

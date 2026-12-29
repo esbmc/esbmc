@@ -1,8 +1,9 @@
-#include <util/compiler_defs.h>
+#include <util/base/compiler_defs.h>
 // Remove warnings from Clang headers
 CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/AST/ASTImporter.h>
+#include <clang/AST/ASTImporterSharedState.h>
 #include <clang/Basic/Version.inc>
 #include <clang/Driver/Compilation.h>
 #include <clang/Driver/Driver.h>
@@ -15,9 +16,14 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/FrontendActions.h>
+#include <clang/Frontend/FrontendPluginRegistry.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/PreprocessorOptions.h>
+#include <clang/Sema/ExternalSemaSource.h>
+#include <clang/Sema/Lookup.h>
+#include <clang/Sema/Sema.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Option/ArgList.h>
 #if CLANG_VERSION_MAJOR < 16
 #  include <llvm/Support/Host.h>
@@ -28,7 +34,8 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 CC_DIAGNOSTIC_POP()
 
 #include <clang-c-frontend/AST/build_ast.h>
-#include <clang-c-frontend/AST/esbmc_action.h>
+#include <clang-c-frontend/AST/vfs_adapter.h>
+#include <clang-c-frontend/AST/vfs_paths.h>
 
 /// Builds a clang driver initialized for running clang tools.
 static clang::driver::Driver *newDriver(
@@ -57,20 +64,96 @@ static clang::driver::Driver *newDriver(
   return CompilerDriver;
 }
 
+namespace
+{
+/* C++ rejects `__ESBMC_return_value == &g` in a function returning `int *`
+ * when the intrinsic is an `int` (#9000), so the C++ intrinsics leave it
+ * undeclared and a lookup that finds nothing gets it typed by the enclosing
+ * function's return type; `int` where that type is not known yet. */
+class return_value_sourcet : public clang::ExternalSemaSource
+{
+public:
+  void InitializeSema(clang::Sema &S) override
+  {
+    sema = &S;
+  }
+
+  void ForgetSema() override
+  {
+    sema = nullptr;
+  }
+
+  bool LookupUnqualified(clang::LookupResult &R, clang::Scope *) override
+  {
+    const clang::IdentifierInfo *name = R.getLookupName().getAsIdentifierInfo();
+    if (
+      !sema || R.isForRedeclaration() ||
+      R.getLookupKind() != clang::Sema::LookupOrdinaryName || !name ||
+      name->getName() != "__ESBMC_return_value")
+      return false;
+
+    clang::ASTContext &ctx = sema->getASTContext();
+    clang::QualType type = ctx.IntTy;
+    if (const clang::FunctionDecl *fd = sema->getCurFunctionDecl(true))
+    {
+      const clang::QualType ret = fd->getReturnType();
+      if (
+        !ret->isDependentType() && !ret->isUndeducedType() &&
+        !ret->isVoidType())
+        type = ret.getNonReferenceType();
+    }
+    R.addDecl(
+      clang::VarDecl::Create(
+        ctx,
+        ctx.getTranslationUnitDecl(),
+        R.getNameLoc(),
+        R.getNameLoc(),
+        const_cast<clang::IdentifierInfo *>(name),
+        type,
+        ctx.getTrivialTypeSourceInfo(type),
+        clang::SC_Extern));
+    return true;
+  }
+
+private:
+  clang::Sema *sema = nullptr;
+};
+
+class return_value_actiont : public clang::PluginASTAction
+{
+protected:
+  std::unique_ptr<clang::ASTConsumer>
+  CreateASTConsumer(clang::CompilerInstance &CI, llvm::StringRef) override
+  {
+    if (CI.getLangOpts().CPlusPlus)
+      CI.setExternalSemaSource(
+        llvm::makeIntrusiveRefCnt<return_value_sourcet>());
+    return std::make_unique<clang::ASTConsumer>();
+  }
+
+  bool ParseArgs(
+    const clang::CompilerInstance &,
+    const std::vector<std::string> &) override
+  {
+    return true;
+  }
+
+  ActionType getActionType() override
+  {
+    return AddBeforeMainAction;
+  }
+};
+
+const clang::FrontendPluginRegistry::Add<return_value_actiont>
+  return_value_action("esbmc-return-value", "");
+} // namespace
+
 std::unique_ptr<clang::ASTUnit> buildASTs(
   const std::string &intrinsics,
   const std::vector<std::string> &compiler_args)
 {
-  // Create virtual file system to add clang's headers
-  llvm::IntrusiveRefCntPtr<llvm::vfs::OverlayFileSystem> OverlayFileSystem(
-    new llvm::vfs::OverlayFileSystem(llvm::vfs::getRealFileSystem()));
-
-  llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> InMemoryFileSystem(
-    new llvm::vfs::InMemoryFileSystem);
-  OverlayFileSystem->pushOverlay(InMemoryFileSystem);
-
   llvm::IntrusiveRefCntPtr<clang::FileManager> Files(
-    new clang::FileManager(clang::FileSystemOptions(), OverlayFileSystem));
+    new clang::FileManager(clang::FileSystemOptions(), esbmc_clang_vfs()));
 
   // Create everything needed to create a CompilerInvocation,
   // copied from ToolInvocation::run
@@ -154,26 +237,117 @@ std::unique_ptr<clang::ASTUnit> buildASTs(
     llvm::errs() << "\n";
   }
 
-  // Create our custom action
-  auto action = new esbmc_action(std::move(intrinsics));
+  /* Must precede any user -include: those can transitively reach ESBMC's own
+   * models, which would then see nondet_* / __ESBMC_* undeclared (#5868). */
+  const std::string intrinsics_path = clang_vfs_root() + "/esbmc_intrinsics.h";
+  clang::PreprocessorOptions &PPOpts = Invocation->getPreprocessorOpts();
+  /* Copy: `intrinsics` does not outlive the ASTUnit. clang frees the buffer,
+   * RetainRemappedFileBuffers being false. */
+  PPOpts.addRemappedFile(
+    intrinsics_path,
+    llvm::MemoryBuffer::getMemBufferCopy(intrinsics, intrinsics_path)
+      .release());
+  PPOpts.Includes.insert(PPOpts.Includes.begin(), intrinsics_path);
 
   // Create ASTUnit
   std::unique_ptr<clang::ASTUnit> unit(
-    clang::ASTUnit::LoadFromCompilerInvocationAction(
+    clang::ASTUnit::LoadFromCompilerInvocation(
       std::move(Invocation),
       std::make_shared<clang::PCHContainerOperations>(),
 #if CLANG_VERSION_MAJOR >= 21
       DiagOpts,
 #endif
       Diagnostics,
-      action));
-  assert(unit);
-
-  // The action is only used locally, we can delete it now
-  // See: https://clang.llvm.org/doxygen/ASTUnit_8cpp_source.html#l01510
-  delete (action);
+      /* Raw pointer: FileManager * up to clang 21, IntrusiveRefCntPtr in 22,
+       * which converts implicitly and retains. */
+      Files.get()));
 
   return unit;
+}
+
+static void log_import_error(llvm::Error Err)
+{
+  llvm::errs() << "Error: " << Err << "\n";
+  consumeError(std::move(Err));
+}
+
+/// The importer maps a variable definition onto one already in the
+/// destination and drops its initializer, so the definition merged first
+/// wins. A strong definition must override a weak one wherever it appears, as
+/// at link time (#7451).
+static void override_weak_var(
+  clang::ASTImporter &Importer,
+  clang::VarDecl &FromVar,
+  clang::VarDecl &ToVar)
+{
+  if (
+    FromVar.isThisDeclarationADefinition() == clang::VarDecl::DeclarationOnly ||
+    FromVar.hasAttr<clang::WeakAttr>() || !ToVar.hasAttr<clang::WeakAttr>())
+    return;
+
+  clang::Expr *Init = nullptr;
+  if (FromVar.getInit())
+  {
+    llvm::Expected<clang::Expr *> InitOrErr =
+      Importer.Import(FromVar.getInit());
+    if (!InitOrErr)
+    {
+      log_import_error(InitOrErr.takeError());
+      return;
+    }
+    Init = *InitOrErr;
+  }
+  ToVar.setInit(Init);
+  ToVar.dropAttr<clang::WeakAttr>();
+}
+
+/// As override_weak_var, for a function: its parameters map onto the merged
+/// decl's, so that the imported body refers to those.
+static void override_weak_function(
+  clang::ASTImporter &Importer,
+  clang::Decl *FromDecl,
+  clang::Decl *Imported)
+{
+  auto *FromFn = llvm::dyn_cast<clang::FunctionDecl>(FromDecl);
+  auto *ToFn = llvm::dyn_cast_or_null<clang::FunctionDecl>(Imported);
+  if (
+    !FromFn || !ToFn || !FromFn->doesThisDeclarationHaveABody() ||
+    FromFn->hasAttr<clang::WeakAttr>())
+    return;
+  const clang::FunctionDecl *ToDef = nullptr;
+  if (
+    !ToFn->hasBody(ToDef) || !ToDef->hasAttr<clang::WeakAttr>() ||
+    ToDef->getNumParams() != FromFn->getNumParams())
+    return;
+
+  auto *Def = const_cast<clang::FunctionDecl *>(ToDef);
+  for (unsigned i = 0; i < FromFn->getNumParams(); ++i)
+    Importer.MapImported(FromFn->getParamDecl(i), Def->getParamDecl(i));
+  llvm::Expected<clang::Stmt *> BodyOrErr = Importer.Import(FromFn->getBody());
+  if (!BodyOrErr)
+  {
+    log_import_error(BodyOrErr.takeError());
+    return;
+  }
+  Def->setBody(*BodyOrErr);
+  Def->dropAttr<clang::WeakAttr>();
+}
+
+/// Applies the overrides to \p FromDecl and, since the importer brings in a
+/// namespace's members itself, to every member of a namespace.
+static void override_weak(
+  clang::ASTImporter &Importer,
+  clang::Decl *FromDecl,
+  clang::Decl *Imported)
+{
+  auto *FromVar = llvm::dyn_cast<clang::VarDecl>(FromDecl);
+  auto *ToVar = llvm::dyn_cast_or_null<clang::VarDecl>(Imported);
+  if (FromVar && ToVar && FromVar->isFileVarDecl())
+    override_weak_var(Importer, *FromVar, *ToVar);
+  override_weak_function(Importer, FromDecl, Imported);
+  if (auto *FromNS = llvm::dyn_cast<clang::NamespaceDecl>(FromDecl))
+    for (clang::Decl *Child : FromNS->decls())
+      override_weak(Importer, Child, Importer.GetAlreadyImportedOrNull(Child));
 }
 
 /// Import one decl from the source context into \p Importer's destination.
@@ -197,12 +371,12 @@ importDecl(clang::ASTImporter &Importer, clang::Decl *FromDecl)
   llvm::Expected<clang::Decl *> ImportedOrErr = Importer.Import(FromDecl);
   if (!ImportedOrErr)
   {
-    llvm::Error Err = ImportedOrErr.takeError();
-    llvm::errs() << "Error: " << Err << "\n";
-    consumeError(std::move(Err));
+    log_import_error(ImportedOrErr.takeError());
     return nullptr;
   }
   clang::Decl *Imported = *ImportedOrErr;
+
+  override_weak(Importer, FromDecl, Imported);
 
   auto *FromLS = llvm::dyn_cast<clang::LinkageSpecDecl>(FromDecl);
   auto *ToLS = llvm::dyn_cast_or_null<clang::LinkageSpecDecl>(Imported);
@@ -224,14 +398,34 @@ void mergeASTs(
   FromUnit->enableSourceFileDiagnostics();
   ToUnit->enableSourceFileDiagnostics();
 
+  /* Without a shared state the importer resolves every name through
+   * DeclContext::localUncachedLookup -- a linear, deliberately uncached scan of
+   * a destination context that grows with each imported decl, so merging is
+   * quadratic and two C++ TUs do not finish (#7556). Supplying the state gives
+   * ASTImporter::findDeclsInToCtx its hash-based lookup table instead; the
+   * header notes the fallback explicitly ("If not set then the original C/C++
+   * lookup is used"). */
+  auto SharedState = std::make_shared<clang::ASTImporterSharedState>(
+    *ToUnit->getASTContext().getTranslationUnitDecl());
+
   clang::ASTImporter Importer(
     ToUnit->getASTContext(),
     ToUnit->getFileManager(),
     FromUnit->getASTContext(),
     FromUnit->getFileManager(),
-    false);
+    false,
+    SharedState);
 
   Importer.setODRHandling(clang::ASTImporter::ODRHandlingType::Liberal);
+
+  // Under Liberal handling a structural mismatch only makes the importer keep
+  // both decls, e.g. two overloads from one TU, so -Wodr reports nothing real.
+  // Printing it crashed on macOS (#11167).
+  for (clang::ASTUnit *Unit : {FromUnit.get(), ToUnit.get()})
+    Unit->getDiagnostics().setSeverityForGroup(
+      clang::diag::Flavor::WarningOrError,
+      "odr",
+      clang::diag::Severity::Ignored);
 
   for (auto decl : FromUnit->getASTContext().getTranslationUnitDecl()->decls())
     importDecl(Importer, decl);

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  swap_remove index \(is \{\}\) should be < len \(is \{\}\)$
+^VERIFICATION FAILED$

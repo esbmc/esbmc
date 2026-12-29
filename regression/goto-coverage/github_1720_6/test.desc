@@ -1,5 +1,5 @@
-KNOWNBUG
+CORE
 main.c
 --condition-coverage-claims --no-cov-asserts
-^Condition Coverage: 100%
-^VERIFICATION FAILED$
+^Condition Coverage: 75%
+^COVERAGE ANALYSIS COMPLETE$

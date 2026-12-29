@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: TypeError: a call inside a term of a chained comparison where nothing can be bound first

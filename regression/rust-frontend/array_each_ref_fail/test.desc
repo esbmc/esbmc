@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 8 function rust::main\n\s+assertion failed: \*r\[1\] == x$
+^VERIFICATION FAILED$

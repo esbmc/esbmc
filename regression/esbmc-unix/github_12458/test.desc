@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 10 --smt-during-symex --smt-symex-guard --smt-symex-assert --smt-symex-assume
+^VERIFICATION SUCCESSFUL$

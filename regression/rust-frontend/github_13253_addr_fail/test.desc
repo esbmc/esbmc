@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: q as usize - p as usize != 4
+^VERIFICATION FAILED$

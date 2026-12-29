@@ -1,13 +1,18 @@
 #ifndef CPROVER_POINTER_ANALYSIS_VALUE_SET_H
 #define CPROVER_POINTER_ANALYSIS_VALUE_SET_H
 
+#include <tuple>
+#include <map>
 #include <pointer-analysis/value_sets.h>
+#include <optional>
 #include <set>
 #include <irep2/irep2.h>
-#include <util/mp_arith.h>
-#include <util/namespace.h>
-#include <util/numbering.h>
-#include <util/type_byte_size.h>
+#include <util/arith/mp_arith.h>
+#include <util/symtab/namespace.h>
+#include <util/base/numbering.h>
+#include <util/expr/type_byte_size.h>
+#include <util/persistent_map.h>
+#include <unordered_set>
 
 /** Code for tracking "value sets" across assignments in ESBMC.
  *
@@ -36,12 +41,22 @@
  *
  *  The only data element stored is a map from l1 variable names (as strings)
  *  to a record of what objects are stored. Data objects are numbered, with the
- *  mapping for that stored in a global variable, value_sett::object_numbering,
- *  (which will explode into multithreaded death cakes in the future). The
+ *  mapping for that stored in the thread-local static
+ *  value_sett::object_numbering. The
  *  primary interfaces to the value_sett object itself are the 'assign' method
  *  (for interpreting a variable assignment) and the get_value_set method, that
  *  takes a variable and returns the set of things it might point at.
  */
+
+/* Index of, and bytes spanned by, the leading component of a value-set suffix
+ * `rest` (with its '.' already dropped) among the member @p names. Member
+ * names are not identifiers -- clang spells an anonymous member
+ * "S::(anonymous at f.c:4:9)", which contains '.' -- so the component is the
+ * longest declared name `rest` continues on a component boundary, never
+ * whatever precedes the next '.' or '['. */
+std::optional<std::pair<size_t, size_t>> match_leading_component(
+  const std::vector<irep_idt> &names,
+  const std::string &rest);
 
 typedef hash_numbering<expr2tc, irep2_hash> object_numberingt;
 typedef hash_numbering<unsigned, std::hash<unsigned>> object_number_numberingt;
@@ -58,6 +73,8 @@ public:
   {
   }
 
+  /* rec_cache is deliberately not copied: it points into the stack frame of an
+   * in-progress query, and a copy can only be taken between queries. */
   value_sett(const value_sett &ref)
     : location_number(ref.location_number),
       values(ref.values),
@@ -74,11 +91,11 @@ public:
     xchg_name = ref.xchg_name;
     xchg_num = ref.xchg_num;
     // No need to copy ns, it should be the same in all contexts.
-    // Msg will not change as well
     return *this;
   }
 
-  //*********************************** Types ************************************
+  //*********************************** Types
+  //************************************
 
   /** A type for a set of expressions */
   typedef std::set<expr2tc> expr_sett;
@@ -121,7 +138,6 @@ public:
     {
       assert(offset_set);
       offset_alignment = 1;
-      // offset_set = offset_set;
     }
 
     /** Record of the explicit offset into the object. Only valid when
@@ -138,9 +154,25 @@ public:
      *  to the array element edges.
      *  Units are bytes. Zero means N/A. */
     unsigned int offset_alignment;
-    bool offset_is_zero() const
+    /** The bytes [member_begin, member_end) of the object, an array member
+     *  the pointer was formed into by indexing it (#9853); begin == end means
+     *  none. Once the offset is unknown, accesses outside it are bounds
+     *  violations of it. */
+    uint64_t member_begin = 0, member_end = 0;
+    bool has_member() const
     {
-      return offset_is_set && offset.is_zero();
+      return member_begin != member_end;
+    }
+    bool operator==(const objectt &o) const
+    {
+      return offset_is_set == o.offset_is_set &&
+             offset_alignment == o.offset_alignment &&
+             (!offset_is_set || offset == o.offset) &&
+             member_begin == o.member_begin && member_end == o.member_end;
+    }
+    bool operator!=(const objectt &o) const
+    {
+      return !(*this == o);
     }
   };
 
@@ -241,12 +273,28 @@ public:
       : identifier(std::move(_identifier)), suffix(_suffix)
     {
     }
+
+    /* Value equality so the persistent map can be structurally diffed
+     * (immer::diff). Only invoked on entries the diff cannot skip by
+     * pointer identity, i.e. the divergent leaves. */
+    bool operator==(const entryt &e) const
+    {
+      return identifier == e.identifier && suffix == e.suffix &&
+             object_map == e.object_map;
+    }
+    bool operator!=(const entryt &e) const
+    {
+      return !(*this == e);
+    }
   };
 
-  /** Type of the value-set containing structure. A hash map mapping variables
-   *  to an entryt, storing the value set of objects a variable might point
-   *  at. */
-  typedef std::unordered_map<irep_idt, entryt, irep_id_hash> valuest;
+  /** Maps each variable to the entryt holding the set of objects it may
+   *  point at. Persistent (structurally shared): symex snapshots the whole
+   *  map at every goto for the later merge, so a std::unordered_map would
+   *  copy O(N) per branch and make symex quadratic in the tracked-symbol
+   *  count on branch-heavy inputs. immer's HAMT makes the snapshot O(1) —
+   *  the same pattern level1 renaming and guard_seq use. */
+  typedef persistent_map<irep_idt, entryt, irep_id_hash> valuest;
 
   /** Get the natural alignment unit of a reference to e. I don't know a more
    *  appropriate term, but if we were to have an offset into e, then what is
@@ -254,7 +302,7 @@ public:
    *  of 404 into an array of integers gives an alignment guarentee of 4 bytes,
    *  not 404.
    *
-   *  For arrays, this is the element size.
+   *  For arrays, this is the element size, or 1 if the elements have no size.
    *  For structs, I imagine it's the machine word size (?). Depends on padding.
    *  For integers / other things, it's the machine / word size (?).
    */
@@ -271,7 +319,8 @@ public:
     if (is_array_type(t))
     {
       const array_type2t &arr = to_array_type(t);
-      return type_byte_size_default(arr.subtype, 8).to_uint64();
+      return std::max<uint64_t>(
+        type_byte_size_default(arr.subtype, 8).to_uint64(), 1);
     }
 
     return 8;
@@ -304,7 +353,8 @@ public:
 
   /** Convert an object map element to an expression. Formulates either an
    *  object_descriptor irep, or unknown / invalid expr's as appropriate. */
-  expr2tc to_expr(object_mapt::const_iterator it) const;
+  expr2tc
+  to_expr(object_mapt::const_iterator it, bool name_array_member = false) const;
 
   /** Insert an object record element into an object map.
    *  @param dest The map to insert this record into.
@@ -315,7 +365,9 @@ public:
     std::pair<object_mapt::iterator, bool> res =
       dest.insert(object_mapt::value_type(it->first, it->second));
 
-    // If element already existed, overwrite.
+    // An entry already present for this object number is left untouched:
+    // the assignment below runs only for freshly inserted elements, where
+    // it is a no-op.
     if (res.second)
       res.first->second = it->second;
   }
@@ -361,10 +413,17 @@ public:
     objectt &old = it2->second;
     const expr2tc &expr_obj = object_numbering[n];
 
+    // Only a member both records stay in survives the merge.
+    const bool member_lost =
+      old.has_member() && (old.member_begin != object.member_begin ||
+                           old.member_end != object.member_end);
+    if (member_lost)
+      old.member_begin = old.member_end = 0;
+
     if (old.offset_is_set && object.offset_is_set)
     {
       if (old.offset == object.offset)
-        return false;
+        return member_lost;
 
       // Merge the tracking for two offsets; take the minimum alignment
       // guaranteed by them.
@@ -383,7 +442,7 @@ public:
         // Both object offsets not set; update alignment to minimum of the two
         old.offset_alignment =
           std::min(old.offset_alignment, object.offset_alignment);
-        return !(old.offset_alignment == oldalign);
+        return member_lost || !(old.offset_alignment == oldalign);
       }
 
       // Old offset unset; new offset set. Compute the alignment of the
@@ -391,7 +450,7 @@ public:
       // alignment.
       unsigned int new_alignment = offset2align(expr_obj, object.offset);
       old.offset_alignment = std::min(old.offset_alignment, new_alignment);
-      return !(old.offset_alignment == oldalign);
+      return member_lost || !(old.offset_alignment == oldalign);
     }
 
     // Old offset alignment is set; new isn't.
@@ -412,8 +471,38 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return (values.erase(name) == 1);
+    return !carried.count(name) && values.erase(name);
   }
+
+  /** Record the current set of @p sym under the SSA name @p generation too,
+   *  when it is a pointer-width integer that holds an object's address: a
+   *  propagated copy of that generation outlives the set of @p sym (#13398). */
+  void record_generation(const expr2tc &sym, const expr2tc &generation);
+
+  /** Whether record_generation() stored a set for @p sym. */
+  bool has_generation(const symbol2t &sym) const
+  {
+    return (sym.rlevel == symbol2t::renaming_level::level2 ||
+            sym.rlevel == symbol2t::renaming_level::level2_global) &&
+           values.find(sym.get_symbol_name()) != nullptr;
+  }
+
+  /** Remove the value sets of an object of @p type named @p id: its own and
+   *  those of its members and elements, keyed by @p id plus a `.member` or
+   *  `[]` suffix. Linear in the type, where scanning the map for @p id would
+   *  be linear in every tracked variable. */
+  void erase_object(
+    const std::string &id,
+    const type2tc &type,
+    const std::string &suffix = "");
+
+  /** Record that a propagated value reads the object @p id, of @p type, at a
+   *  generation it may outlive. The read resolves against the object's current
+   *  entries, so its integer ones keep every target from now on (#13398), as
+   *  do the pointers in its arrays (#13564). Other pointers are left out: every
+   *  later update of one would become weak. */
+  void
+  carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
   /** Get the set of things that an expression might point at. Interprets the
    *  given expression, making note of all the pointer variables used by it,
@@ -435,7 +524,10 @@ public:
    *         it points to.
    *  @param dest A list to store pointed-at object expressions into.
    *  */
-  void get_value_set(const expr2tc &expr, value_setst::valuest &dest) const;
+  void get_value_set(
+    const expr2tc &expr,
+    value_setst::valuest &dest,
+    bool name_array_member = false) const;
 
   /** Clear all value records from this value set. */
   void clear()
@@ -447,51 +539,74 @@ public:
    *  given record already exists. */
   void add_var(const std::string &id, const std::string &suffix)
   {
-    get_entry(id, suffix);
+    touch_entry(entryt(id, suffix));
   }
 
   void add_var(const entryt &e)
   {
-    get_entry(e.identifier, e.suffix);
+    touch_entry(e);
   }
 
   /** Delete the value set for the given variable name and suffix. */
   void del_var(const std::string &id, const std::string &suffix)
   {
-    if (suffix.empty())
-    {
-      values.erase(id);
-      return;
-    }
-    values.erase(concat_key(id, suffix));
+    erase(suffix.empty() ? id : concat_key(id, suffix));
   }
 
-  /** Look up the value set for the given variable name and suffix. */
-  entryt &get_entry(const std::string &id, const std::string &suffix)
+  /** The map key is `identifier + suffix`. The suffix is empty on the
+   *  overwhelming majority of calls, so avoid building the
+   *  concatenated temporary in that case and key directly off the
+   *  identifier. */
+  static irep_idt entry_key(const entryt &e)
   {
-    return get_entry(entryt(id, suffix));
-  }
-
-  /** Look upt he value set for the variable name and suffix stored in the
-   *  given entryt. */
-  entryt &get_entry(const entryt &e)
-  {
-    // The map key is `identifier + suffix`. The suffix is empty on the
-    // overwhelming majority of calls (every plain l1 variable; suffixes
-    // only appear for array/struct-member pointer tracking), so avoid
-    // building the concatenated temporary string in that case and key
-    // directly off the identifier.
     if (e.suffix.empty())
+      return e.identifier;
+    return concat_key(e.identifier, e.suffix);
+  }
+
+  /** Ensure a record exists for the given entry, without changing an
+   *  existing one. The persistent map's values are immutable, so a mutation
+   *  is a read-modify-set via update_object_map(). */
+  void touch_entry(const entryt &e)
+  {
+    irep_idt key = entry_key(e);
+    if (values.find(key) == nullptr)
+      values.set(key, e);
+  }
+
+  /** Overwrite (merge=false) or union-into (merge=true) the object map
+   *  recorded for the given entry; a carried one is always merged. Only a
+   *  genuine change writes the map, so a no-op update never breaks the
+   *  record's structural sharing. */
+  bool update_object_map(const entryt &e, const object_mapt &om, bool merge)
+  {
+    irep_idt key = entry_key(e);
+    const entryt *cur = values.find(key);
+    if (cur == nullptr)
     {
-      std::pair<valuest::iterator, bool> r =
-        values.insert(std::pair<irep_idt, entryt>(e.identifier, e));
-      return r.first->second;
+      entryt fresh(e.identifier, e.suffix);
+      fresh.object_map = om;
+      values.set(key, std::move(fresh));
+      return true;
     }
-
-    std::pair<valuest::iterator, bool> r = values.insert(
-      std::pair<irep_idt, entryt>(concat_key(e.identifier, e.suffix), e));
-
-    return r.first->second;
+    // Rebuild the record from its keys only — the old object_map is either
+    // superseded (overwrite) or unioned into a fresh copy (merge), so copying
+    // it off `cur` would be wasted.
+    entryt upd(cur->identifier, cur->suffix);
+    if (merge || carried.count(id2string(key)))
+    {
+      upd.object_map = cur->object_map;
+      if (!make_union(upd.object_map, om))
+        return false;
+    }
+    else
+    {
+      if (cur->object_map == om)
+        return false;
+      upd.object_map = om;
+    }
+    values.set(key, std::move(upd));
+    return true;
   }
 
   /** Compose the `identifier + suffix` map key into a single pre-sized
@@ -554,6 +669,16 @@ public:
    *         pointer set for lhs. Otherwise, overwrite it. Used for the static
    *         analysis. */
   void assign(const expr2tc &lhs, const expr2tc &rhs, bool add_to_sets = false);
+  /** Whether assign() leaves every value set unchanged for a target of this
+   *  type, whatever the rhs: a pointer-free struct or union, or an array of
+   *  them. A caller can then skip preparing the rhs. */
+  static bool ignores_assignment_to(const type2tc &lhs_type);
+  /** assign()'s struct/union arm, split out to keep assign() one dispatch. */
+  void assign_struct_union(
+    const expr2tc &lhs,
+    const expr2tc &rhs,
+    const type2tc &lhs_type,
+    bool add_to_sets);
 
   /** Interpret a function call during static analysis. Looks up the given
    *  function, and simulates the assignment of all the arguments to the
@@ -609,17 +734,155 @@ public:
    *         This only affects how constants are interpreted: if enabled, the
    *         expression 0 becomes a null_object2t reference in the value-set,
    *         while other constants are invalid2t/unknown2t; when disabled,
-   *         constant expressions do not generate any references in the
-   *         value-set.
+   *         constant expressions generate no references, except that a member
+   *         of a constant aggregate is still selected, since navigating to it
+   *         inserts nothing by itself.
    */
-  void get_value_set_rec(
+  /// Stop an operand whose set is only `unknown`, or only what an integer
+  /// constant gets, from vetoing the other's; `unknown` moves into @p dest.
+  /// See docs/design/pointer-integer-provenance.md.
+  void retire_objectless_operand(
+    object_mapt &op0_set,
+    object_mapt &op1_set,
+    object_mapt &dest) const;
+
+  /** The entry point for the recursive value-set walk: memoises, then calls
+   *  get_value_set_rec. Call this rather than the recursion itself -- a
+   *  propagated multi-dimensional array reaches here as a DAG, and walking it
+   *  unmemoised costs paths exponential in the number of stores it carries.
+   *  The recursion is private so that cannot be bypassed. */
+  void get_value_set_rec_cached(
     const expr2tc &expr,
     object_mapt &dest,
     const std::string &suffix,
     const type2tc &original_type,
     bool under_deref = true) const;
 
+private:
+  /** get_value_set_rec for \p ifval: the union of its arms. */
+  void get_if_value_set(
+    const if2t &ifval,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
+  /** get_value_set_rec for a typecast or bitcast \p expr. */
+  void get_cast_value_set(
+    const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
+  /** Record in \p o, whose offset into the struct \p object is known, the
+   *  bytes of the array member of type \p array_type it is indexed into. */
+  static void record_array_member(
+    objectt &o,
+    const expr2tc &object,
+    const type2tc &array_type,
+    const BigInt &element_size);
+
+  /** What one get_value_set_rec_cached query contributed, keyed by its
+   * arguments. Shared subexpressions make a value query a DAG walk, so without
+   * this the walk costs paths exponential in the number of stores a propagated
+   * array carries. The key's expr and type are held alongside the result so a
+   * freed node's address cannot be recycled into a false hit. */
+  using rec_cache_keyt =
+    std::tuple<const expr2t *, std::string, const type2t *, bool>;
+  using rec_cachet =
+    std::map<rec_cache_keyt, std::tuple<expr2tc, type2tc, object_mapt>>;
+
+  /** Owned by the outermost get_value_set_rec_cached call, and null outside
+   * one, so nothing is carried across queries that `values` may have changed
+   *  between. */
+  mutable rec_cachet *rec_cache = nullptr;
+
+  /** One step of the walk. Its own recursive calls go through
+   *  get_value_set_rec_cached, which is what makes the memo effective. */
+  void get_value_set_rec(
+    const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
 protected:
+  /** The byte offset a constant operand of pointer arithmetic contributes,
+   *  already signed by @p subtracting; nullopt when the operand is not a
+   *  compile-time constant or its element size is not statically known. */
+  std::optional<BigInt> constant_pointer_arith_offset(
+    const expr2tc &non_ptr_op,
+    const type2tc &subtype,
+    bool subtracting) const;
+
+  /** Fold @p total_offs into every object of @p pointer_expr_set, tracking
+   *  alignment where the offset or the object's own offset is nondet, and
+   *  store the results into @p dest. */
+  void offset_pointer_arith_objects(
+    const object_mapt &pointer_expr_set,
+    const expr2tc &ptr_op,
+    const std::optional<BigInt> &total_offs,
+    object_mapt &dest) const;
+
+  /** What @p sym points at: the values keyed under the path the read spells,
+   *  falling back to the paths a union arm it crosses aliases. Returns whether
+   *  anything was found. */
+  bool get_symbol_value_set(
+    const symbol2t &sym,
+    const expr2tc &expr,
+    const std::string &suffix,
+    const type2tc &original_type,
+    object_mapt &dest) const;
+
+  /** The constant cases of get_value_set_rec: what a value reaches this code
+   *  as once constant propagation has substituted it. */
+  void get_constant_value_set(
+    const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
+  /** The two aggregate literals of get_constant_value_set. Each consumes the
+   *  one suffix component naming the member it holds, since a literal has no
+   *  suffixed symbol name for the symbol case to look up. */
+  void get_constant_struct_value_set(
+    const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
+  void get_constant_union_value_set(
+    const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
+  void get_byte_extract_value_set(
+    const byte_extract2t &be,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
+  /// The objects a pointer among the bytes of @p value, of type @p type and
+  /// reached by @p suffix, may point to, with unknown offsets.
+  void get_written_bytes_value_set(
+    const expr2tc &value,
+    const type2tc &type,
+    const std::string &suffix,
+    object_mapt &dest,
+    const type2tc &original_type) const;
+
+  /// Returns false, leaving dest alone, when no source member lies under
+  /// the suffix.
+  bool get_reshaped_aggregate_value_set(
+    const byte_extract2t &be,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
   // Like get_value_set_rec, but dedicated to walking through the ireps that
   // are produced by pointer deref byte stitching
   void get_byte_stitching_value_set(
@@ -651,7 +914,7 @@ protected:
    *  @param values_rhs The value set of the right hand side of the assignment,
    *         i.e. all the things the rhs points at.
    *  @param suffix Accumulated suffix of the lhs up to this point. See docs for
-   *         @ref entryt and @get_value_set_rec.
+   *         @ref entryt and @get_value_set_rec_cached.
    *  @param add_to_sets See @ref assign. */
   void assign_rec(
     const expr2tc &lhs,
@@ -677,8 +940,10 @@ protected:
   static void obj_numbering_deref(unsigned int num);
 
 public:
-  //********************************** Members ***********************************
-  /** Some crazy static analysis tool. */
+  //********************************** Members
+  //***********************************
+  /** Location number of the instruction this value set is attached to;
+   *  used to identify allocation sites for dynamic objects. */
   unsigned location_number;
   /** Object to assign numbers to objects -- i.e., the numbers in the map of
    *  a @ref object_mapt.
@@ -688,6 +953,9 @@ public:
    *  consistent within a single goto_symex state's lifetime, and each
    *  symex thread owns its own state. */
   static thread_local object_numberingt object_numbering;
+
+  /** Keys of the entries carry() has marked. */
+  static thread_local std::unordered_set<std::string> carried;
   static thread_local object_number_numberingt obj_numbering_refset;
 
   /** Storage for all the value sets for all the variables in the program. See

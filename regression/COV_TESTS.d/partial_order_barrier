@@ -1,0 +1,9 @@
+regression/esbmc-unix/partial_order_barrier
+regression/esbmc-unix/partial_order_barrier_fail
+regression/esbmc-unix/partial_order_barrier_participants
+regression/esbmc-unix/partial_order_barrier_participants_fail
+regression/esbmc-unix/partial_order_barrier_reuse
+regression/esbmc-unix/partial_order_barrier_reuse_fail
+regression/esbmc-unix/partial_order_race_barrier
+regression/esbmc-unix/partial_order_race_barrier_fail
+regression/esbmc-unix/partial_order_reject_deadlock_barrier

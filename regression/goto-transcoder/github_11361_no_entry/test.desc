@@ -1,0 +1,4 @@
+CORE
+count.goto
+--binary --unwind 5
+^ERROR: CBMC goto-binary has no entry point

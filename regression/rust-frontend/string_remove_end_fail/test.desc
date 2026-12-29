@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+cannot remove a char from the end of a string
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 17 
+^  assertion failed: id\(metres\.0 == feet\.0\) == TypeId::of::<Metres>\(\)$
+^VERIFICATION FAILED$

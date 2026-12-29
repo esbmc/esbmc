@@ -1,0 +1,5 @@
+CORE
+cbmc_havoc_object_heap.goto
+--binary --force-malloc-success
+^VERIFICATION FAILED$
+p\[0\] kept

@@ -33,6 +33,8 @@ bool python_dict_handler::handle_subscript_assignment_check(
   converter.set_converting_rhs(true);
   exprt rhs = converter.get_expr(ast_node["value"]);
   converter.set_converting_rhs(false);
+  rhs = converter.wrap_if_optional(
+    rhs, resolve_expected_type_for_dict_subscript(container_expr));
 
   handle_dict_subscript_assign(
     container_expr,
@@ -55,7 +57,38 @@ bool python_dict_handler::handle_literal_assignment_check(
   if (!is_dict_literal(ast_node["value"]))
     return false;
 
-  create_dict_from_literal(ast_node["value"], lhs);
+  // An Optional[dict] target is a dict pointer: allocate a non-expiring dict
+  // for it, as a class instance bound to a Class* is.
+  const namespacet ns(symbol_table_);
+  const typet &lhs_type = lhs.type();
+  if (lhs_type.is_pointer() && is_dict_type(ns.follow(lhs_type.subtype())))
+  {
+    const symbolt *new_object =
+      symbol_table_.find_symbol("c:@F@__ESBMC_new_object");
+    assert(new_object && "__ESBMC_new_object model required");
+    code_function_callt alloc;
+    alloc.lhs() = lhs;
+    alloc.function() = build_symbol(*new_object);
+    alloc.location() = converter.get_location_from_decl(ast_node);
+    converter.add_instruction(alloc);
+    create_dict_from_literal(
+      ast_node["value"], build_dereference(lhs, get_dict_struct_type()));
+  }
+  // An Optional[Dict[K, V]] target is an Optional<dict> struct (#8235): build
+  // the dict on its own, then store it wrapped (#12359).
+  else if (
+    type_utils::is_optional_struct(ns.follow(lhs_type)) &&
+    holds_dict_lists(lhs_type))
+  {
+    code_assignt store(
+      lhs,
+      converter.wrap_if_optional(
+        get_dict_literal(ast_node["value"]), ns.follow(lhs_type)));
+    store.location() = converter.get_location_from_decl(ast_node);
+    converter.add_instruction(store);
+  }
+  else
+    create_dict_from_literal(ast_node["value"], lhs);
   converter.set_current_lhs(nullptr);
   return true;
 }

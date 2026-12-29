@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_race_atomic_union_member
+regression/esbmc-unix/partial_order_race_atomic_union_member_fail
+regression/esbmc-unix/partial_order_union_member_value
+regression/esbmc-unix/partial_order_union_member_value_fail

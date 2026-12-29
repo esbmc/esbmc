@@ -7,11 +7,186 @@ methods.
 """
 import ast
 import copy
+from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
+from preprocessor.binding_sites import has_yield
+from preprocessor.receiver_classes import _assign as store
+from preprocessor.rejection import attach_location
+from preprocessor.unread_loop_targets import keeps_target
+
+CONTRACT_CLAUSES = ("__ESBMC_requires", "__ESBMC_ensures")
+
+
+def load(name):
+    """A read of the variable `name`."""
+    return ast.Name(id=name, ctx=ast.Load())
+
+
+def _is_contract_clause_call(expr):
+    """True for a call to a contract clause intrinsic."""
+    return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+            and expr.func.id in CONTRACT_CLAUSES)
+
+
+def _is_next_of_name(expr):
+    """True for `next(g)` on a bare name g."""
+    return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+            and expr.func.id == "next" and len(expr.args) == 1
+            and isinstance(expr.args[0], ast.Name))
+
+
+def _is_generator_binding(n, gen_defs):
+    """True for `g = genfunc(...)` with genfunc in gen_defs."""
+    return (isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
+            and isinstance(n.value.func, ast.Name) and n.value.func.id in gen_defs)
+
+
+def _param_bindings(params, call, stores):
+    """`p = arg` for each parameter of a generator bound by `call`, or None when
+    an argument is not a constant or a name bound at most once, so its value at
+    the first next() could differ from its value at the call."""
+    positional = params.posonlyargs + params.args
+    if params.vararg or params.kwarg or params.kwonlyargs or call.keywords:
+        return None
+    missing = len(positional) - len(call.args)
+    if missing < 0 or missing > len(params.defaults):
+        return None
+    args = call.args + params.defaults[len(params.defaults) - missing:]
+    if not all(
+            isinstance(a, ast.Constant) or (isinstance(a, ast.Name) and stores.get(a.id, 0) <= 1)
+            for a in args):
+        return None
+    bindings = []
+    for param, arg in zip(positional, args):
+        target = ast.Name(id=param.arg, ctx=ast.Store())
+        if param.annotation is None:
+            stmt = ast.Assign(targets=[target], value=copy.deepcopy(arg))
+        else:
+            stmt = ast.AnnAssign(target=target,
+                                 annotation=copy.deepcopy(param.annotation),
+                                 value=copy.deepcopy(arg),
+                                 simple=1)
+        bindings.append(ast.fix_missing_locations(ast.copy_location(stmt, call)))
+    return bindings
+
+
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+
+
+class _GeneratorConsumerScan:
+    """Per scope, the names used and stored, each `g = genfunc(...)` binding
+    and each `next(g)` call, with the context it runs in: "linear", "loop",
+    "try" or "branch"."""
+
+    def __init__(self, gen_defs, whole_value, new_scope, branching):
+        self.gen_defs = gen_defs
+        self.whole_value = whole_value
+        self.new_scope = new_scope
+        self.branching = branching
+        self.scopes = [{"all": set(), "stored": set(), "function": False}]
+        self.func_scope, self.bindings, self.calls, self.stores = {}, {}, {}, {}
+
+    def visit(self, n, scope, ctx):
+        self._record(n, scope, ctx)
+        if isinstance(n, self.new_scope):
+            self._visit_scope(n)
+            return
+        for field, value in ast.iter_fields(n):
+            child_ctx = self._child_ctx(n, field, ctx)
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST):
+                    self.visit(child, scope, child_ctx)
+
+    def _record(self, n, scope, ctx):
+        if isinstance(n, ast.Name):
+            self.scopes[scope]["all"].add(n.id)
+            if isinstance(n.ctx, ast.Store):
+                self.scopes[scope]["stored"].add(n.id)
+                self.stores[n.id] = self.stores.get(n.id, 0) + 1
+        elif _is_generator_binding(n, self.gen_defs):
+            self.bindings.setdefault(n.targets[0].id, []).append((scope, ctx, n.value.func.id))
+        elif _is_next_of_name(n):
+            self.calls.setdefault(n.args[0].id, []).append(
+                (scope, ctx, self.whole_value.get(id(n))))
+
+    def _visit_scope(self, n):
+        is_function = isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        params = {a.arg for a in self._params(n)} if is_function else set()
+        self.scopes.append({"all": set(params), "stored": params, "function": is_function})
+        child_scope = len(self.scopes) - 1
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.func_scope[n.name] = child_scope
+        child_ctx = "linear" if is_function else "branch"
+        for child in ast.iter_child_nodes(n):
+            self.visit(child, child_scope, child_ctx)
+
+    @staticmethod
+    def _params(fn):
+        args = fn.args
+        return [
+            a for a in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]
+            if a is not None
+        ]
+
+    def _child_ctx(self, n, field, ctx):
+        if field == "body" and isinstance(n, _LOOPS + (ast.Try, )):
+            if ctx != "linear":
+                return "branch"
+            return "try" if isinstance(n, ast.Try) else "loop"
+        if isinstance(n, _LOOPS + (ast.Try, ) + self.branching):
+            return "branch"
+        return ctx
+
 
 class GeneratorMixin:
+
+    class _YieldFromToFor(ast.NodeTransformer):
+        """Rewrite a statement `yield from it` into `for v in it: yield v`.
+
+        The two differ only in forwarding send()/throw() and in the value of
+        the `yield from` expression; neither is modelled, and an expression
+        `yield from` is left to the existing refusal.
+        """
+
+        def __init__(self, preprocessor):
+            self.preprocessor = preprocessor
+            self.depth = 0
+
+        def _visit_scope(self, node):
+            if self.depth > 0:
+                return node
+            self.depth += 1
+            self.generic_visit(node)
+            self.depth -= 1
+            return node
+
+        visit_FunctionDef = _visit_scope  # noqa: N815
+        visit_AsyncFunctionDef = _visit_scope  # noqa: N815
+
+        def visit_Lambda(self, node):
+            return node
+
+        def visit_ClassDef(self, node):
+            return node
+
+        def visit_Expr(self, node):
+            if not isinstance(node.value, ast.YieldFrom):
+                return node
+            var = f"ESBMC_yieldfrom_{self.preprocessor.listcomp_counter}"
+            self.preprocessor.listcomp_counter += 1
+            loop = ast.For(
+                target=ast.Name(id=var, ctx=ast.Store()),
+                iter=node.value.value,
+                body=[ast.Expr(value=ast.Yield(value=ast.Name(id=var, ctx=ast.Load())))],
+                orelse=[],
+            )
+            ast.copy_location(loop, node)
+            self.preprocessor.ensure_all_locations(loop, node)
+            ast.fix_missing_locations(loop)
+            return loop
 
     class _YieldToAppend(ast.NodeTransformer):
 
@@ -83,6 +258,93 @@ class GeneratorMixin:
                 best_idx = i
         return best_idx
 
+    @staticmethod
+    def _outer_stored_names(module):
+        """The names that @p module binds other than as a comprehension target:
+        by assignment, import, def or class (#12901)."""
+        in_comprehension = {}
+        stored = {}
+        for node in ast.walk(module):
+            if isinstance(node, ast.comprehension):
+                for name in ast.walk(node.target):
+                    if isinstance(name, ast.Name):
+                        in_comprehension[name.id] = in_comprehension.get(name.id, 0) + 1
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                stored[node.id] = stored.get(node.id, 0) + 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stored[node.name] = stored.get(node.name, 0) + 1
+            elif isinstance(node, ast.alias) and node.name != "*":
+                bound = node.asname or node.name.split(".")[0]
+                stored[bound] = stored.get(bound, 0) + 1
+        return {name for name, count in stored.items() if count > in_comprehension.get(name, 0)}
+
+    def _rename_shadowing_targets(self, node):
+        """Rename a comprehension target that shadows an outer variable, bound
+        before or after it, or the target of an earlier comprehension.
+
+        Python 3 scopes a comprehension's target to the comprehension, so the
+        rename is semantically free. Without it the outer and inner bindings
+        share one symbol, and an outer object rebound to elements aborts the
+        converter in member2t; two comprehensions over elements of different
+        types give that symbol two types and crash the solver (#9126).
+        """
+        for generator in node.generators:
+            if not isinstance(generator.target, ast.Name):
+                continue
+            old = generator.target.id
+            if (old not in self.known_variable_types and old not in self.comprehension_targets
+                    and old not in self.outer_stored_names):
+                self.comprehension_targets.add(old)
+                continue
+
+            new = f"ESBMC_compvar_{self.listcomp_counter}_{old}"
+            self.listcomp_counter += 1
+            index = node.generators.index(generator)
+            scopes = list(generator.ifs)
+            shadowed = False
+            for later in node.generators[index + 1:]:
+                scopes.append(later.iter)
+                if old in self._bound_target_names(later.target):
+                    shadowed = True
+                    break
+                scopes.extend(later.ifs)
+            if not shadowed:
+                scopes.append(node.elt)
+            for scope in scopes:
+                self._rename_free_name(scope, old, new)
+            generator.target.id = new
+        return node
+
+    def visit_GeneratorExp(self, node):
+        """A generator expression reaches the converter unlowered, so rename its
+        shadowing target here rather than in the comprehension lowering."""
+        node = self._rename_shadowing_targets(node)
+        return self.generic_visit(node)
+
+    def _hoist_shadowed_iter(self, gen_iter, bound_names, node):
+        """Evaluate a leftmost iterable that the comprehension itself shadows.
+
+        Python evaluates the leftmost iterable in the enclosing scope, before
+        the comprehension binds its target. Leaving it in the generated `for`
+        evaluated it after, so `[node for node in node.xs]` read `node.xs` off
+        an element instead of the outer object.
+        """
+        used = {n.id for n in ast.walk(gen_iter) if isinstance(n, ast.Name)}
+        if not (used & bound_names):
+            return [], gen_iter
+
+        tmp_name = f"ESBMC_compiter_{self.listcomp_counter}"
+        self.listcomp_counter += 1
+        hoist = ast.Assign(
+            targets=[self.create_name_node(tmp_name, ast.Store(), node)],
+            value=gen_iter,
+        )
+        self.ensure_all_locations(hoist, node)
+        ast.fix_missing_locations(hoist)
+        replacement = self.create_name_node(tmp_name, ast.Load(), node)
+        self.ensure_all_locations(replacement, node)
+        return [hoist], replacement
+
     def _lower_listcomp(self, node):
         """Lower a list comprehension into prefix statements and result expression.
 
@@ -92,7 +354,13 @@ class GeneratorMixin:
         """
         for generator in node.generators:
             if getattr(generator, "is_async", False):
-                raise NotImplementedError("Async list comprehensions are not supported")
+                err = NotImplementedError("Async list comprehensions are not supported")
+                # Consumed by parser.main to locate the rejection in the user's
+                # file; the raising frame is inside ESBMC (#7547).
+                err.esbmc_location = (self.module_name, node.lineno, node.col_offset)
+                raise err
+
+        node = self._rename_shadowing_targets(node)
 
         # Create a unique temporary list that will collect results.
         tmp_name = f"ESBMC_listcomp_{self.listcomp_counter}"
@@ -120,6 +388,11 @@ class GeneratorMixin:
         self.ensure_all_locations(append_expr, node.elt)
 
         # Step 3: build nested for-loops from innermost generator outward.
+        bound_names = set()
+        for generator in node.generators:
+            bound_names.update(self._target_names(generator.target))
+        outermost = node.generators[0]
+
         loop_body = [append_expr]
         for generator in reversed(node.generators):
             if generator.ifs:
@@ -140,12 +413,18 @@ class GeneratorMixin:
             else:
                 iter_prefix = []
                 gen_iter = self.visit(gen_iter)
+            if generator is outermost:
+                hoist_prefix, gen_iter = self._hoist_shadowed_iter(gen_iter, bound_names, node)
+                iter_prefix = iter_prefix + hoist_prefix
             for_stmt = ast.For(
                 target=generator.target,
                 iter=gen_iter,
                 body=loop_body,
                 orelse=[],
             )
+            if (isinstance(generator.target, ast.Name)
+                    and not keeps_target(node, generator.target.id)):
+                for_stmt.esbmc_unread_target = True
             self.ensure_all_locations(for_stmt, node)
             loop_body = iter_prefix + [for_stmt]
 
@@ -425,6 +704,29 @@ class GeneratorMixin:
             return None
         return result
 
+    @staticmethod
+    def _unguard_starred_call(call):
+        """The one argument of `call`, with a statement raising the arity
+        TypeError when it is the guard _lower_starred_call_argument spells
+        `f(a, *xs)` as: then `f(xs[0], ..., xs[k-1])` and the statement.
+        list(gen(*xs)) is inlined as statements, so the guard moves ahead of
+        them (#8670)."""
+        if len(call.args) != 1:
+            return None, []
+        node = call.args[0]
+        raising = node.orelse if isinstance(node, ast.IfExp) else None
+        if not (isinstance(raising, ast.Subscript) and isinstance(raising.value, ast.Tuple)
+                and len(raising.value.elts) == 2 and isinstance(raising.value.elts[0], ast.Call)
+                and isinstance(raising.value.elts[0].func, ast.Name)
+                and raising.value.elts[0].func.id == "_starred_arity_error"):
+            return node, []
+        check = ast.If(test=ast.UnaryOp(op=ast.Not(), operand=node.test),
+                       body=[ast.Expr(value=raising.value.elts[0])],
+                       orelse=[])
+        ast.copy_location(check, node)
+        ast.fix_missing_locations(check)
+        return node.body, [check]
+
     def _lower_list_gen_call(self, gen_call_node, parent_node):
         """Lower list(gen_func(args...)) to an inline list construction.
 
@@ -517,18 +819,22 @@ class GeneratorMixin:
         (otherwise an unrelated nested helper that happens to reference the
         outer name triggers a false-positive recursive-generator transform).
         """
+        return any(True for _ in GeneratorMixin._recursive_calls(func_name, body))
+
+    @staticmethod
+    def _recursive_calls(func_name, body):
+        """Yield (call, parent) for each direct call to func_name in *body*."""
 
         def walk(node):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 return
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == func_name):
-                yield node
             for child in ast.iter_child_nodes(node):
+                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                        and child.func.id == func_name):
+                    yield child, node
                 yield from walk(child)
 
-        module = ast.Module(body=body, type_ignores=[])
-        return any(True for _ in walk(module))
+        yield from walk(ast.Module(body=body, type_ignores=[]))
 
     def _transform_recursive_generator(self, node):
         """Transform a recursive generator function to accumulate-and-return.
@@ -549,6 +855,17 @@ class GeneratorMixin:
         """
         result_var = "ESBMC_gen_result"
         template = node.body[0] if node.body else node
+
+        # The transform runs every recursive call eagerly, which matches
+        # CPython only when the call's generator is iterated in place.
+        # Elsewhere CPython keeps an unstarted generator object (#4786).
+        for call, parent in self._recursive_calls(node.name, node.body):
+            if not (isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is call):
+                err = NotImplementedError(
+                    f"using the generator returned by recursive generator '{node.name}' "
+                    "other than as a for-loop iterable is not supported")
+                attach_location(err, call, self.module_name)
+                raise err
 
         # Annotate unannotated parameters as list[Any].  Without this the C++
         # annotator infers Any from the recursive call site (flatten(x) where
@@ -686,17 +1003,12 @@ class GeneratorMixin:
         return stmts
 
     @staticmethod
-    def _has_yield(node):
-        """Return True if node contains a Yield or YieldFrom expression."""
-        return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-
-    @staticmethod
     def _collect_post(stmts, start):
         """Collect stmts[start:] up to (not including) the first yield-containing statement."""
         post = []
         j = start
         while j < len(stmts):
-            if GeneratorMixin._has_yield(stmts[j]):
+            if has_yield(stmts[j]):
                 break
             post.append(stmts[j])
             j += 1
@@ -705,14 +1017,137 @@ class GeneratorMixin:
     def _find_generator_next_call(self, node):
         """Return (gen_var, func_name) if node contains next(g) for a tracked generator, else None."""
         for child in ast.walk(node):
-            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                    and child.func.id == "next" and len(child.args) == 1
-                    and isinstance(child.args[0], ast.Name)):
+            if _is_next_of_name(child):
                 gen_var = child.args[0].id
                 func_name = self.generator_vars.get(gen_var)
-                if func_name is not None:
+                if func_name is not None and gen_var not in self._gen_next_blacklist:
                     return (gen_var, func_name)
         return None
+
+    def _scan_generator_consumers(self, node):
+        """Blacklist generator variables whose next() calls cannot be inlined.
+
+        _inline_next_call picks each next(g)'s yield by its place in the
+        source, emits the generator's setup at the first next(g), and pastes
+        the generator's statements into the caller. That matches execution
+        only when:
+
+          * g is bound once, in straight-line code, and consumed in that scope;
+          * every next(g) is the whole value of an assignment or a statement;
+          * each next(g) runs in source order: straight-line code, or the last
+            one inside a try body. A generator whose only yield sits in a loop
+            gives the same value at every call, so after the first call any
+            position works, and the first may be an assignment directly in a
+            straight-line loop, whose setup _hoist_generator_inits emits;
+          * no name the generator binds is used by the caller, nor (in a
+            function) any name it reads bound by the caller.
+
+        A blacklisted next(g) is left alone, so it stays unsupported."""
+        gen_defs = {
+            n.name: n
+            for n in ast.walk(node)
+            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and has_yield(n)
+                and not self._is_recursive_call(n.name, n.body)
+                and not self._has_early_return_before_yield(n.body))
+        }
+        self._split_next_augassigns(node, gen_defs)
+        whole_value = {
+            id(stmt.value): type(stmt)
+            for stmt in ast.walk(node) if isinstance(stmt, (ast.Assign, ast.Expr))
+        }
+        scan = _GeneratorConsumerScan(
+            gen_defs, whole_value,
+            self._ast_types("FunctionDef", "AsyncFunctionDef", "Lambda", "ClassDef", "ListComp",
+                            "SetComp", "DictComp", "GeneratorExp"),
+            self._ast_types("If", "IfExp", "BoolOp", "With", "AsyncWith", "Match", "TryStar"))
+        scan.visit(node, 0, "linear")
+        self._gen_next_blacklist = {
+            var
+            for var in scan.bindings if not self._consumers_in_order(var, scan, gen_defs)
+        }
+        self._gen_dynamic = {
+            var
+            for var in self._gen_next_blacklist if self._consumers_on_state(var, scan, gen_defs)
+        }
+        self._gen_next_blacklist -= self._gen_dynamic
+        self._record_param_bindings(node, gen_defs, scan)
+
+    def _record_param_bindings(self, node, gen_defs, scan):
+        """Record the parameter bindings each inlined generator needs, and
+        blacklist one whose arguments cannot be bound."""
+        instances = Counter(func_name for binds in scan.bindings.values()
+                            for _, _, func_name in binds)
+        for n in ast.walk(node):
+            if not _is_generator_binding(n,
+                                         gen_defs) or n.targets[0].id in self._gen_next_blacklist:
+                continue
+            func_name = n.value.func.id
+            bindings = _param_bindings(gen_defs[func_name].args, n.value, scan.stores)
+            # Instances of one generator would share its parameters.
+            if bindings is None or (bindings and instances[func_name] > 1):
+                self._gen_next_blacklist.add(n.targets[0].id)
+                self._gen_dynamic.discard(n.targets[0].id)
+            else:
+                self._gen_param_bindings[n.targets[0].id] = bindings
+
+    def _split_next_augassigns(self, node, gen_defs):
+        """Rewrite `x op= next(g)` on a name x as `t = next(g)` then `x op= t`.
+
+        Reading x first can only raise NameError, and guard_unbound_locals has
+        already put that check before the statement."""
+        gen_vars = {n.targets[0].id for n in ast.walk(node) if _is_generator_binding(n, gen_defs)}
+        for parent in ast.walk(node):
+            for field in ("body", "orelse", "finalbody"):
+                stmts = getattr(parent, field, None)
+                if not isinstance(stmts, list):
+                    continue
+                split = []
+                for stmt in stmts:
+                    if (isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name)
+                            and _is_next_of_name(stmt.value) and stmt.value.args[0].id in gen_vars):
+                        tmp = f"ESBMC_next_value_{self._next_unpack_tmp_id()}"
+                        split.append(
+                            ast.copy_location(
+                                ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())],
+                                           value=stmt.value), stmt))
+                        stmt.value = ast.copy_location(ast.Name(id=tmp, ctx=ast.Load()), stmt)
+                        ast.fix_missing_locations(split[-1])
+                    split.append(stmt)
+                stmts[:] = split
+
+    def _consumers_in_order(self, var, scan, gen_defs):
+        """Whether every next(var) can be inlined at its place in the source."""
+        uses = scan.calls.get(var, [])
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        only_loop = len(yields) == 1 and yields[0][3]
+        return self._consumers_fit(var, scan) and all(
+            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            for i, (_, c, kind) in enumerate(uses))
+
+    def _consumers_on_state(self, var, scan, gen_defs):
+        """Whether every next(var) can read a state kept in var, which does
+        not depend on their order but needs every yield outside a loop."""
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        return not any(y[3] for y in yields) and self._consumers_fit(var, scan)
+
+    def _consumers_fit(self, var, scan):
+        """var is bound once in straight-line code, every next(var) is the
+        whole value of a statement in that scope, and the generator and the
+        caller share no name."""
+        binds = scan.bindings[var]
+        scope, ctx, func_name = binds[0]
+        uses = scan.calls.get(var, [])
+        gen_scope = scan.scopes[scan.func_scope[func_name]]
+        caller = scan.scopes[scope]
+        return (len(binds) == 1 and scan.stores.get(var) == 1 and ctx == "linear"
+                and all(s == scope and kind is not None
+                        for s, _, kind in uses) and not gen_scope["stored"] & caller["all"]
+                and not (caller["function"] and gen_scope["all"] & caller["stored"]))
+
+    @staticmethod
+    def _use_in_order(first, last, ctx, kind, only_loop):
+        return (ctx == "linear" or (ctx == "try" and last)
+                or (only_loop and (not first or (ctx == "loop" and kind is ast.Assign))))
 
     def _collect_loop_yields(self, stmt, yields):
         """Process a ``While``/``For`` body. Append yields and return ``True`` if any."""
@@ -724,7 +1159,7 @@ class GeneratorMixin:
         if isinstance(stmt, ast.While):
             guard = ast.If(
                 test=ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(stmt.test)),
-                body=[self._make_stop_iteration_raise(stmt)],
+                body=[self._build_stop_iteration_raise(stmt)],
                 orelse=[],
             )
             self.ensure_all_locations(guard, stmt)
@@ -824,20 +1259,6 @@ class GeneratorMixin:
             i += 1
         return outer_init, yields
 
-    def _make_stop_iteration_raise(self, template_node):
-        """Build `raise StopIteration('StopIteration')` AST node."""
-        raise_node = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id="StopIteration", ctx=ast.Load()),
-                args=[ast.Constant(value="StopIteration")],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        ast.copy_location(raise_node, template_node)
-        ast.fix_missing_locations(raise_node)
-        return raise_node
-
     def _resolve_next_yield(self, gen_var, func_name):
         """Look up the next yield to inline for ``gen_var``.
 
@@ -871,19 +1292,20 @@ class GeneratorMixin:
         Returns list of statements, or None if inlining is not possible.
         """
 
+        if gen_var in self._gen_dynamic:
+            return self._dynamic_next_call(targets, func_name, gen_var, template_node)
         outer_init, entry = self._resolve_next_yield(gen_var, func_name)
         if entry is None:
             return None
         if entry == "stop":
-            return [self._make_stop_iteration_raise(template_node)]
+            return [self._build_stop_iteration_raise(template_node)]
 
         pre_stmts, yield_val, post_stmts, _ = entry
 
         result = []
         # Emit init code once per generator variable
-        if outer_init and gen_var not in self.generator_emitted_init:
-            result.extend([copy.deepcopy(s) for s in outer_init])
-            self.generator_emitted_init.add(gen_var)
+        if gen_var not in self.generator_emitted_init:
+            result.extend(self._generator_setup(gen_var, outer_init))
 
         result.extend([copy.deepcopy(s) for s in pre_stmts])
         if targets is not None:
@@ -897,15 +1319,45 @@ class GeneratorMixin:
             ast.fix_missing_locations(stmt)
         return result
 
+    def _dynamic_next_call(self, targets, func_name, gen_var, template_node):
+        """Inline `x = next(g)` as a chain on the state kept in `g`: state k
+        runs the pre-statements, the k-th yield and its post-statements, and
+        moves to k + 1; the first state also runs the generator's setup.
+        Past the last yield the call raises StopIteration."""
+        outer_init, yields = self._collect_yields(self.generator_func_defs[func_name])
+        chain = [self._build_stop_iteration_raise(template_node)]
+        for k in reversed(range(len(yields))):
+            pre_stmts, yield_val, post_stmts, _ = yields[k]
+            body = self._generator_setup(gen_var, outer_init) if k == 0 else []
+            body += [copy.deepcopy(s) for s in pre_stmts]
+            if targets is not None:
+                body.append(ast.Assign(targets=targets, value=copy.deepcopy(yield_val)))
+            body += [copy.deepcopy(s) for s in post_stmts]
+            body.append(
+                ast.Assign(targets=[ast.Name(id=gen_var, ctx=ast.Store())],
+                           value=ast.Constant(value=k + 1)))
+            test = ast.Compare(left=ast.Name(id=gen_var, ctx=ast.Load()),
+                               ops=[ast.Eq()],
+                               comparators=[ast.Constant(value=k)])
+            chain = [ast.If(test=test, body=body, orelse=chain)]
+        for stmt in chain:
+            self.ensure_all_locations(stmt, template_node)
+            ast.fix_missing_locations(stmt)
+        return chain
+
     def _lower_listcomp_in_expr(self, expr):
         """Lower all list comprehensions inside an expression node.
 
         Returns (prefix_stmts, new_expr, result_type) where result_type
         is inferred from the transformed root expression.
         """
-        if expr is None:
+        if expr is None or _is_contract_clause_call(expr):
+            # A contract clause is lowered into a single assumption or
+            # assertion, so hoisting part of it into the body would leave the
+            # clause naming a temporary the contract wrapper never declares.
+            # Leave it as written; the frontend's clause check rejects by name.
             return [], expr, "Any"
-        lowerer = self._ListCompExpressionLowerer(self)
+        lowerer = self._ListCompExpressionLowerer(self, expr)
         new_expr = lowerer.visit(expr)
         result_type = self._infer_type_from_value(new_expr)
         return lowerer.statements, new_expr, result_type
@@ -927,37 +1379,85 @@ class GeneratorMixin:
                 and call_node.func.id == "sorted" and len(call_node.args) == 1):
             return None
 
-        key_kw = None
-        for kw in call_node.keywords:
-            if kw.arg == "key" and key_kw is None:
-                key_kw = kw
-            else:
+        key_kw = self._single_key_keyword(call_node, ("reverse", ))
+        reverse = self._sorted_reverse(call_node)
+        if key_kw is None or not self._is_bool_constant(reverse):
+            return None
+
+        folded = self._fold_dict_getitem_key(call_node.args[0], key_kw.value)
+        if folded is None:
+            iterable_literal = self._resolve_list_literal_iterable(call_node.args[0])
+            if iterable_literal is None:
                 return None
-        if key_kw is None:
-            return None
-
-        iterable_literal = self._resolve_list_literal_iterable(call_node.args[0])
-        if iterable_literal is None:
-            return None
-
-        key_values = self._eval_const_key_values(key_kw.value, iterable_literal.elts)
-        if key_values is None:
-            return None
+            key_values = self._eval_const_key_values(key_kw.value, iterable_literal.elts)
+            if key_values is None:
+                return None
+            folded = iterable_literal.elts, key_values
+        elts, key_values = folded
 
         try:
-            order = sorted(range(len(iterable_literal.elts)), key=lambda i: key_values[i])
+            order = sorted(range(len(elts)), key=lambda i: key_values[i], reverse=reverse.value)
         except TypeError:
             # Mutually incomparable key values (e.g. mixed str/int) — CPython
             # raises at runtime; bail to the existing key-drop fallback rather
             # than crashing the preprocessor.
             return None
-        folded_sorted = ast.List(
-            elts=[copy.deepcopy(iterable_literal.elts[i]) for i in order],
-            ctx=ast.Load(),
-        )
+        folded_sorted = ast.List(elts=[copy.deepcopy(elts[i]) for i in order], ctx=ast.Load())
         self.ensure_all_locations(folded_sorted, call_node)
         ast.fix_missing_locations(folded_sorted)
         return [], folded_sorted
+
+    def _fold_dict_getitem_key(self, iterable, key_node):
+        """For ``sorted(d, key=d.__getitem__)`` (or ``d.keys()``) over a tracked
+        constant dict literal, return ``(key_nodes, value_list)`` so the keys
+        are ordered by their values; None when the pattern does not apply."""
+        receiver = self._dict_getitem_key_receiver(iterable, key_node)
+        literal = self.dict_literal_values.get(receiver) if receiver else None
+        if literal is None or None in literal.keys:
+            return None
+        key_consts = [self._const_element_value(k) for k in literal.keys]
+        values = [self._const_scalar_value(v) for v in literal.values]
+        if None in key_consts or None in values or len(set(key_consts)) != len(key_consts):
+            return None
+        return literal.keys, values
+
+    @staticmethod
+    def _dict_getitem_key_receiver(iterable, key_node):
+        """Name ``d`` when the call is ``sorted(d | d.keys(), key=d.__getitem__)``."""
+        if (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Attribute)
+                and iterable.func.attr == "keys" and not iterable.args):
+            iterable = iterable.func.value
+        if (isinstance(iterable, ast.Name) and isinstance(key_node, ast.Attribute)
+                and key_node.attr == "__getitem__" and isinstance(key_node.value, ast.Name)
+                and key_node.value.id == iterable.id):
+            return iterable.id
+        return None
+
+    def _const_element_value(self, node):
+        """Constant value of a scalar or tuple-of-scalars element, else None."""
+        if isinstance(node, ast.Tuple):
+            members = [self._const_scalar_value(e) for e in node.elts]
+            return None if None in members else tuple(members)
+        return self._const_scalar_value(node)
+
+    @staticmethod
+    def _pack_min_max_key_args(call_node):
+        """``min``/``max(a, b, ..., key=f)`` as ``min``/``max([a, b, ...], key=f)``,
+        which CPython defines to be the same, so the key lowerings see their
+        one-iterable form. A call argument is left alone: the element type of
+        a list literal holding it cannot be inferred when the callee has no
+        return annotation."""
+        is_min_max = isinstance(call_node.func, ast.Name) and call_node.func.id in ("min", "max")
+        unpackable = any(isinstance(arg, (ast.Starred, ast.Call)) for arg in call_node.args)
+        only_key = [kw.arg for kw in call_node.keywords] == ["key"]
+        if not is_min_max or len(call_node.args) < 2 or unpackable or not only_key:
+            return call_node
+        packed = ast.List(elts=call_node.args, ctx=ast.Load())
+        ast.copy_location(packed, call_node.args[0])
+        call = ast.Call(func=call_node.func, args=[packed], keywords=call_node.keywords)
+        ast.copy_location(call, call_node)
+        ast.fix_missing_locations(call)
+        return call
 
     def _lower_min_max_with_key_call(self, call_node):  # pylint: disable=too-many-return-statements,too-many-locals,too-many-branches
         """Lower min/max(iterable, key=...) for literal-list iterables with a
@@ -1019,6 +1519,491 @@ class GeneratorMixin:
         ast.fix_missing_locations(result)
         return [], result
 
+    @staticmethod
+    def _is_scannable_key(key_value):
+        """True for the key shapes a scan lowering can emit.
+
+        A single-parameter lambda is inlined, or bound to a temporary and called
+        when _inlinable_key_lambda declines it; a plain name is called directly (binding one yields a symbol the callee
+        resolution does not accept). Of the bound methods only ``__getitem__``
+        qualifies, because it is emitted as a subscript -- a scan's own
+        statements are not re-visited, so any other would be a call nothing gets
+        the chance to rewrite.
+        """
+        if isinstance(key_value, ast.Lambda):
+            return len(key_value.args.args) == 1
+        if isinstance(key_value, ast.Attribute):
+            return key_value.attr == "__getitem__"
+        return isinstance(key_value, ast.Name)
+
+    @staticmethod
+    def _scan_key_call(key_value, bind_name, arg_expr):
+        """Build one application of a scan lowering's ``key=``.
+
+        ``d.__getitem__`` becomes a subscript rather than a call: the statements
+        a lowering emits are not re-visited, so the dunder-to-operator rewrite in
+        visit_Call would never reach it and the frontend would raise
+        AttributeError on the method spelling.
+        """
+        if GeneratorMixin._inlinable_key_lambda(key_value):
+            return GeneratorMixin._inline_key_lambda(key_value, arg_expr)
+        if bind_name is not None:
+            return ast.Call(func=ast.Name(id=bind_name, ctx=ast.Load()),
+                            args=[arg_expr],
+                            keywords=[])
+        if isinstance(key_value, ast.Attribute) and key_value.attr == "__getitem__":
+            return ast.Subscript(value=copy.deepcopy(key_value.value),
+                                 slice=arg_expr,
+                                 ctx=ast.Load())
+        return ast.Call(func=copy.deepcopy(key_value), args=[arg_expr], keywords=[])
+
+    @staticmethod
+    def _inlinable_key_lambda(key_value):
+        """A ``lambda x: body`` a scan applies by substituting its argument, a
+        pure read, for ``x``. Bound and called instead, its parameter is typed
+        before the scan's temporaries exist and defaults to double (#7745).
+        """
+        if not isinstance(key_value, ast.Lambda):
+            return False
+        args = key_value.args
+        if len(args.args) != 1 or any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg,
+                                       args.defaults, args.kw_defaults)):
+            return False
+        rebinding = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+                     ast.NamedExpr)
+        return not any(isinstance(node, rebinding) for node in ast.walk(key_value.body))
+
+    # Builtin keys and the dunder each dispatches to on a user class.
+    _BUILTIN_KEY_DUNDERS = {"len": "__len__", "abs": "__abs__"}
+
+    @classmethod
+    def _scan_unobservable_builtin_keys(cls, module_node):
+        """Builtin keys a scan may re-apply: unbound in the module, and no class
+        it can see defines their dunder, so a call has no side effect. A module
+        importing anything but ``typing`` may receive such a class, and is
+        excluded outright."""
+        bound, dunders = set(), set()
+        for n in ast.walk(module_node):
+            if isinstance(n, ast.Import) or (isinstance(n, ast.ImportFrom)
+                                             and n.module != "typing"):
+                return frozenset()
+            bound.update(cls._names_bound_by(n))
+            if isinstance(n, ast.ClassDef):
+                dunders.update(m.name for m in n.body if isinstance(m, ast.FunctionDef))
+        return frozenset(name for name, dunder in cls._BUILTIN_KEY_DUNDERS.items()
+                         if name not in bound and dunder not in dunders)
+
+    @classmethod
+    def _scan_closed_lambda_bindings(cls, module_node):
+        """Names the module binds exactly once, to a one-parameter lambda whose
+        body reads nothing but that parameter: inlining such a body wherever the
+        name is used cannot capture a different variable."""
+        counts, lambdas = {}, {}
+        for n in ast.walk(module_node):
+            for name in cls._names_bound_by(n):
+                counts[name] = counts.get(name, 0) + 1
+            if (isinstance(n, ast.Assign) and len(n.targets) == 1
+                    and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Lambda)
+                    and cls._inlinable_key_lambda(n.value)):
+                param = n.value.args.args[0].arg
+                if all(m.id == param for m in ast.walk(n.value.body) if isinstance(m, ast.Name)):
+                    lambdas[n.targets[0].id] = n.value
+        return {name: lam for name, lam in lambdas.items() if counts.get(name) == 1}
+
+    def _resolve_lambda_key_name(self, key_kw):
+        """``key=k`` for a name _scan_closed_lambda_bindings recorded, as the
+        lambda itself: called through the name, the scan's call resolves ``k``
+        as a function symbol and aborts conversion."""
+        if not isinstance(key_kw.value, ast.Name):
+            return key_kw
+        lam = self._closed_lambda_bindings.get(key_kw.value.id)
+        if lam is None:
+            return key_kw
+        return ast.keyword(arg=key_kw.arg,
+                           value=ast.copy_location(copy.deepcopy(lam), key_kw.value))
+
+    @staticmethod
+    def _binds_key(key_value):
+        """Whether a scan binds its key lambda to a name before applying it."""
+        return isinstance(key_value,
+                          ast.Lambda) and not GeneratorMixin._inlinable_key_lambda(key_value)
+
+    @staticmethod
+    def _inline_key_lambda(key_value, arg_expr):
+        """The body of @p key_value with its parameter replaced by @p arg_expr."""
+        param = key_value.args.args[0].arg
+
+        class _Substitute(ast.NodeTransformer):
+
+            def visit_Name(self, node):
+                if node.id == param and isinstance(node.ctx, ast.Load):
+                    return ast.copy_location(copy.deepcopy(arg_expr), node)
+                return node
+
+        return _Substitute().visit(copy.deepcopy(key_value.body))
+
+    @staticmethod
+    def _single_key_keyword(call_node, allowed=()):
+        """The call's one ``key=`` keyword, None when it has none or a keyword
+        outside ``key`` and ``allowed``."""
+        key_kw = None
+        for kw in call_node.keywords:
+            if kw.arg == "key" and key_kw is None:
+                key_kw = kw
+            elif kw.arg not in allowed:
+                return None
+        return key_kw
+
+    @staticmethod
+    def _keyword_value(call_node, name):
+        return next((kw.value for kw in call_node.keywords if kw.arg == name), None)
+
+    @staticmethod
+    def _sorted_reverse(call_node):
+        """The ``reverse=`` value of a ``sorted`` call, ``False`` when absent."""
+        for kw in call_node.keywords:
+            if kw.arg == "reverse":
+                return kw.value
+        return ast.Constant(value=False)
+
+    @staticmethod
+    def _is_bool_constant(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, bool)
+
+    @staticmethod
+    def _literal_contains_tuple(literal):
+        return any(isinstance(elt, ast.Tuple) for elt in literal.elts)
+
+    def _const_scalar_list_literal(self, literal):
+        return all(self._const_scalar_value(elt) is not None for elt in literal.elts)
+
+    def _sorted_scan_key_supported(self, key_value, literal):
+        if isinstance(key_value, ast.Attribute):
+            return False
+        if literal is not None and self._literal_contains_tuple(literal):
+            return False
+        return True
+
+    def _scan_key_argument(self, call_node, func_names):
+        """Return the ``key=`` keyword a scan lowering should apply, else None.
+
+        Rejects anything the scans cannot lower: a call that is not
+        ``<name>(iterable, key=...)``, a second keyword, a multi-parameter
+        lambda, and a key that is not a lambda, a plain name or a bound method
+        (see _lower_min_max_key_scan for why). An all-constant list
+        literal is rejected too: the constant fold above owns that case and
+        declined only because the key values are mutually incomparable, which
+        the regular dispatch reports as a mixed-element-type error -- scanning
+        instead would bury that behind a vaguer one.
+        """
+        if not (isinstance(call_node, ast.Call) and isinstance(call_node.func, ast.Name)
+                and call_node.func.id in func_names and len(call_node.args) == 1):
+            return None
+
+        key_kw = self._single_key_keyword(call_node, ("reverse", ) if "sorted" in func_names else
+                                          ("default", ))
+        if key_kw is None:
+            return None
+        key_kw = self._resolve_lambda_key_name(key_kw)
+
+        if not self._is_scannable_key(key_kw.value):
+            return None
+
+        literal = self._resolve_list_literal_iterable(call_node.args[0])
+        if call_node.func.id == "sorted" and not self._sorted_scan_key_supported(
+                key_kw.value, literal):
+            return None
+        # The constant fold owns a non-empty constant literal unless reverse=
+        # is only known at run time.
+        if (literal is not None and literal.elts and self._const_scalar_list_literal(literal)
+                and self._is_bool_constant(self._sorted_reverse(call_node))):
+            return None
+        return key_kw
+
+    def _key_indexes_element(self, key_value):
+        """True when applying ``key_value`` indexes the element it is given.
+
+        A key bound by assignment rather than by a def reads as not indexing,
+        so such a call is still lowered to a scan.
+        """
+        if isinstance(key_value, ast.Lambda):
+            return self.indexes_name(key_value.body, key_value.args.args[0].arg)
+        return isinstance(key_value, ast.Name) and key_value.id in self._param_subscripting_funcs
+
+    def _is_scan_supported(self, iterable_expr, key_value):
+        """True when a sort scan lowers to operations the frontend models.
+
+        The scan copies the iterable with a full slice and applies the key to
+        each element, and two shapes exceed what the frontend models: copying a
+        dict view does not terminate at the default unwind, and an element the
+        key indexes raises a spurious IndexError. A key reading a dict entry
+        by a string constant is scanned. Declining leaves
+        reject_unfoldable_key to report the unsupported key, which beats a hang
+        or a wrong verdict.
+        """
+        if (isinstance(iterable_expr, ast.Call) and isinstance(iterable_expr.func, ast.Attribute)
+                and iterable_expr.func.attr in ("keys", "values", "items")):
+            return False
+        return not self._key_indexes_element(key_value)
+
+    def _lower_sorted_key_iterable(self, call_node):
+        """Lower a key'd ``sorted()`` standing where an iterable is expected.
+
+        Applies the same order as the expression rewriter -- constant fold
+        first, scan for what it could not fold -- on behalf of the loop
+        lowering, which builds its iterable assignment after that rewriter has
+        already run.
+        """
+        for lower in (self._lower_sorted_with_key_call, self._lower_sorted_key_scan):
+            lowered = lower(call_node)
+            if lowered is not None:
+                return lowered
+        return None
+
+    def _lower_sorted_key_scan(self, call_node):
+        """Lower ``sorted(iterable, key=f)`` to an explicit insertion sort.
+
+        Only reached once ``_lower_sorted_with_key_call`` has declined, i.e. the
+        iterable or the key is not constant-foldable. The runtime sort model
+        takes no key parameter, so without this the key is dropped and the call
+        answers by natural order. Returns ``(prefix_statements, expr)``, or None
+        when the shape does not apply.
+
+        Insertion sort with a strict ``>`` is stable, as CPython's sort is. The
+        key is applied once per element, in order, into a parallel list the sort
+        moves with the elements: CPython calls it exactly that way, and an impure
+        key re-applied in the shift loop was observable. A builtin key whose call
+        has no side effect is re-applied instead, since the second list costs the
+        solver several times the sort itself (humaneval_149). The working list is
+        copied with a full slice rather than ``list(iterable)``, which aliases
+        its argument -- sorting through the alias would mutate the caller's
+        list, and ``sorted`` must not.
+        """
+        key_kw = self._scan_key_argument(call_node, ("sorted", ))
+        if key_kw is None or not self._is_scan_supported(call_node.args[0], key_kw.value):
+            return None
+
+        n = self.minmax_key_counter
+        self.minmax_key_counter += 1
+        key_fn = f"ESBMC_srckey_{n}"
+        out = f"ESBMC_srt_{n}"
+        i = f"ESBMC_srti_{n}"
+        j = f"ESBMC_srtj_{n}"
+        cur = f"ESBMC_srtc_{n}"
+        cur_key = f"ESBMC_srtck_{n}"
+        keys = f"ESBMC_srtk_{n}"
+        rev = f"ESBMC_srtr_{n}"
+
+        def num(value):
+            return ast.Constant(value=value)
+
+        def add(left, right):
+            return ast.BinOp(left=left, op=ast.Add(), right=right)
+
+        def sub(left, right):
+            return ast.BinOp(left=left, op=ast.Sub(), right=right)
+
+        def at(index_expr, ctx=None, name=out):
+            return ast.Subscript(value=load(name), slice=index_expr, ctx=ctx or ast.Load())
+
+        bind_key = self._binds_key(key_kw.value)
+
+        def call_key(arg_expr):
+            return self._scan_key_call(key_kw.value, key_fn if bind_key else None, arg_expr)
+
+        def length(name):
+            return ast.Call(func=ast.Name(id="len", ctx=ast.Load()), args=[load(name)], keywords=[])
+
+        once = not (isinstance(key_kw.value, ast.Name)
+                    and key_kw.value.id in self._unobservable_builtin_keys)
+
+        def key_at(index_expr):
+            return at(index_expr, name=keys) if once else call_key(at(index_expr))
+
+        def move(dst_index, src_value, name):
+            return ast.Assign(targets=[at(dst_index, ast.Store(), name)], value=src_value)
+
+        def move_key(dst_index, src_value):
+            return [move(dst_index, src_value, keys)] if once else []
+
+        fill_keys = ast.While(
+            test=ast.Compare(left=load(i), ops=[ast.Lt()], comparators=[length(out)]),
+            body=[
+                ast.Expr(value=ast.Call(func=ast.Attribute(
+                    value=load(keys), attr="append", ctx=ast.Load()),
+                                        args=[call_key(at(load(i)))],
+                                        keywords=[])),
+                store(i, add(load(i), num(1))),
+            ],
+            orelse=[],
+        )
+
+        # reverse=True sorts as if each comparison were reversed, so equal
+        # keys keep their order there too.
+        reverse = self._sorted_reverse(call_node)
+
+        def out_of_order(op):
+            return ast.Compare(left=key_at(load(j)), ops=[op], comparators=[load(cur_key)])
+
+        if self._is_bool_constant(reverse):
+            shifts = out_of_order(ast.Lt() if reverse.value else ast.Gt())
+        else:
+            shifts = ast.IfExp(test=load(rev),
+                               body=out_of_order(ast.Lt()),
+                               orelse=out_of_order(ast.Gt()))
+        shift = ast.While(
+            test=ast.BoolOp(op=ast.And(),
+                            values=[
+                                ast.Compare(left=load(j), ops=[ast.GtE()], comparators=[num(0)]),
+                                shifts,
+                            ]),
+            body=[
+                move(add(load(j), num(1)), at(load(j)), out),
+                *move_key(add(load(j), num(1)), at(load(j), name=keys)),
+                store(j, sub(load(j), num(1))),
+            ],
+            orelse=[],
+        )
+
+        outer = ast.While(
+            test=ast.Compare(left=load(i), ops=[ast.Lt()], comparators=[length(out)]),
+            body=[
+                store(cur, at(load(i))),
+                store(cur_key,
+                      at(load(i), name=keys) if once else call_key(load(cur))),
+                store(j, sub(load(i), num(1))),
+                shift,
+                move(add(load(j), num(1)), load(cur), out),
+                *move_key(add(load(j), num(1)), load(cur_key)),
+                store(i, add(load(i), num(1))),
+            ],
+            orelse=[],
+        )
+
+        # A full slice copies; list(iterable) aliases (see the docstring). The
+        # iterable is sliced in place rather than bound to a temporary first:
+        # a dict view carries its element types on the member expression, and
+        # binding it to a name loses them before the slice can copy them.
+        whole_slice = ast.Subscript(
+            value=copy.deepcopy(call_node.args[0]),
+            slice=ast.Slice(lower=None, upper=None, step=None),
+            ctx=ast.Load(),
+        )
+
+        prefix = []
+        if bind_key:
+            prefix.append(store(key_fn, copy.deepcopy(key_kw.value)))
+        prefix.append(store(out, whole_slice))
+        if not self._is_bool_constant(reverse):
+            # Evaluated once, before the key runs, as CPython evaluates the
+            # call's arguments.
+            prefix.append(store(rev, copy.deepcopy(reverse)))
+        if once:
+            prefix += [store(keys, ast.List(elts=[], ctx=ast.Load())), store(i, num(0)), fill_keys]
+        prefix += [store(i, num(1)), outer]
+
+        result = load(out)
+        for node in prefix + [result]:
+            self.ensure_all_locations(node, call_node)
+            ast.fix_missing_locations(node)
+        return prefix, result
+
+    def _lower_min_max_key_scan(self, call_node):
+        """Lower ``min``/``max(iterable, key=f)`` to an explicit linear scan.
+
+        Only reached once ``_lower_min_max_with_key_call`` has declined, i.e. the
+        iterable or the key is not constant-foldable. The runtime model takes no
+        key parameter, so without this the key is dropped and the call answers by
+        natural order. Returns ``(prefix_statements, expr)``, or None when the
+        shape does not apply.
+
+        Ties keep the first occurrence, matching CPython. An empty iterable
+        raises IndexError here where CPython raises ValueError.
+        """
+        # A lambda _binds_key declines to inline is bound to a name first (an
+        # inline lambda argument is not resolved as a callee); a plain name is
+        # called directly, since a function alias assignment does not produce a
+        # callable symbol.
+        key_kw = self._scan_key_argument(call_node, ("min", "max"))
+        if key_kw is None:
+            return None
+
+        n = self.minmax_key_counter
+        self.minmax_key_counter += 1
+        seq = f"ESBMC_mmseq_{n}"
+        key_fn = f"ESBMC_mmkey_{n}"
+        best = f"ESBMC_mmbest_{n}"
+        best_key = f"ESBMC_mmbestk_{n}"
+        idx = f"ESBMC_mmi_{n}"
+        cur = f"ESBMC_mmcur_{n}"
+        cur_key = f"ESBMC_mmcurk_{n}"
+        default_name = f"ESBMC_mmdef_{n}"
+
+        bind_key = self._binds_key(key_kw.value)
+
+        def call_key(arg_name):
+            return self._scan_key_call(key_kw.value, key_fn if bind_key else None, load(arg_name))
+
+        def at(index_expr):
+            return ast.Subscript(value=load(seq), slice=index_expr, ctx=ast.Load())
+
+        # max keeps a strictly greater key, min a strictly smaller one, so the
+        # first occurrence wins a tie either way.
+        better = ast.Gt() if call_node.func.id == "max" else ast.Lt()
+
+        loop_body = [
+            store(cur, at(load(idx))),
+            store(cur_key, call_key(cur)),
+            ast.If(
+                test=ast.Compare(left=load(cur_key), ops=[better], comparators=[load(best_key)]),
+                body=[store(best, load(cur)),
+                      store(best_key, load(cur_key))],
+                orelse=[],
+            ),
+            store(idx, ast.BinOp(left=load(idx), op=ast.Add(), right=ast.Constant(value=1))),
+        ]
+
+        prefix = [store(seq, copy.deepcopy(call_node.args[0]))]
+        if bind_key:
+            prefix.append(store(key_fn, copy.deepcopy(key_kw.value)))
+        default = self._keyword_value(call_node, "default")
+        if default is not None:
+            # Evaluated with the other arguments, before the key runs.
+            prefix.append(store(default_name, copy.deepcopy(default)))
+        scan = [
+            store(best, at(ast.Constant(value=0))),
+            store(best_key, call_key(best)),
+            store(idx, ast.Constant(value=1)),
+            ast.While(
+                test=ast.Compare(
+                    left=load(idx),
+                    ops=[ast.Lt()],
+                    comparators=[
+                        ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                                 args=[load(seq)],
+                                 keywords=[])
+                    ],
+                ),
+                body=loop_body,
+                orelse=[],
+            ),
+        ]
+        if default is None:
+            prefix += scan
+        else:
+            empty = ast.Compare(left=ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                                              args=[load(seq)],
+                                              keywords=[]),
+                                ops=[ast.Eq()],
+                                comparators=[ast.Constant(value=0)])
+            prefix.append(ast.If(test=empty, body=[store(best, load(default_name))], orelse=scan))
+
+        result = load(best)
+        for node in prefix + [result]:
+            self.ensure_all_locations(node, call_node)
+            ast.fix_missing_locations(node)
+        return prefix, result
+
     def _eval_const_key_values(self, key_node, elts):
         """Return the list of constant key values for `key=` applied to each
         element, or None when the key form or elements are not constant-
@@ -1046,6 +2031,9 @@ class GeneratorMixin:
             if len(key_node.args.args) != 1:
                 return None
             return self._eval_key_body(key_node.body, key_node.args.args[0].arg, element)
+        if isinstance(key_node, ast.Name) and key_node.id in self._single_return_funcs:
+            param, body = self._single_return_funcs[key_node.id]
+            return self._eval_key_body(body, param, element)
         # Matched by name: assumes abs/len are the builtins (ESBMC does not model
         # user code shadowing them, consistent with the rest of the frontend).
         if isinstance(key_node, ast.Name) and key_node.id in ("abs", "len"):
@@ -1085,7 +2073,19 @@ class GeneratorMixin:
                 and node.func.id in ("abs", "len") and len(node.args) == 1 and not node.keywords):
             return self._apply_builtin(node.func.id,
                                        self._eval_key_body(node.args[0], param, element))
-        return None
+        return self._const_dict_entry(node, param, element)
+
+    def _const_dict_entry(self, node, param, element):
+        """Constant value of ``param["k"]`` over a dict literal of constants, else None."""
+        if not (isinstance(element, ast.Dict) and isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name) and node.value.id == param
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+            return None
+        keys = [None if k is None else self._const_scalar_value(k) for k in element.keys]
+        values = [self._const_element_value(v) for v in element.values]
+        if None in keys or None in values or node.slice.value not in keys:
+            return None
+        return dict(zip(keys, values))[node.slice.value]
 
     @staticmethod
     def _param_subscript_index(node, param):
@@ -1543,19 +2543,23 @@ class GeneratorMixin:
             gen_var, func_name = info
             if func_name in self.early_return_generator_funcs:
                 continue
-            if gen_var in self.generator_emitted_init:
+            if gen_var in self.generator_emitted_init or gen_var in self._gen_dynamic:
                 continue
             body_stmts = self.generator_func_defs.get(func_name)
             if body_stmts is None:
                 continue
             outer_init, _ = self._collect_yields(body_stmts)
-            for s in outer_init:
-                s_copy = copy.deepcopy(s)
-                self.ensure_all_locations(s_copy, template_node)
-                ast.fix_missing_locations(s_copy)
-                pre_stmts.append(s_copy)
-            self.generator_emitted_init.add(gen_var)
+            for s in self._generator_setup(gen_var, outer_init):
+                self.ensure_all_locations(s, template_node)
+                ast.fix_missing_locations(s)
+                pre_stmts.append(s)
         return pre_stmts
+
+    def _generator_setup(self, gen_var, outer_init):
+        """Copies of the parameter bindings and setup that run before the first
+        yield of `gen_var`, marked as emitted."""
+        self.generator_emitted_init.add(gen_var)
+        return [copy.deepcopy(s) for s in self._gen_param_bindings.get(gen_var, []) + outer_init]
 
     def _get_dict_expr_from_items_call(self, call_node):
         """If call_node is d.items() on a known dict, return the dict expression. Else None."""
@@ -1939,23 +2943,20 @@ class GeneratorMixin:
             )
         ]
 
+        # A whole row is compared, so a row that is a list or of another
+        # length is not equal to the tuple.
         for row_idx, tuple_node in enumerate(tuple_rows):
-            for col_idx, value_node in enumerate(tuple_node.elts):
-                lhs = ast.Subscript(
-                    value=ast.Subscript(
-                        value=ast.Name(id=left_side.id, ctx=ast.Load()),
-                        slice=ast.Constant(value=row_idx),
-                        ctx=ast.Load(),
-                    ),
-                    slice=ast.Constant(value=col_idx),
-                    ctx=ast.Load(),
-                )
-                checks.append(
-                    ast.Compare(
-                        left=lhs,
-                        ops=[ast.Eq()],
-                        comparators=[copy.deepcopy(value_node)],
-                    ))
+            lhs = ast.Subscript(
+                value=ast.Name(id=left_side.id, ctx=ast.Load()),
+                slice=ast.Constant(value=row_idx),
+                ctx=ast.Load(),
+            )
+            checks.append(
+                ast.Compare(
+                    left=lhs,
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(tuple_node)],
+                ))
 
         # An empty literal (``x == []``) yields a single ``len(x) == 0`` check.
         # A one-value ``BoolOp(And)`` is degenerate AST that lowers to a

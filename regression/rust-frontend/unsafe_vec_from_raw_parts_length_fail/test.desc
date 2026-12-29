@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+^  .*Vec::from_raw_parts_in requires that length <= capacity.*$

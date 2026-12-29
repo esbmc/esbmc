@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_race_heap_field_create
+regression/esbmc-unix/partial_order_race_heap_field_create_fail
+regression/esbmc-unix/partial_order_race_heap_field_pointer
+regression/esbmc-unix/partial_order_race_heap_field_pointer_fail

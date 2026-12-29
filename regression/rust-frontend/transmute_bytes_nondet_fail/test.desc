@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: b\[0\] == b\[1\]
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--deadlock-check --check-vacuity
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*Vacuous discharge)[\s\S]*\Z

@@ -1,8 +1,10 @@
 #pragma once
 
-#include <util/expr.h>
-#include <util/type.h>
-#include <util/symbol.h>
+#include <util/irep/expr.h>
+#include <util/irep/type.h>
+#include <util/irep/std_types.h>
+#include <util/symtab/symbol.h>
+#include <irep2/irep2.h>
 #include <vector>
 
 // Shared IREP2 expression-construction helpers for the Python frontend (V.3).
@@ -16,15 +18,40 @@
 // Two migrate_type round-trip hazards are guarded uniformly:
 //   * a dynamically-sized array type (non-constant size) throws get_width
 //     downstream, so the relevant helpers fall back to the legacy constructor;
-//   * type attributes such as #cpp_type are dropped by migrate_type, so the
-//     member/index/typecast/dereference helpers restore the exact result type
+//   * some type attributes are dropped by migrate_type (#cpp_type itself is
+//     carried since §10), so the member/index/typecast/dereference helpers
+//     restore the exact result type
 //     (result.type() = t) -- load-bearing e.g. to keep a 1-char string element
 //     distinct from an 8-bit int.
 namespace python_expr
 {
+// A nil type migrates as the empty type, which fails every scalar test.
+type2tc scalar_probe_type(const typet &t);
+
+/// Whether @p t is `void *`, the type of a value whose Python type is lost.
+bool is_void_pointer(const type2tc &t);
+bool is_void_pointer(const typet &t);
+
+// Value of the integer constant `c`, decoded by the signedness of its IREP2
+// type. A nil type decodes unsigned.
+BigInt constant_int_value(const exprt &c);
+
 // True iff `t` is, or transitively points to/contains, an array whose size is
 // nil or non-constant (a dyn-sized array that does not survive migrate_type).
 bool contains_dyn_array(const typet &t);
+
+// Store `t` as `sym`'s type IREP2-side, or legacy when `t` holds a
+// dyn-sized array (docs/roadmap/scope-python-irep2.md §10.4).
+void set_symbol_type(symbolt &sym, const typet &t);
+
+// Store a function type, or a pointer to one, IREP2-side only when the seam
+// round-trips it up to an argument's plain `identifier` and `#location`
+// (docs/roadmap/scope-python-irep2.md §11.4).
+void set_function_type(symbolt &sym, const typet &t);
+
+// Store `t` as `sym`'s type IREP2-side unless migrate_type would lose it: a
+// nil type or a dyn-sized array (docs/roadmap/scope-python-irep2.md §10.4).
+void set_symbol_type_if_carried(symbolt &sym, const typet &t);
 
 // Symbol reference `sym`.
 exprt build_symbol(const symbolt &sym);
@@ -32,8 +59,21 @@ exprt build_symbol(const symbolt &sym);
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
 
+// build_typecast without its dyn-array fallback and type restore: only for a
+// target type that survives migrate_type unchanged.
+exprt build_plain_typecast(const exprt &from, const typet &t);
+
+// `value` as type `type`: unchanged when it already has that type.
+exprt cast_to(const exprt &value, const typet &type);
+
 // Address-of an lvalue `obj` (symbol/member/index source).
 exprt build_address_of(const exprt &obj);
+
+// A function name used as a value decays to a function pointer, as it already
+// does in call-argument position. Storing the code symbol itself aborts
+// conversion with "got invalid code for function" (#6640). Non-function
+// expressions are returned unchanged.
+exprt decay_function_to_pointer(const exprt &value);
 
 // Dereference `ptr` to a value of type `t`.
 exprt build_dereference(const exprt &ptr, const typet &t);
@@ -62,7 +102,8 @@ exprt build_not(const exprt &op);
 // `a < b` over same-width operands (lessthan2t asserts width consistency).
 exprt build_less_than(const exprt &a, const exprt &b);
 
-// `a <= b` over same-width operands (lessthanequal2t asserts width consistency).
+// `a <= b` over same-width operands (lessthanequal2t asserts width
+// consistency).
 exprt build_less_equal(const exprt &a, const exprt &b);
 
 // `a > b` over same-width operands (greaterthan2t asserts width consistency).
@@ -96,6 +137,9 @@ exprt build_sub(const exprt &a, const exprt &b, const typet &t);
 
 // `a % b : t` over same-width operands (modulus2t asserts width consistency).
 exprt build_mod(const exprt &a, const exprt &b, const typet &t);
+
+// `a * b : t` over same-width operands (mul2t asserts width consistency).
+exprt build_mul(const exprt &a, const exprt &b, const typet &t);
 
 // Equality `a == b` over same-typed operands. migrate lowers a legacy
 // "=" node to equality2tc(migrate(a), migrate(b)), so this is the

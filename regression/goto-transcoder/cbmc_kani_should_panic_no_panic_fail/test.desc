@@ -1,0 +1,6 @@
+CORE
+cbmc_kani_should_panic_no_panic_fail.goto
+--binary --function _RNvCs2jLp5MifuFo_8no_panic7harness --ignore-property-class reachability_check --ignore-property-class cover --should-panic
+^  UNREACHABLE    \[harness.panic.1\] .*never$
+^should_panic: no panic is reachable$
+^VERIFICATION FAILED$

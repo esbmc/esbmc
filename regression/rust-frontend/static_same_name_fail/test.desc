@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: SEEN.load\(Ordering::Relaxed\) == n$
+^VERIFICATION FAILED$

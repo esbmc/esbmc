@@ -1,0 +1,5 @@
+CORE
+main.c
+--function f --enforce-contract f --replace-call-with-contract g --multi-property
+^VERIFICATION FAILED$
+^.*contract requires.*$

@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^VERIFICATION FAILED$
+^\s*FAILED.*line\s+6\s+assertion \(signed long int\)return_value\$___ESBMC_list_size\$\d+ == 2$

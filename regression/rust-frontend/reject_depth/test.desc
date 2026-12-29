@@ -1,0 +1,5 @@
+CORE
+main.rs
+--depth 10
+Rust does not support --depth or --function
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

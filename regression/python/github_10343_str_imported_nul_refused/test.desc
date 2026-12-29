@@ -1,0 +1,4 @@
+CORE
+main.py
+
+comparing a dynamically-typed variable against this literal type is not yet supported

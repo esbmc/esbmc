@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: v\[0\] == \(x, y\)
+^VERIFICATION FAILED$

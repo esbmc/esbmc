@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function .*
+  copy of a misaligned pointer
+^VERIFICATION FAILED$

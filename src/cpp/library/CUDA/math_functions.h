@@ -7,13 +7,13 @@
 #define NEPERIANO 2.718281828
 #define PREC 1e-16
 
-//Module Single Precision Mathematical Functions
+// Module Single Precision Mathematical Functions
 
 __device__ float exp10f(float x);
 
 __device__ float powf_gpu(
   float x,
-  float y); //powf_gpu para não confundir com pow definida por c++ em math.h
+  float y); // powf_gpu para não confundir com pow definida por c++ em math.h
 
 float __exp10f(float x);
 
@@ -36,20 +36,17 @@ float __exp10f(float x)
 
 float __powf_gpu(float x, float y)
 {
-  int result = 1;
+  // Multiply small integral exponents out: the pow model is costly to solve.
+  // powf has no model.
+  double n = __builtin_fabs(y);
+  if (!(n <= 32) || n != (int)n)
+    return __builtin_pow(x, y);
 
-  if (y == 0)
-    return result;
+  double result = 1;
+  for (int i = 0; i < n; ++i)
+    result *= x;
 
-  if (y < 0)
-    return 1 / __powf_gpu(x, -y);
-  else
-  {
-    for (int i = 0; i < y; ++i)
-      result *= x;
-
-    return result;
-  }
+  return y < 0 ? 1 / result : result;
 }
 
 int __mul24(int x, int y);

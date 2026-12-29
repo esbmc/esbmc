@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust raw pointer cast of a type whose layout differs from Rust's
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

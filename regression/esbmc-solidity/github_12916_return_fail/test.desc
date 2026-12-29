@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 4 --no-unwinding-assertions
+^  FAILED .*assertion s\.v == 0$
+^VERIFICATION FAILED$

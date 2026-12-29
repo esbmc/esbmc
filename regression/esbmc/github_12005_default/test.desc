@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^WARNING: no body for function set, so its writes to memory are not modelled$
+^VERIFICATION SUCCESSFUL$

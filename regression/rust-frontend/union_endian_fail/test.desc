@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: w.bytes\[3\] as u32 == v & 0xff
+^VERIFICATION FAILED$

@@ -14,9 +14,10 @@
        it++)
 
 #include <goto-programs/goto_program.h>
-#include <util/std_types.h>
-#include <util/options.h>
-#include <util/exception_specification.h>
+#include <goto-programs/property_verdict.h>
+#include <util/irep/std_types.h>
+#include <util/config/options.h>
+#include <util/lang/exception_specification.h>
 
 class goto_functiont
 {
@@ -80,6 +81,30 @@ public:
   static std::mutex reached_claims_mutex;
   static std::mutex reached_mul_claims_mutex;
 
+  // Loops whose unwind bound was reached while unwinding assertions were
+  // disabled (--no-unwinding-assertions, implied by --unwind in coverage
+  // mode and by the k-induction base/inductive phases). In that
+  // configuration symex does NOT report the truncation: it silently
+  // ASSUMEs the loop is finished, so every path that needed one more
+  // iteration is cut away and everything downstream becomes unreachable.
+  // Recorded here so coverage reporting can say so instead of printing
+  // "0%" next to "VERIFICATION SUCCESSFUL" with no explanation.
+  // Entry format: "loop <n> at <location>".
+  static std::set<std::string> truncated_loops;
+  static std::mutex truncated_loops_mutex;
+  // One verdict per property for the current run, shared between symbolic
+  // execution (which discharges trivially true claims) and bmct (which solves
+  // the rest). Static for the same reason reached_claims is: goto_symext holds
+  // goto_functionst by const reference. Cleared at the start of each run.
+  static property_verdict_tablet property_verdicts;
+  // The answers of the checks --report-property-class keeps out of the
+  // verdict, filled the same two ways.
+  static property_verdict_tablet reported_verdicts;
+  // The assertions --claim removed from the program, keyed as a verdict is.
+  // The report numbers a property among all of them, so a selected claim keeps
+  // the id it has in a full run.
+  static std::map<std::string, property_resultt> unselected_claims;
+
   // Serialises clear_verified_claims_in_goto across parallel multi-property
   // claims, which may concurrently make_skip() the same assert instruction.
   // One shared lock replaces what used to be a per-instruction std::mutex
@@ -117,5 +142,12 @@ public:
 };
 
 void get_local_identifiers(const goto_functiont &, std::set<irep_idt> &dest);
+
+bool spawns_threads(const goto_functionst &goto_functions);
+
+/// The functions the entry point may reach, calls through function pointers
+/// included: every function named in a reachable body.
+std::unordered_set<irep_idt, irep_id_hash>
+reachable_functions(const goto_functionst &goto_functions);
 
 #endif

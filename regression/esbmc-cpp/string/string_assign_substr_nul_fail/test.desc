@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 12
+^  assertion a\[2\] != .c.$
+^VERIFICATION FAILED$

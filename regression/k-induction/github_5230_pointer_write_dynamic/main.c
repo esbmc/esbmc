@@ -1,11 +1,7 @@
-// Issue #5230 (k-induction Phase 2) soundness gate: a loop writes an array
-// element through a pointer to a *heap* object (`dest = malloc(...)`). The
-// value-set fixpoint resolves the written pointer `dest` to a dynamic
-// (heap) object, which has no nameable symbol to havoc. Phase 2 must NOT
-// resolve it — doing so would be the unsound generalisation that #5027
-// documents — so it abstains and falls back to Phase 1: the pointer-write
-// warning is emitted and the inductive step is disabled. This safe program
-// is then proven by the forward condition.
+// Issue #5230: a loop writes elements of a heap object through dest, which
+// keeps one value. The inductive step havocs the object dest points to whole
+// (#9788) and proves the program; naming the heap object as a symbol instead
+// would be the unsound generalisation #5027 documents.
 #include <stdlib.h>
 extern unsigned char nondet_uchar(void);
 

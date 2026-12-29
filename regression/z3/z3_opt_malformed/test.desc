@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --z3-opt relevancy
+^ERROR: --z3-opt expects name=value, got "relevancy"$

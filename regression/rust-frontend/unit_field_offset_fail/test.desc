@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: s\.b == 2
+^VERIFICATION FAILED$

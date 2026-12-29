@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-pointer-check --k-induction --max-k-step 5
+^VERIFICATION SUCCESSFUL$
+^Solution found by the inductive step

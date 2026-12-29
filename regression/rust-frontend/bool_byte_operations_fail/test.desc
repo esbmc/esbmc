@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 40 function .*$
+^  assertion failed: x \+ 2 \* y != 2$
+^VERIFICATION FAILED$

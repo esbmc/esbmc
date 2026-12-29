@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract f
+^  FAILED .*assigns compliance: c:@s1\.a not in assigns clause$
+^VERIFICATION FAILED$

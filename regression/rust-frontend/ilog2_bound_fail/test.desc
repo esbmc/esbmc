@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x\.ilog2\(\) < 31
+^VERIFICATION FAILED$

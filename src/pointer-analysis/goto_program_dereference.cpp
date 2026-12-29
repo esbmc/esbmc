@@ -1,9 +1,9 @@
 #include <pointer-analysis/goto_program_dereference.h>
-#include <util/base_type.h>
+#include <util/expr/base_type.h>
 #include <irep2/irep2.h>
-#include <util/migrate.h>
-#include <util/prefix.h>
-#include <util/std_code.h>
+#include <util/irep/migrate.h>
+#include <util/base/prefix.h>
+#include <util/irep/std_code.h>
 
 bool goto_program_dereferencet::has_failed_symbol(
   const expr2tc &expr,
@@ -11,8 +11,9 @@ bool goto_program_dereferencet::has_failed_symbol(
 {
   if (is_symbol2t(expr))
   {
-    if (has_prefix(
-          to_symbol2t(expr).thename.as_string(), "symex::invalid_object"))
+    if (
+      has_prefix(
+        to_symbol2t(expr).thename.as_string(), "symex::invalid_object"))
       return false;
 
     // Null and invalid name lookups will fail.
@@ -41,7 +42,8 @@ bool goto_program_dereferencet::has_failed_symbol(
 void goto_program_dereferencet::dereference_failure(
   const std::string &property,
   const std::string &msg,
-  const guard2tc &guard)
+  const guard2tc &guard,
+  const expr2tc &pointer [[maybe_unused]])
 {
   expr2tc guard_expr = guard.as_expr();
 
@@ -96,6 +98,13 @@ void goto_program_dereferencet::get_value_set(
   value_setst::valuest &dest)
 {
   value_sets.get_values(current_target, expr, dest);
+}
+
+void goto_program_dereferencet::points_to(
+  const expr2tc &expr,
+  value_setst::valuest &dest)
+{
+  get_value_set(expr, dest);
 }
 
 void goto_program_dereferencet::dereference_expr(
@@ -185,7 +194,10 @@ void goto_program_dereferencet::dereference_instruction(
       if (!options.get_bool_option("no-pointer-check"))
       {
         dereference_failure(
-          "function pointer dereference", "invalid pointer", guard);
+          "function pointer dereference",
+          "invalid pointer",
+          guard,
+          deref.value);
       }
     }
   }

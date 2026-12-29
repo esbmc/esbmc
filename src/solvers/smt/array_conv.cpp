@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <set>
 #include <solvers/smt/array_conv.h>
-#include <util/c_types.h>
+#include <util/lang/c_types.h>
 #include <utility>
 
 static inline bool array_indexes_are_same(
@@ -28,18 +28,47 @@ array_convt::array_convt(smt_solver_baset *_ctx)
 void array_convt::convert_array_assign(const array_ast *src, smt_astt sym)
 {
   // Implement array assignments by simply making the destination AST track the
-  // same array. No new variables need to be introduced, saving lots of searching
-  // hopefully. This works because we're working with an SSA program where the
-  // source array will never be modified.
+  // same array. No new variables need to be introduced, saving lots of
+  // searching hopefully. This works because we're working with an SSA program
+  // where the source array will never be modified.
 
   // Get a mutable reference to the destination
   array_ast *destination = const_cast<array_ast *>(array_downcast(sym));
   const array_ast *source = src;
 
+  // Copying would leave the elements already read from the destination
+  // unconstrained, as when --partial-order reads an array before the step
+  // that assigns it is converted (#10990).
+  if (destination->read)
+  {
+    ctx->assert_ast(source->eq(ctx, destination));
+    return;
+  }
+
+  // Copying into a pre-existing destination is only safe while the destination
+  // is current-level: array_fields would otherwise outlive the ASTs it names
+  // once pop_ctx runs, and base_array_id would index the containers
+  // pop_array_ctx resizes. That invariant is the one tuple assign relies on too
+  // (smt_tuple_node_ast.cpp), and it held across 2133 CORE push/pop tests.
+
   // And copy across it's valuation
   destination->array_fields = source->array_fields;
   destination->base_array_id = source->base_array_id;
   destination->array_update_num = source->array_update_num;
+}
+
+void array_convt::set_initial_reader(smt_astt array, initial_readert reader)
+{
+  initial_readers[array_downcast(array)->base_array_id] = std::move(reader);
+}
+
+std::vector<expr2tc> array_convt::joined_indexes(const array_ast *array)
+{
+  join_array_indexes();
+  std::vector<expr2tc> indexes;
+  for (const idx_record &r : array_indexes[array->base_array_id])
+    indexes.push_back(r.idx);
+  return indexes;
 }
 
 unsigned int array_convt::new_array_id()
@@ -90,10 +119,11 @@ smt_astt array_convt::mk_array_symbol(
   smt_sortt ms,
   smt_sortt subtype)
 {
-  assert(
-    subtype->id != SMT_SORT_ARRAY &&
-    "Can't create array of arrays with "
-    "array flattener. Should be flattened elsewhere");
+  if (subtype->id == SMT_SORT_ARRAY)
+  {
+    log_error("--array-flattener does not support arrays of vectors");
+    abort();
+  }
 
   // Create new AST storage
   array_ast *mast = new_ast(ms);
@@ -150,7 +180,9 @@ smt_astt array_convt::mk_select(
   {
     const constant_int2t &intref = to_constant_int2t(idx);
     unsigned int intval = intref.value.to_uint64();
-    if (intval > ma->array_fields.size())
+    /* array_fields is indexed 0..size()-1, so an index equal to size() is
+     * already out of range; `>` let it through to an out-of-bounds read. */
+    if (intval >= ma->array_fields.size())
       // Return a fresh value.
       return ctx->mk_fresh(ressort, "array_mk_select_badidx::");
 
@@ -195,7 +227,8 @@ smt_astt array_convt::mk_store(
   {
     const constant_int2t &intref = to_constant_int2t(idx);
     unsigned int intval = intref.value.to_uint64();
-    if (intval > ma->array_fields.size())
+    // Same off-by-one as mk_select, except the access below is a write.
+    if (intval >= ma->array_fields.size())
       return ma;
 
     // Otherwise,
@@ -221,6 +254,19 @@ smt_astt array_convt::mk_store(
   return mast;
 }
 
+void array_convt::record_index(unsigned int arrid, const expr2tc &idx)
+{
+  // A cross-id ITE or equality needs its arrays to share one index set, and
+  // join_array_indexes only runs at an ITE or before solving. Hand the index
+  // to every array already joined to this one, so that add_new_indexes never
+  // re-executes a joining ITE against a remote array lacking it.
+  idx_record r = {idx, ctx->ctx_level};
+  array_indexes[arrid].insert(r);
+  if (arrid < array_relations.size())
+    for (auto const &joined : array_relations[arrid])
+      array_indexes[joined.array_id].insert(r);
+}
+
 smt_astt array_convt::mk_unbounded_select(
   const array_ast *ma,
   const expr2tc &real_idx,
@@ -230,9 +276,7 @@ smt_astt array_convt::mk_unbounded_select(
   // gets constrained at the end of conversion to tie up with the correct
   // value.
 
-  // Record that we've accessed this index.
-  idx_record new_idx_rec = {real_idx, ctx->ctx_level};
-  array_indexes[ma->base_array_id].insert(new_idx_rec);
+  record_index(ma->base_array_id, real_idx);
 
   // Corner case: if the idx we're selecting is the last one updated, just
   // use that piece of AST. This simplifies things later.
@@ -256,7 +300,16 @@ smt_astt array_convt::mk_unbounded_select(
   {
     if (it->idx == real_idx)
     {
-      // Aha.
+      // Aha -- unless this is still the placeholder inserted below, meaning a
+      // re-entrant select: convert_ast() on the index has led back here before
+      // apply_new_selects() could fill the value in. That entry is what breaks
+      // the cycle, so we must not recurse to compute it. Hand out a free value
+      // and let apply_new_selects() bind it by equality, which it already does
+      // for an entry that arrives pre-filled. Returning the placeholder as-is
+      // handed NULL to callers that use the result immediately, such as
+      // finalize_pointer_chain() (esbmc/esbmc#595).
+      if (it->val == nullptr)
+        it->val = ctx->mk_fresh(ressort, "array_deferred_select::");
       return it->val;
     }
   }
@@ -290,9 +343,7 @@ smt_astt array_convt::mk_unbounded_store(
   // Store everything about this store, and suitably adjust all fields in the
   // array at the end of conversion so that they're all consistent.
 
-  // Record that we've accessed this index.
-  idx_record new_idx_rec = {idx, ctx->ctx_level};
-  array_indexes[ma->base_array_id].insert(new_idx_rec);
+  record_index(ma->base_array_id, idx);
 
   // More nuanced: allocate a new array representation.
   array_ast *newarr = new_ast(ressort);
@@ -366,7 +417,9 @@ smt_astt array_convt::unbounded_array_ite(
 
   array_ast *newarr = new_ast(thesort);
   newarr->base_array_id = new_arr_id;
-  newarr->array_update_num = array_updates[true_arr->base_array_id].size();
+  // The ite is recorded as an update of new_arr_id below, so it is numbered
+  // among that array's updates, not those of the true operand (#13493).
+  newarr->array_update_num = array_updates[new_arr_id].size();
 
   struct array_with w;
   w.converted = false;
@@ -382,8 +435,9 @@ smt_astt array_convt::unbounded_array_ite(
   // Add storage for the eventual collation of all these values
   array_valuation[new_arr_id].emplace_back();
 
-  add_new_indexes();
+  // add_new_indexes re-executes this ite, so the arrays must be joined first.
   join_array_indexes();
+  add_new_indexes();
   execute_new_updates();
   add_array_equalities();
 
@@ -439,20 +493,41 @@ array_convt::encode_array_equality(const array_ast *a1, const array_ast *a2)
   // Record an equality between two arrays at this point in time. To be
   // implemented at constraint time.
 
+  /* Both operands are resolved through array_valuation[id][update], so this
+   * pair is the identity of an array state, and only an unbounded array
+   * carries one -- a bounded one leaves both fields unset. */
+  assert(is_unbounded_array(a1->sort) && is_unbounded_array(a2->sort));
+
+  /* Same id and update level: the element-wise encoding would compare a
+   * valuation vector with itself, and that vector is empty when the array was
+   * never selected (#6794). */
+  if (
+    a1->base_array_id == a2->base_array_id &&
+    a1->array_update_num == a2->array_update_num)
+    return ctx->mk_smt_bool(true);
+
+  /* Indexes of either array keep arriving after this point, as a select
+   * converted later (#10990), so the element-wise equalities are bound at
+   * solving time. A fresh witness index makes a disequality select a
+   * differing element. */
   struct array_equality e;
   e.arr1_id = a1->base_array_id;
   e.arr2_id = a2->base_array_id;
   e.arr1_update_num = a1->array_update_num;
   e.arr2_update_num = a2->array_update_num;
+  e.result = ctx->mk_fresh(ctx->boolean_sort, "array_equality::");
+  e.bound_indexes = 0;
+  array_equalities.insert(std::make_pair(ctx->ctx_level, e));
 
-  e.result = NULL;
-
-  auto it = array_equalities.insert(std::make_pair(ctx->ctx_level, e));
-
-  add_new_indexes();
-  add_array_equalities();
-
-  return it->second.result;
+  const expr2tc witness = symbol2tc(
+    get_uint_type(a1->sort->get_domain_width()),
+    ctx->mk_fresh_name("array_equality_witness::"));
+  smt_sortt range = a1->sort->get_range_sort();
+  smt_astt differ =
+    ctx->mk_not(mk_unbounded_select(a1, witness, range)
+                  ->eq(ctx, mk_unbounded_select(a2, witness, range)));
+  ctx->assert_ast(ctx->mk_or(e.result, differ));
+  return e.result;
 }
 
 smt_astt
@@ -553,6 +628,8 @@ void array_convt::push_array_ctx()
   // Bind new selects into existing history in array valuations
   apply_new_selects();
 
+  add_array_equalities();
+
   // Record how many arrays we had when this push occurred.
   num_arrays_history.push_back(array_valuation.size());
 }
@@ -586,6 +663,8 @@ void array_convt::pop_array_ctx()
   array_equalities.erase(target_ctx); // Erase everything with that idx
   auto &ctx_idx = array_of_vals.get<1>();
   ctx_idx.erase(target_ctx); // Similar
+  initial_readers.erase(
+    initial_readers.lower_bound(num_arrays), initial_readers.end());
 
   // Now go through each storage Thing erasing any operations, indexes, or
   // whatever that were added in the old context level.
@@ -618,6 +697,11 @@ void array_convt::pop_array_ctx()
     auto &ctx_level_idx = relation.get<1>();
     ctx_level_idx.erase(target_ctx);
   }
+
+  // The solver dropped the equalities bound at the popped level.
+  for (auto &[level, e] : array_equalities)
+    e.bound_indexes =
+      std::min<unsigned int>(e.bound_indexes, array_indexes[e.arr1_id].size());
 
   // And now, in an intensely expensive operation, resize all the array value
   // vectors if they've had a change in number of indexes.
@@ -843,10 +927,23 @@ void array_convt::add_new_indexes()
       array_of_vals.get<0>();
     auto it = array_num_idx.find(arrid);
 
+    auto reader = initial_readers.find(arrid);
+
     if (it != array_num_idx.end())
     {
       collate_array_values(
         array_values[0], arrid, 0, subtype, start_pos[arrid], it->value);
+    }
+    else if (reader != initial_readers.end())
+    {
+      collate_array_values(
+        array_values[0],
+        arrid,
+        0,
+        subtype,
+        start_pos[arrid],
+        nullptr,
+        &reader->second);
     }
     else
     {
@@ -854,9 +951,11 @@ void array_convt::add_new_indexes()
         array_values[0], arrid, 0, subtype, start_pos[arrid]);
     }
 
-    // Apply inital ackerman constraints
-    add_initial_ackerman_constraints(
-      array_values[0], expr_index_map[arrid], start_pos[arrid]);
+    // Apply inital ackerman constraints. A reader is a function of the index,
+    // so equal indexes already get equal values from it.
+    if (reader == initial_readers.end())
+      add_initial_ackerman_constraints(
+        array_values[0], expr_index_map[arrid], start_pos[arrid]);
 
     // And finally, re-execute the relevant array transitions
     for (unsigned int i = 0; i < array_updates[arrid].size() - 1; i++)
@@ -962,91 +1061,25 @@ void array_convt::apply_new_selects()
 
 void array_convt::add_array_equalities()
 {
-  // Precondition: all constraints have already been added and constrained into
-  // the array_valuation vectors. Also that the array ID's being used all share
-  // the same indexes.
-
-  // Pick only equalities that have been encoded in the current ctx.
-  auto pair = array_equalities.equal_range(ctx->ctx_level);
-
-  for (auto &it = pair.first; it != pair.second; it++)
+  // Precondition: all selects and updates have been applied to the
+  // array_valuation vectors, and both arrays of an equality share indexes.
+  for (auto &[level, e] : array_equalities)
   {
 #ifndef NDEBUG
     assert(array_indexes_are_same(
-      array_indexes[it->second.arr1_id], array_indexes[it->second.arr2_id]));
+      array_indexes[e.arr1_id], array_indexes[e.arr2_id]));
 #endif
-
-    add_array_equality(
-      it->second.arr1_id,
-      it->second.arr2_id,
-      it->second.arr1_update_num,
-      it->second.arr2_update_num,
-      it->second.result);
+    const ast_vect &a1 = array_valuation[e.arr1_id][e.arr1_update_num];
+    const ast_vect &a2 = array_valuation[e.arr2_id][e.arr2_update_num];
+    // The arrays may have numbered their shared indexes in different orders.
+    const index_map_containert &idx_map2 = expr_index_map[e.arr2_id];
+    for (auto const &rec : expr_index_map[e.arr1_id])
+      if (rec.vec_idx >= e.bound_indexes)
+        ctx->assert_ast(ctx->mk_implies(
+          e.result,
+          a1[rec.vec_idx]->eq(ctx, a2[idx_map2.find(rec.idx)->vec_idx])));
+    e.bound_indexes = a1.size();
   }
-
-  // Second phase: look at all past equalities to see whether or not they need
-  // to be extended to account for new indexes.
-  for (auto const &it : array_equalities)
-  {
-    // Don't touch equalities we've already done
-    if (it.first == ctx->ctx_level)
-      continue;
-
-    idx_record_containert &idxs = array_indexes[it.second.arr1_id];
-    idx_record_containert::nth_index<1>::type &ctx_level_idx = idxs.get<1>();
-    auto pair = ctx_level_idx.equal_range(ctx->ctx_level);
-
-    if (pair.first == pair.second)
-      // No indexes added in this context level, no additional constraints
-      // required
-      continue;
-
-    // Ugh. We need to know how many new indexes there are, and where to start
-    // in the array valuation array. So, count them.
-    unsigned int ctx_count = 0;
-    for (auto &it2 = pair.first; it2 != pair.second; it2++)
-      ctx_count++;
-
-    // All the new indexes will have been appended to the vector, so the start
-    // pos is the number of elements, minus the ones on the end.
-    unsigned int start_pos =
-      array_indexes[it.second.arr1_id].size() - ctx_count;
-
-    // There are new indexes; apply equalities.
-    add_array_equality(
-      it.second.arr1_id,
-      it.second.arr2_id,
-      it.second.arr1_update_num,
-      it.second.arr2_update_num,
-      it.second.result,
-      start_pos);
-  }
-}
-
-void array_convt::add_array_equality(
-  unsigned int arr1_id,
-  unsigned int arr2_id,
-  unsigned int arr1_update,
-  unsigned int arr2_update,
-  smt_astt &result,
-  unsigned int start_pos)
-{
-  // Simply get a handle on two vectors of valuations in array_valuation,
-  // and encode an equality.
-  const ast_vect &a1 = array_valuation[arr1_id][arr1_update];
-  const ast_vect &a2 = array_valuation[arr2_id][arr2_update];
-
-  smt_solver_baset::ast_vec lits;
-  assert(start_pos < a1.size());
-  for (unsigned int i = start_pos; i < a1.size(); i++)
-  {
-    lits.push_back(a1[i]->eq(ctx, a2[i]));
-  }
-
-  smt_astt conj = ctx->make_n_ary_and(lits);
-  assert(result == NULL);
-  result = conj;
-  return;
 }
 
 void array_convt::execute_array_trans(
@@ -1198,8 +1231,7 @@ void array_convt::execute_array_joining_ite(
     remote_ast = true_arr_ast;
   }
 
-  ast_vect selects;
-  selects.reserve(array_indexes[cur_id].size());
+  ast_vect selects(idx_map.size());
 #ifndef NDEBUG
   assert(array_indexes_are_same(
     array_indexes[cur_id], array_indexes[remote_ast->base_array_id]));
@@ -1207,7 +1239,8 @@ void array_convt::execute_array_joining_ite(
 
   for (auto const &elem : array_indexes[remote_ast->base_array_id])
   {
-    selects.push_back(mk_unbounded_select(remote_ast, elem.idx, subtype));
+    const unsigned int vec_idx = idx_map.find(elem.idx)->vec_idx;
+    selects[vec_idx] = mk_unbounded_select(remote_ast, elem.idx, subtype);
   }
 
   // Now select which values are true or false
@@ -1234,7 +1267,8 @@ void array_convt::collate_array_values(
   unsigned int array_update_num,
   smt_sortt subtype,
   unsigned int start_point,
-  smt_astt init_val)
+  smt_astt init_val,
+  const initial_readert *reader)
 {
   // IIRC, this translates the history of an array + any selects applied to it,
   // into a vector mapping a particular index to the variable representing the
@@ -1267,7 +1301,22 @@ void array_convt::collate_array_values(
   }
 
   // Initialize everything else to either a free variable or the initial value.
-  if (init_val == nullptr)
+  if (reader != nullptr)
+  {
+    // As for an initial value, but read at each index.
+    for (auto const &it : idx_map)
+    {
+      if (it.vec_idx < start_point)
+        continue;
+
+      smt_astt init = (*reader)(it.idx);
+      if (vals[it.vec_idx] == nullptr)
+        vals[it.vec_idx] = init;
+      else
+        ctx->assert_ast(vals[it.vec_idx]->eq(ctx, init));
+    }
+  }
+  else if (init_val == nullptr)
   {
     // Free variables, except where free variables tied to selects have occurred
     for (auto &val : vals)
@@ -1329,6 +1378,7 @@ smt_astt
 array_ast::eq(smt_solver_baset *ctx [[maybe_unused]], smt_astt sym) const
 {
   const array_ast *other = array_downcast(sym);
+  read = other->read = true;
 
   if (is_unbounded_array(sort))
   {
@@ -1350,6 +1400,7 @@ smt_astt array_ast::update(
   unsigned int idx,
   const expr2tc &idx_expr) const
 {
+  read = true;
   const expr2tc &idx_resolved =
     is_nil_expr(idx_expr)
       ? constant_int2tc(get_uint_type(sort->get_domain_width()), BigInt(idx))
@@ -1361,6 +1412,7 @@ smt_astt array_ast::select(
   smt_solver_baset *ctx [[maybe_unused]],
   const expr2tc &idx) const
 {
+  read = true;
   // Look up the array subtype sort. If we're unbounded, use the base array id
   // to do that, otherwise pull the subtype out of an element.
   smt_sortt s;
@@ -1377,5 +1429,6 @@ smt_astt array_ast::ite(
   smt_astt cond,
   smt_astt falseop) const
 {
+  read = array_downcast(falseop)->read = true;
   return array_ctx->array_ite(cond, this, array_downcast(falseop), sort);
 }

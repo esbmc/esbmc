@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 2 --no-unwinding-assertions
+^ERROR: Casting an address to the enclosing contract is unsupported$
+^ERROR: CONVERSION ERROR$

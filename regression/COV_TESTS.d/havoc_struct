@@ -1,0 +1,2 @@
+regression/goto-transcoder/cbmc_contract_havoc_struct
+regression/goto-transcoder/cbmc_contract_havoc_struct_fail

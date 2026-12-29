@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x\.reverse_bits\(\) != x
+^VERIFICATION FAILED$

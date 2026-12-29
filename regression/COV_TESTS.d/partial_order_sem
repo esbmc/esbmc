@@ -1,0 +1,7 @@
+regression/esbmc-unix/partial_order_sem
+regression/esbmc-unix/partial_order_sem_fail
+regression/esbmc-unix/partial_order_sem_signal
+regression/esbmc-unix/partial_order_sem_signal_fail
+regression/esbmc-unix/partial_order_sem_trywait
+regression/esbmc-unix/partial_order_sem_trywait_fail
+regression/esbmc-unix/partial_order_reject_deadlock_sem

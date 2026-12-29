@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 8 function rust::std::sync::Arc::<u8>::from_raw_in\n\s+dereference failure: invalidated dynamic object$
+^VERIFICATION FAILED$

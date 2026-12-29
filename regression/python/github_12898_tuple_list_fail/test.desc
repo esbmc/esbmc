@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^  assertion .*__assert_temp == 1$
+^VERIFICATION FAILED$

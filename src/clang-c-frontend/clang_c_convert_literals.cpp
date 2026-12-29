@@ -1,17 +1,18 @@
-#include <util/compiler_defs.h>
+#include <util/base/compiler_defs.h>
 // Remove warnings from Clang headers
 CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/AST/Expr.h>
+#include <llvm/ADT/SmallString.h>
 CC_DIAGNOSTIC_POP()
 
 #include <clang-c-frontend/clang_c_convert.h>
-#include <util/arith_tools.h>
-#include <util/bitvector.h>
-#include <util/c_types.h>
-#include <util/expr_util.h>
-#include <util/ieee_float.h>
-#include <util/string_constant.h>
+#include <util/arith/arith_tools.h>
+#include <util/arith/bitvector.h>
+#include <util/lang/c_types.h>
+#include <util/expr/expr_util.h>
+#include <util/arith/ieee_float.h>
+#include <util/expr/string_constant.h>
 
 bool clang_c_convertert::convert_character_literal(
   const clang::CharacterLiteral &char_literal,
@@ -38,7 +39,8 @@ bool clang_c_convertert::convert_string_literal(
     return true;
 
   // When strings are just used for initialization, it might be worth
-  // to just replace them by null. See https://github.com/esbmc/esbmc/pull/1185#issuecomment-1631166527
+  // to just replace them by null. See
+  // https://github.com/esbmc/esbmc/pull/1185#issuecomment-1631166527
   if (config.options.get_bool_option("no-string-literal"))
   {
     auto value = gen_zero(type);
@@ -70,23 +72,14 @@ bool clang_c_convertert::convert_integer_literal(
 
   assert(type.is_unsignedbv() || type.is_signedbv());
 
-  llvm::APInt val = integer_literal.getValue();
+  // getZExtValue/getSExtValue assert past 64 bits (_BitInt literals, C23).
+  const llvm::APInt val = integer_literal.getValue();
+  llvm::SmallString<64> digits;
+  val.toString(digits, 10, type.is_signedbv());
+  const BigInt value = string2integer(digits.str().str());
 
-  exprt the_val;
-  if (type.is_unsignedbv())
-  {
-    the_val = constant_exprt(
-      integer2binary(val.getZExtValue(), bv_width(type)),
-      integer2string(val.getZExtValue()),
-      type);
-  }
-  else
-  {
-    the_val = constant_exprt(
-      integer2binary(val.getSExtValue(), bv_width(type)),
-      integer2string(val.getSExtValue()),
-      type);
-  }
+  exprt the_val = constant_exprt(
+    integer2binary(value, bv_width(type)), integer2string(value), type);
 
   dest.swap(the_val);
   return false;

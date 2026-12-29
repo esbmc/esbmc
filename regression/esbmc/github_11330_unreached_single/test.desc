@@ -1,0 +1,6 @@
+CORE
+main.c
+--check-vacuity --report-unreached-claims
+^WARNING: Vacuous discharge: claim 'dead at file .*main\.c line 21
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z

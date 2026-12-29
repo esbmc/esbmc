@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  FAILED .*line 9 +dereference failure: NULL pointer \[r\]$
+^\*\* 1 of 5 properties failed, 4 passed$
+^VERIFICATION FAILED$

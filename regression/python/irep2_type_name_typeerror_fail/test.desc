@@ -1,0 +1,5 @@
+CORE
+main.py
+--goto-functions-only
+unsupported operand type\(s\) for -: 'int' and 'str'
+^((?!unsupported operand type\(s\) for -: '(bool|float)').)*$

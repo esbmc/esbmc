@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <util/irep/migrate.h>
 
 using namespace python_expr;
 
@@ -24,13 +25,8 @@ bool is_empty_user_class_object_type(const typet &type, const namespacet &ns)
   if (!resolved.is_struct())
     return false;
 
-  const std::string tag = to_struct_type(resolved).tag().as_string();
-  if (tag.empty())
-    return false;
-
-  if (
-    tag.find("__ESBMC_") != std::string::npos ||
-    tag.rfind("tag-struct __ESBMC_", 0) == 0)
+  const irep_idt name = struct_name_of(resolved);
+  if (name.empty() || name.as_string().contains("__ESBMC_"))
     return false;
 
   if (is_excluded_struct_tag_for_object_ref(to_struct_type(resolved)))
@@ -58,6 +54,80 @@ int get_list_compare_depth()
     }
   }
   return DEFAULT_LIST_COMPARE_DEPTH;
+}
+
+const nlohmann::json &unwrap_optional_annotation(const nlohmann::json &ann)
+{
+  if (
+    ann.is_object() && ann.contains("value") && ann["value"].is_object() &&
+    ann["value"].value("id", "") == "Optional" && ann.contains("slice"))
+    return ann["slice"];
+  return ann;
+}
+
+/// The name a nested container element resolves by: its base, or the whole
+/// "Optional[T]", whose Optional<T> struct a bare "Optional" does not name
+/// (#8016).
+static std::string container_spelling(const nlohmann::json &slice)
+{
+  const std::string base = slice["value"]["id"].get<std::string>();
+  if (base == "Optional" && slice["slice"].contains("id"))
+    return base + "[" + slice["slice"]["id"].get<std::string>() + "]";
+  return base;
+}
+
+nlohmann::json
+subscript_annotation(const nlohmann::json &ann, const nlohmann::json &subscript)
+{
+  if (
+    !ann.is_object() || ann.value("_type", "") != "Subscript" ||
+    !ann.contains("slice"))
+    return nlohmann::json();
+  const nlohmann::json &slice = ann["slice"];
+  const std::string base = ann["value"].value("id", "");
+  if ((base != "tuple" && base != "Tuple") || !slice.contains("elts"))
+    return slice;
+  const nlohmann::json &elts = slice["elts"];
+  // tuple[T, ...]
+  if (
+    elts.size() == 2 && elts[1].value("_type", "") == "Constant" &&
+    elts[1].contains("value") && elts[1]["value"].is_null())
+    return elts[0];
+  const nlohmann::json &index = subscript.value("slice", nlohmann::json());
+  if (
+    index.value("_type", "") != "Constant" ||
+    !index["value"].is_number_integer())
+    return nlohmann::json();
+  const long i = index["value"].get<long>();
+  return i >= 0 && static_cast<size_t>(i) < elts.size() ? elts[i]
+                                                        : nlohmann::json();
+}
+
+nlohmann::json
+value_annotation(const nlohmann::json &value, python_converter &converter)
+{
+  std::vector<const nlohmann::json *> subscripts;
+  const nlohmann::json *base = &value;
+  while (base->value("_type", "") == "Subscript")
+  {
+    subscripts.push_back(base);
+    base = &(*base)["value"];
+  }
+  if (!base->contains("id") || !(*base)["id"].is_string())
+    return nlohmann::json();
+  const nlohmann::json decl = json_utils::find_var_decl(
+    (*base)["id"].get<std::string>(),
+    converter.current_function_name(),
+    converter.ast());
+  if (decl.is_null() || !decl.contains("annotation"))
+    return nlohmann::json();
+  // Peel one layer per Subscript node, innermost first.
+  nlohmann::json annotation = decl["annotation"];
+  for (auto it = subscripts.rbegin();
+       it != subscripts.rend() && !annotation.is_null();
+       ++it)
+    annotation = subscript_annotation(annotation, **it);
+  return annotation;
 }
 
 // Extract element type from annotation
@@ -95,7 +165,7 @@ typet get_elem_type_from_annotation(
       slice.contains("value") && slice["value"].is_object() &&
       slice["value"].contains("id") && slice["value"]["id"].is_string())
     {
-      return type_handler_.get_typet(slice["value"]["id"].get<std::string>());
+      return type_handler_.get_typet(container_spelling(slice));
     }
 
     return typet();
@@ -104,7 +174,7 @@ typet get_elem_type_from_annotation(
   if (!node.contains("annotation") || !node["annotation"].is_object())
     return typet();
 
-  const auto &annotation = node["annotation"];
+  const auto &annotation = unwrap_optional_annotation(node["annotation"]);
 
   // Case 1: Direct subscript annotation like list[str]
   if (annotation.is_object() && annotation.contains("slice"))
@@ -144,7 +214,12 @@ typet get_elem_type_from_annotation(
 
   // Case 3: Direct type annotation such as str, int
   if (annotation.contains("id") && annotation["id"].is_string())
-    return type_handler_.get_typet(annotation["id"].get<std::string>());
+  {
+    std::string id = annotation["id"].get<std::string>();
+    if (id == "list" || id == "dict" || id == "set" || id == "tuple")
+      return typet();
+    return type_handler_.get_typet(id);
+  }
 
   // Return empty type if annotation structure is not recognized
   return typet();
@@ -179,7 +254,7 @@ typet infer_elem_type_from_call_return(
   if (func["_type"] == "Name" && func.contains("id") && func["id"].is_string())
   {
     nlohmann::json function_node =
-      json_utils::find_function(ast["body"], func["id"].get<std::string>());
+      json_utils::try_find_function(ast["body"], func["id"].get<std::string>());
     return get_elem_type_from_return_annotation(function_node, type_handler_);
   }
 
@@ -204,7 +279,7 @@ typet infer_elem_type_from_call_return(
         json_utils::find_class(ast["body"], class_name);
       if (!class_node.is_null() && class_node.contains("body"))
       {
-        nlohmann::json function_node = json_utils::find_function(
+        nlohmann::json function_node = json_utils::try_find_function(
           class_node["body"], func["attr"].get<std::string>());
         return get_elem_type_from_return_annotation(
           function_node, type_handler_);
@@ -216,3 +291,113 @@ typet infer_elem_type_from_call_return(
 }
 
 } // namespace python_list_detail
+
+/// The type a list stores the module function \p elem names as: its address,
+/// as python_list::get stores it. \p fallback when \p elem names none.
+static typet function_element_type(
+  const python_converter &converter,
+  const nlohmann::json &elem,
+  const typet &fallback)
+{
+  if (!elem.is_object() || elem.value("_type", "") != "Name")
+    return fallback;
+  const symbolt *func = converter.find_symbol(
+    symbol_id(converter.python_file(), "", elem.value("id", "")).to_string());
+  if (!func || !is_code_type(migrate_symbol_type(*func)))
+    return fallback;
+  return pointer_typet(func->get_type());
+}
+
+// The element type of one literal element. A call to a user function has no
+// name-derived type; it is left to the recorded element types and flagged.
+static typet literal_element_type(
+  const type_handler &th,
+  const nlohmann::json &elem,
+  bool &unresolved_call)
+{
+  if (const std::optional<typet> element = th.scalar_array_element_type(elem))
+    return *element;
+  try
+  {
+    return th.get_typet(elem);
+  }
+  catch (const std::runtime_error &)
+  {
+    if (elem.value("_type", "") != "Call")
+      throw;
+    unresolved_call = true;
+    return typet();
+  }
+}
+
+// A typed first element beside an unnamed call would read both at one type.
+static void
+reject_mixed_unresolved_call(bool unresolved_call, const typet &first)
+{
+  if (unresolved_call && first != typet())
+    throw std::runtime_error("Invalid type");
+}
+
+typet python_list::literal_or_bound_element_type(
+  const nlohmann::json &elem,
+  bool &unresolved_call) const
+{
+  try
+  {
+    return literal_element_type(
+      converter_.get_type_handler(), elem, unresolved_call);
+  }
+  catch (const std::runtime_error &)
+  {
+    const symbolt *bound =
+      elem.value("_type", "") == "Name"
+        ? converter_.find_symbol(
+            converter_.resolve_name_symbol_id(elem.value("id", "")))
+        : nullptr;
+    if (!bound || is_code_type(migrate_symbol_type(*bound)))
+      throw;
+    return bound->get_type();
+  }
+}
+
+typet python_list::infer_literal_element_type(
+  const nlohmann::json &list_literal)
+{
+  nlohmann::json first_elem = json_utils::get_list_element(list_literal, 0);
+  if (first_elem.is_null() || first_elem.empty())
+    return typet();
+
+  bool unresolved_call = false;
+  // `a[i]` over a NumPy array or view has the array's element type.
+  auto element_type = [&](const nlohmann::json &elem) {
+    return literal_or_bound_element_type(elem, unresolved_call);
+  };
+
+  // A heterogeneous int/float literal is promoted to a homogeneous double list
+  // at construction (python_list::get, promote_ints), so every element is a
+  // double in __ESBMC_float_buf. Read it as a double regardless of which
+  // element the index selects; the first element's int type misreads the bits.
+  if (
+    list_literal["_type"] == "List" && list_literal.contains("elts") &&
+    list_literal["elts"].is_array())
+  {
+    bool has_int = false, has_float = false;
+    for (const auto &e : list_literal["elts"])
+    {
+      const type2tc t = scalar_probe_type(element_type(e));
+      if (is_floatbv_type(t))
+        has_float = true;
+      else if (is_signedbv_type(t) || is_unsignedbv_type(t) || is_bool_type(t))
+        has_int = true;
+    }
+    if (has_int && has_float)
+      return double_type();
+  }
+
+  const typet first_type = element_type(first_elem);
+  reject_mixed_unresolved_call(unresolved_call, first_type);
+  // A name with no variable binding may be a function
+  if (first_type.is_empty())
+    return function_element_type(converter_, first_elem, first_type);
+  return first_type;
+}

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: it\.size_hint\(\)\.0 == 5$
+^VERIFICATION FAILED$

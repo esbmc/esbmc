@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: NonZero::new\(x\)\.is_some\(\)
+^VERIFICATION FAILED$

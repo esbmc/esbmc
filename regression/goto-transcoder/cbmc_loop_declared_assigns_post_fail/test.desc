@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary --loop-invariant-check --loop-declared-assigns --unwind 6
+^\s+UNKNOWN\s+\[main\.assertion\.4\]\s+line\s+18\s+a\[0\] is untouched
+^VERIFICATION UNKNOWN$

@@ -2,8 +2,8 @@
 #define GOTO_PROGRAMS_GOTO_ATOMICITY_CHECK_H_
 
 #include <goto-programs/goto_functions.h>
-#include <util/context.h>
-#include <util/namespace.h>
+#include <util/symtab/context.h>
+#include <util/symtab/namespace.h>
 
 /// Post-GOTO-conversion atomicity check instrumentation pass.
 ///
@@ -15,9 +15,12 @@
 ///
 /// This corresponds to the --atomicity-check flag and detects violations of
 /// atomicity when multiple threads access shared global variables.
+/// Under --partial-order (\p partial_order) only its event objects are
+/// checked: symex renames the operational model's state in thread order.
 void goto_atomicity_check(
   goto_functionst &goto_functions,
   const namespacet &ns,
-  contextt &context);
+  contextt &context,
+  bool partial_order = false);
 
 #endif // GOTO_PROGRAMS_GOTO_ATOMICITY_CHECK_H_

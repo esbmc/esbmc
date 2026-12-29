@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import glob
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -38,6 +39,9 @@ class ImportResolverLike(Protocol):
         ...
 
     def process_collected_imports(self, output_dir: str, callbacks: object) -> None:
+        ...
+
+    def split_submodule_imports(self, tree: ast.AST) -> None:
         ...
 
     def detect_and_process_submodules(
@@ -98,19 +102,34 @@ class _ResolverCallbacksDeps:
 
 def _read_ast_from_file(filename: str) -> ast.Module:
     """Read and parse a Python source file into an AST module."""
-    with open(filename, "r", encoding="utf-8") as source:
+    with open(filename, "rb") as source:
         return ast.parse(source.read())
+
+
+_FLAGS = ("--deadlock-check", "--typecheck", "--typed-lists")
+_SIZE_FLAG = "--nondet-collection-size="
+
+
+def apply_nondet_collection_size(preprocessor_cls: Any) -> None:
+    """Set the default nondet collection bound from --nondet-collection-size=N.
+
+    Called before any Preprocessor exists, so imported modules get it too.
+    """
+    for flag in sys.argv[3:]:
+        if flag.startswith(_SIZE_FLAG):
+            preprocessor_cls.nondet_collection_size = int(flag[len(_SIZE_FLAG):])
 
 
 def check_usage() -> None:
     """Validate CLI args and fail with usage message when invalid."""
-    if len(sys.argv) < 3 or len(sys.argv) > 4:
+    if len(sys.argv) < 3:
         print("Usage: python parser/__main__.py <file path> <output directory> "
-              "[--deadlock-check]")
+              f"[{'] ['.join(_FLAGS)}] [{_SIZE_FLAG}N]")
         sys.exit(2)
-    if len(sys.argv) == 4 and sys.argv[3] != "--deadlock-check":
-        print(f"Unknown flag: {sys.argv[3]}")
-        sys.exit(2)
+    for flag in sys.argv[3:]:
+        if flag not in _FLAGS and not re.fullmatch(rf"{_SIZE_FLAG}\d+", flag):
+            print(f"Unknown flag: {flag}")
+            sys.exit(2)
 
 
 def check_dependencies() -> None:
@@ -133,12 +152,16 @@ def select_threading_model(output_dir: str, deadlock_check: bool) -> None:
 
 def _emit_model_jsons(
     output_dir: str,
+    entry_filename: str,
     *,
     import_resolver: ImportResolverLike,
     generate_ast_json_fn: GenerateAstJsonFn,
 ) -> None:
     """Generate AST JSON for each memory-model module in ``output_dir/models``."""
     models_dir = os.path.join(output_dir, "models")
+    # The entry script's JSON is named after its module, so a model of the same
+    # name would overwrite the program with the model (#9355).
+    entry_module = os.path.splitext(os.path.basename(entry_filename))[0]
     for python_file in glob.glob(os.path.join(models_dir, "*.py")):
         filename = os.path.basename(python_file)
         module_name = filename[:-3]
@@ -146,10 +169,13 @@ def _emit_model_jsons(
         if module_name == "threading_deadlock":
             continue
 
+        if module_name == entry_module:
+            continue
+
         if import_resolver.is_imported_model(module_name) and module_name != "typing":
             continue
 
-        with open(python_file, encoding="utf-8") as model:
+        with open(python_file, "rb") as model:
             model_tree = ast.parse(model.read())
             generate_ast_json_fn(model_tree, filename, None, output_dir)
 
@@ -157,19 +183,23 @@ def _emit_model_jsons(
 def main(*, deps: CliDeps) -> int | None:
     """Run parser CLI orchestration with explicit dependency injection."""
     check_usage()
-    check_dependencies()
 
     import_resolver = deps.import_resolver
     import_resolver.reset_state()
 
     filename = sys.argv[1]
     output_dir = sys.argv[2]
-    deadlock_check = len(sys.argv) == 4 and sys.argv[3] == "--deadlock-check"
+    deadlock_check = "--deadlock-check" in sys.argv[3:]
+    apply_nondet_collection_size(deps.preprocessor_cls)
 
-    returncode, mypy_output = deps.run_mypy_strict(filename)
-    if returncode != 0:
-        print("\033[93m\nType checking warning:\033[0m")
-        print(mypy_output)
+    # Opt-in: the report is advisory -- it never reaches the AST or the
+    # verdict -- and a cold mypy cache costs about half the run.
+    if "--typecheck" in sys.argv[3:]:
+        check_dependencies()
+        returncode, mypy_output = deps.run_mypy_strict(filename)
+        if returncode != 0:
+            print("\033[93m\nType checking warning:\033[0m")
+            print(mypy_output)
 
     script_dir = os.path.dirname(os.path.abspath(filename))
     if script_dir and script_dir not in sys.path:
@@ -179,14 +209,15 @@ def main(*, deps: CliDeps) -> int | None:
     select_threading_model(output_dir, deadlock_check)
 
     tree = _read_ast_from_file(filename)
+    import_resolver.split_submodule_imports(tree)
 
     preprocessor = deps.preprocessor_cls(filename)
-    preprocessor.prepare_module(tree)
+    preprocessor.prepare_module(tree, entry=True)
     import_resolver.module_exports["__main__"] = deps.snapshot_exports(preprocessor)
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            import_resolver.process_imports(node, output_dir)
+            import_resolver.process_imports(node, output_dir, node in tree.body)
 
     callbacks_deps = _ResolverCallbacksDeps(
         parse_file_canonicalised=deps.parse_file_canonicalised,
@@ -205,11 +236,24 @@ def main(*, deps: CliDeps) -> int | None:
             propagate_range_aliases=callbacks_deps.propagate_range_aliases,
             generate_ast_json=callbacks_deps.generate_ast_json,
         ),
+        entry_tree=tree,
+        entry_preprocessor=preprocessor,
     )
+
+    for module_name, imported_preprocessor in import_resolver.imported_signature_sources:
+        import_info = import_resolver.module_imports.get(module_name)
+        if import_info is None or import_info['import_all']:
+            continue
+        # A model's simplified constructor must not arity-check real calls.
+        include_methods = not import_resolver.is_imported_model(module_name)
+        preprocessor.adopt_module_signatures(imported_preprocessor, import_info['specific_names'],
+                                             include_methods)
 
     alias_seed, wrapper_seed = deps.compute_range_seed(tree, import_resolver)
     preprocessor.apply_range_rewrites(tree, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+    preprocessor.is_entry_module = True
     tree = preprocessor.finalize_module(tree)
+    import_resolver.ensure_default_helper_imports(tree)
 
     processed_submodules = set()
     for node in ast.walk(tree):
@@ -227,7 +271,16 @@ def main(*, deps: CliDeps) -> int | None:
 
     deps.rewrite_re_match_attribute_calls(tree)
 
+    if "--typed-lists" in sys.argv[3:]:
+        # pylint: disable-next=import-outside-toplevel
+        from preprocessor.typed_lists import mark_typed_lists
+        # pylint: disable-next=import-outside-toplevel
+        from preprocessor.char_strings import type_char_strings
+        type_char_strings(tree)
+        mark_typed_lists(tree)
+
     deps.generate_ast_json_fn(tree, filename, None, output_dir)
     _emit_model_jsons(output_dir,
+                      filename,
                       import_resolver=import_resolver,
                       generate_ast_json_fn=deps.generate_ast_json_fn)

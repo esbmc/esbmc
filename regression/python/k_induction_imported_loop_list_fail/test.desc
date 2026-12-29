@@ -1,0 +1,5 @@
+CORE
+main.py
+--k-induction --max-inductive-step 3 --k-step 2 --unlimited-k-steps --ir-ieee --z3
+^VERIFICATION FAILED$
+^Bug found \(k = 9\)$

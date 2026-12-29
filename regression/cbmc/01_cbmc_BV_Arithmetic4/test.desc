@@ -1,4 +1,6 @@
-KNOWNBUG
+CORE
 main.c
- --unwind 32
+--unwind 32 --ub-shift-check
 ^VERIFICATION FAILED$
+^  file .*main\.c line 9 column 5 function test_extend2$
+^  arithmetic overflow on shl$

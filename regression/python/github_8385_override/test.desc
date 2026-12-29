@@ -1,0 +1,4 @@
+CORE
+main.py
+
+attribute 'p' holds a 'A' and is assigned a 'B', which overrides 'f'

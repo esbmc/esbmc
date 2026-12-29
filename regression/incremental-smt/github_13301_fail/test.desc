@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --smt-symex-assume --bitwuzla
+^  FAILED       \[main\.assertion\.\d+\] .* p\[1\] is not 0$
+^VERIFICATION FAILED$

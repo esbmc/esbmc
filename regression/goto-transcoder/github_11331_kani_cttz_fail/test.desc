@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary
+^  count trailing zeros is undefined for value zero$
+^VERIFICATION FAILED$

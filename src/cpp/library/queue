@@ -13,7 +13,7 @@ namespace std
 template <
   class T,
   class Container = vector<T>,
-  class Compare = less<typename Container::value_type>>
+  class Compare = less<typename Container::value_type> >
 class priority_queue
 {
   T buf[QUEUE_CAPACITY];
@@ -110,7 +110,7 @@ public:
   }
 };
 
-template <class T, class Container = deque<T>>
+template <class T, class Container = deque<T> >
 class queue
 {
   T buf[QUEUE_CAPACITY];
@@ -127,11 +127,10 @@ public:
   {
     _size = 0;
   }
-  queue(std::deque<int> &x) : _size(x.size()), head(0), tail(0)
+  explicit queue(const Container &c) : _size(0), head(0), tail(0)
   {
-  }
-  queue(std::list<int> &x) : _size(x.size()), head(0), tail(0)
-  {
+    for (typename Container::const_iterator it = c.begin(); it != c.end(); ++it)
+      push(*it);
   }
 
   void push(const T &t)

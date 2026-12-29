@@ -17,8 +17,8 @@ ESBMC obtains solvers in two ways, and the pin location differs:
 
 | Solver | How obtained | Version pinned in |
 |---|---|---|
-| Bitwuzla, Boolector, Yices, CVC4 | built from source (CPM / git) | `GIT_TAG` in `src/solvers/<solver>/CMakeLists.txt` |
-| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` in `scripts/cmake/Options.cmake` |
+| Bitwuzla, Boolector, Yices, CVC4 | built from source (CPM / git) | `GIT_TAG` in `src/solvers/<solver>/CMakeLists.txt` (Boolector comes from the `rafaelsamenezes/boolector` fork, tag `esbmc2`) |
+| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` (MathSAT: `MATHSAT_URL` / `MATHSAT_NAME`) in `scripts/cmake/Options.cmake` |
 
 In **both** cases there is also a compatibility floor:
 `set(<Solver>_MIN_VERSION "x.y.z")` at the top of
@@ -54,15 +54,15 @@ specify. So you usually do not touch `.github/workflows/*` for a version bump.
 
 ### C. Common to both
 
-3. **Update `BUILDING.md`.** Change the documented version so manual installers
+3. **Update the [Build Guide](/docs/development/building).** Change the documented version so manual installers
    match what `DOWNLOAD_DEPENDENCIES` fetches.
 
 4. **Reconcile API changes — the step that actually breaks.** If the solver
    changed its API between versions, update the backend interface in
    `src/solvers/<solver>/<solver>_conv.{cpp,h}` (renamed functions, changed
    signatures, new term/sort constructors). The compile-time probe
-   `src/solvers/<solver>/try_<solver>.c` may also need adjusting if the symbols it
-   references moved.
+   `src/solvers/<solver>/try_<solver>.c` (`.cpp` for CVC4 and CVC5), where the
+   backend has one, may also need adjusting if the symbols it references moved.
 
 5. **Watch bundled static dependencies.** Some solvers statically link a SAT core
    that clashes with another backend — e.g. `src/solvers/bitwuzla/CMakeLists.txt`
@@ -82,13 +82,17 @@ ninja -C build
 
 - Confirm CMake reports the new version (`message(STATUS "… version: …")`) and
   does not trip the `MIN_VERSION` floor.
-- Run that solver's regression subset and compare against the previous version /
-  another backend; a new failure usually means an unhandled API or semantic
-  change, not a flaky test:
+- Run the regression tests under the bumped solver and compare against the
+  previous version and against another backend; a new failure usually means an
+  unhandled API or semantic change, not a flaky test. Start with a subset, for
+  example the core C suite, and cap a full run at 10 minutes (`ctest --timeout`
+  does not cap it, since every test sets its own `TIMEOUT`):
   ```sh
-  cd build && ctest -j$(nproc) -L regression --timeout 120
-  rm -rf /tmp/esbmc-headers-*   # clean per-test temp dirs
+  cd build && timeout 10m ctest -j$(nproc) -L esbmc
   ```
+  A test with no solver flag runs on Bitwuzla, the default. To run the same
+  tests under another solver, use the wrapper described in
+  [`docs/agents/regression-tests.md`](https://github.com/esbmc/esbmc/blob/master/docs/agents/regression-tests.md).
 
 ## Notes & pitfalls
 
@@ -99,6 +103,6 @@ ninja -C build
   default options, and occasionally `check-sat` results on hard instances; treat a
   regression diff as signal, and pin/adjust solver options in the backend rather
   than working around it in tests.
-- **Keep `BUILDING.md` and the CMake pin in lockstep** — they are the two places a
+- **Keep the [Build Guide](/docs/development/building) and the CMake pin in lockstep** — they are the two places a
   user vs. the automated build read the version from, and drift between them
   produces "works in CI, fails locally" reports.

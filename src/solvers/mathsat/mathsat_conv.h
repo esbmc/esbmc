@@ -25,7 +25,7 @@ public:
   smt_resultt dec_solve() override;
   const std::string solver_text() override;
 
-  void assert_ast(smt_astt a) override;
+  void assert_ast_in_solver(smt_astt a) override;
 
   smt_astt mk_add(smt_astt a, smt_astt b) override;
   smt_astt mk_bvadd(smt_astt a, smt_astt b) override;
@@ -33,6 +33,8 @@ public:
   smt_astt mk_bvsub(smt_astt a, smt_astt b) override;
   smt_astt mk_mul(smt_astt a, smt_astt b) override;
   smt_astt mk_bvmul(smt_astt a, smt_astt b) override;
+  smt_astt mk_mod(smt_astt a, smt_astt b) override;
+  smt_astt mk_div(smt_astt a, smt_astt b) override;
   smt_astt mk_bvsmod(smt_astt a, smt_astt b) override;
   smt_astt mk_bvumod(smt_astt a, smt_astt b) override;
   smt_astt mk_bvsdiv(smt_astt a, smt_astt b) override;
@@ -60,6 +62,9 @@ public:
   smt_astt mk_eq(smt_astt a, smt_astt b) override;
   smt_astt mk_store(smt_astt a, smt_astt b, smt_astt c) override;
   smt_astt mk_select(smt_astt a, smt_astt b) override;
+  smt_astt mk_real2int(smt_astt a) override;
+  smt_astt mk_int2real(smt_astt a) override;
+  smt_astt mk_isint(smt_astt a) override;
 
   smt_sortt mk_bool_sort() override;
   smt_sortt mk_real_sort() override;
@@ -114,6 +119,7 @@ public:
   smt_astt mk_smt_fpbv_sub(smt_astt lhs, smt_astt rhs, smt_astt rm) override;
   smt_astt mk_smt_fpbv_mul(smt_astt lhs, smt_astt rhs, smt_astt rm) override;
   smt_astt mk_smt_fpbv_div(smt_astt lhs, smt_astt rhs, smt_astt rm) override;
+  smt_astt mk_smt_fpbv_rem(smt_astt lhs, smt_astt rhs) override;
   smt_astt mk_smt_nearbyint_from_float(smt_astt from, smt_astt rm) override;
   smt_astt mk_smt_fpbv_sqrt(smt_astt rd, smt_astt rm) override;
 
@@ -134,7 +140,7 @@ public:
   void push_ctx() override;
   void pop_ctx() override;
 
-  bool get_bool(smt_astt a) override;
+  tvt get_bool(smt_astt a) override;
   BigInt get_bv(smt_astt a, bool is_signed) override;
   ieee_floatt get_fpbv(smt_astt a) override;
   expr2tc get_array_elem(smt_astt array, uint64_t index, const type2tc &subtype)
@@ -155,6 +161,12 @@ public:
   // Flag to workaround the fact that MathSAT does not support fma. It's
   // set to true so every operation is converted using the fpapi
   bool use_fp_api;
+
+private:
+  smt_astt mk_bitwise(
+    smt_astt a,
+    smt_astt b,
+    msat_term (*op)(msat_env, msat_term, msat_term));
 };
 
 #endif /* _ESBMC_SOLVERS_MATHSAT_MATHSAT_CONV_H_ */

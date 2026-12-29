@@ -31,7 +31,7 @@
           <variable name="TON1_IN"><type><BOOL/></type></variable>
           <variable name="TON1_Q"><type><BOOL/></type></variable>
           <variable name="TON1_ET"><type><INT/></type></variable>
-          <variable name="TON1_PT"><type><INT/></type></variable>
+          <variable name="TON1_PT"><type><INT/></type><initialValue><simpleValue value="2"/></initialValue></variable>
         </localVars>
       </interface>
       <body>

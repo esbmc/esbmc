@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --tuple-node-flattener
+^  assertion ts\[0\]->data == 0$
+^VERIFICATION FAILED$

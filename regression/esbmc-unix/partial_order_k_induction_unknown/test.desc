@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --k-induction --max-k-step 3
+^WARNING: k-induction does not support concurrency yet. Disabling inductive step$
+^VERIFICATION UNKNOWN$

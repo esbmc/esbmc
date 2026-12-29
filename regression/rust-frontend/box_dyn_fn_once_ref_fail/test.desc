@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+assertion failed: takes_dyn_fun\(Box::new\(&five\)\) == 6

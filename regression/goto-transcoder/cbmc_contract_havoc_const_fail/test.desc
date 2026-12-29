@@ -1,0 +1,6 @@
+CORE
+cbmc_contract_havoc_const_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +11 +dereference failure: write access to const object `DUMMY'$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

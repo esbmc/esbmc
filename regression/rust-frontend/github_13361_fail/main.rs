@@ -1,0 +1,6 @@
+fn main() {
+    let mut b = true;
+    let x = esbmc::any_u8();
+    unsafe { *(&raw mut b as *mut u8) = x };
+    let _c = b;
+}
