@@ -91,13 +91,17 @@ void w_guardst::add_initialization(goto_programt &goto_program)
 // observed through a pointer the solver aims at it. pthread_trampoline writes
 // them in an atomic region that ends the thread, so the deferred reset never
 // runs and the flag would stay set for the rest of the run.
+// A CUDA launch stores the kernel's arguments in the atomic region that starts
+// its threads, so they would see the flag of a write that precedes them.
 static bool is_model_internal(const expr2tc &access, const namespacet &ns)
 {
   const expr2tc root = root_symbol(access);
   if (is_nil_expr(root))
     return false;
   const symbolt *s = ns.lookup(to_symbol2t(root).thename);
-  return s && has_prefix(id2string(s->name), "__ESBMC_");
+  return s &&
+         (has_prefix(id2string(s->name), "__ESBMC_") ||
+          s->location.get_file().as_string().ends_with("CUDA/call_kernel.h"));
 }
 
 static bool
