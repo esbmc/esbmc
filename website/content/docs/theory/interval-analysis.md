@@ -47,7 +47,11 @@ it:
 - `--interval-analysis-extrapolate` / `--interval-analysis-narrowing`: widening
   and narrowing to make fixpoint computation over loops terminate and then
   recover precision; `--interval-analysis-extrapolate-limit N` (default 3) sets
-  how many times a loop head may change before it is widened
+  how many times a loop head may change before it is widened, and
+  `--interval-analysis-extrapolate-return-limit N` (default 10000) does the same
+  for the point where a call returns. Without
+  `--interval-analysis-extrapolate` nothing is widened, so with
+  `--interval-analysis-arithmetic` the analysis may not terminate
 - `--interval-analysis-assume-asserts`: after an assertion that symbolic
   execution checks, narrow the state to the assertion's condition
 - `--interval-analysis-eval-assumptions`, `--interval-analysis-no-contract` and
