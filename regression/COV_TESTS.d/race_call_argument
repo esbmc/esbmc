@@ -1,0 +1,2 @@
+regression/esbmc-unix/race_call_argument
+regression/esbmc-unix/race_call_argument_fail

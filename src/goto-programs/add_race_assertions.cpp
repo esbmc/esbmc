@@ -567,48 +567,113 @@ is_exception_dispatch(const goto_programt::instructiont &instruction)
          to_symbol2t(instruction.guard).thename == exception_globals::thrown_id;
 }
 
-// Rewrite `ret = f(...)` as `DECL tmp; tmp = f(...); ret = tmp; DEAD tmp`.
+// Pass one value of the call at call_it through the local tmp:
+// `DECL tmp; load; call; store; DEAD tmp`, where load or store may be nil.
 // The DECL takes the call's place, so a jump to the call still declares tmp.
 // The store goes after the exception-dispatch guards remove_exceptions puts
-// behind the call: a callee that throws does not assign `ret`.
-static void store_call_result_via_local(
-  contextt &context,
+// behind the call: a callee that throws does not assign its result.
+static void split_call(
   goto_programt &goto_program,
   goto_programt::targett call_it,
-  symbol_generator &tmp_sym)
+  const expr2tc &tmp,
+  const expr2tc &load,
+  const expr2tc &call,
+  const expr2tc &store)
 {
   goto_programt::instructiont original;
   original.swap(*call_it);
-
-  const code_function_call2t &call = to_code_function_call2t(original.code);
-  const type2tc type = call.ret->type;
-  const irep_idt tmp_id = tmp_sym.new_symbol(context, type, "call_result$").id;
-  const expr2tc tmp = symbol2tc(type, tmp_id);
-  const expr2tc store = code_assign2tc(call.ret, tmp);
-  original.code = code_function_call2tc(tmp, call.function, call.operands);
-
-  call_it->type = DECL;
-  call_it->code = code_decl2tc(type, tmp_id);
-  call_it->function = original.function;
-  call_it->location = original.location;
-
+  const auto fill = [&original](
+                      goto_programt::instructiont &instruction,
+                      goto_program_instruction_typet type,
+                      const expr2tc &code) {
+    instruction.type = type;
+    instruction.code = code;
+    instruction.function = original.function;
+    instruction.location = original.location;
+  };
+  const irep_idt &id = to_symbol2t(tmp).thename;
   goto_programt::targett next = std::next(call_it);
+
+  fill(*call_it, DECL, code_decl2tc(tmp->type, id));
+  if (!is_nil_expr(load))
+    fill(*goto_program.insert(next), ASSIGN, load);
+  original.code = call;
   *goto_program.insert(next) = original;
   while (next != goto_program.instructions.end() &&
          is_exception_dispatch(*next))
     ++next;
+  if (!is_nil_expr(store))
+    fill(*goto_program.insert(next), ASSIGN, store);
+  fill(*goto_program.insert(next), DEAD, code_dead2tc(tmp->type, id));
+}
 
-  goto_programt::targett t = goto_program.insert(next);
-  t->type = ASSIGN;
-  t->code = store;
-  t->function = original.function;
-  t->location = original.location;
+static bool is_thread_join(const expr2tc &function)
+{
+  if (!is_symbol2t(function))
+    return false;
+  const std::string name = to_symbol2t(function).thename.as_string();
+  return name.starts_with("c:@F@pthread_join") || name == "c:@F@thrd_join";
+}
 
-  t = goto_program.insert(next);
-  t->type = DEAD;
-  t->code = code_dead2tc(type, tmp_id);
-  t->function = original.function;
-  t->location = original.location;
+// Access the shared memory of a call that runs a body in statements of their
+// own, which are instrumented in turn: wrapping the call in an atomic block
+// would run the callee under the atomic lock and hide its races. rw_sett
+// records no argument of such a call, since the callee sees just its own copy.
+// Moves one value; the new call is visited again.
+static bool split_shared_call(
+  contextt &context,
+  goto_programt &goto_program,
+  goto_programt::targett call_it,
+  const rw_sett &rw_set,
+  const rw_sett::shared_localst &shared_locals,
+  symbol_generator &tmp_sym)
+{
+  const namespacet ns(context);
+  if (!call_it->is_function_call() || !call_runs_body(call_it->code, ns))
+    return false;
+
+  const code_function_call2t call = to_code_function_call2t(call_it->code);
+  const auto local = [&](const type2tc &type, const char *name) {
+    return symbol2tc(type, tmp_sym.new_symbol(context, type, name).id);
+  };
+  if (stores_call_result_in_shared(*call_it, rw_set, ns))
+  {
+    const expr2tc tmp = local(call.ret->type, "call_result$");
+    split_call(
+      goto_program,
+      call_it,
+      tmp,
+      expr2tc(),
+      code_function_call2tc(tmp, call.function, call.operands),
+      code_assign2tc(call.ret, tmp));
+    return true;
+  }
+
+  // Reading a global thread id at every join would add switch points while the
+  // threads are still running, for a value that is rarely written again.
+  if (is_thread_join(call.function))
+    return false;
+
+  std::vector<expr2tc> operands = call.operands;
+  for (expr2tc &operand : operands)
+  {
+    rw_sett read(ns, call_it, &shared_locals);
+    read.read_rec(operand);
+    if (read.entries.empty())
+      continue;
+    const expr2tc tmp = local(operand->type, "call_argument$");
+    const expr2tc load = code_assign2tc(tmp, operand);
+    operand = tmp;
+    split_call(
+      goto_program,
+      call_it,
+      tmp,
+      load,
+      code_function_call2tc(call.ret, call.function, operands),
+      expr2tc());
+    return true;
+  }
+  return false;
 }
 
 // The pthread operational models take their locks inside atomic regions;
@@ -768,17 +833,13 @@ void add_race_assertions(
 
       rw_sett rw_set(ns, i_it, rw_expr, &shared_locals);
 
-      if (rw_set.entries.empty())
+      if (
+        split_shared_call(
+          context, goto_program, i_it, rw_set, shared_locals, tmp_sym))
         continue;
 
-      // Storing a call's result into shared memory is instrumented as a write
-      // of its own, after the call: wrapping the call in the atomic block below
-      // would run the callee under the atomic lock and hide its races.
-      if (stores_call_result_in_shared(instruction, rw_set, ns))
-      {
-        store_call_result_via_local(context, goto_program, i_it, tmp_sym);
+      if (rw_set.entries.empty())
         continue;
-      }
 
       goto_programt::instructiont original_instruction;
       original_instruction.swap(instruction);
