@@ -10,11 +10,6 @@
 // indivisible under ESBMC's interleaving semantics. Weaker memory orders are
 // accepted and treated as seq_cst — a sound over-approximation is NOT claimed
 // for weak-memory litmus tests; this models SC executions only.
-//
-// Free-function templates (std::atomic_load, kill_dependency, ...) are
-// deliberately absent: the frontend does not convert instantiated bodies of
-// free-function templates defined in OM headers (calls would return nondet).
-// Member functions of class templates convert correctly.
 
 #if __cplusplus >= 201103L
 
@@ -42,6 +37,13 @@ inline void atomic_signal_fence(memory_order) OM_NOEXCEPT
 template <class T>
 struct atomic
 {
+  typedef T value_type;
+  typedef T difference_type;
+
+#  if __cplusplus >= 201703L
+  static constexpr bool is_always_lock_free = true;
+#  endif
+
   T __val;
 
   atomic() OM_NOEXCEPT = default;
@@ -203,11 +205,46 @@ struct atomic
   {
     return fetch_sub(v) - v;
   }
+  T operator&=(T v) OM_NOEXCEPT
+  {
+    return fetch_and(v) & v;
+  }
+  T operator|=(T v) OM_NOEXCEPT
+  {
+    return fetch_or(v) | v;
+  }
+  T operator^=(T v) OM_NOEXCEPT
+  {
+    return fetch_xor(v) ^ v;
+  }
+
+#  if __cplusplus >= 202002L
+  // Blocks while the value is old; a notification has nothing to add to that.
+  void wait(T old, memory_order = memory_order_seq_cst) const OM_NOEXCEPT
+  {
+    __ESBMC_atomic_begin();
+    __ESBMC_assume(__val != old);
+    __ESBMC_atomic_end();
+  }
+  void notify_one() OM_NOEXCEPT
+  {
+  }
+  void notify_all() OM_NOEXCEPT
+  {
+  }
+#  endif
 };
 
 template <class T>
 struct atomic<T *>
 {
+  typedef T *value_type;
+  typedef ptrdiff_t difference_type;
+
+#  if __cplusplus >= 201703L
+  static constexpr bool is_always_lock_free = true;
+#  endif
+
   T *__val;
 
   atomic() OM_NOEXCEPT = default;
@@ -314,6 +351,30 @@ struct atomic<T *>
   {
     return fetch_sub(1);
   }
+  T *operator+=(ptrdiff_t v) OM_NOEXCEPT
+  {
+    return fetch_add(v) + v;
+  }
+  T *operator-=(ptrdiff_t v) OM_NOEXCEPT
+  {
+    return fetch_sub(v) - v;
+  }
+
+#  if __cplusplus >= 202002L
+  // Blocks while the value is old; a notification has nothing to add to that.
+  void wait(T *old, memory_order = memory_order_seq_cst) const OM_NOEXCEPT
+  {
+    __ESBMC_atomic_begin();
+    __ESBMC_assume(__val != old);
+    __ESBMC_atomic_end();
+  }
+  void notify_one() OM_NOEXCEPT
+  {
+  }
+  void notify_all() OM_NOEXCEPT
+  {
+  }
+#  endif
 };
 
 struct atomic_flag
@@ -354,6 +415,192 @@ struct atomic_flag
 #define ATOMIC_FLAG_INIT                                                       \
   {                                                                            \
   }
+
+// [atomics.nonmembers]
+template <class T>
+bool atomic_is_lock_free(const atomic<T> *a) OM_NOEXCEPT
+{
+  return a->is_lock_free();
+}
+
+template <class T>
+void atomic_init(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  a->store(v);
+}
+
+template <class T>
+void atomic_store(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  a->store(v);
+}
+template <class T>
+void atomic_store_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type v,
+  memory_order) OM_NOEXCEPT
+{
+  a->store(v);
+}
+
+template <class T>
+T atomic_load(const atomic<T> *a) OM_NOEXCEPT
+{
+  return a->load();
+}
+template <class T>
+T atomic_load_explicit(const atomic<T> *a, memory_order) OM_NOEXCEPT
+{
+  return a->load();
+}
+
+template <class T>
+T atomic_exchange(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  return a->exchange(v);
+}
+template <class T>
+T atomic_exchange_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->exchange(v);
+}
+
+template <class T>
+bool atomic_compare_exchange_strong(
+  atomic<T> *a,
+  typename atomic<T>::value_type *expected,
+  typename atomic<T>::value_type desired) OM_NOEXCEPT
+{
+  return a->compare_exchange_strong(*expected, desired);
+}
+template <class T>
+bool atomic_compare_exchange_strong_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type *expected,
+  typename atomic<T>::value_type desired,
+  memory_order,
+  memory_order) OM_NOEXCEPT
+{
+  return a->compare_exchange_strong(*expected, desired);
+}
+
+template <class T>
+bool atomic_compare_exchange_weak(
+  atomic<T> *a,
+  typename atomic<T>::value_type *expected,
+  typename atomic<T>::value_type desired) OM_NOEXCEPT
+{
+  return a->compare_exchange_weak(*expected, desired);
+}
+template <class T>
+bool atomic_compare_exchange_weak_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type *expected,
+  typename atomic<T>::value_type desired,
+  memory_order,
+  memory_order) OM_NOEXCEPT
+{
+  return a->compare_exchange_weak(*expected, desired);
+}
+
+template <class T>
+T atomic_fetch_add(atomic<T> *a, typename atomic<T>::difference_type v)
+  OM_NOEXCEPT
+{
+  return a->fetch_add(v);
+}
+template <class T>
+T atomic_fetch_add_explicit(
+  atomic<T> *a,
+  typename atomic<T>::difference_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->fetch_add(v);
+}
+
+template <class T>
+T atomic_fetch_sub(atomic<T> *a, typename atomic<T>::difference_type v)
+  OM_NOEXCEPT
+{
+  return a->fetch_sub(v);
+}
+template <class T>
+T atomic_fetch_sub_explicit(
+  atomic<T> *a,
+  typename atomic<T>::difference_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->fetch_sub(v);
+}
+
+template <class T>
+T atomic_fetch_and(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  return a->fetch_and(v);
+}
+template <class T>
+T atomic_fetch_and_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->fetch_and(v);
+}
+
+template <class T>
+T atomic_fetch_or(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  return a->fetch_or(v);
+}
+template <class T>
+T atomic_fetch_or_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->fetch_or(v);
+}
+
+template <class T>
+T atomic_fetch_xor(atomic<T> *a, typename atomic<T>::value_type v) OM_NOEXCEPT
+{
+  return a->fetch_xor(v);
+}
+template <class T>
+T atomic_fetch_xor_explicit(
+  atomic<T> *a,
+  typename atomic<T>::value_type v,
+  memory_order) OM_NOEXCEPT
+{
+  return a->fetch_xor(v);
+}
+
+inline bool atomic_flag_test_and_set(atomic_flag *a) OM_NOEXCEPT
+{
+  return a->test_and_set();
+}
+inline bool
+atomic_flag_test_and_set_explicit(atomic_flag *a, memory_order) OM_NOEXCEPT
+{
+  return a->test_and_set();
+}
+inline void atomic_flag_clear(atomic_flag *a) OM_NOEXCEPT
+{
+  a->clear();
+}
+inline void atomic_flag_clear_explicit(atomic_flag *a, memory_order) OM_NOEXCEPT
+{
+  a->clear();
+}
+
+template <class T>
+T kill_dependency(T v) OM_NOEXCEPT
+{
+  return v;
+}
 
 typedef atomic<bool> atomic_bool;
 typedef atomic<char> atomic_char;
