@@ -436,6 +436,15 @@ public:
   }
 
 #if __cplusplus >= 201103L
+  // [vector.cons]: x is empty afterwards, and its elements do not move.
+  vector(vector &&x) noexcept
+    : buf(x.buf), _size(x._size), _capacity(x._capacity)
+  {
+    x.buf = OM_NULLPTR;
+    x._size = 0;
+    x._capacity = 0;
+  }
+
   vector(std::initializer_list<T> init, const Allocator &alloc = Allocator())
     : _size(0), _capacity(1)
   {
@@ -462,6 +471,14 @@ public:
     }
     return *this;
   }
+
+#if __cplusplus >= 201103L
+  vector &operator=(vector &&x) noexcept
+  {
+    vector(std::move(x)).swap(*this);
+    return *this;
+  }
+#endif
 
   void assign(size_type n, const T &u)
   {
@@ -976,10 +993,14 @@ public:
 
   void swap(vector &v1)
   {
-    vector aux;
-    aux = v1;
-    v1 = *this;
-    *this = aux;
+    T *old_buf = buf;
+    size_type old_size = _size, old_capacity = _capacity;
+    buf = v1.buf;
+    _size = v1._size;
+    _capacity = v1._capacity;
+    v1.buf = old_buf;
+    v1._size = old_size;
+    v1._capacity = old_capacity;
   }
 
   void clear()
