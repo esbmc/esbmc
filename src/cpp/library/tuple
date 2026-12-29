@@ -261,6 +261,25 @@ constexpr bool operator>=(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
   return !(lhs < rhs);
 }
 
+#  if __cplusplus >= 202002L
+constexpr strong_ordering operator<=>(const tuple<> &, const tuple<> &)
+{
+  return strong_ordering::equal;
+}
+
+template <typename T1, typename... Ts1, typename T2, typename... Ts2>
+constexpr common_comparison_category_t<
+  __synth_three_way_result<T1, T2>,
+  __synth_three_way_result<Ts1, Ts2>...>
+operator<=>(const tuple<T1, Ts1...> &lhs, const tuple<T2, Ts2...> &rhs)
+{
+  auto c = std::__synth_three_way(std::get<0>(lhs), std::get<0>(rhs));
+  if (c != 0)
+    return c;
+  return lhs.tail <=> rhs.tail;
+}
+#  endif
+
 template <class T>
 struct unwrap_refwrapper
 {

@@ -1361,6 +1361,26 @@ __ESBMC_HIDE:
   return __esbmc_string_order(lhs, rhs) >= 0;
 }
 
+#if __cplusplus >= 202002L
+template <typename CharT, typename Traits, typename Alloc>
+strong_ordering operator<=>(
+  const basic_string<CharT, Traits, Alloc> &lhs,
+  const basic_string<CharT, Traits, Alloc> &rhs)
+{
+__ESBMC_HIDE:
+  return __esbmc_string_order(lhs, rhs) <=> 0;
+}
+
+template <typename CharT, typename Traits, typename Alloc>
+strong_ordering
+operator<=>(const basic_string<CharT, Traits, Alloc> &lhs, const CharT *rhs)
+{
+__ESBMC_HIDE:
+  return __esbmc_string_order(lhs.str, lhs._size, rhs, Traits::length(rhs)) <=>
+         0;
+}
+#endif
+
 template <typename CharT, typename Traits, typename Alloc>
 bool operator>(const char *lhs, basic_string<CharT, Traits, Alloc> &rhs)
 {

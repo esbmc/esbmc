@@ -151,6 +151,21 @@ struct array
     return const_reverse_iterator(begin());
   }
 
+#  if __cplusplus >= 202002L
+  // a template, as T need not be comparable
+  template <typename U = T>
+  constexpr __synth_three_way_result<U> operator<=>(const array &rhs) const
+  {
+    for (size_type i = 0; i < size(); ++i)
+    {
+      auto c = std::__synth_three_way(elems[i], rhs.elems[i]);
+      if (c != 0)
+        return c;
+    }
+    return strong_ordering::equal;
+  }
+#  endif
+
   const_reverse_iterator crbegin() const noexcept
   {
     return const_reverse_iterator(cend());

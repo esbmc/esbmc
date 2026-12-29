@@ -1021,6 +1021,22 @@ public:
     return this->size() < rhv.size();
   }
 
+#if __cplusplus >= 202002L
+  // a template, as T need not be comparable
+  template <class U = T>
+  __synth_three_way_result<U> operator<=>(const vector &rhv) const
+  {
+    size_type n = this->size() < rhv.size() ? this->size() : rhv.size();
+    for (size_type i = 0; i < n; i++)
+    {
+      auto c = std::__synth_three_way((*this)[i], rhv[i]);
+      if (c != 0)
+        return c;
+    }
+    return this->size() <=> rhv.size();
+  }
+#endif
+
   bool operator>(const vector &rhv) const
   {
     return rhv < *this;
