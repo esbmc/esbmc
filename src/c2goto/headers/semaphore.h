@@ -30,6 +30,12 @@ typedef struct
   unsigned int __waiters;
 } sem_t;
 
+/* Maximum value the semaphore can have.  */
+#define SEM_VALUE_MAX 2147483647
+
+/* Value returned if `sem_open' failed.  */
+#define SEM_FAILED ((sem_t *) 0)
+
 /* Initialize semaphore object SEM to VALUE.  If PSHARED then share it
    with other processes.  */
 extern int sem_init (sem_t *__sem, int __pshared, unsigned int __value);
@@ -52,7 +58,6 @@ extern int sem_unlink (const char *__name);
    __THROW.  */
 extern int sem_wait (sem_t *__sem);
 
-#ifdef __USE_XOPEN2K
 /* Similar to `sem_wait' but wait only until ABSTIME.
 
    This function is a cancellation point and therefore not marked with
@@ -70,7 +75,6 @@ extern int __REDIRECT (sem_timedwait,
 #   define sem_timedwait __sem_timedwait64
 #  endif
 # endif
-#endif
 
 #ifdef __USE_GNU
 # ifndef __USE_TIME_BITS64

@@ -1,0 +1,2 @@
+regression/esbmc-unix/pthread_guarded_names
+regression/esbmc-unix/pthread_guarded_names_fail
