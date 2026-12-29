@@ -14,6 +14,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/python_types.h>
+#include <algorithm>
 
 using namespace python_expr;
 
@@ -488,6 +489,40 @@ exprt tuple_handler::tuple_index(const nlohmann::json &node)
   return from_integer(0, long_long_int_type());
 }
 
+/// A slice of tuple \p element with a bound not known at conversion has no
+/// fixed size, so it is converted as tuple(list(t)[slice]), which is a list.
+exprt tuple_handler::slice_through_list(
+  const nlohmann::json &element,
+  const struct_typet::componentst &members,
+  const std::string &symbolic_key)
+{
+  // The tuple is converted again here, so it must be a read without calls.
+  // A list slice with a step not known at conversion, and a list of members
+  // of different types, are not sound yet.
+  const bool same_types = std::all_of(
+    members.begin(), members.end(), [&](const struct_typet::componentt &m) {
+      return m.type() == members.front().type();
+    });
+  if (
+    symbolic_key == "step" || !same_types ||
+    !python_converter::is_pure_read(element["value"]))
+    throw std::runtime_error(
+      "Tuple slice with non-constant " + symbolic_key + " is not supported");
+  auto call = [&](const char *name, nlohmann::json arg) {
+    nlohmann::json node = {
+      {"_type", "Call"},
+      {"func", {{"_type", "Name"}, {"id", name}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({std::move(arg)})},
+      {"keywords", nlohmann::json::array()}};
+    json_utils::copy_location(element, node);
+    json_utils::copy_location(element, node["func"]);
+    return node;
+  };
+  nlohmann::json sub = element;
+  sub["value"] = call("list", element["value"]);
+  return converter_.get_expr(call("tuple", std::move(sub)));
+}
+
 exprt tuple_handler::handle_tuple_subscript(
   const exprt &array,
   const nlohmann::json &slice,
@@ -510,6 +545,7 @@ exprt tuple_handler::handle_tuple_subscript(
     const auto &components = tuple_type.components();
     const long long n = static_cast<long long>(components.size());
 
+    std::string symbolic_key;
     auto resolve_const =
       [&](const std::string &key, long long fallback) -> long long {
       if (!slice.contains(key) || slice[key].is_null())
@@ -525,8 +561,9 @@ exprt tuple_handler::handle_tuple_subscript(
         return -binary2integer(
                   to_constant_expr(e.operands()[0]).value().c_str(), true)
                   .to_int64();
-      throw std::runtime_error(
-        "Tuple slice with non-constant " + key + " is not supported");
+      if (symbolic_key.empty())
+        symbolic_key = key;
+      return fallback;
     };
 
     long long step = resolve_const("step", 1);
@@ -535,6 +572,8 @@ exprt tuple_handler::handle_tuple_subscript(
 
     long long lower = resolve_const("lower", step > 0 ? 0 : n - 1);
     long long upper = resolve_const("upper", step > 0 ? n : -n - 1);
+    if (!symbolic_key.empty())
+      return slice_through_list(element, components, symbolic_key);
 
     auto clamp = [n](long long v, bool is_lower, long long step) -> long long {
       if (v < 0)
