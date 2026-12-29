@@ -881,39 +881,41 @@ static bool skip_pointee_havoc(const type2tc &pointee)
 // A pointer parameter is pass-by-value, so the callee cannot change the
 // caller's pointer, only what it points at. Havocking the argument itself both
 // misses that write and invents a bogus pointer, which the ensures ASSUME then
-// dereferences. Only the first element is reached this way; widening needs an
-// object, which only the decay case names. Nil when there is nothing to write
-// through.
-static expr2tc havoc_through_pointer(const expr2tc &place, const namespacet &ns)
-{
-  if (!is_pointer_type(place))
-    return place;
-
-  type2tc pointee = ns.follow(to_pointer_type(place->type).subtype);
-  if (skip_pointee_havoc(pointee))
-    return expr2tc();
-
-  return dereference2tc(pointee, place);
-}
-
-// A void * argument names no pointee type, so havoc each object it may point
-// to, which symex resolves against its value set (#7067).
-static bool havoc_void_pointee(
-  const expr2tc &place,
+// dereferences. The callee may write every element from there on, and a pointer
+// names neither its object nor, for void *, a type (#7067), so havoc each
+// object it may point to, which symex resolves against its value set (#6961).
+// Returns the place still to havoc: the first element, which also reports a
+// null pointer, or nil when there is none.
+static expr2tc havoc_pointees(
+  const expr2tc &pointer,
+  const namespacet &ns,
   const locationt &location,
   goto_programt &dest)
 {
-  if (
-    !is_pointer_type(place) ||
-    !is_empty_type(to_pointer_type(place->type).subtype))
-    return false;
+  if (!is_pointer_type(pointer))
+    return pointer;
+
+  const type2tc pointee = ns.follow(to_pointer_type(pointer->type).subtype);
+  if (!is_empty_type(pointee) && skip_pointee_havoc(pointee))
+  {
+    // The frame the contract named cannot be written, so say so: a dropped
+    // target reads exactly like one that was havocked.
+    log_warning(
+      "__ESBMC_assigns: nothing can be written through the pointer parameter "
+      "named at {}; the caller keeps its pre-call value",
+      location.as_string());
+    return expr2tc();
+  }
 
   goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
   t->code = code_function_call2tc(
-    expr2tc(), havoc_object_function(), std::vector<expr2tc>{place});
+    expr2tc(),
+    havoc_object_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer)});
   t->location = location;
   t->location.comment("contract havoc assigns");
-  return true;
+  return is_empty_type(pointee) ? expr2tc() : dereference2tc(pointee, pointer);
 }
 
 expr2tc code_contractst::instantiate_assigns_target(
@@ -6112,20 +6114,10 @@ void code_contractst::generate_replacement_at_call(
 
       if (target_is_pointer_param && !names_place_directly)
       {
-        if (havoc_void_pointee(instantiated_target, call_location, replacement))
-          continue;
-
-        instantiated_target = havoc_through_pointer(instantiated_target, ns);
+        instantiated_target =
+          havoc_pointees(instantiated_target, ns, call_location, replacement);
         if (is_nil_expr(instantiated_target))
-        {
-          // The frame the contract named cannot be written, so say so: a
-          // dropped target reads exactly like one that was havocked.
-          log_warning(
-            "__ESBMC_assigns: nothing can be written through the pointer "
-            "parameter named at {}; the caller keeps its pre-call value",
-            call_location.as_string());
           continue;
-        }
       }
 
       // Skip pointer havoc in value-set mode (consistent with loop invariant).

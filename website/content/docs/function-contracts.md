@@ -187,10 +187,11 @@ More than sixteen targets fail with the static assertion `__ESBMC_assigns
 takes at most 16 targets`. `__ESBMC_assigns(0)` is a parse error, since the
 macro takes the address of each target.
 
-For a `void *` parameter `p`, `__ESBMC_assigns(p)` makes
-`--replace-call-with-contract` havoc the object the argument points to at the
-call, whether the argument is a converted typed pointer (`wipe(&x)`) or a
-`void *` variable (`wipe(v)`)
+For a pointer parameter `p`, `__ESBMC_assigns(p)` makes
+`--replace-call-with-contract` havoc the whole object a pointer variable passed
+for it points to at the call. This includes a `void *` parameter, whether the
+argument is a converted typed pointer (`wipe(&x)`) or a `void *` variable
+(`wipe(v)`)
 ([#11816](https://github.com/esbmc/esbmc/pull/11816),
 [#11822](https://github.com/esbmc/esbmc/pull/11822)).
 
