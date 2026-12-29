@@ -24,7 +24,7 @@
 namespace std
 {
 #if __cplusplus >= 201103L
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 struct array
 {
   typedef T value_type;
@@ -42,7 +42,7 @@ struct array
   typedef std::reverse_iterator<pointer> reverse_iterator;
   typedef std::reverse_iterator<const_pointer> const_reverse_iterator;
 
-  value_type elems[N];
+  value_type elems[_Np];
 
   __ESBMC_ARRAY_CONSTEXPR_17 reference operator[](size_type index)
   {
@@ -58,27 +58,27 @@ struct array
   // overload a valid C++11 constexpr function.
   __ESBMC_ARRAY_CONSTEXPR_17 reference at(size_type index)
   {
-    return index < N ? elems[index] : (throw std::out_of_range(), elems[0]);
+    return index < _Np ? elems[index] : (throw std::out_of_range(), elems[0]);
   }
 
   constexpr const_reference at(size_type index) const
   {
-    return index < N ? elems[index] : (throw std::out_of_range(), elems[0]);
+    return index < _Np ? elems[index] : (throw std::out_of_range(), elems[0]);
   }
 
   constexpr size_type size() const noexcept
   {
-    return N;
+    return _Np;
   }
 
   constexpr bool empty() const noexcept
   {
-    return N == 0;
+    return _Np == 0;
   }
 
   constexpr size_type max_size() const noexcept
   {
-    return N;
+    return _Np;
   }
 
   __ESBMC_ARRAY_CONSTEXPR_17 reference front()
@@ -93,12 +93,12 @@ struct array
 
   __ESBMC_ARRAY_CONSTEXPR_17 reference back()
   {
-    return elems[N - 1];
+    return elems[_Np - 1];
   }
 
   constexpr const_reference back() const
   {
-    return elems[N - 1];
+    return elems[_Np - 1];
   }
 
   __ESBMC_ARRAY_CONSTEXPR_17 pointer begin() noexcept
@@ -113,12 +113,12 @@ struct array
 
   __ESBMC_ARRAY_CONSTEXPR_17 pointer end() noexcept
   {
-    return &elems[N];
+    return &elems[_Np];
   }
 
   constexpr const_pointer end() const noexcept
   {
-    return &elems[N];
+    return &elems[_Np];
   }
 
   constexpr const_pointer cbegin() const noexcept
@@ -128,7 +128,7 @@ struct array
 
   constexpr const_pointer cend() const noexcept
   {
-    return &elems[N];
+    return &elems[_Np];
   }
 
   reverse_iterator rbegin() noexcept
@@ -178,13 +178,13 @@ struct array
 
   __ESBMC_ARRAY_CONSTEXPR_17 void fill(const_reference value)
   {
-    for (size_type i = 0; i < N; ++i)
+    for (size_type i = 0; i < _Np; ++i)
       elems[i] = value;
   }
 
   __ESBMC_ARRAY_CONSTEXPR_17 void swap(array &other) noexcept
   {
-    for (size_type i = 0; i < N; ++i)
+    for (size_type i = 0; i < _Np; ++i)
     {
       value_type temp = elems[i];
       elems[i] = other.elems[i];
@@ -203,17 +203,18 @@ struct array
   }
 };
 
-template <typename T, std::size_t N>
-__ESBMC_ARRAY_CONSTEXPR_17 void swap(array<T, N> &a, array<T, N> &b) noexcept
+template <typename T, std::size_t _Np>
+__ESBMC_ARRAY_CONSTEXPR_17 void
+swap(array<T, _Np> &a, array<T, _Np> &b) noexcept
 {
   a.swap(b);
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator==(const array<T, N> &a, const array<T, N> &b)
+operator==(const array<T, _Np> &a, const array<T, _Np> &b)
 {
-  for (std::size_t i = 0; i < N; ++i)
+  for (std::size_t i = 0; i < _Np; ++i)
   {
     if (!(a[i] == b[i]))
       return false;
@@ -221,18 +222,18 @@ operator==(const array<T, N> &a, const array<T, N> &b)
   return true;
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator!=(const array<T, N> &a, const array<T, N> &b)
+operator!=(const array<T, _Np> &a, const array<T, _Np> &b)
 {
   return !(a == b);
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator<(const array<T, N> &a, const array<T, N> &b)
+operator<(const array<T, _Np> &a, const array<T, _Np> &b)
 {
-  for (std::size_t i = 0; i < N; ++i)
+  for (std::size_t i = 0; i < _Np; ++i)
   {
     if (a[i] < b[i])
       return true;
@@ -242,52 +243,52 @@ operator<(const array<T, N> &a, const array<T, N> &b)
   return false;
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator<=(const array<T, N> &a, const array<T, N> &b)
+operator<=(const array<T, _Np> &a, const array<T, _Np> &b)
 {
   return !(b < a);
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator>(const array<T, N> &a, const array<T, N> &b)
+operator>(const array<T, _Np> &a, const array<T, _Np> &b)
 {
   return b < a;
 }
 
-template <typename T, std::size_t N>
+template <typename T, std::size_t _Np>
 __ESBMC_ARRAY_CONSTEXPR_14 bool
-operator>=(const array<T, N> &a, const array<T, N> &b)
+operator>=(const array<T, _Np> &a, const array<T, _Np> &b)
 {
   return !(a < b);
 }
 
-template <std::size_t I, typename T, std::size_t N>
-constexpr T &get(array<T, N> &a) noexcept
+template <std::size_t I, typename T, std::size_t _Np>
+constexpr T &get(array<T, _Np> &a) noexcept
 {
   return a.elems[I];
 }
 
-template <std::size_t I, typename T, std::size_t N>
-constexpr const T &get(const array<T, N> &a) noexcept
+template <std::size_t I, typename T, std::size_t _Np>
+constexpr const T &get(const array<T, _Np> &a) noexcept
 {
   return a.elems[I];
 }
 
-template <std::size_t I, typename T, std::size_t N>
-constexpr T &&get(array<T, N> &&a) noexcept
+template <std::size_t I, typename T, std::size_t _Np>
+constexpr T &&get(array<T, _Np> &&a) noexcept
 {
   return std::move(a.elems[I]);
 }
 
-template <typename T, std::size_t N>
-struct std::tuple_size<array<T, N>> : std::integral_constant<std::size_t, N>
+template <typename T, std::size_t _Np>
+struct std::tuple_size<array<T, _Np>> : std::integral_constant<std::size_t, _Np>
 {
 };
 
-template <std::size_t I, typename T, std::size_t N>
-struct std::tuple_element<I, array<T, N>>
+template <std::size_t I, typename T, std::size_t _Np>
+struct std::tuple_element<I, array<T, _Np>>
 {
   typedef T type;
 };

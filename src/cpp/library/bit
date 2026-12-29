@@ -73,11 +73,11 @@ constexpr int countl_zero(T x) noexcept
 {
   using U = make_unsigned_t<T>;
   U u = static_cast<U>(x);
-  constexpr int N = static_cast<int>(sizeof(T) * 8);
+  constexpr int _Np = static_cast<int>(sizeof(T) * 8);
   if (u == 0)
-    return N;
+    return _Np;
   int count = 0;
-  U mask = static_cast<U>(1) << (N - 1);
+  U mask = static_cast<U>(1) << (_Np - 1);
   while ((u & mask) == 0)
   {
     ++count;
@@ -139,22 +139,22 @@ constexpr T bit_ceil(T x) noexcept
 template <class T>
 constexpr T rotl(T x, int s) noexcept
 {
-  constexpr int N = static_cast<int>(sizeof(T) * 8);
-  // Normalise into (-N, N) before any negation so callers passing
+  constexpr int _Np = static_cast<int>(sizeof(T) * 8);
+  // Normalise into (-_Np, _Np) before any negation so callers passing
   // INT_MIN cannot trigger signed-overflow on -s in rotr.
-  const int r = s % N;
+  const int r = s % _Np;
   if (r == 0)
     return x;
   if (r > 0)
-    return static_cast<T>((x << r) | (x >> (N - r)));
-  return static_cast<T>((x >> -r) | (x << (N + r)));
+    return static_cast<T>((x << r) | (x >> (_Np - r)));
+  return static_cast<T>((x >> -r) | (x << (_Np + r)));
 }
 
 template <class T>
 constexpr T rotr(T x, int s) noexcept
 {
-  constexpr int N = static_cast<int>(sizeof(T) * 8);
-  return rotl<T>(x, -(s % N));
+  constexpr int _Np = static_cast<int>(sizeof(T) * 8);
+  return rotl<T>(x, -(s % _Np));
 }
 
 #  if __cplusplus >= 202302L

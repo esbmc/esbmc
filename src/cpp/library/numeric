@@ -132,8 +132,8 @@ void iota(ForwardIterator first, ForwardIterator last, T value)
  * values, and gcd(0,0) is 0. lcm is written as (|m| / gcd) * |n| so the
  * division happens before the multiplication, which keeps the intermediate
  * inside the result type. */
-template <class M, class N>
-constexpr auto gcd(M m, N n) -> decltype(m + n)
+template <class _Mp, class _Np>
+constexpr auto gcd(_Mp m, _Np n) -> decltype(m + n)
 {
   /* [numeric.ops.gcd] returns common_type_t<M,N>; both operands are required to
    * be integer types, for which decltype(m + n) is that same type under the
@@ -150,8 +150,8 @@ constexpr auto gcd(M m, N n) -> decltype(m + n)
   return a;
 }
 
-template <class M, class N>
-constexpr auto lcm(M m, N n) -> decltype(m + n)
+template <class _Mp, class _Np>
+constexpr auto lcm(_Mp m, _Np n) -> decltype(m + n)
 {
   typedef decltype(m + n) R;
   if (m == 0 || n == 0)
