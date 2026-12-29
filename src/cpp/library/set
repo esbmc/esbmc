@@ -37,6 +37,12 @@ public:
   typedef Compare key_compare;
   typedef Compare value_compare;
 
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
+
   typedef size_t size_type;
   typedef int difference_type;
 
@@ -736,7 +742,7 @@ public:
     size_t last = 0;
     for (size_t i = 0; i < _size; i++)
     {
-      if (buf[i] == k)
+      if (__equivalent(buf[i], k))
       {
         if (n == 0)
           first = i;
@@ -809,7 +815,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return iterator(buf, i, this, _edits.count); // Non-const version
   }
@@ -818,7 +824,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return const_iterator(buf, i, this, _edits.count);
   }
@@ -829,7 +835,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }
@@ -971,6 +977,22 @@ public:
   //typedef  pair<Key, Compare> element_type;
   typedef Compare key_compare;
   typedef Compare value_compare;
+
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
+
+  // Keeps the first of each group of equivalent keys of a sorted buf.
+  void __drop_equivalent()
+  {
+    size_t kept = 0;
+    for (size_t i = 0; i < _size; i++)
+      if (kept == 0 || rule(buf[kept - 1], buf[i]))
+        buf[kept++] = buf[i];
+    _size = kept;
+  }
 
   typedef size_t size_type;
   typedef int difference_type;
@@ -1440,7 +1462,7 @@ public:
       buf[i++] = *v1++;
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   template <class Iterator>
@@ -1460,7 +1482,7 @@ public:
     }
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   set() : _size(0), rule(Compare())
@@ -1610,7 +1632,7 @@ public:
     // Check if element already exists (for set, duplicates not allowed)
     for (int i = 0; i < _size; i++)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
       {
         return make_pair(iterator(buf, i, this, _edits.count), false);
       }
@@ -1665,7 +1687,7 @@ public:
   {
     int k;
     for (k = 0; k != _size; k++)
-      if (buf[k] == x)
+      if (__equivalent(buf[k], x))
         break;
 
     if (k == _size)
@@ -1736,7 +1758,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return iterator(buf, i, this, _edits.count); // Non-const version
   }
@@ -1745,7 +1767,7 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
     return const_iterator(buf, i, this, _edits.count);
   }
@@ -1756,7 +1778,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }
