@@ -1381,6 +1381,10 @@ struct scanf_conversion
   // Bytes stored (C11 7.21.6.2); 0 for %s and %[, which write from the target
   // to the end of its object.
   uint64_t bytes;
+  // The most characters read, 0 for any number.
+  uint64_t field_width = 0;
+  // The conversion stores them in a block it allocates (POSIX %ms, %m[, %mc).
+  bool allocates = false;
 };
 
 static uint64_t scanf_store_bytes(
@@ -1427,8 +1431,9 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
     // conversion takes no argument.
     uint64_t field_width = 0;
     std::string length;
+    bool allocates = false;
     while (i < fmt.length() &&
-           std::string("-+ #0123456789.hlLzjt").find(fmt[i]) !=
+           std::string("-+ #0123456789.hlLzjtm").find(fmt[i]) !=
              std::string::npos)
     {
       if (isdigit(fmt[i]))
@@ -1436,6 +1441,7 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
           std::min<uint64_t>(field_width * 10 + (fmt[i] - '0'), 1 << 20);
       else if (std::string("hlLzjt").find(fmt[i]) != std::string::npos)
         length += fmt[i];
+      allocates |= fmt[i] == 'm';
       ++i;
     }
 
@@ -1446,7 +1452,9 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
       const bool open_ended = fmt[i] == 's' || fmt[i] == '[';
       conversions.push_back(
         {fmt[i] != 'n',
-         open_ended ? 0 : scanf_store_bytes(fmt[i], length, field_width)});
+         open_ended ? 0 : scanf_store_bytes(fmt[i], length, field_width),
+         field_width,
+         allocates});
     }
   }
   return conversions;
@@ -1557,6 +1565,80 @@ void goto_symext::symex_scanf_store(
       stored);
 }
 
+void goto_symext::symex_scanf_allocate(
+  const expr2tc &operand,
+  uint64_t store_bytes,
+  uint64_t field_width,
+  const guard2tc &stored)
+{
+  const type2tc &text_type = to_pointer_type(operand->type).subtype;
+  const type2tc &char_type = to_pointer_type(text_type).subtype;
+  const type2tc len_type = int_type2();
+  const expr2tc one = gen_one(len_type);
+
+  expr2tc size = gen_long(len_type, store_bytes);
+  expr2tc len;
+  if (store_bytes == 0)
+  {
+    const unsigned char_bytes = char_type->get_width() / 8;
+    len = gen_nondet(len_type);
+    replace_nondet(len);
+    assume(and2tc(
+      greaterthanequal2tc(len, one),
+      lessthanequal2tc(
+        len,
+        gen_long(
+          len_type, field_width ? field_width : INT_MAX / 2 / char_bytes))));
+    size = mul2tc(
+      len_type, add2tc(len_type, len, one), gen_long(len_type, char_bytes));
+  }
+
+  // symex_asprintf_buffer takes the size without the NUL.
+  symex_asprintf_buffer(
+    operand,
+    if2tc(
+      len_type,
+      stored.as_expr(),
+      sub2tc(len_type, size, one),
+      gen_long(len_type, -1)));
+  if (store_bytes != 0)
+    return;
+  // The checks on the pointer see the state's guard, not the assignment's.
+  const guard2tc outer = cur_state->guard;
+  cur_state->guard.add(stored.as_expr());
+  symex_assign(
+    code_assign2tc(
+      dereference2tc(
+        char_type, add2tc(text_type, dereference2tc(text_type, operand), len)),
+      gen_zero(char_type)),
+    false,
+    stored);
+  cur_state->guard = outer;
+}
+
+/// When a call that returns `count` stores through a conversion after
+/// `assigned` others: item k only when the k conversions before it matched too,
+/// and a %n target only when every item before it was assigned.
+static guard2tc
+scanf_store_guard(const expr2tc &count, bool assigns, long assigned)
+{
+  guard2tc stored;
+  if (assigns)
+    stored.add(greaterthan2tc(count, gen_long(int_type2(), assigned)));
+  else if (assigned > 0)
+    stored.add(greaterthanequal2tc(count, gen_long(int_type2(), assigned)));
+  return stored;
+}
+
+/// Whether the call allocates the text of `conversion` and stores its address
+/// through `operand`.
+static bool
+scanf_allocates(const scanf_conversion &conversion, const expr2tc &operand)
+{
+  return conversion.allocates && is_pointer_type(operand) &&
+         is_pointer_type(to_pointer_type(operand->type).subtype);
+}
+
 void goto_symext::symex_input(const code_function_call2t &func_call)
 {
   assert(is_symbol2t(func_call.function));
@@ -1618,18 +1700,23 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     guard2tc guard;
   };
   std::vector<scanf_targett> targets;
+  std::vector<std::function<void()>> allocations;
   long assigned = 0;
   for (size_t i = 0; i < conversions.size(); i++)
   {
-    // Item k is stored only when the k conversions before it matched too,
-    // and a %n target only when every item before it was assigned.
-    guard2tc stored;
-    if (conversions[i].assigns)
-      stored.add(greaterthan2tc(count, gen_long(int_type2(), assigned++)));
-    else if (assigned > 0)
-      stored.add(greaterthanequal2tc(count, gen_long(int_type2(), assigned)));
+    const guard2tc stored =
+      scanf_store_guard(count, conversions[i].assigns, assigned);
+    assigned += conversions[i].assigns;
 
     expr2tc operand = func_call.operands[fmt_idx + 1 + i];
+    if (scanf_allocates(conversions[i], operand))
+    {
+      cur_state->rename(operand);
+      allocations.push_back([this, operand, c = conversions[i], stored]() {
+        symex_scanf_allocate(operand, c.bytes, c.field_width, stored);
+      });
+      continue;
+    }
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), operand);
     dereference(deref, dereferencet::INTERNAL);
@@ -1653,6 +1740,8 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     assert(is_symbol2t(target.item.object) && "This only works for variables");
     symex_scanf_store(target.item, target.operand, target.bytes, target.guard);
   }
+  for (const auto &allocate : allocations)
+    allocate();
 
   cur_state->source.pc++;
 }
