@@ -1130,6 +1130,50 @@ exprt python_converter::dispatch_unary_dunder_operator(
   return op == "bool" ? dunder_result_truth(call, loc) : call;
 }
 
+/// The call of the __str__, or else the __repr__, that str() of @p value runs,
+/// when @p value is an instance of a class of the main module that has no
+/// subclass, so that its type names its runtime class, and that method is
+/// the program's own. Nil otherwise.
+exprt python_converter::str_dunder_call(
+  const exprt &value,
+  const locationt &loc)
+{
+  const typet t = resolve_operand_type(value, symbol_table_, ns);
+  if (
+    !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
+    python_file() != main_python_filename())
+    return nil_exprt();
+  const std::string cls = class_name_of(t);
+  if (
+    json_utils::find_class((*ast_json)["body"], cls).empty() ||
+    json_utils::has_subclass(cls, *ast_json))
+    return nil_exprt();
+  symbolt *method = find_dunder_method(cls, "__str__");
+  if (!method)
+    method = find_dunder_method(cls, "__repr__");
+  // A model's __str__ (an exception's message, an enum member's name) is not
+  // always what CPython prints.
+  if (
+    !method ||
+    model_path::in_models(
+      model_path::normalised(method->location.get_file().as_string())))
+    return nil_exprt();
+  // The __repr__ generated for a dataclass, at the line of its class, calls
+  // repr(), which has no model.
+  const std::string line = method->location.get_line().as_string();
+  for (const nlohmann::json &stmt : (*ast_json)["body"])
+    if (
+      stmt["_type"] == "ClassDef" &&
+      std::to_string(stmt["lineno"].get<int>()) == line)
+      return nil_exprt();
+  exprt call = build_call_expr(
+    *method,
+    to_code_type(method->get_type()).return_type(),
+    {dunder_ref_arg(value)});
+  call.location() = loc;
+  return call;
+}
+
 /// The method Python reads an instance's truth from: its class's __bool__,
 /// or else its __len__. Null when the class defines neither.
 symbolt *python_converter::truth_dunder(const std::string &class_name)

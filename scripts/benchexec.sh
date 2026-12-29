@@ -16,6 +16,12 @@ setup_folder () {
     cd $HOME/output-action
     cp $HOME/esbmc-wrapper.py .
     cp $HOME/esbmc.xml .
+    # -T overrides the XML's limit, which the wrapper cannot see.
+    limit=${TIMEOUT%s}
+    case "$limit" in
+        ''|*[!0-9]*) ;;
+        *) sed -i "/<benchmark /a\\  <option name=\"--time-limit\">$limit</option>" esbmc.xml;;
+    esac
     chmod +x ./esbmc
     chmod +x ./esbmc-wrapper.py
     echo "Configuration done. See files below"
