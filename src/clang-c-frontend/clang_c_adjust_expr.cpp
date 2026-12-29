@@ -1455,7 +1455,8 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
   exprt &op1 = expr.op1();
 
   const typet type0 = op0.type();
-  expr.type() = type0;
+  if (!is_narrower_integer(type0, expr.type()))
+    expr.type() = type0;
 
   if (statement == "assign")
   {
