@@ -31,7 +31,10 @@
 #include <util/lang/exception_specification.h>
 #include <util/lang/python_types.h>
 #include <util/arith/arith_tools.h>
+#include <cfloat>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace
@@ -131,6 +134,13 @@ void require_same_scalar_types()
   require_same_type(signed_size_type2(), signed_size_type());
   require_same_type(double_type2(), double_type());
 }
+
+void require_same_constant(const expr2tc &native, const exprt &legacy)
+{
+  const expr2tc migrated = migrate_expr(legacy);
+  REQUIRE(native == migrated);
+  REQUIRE(migrate_expr_back(native) == migrate_expr_back(migrated));
+}
 } // namespace
 
 TEST_CASE("migrate type round-trips for scalar kinds", "[migrate]")
@@ -154,6 +164,40 @@ TEST_CASE("the native C scalar types are the migrated legacy ones", "[migrate]")
   config.ansi_c.char_is_unsigned = true;
   config.ansi_c.use_fixed_for_float = true;
   require_same_scalar_types();
+}
+
+TEST_CASE("the native constants are the migrated legacy ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.use_fixed_for_float = false;
+
+  for (const bool char_is_unsigned : {false, true})
+  {
+    config.ansi_c.char_is_unsigned = char_is_unsigned;
+    for (const int value : {0, 1, 0x7f, 0x80, 0xff})
+      require_same_constant(
+        from_integer(value, char_type2()), from_integer(value, char_type()));
+  }
+  require_same_constant(
+    from_integer(BigInt(UINT64_MAX), size_type2()),
+    from_integer(BigInt(UINT64_MAX), size_type()));
+
+  const typet str =
+    array_typet(char_type(), from_integer(BigInt(0), size_type()));
+  for (const typet &type :
+       {bool_type(),
+        int_type(),
+        size_type(),
+        long_long_int_type(),
+        double_type(),
+        typet(pointer_typet(char_type())),
+        str})
+    require_same_constant(gen_zero(migrate_type(type)), gen_zero(type));
+
+  for (const double value : {0.0, -0.0, 0.1, -2.5, DBL_MAX, 5e-324, HUGE_VAL})
+    require_same_constant(
+      from_double(value, double_type2()), from_double(value, double_type()));
 }
 
 TEST_CASE("migrate type round-trips for composite kinds", "[migrate]")

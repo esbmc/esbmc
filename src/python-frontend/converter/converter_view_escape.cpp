@@ -1700,7 +1700,7 @@ python_converter::numpy_view_layout_vars(
       symbol.file_local = true;
       symbol.static_lifetime = current_func_name_.empty();
       if (symbol.static_lifetime)
-        symbol.set_value(migrate_expr(gen_zero(ll_type)));
+        symbol.set_value(gen_zero(migrate_type(ll_type)));
       else
         numpy_view_layout_locals_.push_back(view_id + suffix);
       symbol_table_.add(symbol);
