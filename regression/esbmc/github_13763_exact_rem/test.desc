@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --abstract-nonlinear-step
+^Checking inductive step with exact nonlinear arithmetic, k = 2$
+^VERIFICATION SUCCESSFUL$

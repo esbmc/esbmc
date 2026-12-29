@@ -2413,8 +2413,6 @@ protected:
 
   void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
 
-  bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
-
   void rename(expr2tc &expr) override;
 
   bool resolve_ptr_mem(expr2tc &expr) override;
