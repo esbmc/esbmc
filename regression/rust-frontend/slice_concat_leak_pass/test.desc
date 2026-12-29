@@ -1,0 +1,4 @@
+CORE
+main.rs
+--memory-leak-check
+^VERIFICATION SUCCESSFUL$
