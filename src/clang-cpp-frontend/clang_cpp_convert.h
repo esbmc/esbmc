@@ -6,6 +6,7 @@
 
 #include <clang-c-frontend/clang_c_convert.h>
 #include <optional>
+#include <unordered_map>
 
 class clang_cpp_convertert : public clang_c_convertert
 {
@@ -854,6 +855,18 @@ protected:
     const clang::ConditionalOperator &ternary,
     exprt &new_expr,
     bool &elided);
+
+  // Lower the copy of an array, one element after the other.
+  bool
+  get_array_init_loop(const clang::ArrayInitLoopExpr &loop, exprt &new_expr);
+  bool get_array_init_element(
+    const clang::ArrayInitLoopExpr &loop,
+    const exprt &common,
+    exprt &new_expr);
+
+  // The element being copied, and the source array of every enclosing loop.
+  std::size_t array_init_index = 0;
+  std::unordered_map<const clang::Stmt *, exprt> array_init_sources;
 
   bool get_new_storage(const clang::CXXNewExpr &ne, exprt &new_expr);
   bool get_dealloc_function(const clang::CXXDeleteExpr &de, exprt &new_expr);
