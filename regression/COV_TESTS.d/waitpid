@@ -1,0 +1,2 @@
+regression/esbmc-unix/waitpid_status
+regression/esbmc-unix/waitpid_status_fail
