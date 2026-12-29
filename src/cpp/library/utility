@@ -116,6 +116,23 @@ void swap(T &a, T &b) noexcept
   b = move(tmp);
 }
 
+template <class T, size_t _Np>
+void swap(T (&a)[_Np], T (&b)[_Np]) noexcept
+{
+  for (size_t i = 0; i < _Np; ++i)
+    swap(a[i], b[i]);
+}
+
+#  if __cplusplus >= 201402L
+template <class T, class U = T>
+T exchange(T &obj, U &&new_value)
+{
+  T old_value = move(obj);
+  obj = forward<U>(new_value);
+  return old_value;
+}
+#  endif
+
 // declval — declaration only (must not be called at runtime)
 template <class T>
 typename add_rvalue_reference<T>::type declval() noexcept;
@@ -128,6 +145,13 @@ void swap(T &a, T &b)
   T tmp = a;
   a = b;
   b = tmp;
+}
+
+template <class T, size_t _Np>
+void swap(T (&a)[_Np], T (&b)[_Np])
+{
+  for (size_t i = 0; i < _Np; ++i)
+    swap(a[i], b[i]);
 }
 
 #endif // __cplusplus >= 201103L
