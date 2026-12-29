@@ -10,9 +10,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
-ARG ESBMC_VERSION=v8.9
-ARG ESBMC_SHA256_AMD64=883c96da91183c53225a1b8d063e9351f8e7049c6add30d2eb6dbfe13add90c3
-ARG ESBMC_SHA256_ARM64=283c1b18052b7771de9361d01cc3855e46a4797681cf1e3e830e85dd6ae20c9f
+ARG ESBMC_VERSION=v9.0.1
+ARG ESBMC_SHA256_AMD64=ffe3b12d3f9bd9f3aa026e8ce02fc2aa62238cb8f5d757103afc6a32e82a7bff
+ARG ESBMC_SHA256_ARM64=b6b5cbf1cffea783e037e997af7938cade8da3e9b5cd5de69f8688efed6b4142
 
 # Select by the image's own architecture: a cached base image of the other
 # architecture would otherwise pair the binary with the wrong headers.
