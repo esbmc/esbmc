@@ -99,6 +99,7 @@ class callable_base
 public:
   virtual ~callable_base() = default;
   virtual Ret invoke(Args... args) const = 0;
+  virtual callable_base *clone() const = 0;
 };
 
 template <typename Callable, typename Ret, typename... Args>
@@ -115,6 +116,11 @@ public:
   Ret invoke(Args... args) const override
   {
     return func(::std::forward<Args>(args)...);
+  }
+
+  callable_base<Ret, Args...> *clone() const override
+  {
+    return new callable_wrapper(Callable(func));
   }
 };
 
@@ -144,8 +150,19 @@ public:
     func = new callable_wrapper<Callable, Ret, Args...>(move(f));
   }
 
-  function(const function &other) = delete;
-  function &operator=(const function &other) = delete;
+  function(nullptr_t) noexcept
+  {
+  }
+
+  function(const function &other)
+    : func(other.func ? other.func->clone() : nullptr)
+  {
+  }
+
+  function &operator=(const function &other)
+  {
+    return *this = function(other);
+  }
 
   function(function &&other) noexcept
   {
@@ -179,7 +196,38 @@ public:
   {
     return func != nullptr;
   }
+
+  void swap(function &other) noexcept
+  {
+    callable_base<Ret, Args...> *old = func;
+    func = other.func;
+    other.func = old;
+  }
 };
+
+template <typename Ret, typename... Args>
+bool operator==(const function<Ret(Args...)> &f, nullptr_t) noexcept
+{
+  return !f;
+}
+
+template <typename Ret, typename... Args>
+bool operator==(nullptr_t, const function<Ret(Args...)> &f) noexcept
+{
+  return !f;
+}
+
+template <typename Ret, typename... Args>
+bool operator!=(const function<Ret(Args...)> &f, nullptr_t) noexcept
+{
+  return static_cast<bool>(f);
+}
+
+template <typename Ret, typename... Args>
+bool operator!=(nullptr_t, const function<Ret(Args...)> &f) noexcept
+{
+  return static_cast<bool>(f);
+}
 
 // Deterministic hash value generator using simple mathematical function
 // This ensures determinism while still providing hash-like distribution
