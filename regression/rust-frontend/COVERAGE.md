@@ -7283,10 +7283,10 @@ constant lengths and a loop over one ends. Shared code (`src/util/expr/expr_simp
   Every alignment taken as known makes `align_offset_unaligned_fail` and three C tests SUCCESSFUL; the offset in the object
   ignored fails `align_offset_loop_pass` and `align_to_loop_pass`. No mutant was found for `align_offset_loop_fail`.
 - Without simplification (`--no-simplify`) the solvers give the same verdicts on five of the C tests.
-- Merged with master `e79a125d8`, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 3150/3150, Z3 4.8.12 3130/3130 (20 are pinned
-  to Bitwuzla). Unit tests: 997/997. `regression/esbmc` (Bitwuzla, 60 s cap): 4749 of 4823 pass and 46 are skipped. Of the other
-  28, 15 need Boolector, which was not built, 8 reach the cap and pass with 240 s, as on master, and 5 fail on master too. Built
-  with LLVM 18.1.3.
+- Merged with master `f9a6e492a`: Rust fixtures, Bitwuzla 0.9.0 3393/3393, Z3 4.8.12 3373/3373 (20 are pinned to Bitwuzla).
+  Unit tests: 1020/1020. `regression/esbmc` (Bitwuzla, 60 s cap): 4842 of 4911 pass and 46 are skipped. Of the other 23, 15 need
+  Boolector, which was not built, 2 reach the cap and pass with 240 s, as on master, and 6 fail on master too. Built with LLVM
+  18.1.3.
 - Coverage: unmeasured.
 - Limitations: nothing is folded under `--ir`, for CHERI, or for an address of unknown alignment.
 

@@ -4952,6 +4952,9 @@ distances 0 to 3 (Ch17, 32), each with a `_fail` twin. Plain `esbmc main.rs`, 20
 The 8 have a nondeterministic char, so the length of the string is symbolic, as for the other `ascii` crates of Ch10. CBMC was not
 run on the crates; Kani agrees on 5 of the 7 new Rust fixtures (COVERAGE.md).
 
+Measured again on 2026-12-29 on master `f9a6e492a` with this PR (ESBMC 9.0.1, Z3 4.8.12), which has esbmc#13796: the same 40 and 8
+under both solvers.
+
 No verdict changes on the 517 existing crates of Ch1, 2, 6, 10, 16, 17 and 18 that use addresses, offsets or alignments (Bitwuzla, 6 s).
 
 **Z3 time.** Z3 needs over 200 s for the fixture `format_debug_hash_map_order_pass` with the fold, and 40 s without it. Its formula
