@@ -204,28 +204,16 @@ inline void call_expr_delegate<std::vector<expr2tc>, expr2t::op_delegate>(
     f(r);
 }
 
-// Same shape as call_expr_delegate, but for type2t::foreach_subtype.
+// Same shape as call_expr_delegate, but for type2t::Foreach_subtype.
 template <typename T, typename U>
 void call_type_delegate(T &, U &)
 {
 }
 
 template <>
-void call_type_delegate<const type2tc, type2t::const_subtype_delegate>(
-  const type2tc &ref,
-  type2t::const_subtype_delegate &f);
-
-template <>
 void call_type_delegate<type2tc, type2t::subtype_delegate>(
   type2tc &ref,
   type2t::subtype_delegate &f);
-
-template <>
-void call_type_delegate<
-  const std::vector<type2tc>,
-  type2t::const_subtype_delegate>(
-  const std::vector<type2tc> &ref,
-  type2t::const_subtype_delegate &f);
 
 template <>
 void call_type_delegate<std::vector<type2tc>, type2t::subtype_delegate>(
@@ -401,15 +389,6 @@ list_of_memberst generic_tostring_type(const K &a, unsigned int indent)
     },
     K::fields);
   return vec;
-}
-
-template <class K>
-void generic_foreach_subtype_const(
-  const K &a,
-  type2t::const_subtype_delegate &f)
-{
-  std::apply(
-    [&](auto... mp) { (call_type_delegate(a.*mp, f), ...); }, K::fields);
 }
 
 template <class K>

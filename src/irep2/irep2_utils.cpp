@@ -418,30 +418,11 @@ std::string indent_str_irep2(unsigned int indent)
 }
 
 template <>
-void call_type_delegate<const type2tc, type2t::const_subtype_delegate>(
-  const type2tc &ref,
-  type2t::const_subtype_delegate &f)
-{
-  f(ref);
-}
-
-template <>
 void call_type_delegate<type2tc, type2t::subtype_delegate>(
   type2tc &ref,
   type2t::subtype_delegate &f)
 {
   f(ref);
-}
-
-template <>
-void call_type_delegate<
-  const std::vector<type2tc>,
-  type2t::const_subtype_delegate>(
-  const std::vector<type2tc> &ref,
-  type2t::const_subtype_delegate &f)
-{
-  for (const type2tc &r : ref)
-    f(r);
 }
 
 template <>
