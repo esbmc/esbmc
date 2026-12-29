@@ -90,6 +90,14 @@ public:
 
   static streamsize _gcount;
 
+  // As the sentry of [istream.sentry]: a stream that is not good fails.
+  bool _ready()
+  {
+    if (!good())
+      setstate(failbit);
+    return good();
+  }
+
   static const int _any = 256, _space = 257;
 
   // Store up to n arbitrary characters at s, none of them delim, which can also
@@ -249,9 +257,13 @@ istream &operator>>(istream &is, ios_base &(*pf)(ios_base &))
 // Store a word of fewer than n characters at s.
 inline istream &__extract_word(istream &is, char *s, streamsize n)
 {
+  if (!is._ready())
+    return is;
   is.width(0);
   streamsize count = istream::_store(s, n - 1, istream::_space);
-  s[count] = 0;
+  // At the end of the input the sentry fails, and s is not changed.
+  if (count > 0 || nondet_bool())
+    s[count] = 0;
   if (count == 0)
     is.setstate(ios::failbit);
   return is;
@@ -308,9 +320,12 @@ istream &istream::get(char *s, streamsize n)
 // Leaves delim in the stream.
 istream &istream::get(char *s, streamsize n, char delim)
 {
-  _gcount = _store(s, n - 1, delim);
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n - 1, delim) : 0;
   if (n > 0)
     s[_gcount] = 0;
+  if (!ready)
+    return *this;
   if (_gcount < n - 1 && nondet_bool())
     setstate(eofbit);
   if (_gcount == 0)
@@ -325,9 +340,12 @@ istream &istream::getline(char *s, streamsize n)
 
 istream &istream::getline(char *s, streamsize n, char delim)
 {
-  _gcount = _store(s, n - 1, delim);
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n - 1, delim) : 0;
   if (n > 0)
     s[_gcount] = 0;
+  if (!ready)
+    return *this;
   if (n > 0 && nondet_bool())
     ++_gcount; // delim, which is extracted but not stored
   else if (_gcount < n - 1 || nondet_bool())
@@ -339,8 +357,9 @@ istream &istream::getline(char *s, streamsize n, char delim)
 
 istream &istream::read(char *s, streamsize n)
 {
-  _gcount = _store(s, n, _any);
-  if (_gcount < n)
+  bool ready = _ready();
+  _gcount = ready ? _store(s, n, _any) : 0;
+  if (ready && _gcount < n)
     setstate(eofbit | failbit);
   return *this;
 }
@@ -363,7 +382,7 @@ int istream::peek()
 
 streamsize istream::readsome(char *s, streamsize n)
 {
-  _gcount = _store(s, n, _any);
+  _gcount = _ready() ? _store(s, n, _any) : 0;
   return _gcount;
 }
 
