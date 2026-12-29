@@ -575,30 +575,16 @@ exprt tuple_handler::handle_tuple_subscript(
     if (!symbolic_key.empty())
       return slice_through_list(element, components, symbolic_key);
 
-    auto clamp = [n](long long v, bool is_lower, long long step) -> long long {
+    // A bound past either end stops at it: [0, n] going forward, [-1, n-1]
+    // going backward.
+    auto clamp = [n, step](long long v) -> long long {
       if (v < 0)
         v += n;
-      if (step > 0)
-      {
-        if (v < 0)
-          v = 0;
-        if (v > n)
-          v = n;
-      }
-      else
-      {
-        // step < 0: clamp to [-1, n-1]
-        if (v < -1)
-          v = -1;
-        if (v >= n)
-          v = n - 1;
-      }
-      (void)is_lower;
-      return v;
+      return step > 0 ? std::clamp(v, 0LL, n) : std::clamp(v, -1LL, n - 1);
     };
 
-    lower = clamp(lower, true, step);
-    upper = clamp(upper, false, step);
+    lower = clamp(lower);
+    upper = clamp(upper);
 
     // Collect the indices that survive the slice.
     std::vector<size_t> kept;
