@@ -1,2 +1,4 @@
 regression/esbmc-unix/stdio_streams
 regression/esbmc-unix/stdio_streams_fail
+regression/esbmc-unix/freopen_leak
+regression/esbmc-unix/freopen_leak_fail

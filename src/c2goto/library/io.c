@@ -195,6 +195,7 @@ __ESBMC_HIDE:;
   __esbmc_mem_stream[__ESBMC_POINTER_OBJECT(stream)] = 0;
   if (nondet_bool())
   {
+    fclose(stream);
     __ESBMC_fail_errno();
     return NULL;
   }
