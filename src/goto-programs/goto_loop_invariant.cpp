@@ -1113,6 +1113,24 @@ type2tc goto_loop_invariantt::havoc_pointee_type(
   return pointee;
 }
 
+/// Calls \p f with each target the loop assigns and the value, nil for the
+/// result of a call.
+static void for_each_definition(
+  const loopst &loop,
+  const std::function<void(const expr2tc &, const expr2tc &)> &f)
+{
+  for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
+  {
+    // The havoc of a nested loop stands for what that loop assigns.
+    if (it->is_assign() && !it->loop_invariant_havoc)
+      f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
+    else if (it->is_function_call())
+      f(to_code_function_call2t(it->code).ret, expr2tc());
+    if (it == loop.get_original_loop_exit())
+      return;
+  }
+}
+
 /// Finds what the pointers a loop writes through may point to in any iteration,
 /// as pointers whose value at the loop head is right for the havoc there. The
 /// value of a pointer the loop reassigns is not: the pointer may not be set yet
@@ -1144,7 +1162,7 @@ public:
     }
     for (const irep_idt &name : taken)
       unaliased.erase(name);
-    for_each_definition([this](const expr2tc &target, const expr2tc &) {
+    for_each_definition(loop, [this](const expr2tc &target, const expr2tc &) {
       pointer_stores.add(target, unaliased);
     });
   }
@@ -1242,23 +1260,6 @@ private:
     return true;
   }
 
-  /// Calls \p f with each target the loop assigns and the value, nil for the
-  /// result of a call.
-  void for_each_definition(
-    const std::function<void(const expr2tc &, const expr2tc &)> &f) const
-  {
-    for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
-    {
-      // The havoc of a nested loop stands for what that loop assigns.
-      if (it->is_assign() && !it->loop_invariant_havoc)
-        f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
-      else if (it->is_function_call())
-        f(to_code_function_call2t(it->code).ret, expr2tc());
-      if (it == loop.get_original_loop_exit())
-        return;
-    }
-  }
-
   bool add_variable(const expr2tc &pointer)
   {
     const irep_idt &name = to_symbol2t(pointer).thename;
@@ -1269,7 +1270,7 @@ private:
       (pointer_stores.reached && !unaliased.count(name)))
       return false;
     bool followed = true;
-    for_each_definition([&](const expr2tc &target, const expr2tc &value) {
+    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
       if (is_nil_expr(target))
         return;
       const expr2tc object = whole_object(target);
@@ -1433,13 +1434,16 @@ static std::vector<expr2tc>
 reachable_at_head(const loopst &loop, const expr2tc &pointer)
 {
   constexpr size_t max_targets = 16;
-  std::unordered_set<irep_idt, irep_id_hash> declared;
-  for (auto it = loop.get_original_loop_head();
-       it != loop.get_original_loop_exit();
-       ++it)
-    if (it->is_decl())
-      declared.insert(to_code_decl2t(it->code).value);
-  if (declared.count(to_symbol2t(pointer).thename))
+  auto declared = [&loop](const expr2tc &symbol) {
+    return std::any_of(
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      [&](const goto_programt::instructiont &instr) {
+        return instr.is_decl() &&
+               to_code_decl2t(instr.code).value == to_symbol2t(symbol).thename;
+      });
+  };
+  if (declared(pointer))
     return {};
 
   std::vector<expr2tc> targets, variables{pointer};
@@ -1448,34 +1452,41 @@ reachable_at_head(const loopst &loop, const expr2tc &pointer)
       into.push_back(value);
   };
   std::function<void(const expr2tc &)> add = [&](const expr2tc &value) {
-    if (is_if2t(value))
+    switch (value->expr_id)
     {
+    case expr2t::if_id:
       add(to_if2t(value).true_value);
       add(to_if2t(value).false_value);
-    }
-    else if (is_typecast2t(value))
+      break;
+    case expr2t::typecast_id:
       add(to_typecast2t(value).from);
-    else if (is_pointer_type(value) && is_symbol2t(value))
-      insert(variables, value);
-    else if (is_address_of2t(value))
+      break;
+    case expr2t::symbol_id:
+      if (is_pointer_type(value))
+        insert(variables, value);
+      break;
+    case expr2t::address_of_id:
     {
       // The address itself may use an index only valid where it is taken.
       const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
-      if (is_symbol2t(object) && !declared.count(to_symbol2t(object).thename))
+      if (is_symbol2t(object) && !declared(object))
         insert(targets, address_of2tc(object->type, object));
+      break;
+    }
+    default:
+      break;
     }
   };
 
   for (size_t i = 0; i < variables.size() && i <= max_targets; ++i)
   {
     const expr2tc variable = variables[i];
-    if (!declared.count(to_symbol2t(variable).thename))
+    if (!declared(variable))
       targets.push_back(variable);
-    for (auto it = loop.get_original_loop_head();
-         it != loop.get_original_loop_exit();
-         ++it)
-      if (it->is_assign() && to_code_assign2t(it->code).target == variable)
-        add(to_code_assign2t(it->code).source);
+    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
+      if (target == variable && !is_nil_expr(value))
+        add(value);
+    });
   }
   if (
     targets.size() == 1 ||
@@ -1509,6 +1520,37 @@ through_targets(const expr2tc &pointer, const std::vector<expr2tc> &targets)
           sub2tc(offset_type, offset(pointer), offset(target)))),
       result);
   return result;
+}
+
+/// The havoc leaves a pointer with no value set, so a dereference of it
+/// reports an invalid pointer even where the invariant allows only valid ones
+/// (#13876). Assigning the pointer to itself, by way of each object the loop
+/// may point it to, restores its targets. Those are read before the havoc, into
+/// \p dest; the assignments to run after it are returned.
+goto_programt goto_loop_invariantt::save_pointers(
+  const loopst &loop,
+  const locationt &location,
+  goto_programt &dest)
+{
+  goto_programt restore;
+  if (config.options.get_bool_option("add-symex-value-sets"))
+    return restore;
+  for (const auto &lhs : loop.get_modified_loop_vars())
+  {
+    if (!is_symbol2t(lhs) || !is_pointer_type(lhs))
+      continue;
+    std::vector<expr2tc> targets = reachable_at_head(loop, lhs);
+    if (targets.empty())
+      continue;
+    for (expr2tc &target : targets)
+      if (is_symbol2t(target))
+        target = snapshot(target, "__ESBMC_loop_pointer_", location, dest);
+    goto_programt::targett t = restore.add_instruction(ASSIGN);
+    t->code = code_assign2tc(lhs, through_targets(lhs, targets));
+    t->location = location;
+    t->location.comment("loop invariant havoc");
+  }
+  return restore;
 }
 
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
@@ -1558,19 +1600,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // storage this loop writes.
   havoc_pointees(targets, loop_assigns, loop_head->location, dest);
 
-  std::vector<std::pair<expr2tc, std::vector<expr2tc>>> pointer_targets;
-  if (!config.options.get_bool_option("add-symex-value-sets"))
-    for (const auto &lhs : loop_vars)
-      if (is_symbol2t(lhs) && is_pointer_type(lhs))
-      {
-        std::vector<expr2tc> targets = reachable_at_head(loop, lhs);
-        for (expr2tc &target : targets)
-          if (is_symbol2t(target))
-            target = snapshot(
-              target, "__ESBMC_loop_pointer_", loop_head->location, dest);
-        if (!targets.empty())
-          pointer_targets.emplace_back(lhs, std::move(targets));
-      }
+  goto_programt restore = save_pointers(loop, loop_head->location, dest);
 
   // =========================================================
   // Step 2: Standard Havoc — assign nondet to all modified variables
@@ -1595,17 +1625,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
     t->loop_invariant_havoc = true;
   }
 
-  // The havoc leaves a pointer with no value set, so a dereference of it
-  // reports an invalid pointer even where the invariant allows only valid ones
-  // (#13876). Assigning the pointer to itself, by way of each object the loop
-  // may point it to, restores its targets.
-  for (const auto &[pointer, targets] : pointer_targets)
-  {
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(pointer, through_targets(pointer, targets));
-    t->location = loop_head->location;
-    t->location.comment("loop invariant havoc");
-  }
+  dest.destructive_append(restore);
 
   // =========================================================
   // Frame Rule Step 3: Enforce Frame Conditions (if enabled)

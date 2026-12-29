@@ -122,6 +122,10 @@ protected:
     const std::string &prefix,
     const locationt &location,
     goto_programt &dest);
+  goto_programt save_pointers(
+    const loopst &loop,
+    const locationt &location,
+    goto_programt &dest);
   void check_variant(
     goto_programt &dest,
     const expr2tc &exit_cond,
