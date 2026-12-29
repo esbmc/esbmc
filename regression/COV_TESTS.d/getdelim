@@ -1,0 +1,2 @@
+regression/esbmc-unix/getdelim
+regression/esbmc-unix/getdelim_fail
