@@ -2509,55 +2509,40 @@ bool next_permutation(BidIt first, BidIt last, Pr pred)
   }
 }
 
+struct __swapped_less
+{
+  template <class Ty>
+  bool operator()(const Ty &left, const Ty &right) const
+  {
+    return right < left;
+  }
+};
+
+template <class Pr>
+struct __swapped
+{
+  Pr pred;
+
+  template <class Ty>
+  bool operator()(const Ty &left, const Ty &right)
+  {
+    return pred(right, left);
+  }
+};
+
+// The previous permutation is the next one in the opposite order.
 template <class BidIt>
 bool prev_permutation(BidIt first, BidIt last)
 {
-  if (first == last)
-    return false;
-  BidIt i = first;
-  ++i;
-  if (i == last)
-    return false;
-  i = last;
-  --i;
-
-  for (;;)
-  {
-    BidIt ii = i;
-    --i;
-    if (*i < *ii)
-    {
-      BidIt j = last;
-      while (!(*i < *--j))
-      {
-      }
-      iter_swap(i, j);
-      while ((ii != last) && (ii != --last))
-      {
-        swap(*ii, *last);
-        ii++;
-      }
-      return true;
-    }
-    if (i == first)
-    {
-      while ((first != last) && (first != --last))
-      {
-        swap(*first, *last);
-        first++;
-      }
-      return false;
-    }
-  }
-}
-
-template <class BidIt>
-bool prev_permutation(BidIt *first, BidIt *last)
-{
+  return next_permutation(first, last, __swapped_less());
 }
 
 template <class BidIt, class Pr>
-bool prev_permutation(BidIt first, BidIt last, Pr pred);
+bool prev_permutation(BidIt first, BidIt last, Pr pred)
+{
+  __swapped<Pr> swapped = {pred};
+  return next_permutation(first, last, swapped);
+}
 
 /* The C++11 additions to <algorithm>. Naming any of these was a parse error;
  * they are all linear, matching the style of the algorithms already here. */
