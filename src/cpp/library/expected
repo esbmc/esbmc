@@ -34,6 +34,29 @@ struct unexpect_t
 inline constexpr unexpect_t unexpect{};
 
 template <class E>
+class unexpected;
+template <class T, class E>
+class expected;
+
+template <class T>
+struct __is_unexpected : false_type
+{
+};
+template <class E>
+struct __is_unexpected<unexpected<E>> : true_type
+{
+};
+
+template <class T>
+struct __is_expected : false_type
+{
+};
+template <class T, class E>
+struct __is_expected<expected<T, E>> : true_type
+{
+};
+
+template <class E>
 class unexpected
 {
   E __err_;
@@ -41,6 +64,8 @@ class unexpected
 public:
   constexpr unexpected(const unexpected &) = default;
   constexpr unexpected(unexpected &&) = default;
+  constexpr unexpected &operator=(const unexpected &) = default;
+  constexpr unexpected &operator=(unexpected &&) = default;
 
   template <class Err = E>
   constexpr explicit unexpected(Err &&e) : __err_(std::forward<Err>(e))
@@ -152,6 +177,77 @@ public:
 
   constexpr expected(const expected &) = default;
   constexpr expected(expected &&) = default;
+  constexpr expected &operator=(const expected &) = default;
+  constexpr expected &operator=(expected &&) = default;
+
+  template <
+    class U = T,
+    typename = typename std::enable_if<
+      !std::is_same<typename std::decay<U>::type, expected>::value &&
+      !__is_unexpected<typename std::decay<U>::type>::value>::type>
+  constexpr expected &operator=(U &&v)
+  {
+    __val_ = std::forward<U>(v);
+    __has_ = true;
+    return *this;
+  }
+
+  template <class G>
+  constexpr expected &operator=(const unexpected<G> &u)
+  {
+    __err_ = u.error();
+    __has_ = false;
+    return *this;
+  }
+
+  template <class G>
+  constexpr expected &operator=(unexpected<G> &&u)
+  {
+    __err_ = std::move(u).error();
+    __has_ = false;
+    return *this;
+  }
+
+  template <class... Args>
+  constexpr T &emplace(Args &&...args)
+  {
+    __val_ = T(std::forward<Args>(args)...);
+    __has_ = true;
+    return __val_;
+  }
+
+  constexpr void swap(expected &other)
+  {
+    expected tmp(std::move(other));
+    other = std::move(*this);
+    *this = std::move(tmp);
+  }
+
+  friend constexpr void swap(expected &a, expected &b)
+  {
+    a.swap(b);
+  }
+
+  // [expected.object.eq]
+  template <class T2, class E2>
+  friend constexpr bool operator==(const expected &a, const expected<T2, E2> &b)
+  {
+    if (a.has_value() != b.has_value())
+      return false;
+    return a.has_value() ? *a == *b : a.error() == b.error();
+  }
+  template <
+    class T2,
+    typename = typename std::enable_if<!__is_expected<T2>::value>::type>
+  friend constexpr bool operator==(const expected &a, const T2 &v)
+  {
+    return a.has_value() && static_cast<bool>(*a == v);
+  }
+  template <class E2>
+  friend constexpr bool operator==(const expected &a, const unexpected<E2> &u)
+  {
+    return !a.has_value() && static_cast<bool>(a.error() == u.error());
+  }
 
   template <
     class U = T,
