@@ -1,0 +1,9 @@
+regression/loop-invariants/github_13876
+regression/loop-invariants/github_13876_call
+regression/loop-invariants/github_13876_call_fail
+regression/loop-invariants/github_13876_fail
+regression/loop-invariants/github_13876_head
+regression/loop-invariants/github_13876_offset_weak
+regression/loop-invariants/github_13876_swap
+regression/loop-invariants/github_13876_swap_fail
+regression/loop-invariants/github_13876_weak
