@@ -4826,6 +4826,17 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for Uses {
         }
     }
 }
+fn count_uses(body: &Body<'_>) -> Uses {
+    let mut uses = Uses(vec![0; body.local_decls.len()]);
+    rustc_middle::mir::visit::Visitor::visit_body(&mut uses, body);
+    uses
+}
+// The struct or enum whose inherent method `callee` is.
+fn method_owner(tcx: TyCtxt<'_>, callee: DefId) -> Option<DefId> {
+    let i = tcx.inherent_impl_of_assoc(callee)?;
+    let owner = tcx.type_of(i).instantiate_identity().skip_normalization();
+    Some(owner.ty_adt_def()?.did())
+}
 // The temporary in `op`, which is only assigned once and read here.
 fn temporary<'tcx>(uses: &Uses, op: &Operand<'tcx>) -> Option<Place<'tcx>> {
     op.place()
@@ -4959,11 +4970,8 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let &ty::FnDef(callee, _) = func.ty(&body.local_decls, tcx).kind() else {
             continue;
         };
-        let owner = tcx.inherent_impl_of_assoc(callee).and_then(|i| {
-            let owner = tcx.type_of(i).instantiate_identity().skip_normalization();
-            Some(owner.ty_adt_def()?.did())
-        });
-        let Some(owner) = owner.filter(|&owner| is_format_type(tcx, owner)) else {
+        let owner = method_owner(tcx, callee).filter(|&owner| is_format_type(tcx, owner));
+        let Some(owner) = owner else {
             continue;
         };
         let args: Vec<_> = args.iter().map(|a| a.node.clone()).collect();
@@ -4976,11 +4984,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             _ => continue,
         };
         let named = builder_type == "DebugStruct";
-        let uses = &*uses.get_or_insert_with(|| {
-            let mut uses = Uses(vec![0; body.local_decls.len()]);
-            rustc_middle::mir::visit::Visitor::visit_body(&mut uses, body);
-            uses
-        });
+        let uses = &*uses.get_or_insert_with(|| count_uses(body));
         let in_array = name.as_str().ends_with("_fields_finish");
         let found = if in_array {
             debug_array(body, uses, &args[args.len() - 1])
@@ -5056,6 +5060,126 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let (finish, generics) = method(&builder_type, "finish", &[]);
         new.call(finish, generics, vec![this], destination);
         new.splice(body, target);
+    }
+}
+// How `format_args!` passes a `&dyn Debug` to `Argument::new_debug`.
+struct DebugArgument<'tcx> {
+    // The `&dyn Debug`, and the type behind it.
+    value: (Place<'tcx>, Ty<'tcx>),
+    // The temporaries that refer to it.
+    references: Vec<Place<'tcx>>,
+    // The tuple of the arguments, which holds one of them, with its field and the temporary
+    // that reads it.
+    element: Option<(Place<'tcx>, usize, Place<'tcx>)>,
+}
+// Follows `op`, a `&&dyn Debug`, back to the cast. None if anything else uses a temporary.
+fn debug_argument<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    uses: &Uses,
+    op: &Operand<'tcx>,
+) -> Option<DebugArgument<'tcx>> {
+    let mut references = vec![];
+    let mut element = None;
+    let mut op = op.clone();
+    loop {
+        let place = temporary(uses, &op)?;
+        references.push(place);
+        op = match assigned(body, place)? {
+            Rvalue::Ref(_, _, q) if q.projection.is_empty() => {
+                let value = debug_value(tcx, body, uses, &Operand::Copy(*q))?;
+                return Some(DebugArgument {
+                    value,
+                    references,
+                    element,
+                });
+            }
+            Rvalue::Ref(_, _, q) if matches!(q.projection[..], [ProjectionElem::Deref]) => {
+                Operand::Copy(q.local.into())
+            }
+            Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) if element.is_none() => {
+                let [ProjectionElem::Field(field, _)] = p.projection[..] else {
+                    return None;
+                };
+                let tuple = Place::from(p.local);
+                let Rvalue::Aggregate(kind, values) = assigned(body, tuple)? else {
+                    return None;
+                };
+                // It is assigned, and each argument is read. One formatted with several traits
+                // is read more often.
+                let read_once = uses.0[p.local.as_usize()] == 1 + values.len();
+                if !matches!(**kind, AggregateKind::Tuple) || !read_once {
+                    return None;
+                }
+                element = Some((tuple, field.as_usize(), place));
+                values[field].clone()
+            }
+            _ => return None,
+        };
+    }
+}
+// Undoes the casts to `&dyn Debug` of the arguments of `format_args!`, which `dbg!` makes:
+// `Argument::new_debug::<&dyn Debug>` of a cast `&T` becomes `new_debug::<&T>`. The impl for
+// `dyn Debug` only calls that of `T`. Any other `&dyn Debug` is left, and rejected later.
+fn expand_debug_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
+    let mut uses = None;
+    for id in body.basic_blocks.indices() {
+        let TerminatorKind::Call { func, args, .. } = &body.basic_blocks[id].terminator().kind
+        else {
+            continue;
+        };
+        let &ty::FnDef(callee, generics) = func.ty(&body.local_decls, tcx).kind() else {
+            continue;
+        };
+        let formats_object = tcx.item_name(callee).as_str() == "new_debug"
+            && method_owner(tcx, callee)
+                .is_some_and(|owner| tcx.is_lang_item(owner, LangItem::FormatArgument))
+            && debug_object(tcx, generics.type_at(generics.len() - 1));
+        if !formats_object {
+            continue;
+        }
+        let uses = &*uses.get_or_insert_with(|| count_uses(body));
+        let Some(argument) = debug_argument(tcx, body, uses, &args[0].node) else {
+            continue;
+        };
+        let DebugArgument {
+            value,
+            references,
+            element,
+        } = argument;
+        undo_debug_casts(tcx, body, &[value]);
+        let t = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, value.1);
+        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
+        for place in references {
+            body.local_decls[place.local].ty = reference;
+        }
+        if let Some((tuple, field, reader)) = element {
+            let old = body.local_decls[tuple.local].ty.tuple_fields().iter();
+            let fields = old.enumerate();
+            let fields = fields.map(|(i, t)| if i == field { reference } else { t });
+            body.local_decls[tuple.local].ty = Ty::new_tup_from_iter(tcx, fields);
+            let projection =
+                ProjectionElem::Field(rustc_abi::FieldIdx::from_usize(field), reference);
+            let read = tuple.project_deeper(&[projection], tcx);
+            let blocks = body.basic_blocks_mut().iter_mut();
+            for s in blocks.flat_map(|bb| &mut bb.statements) {
+                if let StatementKind::Assign(pair) = &mut s.kind {
+                    if pair.0 == reader {
+                        pair.1 = Rvalue::Use(Operand::Copy(read));
+                    }
+                }
+            }
+        }
+        let generics = generics.iter().map(|arg| match arg.as_type() {
+            Some(_) => t.into(),
+            None => arg,
+        });
+        let generics = tcx.mk_args_from_iter(generics);
+        let terminator = body.basic_blocks_mut()[id].terminator_mut();
+        let span = terminator.source_info.span;
+        if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
+            *func = Operand::function_handle(tcx, callee, generics, span);
+        }
     }
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
@@ -8386,6 +8510,7 @@ fn lower<'tcx>(
         env,
         ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
+    expand_debug_arguments(tcx, &mut body);
     expand_format(tcx, &mut body);
     expand_debug(tcx, &mut body);
     let body = &body;

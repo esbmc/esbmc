@@ -94,7 +94,7 @@ PROPERTY = re.compile(
     r"^Violated property:\n\s+file (?P<file>\S+) line (?P<line>\d+)[^\n]*\n"
     r"\s+(?P<msg>[^\n]*)", re.M)
 
-PRINT = re.compile(r"\be?print(?:ln)?!")
+PRINT = re.compile(r"\b(?:e?print(?:ln)?|dbg)!")
 # Enough for the formatting loops of the fixtures that print.
 KANI_PRINT_UNWIND = 20
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
