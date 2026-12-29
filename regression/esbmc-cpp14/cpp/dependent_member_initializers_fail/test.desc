@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++14
+^  assertion a.y == 4$
+^VERIFICATION FAILED$

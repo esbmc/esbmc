@@ -1721,7 +1721,11 @@ void goto_convertt::convert_assign(
   else
   {
     if (lhs.get_bool("#member_init"))
+    {
+      if (construct_in_place(lhs, rhs, dest))
+        return;
       remove_initializer_sideeffects(lhs, rhs, dest);
+    }
     else
       remove_sideeffects(rhs, dest);
 

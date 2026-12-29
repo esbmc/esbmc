@@ -165,7 +165,7 @@ protected:
   virtual void
   do_cpp_new(const exprt &lhs, const exprt &rhs, goto_programt &dest);
 
-  static void replace_new_object(const exprt &object, exprt &dest);
+  void replace_new_object(const exprt &object, exprt &dest) const;
 
   void cpp_new_at(
     const exprt &lhs,

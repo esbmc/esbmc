@@ -1020,11 +1020,25 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CXXDefaultInitExpr &cxxdie =
       static_cast<const clang::CXXDefaultInitExpr &>(stmt);
 
-    if (get_expr(*cxxdie.getExpr(), new_expr))
+    default_init_function.push_back(current_functionDecl);
+    const bool failed =
+      get_expr(elided_copy_source(*cxxdie.getExpr()), new_expr);
+    default_init_function.pop_back();
+    if (failed)
       return true;
 
     break;
   }
+
+  case clang::Stmt::InitListExprClass:
+  case clang::Stmt::CXXParenListInitExprClass:
+    if (clang_c_convertert::get_expr(stmt, new_expr))
+      return true;
+    if (
+      initialize_members_in_order(
+        static_cast<const clang::Expr &>(stmt), new_expr))
+      return true;
+    break;
 
   case clang::Stmt::CXXDynamicCastExprClass:
   {
@@ -1417,45 +1431,8 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
   case clang::Stmt::CXXThisExprClass:
   {
-    const clang::CXXThisExpr &this_expr =
-      static_cast<const clang::CXXThisExpr &>(stmt);
-
-    std::size_t address =
-      reinterpret_cast<std::size_t>(current_functionDecl->getFirstDecl());
-
-    this_mapt::iterator it = this_map.find(address);
-    if (it == this_map.end())
-    {
-      log_error(
-        "Pointer `this' for method {} was not added to scope",
-        clang_c_convertert::get_decl_name(*current_functionDecl));
-      abort();
-    }
-
-    typet this_type;
-    if (get_type(this_expr.getType(), this_type))
+    if (get_this(static_cast<const clang::CXXThisExpr &>(stmt), new_expr))
       return true;
-
-    // In a lambda `CXXThisExpr` refers to the captured `this` pointer,
-    // while the `this_map` refers to the `this` pointer of the lambda closure
-    // type. This causes a mismatch, so ignore the type check in this case.
-    assert(this_type == it->second.second || is_lambda());
-
-    if (is_lambda())
-    {
-      if (auto it = cap_map.find(address); it != cap_map.end())
-      {
-        // Replace This pointer in the lambda operator
-        assert(it->second.second);
-        get_decl(*it->second.second, new_expr);
-        build_member_from_component(*current_functionDecl, new_expr);
-        // special case: gen address of when capturing *this
-        if (!new_expr.type().is_pointer())
-          new_expr = gen_address_of(new_expr);
-      }
-    }
-    else
-      new_expr = symbol_exprt(it->second.first, it->second.second);
 
     break;
   }
@@ -2862,6 +2839,11 @@ static const clang::Expr &member_result_object(const clang::Expr &init)
 const clang::Expr &
 clang_cpp_convertert::elided_copy_source(const clang::Expr &init)
 {
+  // Its conversion elides the copies, and needs to know that a `this` in it
+  // names the object being initialized.
+  if (llvm::isa<clang::CXXDefaultInitExpr>(init))
+    return init;
+
   const clang::Expr *source = &init;
   for (const clang::Expr *e = &init; e;)
   {
@@ -4625,6 +4607,129 @@ bool clang_cpp_convertert::get_placement_new(
     stmt_expr.move_to_operands(block);
     new_expr = stmt_expr;
   }
+  return false;
+}
+
+bool clang_cpp_convertert::get_this(
+  const clang::CXXThisExpr &this_expr,
+  exprt &new_expr)
+{
+  if (names_aggregate(this_expr))
+  {
+    exprt object("new_object");
+    if (
+      get_type(
+        this_expr.getType()->getPointeeType().getUnqualifiedType(),
+        object.type()))
+      return true;
+    new_expr = address_of_exprt(object);
+    return false;
+  }
+
+  std::size_t address =
+    reinterpret_cast<std::size_t>(current_functionDecl->getFirstDecl());
+
+  this_mapt::iterator it = this_map.find(address);
+  if (it == this_map.end())
+  {
+    log_error(
+      "Pointer `this' for method {} was not added to scope",
+      clang_c_convertert::get_decl_name(*current_functionDecl));
+    abort();
+  }
+
+  typet this_type;
+  if (get_type(this_expr.getType(), this_type))
+    return true;
+
+  // In a lambda `CXXThisExpr` refers to the captured `this` pointer,
+  // while the `this_map` refers to the `this` pointer of the lambda closure
+  // type. This causes a mismatch, so ignore the type check in this case.
+  assert(this_type == it->second.second || is_lambda());
+
+  if (is_lambda())
+  {
+    if (auto it = cap_map.find(address); it != cap_map.end())
+    {
+      // Replace This pointer in the lambda operator
+      assert(it->second.second);
+      get_decl(*it->second.second, new_expr);
+      build_member_from_component(*current_functionDecl, new_expr);
+      // special case: gen address of when capturing *this
+      if (!new_expr.type().is_pointer())
+        new_expr = gen_address_of(new_expr);
+    }
+  }
+  else
+    new_expr = symbol_exprt(it->second.first, it->second.second);
+
+  return false;
+}
+
+/// Whether @p e is the `this` of a default member initializer that an
+/// aggregate initialization uses. It names the object being initialized, not
+/// that of an enclosing method. A constructor that uses the initializer has a
+/// `this` of its own for the object.
+bool clang_cpp_convertert::names_aggregate(const clang::CXXThisExpr &e) const
+{
+  if (
+    default_init_function.empty() ||
+    default_init_function.back() != current_functionDecl)
+    return false;
+
+  const auto *ctor =
+    llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(current_functionDecl);
+  return !ctor || !ASTContext->hasSameUnqualifiedType(
+                    e.getType()->getPointeeType(),
+                    ASTContext->getRecordType(ctor->getParent()));
+}
+
+/// Whether @p e reads a member of the object of type @p t that it is part of
+/// the initializer of.
+static bool names_new_object(const exprt &e, const typet &t)
+{
+  if (e.id() == "new_object")
+    return e.type() == t;
+  return std::any_of(
+    e.operands().begin(), e.operands().end(), [&t](const exprt &op) {
+      return names_new_object(op, t);
+    });
+}
+
+/// A default member initializer may use the members before its own, as in
+/// `struct S { int a = 1; int b = a; }`. A struct literal has no object to read
+/// them from, so assign the members of a temporary one after the other
+/// ([dcl.init.aggr]/6).
+bool clang_cpp_convertert::initialize_members_in_order(
+  const clang::Expr &init,
+  exprt &literal)
+{
+  if (!literal.is_struct())
+    return false;
+
+  typet type;
+  if (get_type(init.getType().getUnqualifiedType(), type))
+    return true;
+  if (!names_new_object(literal, type))
+    return false;
+
+  exprt object("new_object", type);
+  code_blockt block;
+  const auto &members = to_struct_type(literal.type()).components();
+  for (std::size_t i = 0; i < members.size(); i++)
+  {
+    member_exprt member(object, members[i].name(), members[i].type());
+    member.set("#member_init", 1);
+    side_effect_exprt assign("assign", members[i].type());
+    assign.move_to_operands(member, literal.operands()[i]);
+    code_expressiont statement(assign);
+    statement.location() = literal.location();
+    block.move_to_operands(statement);
+  }
+
+  side_effect_exprt temporary("temporary_object", type);
+  temporary.initializer(block);
+  literal.swap(temporary);
   return false;
 }
 
