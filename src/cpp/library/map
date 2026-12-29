@@ -37,8 +37,7 @@ public:
   // the recursive `map<K, Node>` member that tree-shaped code (including
   // ESBMC's own irept) declares. libstdc++ accepts it for the same reason.
   // See #7029.
-  key_type *_key;
-  mapped_type *_value;
+  value_type *_elem;
   int _size;
 
   typedef bool(func)(Key, Key);
@@ -62,18 +61,14 @@ public:
   class iterator
   {
   public:
-    key_type *it_key;
-    mapped_type *it_value;
-    mutable value_type it_pair;
+    value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     iterator(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     iterator()
@@ -83,10 +78,8 @@ public:
     }
     iterator &operator=(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -97,7 +90,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     value_type &operator*() const
@@ -106,46 +99,38 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     iterator &operator++()
     {
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     iterator operator++(int)
     {
+      iterator old(*this);
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     iterator &operator--()
     {
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     iterator operator--(int)
     {
+      iterator old(*this);
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     bool operator==(const iterator &it) const
     {
       // Two iterators are equal iff they denote the same position in the same
-      // container. Comparing the cached it_pair is unsound: end() fills it from
-      // an uninitialised backing slot, so the previous pair-based operators made
-      // find(k) != end() unreliable for the not-found case (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // container (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const iterator &it) const
     {
@@ -156,27 +141,21 @@ public:
   class const_iterator
   {
   public:
-    const key_type *it_key;
-    const mapped_type *it_value;
-    mutable value_type it_pair;
+    const value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     const_iterator(const const_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     // Convert a (mutable) iterator to a const_iterator.
     const_iterator(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     const_iterator()
@@ -186,10 +165,8 @@ public:
     }
     const_iterator &operator=(const const_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -200,7 +177,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     const value_type &operator*() const
@@ -209,45 +186,38 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     const_iterator &operator++()
     {
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_iterator operator++(int)
     {
+      const_iterator old(*this);
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     const_iterator &operator--()
     {
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_iterator operator--(int)
     {
+      const_iterator old(*this);
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     bool operator==(const const_iterator &it) const
     {
-      // Position, not the cached pair: comparing it_pair needs mapped_type
-      // to be equality-comparable, and end() fills it from an uninitialised
-      // slot. Matches the non-const twins (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // Position, not the elements: comparing those needs mapped_type to be
+      // equality-comparable (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const const_iterator &it) const
     {
@@ -258,18 +228,14 @@ public:
   class reverse_iterator
   {
   public:
-    key_type *it_key;
-    mapped_type *it_value;
-    mutable value_type it_pair;
+    value_type *it_elem;
     int it_pos;
     int *it_size;
 
     reverse_iterator(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     reverse_iterator()
@@ -279,10 +245,8 @@ public:
     }
     reverse_iterator &operator=(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -293,7 +257,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     value_type &operator*() const
@@ -302,18 +266,11 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     reverse_iterator &operator++()
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
       if (this->it_pos == -1)
       {
         this->it_pos = *(this->it_size) - 1;
@@ -322,30 +279,13 @@ public:
       {
         this->it_pos--;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     reverse_iterator operator++(int)
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
-      if (this->it_pos == -1)
-      {
-        this->it_pos = *(this->it_size) - 1;
-      }
-      else
-      {
-        this->it_pos--;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      reverse_iterator old(*this);
+      ++*this;
+      return old;
     }
 
     reverse_iterator &operator--()
@@ -358,28 +298,18 @@ public:
       {
         this->it_pos++;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     reverse_iterator operator--(int)
     {
-      if (this->it_pos == *(this->it_size))
-      {
-        this->it_pos = 0;
-      }
-      else
-      {
-        this->it_pos++;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      reverse_iterator old(*this);
+      --*this;
+      return old;
     }
 
     bool operator==(const reverse_iterator &it) const
     {
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const reverse_iterator &it) const
     {
@@ -390,27 +320,21 @@ public:
   class const_reverse_iterator
   {
   public:
-    const key_type *it_key;
-    const mapped_type *it_value;
-    mutable value_type it_pair;
+    const value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     const_reverse_iterator(const const_reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     // Convert a (mutable) reverse_iterator to a const_reverse_iterator.
     const_reverse_iterator(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     const_reverse_iterator()
@@ -420,10 +344,8 @@ public:
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -434,7 +356,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     const value_type &operator*() const
@@ -443,18 +365,11 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     const_reverse_iterator &operator++()
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
       if (this->it_pos == -1)
       {
         this->it_pos = *(this->it_size) - 1;
@@ -463,30 +378,13 @@ public:
       {
         this->it_pos--;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_reverse_iterator operator++(int)
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
-      if (this->it_pos == -1)
-      {
-        this->it_pos = *(this->it_size) - 1;
-      }
-      else
-      {
-        this->it_pos--;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      const_reverse_iterator old(*this);
+      ++*this;
+      return old;
     }
 
     const_reverse_iterator &operator--()
@@ -499,31 +397,20 @@ public:
       {
         this->it_pos++;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_reverse_iterator operator--(int)
     {
-      if (this->it_pos == *(this->it_size))
-      {
-        this->it_pos = 0;
-      }
-      else
-      {
-        this->it_pos++;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      const_reverse_iterator old(*this);
+      --*this;
+      return old;
     }
 
     bool operator==(const const_reverse_iterator &it) const
     {
-      // Position, not the cached pair: comparing it_pair needs mapped_type
-      // to be equality-comparable, and end() fills it from an uninitialised
-      // slot. Matches the non-const twins (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // Position, not the elements: comparing those needs mapped_type to be
+      // equality-comparable (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const const_reverse_iterator &it) const
     {
@@ -536,11 +423,9 @@ public:
   // here would cost every map program MAP_SIZE unwindings.
   void __om_allocate()
   {
-    this->_key = static_cast<key_type *>(malloc(sizeof(key_type) * MAP_SIZE));
-    this->_value =
-      static_cast<mapped_type *>(malloc(sizeof(mapped_type) * MAP_SIZE));
-    __ESBMC_assume(this->_key);
-    __ESBMC_assume(this->_value);
+    this->_elem =
+      static_cast<value_type *>(malloc(sizeof(value_type) * MAP_SIZE));
+    __ESBMC_assume(this->_elem);
   }
 
   map()
@@ -557,8 +442,8 @@ public:
     int limit = last.it_pos - first.it_pos;
     for (int i = first.it_pos; i != limit; i++, j++)
     {
-      this->_key[j] = first.it_key[i];
-      this->_value[j] = first.it_value[i];
+      this->_elem[j].first = first.it_elem[i].first;
+      this->_elem[j].second = first.it_elem[i].second;
       this->_size++;
     }
   }
@@ -575,8 +460,8 @@ public:
     this->_size = x._size;
     for (int i = 0; i < x._size; i++)
     {
-      this->_key[i] = x._key[i];
-      this->_value[i] = x._value[i];
+      this->_elem[i].first = x._elem[i].first;
+      this->_elem[i].second = x._elem[i].second;
     }
   }
 
@@ -590,17 +475,17 @@ public:
     for (const value_type &e : list)
     {
       int i = 0;
-      while (i < _size && key_compare()(_key[i], e.first))
+      while (i < _size && key_compare()(_elem[i].first, e.first))
         ++i;
-      if (i < _size && !key_compare()(e.first, _key[i]))
+      if (i < _size && !key_compare()(e.first, _elem[i].first))
         continue;
       for (int j = _size; j > i; --j)
       {
-        _key[j] = _key[j - 1];
-        _value[j] = _value[j - 1];
+        _elem[j].first = _elem[j - 1].first;
+        _elem[j].second = _elem[j - 1].second;
       }
-      _key[i] = e.first;
-      _value[i] = e.second;
+      _elem[i].first = e.first;
+      _elem[i].second = e.second;
       ++_size;
     }
   }
@@ -616,22 +501,16 @@ public:
     // Handle empty container case
     if (this->_size == 0)
     {
-      this->_key[0] = x;
-      this->_value[0] = T();
+      this->_elem[0].first = x;
+      this->_elem[0].second = T();
       this->_size = 1;
-      // Initialize sentinel element for iterator safety
-      if (this->_size < CAPACITY)
-      {
-        this->_key[this->_size] = Key(); // Default key for end marker
-        this->_value[this->_size] = T(); // Default value
-      }
-      return this->_value[0];
+      return this->_elem[0].second;
     }
 
     // Linear search for existing key
     for (size_t i = 0; i < this->_size; ++i)
-      if (this->_key[i] == x)
-        return this->_value[i]; // Found existing key
+      if (this->_elem[i].first == x)
+        return this->_elem[i].second; // Found existing key
 
     // Key not found - need to insert
     assert(this->_size < CAPACITY); // Bounds check before insertion
@@ -641,7 +520,7 @@ public:
     // Find insertion position for sorted order
     for (size_t i = 0; i < this->_size; ++i)
     {
-      if (key_compare()(x, this->_key[i]))
+      if (key_compare()(x, this->_elem[i].first))
       {
         insert_pos = i;
         break;
@@ -652,112 +531,81 @@ public:
     for (size_t j = this->_size; j > insert_pos; --j)
     {
       assert(j > 0 && j < CAPACITY); // Bounds verification
-      this->_key[j] = this->_key[j - 1];
-      this->_value[j] = this->_value[j - 1];
+      this->_elem[j].first = this->_elem[j - 1].first;
+      this->_elem[j].second = this->_elem[j - 1].second;
     }
 
     // Insert new element
-    this->_key[insert_pos] = x;
-    this->_value[insert_pos] = T();
+    this->_elem[insert_pos].first = x;
+    this->_elem[insert_pos].second = T();
     this->_size++;
 
-    // Maintain sentinel element for iterator safety
-    if (this->_size < CAPACITY)
-    {
-      this->_key[this->_size] = Key(); // Clear end marker
-      this->_value[this->_size] = T(); // Clear end value
-    }
-
-    return this->_value[insert_pos];
+    return this->_elem[insert_pos].second;
   }
 
   // iterators:
   iterator begin()
   {
     iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = 0;
-    it.it_pair.first = this->_key[0];
-    it.it_pair.second = this->_value[0];
     return it;
   }
   iterator end()
   {
     iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   const_iterator begin() const
   {
     const_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = 0;
-    it.it_pair.first = this->_key[0];
-    it.it_pair.second = this->_value[0];
     return it;
   }
   const_iterator end() const
   {
     const_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   reverse_iterator rbegin()
   {
     reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size - 1;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   reverse_iterator rend()
   {
     reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = -1;
-    it.it_pair.first = Key();
-    it.it_pair.second = T();
     return it;
   }
   const_reverse_iterator rbegin() const
   {
     const_reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size - 1;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   const_reverse_iterator rend() const
   {
     const_reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = -1;
-    it.it_pair.first = Key();
-    it.it_pair.second = T();
     return it;
   }
 
@@ -784,8 +632,8 @@ public:
     unsigned int s = this->_size;
     for (unsigned int i = 0; i < s; i++)
     {
-      if (this->_key[i] == x)
-        return this->_value[i];
+      if (this->_elem[i].first == x)
+        return this->_elem[i].second;
     }
     throw std::out_of_range();
   }
@@ -796,8 +644,8 @@ public:
     unsigned int s = this->_size;
     for (unsigned int i = 0; i < s; i++)
     {
-      if (this->_key[i] == x)
-        return this->_value[i];
+      if (this->_elem[i].first == x)
+        return this->_elem[i].second;
     }
     throw std::out_of_range();
   }
@@ -825,15 +673,15 @@ public:
     this->_size = x._size;
     for (int i = 0; i < x._size; i++)
     {
-      this->_key[i] = x._key[i];
-      this->_value[i] = x._value[i];
+      this->_elem[i].first = x._elem[i].first;
+      this->_elem[i].second = x._elem[i].second;
     }
     return *this;
   }
 
   // The elements past _size are never read, so dropping the size is the whole
   // of clear(). The loop this replaces was dead -- it ran after _size was
-  // already 0 -- and its `_value[i] = T()` made ~map recurse through the
+  // already 0 -- and its `_elem[i].second = T()` made ~map recurse through the
   // element type, which a recursive map<K, Node> cannot afford. See #7029.
   void clear()
   {
@@ -843,8 +691,7 @@ public:
   ~map()
   {
     this->clear();
-    free(this->_key);
-    free(this->_value);
+    free(this->_elem);
   }
 
   void swap(map &x)
@@ -869,9 +716,9 @@ public:
     pair<iterator, bool> _pair;
     if (this->_size == 0)
     {
-      this->_key[0] = val.first;
+      this->_elem[0].first = val.first;
       this->_size++;
-      this->_value[0] = val.second;
+      this->_elem[0].second = val.second;
       _pair.first = this->begin();
       _pair.second = true;
       return _pair;
@@ -881,13 +728,13 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == val.first)
+        if (this->_elem[i].first == val.first)
         {
           _pair.first = it;
           _pair.second = false;
           return _pair;
         }
-        if (key_compare()(val.first, this->_key[i]))
+        if (key_compare()(val.first, this->_elem[i].first))
         {
           int j;
           Key y = val.first;
@@ -896,19 +743,18 @@ public:
 
           for (j = i; j < s; j++)
           {
-            t = this->_key[j];
-            this->_key[j] = y;
+            t = this->_elem[j].first;
+            this->_elem[j].first = y;
             y = t;
-            u = this->_value[j];
-            this->_value[j] = v;
+            u = this->_elem[j].second;
+            this->_elem[j].second = v;
             v = u;
           }
-          this->_key[j] = y;
-          this->_value[j] = u;
+          this->_elem[j].first = y;
+          this->_elem[j].second = u;
 
           this->_size++;
-          this->_value[i] = val.second;
-          it.it_pair = value_type(this->_key[i], this->_value[i]);
+          this->_elem[i].second = val.second;
           _pair.first = it;
           _pair.second = true;
           return _pair;
@@ -916,9 +762,8 @@ public:
         it++;
       }
       this->_size++;
-      this->_key[s] = val.first;
-      this->_value[s] = val.second;
-      it.it_pair = value_type(this->_key[s], this->_value[s]);
+      this->_elem[s].first = val.first;
+      this->_elem[s].second = val.second;
       _pair.first = it;
       _pair.second = true;
       return _pair;
@@ -931,9 +776,9 @@ public:
     unsigned int s = this->_size;
     if (this->_size == 0)
     {
-      this->_key[0] = x;
+      this->_elem[0].first = x;
       this->_size++;
-      this->_value[0] = val.second;
+      this->_elem[0].second = val.second;
       return this->begin();
     }
     else
@@ -941,11 +786,11 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           return it;
         }
-        if (key_compare()(x, this->_key[i]))
+        if (key_compare()(x, this->_elem[i].first))
         {
           int j;
           Key y = x;
@@ -954,27 +799,25 @@ public:
 
           for (j = i; j < s; j++)
           {
-            t = this->_key[j];
-            this->_key[j] = y;
+            t = this->_elem[j].first;
+            this->_elem[j].first = y;
             y = t;
-            u = this->_value[j];
-            this->_value[j] = v;
+            u = this->_elem[j].second;
+            this->_elem[j].second = v;
             v = u;
           }
-          this->_key[j] = y;
-          this->_value[j] = u;
+          this->_elem[j].first = y;
+          this->_elem[j].second = u;
 
           this->_size++;
-          this->_value[i] = val.second;
-          it.it_pair = value_type(this->_key[i], this->_value[i]);
+          this->_elem[i].second = val.second;
           return it;
         }
         it++;
       }
       this->_size++;
-      this->_key[s] = x;
-      this->_value[s] = val.second;
-      it.it_pair = value_type(this->_key[s], this->_value[s]);
+      this->_elem[s].first = x;
+      this->_elem[s].second = val.second;
       return it;
     }
   }
@@ -982,8 +825,8 @@ public:
   void insert(iterator first, iterator last)
   {
     for (iterator it = first; it.it_pos != last.it_pos; it++)
-      if (count(it.it_key[it.it_pos]) == 0)
-        (*this)[it.it_key[it.it_pos]] = it.it_value[it.it_pos];
+      if (count(it.it_elem[it.it_pos].first) == 0)
+        (*this)[it.it_elem[it.it_pos].first] = it.it_elem[it.it_pos].second;
   }
 
   size_type erase(const key_type &k)
@@ -993,17 +836,17 @@ public:
       unsigned int s = this->_size;
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == k)
+        if (this->_elem[i].first == k)
         {
           this->_size--;
           int j;
           for (j = i; j < s; j++)
           {
-            this->_key[j] = this->_key[j + 1];
-            this->_value[j] = this->_value[j + 1];
+            this->_elem[j].first = this->_elem[j + 1].first;
+            this->_elem[j].second = this->_elem[j + 1].second;
           }
-          this->_key[j - 1] = Key();
-          this->_value[j - 1] = T();
+          this->_elem[j - 1].first = Key();
+          this->_elem[j - 1].second = T();
           return 1;
         }
       }
@@ -1018,17 +861,17 @@ public:
       unsigned int s = this->_size;
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == position.it_key[position.it_pos])
+        if (this->_elem[i].first == position.it_elem[position.it_pos].first)
         {
           this->_size--;
           int j;
           for (j = i; j < s; j++)
           {
-            this->_key[j] = this->_key[j + 1];
-            this->_value[j] = this->_value[j + 1];
+            this->_elem[j].first = this->_elem[j + 1].first;
+            this->_elem[j].second = this->_elem[j + 1].second;
           }
-          this->_key[j - 1] = Key();
-          this->_value[j - 1] = T();
+          this->_elem[j - 1].first = Key();
+          this->_elem[j - 1].second = T();
           return;
         }
       }
@@ -1040,13 +883,13 @@ public:
     int n = last.it_pos - first.it_pos;
     for (int j = first.it_pos; j + n < this->_size; j++)
     {
-      this->_key[j] = this->_key[j + n];
-      this->_value[j] = this->_value[j + n];
+      this->_elem[j].first = this->_elem[j + n].first;
+      this->_elem[j].second = this->_elem[j + n].second;
     }
     for (int j = this->_size - n; j < this->_size; j++)
     {
-      this->_key[j] = Key();
-      this->_value[j] = T();
+      this->_elem[j].first = Key();
+      this->_elem[j].second = T();
     }
     this->_size -= n;
   }
@@ -1058,7 +901,7 @@ public:
       int s = this->_size;
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           return 1;
         }
@@ -1071,27 +914,21 @@ public:
   {
     for (unsigned int i = 0; i < this->_size; i++)
     {
-      if (this->_key[i] == x)
+      if (this->_elem[i].first == x)
       {
         // Found the key, construct iterator at position i
         iterator it;
-        it.it_key = this->_key;
-        it.it_value = this->_value;
+        it.it_elem = this->_elem;
         it.it_size = &(this->_size);
         it.it_pos = i;
-        it.it_pair.first = this->_key[i];
-        it.it_pair.second = this->_value[i];
         return it;
       }
     }
     // Key not found, return end iterator
     iterator end_it;
-    end_it.it_key = this->_key;
-    end_it.it_value = this->_value;
+    end_it.it_elem = this->_elem;
     end_it.it_size = &(this->_size);
     end_it.it_pos = this->_size;
-    end_it.it_pair.first = key_type();
-    end_it.it_pair.second = mapped_type();
     return end_it;
   }
 
@@ -1177,11 +1014,11 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           return it;
         }
-        if (key_compare()((Key &)x, this->_key[i]))
+        if (key_compare()((Key &)x, this->_elem[i].first))
         {
           /* First key greater than x: for both bounds that key is the
            * answer, not the end of the map ([map.ops]). */
@@ -1205,12 +1042,12 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           it++;
           return it;
         }
-        if (key_compare()((Key &)x, this->_key[i]))
+        if (key_compare()((Key &)x, this->_elem[i].first))
         {
           /* First key greater than x: for both bounds that key is the
            * answer, not the end of the map ([map.ops]). */
@@ -1237,12 +1074,12 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == k)
+        if (this->_elem[i].first == k)
         {
           _pair.first = it;
           return _pair;
         }
-        if (key_compare()((Key &)k, this->_key[i]))
+        if (key_compare()((Key &)k, this->_elem[i].first))
         {
           _pair.first = this->upper_bound(k);
           return _pair;
@@ -1260,7 +1097,9 @@ public:
       return false;
     for (int i = 0; i < this->_size; i++)
     {
-      if (!(this->_key[i] == y._key[i]) || !(this->_value[i] == y._value[i]))
+      if (
+        !(this->_elem[i].first == y._elem[i].first) ||
+        !(this->_elem[i].second == y._elem[i].second))
         return false;
     }
     return true;
@@ -1274,19 +1113,19 @@ public:
   /* [container.requirements]: equality is element-wise over the two ranges,
    * and the ordering is their lexicographical comparison over value_type --
    * pair, so the key decides first and the mapped value breaks a tie.
-   * _key[0.._size) is kept sorted by insert(). */
+   * _elem[0.._size) is kept sorted by insert(). */
   bool operator<(const map &y) const
   {
     int n = this->_size < y._size ? this->_size : y._size;
     for (int i = 0; i < n; i++)
     {
-      if (key_compare()(this->_key[i], y._key[i]))
+      if (key_compare()(this->_elem[i].first, y._elem[i].first))
         return true;
-      if (key_compare()(y._key[i], this->_key[i]))
+      if (key_compare()(y._elem[i].first, this->_elem[i].first))
         return false;
-      if (this->_value[i] < y._value[i])
+      if (this->_elem[i].second < y._elem[i].second)
         return true;
-      if (y._value[i] < this->_value[i])
+      if (y._elem[i].second < this->_elem[i].second)
         return false;
     }
     return this->_size < y._size;
@@ -1325,8 +1164,7 @@ public:
   typedef Compare key_compare;
   typedef int size_type;
 
-  key_type _key[MAP_SIZE];
-  mapped_type _value[MAP_SIZE];
+  value_type _elem[MAP_SIZE];
   int _size;
 
   typedef bool(func)(Key, Key);
@@ -1350,18 +1188,14 @@ public:
   class iterator
   {
   public:
-    key_type *it_key;
-    mapped_type *it_value;
-    mutable value_type it_pair;
+    value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     iterator(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     iterator()
@@ -1371,10 +1205,8 @@ public:
     }
     iterator &operator=(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -1385,7 +1217,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     value_type &operator*() const
@@ -1394,46 +1226,38 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     iterator &operator++()
     {
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     iterator operator++(int)
     {
+      iterator old(*this);
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     iterator &operator--()
     {
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     iterator operator--(int)
     {
+      iterator old(*this);
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     bool operator==(const iterator &it) const
     {
       // Two iterators are equal iff they denote the same position in the same
-      // container. Comparing the cached it_pair is unsound: end() fills it from
-      // an uninitialised backing slot, so the previous pair-based operators made
-      // find(k) != end() unreliable for the not-found case (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // container (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const iterator &it) const
     {
@@ -1444,27 +1268,21 @@ public:
   class const_iterator
   {
   public:
-    const key_type *it_key;
-    const mapped_type *it_value;
-    mutable value_type it_pair;
+    const value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     const_iterator(const const_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     // Convert a (mutable) iterator to a const_iterator.
     const_iterator(const iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     const_iterator()
@@ -1474,10 +1292,8 @@ public:
     }
     const_iterator &operator=(const const_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -1488,7 +1304,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     const value_type &operator*() const
@@ -1497,45 +1313,38 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     const_iterator &operator++()
     {
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_iterator operator++(int)
     {
+      const_iterator old(*this);
       this->it_pos++;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     const_iterator &operator--()
     {
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_iterator operator--(int)
     {
+      const_iterator old(*this);
       this->it_pos--;
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      return old;
     }
 
     bool operator==(const const_iterator &it) const
     {
-      // Position, not the cached pair: comparing it_pair needs mapped_type
-      // to be equality-comparable, and end() fills it from an uninitialised
-      // slot. Matches the non-const twins (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // Position, not the elements: comparing those needs mapped_type to be
+      // equality-comparable (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const const_iterator &it) const
     {
@@ -1546,18 +1355,14 @@ public:
   class reverse_iterator
   {
   public:
-    key_type *it_key;
-    mapped_type *it_value;
-    mutable value_type it_pair;
+    value_type *it_elem;
     int it_pos;
     int *it_size;
 
     reverse_iterator(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     reverse_iterator()
@@ -1567,10 +1372,8 @@ public:
     }
     reverse_iterator &operator=(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -1581,7 +1384,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     value_type &operator*() const
@@ -1590,18 +1393,11 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     reverse_iterator &operator++()
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
       if (this->it_pos == -1)
       {
         this->it_pos = *(this->it_size) - 1;
@@ -1610,30 +1406,13 @@ public:
       {
         this->it_pos--;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     reverse_iterator operator++(int)
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
-      if (this->it_pos == -1)
-      {
-        this->it_pos = *(this->it_size) - 1;
-      }
-      else
-      {
-        this->it_pos--;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      reverse_iterator old(*this);
+      ++*this;
+      return old;
     }
 
     reverse_iterator &operator--()
@@ -1646,28 +1425,18 @@ public:
       {
         this->it_pos++;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     reverse_iterator operator--(int)
     {
-      if (this->it_pos == *(this->it_size))
-      {
-        this->it_pos = 0;
-      }
-      else
-      {
-        this->it_pos++;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      reverse_iterator old(*this);
+      --*this;
+      return old;
     }
 
     bool operator==(const reverse_iterator &it) const
     {
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const reverse_iterator &it) const
     {
@@ -1678,27 +1447,21 @@ public:
   class const_reverse_iterator
   {
   public:
-    const key_type *it_key;
-    const mapped_type *it_value;
-    mutable value_type it_pair;
+    const value_type *it_elem;
     int it_pos;
     const int *it_size;
 
     const_reverse_iterator(const const_reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     // Convert a (mutable) reverse_iterator to a const_reverse_iterator.
     const_reverse_iterator(const reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
     }
     const_reverse_iterator()
@@ -1708,10 +1471,8 @@ public:
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &x)
     {
-      this->it_key = x.it_key;
+      this->it_elem = x.it_elem;
       this->it_pos = x.it_pos;
-      this->it_value = x.it_value;
-      this->it_pair = x.it_pair;
       this->it_size = x.it_size;
       return *this;
     }
@@ -1722,7 +1483,7 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return &(this->it_pair);
+      return this->it_elem + this->it_pos;
     }
 
     const value_type &operator*() const
@@ -1731,18 +1492,11 @@ public:
         this->it_size == NULL ||
           (this->it_pos >= 0 && this->it_pos < *this->it_size),
         "Dereference of an erased or end iterator");
-      return this->it_pair;
+      return this->it_elem[this->it_pos];
     }
 
     const_reverse_iterator &operator++()
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
       if (this->it_pos == -1)
       {
         this->it_pos = *(this->it_size) - 1;
@@ -1751,30 +1505,13 @@ public:
       {
         this->it_pos--;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_reverse_iterator operator++(int)
     {
-      if (this->it_pos == 0)
-      {
-        this->it_pos--;
-        this->it_pair.first = Key();
-        this->it_pair.second = T();
-        return *this;
-      }
-      if (this->it_pos == -1)
-      {
-        this->it_pos = *(this->it_size) - 1;
-      }
-      else
-      {
-        this->it_pos--;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      const_reverse_iterator old(*this);
+      ++*this;
+      return old;
     }
 
     const_reverse_iterator &operator--()
@@ -1787,31 +1524,20 @@ public:
       {
         this->it_pos++;
       }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
       return *this;
     }
     const_reverse_iterator operator--(int)
     {
-      if (this->it_pos == *(this->it_size))
-      {
-        this->it_pos = 0;
-      }
-      else
-      {
-        this->it_pos++;
-      }
-      this->it_pair.first = this->it_key[this->it_pos];
-      this->it_pair.second = this->it_value[this->it_pos];
-      return *this;
+      const_reverse_iterator old(*this);
+      --*this;
+      return old;
     }
 
     bool operator==(const const_reverse_iterator &it) const
     {
-      // Position, not the cached pair: comparing it_pair needs mapped_type
-      // to be equality-comparable, and end() fills it from an uninitialised
-      // slot. Matches the non-const twins (github #6354).
-      return this->it_pos == it.it_pos && this->it_key == it.it_key;
+      // Position, not the elements: comparing those needs mapped_type to be
+      // equality-comparable (github #6354).
+      return this->it_pos == it.it_pos && this->it_elem == it.it_elem;
     }
     bool operator!=(const const_reverse_iterator &it) const
     {
@@ -1835,8 +1561,8 @@ public:
     int limit = last.it_pos - first.it_pos;
     for (int i = first.it_pos; i != limit; i++, j++)
     {
-      this->_key[j] = first.it_key[i];
-      this->_value[j] = first.it_value[i];
+      this->_elem[j].first = first.it_elem[i].first;
+      this->_elem[j].second = first.it_elem[i].second;
       this->_size++;
     }
   }
@@ -1847,8 +1573,8 @@ public:
     this->_size = x._size;
     for (int i = 0; i < x._size; i++)
     {
-      this->_key[i] = x._key[i];
-      this->_value[i] = x._value[i];
+      this->_elem[i].first = x._elem[i].first;
+      this->_elem[i].second = x._elem[i].second;
     }
   }
 
@@ -1863,8 +1589,8 @@ public:
     this->_size = x._size;
     for (int i = 0; i < x._size; i++)
     {
-      this->_key[i] = x._key[i];
-      this->_value[i] = x._value[i];
+      this->_elem[i].first = x._elem[i].first;
+      this->_elem[i].second = x._elem[i].second;
     }
     return *this;
   }
@@ -1883,9 +1609,9 @@ public:
     size_type s = this->_size;
     if (this->_size == 0)
     {
-      this->_key[0] = x;
+      this->_elem[0].first = x;
       this->_size++;
-      this->_value[0] = val.second;
+      this->_elem[0].second = val.second;
       return this->begin();
     }
     else
@@ -1893,7 +1619,7 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (key_compare()(x, this->_key[i]))
+        if (key_compare()(x, this->_elem[i].first))
         {
           int j;
           Key y = x;
@@ -1902,28 +1628,26 @@ public:
 
           for (j = i; j < s; j++)
           {
-            t = this->_key[j];
-            this->_key[j] = y;
+            t = this->_elem[j].first;
+            this->_elem[j].first = y;
             y = t;
-            u = this->_value[j];
-            this->_value[j] = v;
+            u = this->_elem[j].second;
+            this->_elem[j].second = v;
             v = u;
           }
-          this->_key[j] = y;
-          this->_value[j] = u;
+          this->_elem[j].first = y;
+          this->_elem[j].second = u;
 
           this->_size++;
-          this->_value[i] = val.second;
+          this->_elem[i].second = val.second;
           it.it_pos = i;
-          it.it_pair.first = this->_key[i];
-          it.it_pair.second = this->_value[i];
           return it;
         }
         it++;
       }
       this->_size++;
-      this->_key[s] = x;
-      this->_value[s] = val.second;
+      this->_elem[s].first = x;
+      this->_elem[s].second = val.second;
       return this->end();
     }
   }
@@ -1934,9 +1658,9 @@ public:
     size_type s = this->_size;
     if (this->_size == 0)
     {
-      this->_key[0] = x;
+      this->_elem[0].first = x;
       this->_size++;
-      this->_value[0] = val.second;
+      this->_elem[0].second = val.second;
       return this->begin();
     }
     else
@@ -1944,7 +1668,7 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (key_compare()(x, this->_key[i]))
+        if (key_compare()(x, this->_elem[i].first))
         {
           int j;
           Key y = x;
@@ -1953,25 +1677,25 @@ public:
 
           for (j = i; j < s; j++)
           {
-            t = this->_key[j];
-            this->_key[j] = y;
+            t = this->_elem[j].first;
+            this->_elem[j].first = y;
             y = t;
-            u = this->_value[j];
-            this->_value[j] = v;
+            u = this->_elem[j].second;
+            this->_elem[j].second = v;
             v = u;
           }
-          this->_key[j] = y;
-          this->_value[j] = u;
+          this->_elem[j].first = y;
+          this->_elem[j].second = u;
 
           this->_size++;
-          this->_value[i] = val.second;
+          this->_elem[i].second = val.second;
           return it;
         }
         it++;
       }
       this->_size++;
-      this->_key[s] = x;
-      this->_value[s] = val.second;
+      this->_elem[s].first = x;
+      this->_elem[s].second = val.second;
       return this->end();
     }
   }
@@ -1981,8 +1705,8 @@ public:
     value_type val;
     for (iterator it = first; it.it_pos != last.it_pos; it++)
     {
-      val.first = it.it_key[it.it_pos];
-      val.second = it.it_value[it.it_pos];
+      val.first = it.it_elem[it.it_pos].first;
+      val.second = it.it_elem[it.it_pos].second;
       this->insert(val);
     }
   }
@@ -2007,98 +1731,74 @@ public:
     this->_size = 0;
     for (int i = 0; i < this->_size; i++)
     {
-      this->_key[i] = Key();
-      this->_value[i] = T();
+      this->_elem[i].first = Key();
+      this->_elem[i].second = T();
     }
   }
   // iterators:
   iterator begin()
   {
     iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = 0;
-    it.it_pair.first = this->_key[0];
-    it.it_pair.second = this->_value[0];
     return it;
   }
   iterator end()
   {
     iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   const_iterator begin() const
   {
     const_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = 0;
-    it.it_pair.first = this->_key[0];
-    it.it_pair.second = this->_value[0];
     return it;
   }
   const_iterator end() const
   {
     const_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
 
   reverse_iterator rbegin()
   {
     reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size - 1;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   reverse_iterator rend()
   {
     reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = -1;
-    it.it_pair.first = Key();
-    it.it_pair.second = T();
     return it;
   }
   const_reverse_iterator rbegin() const
   {
     const_reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = this->_size - 1;
-    it.it_pair.first = this->_key[it.it_pos];
-    it.it_pair.second = this->_value[it.it_pos];
     return it;
   }
   const_reverse_iterator rend() const
   {
     const_reverse_iterator it;
-    it.it_key = this->_key;
-    it.it_value = this->_value;
+    it.it_elem = this->_elem;
     it.it_size = &(this->_size);
     it.it_pos = -1;
-    it.it_pair.first = Key();
-    it.it_pair.second = T();
     return it;
   }
 
@@ -2124,7 +1824,7 @@ public:
     iterator it = this->begin();
     for (int i = 0; i < this->_size; i++)
     {
-      if (this->_key[i] == x)
+      if (this->_elem[i].first == x)
         return it;
       it++;
     }
@@ -2152,18 +1852,18 @@ public:
     size_type n = 0;
     for (int i = 0; i < this->_size; i++)
     {
-      if (this->_key[i] == k)
+      if (this->_elem[i].first == k)
         n++;
       else
       {
-        this->_key[i - n] = this->_key[i];
-        this->_value[i - n] = this->_value[i];
+        this->_elem[i - n].first = this->_elem[i].first;
+        this->_elem[i - n].second = this->_elem[i].second;
       }
     }
     for (int i = this->_size - n; i < this->_size; i++)
     {
-      this->_key[i] = Key();
-      this->_value[i] = T();
+      this->_elem[i].first = Key();
+      this->_elem[i].second = T();
     }
     this->_size -= n;
     return n;
@@ -2172,20 +1872,20 @@ public:
   void erase(iterator first, iterator last)
   {
     __ESBMC_assert(
-      first.it_key == this->_key && last.it_key == this->_key &&
+      first.it_elem == this->_elem && last.it_elem == this->_elem &&
         0 <= first.it_pos && first.it_pos <= last.it_pos &&
         last.it_pos <= this->_size,
       "Invalid iterator range");
     int n = last.it_pos - first.it_pos;
     for (int i = first.it_pos; i + n < this->_size; i++)
     {
-      this->_key[i] = this->_key[i + n];
-      this->_value[i] = this->_value[i + n];
+      this->_elem[i].first = this->_elem[i + n].first;
+      this->_elem[i].second = this->_elem[i + n].second;
     }
     for (int i = this->_size - n; i < this->_size; i++)
     {
-      this->_key[i] = Key();
-      this->_value[i] = T();
+      this->_elem[i].first = Key();
+      this->_elem[i].second = T();
     }
     this->_size -= n;
   }
@@ -2212,12 +1912,12 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if ((this->_key[i] == x) && (this->_key[i + 1] != x))
+        if ((this->_elem[i].first == x) && (this->_elem[i + 1].first != x))
         {
           it++;
           return it;
         }
-        if (key_compare()((Key &)x, this->_key[i]))
+        if (key_compare()((Key &)x, this->_elem[i].first))
         {
           /* First key greater than x: for both bounds that key is the
            * answer, not the end of the map ([map.ops]). */
@@ -2241,11 +1941,11 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           return it;
         }
-        if (key_compare()((Key &)x, this->_key[i]))
+        if (key_compare()((Key &)x, this->_elem[i].first))
         {
           /* First key greater than x: for both bounds that key is the
            * answer, not the end of the map ([map.ops]). */
@@ -2272,12 +1972,12 @@ public:
       iterator it = this->begin();
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == k)
+        if (this->_elem[i].first == k)
         {
           _pair.first = it;
           return _pair;
         }
-        if (key_compare()((Key &)k, this->_key[i]))
+        if (key_compare()((Key &)k, this->_elem[i].first))
         {
           _pair.first = this->upper_bound(k);
           return _pair;
@@ -2297,7 +1997,7 @@ public:
       size_type c = 0;
       for (int i = 0; i < s; i++)
       {
-        if (this->_key[i] == x)
+        if (this->_elem[i].first == x)
         {
           c++;
         }
@@ -2320,7 +2020,9 @@ public:
       return false;
     for (int i = 0; i < this->_size; i++)
     {
-      if ((this->_key[i] != y._key[i]) || (this->_value[i] != y._value[i]))
+      if (
+        (this->_elem[i].first != y._elem[i].first) ||
+        (this->_elem[i].second != y._elem[i].second))
         return false;
     }
     return true;
@@ -2332,7 +2034,9 @@ public:
       return true;
     for (int i = 0; i < this->_size; i++)
     {
-      if ((this->_key[i] != y._key[i]) || (this->_value[i] != y._value[i]))
+      if (
+        (this->_elem[i].first != y._elem[i].first) ||
+        (this->_elem[i].second != y._elem[i].second))
         return true;
     }
     return false;
@@ -2341,19 +2045,19 @@ public:
   /* [container.requirements]: equality is element-wise over the two ranges,
    * and the ordering is their lexicographical comparison over value_type --
    * pair, so the key decides first and the mapped value breaks a tie.
-   * _key[0.._size) is kept sorted by insert(). */
+   * _elem[0.._size) is kept sorted by insert(). */
   bool operator<(const multimap &y) const
   {
     int n = this->_size < y._size ? this->_size : y._size;
     for (int i = 0; i < n; i++)
     {
-      if (key_compare()(this->_key[i], y._key[i]))
+      if (key_compare()(this->_elem[i].first, y._elem[i].first))
         return true;
-      if (key_compare()(y._key[i], this->_key[i]))
+      if (key_compare()(y._elem[i].first, this->_elem[i].first))
         return false;
-      if (this->_value[i] < y._value[i])
+      if (this->_elem[i].second < y._elem[i].second)
         return true;
-      if (y._value[i] < this->_value[i])
+      if (y._elem[i].second < this->_elem[i].second)
         return false;
     }
     return this->_size < y._size;
