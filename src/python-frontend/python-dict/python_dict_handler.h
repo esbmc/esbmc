@@ -794,6 +794,7 @@ private:
    * @return The expression representing the key.
    */
   exprt get_key_expr(const nlohmann::json &slice_node);
+  exprt intern_tuple_key(const exprt &key, const locationt &location);
 
   /**
    * @brief Generate a unique type hash for nested dictionary types
