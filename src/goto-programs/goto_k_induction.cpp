@@ -2567,9 +2567,23 @@ expr2tc pinned_value(const type2tc &type, const targetst &t)
   return typecast2tc(type, value);
 }
 
+/// Whether storage of \p type, which carries_address rejects, has room for the
+/// bytes of a pointer: a program may keep one in a double or a char array.
+bool fits_address(const type2tc &type)
+{
+  if (is_array_type(type))
+  {
+    const array_type2t &array = to_array_type(type);
+    return array.size_is_infinite || !is_constant_int2t(array.array_size) ||
+           type->get_width() >= config.ansi_c.pointer_width();
+  }
+  return is_fractional_type(type) &&
+         type->get_width() >= config.ansi_c.pointer_width();
+}
+
 /// Adds to \p pins an assignment of a \p t value to each address \p lvalue
 /// stores. Returns false when one sits in an array element or a union member,
-/// which no single assignment reaches.
+/// which no single assignment reaches, or in storage of another type.
 bool pin(const expr2tc &lvalue, const targetst &t, pinst &pins)
 {
   const type2tc &type = lvalue->type;
@@ -2582,7 +2596,7 @@ bool pin(const expr2tc &lvalue, const targetst &t, pinst &pins)
     return true;
   }
   if (!carries_address(type))
-    return true;
+    return !fits_address(type);
   if (!is_pointer_type(type) && !is_bv_type(type))
     return false;
   pins.emplace_back(lvalue, pinned_value(type, t));
