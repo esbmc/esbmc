@@ -703,13 +703,15 @@ void goto_checkt::input_overflow_check(
       // width-less non-string conversion is therefore recorded as BOUNDED
       // rather than INF, so it does not trip the unlimited buffer-overflow rule
       // below (esbmc/esbmc#1470, scanf "%ld" false alarm).
-      long unsigned int conv_pos = pos;
-      while (conv_pos < fmt.length() &&
-             (fmt[conv_pos] == 'h' || fmt[conv_pos] == 'l' ||
-              fmt[conv_pos] == 'L' || fmt[conv_pos] == 'j' ||
-              fmt[conv_pos] == 'z' || fmt[conv_pos] == 't' ||
-              fmt[conv_pos] == 'q'))
-        conv_pos++;
+      const size_t conv_pos =
+        std::min(fmt.find_first_not_of("hlLjztq", pos), fmt.length());
+      // %ms allocates its buffer (POSIX), so a field width cannot overflow it.
+      if (conv_pos < fmt.length() && fmt[conv_pos] == 'm')
+      {
+        limits.push_back("BOUNDED");
+        tmp_str = "";
+        continue;
+      }
       const bool is_string_conv =
         conv_pos < fmt.length() &&
         (fmt[conv_pos] == 's' || fmt[conv_pos] == 'S' || fmt[conv_pos] == '[');
