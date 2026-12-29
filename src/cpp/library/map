@@ -1643,101 +1643,27 @@ public:
   }
 #endif
 
+  // [associative.reqmts]: the new element goes after those with an equivalent
+  // key, and the result points to it.
   iterator insert(const value_type &val)
   {
-    key_type x = val.first;
-    size_type s = this->_size;
-    if (this->_size == 0)
-    {
-      this->_elem[0].first = x;
-      this->_size++;
-      this->_elem[0].second = val.second;
-      return this->begin();
-    }
-    else
-    {
-      iterator it = this->begin();
-      for (int i = 0; i < s; i++)
+    int pos = this->__bound(val.first, true);
+    // Counting to 0 bounds the loop when the position is symbolic.
+    for (int i = this->_size; i > 0; i--)
+      if (i > pos)
       {
-        if (key_compare()(x, this->_elem[i].first))
-        {
-          int j;
-          Key y = x;
-          Key t;
-          T u, v;
-
-          for (j = i; j < s; j++)
-          {
-            t = this->_elem[j].first;
-            this->_elem[j].first = y;
-            y = t;
-            u = this->_elem[j].second;
-            this->_elem[j].second = v;
-            v = u;
-          }
-          this->_elem[j].first = y;
-          this->_elem[j].second = u;
-
-          this->_size++;
-          this->_elem[i].second = val.second;
-          it.it_pos = i;
-          return it;
-        }
-        it++;
+        this->_elem[i].first = this->_elem[i - 1].first;
+        this->_elem[i].second = this->_elem[i - 1].second;
       }
-      this->_size++;
-      this->_elem[s].first = x;
-      this->_elem[s].second = val.second;
-      return this->end();
-    }
+    this->_elem[pos].first = val.first;
+    this->_elem[pos].second = val.second;
+    this->_size++;
+    return this->__at(pos);
   }
 
-  const iterator insert(iterator position, const value_type &val)
+  iterator insert(iterator, const value_type &val)
   {
-    key_type x = val.first;
-    size_type s = this->_size;
-    if (this->_size == 0)
-    {
-      this->_elem[0].first = x;
-      this->_size++;
-      this->_elem[0].second = val.second;
-      return this->begin();
-    }
-    else
-    {
-      iterator it = this->begin();
-      for (int i = 0; i < s; i++)
-      {
-        if (key_compare()(x, this->_elem[i].first))
-        {
-          int j;
-          Key y = x;
-          Key t;
-          T u, v;
-
-          for (j = i; j < s; j++)
-          {
-            t = this->_elem[j].first;
-            this->_elem[j].first = y;
-            y = t;
-            u = this->_elem[j].second;
-            this->_elem[j].second = v;
-            v = u;
-          }
-          this->_elem[j].first = y;
-          this->_elem[j].second = u;
-
-          this->_size++;
-          this->_elem[i].second = val.second;
-          return it;
-        }
-        it++;
-      }
-      this->_size++;
-      this->_elem[s].first = x;
-      this->_elem[s].second = val.second;
-      return this->end();
-    }
+    return this->insert(val);
   }
 
   void insert(iterator first, iterator last)
@@ -1757,7 +1683,7 @@ public:
       return true;
     return false;
   }
-  size_type size()
+  size_type size() const
   {
     return this->_size;
   }
@@ -1970,93 +1896,62 @@ public:
     return value_compare(Compare());
   }
 
+private:
+  iterator __at(int pos)
+  {
+    iterator it = this->begin();
+    it.it_pos = pos;
+    return it;
+  }
+
+  // The position of the first element whose key does not come before x or,
+  // with after set, that comes after x.
+  int __bound(const key_type &x, bool after)
+  {
+    int pos = 0;
+    while (pos < this->_size &&
+           (after ? !key_compare()((Key &)x, this->_elem[pos].first)
+                  : key_compare()(this->_elem[pos].first, (Key &)x)))
+      pos++;
+    return pos;
+  }
+
+public:
   iterator upper_bound(const key_type &x)
   {
-    unsigned int s = this->_size;
-    if (this->_size == 0)
-    {
-      return this->end();
-    }
-    else
-    {
-      iterator it = this->begin();
-      for (int i = 0; i < s; i++)
-      {
-        if ((this->_elem[i].first == x) && (this->_elem[i + 1].first != x))
-        {
-          it++;
-          return it;
-        }
-        if (key_compare()((Key &)x, this->_elem[i].first))
-        {
-          /* First key greater than x: for both bounds that key is the
-           * answer, not the end of the map ([map.ops]). */
-          return it;
-        }
-        it++;
-      }
-      return this->end();
-    }
+    return this->__at(this->__bound(x, true));
   }
 
   iterator lower_bound(const key_type &x)
   {
-    unsigned int s = this->_size;
-    if (this->_size == 0)
-    {
-      return this->end();
-    }
-    else
-    {
-      iterator it = this->begin();
-      for (int i = 0; i < s; i++)
-      {
-        if (this->_elem[i].first == x)
-        {
-          return it;
-        }
-        if (key_compare()((Key &)x, this->_elem[i].first))
-        {
-          /* First key greater than x: for both bounds that key is the
-           * answer, not the end of the map ([map.ops]). */
-          return it;
-        }
-        it++;
-      }
-      return this->end();
-    }
+    return this->__at(this->__bound(x, false));
   }
 
   pair<iterator, iterator> equal_range(const key_type &k)
   {
-    unsigned int s = this->_size;
-    pair<iterator, iterator> _pair;
-    _pair.second = this->upper_bound(k);
-    if (this->_size == 0)
-    {
-      _pair.first = this->upper_bound(k);
-      return _pair;
-    }
-    else
-    {
-      iterator it = this->begin();
-      for (int i = 0; i < s; i++)
-      {
-        if (this->_elem[i].first == k)
-        {
-          _pair.first = it;
-          return _pair;
-        }
-        if (key_compare()((Key &)k, this->_elem[i].first))
-        {
-          _pair.first = this->upper_bound(k);
-          return _pair;
-        }
-        it++;
-      }
-      _pair.first = this->upper_bound(k);
-      return _pair;
-    }
+    return pair<iterator, iterator>(this->lower_bound(k), this->upper_bound(k));
+  }
+
+  // The bodies above only read, so the const overloads delegate to them.
+  const_iterator find(const key_type &x) const
+  {
+    return const_cast<multimap *>(this)->find(x);
+  }
+
+  const_iterator upper_bound(const key_type &x) const
+  {
+    return const_cast<multimap *>(this)->upper_bound(x);
+  }
+
+  const_iterator lower_bound(const key_type &x) const
+  {
+    return const_cast<multimap *>(this)->lower_bound(x);
+  }
+
+  pair<const_iterator, const_iterator> equal_range(const key_type &k) const
+  {
+    return pair<const_iterator, const_iterator>(
+      this->lower_bound(k), this->upper_bound(k));
   }
 
   size_type count(const key_type &x) const
