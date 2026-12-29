@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <util/base/compiler_defs.h>
+#include <util/arith/arith_tools.h>
 #include <util/arith/fixedbv.h>
 #include <util/base/i2string.h>
 #include <util/arith/ieee_float.h>
@@ -267,7 +268,7 @@ struct constant_string_access
     if (i < m) /* not the '\0' element */
       for (unsigned j = 0; j < w; j++)
         c |= (uint32_t)(unsigned char)s[w * i + j] << 8 * (le ? j : w - 1 - j);
-    return gen_long(arr.subtype, c);
+    return from_integer(c, arr.subtype);
   }
 };
 } // namespace

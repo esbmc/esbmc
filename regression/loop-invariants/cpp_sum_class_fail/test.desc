@@ -1,0 +1,7 @@
+CORE
+main.cpp
+--loop-invariant-check --multi-property
+^  PASSED +\[Sum\.assertion\.2\] +line +19 +loop invariant inductive step$
+^  FAILED +\[main\.assertion\.1\] +line +32 +assertion s\.res == N \* a$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

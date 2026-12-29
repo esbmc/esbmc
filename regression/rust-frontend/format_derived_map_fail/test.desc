@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "S \{ m: \[\(1, 2\)\], end: true \}"
+^VERIFICATION FAILED$

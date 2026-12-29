@@ -60,6 +60,8 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+_Bool __ESBMC_exit_memory_leak(void);
+
 #pragma clang diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-noreturn"
 void exit(int status)
@@ -67,8 +69,9 @@ void exit(int status)
 __ESBMC_HIDE:;
   __ESBMC_atexit_handler();
   __ESBMC_static_destructors();
-  // Only check if handlers were registered
-  if (__ESBMC_atexit_registered > 0)
+  // The system reclaims what is still allocated here, so check only if handlers
+  // were registered or --exit-memory-leak asks for it.
+  if (__ESBMC_atexit_registered > 0 || __ESBMC_exit_memory_leak())
     __ESBMC_memory_leak_checks();
   __ESBMC_assume(0);
 }
@@ -678,6 +681,8 @@ __ESBMC_HIDE:;
 void _exit(int status)
 {
 __ESBMC_HIDE:;
+  if (__ESBMC_exit_memory_leak())
+    __ESBMC_memory_leak_checks();
   // Immediate process termination - end execution path
   __ESBMC_assume(0);
   while (1)

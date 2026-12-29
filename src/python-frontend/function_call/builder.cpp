@@ -1,5 +1,6 @@
 #include <python-frontend/model_path.h>
 #include <python-frontend/attribute_elements.h>
+#include <python-frontend/consteval/python_consteval.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/function_call/expr.h>
@@ -8,6 +9,7 @@
 #include <python-frontend/python-dict/python_dict_handler.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/string/string_builder.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/type_utils.h>
@@ -2138,6 +2140,25 @@ bool function_call_builder::receiver_is_untyped_name() const
   return symbol && python_expr::is_void_pointer(migrate_symbol_type(*symbol));
 }
 
+// A bytes method over literals, folded to its bytes value. The str models
+// that would run it answer with a str, but b"ab".upper() is b"AB", which never
+// equals "AB". The evaluator sees no module, so a named receiver, which may
+// be shadowed or rebound, is left to those models.
+static std::optional<exprt> fold_constant_bytes_method(
+  python_converter &converter,
+  const nlohmann::json &call)
+{
+  static const nlohmann::json no_module;
+  python_consteval evaluator(no_module);
+  const std::optional<PyConstValue> folded =
+    evaluator.try_eval_global_expr(call);
+  if (!folded || folded->kind != PyConstValue::STRING || !folded->from_bytes)
+    return std::nullopt;
+  const std::string &s = folded->string_val;
+  return converter.get_string_builder().build_raw_byte_array(
+    std::vector<uint8_t>(s.begin(), s.end()));
+}
+
 exprt function_call_builder::build_method_call_on_receiver() const
 {
   if (receiver_is_bound_to_none())
@@ -2160,6 +2181,9 @@ exprt function_call_builder::build_method_call_on_receiver() const
   exprt number_error = str_method_on_number_error();
   if (!number_error.is_nil())
     return number_error;
+  if (
+    std::optional<exprt> bytes = fold_constant_bytes_method(converter_, call_))
+    return *bytes;
   return converter_.get_string_handler().handle_string_attribute_call(call_);
 }
 

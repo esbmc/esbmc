@@ -8179,3 +8179,27 @@ Bitwuzla or the solver their flags name the other 2090 pass. Under Z3 five give 
 `github_8877_pow2_iterator_fail`, `tagged_arg_staticmethod_fail`, `tagged_attr_store_fail`, `tagged_attr_store_nested`). The dumps and the
 calls were compared before a move to a newer master, the tests were run after it. Not run: the THOROUGH tests, the python and numpy tests
 outside these, SV-COMP, an instrumented coverage build.
+
+## 268. A symbol holds its annotation types in IREP2 (2026-12-27)
+
+`symbolt::python_annotation_types`, which entries 264 and 267 left legacy, is a vector of `type2tc`. The Python frontend migrates each
+annotation once, when it attaches it to the symbol, and `goto_check.cpp` no longer migrates it at each assignment. `to_irep` and `from_irep`
+migrate at the disk, so the layout of a GOTO binary is the same. No check was dropped. Still legacy: the frontend's own
+`annotation_type_cache_`, whose readers hold a `typet`, and `argument_matches_parameter` (`--strict-types`), which migrates an annotation back
+to compare it, as `migrate_type` crashes on an argument whose type is an array without a size.
+
+An annotation is now migrated in every program, not only under `--is-instance-check`. No annotation was found whose type does not migrate.
+
+Evidence: the `--goto-functions-only` output with `--is-instance-check --strict-types` of 2596 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs is identical to master's, apart from timings, temporary paths, addresses, `__file__` and
+`unpack` and `compvar` names: the 2196 with an annotation other than `int`, `float` and `bool`, THOROUGH tests left out, and 400 of the rest. So
+is the output of 400 of them with their own flags only.
+
+The answers were then broken one at a time. `irep2_annotation_class{,_fail}`, `irep2_annotation_list_rebound{,_fail}` and
+`github_11722_optional_float_fail` change result when no annotation is stored, `github_7876` and the new `irep2_strict_union_class_list` also
+when no member of a union matches an argument, and `irep2_strict_union_class_list_fail` when every argument matches. A unit test covers the
+form on disk.
+
+Unit tests 1113/1113. The 70 tests that use either flag pass under Bitwuzla and under Z3. So do 249 of 250 others with a structured annotation;
+`ir_ieee_int_text_wide_cvc5_fail` needs a solver that was not built. Not run: the full python and numpy labels, SV-COMP, an instrumented
+coverage build.

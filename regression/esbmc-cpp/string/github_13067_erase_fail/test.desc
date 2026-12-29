@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+Dereference of an invalid string iterator
+^VERIFICATION FAILED$

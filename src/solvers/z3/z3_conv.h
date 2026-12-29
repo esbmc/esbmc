@@ -2,6 +2,7 @@
 #define _ESBMC_SOLVERS_Z3_Z3_CONV_H
 
 #include <solvers/smt/smt_solver.h>
+#include <limits>
 #include <unordered_set>
 #include <z3++.h>
 #include <fstream>
@@ -38,6 +39,7 @@ public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;
+  smt_resultt dec_solve_within(unsigned ms) override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
   bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
@@ -239,6 +241,8 @@ public:
   z3::context z3_ctx;
   z3::solver solver;
   std::unordered_set<unsigned> unsat_core_ids;
+  /// The solver's own time limit: none, or the one --z3-opt timeout gives.
+  unsigned timeout_ms = std::numeric_limits<unsigned>::max();
 };
 
 #endif /* _ESBMC_SOLVERS_Z3_Z3_CONV_H_ */

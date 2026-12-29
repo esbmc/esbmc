@@ -2617,6 +2617,7 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
 {
   const bool aggregate =
     expr.id() == "struct" || (expr.is_constant() && expr.type().is_array());
+  const std::size_t stack_size = targets.destructor_stack.size();
 
   // TODO: evaluation order
   Forall_operands (it, expr)
@@ -2628,6 +2629,9 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
     if (element_temporary && it->is_symbol())
       drop_destructor(to_symbol_expr(*it), pushed);
   }
+
+  if (expr.id() == "sideeffect" && expr.statement() == "function_call")
+    note_call_temporaries(stack_size);
 }
 
 /// Unschedule the destructor call on \p object among the scope-exit entries

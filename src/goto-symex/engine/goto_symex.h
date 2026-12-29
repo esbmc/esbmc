@@ -232,10 +232,10 @@ public:
   /**
    *  Record a copy chain for chase_copies after an unconditional
    *  assignment, when the rhs is a stable value: a (possibly
-   *  typecast) L2 symbol, or a pure bitvector computation over such
-   *  leaves. The rhs is canonicalized through existing chains first
-   *  and dropped if the canonical form exceeds
-   *  max_copy_definition_nodes.
+   *  typecast) L2 symbol, or a pure bitvector computation or
+   *  condition over such leaves. The rhs is canonicalized through
+   *  existing chains first, kept as it is if the canonical form exceeds
+   *  max_copy_definition_nodes, and dropped if it exceeds that itself.
    *  @param renamed_lhs L2 symbol generation just assigned.
    *  @param rhs Renamed, simplified assignment rhs.
    */
@@ -588,6 +588,9 @@ protected:
   bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
+  /// Notes, for --k-step-max-jump, a base case that --unwind cuts in a loop
+  /// with every path still inside it; @p guard is the loop's own.
+  void record_base_case_inside_loop(const expr2tc &guard);
 
   /**
    *  Encode unwinding assertions and assumption.

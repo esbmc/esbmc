@@ -1,0 +1,6 @@
+CORE
+main.c
+--32
+REQUIRES arch32
+^  assertion textdomain\(NULL\)\[0\] == 'm'$
+^VERIFICATION FAILED$

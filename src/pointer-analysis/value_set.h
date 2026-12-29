@@ -498,7 +498,9 @@ public:
 
   /** Record that a propagated value reads the object @p id, of @p type, at a
    *  generation it may outlive. The read resolves against the object's current
-   *  entries, so its integer ones keep every target from now on (#13398). */
+   *  entries, so its integer ones keep every target from now on (#13398), as
+   *  do the pointers in its arrays (#13564). Other pointers are left out: every
+   *  later update of one would become weak. */
   void
   carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
@@ -736,9 +738,9 @@ public:
    *         of a constant aggregate is still selected, since navigating to it
    *         inserts nothing by itself.
    */
-  /// Stop an operand whose set is only `unknown` from vetoing the other's;
-  /// the `unknown` moves into @p dest. See
-  /// docs/design/pointer-integer-provenance.md.
+  /// Stop an operand whose set is only `unknown`, or only what an integer
+  /// constant gets, from vetoing the other's; `unknown` moves into @p dest.
+  /// See docs/design/pointer-integer-provenance.md.
   void retire_objectless_operand(
     object_mapt &op0_set,
     object_mapt &op1_set,

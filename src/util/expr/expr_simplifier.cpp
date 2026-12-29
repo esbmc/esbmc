@@ -4363,9 +4363,10 @@ static void narrow_by_condition(
   bool &have_hi,
   bool relations);
 
-/// The `?:` that \p cond is, negates, or, as C does, compares with zero; null
-/// if there is none. \p holds is whether \p cond asks for it to be true.
-static const if2t *tested_choice(const expr2tc &cond, bool &holds)
+/// The `?:`, or the cast of a boolean, that \p cond is, negates, or, as C does,
+/// compares with zero; null if there is none. \p holds is whether \p cond asks
+/// for it to be true.
+static const expr2tc *tested_value(const expr2tc &cond, bool &holds)
 {
   const expr2tc *tested = &cond;
   holds = !is_not2t(cond) && !is_equality2t(cond);
@@ -4378,15 +4379,17 @@ static const if2t *tested_choice(const expr2tc &cond, bool &holds)
       return nullptr;
     tested = cond->get_sub_expr(0);
   }
-  return is_if2t(*tested) ? &to_if2t(*tested) : nullptr;
+  const bool cast =
+    is_typecast2t(*tested) && is_bool_type(to_typecast2t(*tested).from);
+  return cast || is_if2t(*tested) ? tested : nullptr;
 }
 
 /// Whether narrow_by_condition would read a `?:` in \p cond.
 static bool reads_choice(const expr2tc &cond)
 {
   bool holds;
-  if (tested_choice(cond, holds))
-    return true;
+  if (const expr2tc *tested = tested_value(cond, holds))
+    return is_if2t(*tested) || reads_choice(to_typecast2t(*tested).from);
   if (is_not2t(cond))
     return reads_choice(to_not2t(cond).value);
   return (is_and2t(cond) || is_or2t(cond)) &&
@@ -4496,12 +4499,16 @@ static void narrow_by_condition(
   bool relations)
 {
   bool holds;
-  if (const if2t *choice = tested_choice(cond, holds))
+  const expr2tc *tested = tested_value(cond, holds);
+  if (tested && is_typecast2t(*tested))
+    narrow_by_condition(
+      arm_condition(*tested, holds), e, lo, hi, have_lo, have_hi, relations);
+  else if (tested)
     narrow_by_either(
-      choice->cond,
-      arm_condition(choice->true_value, holds),
-      not2tc(choice->cond),
-      arm_condition(choice->false_value, holds),
+      to_if2t(*tested).cond,
+      arm_condition(to_if2t(*tested).true_value, holds),
+      not2tc(to_if2t(*tested).cond),
+      arm_condition(to_if2t(*tested).false_value, holds),
       e,
       lo,
       hi,
@@ -4585,15 +4592,15 @@ static void narrow_by_assumptions(
   bool &have_hi);
 
 /// The largest value v of \p e when \p upper, otherwise the least one. Either
-/// may be negative when e is a symbol.
+/// may be negative unless non_negative_bound bounds e.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
   BigInt lo = 0, hi;
-  bool have_lo, have_hi;
-  if (!is_symbol2t(e))
-    have_lo = have_hi = non_negative_bound(e, lo, hi);
-  else
+  bool have_lo = !is_symbol2t(e) && non_negative_bound(e, lo, hi);
+  bool have_hi = have_lo;
+  if (!have_lo)
   {
+    lo = 0;
     have_lo = is_unsignedbv_type(e);
     have_hi = have_lo || is_signedbv_type(e);
     if (have_hi)
@@ -4656,6 +4663,34 @@ static void narrow_by_relation(
   }
 }
 
+/// Add to \p excluded each constant that \p cond, a disequality or a
+/// conjunction of them, says \p e, or an integer cast of it, differs from. No
+/// width check: a constant of the cast's type that \p e equals converts to
+/// itself.
+static void collect_excluded(
+  const expr2tc &cond,
+  const expr2tc &e,
+  std::set<BigInt> &excluded)
+{
+  if (is_and2t(cond))
+  {
+    collect_excluded(to_and2t(cond).side_1, e, excluded);
+    collect_excluded(to_and2t(cond).side_2, e, excluded);
+  }
+  if (!is_notequal2t(cond))
+    return;
+  const notequal2t &ne = to_notequal2t(cond);
+  const bool e_left = is_constant_int2t(ne.side_2);
+  const expr2tc &k = e_left ? ne.side_2 : ne.side_1;
+  const expr2tc &side = e_left ? ne.side_1 : ne.side_2;
+  if (!is_constant_int2t(k))
+    return;
+  if (
+    side == e ||
+    (is_bv_type(side) && is_typecast2t(side) && to_typecast2t(side).from == e))
+    excluded.insert(to_constant_int2t(k).value);
+}
+
 /// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
 /// symbol \p e.
 static void narrow_by_assumptions(
@@ -4676,33 +4711,17 @@ static void narrow_by_assumptions(
     std::find(followed.begin(), followed.end(), e) == followed.end();
   if (follow)
     followed.push_back(e);
+  std::set<BigInt> excluded;
   simplify_assumptions::for_each([&](const expr2tc &cond) {
     narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, follow);
+    collect_excluded(cond, e, excluded);
   });
+  while (have_hi && excluded.count(hi))
+    --hi;
+  while (have_lo && excluded.count(lo))
+    ++lo;
   if (outermost)
     followed.clear();
-}
-
-/// Add to \p excluded the constant that \p cmp says \p e, or an integer cast of
-/// it, differs from. No width check: a constant of the cast's type that \p e
-/// equals converts to itself.
-static void collect_excluded(
-  const expr2tc &cmp,
-  const expr2tc &e,
-  std::set<BigInt> &excluded)
-{
-  if (!is_notequal2t(cmp))
-    return;
-  const notequal2t &ne = to_notequal2t(cmp);
-  const bool e_left = is_constant_int2t(ne.side_2);
-  const expr2tc &k = e_left ? ne.side_2 : ne.side_1;
-  const expr2tc &side = e_left ? ne.side_1 : ne.side_2;
-  if (!is_constant_int2t(k))
-    return;
-  if (
-    side == e ||
-    (is_bv_type(side) && is_typecast2t(side) && to_typecast2t(side).from == e))
-    excluded.insert(to_constant_int2t(k).value);
 }
 
 static bool
@@ -4729,13 +4748,6 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
     have_lo = have_hi = true;
   }
   narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
-  std::set<BigInt> excluded;
-  simplify_assumptions::for_each(
-    [&](const expr2tc &cond) { collect_excluded(cond, key, excluded); });
-  while (lo <= hi && excluded.count(hi))
-    --hi;
-  while (lo <= hi && excluded.count(lo))
-    ++lo;
   return have_lo && have_hi && lo >= 0 && lo <= hi && hi <= max;
 }
 

@@ -1128,22 +1128,17 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  else if (symname == "c:@F@__ESBMC_no_abnormal_memory_leak")
+  static const std::map<std::string, const char *> option_intrinsics = {
+    {"c:@F@__ESBMC_no_abnormal_memory_leak", "no-abnormal-memory-leak"},
+    {"c:@F@__ESBMC_exit_memory_leak", "exit-memory-leak"},
+    {"c:@F@__ESBMC_sv_comp", "sv-comp"}};
+  if (
+    const auto option = option_intrinsics.find(symname);
+    option != option_intrinsics.end())
   {
-    expr2tc no_abnormal_memleak =
-      config.options.get_bool_option("no-abnormal-memory-leak")
-        ? gen_true_expr()
-        : gen_false_expr();
-    symex_assign(code_assign2tc(func_call.ret, no_abnormal_memleak));
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_sv_comp")
-  {
-    expr2tc sv_comp = config.options.get_bool_option("sv-comp")
-                        ? gen_true_expr()
-                        : gen_false_expr();
-    symex_assign(code_assign2tc(func_call.ret, sv_comp));
+    symex_assign(code_assign2tc(
+      func_call.ret,
+      constant_bool2tc(config.options.get_bool_option(option->second))));
     return;
   }
 
@@ -1395,7 +1390,9 @@ void goto_symext::run_intrinsic(
     require_new_object_pointer_lvalue(func_call);
     const expr2tc &lhs = func_call.ret;
     const type2tc base = to_pointer_type(lhs->type).subtype;
-    const guard2tc &guard = cur_state->guard;
+    // As in symex_mem, the assignment guard is on top of the path guard:
+    // passing the path guard made the binding `guard ? new : old` in a branch.
+    const guard2tc guard;
 
     // Build a single dynamic struct value (mirrors symex_mem's size_is_one
     // path) — typed (sized symbolically by the struct), guaranteed valid (no
@@ -1425,7 +1422,7 @@ void goto_symext::run_intrinsic(
     expr2tc rhs = address_of2tc(new_type, obj);
     do_simplify(rhs);
     expr2tc ptr_rhs = rhs;
-    guard2tc alloc_guard = guard;
+    guard2tc alloc_guard = cur_state->guard;
     if (rhs->type != lhs->type)
       rhs = typecast2tc(lhs->type, rhs);
     cur_state->rename(rhs);
@@ -1445,8 +1442,10 @@ void goto_symext::run_intrinsic(
   if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
     assert(func_call.operands.size() == 0 && "Wrong signature");
+    // The guard is added to the path guard, so passing that guard here made
+    // the binding `guard ? new : old` and the list's size non-constant.
     symex_mem_inf(
-      func_call.ret, pointee_type_or_nil(func_call.ret), cur_state->guard);
+      func_call.ret, pointee_type_or_nil(func_call.ret), guard2tc());
     return;
   }
 
@@ -1681,11 +1680,18 @@ void add_content_edges(
   }
 }
 
-/* The pointer-typed parts of the global `root` that a value-set entry's
- * suffix names, or none when they cannot be enumerated. */
-std::vector<expr2tc>
-leak_root_pointers(const expr2tc &root, const std::string &suffix)
+/* The parts of the global `root` that a value-set entry's suffix names, as
+ * pointers, or none when they cannot be enumerated or `points_to`, the targets
+ * of them all, is empty. */
+std::vector<expr2tc> leak_root_pointers(
+  const expr2tc &root,
+  const std::string &suffix,
+  const value_sett::object_mapt &points_to)
 {
+  /* An array of integers may be huge, and seldom holds an address. */
+  if (points_to.empty())
+    return {};
+
   std::vector<expr2tc> sub_exprs = {root};
   std::string rest = suffix;
   /* A zero-size array, such as a flexible array member, expands to none. */
@@ -1769,6 +1775,9 @@ leak_root_pointers(const expr2tc &root, const std::string &suffix)
     // this is a workaround because there is no implementation, yet
     return {};
   }
+  for (expr2tc &p : sub_exprs)
+    if (!is_pointer_type(p))
+      p = bitcast2tc(pointer_type2tc(get_empty_type()), p);
   return sub_exprs;
 }
 
@@ -1831,7 +1840,7 @@ void goto_symext::add_memory_leak_checks()
      * can statically be encoded, but it poses problems for arrays with dynamic
      * size, see the comments about it when handling the split suffix below. */
     std::list<value_sett::entryt> globals;
-    va.get_globals(globals);
+    value_set_analysist(ns, true).get_globals(globals);
 
     /* A dynamic object reachable only through an in-scope automatic variable of
      * an active call frame is NOT a leak: when __ESBMC_memory_leak_checks() is
@@ -2067,11 +2076,7 @@ void goto_symext::add_memory_leak_checks()
        * symbol based on the suffix so that we catch all the pointers. If
        * the suffix is empty, sym_expr2 already has pointer type. Otherwise
        * the symbol has a compound type. */
-      const std::vector<expr2tc> sub_exprs =
-        leak_root_pointers(sym_expr2, e.suffix);
-      if (sub_exprs.empty()) /* this target is not to be handled */
-        continue;
-
+      const expr2tc root = sym_expr2;
       if (is_symbol2t(sym_expr2))
       {
         symbol2t &s = to_symbol2t(sym_expr2);
@@ -2088,6 +2093,11 @@ void goto_symext::add_memory_leak_checks()
        * will only add targets that are not already in there. */
       cur_state->value_set.get_value_set_rec_cached(
         sym_expr2, points_to, e.suffix, sym_expr2->type);
+
+      const std::vector<expr2tc> sub_exprs =
+        leak_root_pointers(root, e.suffix, points_to);
+      if (sub_exprs.empty()) /* this target is not to be handled */
+        continue;
 
       /* Now add the new found symbols to 'globals_point_to' and also record
        * them in 'globals'. If they were known already, we don't need to handle
