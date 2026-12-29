@@ -1925,6 +1925,7 @@ fn is_format_type(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "::fmt::builders::DebugTuple"
                     | "::fmt::builders::DebugList"
                     | "::fmt::builders::DebugSet"
+                    | "::fmt::builders::DebugMap"
             )
 }
 // The type of `runtime.rs` that stands for `def`, a type of std.
@@ -4192,7 +4193,7 @@ fn estimated_capacity(pieces: &[Piece]) -> usize {
         length * 2
     }
 }
-// Whether the `format` trait for `t` has an impl in the crate, or in a library with MIR.
+// Whether the `format` trait for `t` has an impl in the crate, in a library with MIR or in the runtime.
 fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let core = tcx.lang_items().sized_trait().unwrap().krate;
@@ -4201,8 +4202,12 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     let format = traits.find(|&&t| tcx.def_path_str(t) == path);
     format.is_some_and(|&format| {
         let method = tcx.associated_item_def_ids(format)[0];
-        matches!(ty::Instance::try_resolve(tcx, env, method, tcx.mk_args(&[t.into()])),
-            Ok(Some(callee)) if lowerable(tcx, callee.def))
+        let args = tcx.mk_args(&[t.into()]);
+        let callee = ty::Instance::try_resolve(tcx, env, method, args);
+        let callee = callee.ok().flatten();
+        callee
+            .and_then(|callee| model_instance(tcx, method, args, callee))
+            .is_some_and(|callee| lowerable(tcx, callee.def))
     })
 }
 // The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
@@ -4599,7 +4604,7 @@ fn split_debug_array<'tcx>(
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
 // Debug`, if the types behind them are known, with calls of the generic
-// `field` or `entry` of the builders of the runtime. A derived impl makes
+// `field`, `entry`, `key` or `value` of the builders of the runtime. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
@@ -4636,7 +4641,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         // The builder, and where the operands for the fields start.
         let name = tcx.item_name(callee);
         let (builder_type, first) = match name.as_str() {
-            "field" | "entry" => (tcx.item_name(owner).to_string(), 1),
+            "field" | "entry" | "key" | "value" => (tcx.item_name(owner).to_string(), 1),
             name if name.starts_with("debug_struct_field") => ("DebugStruct".into(), 2),
             name if name.starts_with("debug_tuple_field") => ("DebugTuple".into(), 2),
             _ => continue,
@@ -4663,17 +4668,19 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             continue;
         };
         undo_debug_casts(tcx, body, &values);
-        let method = |owner: &str, name: &str, field: Ty<'tcx>| {
+        let method = |owner: &str, name: &str, fields: &[Ty<'tcx>]| {
+            let mut fields = fields.iter();
             let owner = runtime_item(tcx, &["format", owner]).unwrap();
             let method = named_method(tcx, owner, name).unwrap();
             let generics = ty::GenericArgs::for_item(tcx, method, |param, _| match param.kind {
                 ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
-                _ => field.into(),
+                _ => (*fields.next().unwrap()).into(),
             });
             (method, generics)
         };
         if first == 1 {
-            let (field, generics) = method(&builder_type, name.as_str(), values[0].1);
+            let fields: Vec<_> = values.iter().map(|value| value.1).collect();
+            let (field, generics) = method(&builder_type, name.as_str(), &fields);
             let terminator = body.basic_blocks_mut()[id].terminator_mut();
             let span = terminator.source_info.span;
             if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
@@ -4690,7 +4697,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             new.assign(op.ty(&body.local_decls, tcx), Rvalue::Use(op.clone()))
         };
         let constructor = if named { "debug_struct" } else { "debug_tuple" };
-        let (constructor, generics) = method("Formatter", constructor, tcx.types.unit);
+        let (constructor, generics) = method("Formatter", constructor, &[]);
         let sig = tcx.fn_sig(constructor).instantiate_identity();
         let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
         let t = tcx.erase_and_anonymize_regions(sig.output());
@@ -4713,11 +4720,11 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             inputs.push(value);
             let result = new.local(Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, t));
-            let (field, generics) = method(&builder_type, name, field);
+            let (field, generics) = method(&builder_type, name, &[field]);
             new.call(field, generics, inputs, result);
         }
         let this = new.borrow(t, Mutability::Mut, builder);
-        let (finish, generics) = method(&builder_type, "finish", tcx.types.unit);
+        let (finish, generics) = method(&builder_type, "finish", &[]);
         new.call(finish, generics, vec![this], destination);
         new.splice(body, target);
     }
@@ -5434,11 +5441,52 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(global)
     }
+    // Any value of `t`, built field by field. None if `t` holds anything but
+    // integers, floats and bools in structs, tuples and arrays, or is larger than
+    // 4096 bytes: each field takes a statement.
+    fn any_value(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let t = self
+            .tcx
+            .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+            .ok()?;
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
+        if layout.size.bytes() > 4096 {
+            return None;
+        }
+        let fields = match t.kind() {
+            _ if t.is_unit() => return Some(FfiOperand::bits(Type::Unit, 0)),
+            ty::Bool | ty::Int(_) | ty::Uint(_) | ty::Float(_) => {
+                let value = FfiOperand {
+                    ty: scalar(t)?,
+                    ..Default::default()
+                };
+                return self.build(t, 0, Op::Nondet, value);
+            }
+            ty::Array(element, len) => {
+                let len = len.try_to_target_usize(self.tcx).filter(|&n| n <= 4096)?;
+                vec![*element; len as usize]
+            }
+            ty::Tuple(ts) => ts.to_vec(),
+            ty::Adt(def, args) if def.is_struct() && !has_model(self.tcx, t) => {
+                def.all_fields().map(|f| f.ty(self.tcx, args)).collect()
+            }
+            _ => return None,
+        };
+        let values = fields.into_iter().map(|t| self.any_value(t));
+        let values = values.collect::<Option<Vec<_>>>()?;
+        self.build_aggregate(t, values.into())
+    }
     // The effects of a call of an `extern` function of the crate, whose definition
     // the frontend cannot see: it may read what a reference points to and write
-    // each `extern` `static mut`. Other memory of the crate is out of its reach,
-    // since it gets no pointer it may write through, no address is exposed and it
-    // can name nothing of the crate but `main`, which it is assumed not to call.
+    // what a `&mut` one does and each `extern` `static mut`. Other memory of the
+    // crate is out of its reach, since it gets no other pointer it may write
+    // through, no address is exposed and it can name nothing of the crate but
+    // `main`, which it is assumed not to call. It is also assumed not to keep a
+    // `&mut` past the call, as a later one could then write through it. A `&mut`
+    // whose declared lifetime may outlast the call is rejected: one that is not
+    // late-bound, or that another part of the signature names, which can imply
+    // that it is `'static` (`PhantomData<&'static &'a ()>`).
     fn extern_call(
         &self,
         id: DefId,
@@ -5464,9 +5512,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if scalar(result).is_none() || result.is_char() {
             return self.fail(span, "result of an extern function");
         }
-        for arg in args {
+        let signature = tcx.liberate_late_bound_regions(id, tcx.fn_sig(id).skip_binder());
+        let declared = signature.inputs();
+        let lent = |t: Ty<'tcx>| {
+            let ty::Ref(region, ..) = *t.kind() else {
+                return false;
+            };
+            let named_inside = |t: &Ty<'tcx>| {
+                let inside = t.builtin_deref(false).unwrap_or(*t);
+                tcx.any_free_region_meets(&inside, |r| r == region)
+            };
+            matches!(region.kind(), ty::ReLateParam(_)) && !declared.iter().any(named_inside)
+        };
+        let mut written = vec![];
+        for (i, arg) in args.iter().enumerate() {
             let t = arg.node.ty(&self.body.local_decls, tcx);
+            let lent = declared.get(i).is_some_and(|&t| lent(t));
             let pointee = match *t.kind() {
+                ty::Ref(_, pointee, ty::Mutability::Mut) if lent && pointee.is_sized(tcx, env) => {
+                    Some(pointee)
+                }
                 ty::Ref(_, pointee, ty::Mutability::Not)
                     if pointee.is_sized(tcx, env) && pointee.is_freeze(tcx, env) =>
                 {
@@ -5490,11 +5555,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 if self.build(pointee, 0, Op::Use, read).is_none() {
                     return self.fail(span, "argument of an extern function");
                 }
+                if t.is_mutable_ptr() {
+                    written.push((read, pointee));
+                }
             }
+        }
+        for (dst, pointee) in written {
+            let Some(lhs) = self.any_value(pointee) else {
+                return self.fail(span, "argument of an extern function");
+            };
+            self.pending.borrow_mut().push(Statement {
+                op: Op::Use,
+                dst,
+                lhs,
+                ..Default::default()
+            });
         }
         if self.types.borrow_mut().extern_calls.insert(id) {
             eprintln!(
-                "warning: no body for extern function {}: it is assumed to return, with any value, and may write any extern static mut",
+                "warning: no body for extern function {}: it is assumed to return, with any value, and may write any extern static mut and what its &mut arguments point to, which it does not keep",
                 tcx.item_name(id)
             );
         }
