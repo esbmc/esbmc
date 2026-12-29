@@ -7,6 +7,8 @@
 #include "min_max.h"
 #include <utility>
 
+extern unsigned long nondet_ulong();
+
 typedef bool(function)(int arg1, int arg2);
 
 namespace std
@@ -547,6 +549,22 @@ BidIt2 copy_backward(BidIt1 first, BidIt1 last, BidIt2 dest)
 }
 
 #if __cplusplus >= 201103L
+template <class InIt, class Size, class OutIt>
+OutIt copy_n(InIt first, Size n, OutIt dest)
+{
+  for (Size i = 0; i < n; ++i, ++first, ++dest)
+    *dest = *first;
+  return dest;
+}
+
+template <class InIt, class OutIt>
+OutIt move(InIt first, InIt last, OutIt dest)
+{
+  for (; first != last; ++first, ++dest)
+    *dest = ::std::move(*first);
+  return dest;
+}
+
 // [alg.move]: the moving counterpart of copy_backward.
 template <class BidIt1, class BidIt2>
 BidIt2 move_backward(BidIt1 first, BidIt1 last, BidIt2 dest)
@@ -835,11 +853,17 @@ OutIt reverse_copy(BidIt *first, BidIt *last, OutIt dest)
   return dest;
 }
 
+// [alg.rotate]: returns where the element that was first has moved to.
 template <class FwdIt>
-void rotate(FwdIt first, FwdIt middle, FwdIt last)
+FwdIt rotate(FwdIt first, FwdIt middle, FwdIt last)
 {
+  if (first == middle)
+    return last;
+  FwdIt moved = first;
+  for (FwdIt it = middle; it != last; ++it)
+    ++moved;
   FwdIt next = middle;
-  while (first != next)
+  while (next != last && first != next)
   {
     swap(*first++, *next++);
     if (next == last)
@@ -847,6 +871,7 @@ void rotate(FwdIt first, FwdIt middle, FwdIt last)
     else if (first == middle)
       middle = next;
   }
+  return moved;
 }
 
 template <class FwdIt, class OutIt>
@@ -873,25 +898,31 @@ OutIt rotate_copy(FwdIt *first, FwdIt *mid, FwdIt *last, OutIt dest)
   return dest;
 }
 
-template <class T>
-T rand(T rand)
-{
-  return ((rand % 32767) + 1);
-}
-
+// Any order can result.
 template <class RanIt>
 void random_shuffle(RanIt first, RanIt last)
 {
-#if 0
-	RanIt i, n;
-	n = (last - first);
-	for (i = n - 1; i > 0; --i)
-		swap(first+i, first+rand(i + 1));
-#endif
+  size_t n = last - first;
+  for (size_t i = 1; i < n; ++i)
+  {
+    size_t j = nondet_ulong();
+    __ESBMC_assume(j <= i);
+    iter_swap(first + i, first + j);
+  }
 }
 
 template <class RanIt, class Fn1>
-void random_shuffle(RanIt first, RanIt last, Fn1 &func);
+#if __cplusplus >= 201103L
+void random_shuffle(RanIt first, RanIt last, Fn1 &&func)
+#else
+void random_shuffle(RanIt first, RanIt last, Fn1 &func)
+#endif
+{
+  // What the values of func lead to differs between standard libraries.
+  for (size_t n = last - first; n > 1; --n)
+    func(n);
+  random_shuffle(first, last);
+}
 
 template <class BidIt, class Pr>
 BidIt partition(BidIt first, BidIt last, Pr pred)
@@ -1077,7 +1108,7 @@ void stable_sort(BidIt begin, BidIt end)
   for (i = begin; i != end; i++)
   {
     j = i;
-    while (*j < *(j - 1) && j != begin)
+    while (j != begin && *j < *(j - 1))
     {
       swap(*j, *(j - 1));
       j--;
@@ -2190,7 +2221,16 @@ __ESBMC_MINMAX_CONSTEXPR const char max(const char left, const char right)
 }
 
 template <class Ty, class Pr>
-const Ty &min(const Ty &left, const Ty &right, Pr pred);
+const Ty &min(const Ty &left, const Ty &right, Pr pred)
+{
+  return pred(right, left) ? right : left;
+}
+
+template <class Ty, class Pr>
+const Ty &max(const Ty &left, const Ty &right, Pr pred)
+{
+  return pred(left, right) ? right : left;
+}
 
 __ESBMC_MINMAX_CONSTEXPR const int min(const int left, const int right)
 {
@@ -2509,59 +2549,50 @@ bool next_permutation(BidIt first, BidIt last, Pr pred)
   }
 }
 
+struct __swapped_less
+{
+  template <class Ty>
+  bool operator()(const Ty &left, const Ty &right) const
+  {
+    return right < left;
+  }
+};
+
+template <class Pr>
+struct __swapped
+{
+  Pr pred;
+
+  template <class Ty>
+  bool operator()(const Ty &left, const Ty &right)
+  {
+    return pred(right, left);
+  }
+};
+
+// The previous permutation is the next one in the opposite order.
 template <class BidIt>
 bool prev_permutation(BidIt first, BidIt last)
 {
-  if (first == last)
-    return false;
-  BidIt i = first;
-  ++i;
-  if (i == last)
-    return false;
-  i = last;
-  --i;
-
-  for (;;)
-  {
-    BidIt ii = i;
-    --i;
-    if (*i < *ii)
-    {
-      BidIt j = last;
-      while (!(*i < *--j))
-      {
-      }
-      iter_swap(i, j);
-      while ((ii != last) && (ii != --last))
-      {
-        swap(*ii, *last);
-        ii++;
-      }
-      return true;
-    }
-    if (i == first)
-    {
-      while ((first != last) && (first != --last))
-      {
-        swap(*first, *last);
-        first++;
-      }
-      return false;
-    }
-  }
-}
-
-template <class BidIt>
-bool prev_permutation(BidIt *first, BidIt *last)
-{
+  return next_permutation(first, last, __swapped_less());
 }
 
 template <class BidIt, class Pr>
-bool prev_permutation(BidIt first, BidIt last, Pr pred);
+bool prev_permutation(BidIt first, BidIt last, Pr pred)
+{
+  __swapped<Pr> swapped = {pred};
+  return next_permutation(first, last, swapped);
+}
 
 /* The C++11 additions to <algorithm>. Naming any of these was a parse error;
  * they are all linear, matching the style of the algorithms already here. */
 #if __cplusplus >= 201103L
+template <class RanIt, class Generator>
+void shuffle(RanIt first, RanIt last, Generator &&)
+{
+  random_shuffle(first, last);
+}
+
 template <class InIt, class Pr>
 bool all_of(InIt first, InIt last, Pr pred)
 {
@@ -2633,6 +2664,71 @@ FwdIt partition_point(FwdIt first, FwdIt last, Pr pred)
   return last;
 }
 
+template <class InIt, class OutIt1, class OutIt2, class Pr>
+pair<OutIt1, OutIt2>
+partition_copy(InIt first, InIt last, OutIt1 yes, OutIt2 no, Pr pred)
+{
+  for (; first != last; ++first)
+    if (pred(*first))
+    {
+      *yes = *first;
+      ++yes;
+    }
+    else
+    {
+      *no = *first;
+      ++no;
+    }
+  return pair<OutIt1, OutIt2>(yes, no);
+}
+
+template <class FwdIt, class Pr>
+FwdIt is_sorted_until(FwdIt first, FwdIt last, Pr pred)
+{
+  if (first == last)
+    return last;
+  for (FwdIt next = first; ++next != last; first = next)
+    if (pred(*next, *first))
+      return next;
+  return last;
+}
+
+template <class FwdIt>
+FwdIt is_sorted_until(FwdIt first, FwdIt last)
+{
+  if (first == last)
+    return last;
+  for (FwdIt next = first; ++next != last; first = next)
+    if (*next < *first)
+      return next;
+  return last;
+}
+
+// [alg.is.permutation]: every element occurs equally often in both ranges.
+template <class FwdIt1, class FwdIt2>
+bool is_permutation(FwdIt1 first1, FwdIt1 last1, FwdIt2 first2, FwdIt2 last2)
+{
+  FwdIt2 it2 = first2;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1, ++it2)
+    if (it2 == last2)
+      return false;
+  if (it2 != last2)
+    return false;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1)
+    if (count(first1, last1, *it1) != count(first2, last2, *it1))
+      return false;
+  return true;
+}
+
+template <class FwdIt1, class FwdIt2>
+bool is_permutation(FwdIt1 first1, FwdIt1 last1, FwdIt2 first2)
+{
+  FwdIt2 last2 = first2;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1)
+    ++last2;
+  return is_permutation(first1, last1, first2, last2);
+}
+
 // [alg.min.max]: minmax returns (b, a) when b < a, so the pair is stable for
 // equivalent values.
 template <class Ty>
@@ -2640,6 +2736,13 @@ pair<const Ty &, const Ty &> minmax(const Ty &a, const Ty &b)
 {
   return b < a ? pair<const Ty &, const Ty &>(b, a)
                : pair<const Ty &, const Ty &>(a, b);
+}
+
+template <class Ty, class Pr>
+pair<const Ty &, const Ty &> minmax(const Ty &a, const Ty &b, Pr pred)
+{
+  return pred(b, a) ? pair<const Ty &, const Ty &>(b, a)
+                    : pair<const Ty &, const Ty &>(a, b);
 }
 
 /* minmax_element: the first smallest but the LAST largest element, per
@@ -2661,6 +2764,58 @@ pair<FwdIt, FwdIt> minmax_element(FwdIt first, FwdIt last)
   return pair<FwdIt, FwdIt>(mn, mx);
 }
 
+template <class FwdIt, class Pr>
+pair<FwdIt, FwdIt> minmax_element(FwdIt first, FwdIt last, Pr pred)
+{
+  FwdIt mn = first, mx = first;
+  for (FwdIt it = first; it != last; ++it)
+  {
+    if (pred(*it, *mn))
+      mn = it;
+    if (!pred(*it, *mx))
+      mx = it;
+  }
+  return pair<FwdIt, FwdIt>(mn, mx);
+}
+
+template <class Ty>
+Ty min(initializer_list<Ty> l)
+{
+  return *min_element(l.begin(), l.end());
+}
+
+template <class Ty, class Pr>
+Ty min(initializer_list<Ty> l, Pr pred)
+{
+  return *min_element(l.begin(), l.end(), pred);
+}
+
+template <class Ty>
+Ty max(initializer_list<Ty> l)
+{
+  return *max_element(l.begin(), l.end());
+}
+
+template <class Ty, class Pr>
+Ty max(initializer_list<Ty> l, Pr pred)
+{
+  return *max_element(l.begin(), l.end(), pred);
+}
+
+template <class Ty>
+pair<Ty, Ty> minmax(initializer_list<Ty> l)
+{
+  pair<const Ty *, const Ty *> p = minmax_element(l.begin(), l.end());
+  return pair<Ty, Ty>(*p.first, *p.second);
+}
+
+template <class Ty, class Pr>
+pair<Ty, Ty> minmax(initializer_list<Ty> l, Pr pred)
+{
+  pair<const Ty *, const Ty *> p = minmax_element(l.begin(), l.end(), pred);
+  return pair<Ty, Ty>(*p.first, *p.second);
+}
+
 template <class RanIt>
 RanIt is_heap_until(RanIt first, RanIt last)
 {
@@ -2677,6 +2832,16 @@ bool is_heap(RanIt first, RanIt last)
   return is_heap_until(first, last) == last;
 }
 #endif // __cplusplus >= 201103L
+
+#if __cplusplus >= 201703L
+template <class InIt, class Size, class Function>
+InIt for_each_n(InIt first, Size n, Function f)
+{
+  for (Size i = 0; i < n; ++i, ++first)
+    f(*first);
+  return first;
+}
+#endif
 
 } // namespace std
 

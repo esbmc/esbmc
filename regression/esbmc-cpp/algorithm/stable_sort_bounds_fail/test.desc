@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--unwind 4
+assertion a\[0\] == 3
+^VERIFICATION FAILED$

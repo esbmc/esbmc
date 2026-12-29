@@ -355,22 +355,22 @@ void ios::clear(ios::iostate state)
 
 bool ios::good() const
 {
-  return (bool)this->rdstate() == 0;
+  return this->rdstate() == goodbit;
 }
 
 bool ios::bad() const
 {
-  return ((bool)this->rdstate() & (bool)badbit) != 0;
+  return (this->rdstate() & badbit) != 0;
 }
 
 bool ios::eof() const
 {
-  return ((bool)this->rdstate() & (bool)eofbit) != 0;
+  return (this->rdstate() & eofbit) != 0;
 }
 
 bool ios::fail() const
 {
-  return ((bool)this->rdstate() & ((bool)badbit | (bool)failbit)) != 0;
+  return (this->rdstate() & (badbit | failbit)) != 0;
 }
 
 std::streambuf *ios::rdbuf() const

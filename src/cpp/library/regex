@@ -495,8 +495,8 @@ typedef match_results<wstring::const_iterator> wsmatch;
 
 namespace __regex_detail
 {
-template <class M, class CharT, class Traits>
-bool decide(M &m, const basic_regex<CharT, Traits> &re)
+template <class _Mp, class CharT, class Traits>
+bool decide(_Mp &m, const basic_regex<CharT, Traits> &re)
 {
   bool hit = nondet_bool();
   if (hit)
