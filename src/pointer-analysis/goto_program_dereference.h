@@ -42,8 +42,6 @@ protected:
   value_setst &value_sets;
   dereferencet dereference;
 
-  bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
-
   void dereference_failure(
     const std::string &property,
     const std::string &msg,

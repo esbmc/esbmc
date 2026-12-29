@@ -1001,8 +1001,8 @@ public:
    *  option. Unsatisfiability of the result carries over to the exact formula,
    *  satisfiability does not. */
   smt_astt abstract_nonlinear(const expr2tc &expr);
-  /** Whether abstract_nonlinear replaced anything. */
-  bool abstracted_nonlinear = false;
+  /** Whether abstract_nonlinear replaced a quotient or a remainder. */
+  bool abstracted_division = false;
 
   /** Record every division's operand pair in @p expr, recursively.
    *  convert_modulus lowers a remainder compositionally only when its
