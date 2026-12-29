@@ -24,6 +24,7 @@ from preprocessor.counter_lowering import lower_counter_iterables
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
+from preprocessor.frozen_dataclasses import guard_frozen_fields
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
@@ -623,6 +624,7 @@ class ModuleRewriteMixin:
         lower_check_type(node, self.module_name)
         nest_path_join_parts(node)
         lower_builtin_open(node, self.module_name)
+        guard_frozen_fields(node)
         _rename_shadowed_classes(node)
         lower_class_hooks(node, self.module_name)
         alias_dotted_imports(node)
