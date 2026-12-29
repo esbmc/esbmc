@@ -4916,6 +4916,10 @@ run on the crates; Kani agrees on 5 of the 7 new Rust fixtures (COVERAGE.md).
 
 No verdict changes on the 517 existing crates of Ch1, 2, 6, 10, 16, 17 and 18 that use addresses, offsets or alignments (Bitwuzla, 6 s).
 
+**Z3 time.** Z3 needs over 200 s for the fixture `format_debug_hash_map_order_pass` with the fold, and 40 s without it. Its formula
+is smaller with the fold (324 claims left, not 364), and Z3's random seeds 1 to 5 take 17 to 42 s, against 30 to 84 s on master, so
+only the default seed is unlucky. The fixture sets seed 1.
+
 **All crates on master.** The 3554 crates of `ch*_harnesses.py`, Bitwuzla, 6 s, 4 jobs beside a build, so the time limit hides some
 verdicts of the entries above: 2890 (81.3%) the expected verdict, 0 wrong, 547 (15.4%) none, 117 (3.3%) rejected. The rejections by
 construct:
