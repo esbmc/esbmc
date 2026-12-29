@@ -2444,11 +2444,11 @@ void goto_convertt::remove_return_value_sideeffects(
   exprt &value,
   goto_programt &dest)
 {
-  // A temporary under `?:`, `&&` or `||` exists on one path only, so every
-  // entry is dropped; a conditional inside a temporary's initializer escapes
-  // has_conditional_sideeffect, so a class-type value that branches drops them
-  // too. Otherwise a class-type value drops the entries of its sources, the
-  // temporaries it is copied bitwise from (`return A(n);`, `return H{q};`).
+  // A class-type value drops the entries of its sources, the temporaries it is
+  // copied bitwise from (`return A(n);`, `return H{q};`), and every entry if it
+  // branches: value_sources misses the source of an elidable copy in an arm of
+  // `?:`. A conditional inside a temporary's initializer escapes
+  // has_conditional_sideeffect, so look for branches too.
   const typet &type = ns.follow(value.type());
   const bool is_class = type.id() == "struct" || type.id() == "union";
   const bool conditional = has_conditional_sideeffect(value);
@@ -2460,7 +2460,7 @@ void goto_convertt::remove_return_value_sideeffects(
     sideeffects.instructions.begin(),
     sideeffects.instructions.end(),
     [](const goto_programt::instructiont &i) { return i.is_goto(); });
-  if (conditional || (is_class && branches))
+  if (is_class && (conditional || branches))
     stack.resize(stack_size);
   else if (is_class)
   {
