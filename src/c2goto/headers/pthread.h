@@ -142,11 +142,6 @@ typedef union
   int __align;
 } pthread_barrierattr_t;
 
-struct sched_param
-{
-   int __sched_priority;
-};
-
 #if __WORDSIZE == 32
 /* Extra attributes for the cleanup functions.  */
 # define __cleanup_fct_attribute __attribute__ ((__regparm__ (1)))
