@@ -1,4 +1,4 @@
-/* #10296: --state-hashing without --schedule still runs. */
+/* #10296: --state-hashing on two threads. */
 #include <pthread.h>
 #include <assert.h>
 int x = 0;

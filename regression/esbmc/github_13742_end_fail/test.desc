@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion end != text$
+^VERIFICATION FAILED$

@@ -20,6 +20,7 @@
 
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
+#include <util/config/config.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
 #include <util/symtab/context.h>
@@ -102,6 +103,65 @@ type2tc make_nested_struct_type()
   std::vector<irep_idt> names{"a", "inner", "z"};
   return struct_type2tc(members, names, names, "outer");
 }
+
+struct restore_ansi_c
+{
+  const decltype(config.ansi_c) saved = config.ansi_c;
+  ~restore_ansi_c()
+  {
+    config.ansi_c = saved;
+  }
+};
+
+void require_same_type(const type2tc &native, const typet &legacy)
+{
+  const type2tc migrated = migrate_type(legacy);
+  REQUIRE(native == migrated);
+  // full_eq also compares the spelling and qualifier that == ignores.
+  REQUIRE(full_eq(migrate_type_back(native), migrate_type_back(migrated)));
+}
+
+void require_same_scalar_types()
+{
+  require_same_type(get_bool_type(), bool_type());
+  require_same_type(char_type2(), char_type());
+  require_same_type(int_type2(), int_type());
+  require_same_type(long_long_int_type2(), long_long_int_type());
+  require_same_type(size_type2(), size_type());
+  require_same_type(signed_size_type2(), signed_size_type());
+  require_same_type(double_type2(), double_type());
+  require_same_type(index_type2(), index_type());
+}
+
+void require_same_constant(const expr2tc &native, const exprt &legacy)
+{
+  expr2tc migrated;
+  migrate_expr(legacy, migrated);
+  REQUIRE(native == migrated);
+  REQUIRE(full_eq(migrate_expr_back(native), migrate_expr_back(migrated)));
+}
+
+void require_same_integer_constants(const type2tc &type, const typet &legacy)
+{
+  require_same_constant(gen_zero(type), gen_zero(legacy));
+  // 195 is a byte of a UTF-8 character, which a signed char wraps; the last is
+  // a std::hash value above INT64_MAX.
+  for (const BigInt &value :
+       {BigInt(0), BigInt(1), BigInt(-1), BigInt(195), BigInt(UINT64_MAX)})
+    require_same_constant(
+      from_integer(value, type), from_integer(value, legacy));
+}
+
+void require_same_integer_constants()
+{
+  require_same_integer_constants(char_type2(), char_type());
+  require_same_integer_constants(int_type2(), int_type());
+  require_same_integer_constants(long_long_int_type2(), long_long_int_type());
+  require_same_integer_constants(size_type2(), size_type());
+  require_same_integer_constants(signed_size_type2(), signed_size_type());
+  require_same_integer_constants(index_type2(), index_type());
+  require_same_integer_constants(get_int64_type(), signedbv_typet(64));
+}
 } // namespace
 
 TEST_CASE("migrate type round-trips for scalar kinds", "[migrate]")
@@ -110,6 +170,34 @@ TEST_CASE("migrate type round-trips for scalar kinds", "[migrate]")
   require_type_roundtrip(get_int_type(32));
   require_type_roundtrip(get_uint_type(64));
   require_type_roundtrip(get_empty_type());
+}
+
+TEST_CASE("the native C scalar types are the migrated legacy ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.char_is_unsigned = false;
+  config.ansi_c.use_fixed_for_float = false;
+  require_same_scalar_types();
+
+  config.ansi_c.set_data_model(configt::ILP32);
+  config.ansi_c.char_is_unsigned = true;
+  config.ansi_c.use_fixed_for_float = true;
+  require_same_scalar_types();
+}
+
+TEST_CASE("the native integer constants are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.char_is_unsigned = false;
+  require_same_integer_constants();
+
+  config.ansi_c.set_data_model(configt::ILP32);
+  config.ansi_c.char_is_unsigned = true;
+  require_same_integer_constants();
 }
 
 TEST_CASE("migrate type round-trips for composite kinds", "[migrate]")

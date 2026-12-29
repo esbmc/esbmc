@@ -1,0 +1,4 @@
+regression/python/github_13738
+regression/python/github_13738_fail
+regression/python/github_13738_instancecheck_fail
+regression/python/github_13738_setattr_fail

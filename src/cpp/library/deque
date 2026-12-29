@@ -890,6 +890,19 @@ public:
     return insert(position, T(std::forward<Args>(args)...));
   }
 
+  iterator insert(iterator position, std::initializer_list<T> init)
+  {
+    int at = position.pos - 1;
+    for (int i = 0; i < init.size(); i++)
+      insert(begin() + at + i, *(init.begin() + i));
+    return begin() + at;
+  }
+
+  void assign(std::initializer_list<T> init)
+  {
+    *this = deque(init);
+  }
+
   // A non-binding request ([deque.capacity]).
   void shrink_to_fit()
   {

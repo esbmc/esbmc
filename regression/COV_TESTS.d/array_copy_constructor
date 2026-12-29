@@ -1,0 +1,3 @@
+regression/esbmc-cpp/cpp/array_copy_constructor
+regression/esbmc-cpp/cpp/array_copy_constructor_fail
+regression/esbmc-cpp/cpp/array_copy_capture

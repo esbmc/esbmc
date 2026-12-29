@@ -1,0 +1,3 @@
+regression/esbmc/fortified_string_functions
+regression/esbmc/fortified_string_functions_fail
+regression/esbmc/fortified_string_functions_size_fail

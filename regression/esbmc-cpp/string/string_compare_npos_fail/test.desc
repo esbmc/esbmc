@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 12
+^  assertion s.compare\(1, std::string::npos, "bc"\) != 0$
+^VERIFICATION FAILED$

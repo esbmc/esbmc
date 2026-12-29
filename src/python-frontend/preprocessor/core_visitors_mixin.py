@@ -801,7 +801,7 @@ class CoreVisitorsMixin:
         arg = node.args[0]
         if isinstance(arg, ast.Constant):
             return isinstance(arg.value, str)
-        return isinstance(arg, ast.Name) and self.known_variable_types.get(arg.id) == "str"
+        return self._is_str_name(arg)
 
     def _maybe_rewrite_sorted_over_str(self, node):
         """sorted(s) of a str -> sorted([c for c in s]).
@@ -1256,6 +1256,12 @@ class CoreVisitorsMixin:
         ast.copy_location(result, node)
         ast.fix_missing_locations(result)
         return result
+
+    def _read_enum_class_members(self, node):
+        """Give a len(), list() or tuple() of an Enum class its members (#13737)."""
+        if (isinstance(node.func, ast.Name) and node.func.id in ("len", "list", "tuple")
+                and not self._builtin_is_shadowed(node.func.id)):
+            node.args = [self._enum_members(arg) for arg in node.args]
 
     @staticmethod
     def _normalize_math_gcd_lcm_variadic(node):
@@ -2213,6 +2219,7 @@ class CoreVisitorsMixin:
         raising = self._bind_numpy_constructor_call(node)
         if raising is not None:
             return raising
+        self._read_enum_class_members(node)
         self._normalize_builtin_keyword_args(node)
         self._normalize_math_gcd_lcm_variadic(node)
 

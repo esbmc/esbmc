@@ -408,6 +408,7 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void record_exception_unwind(goto_programt::instructiont &call);
+  void transfer_arguments(const expr2tc &code);
 
   //
   // Try-catch conversion

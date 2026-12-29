@@ -6,29 +6,24 @@
 
 /** Debug-mode guard on the expression simplifier (esbmc/esbmc#4625).
  *
- *  simplify() lives in irep2, which links only fmt/bigint/immer -- not the
- *  solvers, and not util. The SMT query therefore cannot be issued from here.
- *  Instead the driver installs a checker once it holds a namespace and
- *  options, and simplify() consults whatever is installed. Nothing is
- *  installed by default, so the hook is inert in a normal run even when the
- *  build enabled it.
+ *  simplify() is reached from irep2, which does not link the solvers, so the
+ *  SMT query cannot be issued from here. Instead the driver installs a checker
+ *  once it holds a namespace and options. By default nothing is installed and
+ *  the hook is inert, even when the build enabled it.
  *
- *  The hook is consulted per node, at the point each rewrite is made, rather
- *  than once per outermost call (esbmc/esbmc#7260): a peephole is what changes
- *  meaning, and checking whole expressions saw neither the peepholes nor the
- *  direct expr2t::simplify() callers that never reach the free simplify()
- *  below. Coverage is still not total, and three gaps are structural:
- *  simplify() returns nil for address_of before any rewrite site (overflow
- *  now reaches one narrow rewrite -- the widened-operand-multiply overflow
- *  shortcut in overflow2t::do_simplify() (#7840) -- but is_unstatable_shape()
- *  declines it explicitly: stating it as an equality would hand the
- *  checker's solver back the exact double-width multiply the shortcut exists
- *  to keep away from the solver);
- *  the driver cannot install a checker until it holds a namespace, so frontend
- *  parsing runs unchecked; and the rewrites the checker's own solver performs
- *  are skipped by the reentrancy guard below, counted in neither total. A
- *  fourth gap, check() declining a shape it cannot state as an equality, is
- *  the one the declined counter makes visible. */
+ *  The hook runs per node, where each rewrite is made, not once per outermost
+ *  call (esbmc/esbmc#7260): checking whole expressions missed the individual
+ *  peepholes and the direct expr2t::simplify() callers. Coverage is not total:
+ *   - simplify() returns nil for address_of before any rewrite;
+ *   - overflow reaches one narrow rewrite, the widened-operand-multiply
+ *     shortcut in overflow2t::do_simplify() (#7840), which
+ *     is_unstatable_shape() declines: stating it as an equality would give the
+ *     solver the double-width multiply that the shortcut exists to avoid;
+ *   - frontend parsing runs unchecked, since the driver has no namespace yet;
+ *   - rewrites made by the checker's own solver are skipped by the reentrancy
+ *     guard below and counted in neither total;
+ *   - check() declines shapes it cannot state as an equality. Only these show
+ *     up in the declined counter. */
 namespace simplification_check
 {
 /** Called for every rewrite the simplifier performs. Reporting a mismatch --
@@ -46,10 +41,9 @@ namespace detail
 void run(const expr2tc &before, const expr2tc &after);
 }
 
-/** Consult the installed checker. Compiled out entirely unless the build was
- *  configured with -DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=ON: the simplifier
- *  runs on every expression ESBMC builds, so an unconditional indirect call
- *  would be a permanent tax on a debug aid. */
+/** Consult the installed checker. Compiled out unless the build sets
+ *  -DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=ON: the simplifier runs on every
+ *  expression, too often to pay for an indirect call by default. */
 inline void verify_rewrite(const expr2tc &before, const expr2tc &after)
 {
 #ifdef ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK

@@ -6424,7 +6424,7 @@ static exprt negate_double(const exprt &value)
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  return migrate_expr_back(neg2tc(migrate_type(double_type()), value2));
+  return migrate_expr_back(neg2tc(double_type2(), value2));
 }
 
 // A unit eigenvector of a 2x2 matrix for `lambda`: the larger of the two
@@ -7041,7 +7041,7 @@ static exprt abs_double(const exprt &value)
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  return migrate_expr_back(abs2tc(migrate_type(double_type()), value2));
+  return migrate_expr_back(abs2tc(double_type2(), value2));
 }
 
 static exprt is_finite_double(const exprt &value)

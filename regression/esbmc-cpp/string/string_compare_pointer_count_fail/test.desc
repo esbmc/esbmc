@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 12
+^  assertion s.compare\(0, 2, "abx", 2\) != 0$
+^VERIFICATION FAILED$

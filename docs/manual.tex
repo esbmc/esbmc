@@ -233,11 +233,6 @@ variable at the ~same time, or can write while the other reads.\\
 DFS & Perform depth first search scheduling of multithreaded code. The
 default.\\
 \hline
-schedule & Perform a ``schedule'' scheduling of multithreaded code, encoding
-all interleavings into one SSA program. The formula grows exponentially with
-the context bound, partial-order reduction does not apply, and
-\texttt{--state-hashing} is rejected.\\
-\hline
 all-runs & Explore all interleavings in the program, even after a counterexample
 is found.\\
 \hline
@@ -1446,14 +1441,8 @@ all interleavings that can be produced by the program.
 
 This particular search is the \texttt{depth first search} (DFS), where we run to
 a deep point in exploration and the progressively backtrack and explore from
-there. Also available is a full program exploration\footnote{The
-\url{--schedule} option} where we perform the same DFS, but store all SSA steps
-for all interleavings in the same \url{symex_target_equationt}. The presence
-of the \textit{context switch id} (see the section on variable renaming) in
-variables means that every unbroken run of SSA steps has its own identifier,
-and its assignments cannot conflict with any other interleavings assignments.
-In addition to this there is a round-robin scheduling method, which I'm mostly
-unfamiliar with.
+there. In addition to this there is a round-robin scheduling method, which
+I'm mostly unfamiliar with.
 
 \section{The inevitable 'misc'}
 

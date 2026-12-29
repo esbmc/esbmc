@@ -209,7 +209,6 @@ void goto_symext::assertion(
   expr2tc expr = the_assertion;
   cur_state->guard.guard_expr(expr);
   cur_state->global_guard.guard_expr(expr);
-  guard_by_interleaving(expr);
   // Negate after the path guard but before the execution guard: the probe
   // must leave the path free to be untaken, yet keep the execution guard (a
   // free symbol) forced (issue #10642).
@@ -217,7 +216,6 @@ void goto_symext::assertion(
   cur_state->guard.guard_expr(expr_neg);
   expr_neg = not2tc(expr_neg);
   cur_state->global_guard.guard_expr(expr_neg);
-  guard_by_interleaving(expr_neg);
   remaining_claims++;
   target->assertion(
     cur_state->guard.as_expr(),
@@ -383,7 +381,6 @@ void goto_symext::assume(const expr2tc &the_assumption)
 
   record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
-  guard_by_interleaving(assumption);
 
   expr2tc tmp_guard = cur_state->guard.as_expr();
   target->assumption(tmp_guard, assumption, cur_state->source, first_loop);
@@ -410,7 +407,6 @@ void goto_symext::defer_assumption(const expr2tc &the_assumption)
   }
 
   cur_state->guard.guard_expr(assumption);
-  guard_by_interleaving(assumption);
   deferred_assumptions.push_back(
     {cur_state->guard.as_expr(), assumption, cur_state->source, first_loop});
 }
@@ -1546,41 +1542,92 @@ using edge_listt = std::vector<std::pair<std::string, expr2tc>>;
  * type -- every allocation whose result is not immediately cast, e.g. one
  * returned by a `void *`-valued wrapper -- is a flat byte array with no
  * pointer sub-component to derive them from. */
-/* The pointer-slot view of a constant-size array object. */
+/* The pointer-slot view of an array object. */
 struct buffer_layoutt
 {
   type2tc subtype;
   BigInt elem_bytes;
-  BigInt total_bytes;
+  std::optional<BigInt> total_bytes; // nullopt if symbolic
 };
+
+/* The indices at which some assignment in `eq` stores into the array `object`,
+ * each once, without those off a multiple of `stride` by a constant: a pointer
+ * stored bytewise at i also writes i+1, i+2, ... None if there are more than
+ * `max_written_slots`, as each costs the solver a disjunct per target. */
+std::vector<expr2tc> written_indices(
+  const symex_target_equationt &eq,
+  const symbol2t &object,
+  const BigInt &stride)
+{
+  constexpr size_t max_written_slots = 8;
+  std::vector<expr2tc> indices;
+  std::unordered_set<expr2tc, irep2_hash> seen;
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (
+      !step.is_assignment() || !is_symbol2t(step.lhs) ||
+      !same_l1_object(to_symbol2t(step.lhs), object))
+      continue;
+    std::vector<expr2tc> values = {step.rhs};
+    while (!values.empty())
+    {
+      const expr2tc value = std::move(values.back());
+      values.pop_back();
+      if (is_if2t(value)) /* a store through a pointer to one of many objects */
+        values.insert(
+          values.end(),
+          {to_if2t(value).false_value, to_if2t(value).true_value});
+      else if (is_with2t(value))
+      {
+        const with2t &store = to_with2t(value);
+        const expr2tc &index = store.update_field;
+        const expr2tc &offset =
+          is_add2t(index) ? to_add2t(index).side_2 : index;
+        const bool aligned = !is_constant_int2t(offset) ||
+                             to_constant_int2t(offset).value % stride == 0;
+        if (aligned && seen.insert(index).second)
+        {
+          if (indices.size() == max_written_slots)
+            return {};
+          indices.push_back(index);
+        }
+        values.push_back(store.source_value);
+      }
+    }
+  }
+  return indices;
+}
 
 /* The slot view of `obj`, or nullopt when it does not have one.
  *
- * Only constant-size objects can be soundly, fully expanded; a symbolic size
- * hits the array-index reachability TODO further down and is left as a (sound)
- * residual false positive. Only scalar elements are read: a byte (stitched) or
- * a pointer-width number/pointer (indexed directly). Restricting to these keeps
- * type_byte_size() off incomplete/unsized types and keeps the direct-index path
- * off aggregates (bitcast would be ill-formed); arrays of structs/arrays are
- * left unexpanded -- another sound residual. */
+ * Only constant-size objects can be fully expanded; one of symbolic size is
+ * read at the slots the program stored to, see slot_indices(). Only scalar
+ * elements are read: a byte (stitched) or a pointer-width number/pointer
+ * (indexed directly). Restricting to these keeps type_byte_size() off
+ * incomplete/unsized types and keeps the direct-index path off aggregates
+ * (bitcast would be ill-formed); arrays of structs/arrays are left unexpanded
+ * -- another sound residual. */
 std::optional<buffer_layoutt>
 buffer_layout(const expr2tc &obj, const BigInt &ptr_bytes, uint64_t max_slots)
 {
   if (!is_array_type(obj->type))
     return {};
   const array_type2t &arr_t = to_array_type(obj->type);
-  if (is_nil_expr(arr_t.array_size) || !is_constant_int2t(arr_t.array_size))
+  if (is_nil_expr(arr_t.array_size))
     return {};
   if (!is_number_type(arr_t.subtype) && !is_pointer_type(arr_t.subtype))
     return {};
 
   const BigInt elem_bytes = type_byte_size(arr_t.subtype);
-  const BigInt total_bytes =
-    to_constant_int2t(arr_t.array_size).value * elem_bytes;
-  if (
-    ptr_bytes == 0 || elem_bytes == 0 ||
-    total_bytes / ptr_bytes > BigInt(max_slots))
+  if (ptr_bytes == 0 || elem_bytes == 0)
     return {};
+  std::optional<BigInt> total_bytes;
+  if (is_constant_int2t(arr_t.array_size))
+  {
+    total_bytes = to_constant_int2t(arr_t.array_size).value * elem_bytes;
+    if (*total_bytes / ptr_bytes > BigInt(max_slots))
+      return {};
+  }
 
   /* Each pointer occupies a whole number of elements, or each element is a
    * single byte we stitch together; other element sizes are skipped (a sound
@@ -1591,7 +1638,27 @@ buffer_layout(const expr2tc &obj, const BigInt &ptr_bytes, uint64_t max_slots)
   return buffer_layoutt{arr_t.subtype, elem_bytes, total_bytes};
 }
 
-/* The pointer `buf_val` holds at byte offset `off`. The SMT backend rejects
+/* The element indices at which a pointer in `obj` may start: every aligned slot
+ * of an object of constant size, else those that `eq` stores to. */
+std::vector<expr2tc> slot_indices(
+  const symex_target_equationt &eq,
+  const expr2tc &obj,
+  const buffer_layoutt &lay,
+  const BigInt &ptr_bytes)
+{
+  const BigInt step = ptr_bytes / lay.elem_bytes;
+  if (lay.total_bytes)
+  {
+    std::vector<expr2tc> indices;
+    for (BigInt off(0); off + ptr_bytes <= *lay.total_bytes; off += ptr_bytes)
+      indices.push_back(gen_ulong((off / lay.elem_bytes).to_uint64()));
+    return indices;
+  }
+
+  return written_indices(eq, to_symbol2t(obj), step);
+}
+
+/* The pointer `buf_val` holds from element `index` on. The SMT backend rejects
  * byte_extract on an array, so read element-by-element via index() and
  * combine. */
 expr2tc read_pointer_slot(
@@ -1599,13 +1666,12 @@ expr2tc read_pointer_slot(
   const buffer_layoutt &lay,
   const BigInt &ptr_bytes,
   bool is_big_endian,
-  const BigInt &off)
+  const expr2tc &index)
 {
   const type2tc void_ptr_type = pointer_type2tc(get_empty_type());
   if (lay.elem_bytes == ptr_bytes)
   {
-    expr2tc el = index2tc(
-      lay.subtype, buf_val, gen_ulong((off / lay.elem_bytes).to_uint64()));
+    expr2tc el = index2tc(lay.subtype, buf_val, index);
     return is_pointer_type(el) ? typecast2tc(void_ptr_type, el)
                                : bitcast2tc(void_ptr_type, el);
   }
@@ -1615,10 +1681,12 @@ expr2tc read_pointer_slot(
   std::vector<expr2tc> bytes;
   bytes.reserve(pb);
   for (uint64_t b = 0; b < pb; b++)
-    bytes.push_back(typecast2tc(
-      get_uint8_type(),
-      index2tc(
-        lay.subtype, buf_val, gen_ulong((off + BigInt(b)).to_uint64()))));
+  {
+    expr2tc at = add2tc(index->type, index, gen_long(index->type, b));
+    simplify(at);
+    bytes.push_back(
+      typecast2tc(get_uint8_type(), index2tc(lay.subtype, buf_val, at)));
+  }
 
   expr2tc accuml = is_big_endian ? bytes.front() : bytes.back();
   if (is_big_endian)
@@ -1638,6 +1706,7 @@ void add_content_edges(
   const BigInt &ptr_bytes,
   bool is_big_endian,
   uint64_t max_slots,
+  const symex_target_equationt &eq,
   const std::function<void(const expr2tc &)> &discover,
   std::map<std::string, edge_listt> &out_edges)
 {
@@ -1655,20 +1724,23 @@ void add_content_edges(
   state.value_set.get_value_set_rec_cached(obj, contents, "[]", obj->type);
 
   const std::string src = to_symbol2t(obj).get_symbol_name();
+  const std::vector<expr2tc> slots = contents.empty()
+                                       ? std::vector<expr2tc>()
+                                       : slot_indices(eq, obj, *lay, ptr_bytes);
   for (auto c_it = contents.begin(); c_it != contents.end(); ++c_it)
   {
     expr2tc cobj = usable_root(state.value_set.to_expr(c_it));
     if (is_nil_expr(cobj))
       continue;
 
-    /* Reach `cobj` iff some pointer-aligned slot of the buffer currently
-     * holds its address: OR over slots of same_object(slot, &cobj). */
+    /* Reach `cobj` iff some slot of the buffer currently holds its address: OR
+     * over slots of same_object(slot, &cobj). */
     expr2tc cadr = address_of2tc(cobj->type, cobj);
     expr2tc slot_reach;
-    for (BigInt off(0); off + ptr_bytes <= lay->total_bytes; off += ptr_bytes)
+    for (const expr2tc &slot : slots)
     {
       expr2tc so = same_object2tc(
-        read_pointer_slot(buf_val, *lay, ptr_bytes, is_big_endian, off), cadr);
+        read_pointer_slot(buf_val, *lay, ptr_bytes, is_big_endian, slot), cadr);
       slot_reach = slot_reach ? or2tc(slot_reach, so) : so;
     }
     if (slot_reach)
@@ -1680,13 +1752,15 @@ void add_content_edges(
   }
 }
 
-/* The parts of the global `root` that a value-set entry's suffix names, as
- * pointers, or none when they cannot be enumerated or `points_to`, the targets
- * of them all, is empty. */
+/* The parts of the global `root`, the current value of `object`, that a
+ * value-set entry's suffix names, as pointers, or none when they cannot be
+ * enumerated or `points_to`, the targets of them all, is empty. */
 std::vector<expr2tc> leak_root_pointers(
   const expr2tc &root,
+  const symbol2t &object,
   const std::string &suffix,
-  const value_sett::object_mapt &points_to)
+  const value_sett::object_mapt &points_to,
+  const symex_target_equationt &eq)
 {
   /* An array of integers may be huge, and seldom holds an address. */
   if (points_to.empty())
@@ -1751,29 +1825,18 @@ std::vector<expr2tc> leak_root_pointers(
       continue;
     }
 
-    /* TODO: Missing implementation.
-     *
-     * We cannot just use a new symbol for the index since this
-     * expression is used in a negated context. I.e. we will need to
-     * encode a condition whose negation is true if and only if the
-     * target 'adr' is *not* reachable from this array.
-     * Exists index, s.t. "array[index] is the same object as 'adr'"
-     * does not satisfy this requirement: solvers are free to choose an
-     * 'index' where the same-object condition is false. Instead, the
-     * counter-example needs to include a witness that 'adr' is *not*
-     * reachable from the array.
-     *
-     * XXX fbrausse: Can we use the inductive counting construction from
-     *   Immerman and Szelepcsényi proving co-NL = NL here?
-     *   Alternatively, we might be able to use Savitch's theorem to
-     *   construct a deterministic expression for reachability and
-     *   negate that. Might even be faster since the expression
-     *   constructed in DSPACE(log^2(n)) should be handled faster than
-     *   the time it takes to solve a formula constructed in DTIME(n^2).
-     */
-
-    // this is a workaround because there is no implementation, yet
-    return {};
+    /* An array of symbolic size cannot be expanded, and "some index holds the
+     * address" is of no use as a fresh symbol: the condition is negated in the
+     * leak claim, where the solver would pick an index that does not. The slots
+     * the program stored to suffice, as each is a witness by itself. Leaving
+     * one out, as for a store that is not an indexed one, can only report a
+     * block that is still reachable, never hide a leak. */
+    if (rest.size() + 2 != suffix.size())
+      return {};
+    std::vector<expr2tc> slots = written_indices(eq, object, 1);
+    for (expr2tc &slot : slots)
+      slot = index2tc(array_type.subtype, root, slot);
+    sub_exprs = std::move(slots);
   }
   for (expr2tc &p : sub_exprs)
     if (!is_pointer_type(p))
@@ -1838,7 +1901,7 @@ void goto_symext::add_memory_leak_checks()
      * to the dynamic object and it is still allocated". For structures and
      * constant-size arrays this is not a big deal since the possible neighbours
      * can statically be encoded, but it poses problems for arrays with dynamic
-     * size, see the comments about it when handling the split suffix below. */
+     * size, see the comments about it in leak_root_pointers(). */
     std::list<value_sett::entryt> globals;
     value_set_analysist(ns, true).get_globals(globals);
 
@@ -1863,9 +1926,9 @@ void goto_symext::add_memory_leak_checks()
      * constant-size object we read a pointer at every pointer-aligned offset
      * and OR same_object() over them: this reads the actual stored bytes
      * (sound -- a pointer the buffer no longer holds does not match) and, being
-     * fully expanded for a constant size, is negatable in the leak claim's
-     * `not(reachable)` context (the array-index reachability TODO below only
-     * blocks the *symbolic*-size case). */
+     * fully expanded, is negatable in the leak claim's `not(reachable)`
+     * context. An object of symbolic size is read only where the program
+     * stored to it. */
     const bool is_big_endian =
       (config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN);
     const BigInt ptr_bytes(config.ansi_c.pointer_width() / 8);
@@ -2012,6 +2075,7 @@ void goto_symext::add_memory_leak_checks()
     /* Visiting each entry only once also keeps phase 1 terminating on circular
      * data structures. */
     std::unordered_set<std::string> visited;
+    const auto &eq = static_cast<const symex_target_equationt &>(*target);
     while (!globals.empty() || !obj_work.empty())
     {
       /* Objects discovered so far still need their contents expanded; a byte
@@ -2027,6 +2091,7 @@ void goto_symext::add_memory_leak_checks()
           ptr_bytes,
           is_big_endian,
           max_slots,
+          eq,
           discover,
           out_edges);
       }
@@ -2059,6 +2124,7 @@ void goto_symext::add_memory_leak_checks()
         e.identifier,
         e.suffix);
       sym_expr2 = sym_expr2->with_type(migrate_symbol_type(*sym));
+      const expr2tc object = sym_expr2;
 
       /* Rename so that it reflects the current state. */
       assert(cur_state->call_stack.size() >= 1);
@@ -2095,7 +2161,7 @@ void goto_symext::add_memory_leak_checks()
         sym_expr2, points_to, e.suffix, sym_expr2->type);
 
       const std::vector<expr2tc> sub_exprs =
-        leak_root_pointers(root, e.suffix, points_to);
+        leak_root_pointers(root, to_symbol2t(object), e.suffix, points_to, eq);
       if (sub_exprs.empty()) /* this target is not to be handled */
         continue;
 

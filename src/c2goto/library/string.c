@@ -490,3 +490,63 @@ __ESBMC_HIDE:;
   (void)hax;
   return __ESBMC_memchr(buf, ch, n);
 }
+
+/* The fortified forms that _FORTIFY_SOURCE and the SDK of macOS call. DSTLEN is
+ * the size of the destination, or (size_t)-1 if the compiler cannot tell. */
+void *__memcpy_chk(void *dst, const void *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memcpy");
+  return memcpy(dst, src, n);
+}
+
+void *__memmove_chk(void *dst, const void *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memmove");
+  return memmove(dst, src, n);
+}
+
+void *__memset_chk(void *s, int c, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memset");
+  return memset(s, c, n);
+}
+
+char *__strcpy_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(strlen(src) < dstlen, "buffer overflow in strcpy");
+  return strcpy(dst, src);
+}
+
+char *__stpcpy_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(strlen(src) < dstlen, "buffer overflow in stpcpy");
+  return stpcpy(dst, src);
+}
+
+char *__strncpy_chk(char *dst, const char *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in strncpy");
+  return strncpy(dst, src, n);
+}
+
+char *__strcat_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    strlen(dst) + strlen(src) < dstlen, "buffer overflow in strcat");
+  return strcat(dst, src);
+}
+
+char *__strncat_chk(char *dst, const char *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    strlen(dst) + strnlen(src, n) < dstlen, "buffer overflow in strncat");
+  return strncat(dst, src, n);
+}

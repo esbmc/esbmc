@@ -5,6 +5,7 @@
 // on master, independently of <system_error>.
 #include <system_error>
 #include <cassert>
+#include <cerrno>
 
 int main()
 {
@@ -14,7 +15,7 @@ int main()
   }
   catch (const std::system_error &ex)
   {
-    assert(ex.code().value() == 110);
+    assert(ex.code().value() == ETIMEDOUT);
     assert(ex.code().category() == std::generic_category());
     return 0;
   }

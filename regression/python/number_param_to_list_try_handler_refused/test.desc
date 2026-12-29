@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6
+an except handler of a try that rebinds a number to a list is not supported
+^VERIFICATION FAILED$

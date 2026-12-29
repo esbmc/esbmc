@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 12 function rust::std::mem::swap::<Pair>$
+^  read of an invalid value$
+^VERIFICATION FAILED$

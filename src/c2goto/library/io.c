@@ -368,12 +368,22 @@ __ESBMC_HIDE:;
   return nondet_int();
 }
 
+/* What a failed system call returns, setting errno. */
+static int __ESBMC_io_error(void)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fail_errno();
+  return -1;
+}
+
 ssize_t read(int fildes, void *buf, size_t nbyte)
 {
 __ESBMC_HIDE:;
   // A valid read returns 0 at end-of-file or up to nbyte bytes (POSIX read())
   if (fildes >= 0 && buf != NULL && nbyte > 0)
   {
+    if (nondet_bool())
+      return __ESBMC_io_error();
     ssize_t nread = nondet_long();
     __ESBMC_assume(nread >= 0 && (size_t)nread <= nbyte);
 
@@ -585,34 +595,38 @@ __ESBMC_HIDE:;
 int open(const char *pathname, int flags, ...)
 {
 __ESBMC_HIDE:;
+  // open returns non-negative fd on success
+  if (nondet_bool())
+    return __ESBMC_io_error();
   int fd = nondet_int();
-  __ESBMC_assume(fd >= 0); // open returns non-negative fd on success
+  __ESBMC_assume(fd >= 0);
   return fd;
 }
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
 __ESBMC_HIDE:;
-  // For valid file descriptors, always succeed
-  if (fd >= 0 && buf != NULL)
-  {
-    // All count bytes are read; as in fwrite, the first and the last suffice.
-    if (count > 0)
-    {
-      // A larger count would wrap p + count - 1 back into the object.
-      __ESBMC_assert(
-        count <= PTRDIFF_MAX, "write: count exceeds the size of any object");
-      const unsigned char *p = buf;
-      (void)p[0];
-      (void)p[count - 1];
-    }
-    return count; // success case - write all requested bytes
-  }
-  else
+  if (fd < 0 || buf == NULL)
   {
     __esbmc_fail_fd(fd);
     return -1; // error case for invalid parameters
   }
+  // All count bytes are read; as in fwrite, the first and the last suffice.
+  if (count > 0)
+  {
+    // A larger count would wrap p + count - 1 back into the object.
+    __ESBMC_assert(
+      count <= PTRDIFF_MAX, "write: count exceeds the size of any object");
+    const unsigned char *p = buf;
+    (void)p[0];
+    (void)p[count - 1];
+  }
+  // Even a valid write may fail, or write fewer bytes than requested
+  if (nondet_bool())
+    return __ESBMC_io_error();
+  ssize_t written = nondet_long();
+  __ESBMC_assume(written >= 0 && (size_t)written <= count);
+  return written;
 }
 
 int close(int fd)

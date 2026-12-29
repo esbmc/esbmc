@@ -690,6 +690,12 @@ public:
   {
     return insert(value_type(std::forward<Args>(args)...));
   }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
+  }
 #endif
 
   // multiset insert should maintain sorted order and allow duplicates.
@@ -1643,6 +1649,12 @@ public:
   pair<iterator, bool> emplace(Args &&...args)
   {
     return insert(value_type(std::forward<Args>(args)...));
+  }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
   }
 #endif
 

@@ -312,16 +312,11 @@ std::string exponent_suffix(int64_t lead, bool upper)
   return std::string(1, upper ? 'E' : 'e') + (lead < 0 ? '-' : '+') + digits;
 }
 
-// %e, %E, %g or %G of a constant (C11 7.21.6.1p8), without sign or padding.
+// %e, %E, %g or %G of a finite constant (C11 7.21.6.1p8), without sign or
+// padding.
 std::string
 format_exponent_float(const ieee_floatt &v, char spec, const conversiont &conv)
 {
-  const bool upper = spec == 'E' || spec == 'G';
-  if (v.is_NaN())
-    return upper ? "NAN" : "nan";
-  if (v.is_infinity())
-    return upper ? "INF" : "inf";
-
   const bool general = spec == 'g' || spec == 'G';
   const unsigned precision =
     std::max(conv.precision.value_or(6), unsigned(general));
@@ -336,7 +331,7 @@ format_exponent_float(const ieee_floatt &v, char spec, const conversiont &conv)
   std::string out = integer;
   if (!fraction.empty() || conv.alt)
     out += '.' + fraction;
-  return fixed ? out : out + exponent_suffix(lead, upper);
+  return fixed ? out : out + exponent_suffix(lead, isupper(spec));
 }
 
 // The text of a constant float conversion, nothing when its length is not
@@ -350,19 +345,23 @@ std::optional<std::string> float_text(
   // A literal precision may have wrapped around in parse_precision.
   if (conv.precision.value_or(0) > 4096)
     return std::nullopt;
-  if (format_constant.style == format_spect::stylet::DECIMAL)
+  const bool decimal = format_constant.style == format_spect::stylet::DECIMAL;
+  if (is_constant_floatbv2t(farg))
   {
-    if (
-      !is_constant_floatbv2t(farg) && !is_constant_fixedbv2t(farg) &&
-      !is_constant_int2t(farg))
-      return std::nullopt;
-    return format_constant(farg);
+    const ieee_floatt &v = to_constant_floatbv2t(farg).value;
+    const std::string sign = v.get_sign() ? "-" : "";
+    if (v.is_NaN())
+      return sign + (isupper(spec) ? "NAN" : "nan");
+    if (v.is_infinity())
+      return sign + (isupper(spec) ? "INF" : "inf");
+    if (!decimal)
+      return sign + format_exponent_float(v, spec, conv);
   }
   // Only a floatbv is rendered for %e and %g.
-  if (!is_constant_floatbv2t(farg))
+  else if (
+    !decimal || (!is_constant_fixedbv2t(farg) && !is_constant_int2t(farg)))
     return std::nullopt;
-  const ieee_floatt &v = to_constant_floatbv2t(farg).value;
-  return (v.get_sign() ? "-" : "") + format_exponent_float(v, spec, conv);
+  return format_constant(farg);
 }
 
 // Pick the integer cast target for a given signedness and length modifier.
