@@ -15,12 +15,12 @@
 static struct_typet::componentst::iterator pad_bit_field(
   struct_typet::componentst &components,
   struct_typet::componentst::iterator where,
-  std::size_t pad_bits)
+  std::size_t pad_bits,
+  const irep_idt &suffix)
 {
   const unsignedbv_typet padding_type(pad_bits);
 
-  std::string index = std::to_string(where - components.begin());
-  std::string name = std::string(pad_bit_field_prefix) + index;
+  std::string name = std::string(pad_bit_field_prefix) + suffix.as_string();
   struct_typet::componentt component(name, name, padding_type);
 
   component.type().set("#bitfield", true);
@@ -136,6 +136,47 @@ static struct_typet::componentst::iterator reserve_empty_class_member_byte(
   return std::prev(components.insert(next, byte));
 }
 
+/* C11 6.7.2.1/11 leaves it to the ABI whether a bit-field may cross a boundary
+ * of its declared type. The System V ABIs do not allow it: such a bit-field
+ * starts at the boundary. `packed` and `#pragma pack(n)` lift the rule. */
+static void move_straddling_bit_fields(struct_typet &type, const namespacet &ns)
+{
+  if (
+    type.get_bool("packed") || !type.get_string("max_field_alignment").empty())
+    return;
+
+  struct_typet::componentst &components = type.components();
+  BigInt offset = 0; // in bits
+  for (auto it = components.begin(); it != components.end(); ++it)
+  {
+    const typet t = it->type();
+    BigInt size = type_byte_size_bits(migrate_type(t), &ns);
+    if (it->get_is_padding())
+    {
+      offset += size;
+      continue;
+    }
+
+    const BigInt unit = alignment(t, ns) * config.ansi_c.char_width;
+    const BigInt gap = (unit - offset % unit) % unit;
+    if (!t.get_bool("#bitfield") || size == 0)
+      offset += gap;
+    else if (
+      gap != 0 && offset % unit + size >
+                    type_byte_size_bits(migrate_type(t.subtype()), &ns))
+    {
+      it = pad_bit_field(components, it, gap.to_uint64(), it->get_name());
+      offset += gap;
+    }
+
+    // An _ExtInt is padded to its representation, a multiple of its alignment.
+    if (t.get_bool("#extint") && !t.get_bool("#bitfield"))
+      size += (unit - size % unit) % unit;
+    it = reserve_empty_class_member_byte(components, it, size);
+    offset += size;
+  }
+}
+
 static void add_padding(struct_typet &type, const namespacet &ns)
 {
   /* components only exist for complete types */
@@ -146,6 +187,8 @@ static void add_padding(struct_typet &type, const namespacet &ns)
   // First let's pad all components
   for (struct_typet::componentt &c : components)
     add_padding(c.type(), ns);
+
+  move_straddling_bit_fields(type, ns);
 
   // Next make bit-fields appear on byte boundaries
   {
@@ -176,7 +219,8 @@ static void add_padding(struct_typet &type, const namespacet &ns)
         {
           const std::size_t pad = config.ansi_c.char_width -
                                   bit_field_bits % config.ansi_c.char_width;
-          it = pad_bit_field(components, it, pad);
+          it = pad_bit_field(
+            components, it, pad, std::to_string(it - components.begin()));
         }
 
         bit_field_bits = 0;
@@ -204,7 +248,8 @@ static void add_padding(struct_typet &type, const namespacet &ns)
     {
       const std::size_t pad =
         config.ansi_c.char_width - bit_field_bits % config.ansi_c.char_width;
-      pad_bit_field(components, components.end(), pad);
+      pad_bit_field(
+        components, components.end(), pad, std::to_string(components.size()));
     }
   }
 

@@ -15,8 +15,8 @@ int main()
   var.b = 233;
   var.c = 1478;
   struct str *ptr;
-  ptr = malloc(5);
-  memcpy(ptr, &var, 5);
+  ptr = malloc(sizeof(struct str));
+  memcpy(ptr, &var, sizeof(struct str));
   if(ptr->a != 3)
   {
     free(ptr);
