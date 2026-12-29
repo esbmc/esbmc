@@ -609,21 +609,14 @@ bitwise_fold(const BigInt &a, const BigInt &b, const type2tc &dest, U64Op op)
     dest->get_width() > 64)
     return std::nullopt;
 
-  // Use the same two's-complement round-trip as do_bit_munge_operation:
-  // signed values reach this via int64_t and unsigned via uint64_t. For
-  // bitwise ops, what we care about is the underlying bit pattern, so we
-  // accept either form as long as it fits in 64 bits.
-  auto fits = [](const BigInt &x) { return x.is_int64() || x.is_uint64(); };
-  if (!fits(a) || !fits(b))
+  // is_uint64() asks for the magnitude only, and to_uint64() drops the sign.
+  // to_int64() gives the two's complement of either sign (#14090).
+  if (!a.is_uint64() || !b.is_uint64())
     return std::nullopt;
-  uint64_t la = a.is_uint64() ? a.to_uint64() : (uint64_t)a.to_int64();
-  uint64_t lb = b.is_uint64() ? b.to_uint64() : (uint64_t)b.to_int64();
-  // Build the BigInt as unsigned. Casting through int64_t would
-  // sign-extend any high bit set in the result, and from_integer() for
-  // wider destination types (e.g. >64-bit unsignedbv) would then sign-
-  // extend further. e.g. (uint128)(1<<63) & (uint128)(1<<63) must stay
-  // 2^63, not become 2^128 - 2^63.
-  return BigInt((unsigned long long)op(la, lb));
+  const uint64_t folded = op((uint64_t)a.to_int64(), (uint64_t)b.to_int64());
+  if (dest && is_signedbv_type(dest))
+    return BigInt((long long)folded);
+  return BigInt((unsigned long long)folded);
 }
 
 void linearize_bitand(

@@ -2325,9 +2325,8 @@ private:
 static low_bitst low_bits_of_constant(const constant_int2t &c)
 {
   const unsigned width = std::min(c.type->get_width(), 64u);
+  // The magnitude fits; to_int64() also has the low bits of a negative value.
   if (c.value.is_uint64())
-    return low_bitst(width, c.value.to_uint64());
-  if (c.value.is_int64())
     return low_bitst(width, static_cast<uint64_t>(c.value.to_int64()));
   return low_bitst(0, 0);
 }
