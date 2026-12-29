@@ -44,10 +44,11 @@ struct timeval {
 };
 #endif
 
-int select(int nfds, fd_set *readfds, fd_set *writefds,
-           fd_set *exceptfds, struct timeval *timeout);
-
-/* poll */
+/* The system declares poll in another header, so use that one if there is one:
+ * a second definition of struct pollfd would clash with it. */
+#if __has_include(<sys/poll.h>)
+#  include <sys/poll.h>
+#else
 struct pollfd {
     int   fd; // cppcheck-suppress unusedStructMember
     short events; // cppcheck-suppress unusedStructMember
@@ -63,6 +64,12 @@ struct pollfd {
 #define POLLRDNORM 0x0040
 #define POLLWRNORM 0x0100
 
-int poll(struct pollfd *fds, unsigned long nfds, int timeout);
+typedef unsigned long nfds_t;
+
+int poll(struct pollfd *fds, nfds_t nfds, int timeout);
+#endif
+
+int select(int nfds, fd_set *readfds, fd_set *writefds,
+           fd_set *exceptfds, struct timeval *timeout);
 
 __ESBMC_C_CPP_END

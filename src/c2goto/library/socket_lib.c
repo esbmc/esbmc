@@ -465,7 +465,7 @@ __ESBMC_HIDE:;
  *  Returns the number of fds with events (>= 0), or -1 on error.
  *  Fills revents fields non-deterministically.
  * ============================================================ */
-int poll(struct pollfd *fds, unsigned long nfds, int timeout)
+int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
   // cppcheck-suppress unusedLabel
 __ESBMC_HIDE:;
