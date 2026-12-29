@@ -240,7 +240,13 @@ exprt function_call_expr::build_temporary_receiver(
     converter_.add_instruction(
       code_expressiont(abstract_instantiation_error(ctor_call)));
 
-  if (is_abstract || !class_defines_init(converter_.ast(), class_name))
+  // An imported class is defined in its own module (#13926).
+  const nlohmann::json *home = nullptr;
+  if (find_class_def(converter_.ast(), class_name).is_null())
+    home = converter_.find_imported_class_module(class_name).first;
+  if (
+    is_abstract ||
+    !class_defines_init(home ? *home : converter_.ast(), class_name))
   {
     // No __init__ anywhere in the MRO: there is no constructor symbol to call,
     // so an uninitialised instance is all the receiver can be.
