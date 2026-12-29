@@ -216,12 +216,6 @@ protected:
     const statet &src,
     goto_programt::const_targett from,
     goto_programt::const_targett to) = 0;
-  // for concurrent fixedpoint
-  virtual bool merge_shared(
-    const statet &src,
-    goto_programt::const_targett from,
-    goto_programt::const_targett to,
-    const namespacet &ns) = 0;
   virtual statet &get_state(goto_programt::const_targett l) = 0;
   virtual const statet &find_state(goto_programt::const_targett l) const = 0;
   virtual std::unique_ptr<statet> make_temporary_state(const statet &s) = 0;
@@ -328,16 +322,6 @@ private:
   {
     const statet &x = s;
     (void)x;
-  }
-
-  // not implemented in sequential analyses
-  bool merge_shared(
-    const statet &,
-    goto_programt::const_targett,
-    goto_programt::const_targett,
-    const namespacet &) override
-  {
-    throw "not implemented";
   }
 };
 
