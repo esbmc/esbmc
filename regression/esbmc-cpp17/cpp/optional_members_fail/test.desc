@@ -1,5 +1,5 @@
 CORE
 main.cpp
-
-uncaught exception: std::bad_optional_access
+--std c++17
+uncaught exception: (class )?std::bad_optional_access
 ^VERIFICATION FAILED$

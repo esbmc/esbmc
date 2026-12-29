@@ -261,24 +261,70 @@ public:
 #  if __cplusplus > 202002L
   // [optional.monadic]
   template <class F>
-  auto and_then(F &&f) const
+  auto and_then(F &&f) &
   {
-    using R = remove_cvref_t<decltype(std::forward<F>(f)(value_))>;
-    return engaged_ ? std::forward<F>(f)(value_) : R();
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto and_then(F &&f) const &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto and_then(F &&f) &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
   }
 
   template <class F>
-  auto transform(F &&f) const
+  auto transform(F &&f) &
   {
-    using R = remove_cv_t<decltype(std::forward<F>(f)(value_))>;
-    return engaged_ ? optional<R>(std::forward<F>(f)(value_)) : optional<R>();
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto transform(F &&f) const &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto transform(F &&f) &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
   }
 
   template <class F>
-  optional or_else(F &&f) const
+  optional or_else(F &&f) const &
   {
     return engaged_ ? *this : std::forward<F>(f)();
   }
+  template <class F>
+  optional or_else(F &&f) &&
+  {
+    return engaged_ ? std::move(*this) : std::forward<F>(f)();
+  }
+
+private:
+  template <class Self, class F>
+  static auto __and_then(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::forward<F>(f)(
+      std::forward<Self>(self).value_))>;
+    if (self.engaged_)
+      return R(std::forward<F>(f)(std::forward<Self>(self).value_));
+    return R();
+  }
+
+  template <class Self, class F>
+  static auto __transform(Self &&self, F &&f)
+  {
+    using R = remove_cv_t<decltype(std::forward<F>(f)(
+      std::forward<Self>(self).value_))>;
+    if (self.engaged_)
+      return optional<R>(std::forward<F>(f)(std::forward<Self>(self).value_));
+    return optional<R>();
+  }
+
+public:
 #  endif
 
   void reset() noexcept

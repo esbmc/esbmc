@@ -1,4 +1,4 @@
 CORE
 main.cpp
---force-malloc-success
+--std c++17 --force-malloc-success
 ^VERIFICATION SUCCESSFUL$

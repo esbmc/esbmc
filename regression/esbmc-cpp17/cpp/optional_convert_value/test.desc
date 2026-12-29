@@ -1,4 +1,4 @@
 CORE
 main.cpp
---unwind 6
+--std c++17 --unwind 6
 ^VERIFICATION SUCCESSFUL$
