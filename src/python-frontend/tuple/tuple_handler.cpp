@@ -733,12 +733,20 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     symbolt *added_temp =
       converter_.symbol_table().move_symbol_to_context(temp_symbol);
     exprt temp_var = build_symbol(*added_temp);
+    if (const std::string ret = converter_.returned_list_id(rhs); !ret.empty())
+      converter_.get_element_type_registry().assign_from(
+        ret, temp_sid.to_string());
 
     if (rhs.is_function_call())
     {
       code_function_callt &call = static_cast<code_function_callt &>(rhs);
       call.lhs() = temp_var;
       target_block.copy_to_operands(rhs);
+      if (
+        const symbolt *callee =
+          converter_.find_symbol(call.function().identifier().as_string()))
+        converter_.call_temp_callees()[temp_sid.to_string()] =
+          callee->name.as_string();
     }
     else
     {

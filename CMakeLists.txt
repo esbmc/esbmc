@@ -17,8 +17,8 @@ project(ESBMC
   HOMEPAGE_URL "https://github.com/esbmc/esbmc"
   LANGUAGES C CXX)
 
-# The only default solver available is smtlib
-set(ESBMC_AVAILABLE_SOLVERS "smtlib")
+# Each solver's CMakeLists.txt appends its name, smtlib included.
+set(ESBMC_AVAILABLE_SOLVERS "")
 
 set(MIN_SUPPORTED_LLVM_VERSION_MAJOR 18)
 set(MAX_SUPPORTED_LLVM_VERSION_MAJOR 22)

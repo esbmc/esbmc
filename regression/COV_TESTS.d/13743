@@ -1,0 +1,5 @@
+regression/esbmc-unix/github_13743
+regression/esbmc-unix/github_13743_attached_fail
+regression/esbmc-unix/github_13743_attached_long_fail
+regression/esbmc-unix/github_13743_flag_fail
+regression/esbmc-unix/github_13743_longindex_fail

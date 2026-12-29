@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --memory-leak-check
+forgotten memory
+^VERIFICATION FAILED$

@@ -1085,33 +1085,44 @@ private:
   void rebalance_removed_pops(goto_programt &body)
   {
     const auto end = body.instructions.end();
-    std::vector<goto_programt::targett> open;
-    for (auto it = body.instructions.begin(); it != end; ++it)
-    {
-      if (it->type != CATCH)
-        continue;
-      if (!it->targets.empty())
-        open.push_back(it);
-      else if (!open.empty())
-        open.pop_back();
-    }
-    if (open.empty())
-      return;
-
-    auto end_fn = std::prev(end); // END_FUNCTION
-    for (auto push : open)
-    {
-      // The try body ends at the first handler in program order; that is where
-      // the removed pop belonged.
-      goto_programt::targett first = end;
+    // The try body ends at the first handler in program order; that is where
+    // a removed pop belonged.
+    auto first_handler = [&end](goto_programt::targett push) {
       for (auto it = std::next(push); it != end; ++it)
         if (
           std::find(push->targets.begin(), push->targets.end(), it) !=
           push->targets.end())
-        {
-          first = it;
-          break;
-        }
+          return it;
+      return end;
+    };
+
+    using try_bodyt = std::pair<goto_programt::targett, goto_programt::targett>;
+    std::vector<try_bodyt> open, unclosed; // push and its first handler
+    for (auto it = body.instructions.begin(); it != end; ++it)
+    {
+      // Reaching the innermost open try's handler means its pop was removed.
+      // Close it here, or the pop of an enclosing try that is still there
+      // closes it instead, and a raise in its handler re-enters its own
+      // dispatch (a try body ending in `return`, #13714).
+      while (!open.empty() && open.back().second == it)
+      {
+        unclosed.push_back(open.back());
+        open.pop_back();
+      }
+      if (it->type != CATCH)
+        continue;
+      if (!it->targets.empty())
+        open.emplace_back(it, first_handler(it));
+      else if (!open.empty())
+        open.pop_back();
+    }
+    unclosed.insert(unclosed.end(), open.begin(), open.end());
+    if (unclosed.empty())
+      return;
+
+    auto end_fn = std::prev(end); // END_FUNCTION
+    for (const auto &[push, first] : unclosed)
+    {
       assert(first != end && "CATCH push with no reachable handler");
 
       auto pop = body.insert(first); // synthetic empty-CATCH pop

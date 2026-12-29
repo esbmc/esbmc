@@ -33,6 +33,11 @@ smt_resultt smt_convt::dec_solve()
   return solve_laying_out([this] { return solver_impl->dec_solve(); });
 }
 
+smt_resultt smt_convt::dec_solve_within(unsigned ms)
+{
+  return solve_laying_out([&] { return solver_impl->dec_solve_within(ms); });
+}
+
 smt_resultt
 smt_convt::dec_solve_assuming(const std::vector<expr2tc> &assumptions)
 {
@@ -101,6 +106,11 @@ tvt smt_convt::l_get(const expr2tc &expr)
 bool smt_convt::has_model() const
 {
   return solver_impl->has_model();
+}
+
+bool smt_convt::abstracted_nonlinear() const
+{
+  return solver_impl->abstracted_nonlinear;
 }
 
 void smt_convt::assert_expr(const expr2tc &e)

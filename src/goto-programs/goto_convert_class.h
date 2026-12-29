@@ -258,6 +258,7 @@ protected:
   /// Schedules the 'dead' of a declared symbol for the end of the enclosing
   /// block. A declaration marked "#unscoped" comes from a flow graph (Rust
   /// MIR), whose blocks are not scopes: the body has its own 'dead' statements.
+  /// A GCC cleanup function the frontend recorded for the symbol runs first.
   void end_lifetime_with_scope(
     const symbol_exprt &symbol,
     const locationt &decl_location);
