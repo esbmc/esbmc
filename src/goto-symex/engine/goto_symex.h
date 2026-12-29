@@ -769,6 +769,13 @@ protected:
     reachability_treet &art,
     const std::string &symname);
 
+  /** Run @p symname if it is one of the intrinsics that check and access
+   *  memory. Returns whether it is. */
+  bool run_memory_intrinsic(
+    const code_function_call2t &func_call,
+    reachability_treet &art,
+    const std::string &symname);
+
   /**
    *  Run a builtin, something prefixed with __builtin.
    *  This looks through a set of builtin functions that are implemented in

@@ -1,0 +1,10 @@
+CORE
+main.c
+--multi-property --enable-unreachability-intrinsic
+^  file main.c line 19 column 3 function main$
+^  file main.c line 21 column 3 function main$
+^  file main.c line 23 column 3 function main$
+^  file main.c line 25 column 7 function main$
+^  file main.c line 27 column 7 function main$
+^  file main.c line 29 column 3 function main$
+^VERIFICATION FAILED$
