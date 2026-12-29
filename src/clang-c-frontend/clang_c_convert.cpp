@@ -6108,6 +6108,37 @@ clang_c_convertert::header_internal_suffix(const clang::NamedDecl &nd)
   return index == 0 ? "" : "@tu" + std::to_string(index);
 }
 
+/* An unnamed record inside a template is a distinct type in every
+ * instantiation, but file, line and column are shared by all of them. Records
+ * named by location alone would collide: get_struct_union_class() finds the
+ * first instantiation's symbol and returns early, so a later closure's
+ * operator() has no body (#6969) and a later union has the wrong members.
+ * Returns the innermost enclosing specialisation, which tells them apart and
+ * which clang's own USRs for the record's methods already carry. A member
+ * function of a class template (#7528) and the operator() of an enclosing
+ * lambda (#7529) carry no arguments themselves, so walk all the way out. */
+static const clang::NamedDecl *specialised_context(const clang::Decl &decl)
+{
+  for (const clang::DeclContext *dc = decl.getDeclContext(); dc;
+       dc = dc->getParent())
+  {
+    if (
+      const auto *cs =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(dc))
+      return cs;
+    const auto *fn = llvm::dyn_cast<clang::FunctionDecl>(dc);
+    if (!fn)
+      continue;
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(fn);
+    if (
+      fn->getTemplateSpecializationArgs() ||
+      (method &&
+       llvm::isa<clang::ClassTemplateSpecializationDecl>(method->getParent())))
+      return fn;
+  }
+  return nullptr;
+}
+
 void clang_c_convertert::get_decl_name(
   const clang::NamedDecl &nd,
   std::string &name,
@@ -6162,40 +6193,7 @@ void clang_c_convertert::get_decl_name(
       name = kind_name + " __anon_" + kind_name + "_at_" +
              get_decl_location_name(rd);
 
-      /* A lambda closure declared inside a function template is a distinct
-       * type in every instantiation, but file/line/column are shared by all
-       * of them, so the name above collides. get_struct_union_class() then
-       * finds the first instantiation's symbol already present and returns
-       * early, leaving the later instantiations' operator() with no body --
-       * symex assigns a nondet return and the verdict is silently wrong
-       * (esbmc/esbmc#6969). Qualify with the enclosing specialisation, which
-       * is what clang's own USRs for the closure's methods already carry. */
-      /* The same collision arises one level out: a lambda in a member function
-       * of a *class* template is a distinct type per instantiation, but the
-       * member carries no specialisation args -- the class does (#7528). A
-       * nested lambda adds a third shape: its context is the enclosing
-       * lambda's operator(), which carries none either (#7529). So walk out
-       * until a specialised context is found rather than testing only the
-       * immediate parent. */
-      const clang::FunctionDecl *qualifier = nullptr;
-      for (const clang::DeclContext *dc = rd.getDeclContext(); dc;
-           dc = dc->getParent())
-      {
-        const auto *fn = llvm::dyn_cast<clang::FunctionDecl>(dc);
-        if (!fn)
-          continue;
-        const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(fn);
-        if (
-          fn->getTemplateSpecializationArgs() ||
-          (method && llvm::isa<clang::ClassTemplateSpecializationDecl>(
-                       method->getParent())))
-        {
-          qualifier = fn;
-          break;
-        }
-      }
-
-      if (qualifier)
+      if (const auto *qualifier = specialised_context(rd))
       {
         std::string parent_name, parent_id;
         get_decl_name(*qualifier, parent_name, parent_id);
@@ -6292,6 +6290,13 @@ void clang_c_convertert::get_decl_name(
       const clang::VarDecl &vd = static_cast<const clang::VarDecl &>(nd);
       name = "__anon_var_at_" + get_decl_location_name(vd);
       id = getFullyQualifiedName(vd.getType(), *ASTContext);
+      // The type prints alike in every instantiation of a function template.
+      if (const auto *context = specialised_context(vd))
+      {
+        std::string context_name, context_id;
+        get_decl_name(*context, context_name, context_id);
+        id += "_" + context_id;
+      }
       return;
     }
     break;
