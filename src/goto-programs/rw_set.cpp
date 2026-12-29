@@ -21,7 +21,9 @@ static bool is_untracked_global(const irep_idt &name)
     "this",
     "__ESBMC_atexit_count",
     "__ESBMC_atexit_registered",
-    "__ESBMC_stdlib_atexit_key"};
+    "__ESBMC_stdlib_atexit_key",
+    "indexOfThread",
+    "indexOfBlock"};
   return names.count(name.as_string()) != 0;
 }
 
@@ -138,7 +140,6 @@ void rw_sett::access_byte(
     guard.add(condition);
 
   guarded = true;
-  key_suffix = "#" + std::to_string(entries.size());
   read_write_rec(
     dereference2tc(byte, base),
     r,
@@ -147,7 +148,6 @@ void rw_sett::access_byte(
     guard,
     dereference2tc(byte, add2tc(byte_ptr, base, index)));
   guarded = false;
-  key_suffix.clear();
 }
 
 // Symex runs these functions as intrinsics, so no instruction shows the memory
@@ -397,6 +397,50 @@ replace_subexpr(const expr2tc &e, const expr2tc &from, const expr2tc &to)
   return copy;
 }
 
+bool rw_sett::may_change_unreported(const expr2tc &expr) const
+{
+  if (is_nil_expr(expr))
+    return false;
+
+  expr2tc selector;
+  if (is_index2t(expr))
+    selector = to_index2t(expr).index;
+  else if (is_dereference2t(expr))
+    selector = to_dereference2t(expr).value;
+  if (!is_nil_expr(selector))
+  {
+    rw_sett probe(ns, target, shared_locals);
+    probe.read_rec(selector);
+    if (!probe.entries.empty())
+      return true;
+  }
+
+  if (accesses_atomic_object(expr, ns))
+    return true;
+
+  bool result = false;
+  expr->foreach_operand(
+    [&](const expr2tc &op) { result = result || may_change_unreported(op); });
+  return result;
+}
+
+rw_sett::entryt &rw_sett::find_or_add_entry(
+  const irep_idt &object,
+  const expr2tc &access,
+  const guard2tc &guard)
+{
+  const auto range = entries.equal_range(object);
+  for (auto it = range.first; it != range.second; ++it)
+    if (it->second.original_expr == access && it->second.guard == guard)
+      return it->second;
+
+  entryt entry;
+  entry.object = object;
+  entry.original_expr = access;
+  entry.guard = guard;
+  return entries.emplace(object, entry)->second;
+}
+
 void rw_sett::read_write_rec(
   const expr2tc &expr,
   bool r,
@@ -408,6 +452,8 @@ void rw_sett::read_write_rec(
 {
   if (is_nil_expr(expr))
     return;
+
+  const expr2tc &access = is_nil_expr(original_expr) ? expr : original_expr;
 
   if (is_symbol2t(expr))
   {
@@ -443,61 +489,47 @@ void rw_sett::read_write_rec(
     if (is_untracked_global(symbol->name))
       return; // ignore for now
 
-    // Improvements for CUDA features
-    if (symbol->name == "indexOfThread" || symbol->name == "indexOfBlock")
-    {
-      return; // ignore for now
-    }
-
     // The accessed object is original_expr when this symbol only names its
     // base, e.g. `A[i]` with `_Atomic int *A` (#4431) or `s.f`. An _Atomic
     // variable is never accessed non-atomically, so it needs no race flag. An
     // atomic member or element shares bytes with plain accesses to its
     // container, so it keeps its flag and only skips its own assertion.
-    const expr2tc &access = is_nil_expr(original_expr) ? expr : original_expr;
     const bool atomic = accesses_atomic_object(access, ns);
     if (atomic && is_nil_expr(original_expr))
       return;
 
     irep_idt object = id2string(symbol_expr.thename) + suffix;
 
-    entryt &entry = entries[id2string(object) + key_suffix];
-    entry.object = object;
+    entryt &entry = find_or_add_entry(object, access, guard);
     entry.r = entry.r || r;
     entry.w = entry.w || w;
     entry.deref = dereferenced;
     entry.atomic = atomic;
     entry.guarded = guarded;
-    entry.guard = guard;
-    entry.original_expr = access;
   }
   else if (is_member2t(expr))
   {
     const member2t &member = to_member2t(expr);
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
-
     read_write_rec(
       member.source_value,
       r,
       w,
       "." + id2string(member.member) + suffix,
       guard,
-      tmp,
+      access,
       dereferenced);
   }
   else if (is_index2t(expr))
   {
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
     read_write_rec(
-      to_index2t(expr).source_value, r, w, suffix, guard, tmp, dereferenced);
+      to_index2t(expr).source_value, r, w, suffix, guard, access, dereferenced);
   }
   else if (is_dereference2t(expr))
   {
-    expr2tc tmp = is_nil_expr(original_expr) ? expr : original_expr;
     const expr2tc &ptr = to_dereference2t(expr).value;
-    read_write_rec(ptr, r, w, suffix, guard, tmp, true);
+    read_write_rec(ptr, r, w, suffix, guard, access, true);
     read_write_rec(
-      addressed_object(ptr), r, w, suffix, guard, tmp, dereferenced);
+      addressed_object(ptr), r, w, suffix, guard, access, dereferenced);
   }
   else if (is_address_of2t(expr))
   {
@@ -547,6 +579,18 @@ void rw_sett::read_write_rec(
       false_guard,
       replace_subexpr(original_expr, expr, if_expr.false_value),
       dereferenced);
+  }
+  else if (is_and2t(expr) || is_or2t(expr))
+  {
+    // The right operand is evaluated only when the left one does not decide
+    // the result (C11 6.5.13p4, 6.5.14p4).
+    const expr2tc &lhs = *expr->get_sub_expr(0);
+    const expr2tc &rhs = *expr->get_sub_expr(1);
+    read_write_rec(lhs, r, w, suffix, guard, original_expr, dereferenced);
+
+    guard2tc rhs_guard(guard);
+    rhs_guard.add(is_and2t(expr) ? lhs : not2tc(lhs));
+    read_write_rec(rhs, r, w, suffix, rhs_guard, original_expr, dereferenced);
   }
   else if (is_typecast2t(expr) || is_nearbyint2t(expr))
   {
