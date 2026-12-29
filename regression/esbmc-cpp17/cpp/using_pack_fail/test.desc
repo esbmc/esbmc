@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+^  assertion std::visit\(f, v\) == 0$
+^VERIFICATION FAILED$
