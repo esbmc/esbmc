@@ -933,12 +933,10 @@ expr2tc dereferencet::unresolved_value(
 
 expr2tc dereferencet::make_failed_symbol(const type2tc &out_type)
 {
-  type2tc the_type = out_type;
-
   symbolt symbol;
   symbol.id = "symex::invalid_object" + i2string(invalid_counter++);
   symbol.name = "invalid_object";
-  set_symbol_type(symbol, the_type);
+  set_symbol_type(symbol, out_type);
 
   // make it a lvalue, so we can assign to it
   symbol.lvalue = true;
@@ -949,16 +947,7 @@ expr2tc dereferencet::make_failed_symbol(const type2tc &out_type)
   new_context.move(symbol, s);
   assert(s != nullptr);
 
-  // Due to migration hiccups, migration must occur after the symbol
-  // appears in the symbol table.
-  namespacet new_ns(new_context);
-  const namespacet *old_ns = std::exchange(migrate_namespace_lookup, &new_ns);
-
-  expr2tc value;
-  migrate_expr(symbol_expr(*s), value);
-  migrate_namespace_lookup = old_ns;
-
-  return value;
+  return symbol_expr2tc(*s);
 }
 
 static bool is_vla(const array_type2t &arr)
