@@ -7,8 +7,11 @@
 #endif
 #include <ctype.h>
 #include <stddef.h>
+#include <string.h>
 
 #undef tolower
+#undef bcopy
+#undef bzero
 
 /* Each of these scans on the unsigned counterpart: right-shifting a negative
  * signed value is implementation-defined (C11 6.5.7p5), and the conversion is
@@ -84,6 +87,42 @@ int strcasecmp(const char *s1, const char *s2)
 {
 __ESBMC_HIDE:;
   return strncasecmp(s1, s2, (size_t)-1);
+}
+
+void bcopy(const void *src, void *dst, size_t n)
+{
+__ESBMC_HIDE:;
+  memmove(dst, src, n);
+}
+
+void bzero(void *s, size_t n)
+{
+__ESBMC_HIDE:;
+  memset(s, 0, n);
+}
+
+void explicit_bzero(void *s, size_t n)
+{
+__ESBMC_HIDE:;
+  memset(s, 0, n);
+}
+
+int bcmp(const void *s1, const void *s2, size_t n)
+{
+__ESBMC_HIDE:;
+  return memcmp(s1, s2, n);
+}
+
+char *index(const char *s, int c)
+{
+__ESBMC_HIDE:;
+  return strchr(s, c);
+}
+
+char *rindex(const char *s, int c)
+{
+__ESBMC_HIDE:;
+  return strrchr(s, c);
 }
 
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
