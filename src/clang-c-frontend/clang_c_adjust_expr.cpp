@@ -1160,9 +1160,21 @@ void clang_c_adjust::adjust_float_arith(exprt &expr)
 
 void clang_c_adjust::adjust_address_of(exprt &expr)
 {
+  const bool is_function = expr.op0().type().is_code();
   adjust_operands(expr);
 
   exprt &op = expr.op0();
+
+  // Adjusting a function, be it `f`, `*p` or `c ? f : g`, has already made it a
+  // pointer to the function, which is its address (C17 6.3.2.1p4).
+  if (is_function && op.type().is_pointer())
+  {
+    exprt tmp;
+    tmp.swap(op);
+    tmp.implicit(false);
+    expr.swap(tmp);
+    return;
+  }
 
   // &(cond ? a : b) is (cond ? &a : &b). In C++ a conditional whose arms are
   // lvalues of the same type is itself an lvalue ([expr.cond]), so its address
@@ -1214,21 +1226,6 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
     exprt referent = dereference_exprt(op, op.type());
     referent.location() = op.location();
     op.swap(referent);
-  }
-
-  // special case: address of function designator
-  // ANSI-C 99 section 6.3.2.1 paragraph 4
-
-  if (
-    op.is_address_of() && op.implicit() && op.operands().size() == 1 &&
-    op.op0().id() == "symbol" && op.op0().type().is_code())
-  {
-    // make the implicit address_of an explicit address_of
-    exprt tmp;
-    tmp.swap(op);
-    tmp.implicit(false);
-    expr.swap(tmp);
-    return;
   }
 
   expr.type() = typet("pointer");
@@ -2311,6 +2308,10 @@ void clang_c_adjust::adjust_if(exprt &expr)
 {
   // Check all operands
   adjust_operands(expr);
+
+  // In C++, `c ? f : g` is a function too, and the arms are now pointers.
+  if (expr.type().is_code())
+    expr.type() = expr.op1().type();
 
   // If the condition is not of boolean type, it must be casted
   gen_typecast(ns, expr.op0(), bool_type());

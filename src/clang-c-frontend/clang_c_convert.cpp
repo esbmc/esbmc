@@ -4868,20 +4868,6 @@ bool clang_c_convertert::get_base_to_derived_member_pointer(
   return false;
 }
 
-// In C++, `c ? f : g` is a function and decays as a whole. The adjuster only
-// turns a function's own symbol into a pointer, so convert each arm.
-static void decay_conditional_function(exprt &expr)
-{
-  if (expr.id() != "if" || !expr.type().is_code())
-    return;
-  for (exprt *arm : {&expr.op1(), &expr.op2()})
-    if (arm->id() == "if")
-      decay_conditional_function(*arm);
-    else
-      *arm = address_of_exprt(*arm);
-  expr.type() = expr.op1().type();
-}
-
 bool clang_c_convertert::get_cast_expr(
   const clang::CastExpr &cast,
   exprt &new_expr)
@@ -4936,11 +4922,8 @@ bool clang_c_convertert::get_cast_expr(
     break;
   }
 
-  case clang::CK_FunctionToPointerDecay:
-    decay_conditional_function(expr);
-    break;
-
   case clang::CK_ArrayToPointerDecay:
+  case clang::CK_FunctionToPointerDecay:
   case clang::CK_BuiltinFnToFnPtr:
     break;
 
