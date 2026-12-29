@@ -76,7 +76,8 @@
     long long rquot = llrint_func(x / y);                                      \
     fesetround(old_rm);                                                        \
                                                                                \
-    *quo = (int)rquot;                                                         \
+    int q = (int)((rquot < 0 ? -rquot : rquot) & 0x7fffffff);                  \
+    *quo = rquot < 0 ? -q : q;                                                 \
     return remainder_func(x, y);                                               \
   }                                                                            \
                                                                                \

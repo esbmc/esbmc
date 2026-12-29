@@ -8,101 +8,78 @@
 #include <util/config/options.h>
 
 /** @file dereference.h
- *  The dereferencing code's purpose is to take a symbol with pointer type that
- *  is being dereferenced, and translate it to an expression representing the
- *  values it read or wrote to/from. Note that dereferences can be
- *  'dereference2t' expressions, or indexes that have a base with pointer type.
+ *  Translates a dereference of a pointer into an expression for the value it
+ *  reads or writes. A dereference is either a 'dereference2t' or an index whose
+ *  base has pointer type.
  *
- *  The inputs to this process are an expression that contains a dereference
- *  that is to be translated, and a value_sett object that contains the set of
- *  references that pointers may point at.
+ *  The inputs are an expression containing the dereference and, through
+ *  dereference_callbackt, the set of objects the pointer may point at.
  *
- *  The output is an expression referring that nondeterministically evaluates
- *  to the piece of data that the dereference points at. This (usually) takes
- *  the shape of a large chain of 'if' expressions, with appropriate guards to
- *  switch between which data object the pointer points at, according to the
- *  model that the SAT solver is building. If the pointer points at something
- *  unknown (or dereferencing fails), then it evalates to a 'failed symbol', a
- *  free variable that isn't used anywhere else.
+ *  The output is usually a chain of 'if' expressions whose guards select the
+ *  data object the pointer points at in the solver's model. If the pointer
+ *  points at something unknown, or dereferencing fails, it evaluates to a
+ *  'failed symbol': a free variable that isn't used anywhere else.
  *
- *  The dereferencing process also outputs a series of dereference assertions,
- *  the failure of which indicate that the dereference performed is invalid in
- *  some way, and that the data used  (almost certainly) ends up being a free
- *  variablea free variable. These are recorded by calling methods in the
- *  dereference_callbackt object. Assertions can be disabled with the
- *  --no-pointer-check and --no-align-check options, but code modelled then
- *  relies on undefined behavior.
+ *  The process also emits dereference assertions through dereference_callbackt.
+ *  Their failure means that the dereference is invalid in some way and that its
+ *  value is almost certainly a free variable. --no-pointer-check and
+ *  --no-align-check disable assertions, but code modelled that way relies on
+ *  undefined behavior.
  *
- *  There are four steps to the dereferencing process:
- *   1) Interpretation of the expression surrounding the dereference. The
- *      presence of tertiary operators, short-circuit logic and so forth can
- *      affect whether a dereference is performed, and thus whether assertions
- *      fire. Identifying index/member operations applied also helps to simplify
- *      the resulting dereference.
- *   2) Collect data objects that the dereferenced pointer points at, the offset
- *      an alignment they're accessed with, and have references to each built
- *      (part 3). Each built reference comes with a guard that is true when the
- *      pointer variable points at that data object, which are used to combine
- *      all referred to objects into one object (as a gigantic 'if' chain).
- *   3) Reference building -- this is where all the dirty work is. Given a data
- *      object, and a (possibly nondeterminstic) offset, this code must create
- *      an expression that evaluates to the value in the data object, at the
- *      given offset, with the desired type of this dereference.
- *   4) Assertions: We encode assertion that the offset being accessed lies
- *      withing the data object being referred to, but also that the access has
- *      the correct alignment, and doesn't access padding bytes.
+ *  There are four steps:
+ *   1) Interpret the expression surrounding the dereference. Ternary operators
+ *      and short-circuit logic decide whether the dereference is performed, and
+ *      thus whether its assertions can fire. Identifying the index/member
+ *      operations applied to it also simplifies the result.
+ *   2) Collect the data objects the pointer may point at, with the offset and
+ *      alignment of the access, and build a reference to each (step 3). Each
+ *      reference has a guard that is true when the pointer points at that
+ *      object; the guards combine the references into one 'if' chain.
+ *   3) Reference building, which is most of the code. Given a data object and a
+ *      possibly nondeterministic offset, create an expression of the desired
+ *      type for the value at that offset.
+ *   4) Assert that the access lies within the data object, has the correct
+ *      alignment, and doesn't access padding bytes.
  *
- *  A particular point of interest is the byte layout of the data objects we're
- *  dealing with. The underlying SMT objects mean nothing during byte
- *  addressing, only the code in 'type_byte_size' is relevant: struct layout
- *  follows the target ABI (including packed structs). Accesses that cross
- *  field boundaries or are misaligned are handled by byte-stitching, plus
- *  alignment assertions where applicable.
+ *  The byte layout of data objects comes only from 'type_byte_size', not from
+ *  the underlying SMT objects: struct layout follows the target ABI, including
+ *  packed structs. Accesses that cross field boundaries or are misaligned are
+ *  handled by byte-stitching, plus alignment assertions where applicable.
  *
- *  The value set tracking code also maintains a 'minimum alignment' piece of
- *  data when the offset is nondeterministic, guarenteeing that the offset used
- *  will be aligned to at least that many bytes. This allows for reducing the
- *  number of behaviors we have to support when dereferencing, particularly
- *  useful when accessing array elements.
+ *  When the offset is nondeterministic, the value set also tracks a minimum
+ *  alignment that the offset is guaranteed to have. This reduces the number of
+ *  cases to support, particularly when accessing array elements.
  *
- *  The majority of code is in the reference building stuff. It would be aimless
- *  to document all it's ecentricities, but here are a few guidelines:
- *   * There are two different flavours of offsets, the offset of the pointer
- *     being dereferenced, and the offset caused by the expression that's
- *     dereferencing it.
+ *  Some guidelines for the reference building code:
+ *   * There are two kinds of offset: that of the pointer being dereferenced,
+ *     and that added by the expression dereferencing it.
  *   * Member/index chains applied on top of a dereference (e.g.
  *     "foo->bar[baz]", which dereferences foo then applies a member and an
  *     index expr) are folded into a single bit offset (the "lexical
  *     offset"), so the scalar can be extracted directly instead of having
  *     to compute a reference to an intermediate struct or array.
- *   * In that vein, building a reference to a struct only happens as a last
- *     resort, and is vigorously asserted against. An exception to this rule
- *     is when the underlying object is a byte array: we have to support this
- *     so that one can malloc memory for structure objects.
- *   * Sometimes in the worst case scenario, we're unable to access a data
- *     object in any sane way (like an int access to a short array), and end up
- *     needing to reconstruct the desired type from the byte representation.
- *     This tends to get referred to as 'stitching it together from bytes'.
+ *   * Likewise, a reference to a struct is only built as a last resort, and is
+ *     vigorously asserted against. The exception is an underlying byte array,
+ *     which must be supported so that one can malloc memory for structures.
+ *   * In the worst case (like an int access to a short array) the desired type
+ *     is reconstructed from the object's byte representation, referred to as
+ *     'stitching it together from bytes'.
  */
 
-/** Class providing interface to value set tracking code.
- *  This class allows dereference code to get more data out of the environment
- *  in which it is dereferencing, fetching the set of values that a pointer
- *  points at, and also encoding any assertions that occur regarding the
- * validity of the dereference.
+/** The dereference code's interface to its environment: supplies the objects a
+ *  pointer may point at, and records assertions on the validity of the
+ *  dereference.
  */
 class dereference_callbackt
 {
 public:
   virtual ~dereference_callbackt() = default;
 
-  /** Encode a dereference failure assertion. If a dereference does, or can
-   *  trigger undefined or illegal behavior, then this method is called to
-   *  record it so that it can be asserted against.
+  /** Record an assertion for a dereference that does, or can, trigger undefined
+   *  or illegal behavior.
    *  @param property Classification of the assertion being violated.
    *  @param msg Description of the reason for this assertion.
-   *  @param guard Guard for this assertion -- evaluates to true whe this
-   *         assertion has been violated.
+   *  @param guard Evaluates to true when this assertion has been violated.
    *  @param pointer The dereferenced pointer as the program states it, before
    *         any dereference in it is resolved; nil if there is none.
    */
@@ -126,18 +103,17 @@ public:
   virtual void
   points_to(const expr2tc &expr, value_setst::valuest &value_set) = 0;
 
-  /** Rename the given expression into the callback's current execution
-   *  context. The default implementation is a no-op; the symbolic-execution
-   *  override substitutes the SSA names and recorded constants symex
-   *  currently holds. Called on the index operands of dereference chains once
-   *  their inner dereferences are resolved, so an index whose value symex
-   *  knows folds to a constant and the access stays on the constant-offset
-   *  path (see dereference_expr_nonscalar, #7311). Indices mentioning a
-   *  symbol bound by an enclosing quantifier are excluded, as is the whole
-   *  body of a quantifier whose binder names no symbol: the callback has no
-   *  quantifier context and would substitute the like-named program
-   *  variable's value.
-   *  @param expr An expression to be renamed
+  /** Rename \p expr into the callback's current execution context. The
+   *  symbolic-execution override substitutes the SSA names and recorded
+   *  constants symex currently holds; the default does nothing.
+   *
+   *  Called on the index operands of dereference chains once their inner
+   *  dereferences are resolved, so that an index whose value symex knows folds
+   *  to a constant and the access stays on the constant-offset path (see
+   *  dereference_expr_nonscalar, #7311). Indices mentioning a symbol bound by
+   *  an enclosing quantifier are excluded, as is the whole body of a quantifier
+   *  whose binder names no symbol: the callback has no quantifier context and
+   *  would substitute the like-named program variable's value.
    */
   virtual void rename(expr2tc &expr [[maybe_unused]])
   {
@@ -187,32 +163,23 @@ public:
   {
   }
 
-  /** Determine whether variable is "alive".
-   *  For function-local variable symbols, determine whether or not a pointer
-   *  to the corresponding l1 storage is considered live: if the
-   *  corresponding activation record has been left, then it isn't.
-   *  @param sym Symbol to check validity of.
-   *  @return True if variable is alive
-   *  */
+  /** Whether the l1 storage of variable \p sym is alive. That of a function
+   *  local is not once its activation record has been left. */
   virtual bool is_live_variable(const expr2tc &sym) = 0;
 
-  /** Determine whether a live variable whose type says `#immutable_binding` is
-   *  still immutable here. If the type names a symbol in `#immutable_while`,
-   *  the variable is immutable only while that symbol is live in its frame.
-   *  @param sym Symbol of the variable.
-   *  @return True if writing the variable through a pointer is an error
-   *  */
+  /** Whether writing live variable \p sym, whose type says
+   *  `#immutable_binding`, through a pointer is still an error here. If the
+   *  type names a symbol in `#immutable_while`, it is only while that symbol is
+   *  live in its frame. */
   virtual bool is_immutable_now(const expr2tc &sym [[maybe_unused]])
   {
     return true;
   }
 };
 
-/** Class containing expression dereference logic.
- *  This class doesn't actually store any state, in that all the side-effects
- *  of what it does are either returned to the caller, or passed through the
- *  dereference_callbackt object's virtual methods. Members of this class only
- *  exist to provide context to the dereference being performed.
+/** The expression dereference logic. Its results are returned to the caller or
+ *  passed to the dereference_callbackt object. Apart from the failed-symbol
+ *  counter, its members only provide context to the dereference in progress.
  */
 class dereferencet
 {
@@ -221,9 +188,8 @@ public:
    *  @param _ns Namespace to make type lookups against
    *  @param _new_context Context to store new (failed) symbols in.
    *  @param _options Options to behave under (i.e., disable ptr checks etc).
-   *  @param _dereference_callback Callback object to invoke when we need
-   *         external information or otherwise need to interacte with the
-   *         context.
+   *  @param _dereference_callback Interface to the environment, see
+   *         dereference_callbackt.
    */
   dereferencet(
     const namespacet &_ns,
@@ -253,21 +219,18 @@ public:
       INTERNAL, /// Calling code only wants the internal value-set data.
     } op : 2;
 
-    /**
-     * Whether the access is performed in a non-standard, known-unaligned way
-     * as for, e.g., structures annotated with `__attribute__((packed))`.
-     */
+    /** Whether the access is known to be unaligned, as for structures annotated
+     *  with `__attribute__((packed))`. */
     unsigned unaligned : 1;
 
     /** A write the program does not make: a contract's havoc of a target it
      *  may assign, which can be a const object the code never writes. */
     unsigned havoc : 1;
 
-    /* Intentionally provide no comparison operators in order to avoid counter-
-     * intuitive results when comparing, e.g., an unaligned mode with one of
-     * the (!unaligned) dereferencet::(READ|WRITE|FREE|INTERNAL) constants.
-     *
-     * For that the below predicates exist. */
+    /* Intentionally no comparison operators: comparing, e.g., an unaligned mode
+     * with one of the (!unaligned) dereferencet::(READ|WRITE|FREE|INTERNAL)
+     * constants would give counter-intuitive results. Use the predicates
+     * below. */
 
     friend bool is_read(const modet &m)
     {
@@ -296,18 +259,12 @@ public:
   static const constexpr modet INTERNAL = {modet::INTERNAL, false, false};
   static const constexpr modet HAVOC = {modet::WRITE, false, true};
 
-  /** Take an expression and dereference it.
-   *  This will descend through the whole of the expression given, and
-   *  dereference any dereferences contained within it. The given expr will
-   *  be modified in place. It also doesn't necessarily have to contain a
-   *  dereference at all (in which case nothing will happen), or start at a
-   *  relevant part of the expression, as this method will recurse through the
-   *  whole thing.
+  /** Resolve, in place, every dereference contained anywhere in \p expr. Does
+   *  nothing if there is none.
    *  @param expr The expression to be dereferenced.
    *  @param guard Guard to be added to any dereference failure assertions
    *         generated.
-   *  @param The way in which this dereference is being accessed. Only affects
-   *         the assertions that are generated.
+   *  @param mode The manner in which the result is accessed.
    */
   virtual void dereference_expr(expr2tc &expr, guard2tc &guard, modet mode);
 
@@ -318,10 +275,7 @@ public:
     modet mode,
     const expr2tc &extra_offset);
 
-  /** Does the given expression have a dereference in it somewhere?
-   *  @param expr The expression to check for existence of a dereference.
-   *  @return True when the given expression does have a dereference.
-   */
+  /** Whether \p expr contains a dereference. */
   static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
@@ -338,26 +292,22 @@ private:
   const optionst &options;
   /** The callback object to funnel all interactions with the context through.*/
   dereference_callbackt &dereference_callback;
-  /** The number of failed symbols that we've generated (they're numbered
-   *  individually. thread_local so parallel symex threads
-   *  (--k-induction-parallel) don't race when minting unique
-   *  `symex::invalid_objectN` names. */
+  /** The number of failed symbols generated, which makes their
+   *  `symex::invalid_objectN` names unique. thread_local so parallel symex
+   *  threads (--k-induction-parallel) don't race on it. */
   static thread_local unsigned invalid_counter;
-  /** Whether or not we're operating in a big endian environment. Value for this
-   *  is taken from config.ansi_c.endianness. */
+  /** Whether the target is big endian, from config.ansi_c.endianess. */
   bool is_big_endian;
-  /** List of internal state items -- these contain all the data of interest
-   *  to build_reference_to, but in INTERNAL mode we skip the construction
-   *  of a reference, and instead return the data to the caller via the
-   *  callback. */
+  /** The data build_reference_to would use, collected in INTERNAL mode instead
+   *  of building references, and returned to the caller via the callback. */
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
   /** The pointer being dereferenced, as dereference_failure() reports it. */
   expr2tc source_pointer;
 
-  /** Interpret an expression that modifies the guard. i.e., an 'if' or a
-   *  piece of logic that can be short-circuited.
+  /** Resolve dereferences in an expression that affects the guard: an 'if', or
+   *  logic that can be short-circuited.
    *  @param expr The expression that we're looking for dereferences in.
    *  @param guard The guard for evaluating this expression.
    *  @param mode The manner in which the result of this deref is accessed.
@@ -365,42 +315,34 @@ private:
   virtual void
   dereference_guard_expr(expr2tc &expr, guard2tc &guard, modet mode);
 
-  /** Interpret an address-of expression. There's the potential that it's just
-   *  taking the address of a dereference, which just evaluates to some pointer
-   *  arithemtic, and thus can be handled without actually dereferencing.
+  /** Resolve dereferences in an address-of expression. The address of a
+   *  dereference is usually just pointer arithmetic, which needs no actual
+   *  dereference.
    *  @param expr Address-of expression we're attempting to handle.
    *  @param guard Guard of this expression being evaluated.
-   *  @param mode The manner iin which the result of this deref is accessed.
+   *  @param mode The manner in which the result of this deref is accessed.
    */
   virtual void
   dereference_addrof_expr(expr2tc &expr, guard2tc &guard, modet mode);
   bool address_in_one_object(expr2tc &expr, const expr2tc &base);
   bool resolve_ptr_mem_steps(expr2tc &expr, guard2tc &guard, modet mode);
 
-  /** Interpret an expression that accesses a nonscalar type. This means that
-   *  it's an index or member (or some other glue expr) on top of a dereference
-   *  that evaluates to an array or struct. This code tracks all of these
-   *  index/member expressions, and supplies it to other dereference code, so
-   *  that we can directly build a reference to the field this expr wants by
-   *  the offset selected by the `base` expression. This means that we don't
-   *  have to build any intermediate struct or array references, which is
-   *  beneficial.
+  /** Resolve an index/member chain on top of a dereference that evaluates to an
+   *  array or struct. The offset selected by the whole chain, \p base, is
+   *  passed to the dereference, which then builds a reference to the wanted
+   *  field directly, with no intermediate struct or array references.
    *
-   *  Note that `expr` is modified in order to remove dereferences such as for
-   *  `array[*ptr]`. On success the result of the member/index chain `base` with
-   *  a dereference at the end is returned. Otherwise the empty expr2tc() is
-   *  returned to indicate that there was no dereference at the end of the
-   *  index/member chain.
-   *
-   *  A dereference at the end of the chain may be performed with
-   *  `mode.unaligned` set even if `mode` as passed to this function does not
-   *  have it. This happens in case `expr` refers to a member of a packed
-   *  structure.
+   *  \p expr is modified to remove dereferences inside it, such as in
+   *  `array[*ptr]`. The dereference may be performed with `mode.unaligned` set
+   *  even if \p mode does not have it, when \p expr refers to a member of a
+   *  packed structure.
    *
    *  @param expr The expression that we're resolving dereferences in.
    *  @param guard Guard of this expression being evaluated.
    *  @param mode The manner in which the result of this deref is accessed.
    *  @param base The expression matching the initial `expr` in this recursion.
+   *  @return The result of the chain \p base, or nil if there is no
+   *          dereference at the end of the chain.
    */
   virtual expr2tc dereference_expr_nonscalar(
     expr2tc &expr,
@@ -416,20 +358,13 @@ private:
   expr2tc
   resolve_nonscalar_if(const expr2tc &expr, guard2tc &guard, modet mode);
 
-  /** Check whether the given pointer expression satisfies the alignment
-   *  requirements for accessing a value of the specified type. This uses the
-   *  type's size to determine the required alignment (in bits) and verifies
-   *  that the pointer offset is an integer multiple of that alignment. If the
-   *  pointer is misaligned, an alignment violation is recorded.
-   *  @param mode The dereference mode (read or write) to determine whether
-   *         alignment checks should be applied.
-   *  @param type The type of the value being accessed; used to determine the
+  /** Record an alignment violation if a pointer is not aligned for accessing a
+   *  value of the given type.
+   *  @param mode Only aligned reads and writes are checked.
+   *  @param type The type of the value being accessed, which determines the
    *         required alignment.
-   *  @param deref_expr The pointer expression to be checked, which may be a
-   *         constant or symbolic pointer.
-   *  @param guard A guard expression representing the execution conditions
-   *         under which the dereference occurs; violations are only triggered
-   *         when the guard holds.
+   *  @param deref_expr The pointer to be checked.
+   *  @param guard The conditions under which the dereference occurs.
    *  @param what The points-to target being dereferenced.
    *  @param weak_target Whether the pointer may point into an object whose
    *         base is less aligned than the access; see has_weak_target().
@@ -448,37 +383,22 @@ private:
     const value_setst::valuest &points_to_set,
     const type2tc &type) const;
 
-  /** Construct an expression representing the pointer's offset, in bits, from
-   *  the base of the containing object. This is used for alignment checking
-   *  and uses the existing `pointer_offset2tc` mechanism to
-   *  extract the byte offset and then converts it to bits.
-   *  @param deref_expr The pointer expression from which to extract the offset;
-   *         may be a constant integer, a typecast of a constant integer, or a
-   *         symbolic pointer.
-   *  @return An expression of integer type representing the pointer offset in
-   *          bits, suitable for use in alignment checks.
-   */
+  /** The offset of pointer \p deref_expr, in bits, from the base of the object
+   *  it points into. Used for alignment checks. */
   expr2tc create_pointer_offset_bits(const expr2tc &deref_expr);
 
-  /** Check whether an (aggregate) type is compatible with the desired
-   *  dereference type. This looks at various things, such as whether the given
-   *  struct is a subclass of the desired type, and inserts typecasts as
-   *  appropriate.
-   *  @param object An object with an aggregate type, that we're checking to
-   *         see whether it's compatible with the desired type.
-   *  @param dereference_type The desired type.
-   *  @return True if the types are compatible, possibly after typecast applied.
+  /** Check whether \p object, of an aggregate type, can be accessed as \p
+   *  dereference_type, e.g. because its struct is a subclass of the desired
+   *  one. May wrap \p object in a typecast.
+   *  @return True if the types are compatible, possibly after the typecast.
    */
   bool dereference_type_compare(
     expr2tc &object,
     const type2tc &dereference_type) const;
 
-  /** Create a new, free, symbol of the given type. This happens when we've
-   *  failed to dereference for some reason, but we still need to build a valid
-   *  SMT formula so that the relevant assertion failure can be reached.
-   *  @param out_type The type of the failed symbol to create.
-   *  @return The new, free variable.
-   */
+  /** Create a new free symbol of type \p out_type, for a dereference that
+   *  failed: a valid SMT formula is still needed for the relevant assertion
+   *  failure to be reached. */
   expr2tc make_failed_symbol(const type2tc &out_type);
 
   /** The free value of an access through \p src that resolves to no known
@@ -490,31 +410,25 @@ private:
     const type2tc &type,
     modet mode);
 
-  /** Try to build a reference to a data object. When we have a data object that
-   *  a pointer (might) point at and need an expression to access it, this
-   *  performs the require juggling. Some very strange approaches may come out
-   *  of this (such as stitching together the result from bytes). It may also
-   *  just completely fail and return a nil expression.
-   *  Almost all of the time, the base data object and the offset into it from
-   *  the dereferenced variable are stored in the 'what' parameter, as an
-   *  object_descriptor2t.
-   *  @param what The data object we're accessing. Possibly an unknown2t or
-   *         invalid2t, but more frequently an object_descriptor2t. As this
-   *         comes directly from the value set code, the base object might have
-   *         some gratuitous index and member expressions on top of it.
+  /** Try to build a reference to a data object that a pointer may point at,
+   *  possibly by stitching the result together from bytes.
+   *  @param what The value-set entry: usually an object_descriptor2t holding
+   *         the data object and the pointer's offset into it, otherwise an
+   *         unknown2t or invalid2t. The object may have gratuitous index and
+   *         member expressions on top of it.
    *  @param mode The manner in which the reference is going to be accessed.
    *  @param deref_expr The expression that is being dereferenced (i.e., the
    *         pointer variable or similar).
    *  @param type The desired outcome type from this dereference.
-   *  @param guard The guard of this dereference occuring.
+   *  @param guard The guard of this dereference occurring.
    *  @param lexical_offset Offset introduced by lexical expressions, i.e.
    *         indexes and member operations applied to a dereferenced struct or
    *         union.
-   *  @param pointer_guard Output expression: this is set to be the guard
-   *         against the pointer variable being the same object as the referred
-   *         to type.
-   *  @return If successful, an expression that refers to the object in 'what'.
-   *          Otherwise, a nil expression.
+   *  @param weak_target See has_weak_target().
+   *  @param pointer_guard Output: true when the pointer points into the object
+   *         in \p what.
+   *  @return An expression that refers to the object in \p what, or nil if none
+   *          could be built.
    */
   expr2tc build_reference_to(
     const expr2tc &what,
