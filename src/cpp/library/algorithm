@@ -851,11 +851,17 @@ OutIt reverse_copy(BidIt *first, BidIt *last, OutIt dest)
   return dest;
 }
 
+// [alg.rotate]: returns where the element that was first has moved to.
 template <class FwdIt>
-void rotate(FwdIt first, FwdIt middle, FwdIt last)
+FwdIt rotate(FwdIt first, FwdIt middle, FwdIt last)
 {
+  if (first == middle)
+    return last;
+  FwdIt moved = first;
+  for (FwdIt it = middle; it != last; ++it)
+    ++moved;
   FwdIt next = middle;
-  while (first != next)
+  while (next != last && first != next)
   {
     swap(*first++, *next++);
     if (next == last)
@@ -863,6 +869,7 @@ void rotate(FwdIt first, FwdIt middle, FwdIt last)
     else if (first == middle)
       middle = next;
   }
+  return moved;
 }
 
 template <class FwdIt, class OutIt>
