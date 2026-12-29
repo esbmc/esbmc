@@ -755,78 +755,26 @@ public:
   size_t find_last_not_of(char c, size_t pos = npos) const;
   basic_string<CharT, Traits, Alloc> &erase(size_t pos = 0, size_t n = npos);
   basic_string<CharT, Traits, Alloc> &erase(size_t pos, size_t n, char *tmp);
-  basic_string<CharT, Traits, Alloc> &erase(iterator it)
+  // [string.erase]: these return the iterator after what is erased, and an
+  // empty range may be at the end.
+  iterator erase(const_iterator it)
   {
-    __ESBMC_assert(it.pos >= 0, "The parameter must be greater than zero");
-    int pos = it.pos;
-    int n = 1;
-    int i, k, len = this->length();
-    __ESBMC_assert(pos < len, "overflow");
-    int lenOne = pos + 1;
-    char one[STRING_CAPACITY];
-    for (i = 0; i < pos; i++)
-    {
-      one[i] = this->str[i];
-    }
-    int lenTwo = (len - (pos + n)) + 1;
-    char two[STRING_CAPACITY];
-    for (k = 0, i = pos + n; i < len; i++, k++)
-    {
-      two[k] = this->str[i];
-    }
-    int totalLen = len - n;
-    this->_size = totalLen;
-    this->_erases++;
-    for (i = 0; i < lenOne - 1; i++)
-    {
-      this->str[i] = one[i];
-    }
-    for (k = 0; k < lenTwo - 1; k++, i++)
-    {
-      this->str[i] = two[k];
-    }
-    this->str[i] = '\0';
-    return *this;
+    size_t pos = it.pos;
+    __ESBMC_assert(
+      it.pos >= 0 && pos < this->length(), "erase of an invalid iterator");
+    this->erase(pos, 1);
+    return this->begin() + pos;
   }
 
-  basic_string<CharT, Traits, Alloc> &erase(iterator begin, iterator end)
+  iterator erase(const_iterator first, const_iterator last)
   {
+    size_t pos = first.pos;
     __ESBMC_assert(
-      begin.pos >= 0, "The first parameter must be greater than zero");
-    __ESBMC_assert(
-      end.pos >= 0, "The second parameter must be greater than zero");
-    int pos = begin.pos;
-    int i, k, len = this->length();
-    __ESBMC_assert(
-      end.pos <= len, "The second parameter must be less than zero");
-    /* [begin, end) -- end is not itself erased. */
-    int n = end.pos - begin.pos;
-    __ESBMC_assert(pos < len, "overflow");
-    int lenOne = pos + 1;
-    char one[STRING_CAPACITY];
-    for (i = 0; i < pos; i++)
-    {
-      one[i] = this->str[i];
-    }
-    int lenTwo = (len - (pos + n)) + 1;
-    char two[STRING_CAPACITY];
-    for (k = 0, i = pos + n; i < len; i++, k++)
-    {
-      two[k] = this->str[i];
-    }
-    int totalLen = len - n;
-    this->_size = totalLen;
-    this->_erases++;
-    for (i = 0; i < lenOne - 1; i++)
-    {
-      this->str[i] = one[i];
-    }
-    for (k = 0; k < lenTwo - 1; k++, i++)
-    {
-      this->str[i] = two[k];
-    }
-    this->str[i] = '\0';
-    return *this;
+      first.pos >= 0 && first.pos <= last.pos &&
+        (size_t)last.pos <= this->length(),
+      "erase of an invalid range");
+    this->erase(pos, last.pos - first.pos);
+    return this->begin() + pos;
   }
 
   basic_string<CharT, Traits, Alloc> &
