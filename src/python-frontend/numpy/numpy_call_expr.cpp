@@ -172,8 +172,12 @@ static void emit_numpy_overflow_assertion(
   python_converter &converter,
   const nlohmann::json &call,
   const symbol_id &function_id,
-  bool underflow)
+  bool underflow,
+  bool check)
 {
+  if (!check)
+    return;
+
   // V.3: build the always-fail overflow assert condition in IREP2.
   code_assertt overflow_assert(migrate_expr_back(gen_false_expr()));
   overflow_assert.location() = converter.get_location_from_decl(call);
@@ -15568,8 +15572,8 @@ void numpy_call_expr::report_integer_overflow(bool underflow, bool check)
     call_["end_lineno"].get<int>(),
     kind,
     function_id_.get_function());
-  if (check)
-    emit_numpy_overflow_assertion(converter_, call_, function_id_, underflow);
+  emit_numpy_overflow_assertion(
+    converter_, call_, function_id_, underflow, check);
 }
 
 // The type a scalar call with `dtype=` produces, recorded on the assigned
@@ -17543,9 +17547,8 @@ exprt numpy_call_expr::get()
             converter_.current_python_file,
             call_["end_lineno"].get<int>(),
             function_id_.get_function());
-          if (overflow_checks_enabled())
-            emit_numpy_overflow_assertion(
-              converter_, call_, function_id_, false);
+          emit_numpy_overflow_assertion(
+            converter_, call_, function_id_, false, overflow_checks_enabled());
         }
 
         if (!expr.value().empty())
