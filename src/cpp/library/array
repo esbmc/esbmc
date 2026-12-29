@@ -277,6 +277,35 @@ struct std::tuple_element<I, array<T, N>>
   typedef T type;
 };
 
+#  if __cplusplus >= 202002L
+// [array.creation]
+template <typename T, std::size_t _Np, std::size_t... I>
+constexpr array<remove_cv_t<T>, _Np>
+__to_array(T (&a)[_Np], index_sequence<I...>)
+{
+  return {{a[I]...}};
+}
+
+template <typename T, std::size_t _Np, std::size_t... I>
+constexpr array<remove_cv_t<T>, _Np>
+__to_array(T (&&a)[_Np], index_sequence<I...>)
+{
+  return {{std::move(a[I])...}};
+}
+
+template <typename T, std::size_t _Np>
+constexpr array<remove_cv_t<T>, _Np> to_array(T (&a)[_Np])
+{
+  return std::__to_array(a, make_index_sequence<_Np>{});
+}
+
+template <typename T, std::size_t _Np>
+constexpr array<remove_cv_t<T>, _Np> to_array(T (&&a)[_Np])
+{
+  return std::__to_array(std::move(a), make_index_sequence<_Np>{});
+}
+#  endif
+
 #endif
 
 } // namespace std
