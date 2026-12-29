@@ -902,7 +902,9 @@ __ESBMC_requires(__ESBMC_implies(n > 0, p != 0));
 ## CHERI-C
 
 When ESBMC is built with CHERI support and run with `--cheri hybrid` or
-`--cheri purecap`, a further set of capability accessors is declared:
+`--cheri purecap`, a further set of capability accessors is declared
+(`--cheri-uncompressed` models the full capability format instead of the
+compressed one):
 
 ```c
 __SIZE_TYPE__     __esbmc_cheri_length_get(void *__capability);

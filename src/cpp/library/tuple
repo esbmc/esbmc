@@ -11,11 +11,27 @@ namespace std
 template <typename... Types>
 class tuple;
 
+// Select the constructors that build a tuple's tail. Without a tag, a
+// one-element tail such as tuple<any> takes the whole argument as its element,
+// even when the argument is the rest of the source tuple (#14075).
+struct __tuple_from_elements
+{
+};
+struct __tuple_from_tuple
+{
+};
+
 template <>
 class tuple<>
 {
 public:
   tuple() = default;
+  constexpr tuple(__tuple_from_elements)
+  {
+  }
+  constexpr tuple(__tuple_from_tuple, const tuple<> &)
+  {
+  }
   void swap(tuple<> &)
   {
   }
@@ -52,7 +68,14 @@ public:
       (sizeof...(Tail) != 0 ||
        !std::is_same<std::remove_cvref_t<UHead>, tuple>::value)>>
   constexpr tuple(UHead &&h, UTail &&...t)
-    : head(std::forward<UHead>(h)), tail(std::forward<UTail>(t)...)
+    : head(std::forward<UHead>(h)),
+      tail(__tuple_from_elements{}, std::forward<UTail>(t)...)
+  {
+  }
+
+  template <typename UHead, typename... UTail>
+  constexpr tuple(__tuple_from_elements tag, UHead &&h, UTail &&...t)
+    : head(std::forward<UHead>(h)), tail(tag, std::forward<UTail>(t)...)
   {
   }
 
@@ -78,7 +101,13 @@ public:
          std::is_constructible<Head, const tuple<UHead> &>::value ||
          std::is_same<Head, UHead>::value))>>
   constexpr tuple(const tuple<UHead, UTail...> &other)
-    : head(other.head), tail(other.tail)
+    : head(other.head), tail(__tuple_from_tuple{}, other.tail)
+  {
+  }
+
+  template <typename UHead, typename... UTail>
+  constexpr tuple(__tuple_from_tuple tag, const tuple<UHead, UTail...> &other)
+    : head(other.head), tail(tag, other.tail)
   {
   }
 
@@ -203,6 +232,48 @@ get(const tuple<Types...> &&t) noexcept
     return get<I - 1>(std::move(t.tail));
 }
 
+#  if __cplusplus >= 201402L
+// The position of T in Types, which has to be there exactly once.
+template <class T, class... Types>
+constexpr std::size_t __tuple_index()
+{
+  constexpr bool same[] = {std::is_same<T, Types>::value...};
+  std::size_t index = sizeof...(Types);
+  for (std::size_t i = 0; i < sizeof...(Types); ++i)
+    if (same[i])
+    {
+      if (index != sizeof...(Types))
+        return sizeof...(Types);
+      index = i;
+    }
+  return index;
+}
+
+template <class T, class... Types>
+constexpr T &get(tuple<Types...> &t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(t);
+}
+
+template <class T, class... Types>
+constexpr const T &get(const tuple<Types...> &t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(t);
+}
+
+template <class T, class... Types>
+constexpr T &&get(tuple<Types...> &&t) noexcept
+{
+  return std::get<__tuple_index<T, Types...>()>(std::move(t));
+}
+#  endif
+
+template <typename... Types>
+void swap(tuple<Types...> &a, tuple<Types...> &b)
+{
+  a.swap(b);
+}
+
 // operator==
 template <typename... T1, typename... T2>
 constexpr bool operator==(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
@@ -261,6 +332,25 @@ constexpr bool operator>=(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
   return !(lhs < rhs);
 }
 
+#  if __cplusplus >= 202002L
+constexpr strong_ordering operator<=>(const tuple<> &, const tuple<> &)
+{
+  return strong_ordering::equal;
+}
+
+template <typename T1, typename... Ts1, typename T2, typename... Ts2>
+constexpr common_comparison_category_t<
+  __synth_three_way_result<T1, T2>,
+  __synth_three_way_result<Ts1, Ts2>...>
+operator<=>(const tuple<T1, Ts1...> &lhs, const tuple<T2, Ts2...> &rhs)
+{
+  auto c = std::__synth_three_way(std::get<0>(lhs), std::get<0>(rhs));
+  if (c != 0)
+    return c;
+  return lhs.tail <=> rhs.tail;
+}
+#  endif
+
 template <class T>
 struct unwrap_refwrapper
 {
@@ -294,6 +384,12 @@ constexpr tuple<Types &...> tie(Types &...args) noexcept
   return tuple<Types &...>(args...);
 }
 
+template <class... Types>
+constexpr tuple<Types &&...> forward_as_tuple(Types &&...args) noexcept
+{
+  return tuple<Types &&...>(std::forward<Types>(args)...);
+}
+
 // Placeholder for std::tie: assigning to it discards the value. The operator=
 // is const so it works on the const object referenced by the tie'd tuple.
 struct __ignore_type
@@ -325,6 +421,74 @@ constexpr T make_from_tuple_impl(Tuple &&t, std::index_sequence<I...>)
   return T(std::get<I>(std::forward<Tuple>(t))...);
 }
 } // namespace __apply_detail
+
+// tuple_cat takes the elements of its first argument, then those of the
+// others, and builds the result in one step from references to all of them.
+namespace __tuple_cat_detail
+{
+template <class Tuple>
+using indices = std::make_index_sequence<
+  std::tuple_size<std::remove_cv_t<std::remove_reference_t<Tuple>>>::value>;
+
+template <class... Types>
+struct pack
+{
+  template <class Refs, std::size_t... I>
+  static constexpr tuple<Types...> make(Refs &&refs, std::index_sequence<I...>)
+  {
+    return tuple<Types...>(std::get<I>(std::forward<Refs>(refs))...);
+  }
+
+  template <class Refs>
+  static constexpr tuple<Types...> cat(Refs &&refs)
+  {
+    return make(std::forward<Refs>(refs), indices<Refs>{});
+  }
+
+  template <class Refs, class First, class... Rest>
+  static constexpr auto cat(Refs &&refs, First &&first, Rest &&...rest)
+  {
+    return add(
+      std::forward<Refs>(refs),
+      indices<Refs>{},
+      std::forward<First>(first),
+      indices<First>{},
+      std::forward<Rest>(rest)...);
+  }
+
+  template <
+    class Refs,
+    std::size_t... I,
+    class First,
+    std::size_t... J,
+    class... Rest>
+  static constexpr auto add(
+    Refs &&refs,
+    std::index_sequence<I...>,
+    First &&first,
+    std::index_sequence<J...>,
+    Rest &&...rest)
+  {
+    return pack<
+      Types...,
+      std::tuple_element_t<
+        J,
+        std::remove_cv_t<std::remove_reference_t<First>>>...>::
+      cat(
+        std::forward_as_tuple(
+          std::get<I>(std::forward<Refs>(refs))...,
+          std::get<J>(std::forward<First>(first))...),
+        std::forward<Rest>(rest)...);
+  }
+};
+} // namespace __tuple_cat_detail
+
+template <class... Tuples>
+constexpr auto tuple_cat(Tuples &&...tuples)
+{
+  return __tuple_cat_detail::pack<>::cat(
+    tuple<>(), std::forward<Tuples>(tuples)...);
+}
 
 template <class F, class Tuple>
 constexpr decltype(auto) apply(F &&f, Tuple &&t)

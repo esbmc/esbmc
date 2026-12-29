@@ -15,6 +15,10 @@ class Field:
         self.name = name
 
 
+class FrozenInstanceError(AttributeError):
+    pass
+
+
 def dataclass(_cls=None, **kwargs):
 
     def wrap(cls):

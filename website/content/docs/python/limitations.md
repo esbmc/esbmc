@@ -206,6 +206,7 @@ within these bounds:
 - A method called through a class name (`Base.m(self)`) follows Python's C3 method resolution order when every class involved is bound once in the file by its own `class` statement; if the class that binds the name has no converted method yet at the call, the call is refused rather than bound to another class's method. Hierarchies with imported, rebound or qualified bases keep a depth-first search.
 - Two classes of the same name at different scopes of one program (module level and inside a function or method) are refused, listing the conflicting lines; a class nested directly in a class body is not affected. A program class that shares its name with a class in an imported module is renamed apart, unless the name is also bound by a parameter or `except ... as`, comes from a star, late or function-local import, or is read before the local class; those remain refused.
 - `cls(...)` in a `@classmethod` is rewritten to the class the method runs on only where that class is known statically.
+- `__init_subclass__` runs after each subclass, but one that uses its class is refused, as is a class that defines `__setattr__`, `__delattr__`, `__instancecheck__`, `__subclasscheck__` or `__set_name__`.
 - `len(xs[i])` dispatches to `__len__` when the program defines a single class; with several classes, or an index that is not a plain read, conversion stops with an error.
 
 ## Class Attributes

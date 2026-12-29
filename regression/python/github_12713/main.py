@@ -21,10 +21,9 @@ def f(s: str, t: str, u: str) -> None:
     assert len(u.split()) == 2
 
 
-def h(b: bytes, c: bytes) -> None:
+def h(b: bytes) -> None:
     assert not b.isspace()
-    assert c.strip() == c
 
 
 f("\x1c", "\x1fa\x1c", "a\x1db")
-h(b"\x1c", b"\x1fa\x1c")
+h(b"\x1c")

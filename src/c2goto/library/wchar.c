@@ -110,6 +110,31 @@ __ESBMC_HIDE:;
   return (wchar_t *)found;
 }
 
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept)
+{
+__ESBMC_HIDE:;
+  for (size_t i = 0; s[i] != 0; i++)
+    for (size_t j = 0; accept[j] != 0; j++)
+      if (s[i] == accept[j])
+        return (wchar_t *)&s[i];
+  return (wchar_t *)0;
+}
+
+wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  do
+  {
+    size_t j = 0;
+    while (needle[j] != 0 && haystack[i + j] == needle[j])
+      j++;
+    if (needle[j] == 0)
+      return (wchar_t *)&haystack[i];
+  } while (haystack[i++] != 0);
+  return (wchar_t *)0;
+}
+
 int wmemcmp(const wchar_t *s1, const wchar_t *s2, size_t n)
 {
 __ESBMC_HIDE:;

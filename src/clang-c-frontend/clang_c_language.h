@@ -46,6 +46,10 @@ protected:
 
   static const std::string &clang_resource_dir();
 
+  /// The SDK found at build time. A released macOS binary runs on machines that
+  /// keep it elsewhere, so there ask xcrun, whose own error names the remedy.
+  static const std::string &default_sysroot();
+
   // Force the file type, .c for the C frontend and .cpp for the C++ one
   virtual void force_file_type(std::vector<std::string> &compiler_args);
 
@@ -74,6 +78,9 @@ protected:
    * built into Clang where 5 can be adjusted by passing '--gcc-install-dir'
    * and '-stdlib', 6 is given via '-resource-dir', and 7 is optionally disabled
    * per '-nostdinc'; 8 is done via '-idirafter'.
+   *
+   * On macOS, when 3 is disabled, 5 goes before 4: libc++ requires its C
+   * headers to precede any C library's.
    *
    * Note: built-in paths are subject to --sysroot.
    */

@@ -517,9 +517,12 @@ bool clang_cpp_convertert::get_method(
   // A captureless lambda's conversion-to-function-pointer operator and the
   // static invoker it returns are implicit too, and skipping them left the
   // conversion bodyless, so the pointer it yielded was invalid (issue #4077).
+  // A defaulted operator<=> declares a defaulted operator== as well
+  // ([class.compare.default]).
   if (
     md.isImplicit() && !is_ConstructorOrDestructor(md) &&
     !is_CopyOrMoveOperator(md) && !md.isLambdaStaticInvoker() &&
+    md.getOverloadedOperator() != clang::OO_EqualEqual &&
     !(md.getParent()->isLambda() && llvm::isa<clang::CXXConversionDecl>(md)))
     return false;
 
@@ -980,6 +983,19 @@ static void mark_range_declaration(exprt &decl)
     decl.location().set("#extends_all_temporaries", true);
 }
 
+// The converter leaves the decay of a function or array to the adjuster. That
+// is too late for a temporary, whose type must already be the pointer's.
+static void
+decay_if_pointer(const namespacet &ns, const clang::QualType &t, exprt &expr)
+{
+  if (!t->isPointerType())
+    return;
+  if (expr.type().is_code())
+    expr = address_of_exprt(expr);
+  else if (expr.type().is_array())
+    gen_typecast(ns, expr, pointer_typet(expr.type().subtype()));
+}
+
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -1221,6 +1237,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       addr = address_of_exprt(tmp);
     else
     {
+      decay_if_pointer(ns, mtemp.getType(), tmp);
       side_effect_exprt temporary("temporary_object");
       temporary.type() = tmp.type();
       temporary.copy_to_operands(tmp);

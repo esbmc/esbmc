@@ -182,9 +182,10 @@ list_elem_info python_list::get_list_element_info(
 
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
-  if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     elem_size = from_integer(BigInt(0), size_type());
   }
@@ -644,9 +645,10 @@ exprt python_list::build_push_list_call(
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
-           is_pointer_type(sym_type) &&
-           to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  else if (
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
@@ -2068,20 +2070,47 @@ exprt python_list::build_tuple_copy_call(
   return copy;
 }
 
-void python_list::build_mark_tuple_call(const exprt &list)
+static void add_mark_call(
+  python_converter &converter,
+  const char *model,
+  const std::vector<exprt> &arguments,
+  const nlohmann::json &element)
 {
   code_function_callt mark;
-  mark.function() =
-    build_symbol(list_model_function(converter_, "__ESBMC_list_mark_tuple"));
-  mark.arguments().push_back(list);
-  mark.location() = converter_.get_location_from_decl(list_value_);
-  converter_.add_instruction(mark);
+  mark.function() = build_symbol(list_model_function(converter, model));
+  mark.arguments() = arguments;
+  mark.location() = converter.get_location_from_decl(element);
+  converter.add_instruction(mark);
+}
+
+void python_list::build_mark_tuple_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_tuple", {list}, list_value_);
+}
+
+void python_list::build_mark_set_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_set", {list}, list_value_);
+}
+
+void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
+{
+  add_mark_call(
+    converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
 {
   return build_call_expr(
     list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    bool_type(),
+    {list});
+}
+
+exprt python_list::build_is_set_call(const exprt &list)
+{
+  return build_call_expr(
+    list_model_function(converter_, "__ESBMC_list_is_set"),
     bool_type(),
     {list});
 }
@@ -2328,9 +2357,7 @@ exprt python_list::build_remove_list_call(
 
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.
-  expr2tc rr2;
-  migrate_expr(build_symbol(remove_ret), rr2);
-  guard.cond() = migrate_expr_back(not2tc(rr2));
+  guard.cond() = migrate_expr_back(not2tc(symbol_expr2tc(remove_ret)));
   guard.then_case() = throw_code;
   guard.location() = elem_info.location;
   guard.location().property("skipped");

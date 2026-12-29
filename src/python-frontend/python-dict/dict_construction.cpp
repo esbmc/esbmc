@@ -658,6 +658,7 @@ exprt python_dict_handler::create_dict_from_literal(
   {
     const std::string key_id = dict_key_id(keys[i], converter_.get_ast_json());
     exprt key_expr = converter_.get_expr(keys[i]);
+    converter_.raise_if_unhashable(keys[i]);
     converter_.refuse_skipped_hash(
       key_expr.type(), "set or dict hashing", location);
 

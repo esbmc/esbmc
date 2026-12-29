@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 5
+^VERIFICATION FAILED$
+erase\(\) needs an iterator to an element

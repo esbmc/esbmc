@@ -695,10 +695,13 @@ when one of those variables is an array or a pointer.
 `--abstract-nonlinear-step` runs each inductive step first with every product,
 quotient and remainder of two non-constant integers as an uninterpreted
 function: equal operands give equal results, and nothing else is known. A proof
-of that step holds for the program. Otherwise ESBMC runs the step again with
-exact arithmetic, as it always does for the base case and the forward
-condition. It helps when a claim needs only that equal factors have equal
-products, and costs a second solver call when the claim needs more. It has no
+of that step holds for the program. If there is none and a quotient or remainder
+was replaced, ESBMC runs the step again with exact arithmetic. If only products
+were replaced, it moves on to the next bound, because a step over exact products
+can take the solver longer than unrolling the loop. The base case and the
+forward condition are always exact. The option helps when a claim needs only
+that equal factors have equal products, and can lose a proof by induction that
+needs more, such as `1 * b == b`. It has no
 effect with `--termination`, `--multi-property`, `--bidirectional`,
 `--show-cex` or `--k-induction-parallel`
 ([#13763](https://github.com/esbmc/esbmc/issues/13763)).
@@ -2412,6 +2415,8 @@ verification:
 | `--abort-on-recursion` | call `abort()` when symbolic execution enters a recursive call, to stop there under a debugger |
 | `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
+| `--non-supported-models-as-zero` | when a value of the counterexample cannot be read from the solver, warn and use 0 instead of stopping |
+| `--no-goto-merge` | stop with an error when, after a context switch, two paths would be merged at the same instruction |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
 | `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
 

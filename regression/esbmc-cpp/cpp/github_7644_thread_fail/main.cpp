@@ -1,7 +1,7 @@
 /* Counterpart of github_7644: a genuine std::thread makes the constructor
- * reachable, so the unresolved start routine is real and the program must still
- * be declined. This is what keeps the reachability gate from being widened into
- * skipping the check altogether. */
+ * reachable. It names the function that the thread starts in, so the program is
+ * not declined and the write of the thread is seen. */
+#include <cassert>
 #include <thread>
 
 static int x = 0;
@@ -21,7 +21,6 @@ int main()
   }
   catch (int)
   {
-    return 0;
+    assert(x == 0);
   }
-  return 1;
 }

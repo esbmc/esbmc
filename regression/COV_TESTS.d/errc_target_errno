@@ -1,0 +1,2 @@
+regression/esbmc-cpp/cpp/errc_target_errno
+regression/esbmc-cpp/cpp/errc_target_errno_fail

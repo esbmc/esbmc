@@ -287,6 +287,8 @@ public:
   /// Times a join that closes a cycle changed this state; widening waits for
   /// fixpoint_limit of them, so a variable with few values keeps its bounds.
   unsigned cycle_changes = 0;
+  /// Whether this state left a callee that may call its caller again.
+  bool left_call_cycle = false;
 
   /// Times a join where a call returns changed this state.
   unsigned return_changes = 0;

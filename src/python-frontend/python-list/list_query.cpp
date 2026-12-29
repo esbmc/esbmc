@@ -192,6 +192,111 @@ static exprt set_ordering(
   return and_exprt(contained, not_exprt(subset(large, small)));
 }
 
+exprt python_list::compare_sets(
+  const symbolt &lhs,
+  const symbolt &rhs,
+  const std::string &op)
+{
+  if (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
+    return set_ordering(converter_, list_value_, lhs, rhs, op);
+
+  symbolt *set_eq_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
+  if (!set_eq_func)
+  {
+    symbolt new_symbol;
+    new_symbol.name = "__ESBMC_list_set_eq";
+    new_symbol.id = "c:@F@__ESBMC_list_set_eq";
+    new_symbol.mode = "C";
+    new_symbol.is_extern = true;
+
+    code_typet func_type;
+    func_type.return_type() = bool_type();
+    typet list_ptr = converter_.get_type_handler().get_list_type();
+    func_type.arguments().push_back(code_typet::argumentt(list_ptr));
+    func_type.arguments().push_back(code_typet::argumentt(list_ptr));
+    // The int, float and bool type ids.
+    func_type.arguments().insert(
+      func_type.arguments().end(), 3, code_typet::argumentt(size_type()));
+    new_symbol.set_type(migrate_type(func_type));
+
+    converter_.symbol_table().add(new_symbol);
+    set_eq_func =
+      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
+  }
+
+  locationt loc = converter_.get_location_from_decl(list_value_);
+  symbolt &eq_ret = converter_.create_tmp_symbol(
+    list_value_,
+    "set_eq_tmp",
+    bool_type(),
+    migrate_expr_back(gen_false_expr())); // V.3
+  code_declt eq_ret_decl(build_symbol(eq_ret));
+  converter_.add_instruction(eq_ret_decl);
+
+  code_function_callt set_eq_call;
+  set_eq_call.function() = build_symbol(*set_eq_func);
+  set_eq_call.lhs() = build_symbol(eq_ret);
+  set_eq_call.arguments().push_back(
+    is_pointer_type(migrate_symbol_type(lhs))
+      ? build_symbol(lhs)
+      : build_address_of(build_symbol(lhs)));
+  set_eq_call.arguments().push_back(
+    is_pointer_type(migrate_symbol_type(rhs))
+      ? build_symbol(rhs)
+      : build_address_of(build_symbol(rhs)));
+  const type_handler &th = converter_.get_type_handler();
+  set_eq_call.arguments().push_back(
+    th.tagged_scalar_type_id(long_long_int_type()));
+  set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
+  set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
+  set_eq_call.type() = bool_type();
+  set_eq_call.location() = loc;
+  converter_.add_instruction(set_eq_call);
+
+  // V.3: build `eq_ret == (op == "Eq")` in IREP2.
+  expr2tc er2;
+  migrate_expr(build_symbol(eq_ret), er2);
+  return migrate_expr_back(
+    equality2tc(er2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+}
+
+exprt python_list::compare_with_set(
+  const symbolt &lhs,
+  const symbolt &rhs,
+  const symbolt &other,
+  const std::string &op)
+{
+  const locationt location = converter_.get_location_from_decl(list_value_);
+  const auto declare = [&](const char *name, const exprt &value) {
+    symbolt &symbol =
+      converter_.create_tmp_symbol(list_value_, name, bool_type(), exprt());
+    code_declt decl(build_symbol(symbol));
+    decl.copy_to_operands(value);
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    return build_symbol(symbol);
+  };
+  const exprt is_set =
+    declare("$is_set$", build_is_set_call(build_symbol(other)));
+  const exprt result = declare("$set_compare$", gen_boolean(op == "NotEq"));
+
+  code_blockt both_sets;
+  code_blockt *const outer = converter_.current_block;
+  converter_.current_block = &both_sets;
+  code_assignt assign(result, compare_sets(lhs, rhs, op));
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  converter_.current_block = outer;
+
+  code_ifthenelset guard;
+  guard.cond() = is_set;
+  guard.then_case() = both_sets;
+  guard.location() = location;
+  converter_.add_instruction(guard);
+  return result;
+}
+
 exprt python_list::compare(
   const exprt &l1,
   const exprt &l2,
@@ -242,72 +347,10 @@ exprt python_list::compare(
   if (lhs_is_set || rhs_is_set)
   {
     reject_items_view_vs_tuple_set(l1, l2, converted_l1, converted_l2);
-    if (!(lhs_is_set && rhs_is_set))
-      return gen_boolean(op == "NotEq");
-
-    if (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
-      return set_ordering(
-        converter_, list_value_, *lhs_symbol, *rhs_symbol, op);
-
-    symbolt *set_eq_func =
-      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
-    if (!set_eq_func)
-    {
-      symbolt new_symbol;
-      new_symbol.name = "__ESBMC_list_set_eq";
-      new_symbol.id = "c:@F@__ESBMC_list_set_eq";
-      new_symbol.mode = "C";
-      new_symbol.is_extern = true;
-
-      code_typet func_type;
-      func_type.return_type() = bool_type();
-      typet list_ptr = converter_.get_type_handler().get_list_type();
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      // The int, float and bool type ids.
-      func_type.arguments().insert(
-        func_type.arguments().end(), 3, code_typet::argumentt(size_type()));
-      new_symbol.set_type(migrate_type(func_type));
-
-      converter_.symbol_table().add(new_symbol);
-      set_eq_func =
-        converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
-    }
-
-    locationt loc = converter_.get_location_from_decl(list_value_);
-    symbolt &eq_ret = converter_.create_tmp_symbol(
-      list_value_,
-      "set_eq_tmp",
-      bool_type(),
-      migrate_expr_back(gen_false_expr())); // V.3
-    code_declt eq_ret_decl(build_symbol(eq_ret));
-    converter_.add_instruction(eq_ret_decl);
-
-    code_function_callt set_eq_call;
-    set_eq_call.function() = build_symbol(*set_eq_func);
-    set_eq_call.lhs() = build_symbol(eq_ret);
-    set_eq_call.arguments().push_back(
-      is_pointer_type(migrate_symbol_type(*lhs_symbol))
-        ? build_symbol(*lhs_symbol)
-        : build_address_of(build_symbol(*lhs_symbol)));
-    set_eq_call.arguments().push_back(
-      is_pointer_type(migrate_symbol_type(*rhs_symbol))
-        ? build_symbol(*rhs_symbol)
-        : build_address_of(build_symbol(*rhs_symbol)));
-    const type_handler &th = converter_.get_type_handler();
-    set_eq_call.arguments().push_back(
-      th.tagged_scalar_type_id(long_long_int_type()));
-    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
-    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
-    set_eq_call.type() = bool_type();
-    set_eq_call.location() = loc;
-    converter_.add_instruction(set_eq_call);
-
-    // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-    expr2tc er2;
-    migrate_expr(build_symbol(eq_ret), er2);
-    return migrate_expr_back(
-      equality2tc(er2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+    if (lhs_is_set && rhs_is_set)
+      return compare_sets(*lhs_symbol, *rhs_symbol, op);
+    return compare_with_set(
+      *lhs_symbol, *rhs_symbol, lhs_is_set ? *rhs_symbol : *lhs_symbol, op);
   }
 
   // __ESBMC_list_eq(l1, l2, ...) without a result; elem_size_bytes 0 makes the
@@ -374,9 +417,7 @@ exprt python_list::compare(
     const symbolt *retyped_sym =
       converter_.symbol_table().find_symbol("c:@__ESBMC_list_retyped");
     assert(retyped_sym);
-    expr2tc retyped;
-    migrate_expr(build_symbol(*retyped_sym), retyped);
-    const expr2tc not_retyped = not2tc(retyped);
+    const expr2tc not_retyped = not2tc(symbol_expr2tc(*retyped_sym));
     // A tuple never equals a list, whatever their elements.
     auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
       expr2tc lhs_tuple, rhs_tuple;
@@ -789,11 +830,9 @@ exprt python_list::compare(
 
     // Lt / Gt → lt_ret must be true; LtE / GtE → lt_ret must be false
     // V.3: build `lt_ret == (op is Lt/Gt)` in IREP2.
-    expr2tc ltr2;
-    migrate_expr(build_symbol(lt_ret), ltr2);
     const bool want_true = (op == "Lt" || op == "Gt");
-    return migrate_expr_back(
-      equality2tc(ltr2, want_true ? gen_true_expr() : gen_false_expr()));
+    return migrate_expr_back(equality2tc(
+      symbol_expr2tc(lt_ret), want_true ? gen_true_expr() : gen_false_expr()));
   }
 
   // ── Equality operators: Eq, NotEq ─────────────────────────────────────────
@@ -830,10 +869,8 @@ exprt python_list::compare(
   converter_.add_instruction(list_eq_func_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-  expr2tc leqr2;
-  migrate_expr(build_symbol(eq_ret), leqr2);
-  return migrate_expr_back(
-    equality2tc(leqr2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+  return migrate_expr_back(equality2tc(
+    symbol_expr2tc(eq_ret), op == "Eq" ? gen_true_expr() : gen_false_expr()));
 }
 
 const symbolt &
@@ -1321,11 +1358,8 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   converter_.add_instruction(contains_call);
 
   // V.3: build `contains_ret == true` in IREP2.
-  expr2tc cr2;
-  migrate_expr(build_symbol(contains_ret), cr2);
-  exprt result = migrate_expr_back(equality2tc(cr2, gen_true_expr()));
-
-  return result;
+  return migrate_expr_back(
+    equality2tc(symbol_expr2tc(contains_ret), gen_true_expr()));
 }
 
 // list.count(x) / list.index(x): both pass (list, &value, type_id, size) to a
