@@ -476,10 +476,10 @@ exprt python_dict_handler::handle_dict_subscript(
     // V.3: build the not-found check (index == SIZE_MAX) in IREP2.
     const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
     const constant_exprt size_max(size_max_val, size_type());
-    expr2tc idx2, max2;
-    migrate_expr(build_symbol(index_var), idx2);
+    expr2tc max2;
     migrate_expr(size_max, max2);
-    exprt key_not_found = migrate_expr_back(equality2tc(idx2, max2));
+    exprt key_not_found =
+      migrate_expr_back(equality2tc(symbol_expr2tc(index_var), max2));
 
     std::string keyerror_msg = "KeyError: key not found in dictionary";
     std::string keyerror_type_str = "KeyError";

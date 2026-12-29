@@ -3480,8 +3480,8 @@ exprt python_list::normalize_and_scale_index(
   converter_.add_instruction(normalize_guard);
 
   const type2tc ll_type2 = migrate_type(ll_type);
-  expr2tc idx2, len2;
-  migrate_expr(build_symbol(idx_sym), idx2);
+  const expr2tc idx2 = symbol_expr2tc(idx_sym);
+  expr2tc len2;
   migrate_expr(view_len, len2);
   expr2tc still_negative = lessthan2tc(idx2, gen_zero(ll_type2));
   expr2tc past_end = greaterthanequal2tc(idx2, len2);
@@ -6077,8 +6077,8 @@ exprt python_list::handle_index_access(
     // --- 4. OOB check: if (idx < 0 || idx >= (ll)len) raise IndexError ---
     // V.3: built in IREP2, back-migrated for the legacy code_ifthenelset.
     const type2tc oob_llt = migrate_type(ll_type);
-    expr2tc oob_idx, oob_len;
-    migrate_expr(build_symbol(idx_sym), oob_idx);
+    const expr2tc oob_idx = symbol_expr2tc(idx_sym);
+    expr2tc oob_len;
     migrate_expr(build_typecast(build_symbol(len_sym), ll_type), oob_len);
     expr2tc still_neg = lessthan2tc(oob_idx, gen_zero(oob_llt));
     expr2tc idx_ge_len = greaterthanequal2tc(oob_idx, oob_len);
