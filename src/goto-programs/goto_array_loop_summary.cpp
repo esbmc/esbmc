@@ -620,6 +620,32 @@ void summarise(
   body.instructions.erase(std::next(loop.head), exit);
   body.destructive_insert(exit, code);
 }
+// Whether goto_check, which runs later, can add a check to a body this pass
+// accepts. Pointer checks cannot: such a body has no pointers.
+static bool body_checked(const optionst &options)
+{
+  return !options.get_bool_option("no-bounds-check") ||
+         !options.get_bool_option("no-div-by-zero-check") ||
+         options.get_bool_option("overflow-check") ||
+         options.get_bool_option("unsigned-overflow-check") ||
+         options.get_bool_option("signed-underflow-check") ||
+         options.get_bool_option("unsigned-underflow-check") ||
+         options.get_bool_option("fp-overflow-check") ||
+         options.get_bool_option("ub-shift-check") ||
+         options.get_bool_option("nan-check") ||
+         options.get_bool_option("clz-zero-check");
+}
+
+// Closed forms count in unsigned arithmetic: an overflow check would flag
+// it, and --ir does not wrap it.
+static bool exact_wrap_allowed(const optionst &options)
+{
+  return !options.get_bool_option("overflow-check") &&
+         !options.get_bool_option("unsigned-overflow-check") &&
+         !options.get_bool_option("signed-underflow-check") &&
+         !options.get_bool_option("unsigned-underflow-check") &&
+         !options.get_bool_option("int-encoding");
+}
 } // namespace
 
 unsigned goto_array_loop_summary(
@@ -633,27 +659,9 @@ unsigned goto_array_loop_summary(
   if (spawns_threads(goto_functions))
     return 0;
 
-  // Whether goto_check, which runs later, can add a check to a body this pass
-  // accepts. Pointer checks cannot: such a body has no pointers.
-  const bool checked = !options.get_bool_option("no-bounds-check") ||
-                       !options.get_bool_option("no-div-by-zero-check") ||
-                       options.get_bool_option("overflow-check") ||
-                       options.get_bool_option("unsigned-overflow-check") ||
-                       options.get_bool_option("signed-underflow-check") ||
-                       options.get_bool_option("unsigned-underflow-check") ||
-                       options.get_bool_option("fp-overflow-check") ||
-                       options.get_bool_option("ub-shift-check") ||
-                       options.get_bool_option("nan-check") ||
-                       options.get_bool_option("clz-zero-check");
+  const bool checked = body_checked(options);
   const bool assert_keeps_state = asserts_alone(goto_functions, context);
-  // Closed forms count in unsigned arithmetic: an overflow check would flag
-  // it, and --ir does not wrap it.
-  const bool exact_wrap =
-    !options.get_bool_option("overflow-check") &&
-    !options.get_bool_option("unsigned-overflow-check") &&
-    !options.get_bool_option("signed-underflow-check") &&
-    !options.get_bool_option("unsigned-underflow-check") &&
-    !options.get_bool_option("int-encoding");
+  const bool exact_wrap = exact_wrap_allowed(options);
   symbol_generator names("c:@__ESBMC_array_loop$");
   unsigned summarised = 0;
   Forall_goto_functions (f, goto_functions)
