@@ -4328,8 +4328,8 @@ exprt python_converter::get_binary_operator_expr(
   if (const auto compared = numpy_equality_result(op, element, lhs, rhs))
     return *compared;
 
-  if (const auto compared = cross_type_comparison(op, lhs, rhs, element))
-    return *compared;
+  if (const auto result = cross_type_result(op, lhs, rhs, left, right, element))
+    return *result;
 
   if (op == "Eq" || op == "NotEq")
   {
@@ -6664,6 +6664,22 @@ exprt python_converter::concat_tuple_with_list(
   guarded.copy_to_operands(lazy_block);
   guarded.location() = value.location();
   return guarded;
+}
+
+/// The result of an operator on two values that depends on their Python types
+/// alone. Empty when it does not.
+std::optional<exprt> python_converter::cross_type_result(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &left,
+  const nlohmann::json &right,
+  const nlohmann::json &element)
+{
+  const exprt error = operator_type_error(op, lhs, rhs, left, right);
+  if (error.is_not_nil())
+    return error;
+  return cross_type_comparison(op, lhs, rhs, element);
 }
 
 /// A comparison of values of two different Python types, before the

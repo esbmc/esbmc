@@ -628,6 +628,23 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  bool lacks_list_operator(
+    const std::string &op,
+    const nlohmann::json &left,
+    const nlohmann::json &right) const;
+  exprt operator_type_error(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
+  std::optional<exprt> cross_type_result(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right,
+    const nlohmann::json &element);
   std::optional<exprt> cross_type_comparison(
     const std::string &op,
     const exprt &lhs,
