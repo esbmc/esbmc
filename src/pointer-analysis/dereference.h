@@ -3,7 +3,6 @@
 
 #include <pointer-analysis/value_sets.h>
 #include <set>
-#include <util/irep/expr.h>
 #include <irep2/irep2_guard.h>
 #include <util/symtab/namespace.h>
 #include <util/config/options.h>
@@ -126,11 +125,6 @@ public:
    *  (get_value_set may assume them during an inductive step). */
   virtual void
   points_to(const expr2tc &expr, value_setst::valuest &value_set) = 0;
-
-  /** Check whether a failed symbol already exists for the given symbol.
-   *  This is legacy, and will be removed at some point soon. */
-  virtual bool
-  has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) = 0;
 
   /** Rename the given expression into the callback's current execution
    *  context. The default implementation is a no-op; the symbolic-execution

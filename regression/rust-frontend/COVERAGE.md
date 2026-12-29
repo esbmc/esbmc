@@ -63,8 +63,9 @@ limitations.
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_dyn`, `unsafe_raw_deref_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); a pointer held in a user variable (`&raw mut X`) is dereferenced like any raw pointer in the crate (`unsafe_raw_deref_static_mut_*`, see the raw pointer dereference row); a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
 | `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | supported (this PR) | `extern_static_*`, `unsupported_extern_static_struct` | no definition is visible, so any value is possible (a zero-initialised global would verify `X != 1`: `extern_static_nondet_fail`); every read sees the same value until a write; the declarations of one symbol are one global (`extern_static_redeclared_*`); a static of another type, or whose symbol the crate defines or declares with another type (`unsupported_extern_static_{defined,two_types}`), is `unsupported Rust constant` |
-| calls of `extern` functions (`extern "C" { fn f(x: u32) -> u32; }`), also declared `safe`, variadic or with a `link_name`, with a result of integer, float, `bool` or `()` type, and arguments that hold no pointer or are a shared reference to such a value without interior mutability | each argument is copied (`code_assign2t`), each `extern` `static mut` is assigned `gen_nondet`, then the result is | supported (this PR) | `extern_fn_*`, `unsupported_extern_fn_*` | no definition is visible, so a call may return any value and write any `extern` `static mut` (a warning names the function). It is assumed to return, not to call the C symbol `main`, and to do nothing undefined. It may read its arguments, so a dangling reference or one to an uninitialised or invalid value fails. It cannot reach other memory of the crate, as what would let it is rejected: raw and `fn` pointer arguments, also inside a struct, `&mut` ones except as in the next row or behind a reference; an address cast to an integer (`p as usize`) anywhere in the program; an item of the crate with `#[no_mangle]`, `#[export_name]` or `#[link_section]`, or assembly. Pointer, `char`, `!` and aggregate results, ABIs that may unwind and pointers to `extern` functions are rejected too |
-| `&mut T` arguments of `extern` functions, with `T` of integers, floats and `bool`s in structs (also `Cell`), tuples and arrays, of at most 4096 bytes | after all arguments are read, a `T` built of `gen_nondet` fields (`constant_struct2t`, `constant_array2t`) is stored through the reference (`code_assign2t` to a `dereference2t`) | supported (this PR) | `extern_fn_mut_*`, `unsupported_extern_fn_mut_*` | the call may leave any value there, the old one included; the store is of a whole `T`, so padding is uninitialised after it. The pointee is read first, so a dangling reference or one to uninitialised memory fails. The function is assumed, with a warning, not to keep the reference past the call: Miri accepts a callee that keeps it and writes through it in a later call, which contradicts the lifetime in its declaration, and ESBMC would then miss that write. A `&'static mut`, a lifetime with a `'static` bound, one that another part of the signature names (`PhantomData<&'static &'a ()>` implies that bound, and a `Guard<'a>` argument may hold the reference) and a variadic `&mut` promise no end, so they are rejected; so are `T` with an enum, `char`, `NonZero`, union or pointer, larger ones, and raw pointers |
+| calls of `extern` functions (`extern "C" { fn f(x: u32) -> u32; }`), also declared `safe`, variadic or with a `link_name`, with a result of integer, float, `bool` or `()` type, and arguments that hold no pointer or are a shared reference to such a value without interior mutability | each argument is copied (`code_assign2t`), each `extern` `static mut` is assigned `gen_nondet`, then the result is | supported (this PR) | `extern_fn_*`, `unsupported_extern_fn_*` | no definition is visible, so a call may return any value and write any `extern` `static mut` (a warning names the function). It is assumed to return, not to call the C symbol `main`, and to do nothing undefined. It may read its arguments, so a dangling reference or one to an uninitialised or invalid value fails. It cannot reach other memory of the crate, as what would let it is rejected: raw and `fn` pointer arguments, also inside a struct, `&mut` ones except as in the next row or behind a reference; an address cast to an integer (`p as usize`) anywhere in the program; an item of the crate with `#[no_mangle]`, `#[export_name]` or `#[link_section]`, or assembly. Pointer, `char`, `!` and aggregate results and ABIs that may unwind are rejected too |
+| `&mut T` arguments of `extern` functions, with `T` of integers, floats and `bool`s in structs (also `Cell`), tuples and arrays, of at most 4096 bytes | after all arguments are read, a `T` built of `gen_nondet` fields (`constant_struct2t`, `constant_array2t`) is stored through the reference (`code_assign2t` to a `dereference2t`) | supported (this PR) | `extern_fn_mut_*`, `unsupported_extern_fn_mut_*` | the call may leave any value there, the old one included; the store is of a whole `T`, so padding is uninitialised after it. The function is assumed to write only inside that `T`, not to its neighbours, such as the other elements of an array. The pointee is read first, so a dangling reference or one to uninitialised memory fails. The function is assumed, with a warning, not to keep the reference past the call: Miri accepts a callee that keeps it and writes through it in a later call, which contradicts the lifetime in its declaration, and ESBMC would then miss that write. A `&'static mut`, a lifetime with a `'static` bound, one that another part of the signature names (`PhantomData<&'static &'a ()>` implies that bound, and a `Guard<'a>` argument may hold the reference) and a variadic `&mut` promise no end, so they are rejected; so are `T` with an enum, `char`, `NonZero`, union or pointer, larger ones, and raw pointers |
+| pointers to `extern` functions (`let f: unsafe extern "C" fn(u32) -> u32 = next;`, also in a constant, `Option`, struct or array) and calls through them | the `address_of2t` of the symbol of rustc's `ReifyShim` of the function, whose MIR is one direct call, lowered as in the two rows above; a call is a `code_function_call2t` of a `dereference2t` | supported (this PR) | `extern_fn_pointer_*`, `unsupported_extern_fn_pointer_*` | a call through a pointer has the checks, effects and assumptions of a call by name, and a function whose address is taken must be one that could be called; a failed check of an argument is reported at the declaration. Pointers to variadic functions are rejected, as the shim has only the declared parameters; so are the cast of the pointer to a raw pointer or an address, which exposes an address, and passing it to an `extern` function |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | Rust reads a payload only after matching its discriminant; the layout is the "rustc's offsets" row's; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
@@ -7476,6 +7477,20 @@ Chosen over a precision and floats in `format!` (esbmc#13627), which the last in
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses). `Print/arg_not_moved` and
   `FunctionSymbols/fn_item_address` (`check_print_address`) now lower, and match Kani's verdict under both solvers.
   Conversion only:
+
+| Outcome (per harness) | master `debe40132` | this PR |
+|---|---|---|
+| lowered | 348 (43.0%) | 350 (43.3%) |
+| rejected by the frontend | 28 (3.5%) | 26 (3.2%) |
+| rejected by rustc | 433 (53.5%) | 433 (53.5%) |
+
+- The rejected ones by first diagnostic: call 7, transmute in the crate 5, `unsafe` call 2, local type 2, pointer to an `extern`
+  function 2, argument of an `extern` function 2, `fn` pointer comparison 2, constant 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `dbg!`, whose `&dyn Debug` argument `expand_debug` could undo as it does for the builders; then a precision and floats in
+  `format!` (esbmc#13627).
+
 ## Hashers other than `RandomState` increment (esbmc#13628)
 
 A `HashMap` or `HashSet` with `BuildHasherDefault<H>` was rejected. Chosen as an open issue: no construct stops more than two
@@ -7505,6 +7520,7 @@ harnesses of the Kani suite. No irep2 extension, no FFI change, no C++ change an
 - Coverage: no C++ line is added; the driver's and the model's are unmeasured.
 - Limitations: those in the matrix row.
 - Next run: a precision and floats in `format!` (esbmc#13627), or pointers to `extern` functions (2 harnesses).
+
 ## `concat` and `join` of slices increment
 
 The driver admits alloc's bodies and models the copy of `copy_from_slice` between `MaybeUninit`s of integers, which `join` of
@@ -7536,15 +7552,41 @@ strings makes. No irep2 extension, no FFI change, no C++ change and no shared co
 | rejected by the frontend | 28 (3.5%) | 26 (3.2%) |
 | rejected by rustc | 433 (53.5%) | 433 (53.5%) |
 
-- The rejected ones by first diagnostic: call 7, transmute in the crate 5, `unsafe` call 2, local type 2, pointer to an `extern`
-  function 2, argument of an `extern` function 2, `fn` pointer comparison 2, constant 2, unsize coercion 1, expression 1.
-- Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
-- Limitations: those in the matrix row.
-- Next run: `dbg!`, whose `&dyn Debug` argument `expand_debug` could undo as it does for the builders; then a precision and floats in
-  `format!` (esbmc#13627).
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
 - Next run: bound the copy loop by the size of the object when a length is symbolic, so that strings held in a `Vec` get a verdict.
+
+## Pointers to `extern` functions increment
+
+Named next by the increment on their `&mut` arguments; no construct stops more harnesses of the Kani suite. No irep2 extension, no FFI change,
+no C++ change and no shared code.
+
+- Fixtures (new, 24): 17 `extern_fn_pointer_*`, 7 `unsupported_extern_fn_pointer_*`. Removed: `unsupported_extern_fn_{value,const}`, which now lower.
+- GOTO (`extern_fn_pointer_mut_fail`, `rust::fill`): `ASSIGN const#2=_1`, `ASSIGN const#3=*const#2`, `ASSIGN const#4=NONDET(unsigned int)`,
+  `ASSIGN *const#2=const#4`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3290/3290, Z3 4.13.3 3270/3270; 20 are pinned to
+  Bitwuzla. Unit tests: 1013/1013. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `964de7b23` for the other 3266 fixtures, or the same rejection.
+- Native oracle: 15/17 agree. The other 2, `extern_fn_pointer_{freed,uninit}_ref_fail`, are undefined behaviour without a panic; Miri
+  (nightly-2026-05-01) reports both and accepts their `_pass` fixtures.
+- Kani 0.69.0: 15/17 agree. It fails `freed_ref_fail` at the same line under another name and does not check `uninit_ref_fail`. The oracle's copy
+  now defines `extern` functions with C's ABI; the 40 older `extern_fn_*` fixtures agree as before (31).
+- Mutation (both solvers): 10 of 11 mutants fail a fixture. The other omits `fn_address` for these pointers and changes nothing: reading
+  such an address needs a cast that is rejected in a crate that calls an `extern` function.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): 2 of `ForeignItems/extern_fn_ptr` now lower and fail under both
+  solvers although Kani expects success: they assert what a C library computes, which the adaptation does not link. Conversion only:
+
+| Outcome (per harness) | master `964de7b23` | this PR |
+|---|---|---|
+| lowered | 352 (43.5%) | 354 (43.8%) |
+| rejected by the frontend | 24 (3.0%) | 22 (2.7%) |
+| rejected by rustc | 433 (53.5%) | 433 (53.5%) |
+
+- The rejected ones by first diagnostic: call 5, transmute in the crate 5, `unsafe` call 2, local type 2, argument of an `extern` function 2,
+  `fn` pointer comparison 2, constant 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `dbg!`, or a precision and floats in `format!` (esbmc#13627).
 
 ## `esbmc::loop_invariant` in a callee increment (esbmc#13860)
 

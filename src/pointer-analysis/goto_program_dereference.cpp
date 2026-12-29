@@ -1,43 +1,6 @@
 #include <pointer-analysis/goto_program_dereference.h>
 #include <util/expr/base_type.h>
 #include <irep2/irep2.h>
-#include <util/irep/migrate.h>
-#include <util/base/prefix.h>
-#include <util/irep/std_code.h>
-
-bool goto_program_dereferencet::has_failed_symbol(
-  const expr2tc &expr,
-  const symbolt *&symbol)
-{
-  if (is_symbol2t(expr))
-  {
-    if (
-      has_prefix(
-        to_symbol2t(expr).thename.as_string(), "symex::invalid_object"))
-      return false;
-
-    // Null and invalid name lookups will fail.
-    if (
-      to_symbol2t(expr).thename == "NULL" ||
-      to_symbol2t(expr).thename == "INVALID")
-      return false;
-
-    const symbolt &ptr_symbol = *ns.lookup(to_symbol2t(expr).thename);
-
-    const irep_idt &failed_symbol = ptr_symbol.get_type().failed_symbol();
-
-    if (failed_symbol == "")
-      return false;
-
-    const symbolt *s = ns.lookup(failed_symbol);
-    if (!s)
-      return false;
-    symbol = s;
-    return true;
-  }
-
-  return false;
-}
 
 void goto_program_dereferencet::dereference_failure(
   const std::string &property,

@@ -6820,10 +6820,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         f: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
-        if self.tcx.is_foreign_item(f.def_id()) {
-            return self.fail(span, "pointer to an extern function");
-        }
         self.types.borrow_mut().fn_address |= self.body.source.def_id().is_local();
+        if self.tcx.is_foreign_item(f.def_id()) {
+            if self.tcx.fn_sig(f.def_id()).skip_binder().c_variadic() {
+                return self.fail(span, "pointer to a variadic extern function");
+            }
+            // Its body is a direct call, which `extern_call` lowers.
+            let shim = ty::InstanceKind::ReifyShim(f.def_id(), None);
+            return self.function_index(ty::Instance { def: shim, ..f }, span);
+        }
         if matches!(f.def, ty::InstanceKind::ClosureOnceShim { .. }) {
             let closure = f.args.type_at(0);
             return match *closure.kind() {

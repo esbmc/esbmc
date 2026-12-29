@@ -1,0 +1,4 @@
+regression/esbmc/gcse_recursion
+regression/esbmc/interval_analysis_mutual_recursion_fail
+regression/esbmc/interval_analysis_mutual_recursion_widening
+regression/esbmc/interval_analysis_mutual_recursion_widening_fail
