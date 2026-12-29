@@ -1,2 +1,5 @@
 regression/function_contract/reference_parameter
 regression/function_contract/reference_parameter_fail
+regression/function_contract/reference_parameter_field
+regression/function_contract/reference_parameter_field_fail
+regression/function_contract/reference_parameter_member

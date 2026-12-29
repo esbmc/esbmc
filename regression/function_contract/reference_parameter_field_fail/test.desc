@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--enforce-contract set --function set
+^VERIFICATION FAILED$
+assigns compliance: .*k not in assigns clause

@@ -3280,45 +3280,80 @@ void code_contractst::materialize_ptr_deref_array_field(
   result.push_back(entry);
 }
 
-/// The base pointer of an assigns target that covers \p field, or nil if the
-/// target has some other shape. Used to decide whether a snapshotted parameter
-/// could be another name for memory the clause permits writing.
+/// The size of \p type in bits, or 0 if it has none that is constant.
+static BigInt constant_size_bits(const type2tc &type, const namespacet &ns)
+{
+  try
+  {
+    return type_byte_size_bits(type, &ns);
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+  }
+  catch (const type2t::symbolic_type_excp &)
+  {
+  }
+  return 0;
+}
+
+/// The base pointer of an assigns target that covers a part of \p field, which
+/// has type \p field_type, of a \p pointee; an empty \p field names all of it.
+/// Nil if the target has some other shape. Used to decide whether a snapshotted
+/// parameter could be another name for memory the clause permits writing.
 ///
 /// Two shapes qualify. `__ESBMC_assigns(*p)` covers the whole pointee and so
-/// every field. `p->field`, optionally indexed, covers just that field, which
-/// is what keeps the exemption from reaching a sibling. A bare `p` names the
-/// pointer rather than the pointee, so it grants nothing here.
+/// every field. `p->field` covers just the bytes of that field, which is what
+/// keeps the exemption from reaching a sibling. The bytes are compared, not the
+/// names, as a parameter of another type may take the storage: `int &k` can be
+/// `a.x`. An index is not looked at, so that it covers the whole array. A bare
+/// `p` names the pointer rather than the pointee, so it grants nothing here.
 ///
 /// Note that array decay already lowers `p->arr` to `index(member(...), 0)`
 /// upstream, so stripping indices here does not lose a distinction that
 /// existed: `assigns(p->arr)` and `assigns(p->arr[0])` reach this identically.
 /// Should per-index checking of the declared base ever be tightened, this
 /// stripping has to be revisited with it.
-static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
+static expr2tc assigns_target_base(
+  const expr2tc &target,
+  const type2tc &pointee,
+  const irep_idt &field,
+  const type2tc &field_type,
+  const namespacet &ns)
 {
   expr2tc e = strip_typecasts(target);
+  const bool whole = is_dereference2t(e);
 
-  // `__ESBMC_assigns(*p)`: the whole pointee, hence every field. A bare `p`
-  // names the pointer, not what it points at, so it is deliberately not
-  // matched: exempting every field of `*p` would waive frame checks the clause
-  // never granted.
-  if (is_dereference2t(e))
-  {
-    expr2tc whole = strip_typecasts(to_dereference2t(e).value);
-    return is_symbol2t(whole) ? whole : expr2tc();
-  }
-
-  while (is_index2t(e))
-    e = to_index2t(e).source_value;
-  if (!is_member2t(e) || to_member2t(e).member != field)
+  BigInt from = 0;
+  type2tc type = e->type;
+  while (is_member2t(e) || is_index2t(e))
+    if (is_index2t(e))
+    {
+      e = to_index2t(e).source_value;
+      from = 0;
+      type = e->type;
+    }
+    else
+    {
+      const member2t &member = to_member2t(e);
+      from += member_offset_bits(
+        ns.follow(member.source_value->type), member.member, &ns);
+      e = member.source_value;
+    }
+  if (!is_dereference2t(e))
     return expr2tc();
-
-  expr2tc src = to_member2t(e).source_value;
-  if (!is_dereference2t(src))
+  const expr2tc ptr = strip_typecasts(to_dereference2t(e).value);
+  if (!is_symbol2t(ptr))
     return expr2tc();
+  if (whole)
+    return ptr;
 
-  expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
-  return is_symbol2t(ptr) ? ptr : expr2tc();
+  const BigInt field_from =
+    field.empty() ? BigInt(0) : member_offset_bits(pointee, field, &ns);
+  const BigInt size = constant_size_bits(type, ns);
+  const BigInt field_size = constant_size_bits(field_type, ns);
+  const bool overlap = (size == 0 || field_from < from + size) &&
+                       (field_size == 0 || from < field_from + field_size);
+  return overlap ? ptr : expr2tc();
 }
 
 std::vector<code_contractst::ptr_deref_snapshot_t>
@@ -3569,7 +3604,7 @@ code_contractst::materialize_ptr_deref_snapshots(
 
   // A parameter that aliases an assigns target's base pointer is another name
   // for the same memory, so a write the clause permits necessarily shows up
-  // under both names. Exempt exactly that, matched on the field so a sibling
+  // under both names. Exempt exactly that, matched on the bytes so a sibling
   // field stays protected. Without it the aliasing introduced for #6551 turns
   // sound contracts into spurious frame violations: the mlk_poly_add(r, b)
   // shape called as add(p, p) writes only r->coeffs, which it does declare.
@@ -3584,7 +3619,7 @@ code_contractst::materialize_ptr_deref_snapshots(
 /// Pointer parameters may alias (see emit_pointer_param_aliasing), so a
 /// parameter can be another name for memory the clause permits writing. The
 /// frame assertion would then report a violation that is not one. Each
-/// exemption is matched on the field, so a sibling field stays protected.
+/// exemption is matched on the bytes, so a sibling field stays protected.
 void code_contractst::attach_alias_exemptions(
   std::vector<ptr_deref_snapshot_t> &result,
   const std::vector<expr2tc> &assigns_targets,
@@ -3641,7 +3676,12 @@ void code_contractst::attach_alias_exemptions(
     expr2tc exemption;
     for (const expr2tc &target : assigns_targets)
     {
-      expr2tc base = assigns_target_base(target, snap.field_name);
+      const expr2tc base = assigns_target_base(
+        target,
+        snap.pointee_type,
+        snap.field_name,
+        is_nil_type(snap.member_type) ? snap.value_type : snap.member_type,
+        ns);
       if (is_nil_expr(base) || base == snap.ptr_sym)
         continue;
 

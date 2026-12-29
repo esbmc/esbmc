@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--enforce-contract set --function set
+^VERIFICATION SUCCESSFUL$
