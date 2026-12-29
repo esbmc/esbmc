@@ -215,6 +215,21 @@ constexpr size_t size(const T (&)[N]) noexcept
   return N;
 }
 
+#  if __cplusplus >= 202002L
+template <class C>
+constexpr auto ssize(const C &c)
+  -> common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>
+{
+  return static_cast<
+    common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>>(c.size());
+}
+template <class T, ptrdiff_t N>
+constexpr ptrdiff_t ssize(const T (&)[N]) noexcept
+{
+  return N;
+}
+#  endif
+
 template <class C>
 constexpr auto empty(const C &c) -> decltype(c.empty())
 {
