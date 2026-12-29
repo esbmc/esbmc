@@ -123,20 +123,20 @@ public:
     __ESBMC_assert(first <= last, "span: iterator pair out of order");
   }
 
-  template <size_t N>
-  constexpr span(T (&arr)[N]) noexcept : data_(arr), size_(N)
+  template <size_t _Np>
+  constexpr span(T (&arr)[_Np]) noexcept : data_(arr), size_(_Np)
   {
   }
 
-  template <size_t N>
-  constexpr span(std::array<value_type, N> &arr) noexcept
-    : data_(arr.data()), size_(N)
+  template <size_t _Np>
+  constexpr span(std::array<value_type, _Np> &arr) noexcept
+    : data_(arr.data()), size_(_Np)
   {
   }
 
-  template <size_t N>
-  constexpr span(const std::array<value_type, N> &arr) noexcept
-    : data_(arr.data()), size_(N)
+  template <size_t _Np>
+  constexpr span(const std::array<value_type, _Np> &arr) noexcept
+    : data_(arr.data()), size_(_Np)
   {
   }
 
@@ -202,14 +202,14 @@ public:
 };
 
 // Deduction guides (C++17)
-template <class T, size_t N>
-span(T (&)[N]) -> span<T, N>;
+template <class T, size_t _Np>
+span(T (&)[_Np]) -> span<T, _Np>;
 
-template <class T, size_t N>
-span(std::array<T, N> &) -> span<T, N>;
+template <class T, size_t _Np>
+span(std::array<T, _Np> &) -> span<T, _Np>;
 
-template <class T, size_t N>
-span(const std::array<T, N> &) -> span<const T, N>;
+template <class T, size_t _Np>
+span(const std::array<T, _Np> &) -> span<const T, _Np>;
 
 template <class T>
 span(T *, size_t) -> span<T>;

@@ -84,37 +84,37 @@ class shared_mutex : public __shared_mutex_base
 };
 #  endif
 
-template <class M>
+template <class _Mp>
 class shared_lock
 {
-  M *__m;
+  _Mp *__m;
   bool __owns;
 
   shared_lock(const shared_lock &);
   shared_lock &operator=(const shared_lock &);
 
 public:
-  typedef M mutex_type;
+  typedef _Mp mutex_type;
 
   shared_lock() OM_NOEXCEPT : __m(OM_NULLPTR), __owns(false)
   {
   }
 
-  explicit shared_lock(M &m) : __m(&m), __owns(true)
+  explicit shared_lock(_Mp &m) : __m(&m), __owns(true)
   {
     __m->lock_shared();
   }
 
-  shared_lock(M &m, defer_lock_t) OM_NOEXCEPT : __m(&m), __owns(false)
+  shared_lock(_Mp &m, defer_lock_t) OM_NOEXCEPT : __m(&m), __owns(false)
   {
   }
 
-  shared_lock(M &m, try_to_lock_t) : __m(&m), __owns(false)
+  shared_lock(_Mp &m, try_to_lock_t) : __m(&m), __owns(false)
   {
     __owns = __m->try_lock_shared();
   }
 
-  shared_lock(M &m, adopt_lock_t) : __m(&m), __owns(true)
+  shared_lock(_Mp &m, adopt_lock_t) : __m(&m), __owns(true)
   {
   }
 
@@ -142,9 +142,9 @@ public:
     __owns = false;
   }
 
-  M *release() OM_NOEXCEPT
+  _Mp *release() OM_NOEXCEPT
   {
-    M *r = __m;
+    _Mp *r = __m;
     __m = OM_NULLPTR;
     __owns = false;
     return r;
@@ -160,7 +160,7 @@ public:
     return __owns;
   }
 
-  M *mutex() const OM_NOEXCEPT
+  _Mp *mutex() const OM_NOEXCEPT
   {
     return __m;
   }

@@ -938,7 +938,7 @@ auto invoke(Func &&f, Args &&...args)
  * not modelled, so a placeholder is never read. */
 namespace placeholders
 {
-template <int N>
+template <int _Np>
 struct __ph
 {
 };
@@ -960,8 +960,8 @@ struct is_placeholder : integral_constant<int, 0>
 {
 };
 
-template <int N>
-struct is_placeholder<placeholders::__ph<N> > : integral_constant<int, N>
+template <int _Np>
+struct is_placeholder<placeholders::__ph<_Np>> : integral_constant<int, _Np>
 {
 };
 #endif
