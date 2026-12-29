@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/cpp/condition_variable_timed_wait
+regression/esbmc-cpp11/cpp/condition_variable_timed_wait_fail
