@@ -708,6 +708,12 @@ public:
   {
     return insert(value_type(std::forward<Args>(args)...));
   }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
+  }
 #endif
 
   pair<iterator, bool> insert(const value_type &val)
@@ -1567,6 +1573,14 @@ public:
     }
   }
 
+#if __cplusplus >= 201103L
+  multimap(std::initializer_list<value_type> init)
+  {
+    this->_size = 0;
+    this->insert(init);
+  }
+#endif
+
   multimap(const multimap &x)
   {
     this->clear();
@@ -1600,6 +1614,12 @@ public:
   iterator emplace(Args &&...args)
   {
     return insert(value_type(std::forward<Args>(args)...));
+  }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
   }
 #endif
 
