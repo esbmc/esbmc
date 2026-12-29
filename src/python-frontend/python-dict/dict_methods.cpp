@@ -159,6 +159,12 @@ exprt python_dict_handler::get_method_argument(const nlohmann::json &node)
     converter_.get_expr(node),
     converter_.get_location_from_decl(node),
     "dict_arg");
+  // Store the element and not its value, which has no type_id to look up.
+  python_list list_handler(converter_, node);
+  const exprt obj = list_handler.erased_element_object(value);
+  if (obj.is_not_nil())
+    return list_handler.extract_erased_element(
+      converter_.hoist_side_effecting_operand(obj, node, "$dict_arg$"));
   return converter_.hoist_side_effecting_operand(value, node, "$dict_arg$");
 }
 

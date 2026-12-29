@@ -81,6 +81,19 @@ static exprt any_element_object(const exprt &key)
   return type_id.op0().op0();
 }
 
+exprt python_list::erased_element_object(const exprt &value)
+{
+  // The exact rebuild keeps a user conditional with a similar shape out.
+  const exprt obj = any_element_object(value);
+  return obj.is_not_nil() && value == extract_erased_element(obj) ? obj
+                                                                  : nil_exprt();
+}
+
+exprt python_list::extract_erased_element(const exprt &obj)
+{
+  return extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true);
+}
+
 list_elem_info
 python_list::get_lookup_key_info(const nlohmann::json &op, const exprt &key)
 {
@@ -94,11 +107,8 @@ python_list::get_erased_key_info(const nlohmann::json &op, const exprt &key)
 {
   // Hashing the erased void* type would match no stored key (#8913); the
   // element carries its own type_id, value and size, as a stored key does.
-  // The exact rebuild keeps a user conditional with a similar shape out.
-  const exprt obj = any_element_object(key);
-  if (
-    obj.is_not_nil() &&
-    key == extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true))
+  const exprt obj = erased_element_object(key);
+  if (obj.is_not_nil())
     return get_tagged_element_info(
       op, build_dereference(obj, obj.type().subtype()));
   return get_list_element_info(op, key);

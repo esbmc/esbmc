@@ -922,6 +922,12 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// The read of list element *\p obj at an erased (any) type.
+  exprt extract_erased_element(const exprt &obj);
+
+  /// The obj for which \p value is extract_erased_element(obj), or nil.
+  exprt erased_element_object(const exprt &value);
+
   /// Whether an element read of \p array dispatches on the stored type_id:
   /// a float read, a mixed int/float list, or a list[int] parameter.
   bool dispatches_numeric_read(
