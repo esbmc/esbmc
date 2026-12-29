@@ -667,6 +667,11 @@ exprt function_call_expr::isinstance_without_type_name(
   const exprt &obj_expr,
   const std::vector<nlohmann::json> &types) const
 {
+  const nlohmann::json &classinfo = call_["args"][1];
+  if (classinfo["_type"] == "Constant" && !classinfo["value"].is_null())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError",
+      "isinstance() arg 2 must be a type, a tuple of types, or a union");
   if (is_class_object_operand(obj_arg, obj_expr))
     return gen_boolean(admits_class_object(types));
 
