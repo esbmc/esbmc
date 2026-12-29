@@ -537,7 +537,7 @@ class Fixture:
                 text = text.replace(f"{declaration};", blank, 1)
                 text = text.replace(f'#[link_name = "{link_name}"]', "", 1)
                 unsafe = "" if declaration.startswith("safe ") else "unsafe "
-                defs += f"\n{unsafe}fn {name}({params}){returns} {{ {body} }}"
+                defs += f'\n{unsafe}extern "C" fn {name}({params}){returns} {{ {body} }}'
             else:
                 defs += (f'\n#[export_name = "{link_name or name}"] '
                          f'extern "C" fn __oracle_{name}({params}){returns} {{ {body} }}')
