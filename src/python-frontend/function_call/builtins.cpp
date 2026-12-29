@@ -581,6 +581,11 @@ std::optional<exprt> function_call_expr::list_isinstance(
                                  obj.type().subtype().id() == "empty";
   if (!list_typed)
   {
+    // A number is never a tuple, whose type has no value to compare with.
+    if (type_name == "tuple")
+      return type_handler_.is_numeric_scalar_type(obj.type())
+               ? std::optional<exprt>(false_exprt())
+               : std::nullopt;
     if (type_name != "list")
       return std::nullopt;
     if (std::optional<exprt> item = isinstance_list_item(obj))
@@ -939,12 +944,6 @@ exprt function_call_expr::handle_isinstance() const
       migrate_expr(obj_expr, obj2);
       return migrate_expr_back(equality2tc(obj2, gen_zero(obj2->type)));
     }
-
-    // A number is never a tuple, whose type has no value to compare with.
-    if (
-      type_name == "tuple" &&
-      type_handler_.is_numeric_scalar_type(obj_expr.type()))
-      return gen_zero(typet("bool"));
 
     // Regular type checking
     typet expected_type = type_handler_.get_typet(type_name, 0);
