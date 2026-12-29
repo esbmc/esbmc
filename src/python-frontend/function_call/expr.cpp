@@ -3791,7 +3791,10 @@ bool function_call_expr::is_set_method_call() const
     "union",
     "intersection",
     "difference"};
-  if (!set_methods.count(function_id_.get_function()))
+  static const std::set<std::string> in_place_methods = {
+    "difference_update", "intersection_update", "symmetric_difference_update"};
+  const bool in_place = in_place_methods.count(function_id_.get_function());
+  if (!in_place && !set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3808,7 +3811,10 @@ bool function_call_expr::is_set_method_call() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->is_set;
+  // A frozenset has no method that changes it, so the call raises.
+  return sym != nullptr && sym->is_set &&
+         !(in_place &&
+           python_set(converter_, call_).is_declared_frozenset(func_value));
 }
 
 exprt function_call_expr::handle_set_method() const

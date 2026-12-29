@@ -17,6 +17,7 @@
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
 #include <algorithm>
+#include <map>
 #include <set>
 
 using namespace python_expr;
@@ -997,6 +998,17 @@ exprt python_set::build_set_method_call(
     return nil_exprt();
   }
 
+  // The method forms of `-=`, `&=` and `^=`.
+  static const std::map<std::string, std::string> in_place = {
+    {"difference_update", "Sub"},
+    {"intersection_update", "BitAnd"},
+    {"symmetric_difference_update", "BitXor"}};
+  if (const auto it = in_place.find(method_name); it != in_place.end())
+  {
+    update_in_place(self, it->second, build_symbol(self), other);
+    return nil_exprt();
+  }
+
   if (method_name == "symmetric_difference")
     return build_set_symmetric_difference_call(
       build_symbol(self), other, element);
@@ -1084,6 +1096,17 @@ exprt python_set::handle_operations(
   return nil_exprt();
 }
 
+bool python_set::is_declared_frozenset(const nlohmann::json &node) const
+{
+  if (node.value("_type", "") != "Name")
+    return false;
+  const nlohmann::json decl = json_utils::find_var_decl(
+    node.value("id", ""), converter_.current_function_name(), converter_.ast());
+  return decl.is_object() &&
+         (names_frozenset(decl.value("annotation", nlohmann::json())) ||
+          names_frozenset(decl.value("value", nlohmann::json())));
+}
+
 const symbolt *
 python_set::in_place_target(const std::string &op, const exprt &lhs)
 {
@@ -1094,18 +1117,8 @@ python_set::in_place_target(const std::string &op, const exprt &lhs)
   // A frozenset has no in-place operators: `fs |= t` binds fs to a new
   // frozenset and leaves an alias of the old one unchanged.
   const nlohmann::json &target = set_value_["target"];
-  if (target.value("_type", "") == "Name")
-  {
-    const nlohmann::json decl = json_utils::find_var_decl(
-      target.value("id", ""),
-      converter_.current_function_name(),
-      converter_.ast());
-    if (
-      decl.is_object() &&
-      (names_frozenset(decl.value("annotation", nlohmann::json())) ||
-       names_frozenset(decl.value("value", nlohmann::json()))))
-      return nullptr;
-  }
+  if (is_declared_frozenset(target))
+    return nullptr;
   return python_list(converter_, set_value_).in_place_target(lhs, set_value_);
 }
 

@@ -151,6 +151,10 @@ public:
     exprt &rhs,
     const nlohmann::json &element);
 
+  /// Whether the declaration of the name @p node makes it a frozenset, which
+  /// has no method or operator that changes it.
+  bool is_declared_frozenset(const nlohmann::json &node) const;
+
 private:
   /**
    * @brief Create an internal list representation for the set
