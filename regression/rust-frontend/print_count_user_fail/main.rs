@@ -7,5 +7,6 @@ impl fmt::Display for P {
     }
 }
 fn main() {
-    println!("{:.1}", P);
+    let width = 65536;
+    println!("{}{:2$}", P, 7, width);
 }
