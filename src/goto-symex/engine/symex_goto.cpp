@@ -949,6 +949,7 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
 void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 {
   record_base_case_cut(cur_state->source.pc->loop_number);
+  record_base_case_inside_loop(guard);
 
   if (
     partial_loops && !config.options.get_bool_option("termination") &&
