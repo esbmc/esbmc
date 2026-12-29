@@ -547,6 +547,22 @@ BidIt2 copy_backward(BidIt1 first, BidIt1 last, BidIt2 dest)
 }
 
 #if __cplusplus >= 201103L
+template <class InIt, class Size, class OutIt>
+OutIt copy_n(InIt first, Size n, OutIt dest)
+{
+  for (Size i = 0; i < n; ++i, ++first, ++dest)
+    *dest = *first;
+  return dest;
+}
+
+template <class InIt, class OutIt>
+OutIt move(InIt first, InIt last, OutIt dest)
+{
+  for (; first != last; ++first, ++dest)
+    *dest = ::std::move(*first);
+  return dest;
+}
+
 // [alg.move]: the moving counterpart of copy_backward.
 template <class BidIt1, class BidIt2>
 BidIt2 move_backward(BidIt1 first, BidIt1 last, BidIt2 dest)
@@ -2633,6 +2649,71 @@ FwdIt partition_point(FwdIt first, FwdIt last, Pr pred)
   return last;
 }
 
+template <class InIt, class OutIt1, class OutIt2, class Pr>
+pair<OutIt1, OutIt2>
+partition_copy(InIt first, InIt last, OutIt1 yes, OutIt2 no, Pr pred)
+{
+  for (; first != last; ++first)
+    if (pred(*first))
+    {
+      *yes = *first;
+      ++yes;
+    }
+    else
+    {
+      *no = *first;
+      ++no;
+    }
+  return pair<OutIt1, OutIt2>(yes, no);
+}
+
+template <class FwdIt, class Pr>
+FwdIt is_sorted_until(FwdIt first, FwdIt last, Pr pred)
+{
+  if (first == last)
+    return last;
+  for (FwdIt next = first; ++next != last; first = next)
+    if (pred(*next, *first))
+      return next;
+  return last;
+}
+
+template <class FwdIt>
+FwdIt is_sorted_until(FwdIt first, FwdIt last)
+{
+  if (first == last)
+    return last;
+  for (FwdIt next = first; ++next != last; first = next)
+    if (*next < *first)
+      return next;
+  return last;
+}
+
+// [alg.is.permutation]: every element occurs equally often in both ranges.
+template <class FwdIt1, class FwdIt2>
+bool is_permutation(FwdIt1 first1, FwdIt1 last1, FwdIt2 first2, FwdIt2 last2)
+{
+  FwdIt2 it2 = first2;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1, ++it2)
+    if (it2 == last2)
+      return false;
+  if (it2 != last2)
+    return false;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1)
+    if (count(first1, last1, *it1) != count(first2, last2, *it1))
+      return false;
+  return true;
+}
+
+template <class FwdIt1, class FwdIt2>
+bool is_permutation(FwdIt1 first1, FwdIt1 last1, FwdIt2 first2)
+{
+  FwdIt2 last2 = first2;
+  for (FwdIt1 it1 = first1; it1 != last1; ++it1)
+    ++last2;
+  return is_permutation(first1, last1, first2, last2);
+}
+
 // [alg.min.max]: minmax returns (b, a) when b < a, so the pair is stable for
 // equivalent values.
 template <class Ty>
@@ -2677,6 +2758,16 @@ bool is_heap(RanIt first, RanIt last)
   return is_heap_until(first, last) == last;
 }
 #endif // __cplusplus >= 201103L
+
+#if __cplusplus >= 201703L
+template <class InIt, class Size, class Function>
+InIt for_each_n(InIt first, Size n, Function f)
+{
+  for (Size i = 0; i < n; ++i, ++first)
+    f(*first);
+  return first;
+}
+#endif
 
 } // namespace std
 
