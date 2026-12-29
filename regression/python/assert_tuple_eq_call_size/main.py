@@ -3,4 +3,4 @@ def f(n: int) -> tuple:
 
 
 assert f(2) == (1, 1)
-assert f(1) == (1,)
+assert f(1) == (1, )
