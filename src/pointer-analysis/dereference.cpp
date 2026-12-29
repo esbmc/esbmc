@@ -2354,6 +2354,18 @@ void dereferencet::construct_from_bytes(
   value = bitcast2tc(type, value);
 }
 
+static bool occupies_whole_bytes(const BigInt &offset, const BigInt &size)
+{
+  const unsigned int width = config.ansi_c.char_width;
+  return offset % width == 0 && size % width == 0;
+}
+
+/* No other scalar member shares a byte or has a size that is not 2^n bytes. */
+static bool must_be_bit_field(const BigInt &offset, const BigInt &size)
+{
+  return !occupies_whole_bytes(offset, size) || !is_power_of_two(size);
+}
+
 void dereferencet::construct_from_const_struct_offset(
   expr2tc &value,
   const expr2tc &offset,
@@ -2450,10 +2462,13 @@ void dereferencet::construct_from_const_struct_offset(
 
     if (int_offset < (m_offs + m_size))
     {
-      // An aligned access can start inside an array, struct or union member
-      // and end in the next member; check_pointer_alignment() claims the
-      // address (#10090). A scalar member it cannot leave unless misaligned.
-      if (!is_scalar_type(it) && !options.get_bool_option("int-encoding"))
+      // An aligned access can start inside an array, struct or union member, or
+      // a bit-field, and end in the next member; check_pointer_alignment()
+      // claims the address (#10090). Other scalars it cannot leave unless
+      // misaligned.
+      if (
+        (!is_scalar_type(it) || must_be_bit_field(m_offs, m_size)) &&
+        !options.get_bool_option("int-encoding"))
       {
         construct_from_bytes(value, offset, type);
         return;
@@ -2470,12 +2485,6 @@ void dereferencet::construct_from_const_struct_offset(
   // Fell out of that struct -- means we've accessed out of bounds. Code at
   // a higher level will encode an assertion to this effect.
   value = expr2tc();
-}
-
-static bool occupies_whole_bytes(const BigInt &offset, const BigInt &size)
-{
-  const unsigned int width = config.ansi_c.char_width;
-  return offset % width == 0 && size % width == 0;
 }
 
 bool dereferencet::skips_member(
