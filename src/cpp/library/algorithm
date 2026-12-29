@@ -2190,7 +2190,16 @@ __ESBMC_MINMAX_CONSTEXPR const char max(const char left, const char right)
 }
 
 template <class Ty, class Pr>
-const Ty &min(const Ty &left, const Ty &right, Pr pred);
+const Ty &min(const Ty &left, const Ty &right, Pr pred)
+{
+  return pred(right, left) ? right : left;
+}
+
+template <class Ty, class Pr>
+const Ty &max(const Ty &left, const Ty &right, Pr pred)
+{
+  return pred(left, right) ? right : left;
+}
 
 __ESBMC_MINMAX_CONSTEXPR const int min(const int left, const int right)
 {
@@ -2642,6 +2651,13 @@ pair<const Ty &, const Ty &> minmax(const Ty &a, const Ty &b)
                : pair<const Ty &, const Ty &>(a, b);
 }
 
+template <class Ty, class Pr>
+pair<const Ty &, const Ty &> minmax(const Ty &a, const Ty &b, Pr pred)
+{
+  return pred(b, a) ? pair<const Ty &, const Ty &>(b, a)
+                    : pair<const Ty &, const Ty &>(a, b);
+}
+
 /* minmax_element: the first smallest but the LAST largest element, per
  * [alg.min.max] -- hence the strict `<` for the minimum and the non-strict
  * `>=` comparison for the maximum. */
@@ -2659,6 +2675,58 @@ pair<FwdIt, FwdIt> minmax_element(FwdIt first, FwdIt last)
       mx = it;
   }
   return pair<FwdIt, FwdIt>(mn, mx);
+}
+
+template <class FwdIt, class Pr>
+pair<FwdIt, FwdIt> minmax_element(FwdIt first, FwdIt last, Pr pred)
+{
+  FwdIt mn = first, mx = first;
+  for (FwdIt it = first; it != last; ++it)
+  {
+    if (pred(*it, *mn))
+      mn = it;
+    if (!pred(*it, *mx))
+      mx = it;
+  }
+  return pair<FwdIt, FwdIt>(mn, mx);
+}
+
+template <class Ty>
+Ty min(initializer_list<Ty> l)
+{
+  return *min_element(l.begin(), l.end());
+}
+
+template <class Ty, class Pr>
+Ty min(initializer_list<Ty> l, Pr pred)
+{
+  return *min_element(l.begin(), l.end(), pred);
+}
+
+template <class Ty>
+Ty max(initializer_list<Ty> l)
+{
+  return *max_element(l.begin(), l.end());
+}
+
+template <class Ty, class Pr>
+Ty max(initializer_list<Ty> l, Pr pred)
+{
+  return *max_element(l.begin(), l.end(), pred);
+}
+
+template <class Ty>
+pair<Ty, Ty> minmax(initializer_list<Ty> l)
+{
+  pair<const Ty *, const Ty *> p = minmax_element(l.begin(), l.end());
+  return pair<Ty, Ty>(*p.first, *p.second);
+}
+
+template <class Ty, class Pr>
+pair<Ty, Ty> minmax(initializer_list<Ty> l, Pr pred)
+{
+  pair<const Ty *, const Ty *> p = minmax_element(l.begin(), l.end(), pred);
+  return pair<Ty, Ty>(*p.first, *p.second);
 }
 
 template <class RanIt>
