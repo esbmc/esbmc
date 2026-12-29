@@ -3896,29 +3896,80 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         _ => false,
     }
 }
-// Whether every `fmt::rt::Argument` the body builds formats a type whose
-// `Display` and `Debug` impls neither panic nor diverge.
-fn plain_format_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> bool {
-    fn plain(t: Ty<'_>) -> bool {
+// Whether formatting a `t` with the trait of `format`, the name in `fmt::Argument::new_*`, runs
+// only code of the library and of derived `Debug` impls. That returns `Ok`, and has no effect
+// but its output. In a crate with `unsafe` code it may read invalid memory.
+fn formats_silently<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+    let plain = |t: Ty<'tcx>| t.is_primitive() || t.is_str();
+    if plain(t.peel_refs()) || (format == "pointer" && t.is_any_ptr()) {
+        return true;
+    }
+    if crate_unsafe(tcx) || !matches!(format, "display" | "debug") {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut left = vec![t];
+    while let Some(t) = left.pop() {
+        if plain(t) || !seen.insert(t) {
+            continue;
+        }
         match t.kind() {
-            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Str => true,
-            ty::Ref(_, inner, _) => plain(*inner),
-            _ => false,
+            _ if seen.len() > COMPONENT_LEVELS => return false,
+            ty::Ref(..) => left.extend(components(tcx, t)),
+            ty::Adt(def, args) if library_format(tcx, format, def.did()) => {
+                let generics = tcx.generics_of(def.did());
+                let shown = args.iter().enumerate().filter(|(i, _)| {
+                    // Not the allocator or the hasher.
+                    !matches!(generics.param_at(*i, tcx).name.as_str(), "A" | "S")
+                });
+                left.extend(shown.filter_map(|(_, arg)| arg.as_type()));
+            }
+            ty::Array(..) | ty::Slice(_) | ty::Tuple(_) if format == "debug" => {
+                left.extend(components(tcx, t))
+            }
+            ty::Adt(..) if format == "debug" && derives_debug(tcx, t) => {
+                left.extend(components(tcx, t))
+            }
+            _ => return false,
         }
     }
-    body.basic_blocks.iter().all(|block| {
-        let TerminatorKind::Call { func, .. } = &block.terminator().kind else {
-            return true;
-        };
-        let &ty::FnDef(id, args) = func.ty(&body.local_decls, tcx).kind() else {
-            return true;
-        };
-        let builds_argument = tcx.impl_of_assoc(id).is_some_and(|i| {
-            matches!(tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
-                ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::FormatArgument))
-        });
-        !builds_argument || args.types().next().is_some_and(plain)
-    })
+    true
+}
+// Whether the library's impl for the type `def` of the trait of `format` only formats the values
+// of its type arguments. `Cell` and `RefCell` are left out: through them a value may hold itself,
+// and formatting it never ends.
+fn library_format(tcx: TyCtxt<'_>, format: &str, def: DefId) -> bool {
+    let path = tcx.def_path_str(def);
+    let forwards = matches!(
+        path.as_str(),
+        "std::boxed::Box" | "std::rc::Rc" | "std::string::String" | "std::sync::Arc"
+    );
+    let shows_contents = matches!(
+        path.as_str(),
+        "std::collections::BTreeMap"
+            | "std::collections::BTreeSet"
+            | "std::collections::BinaryHeap"
+            | "std::collections::HashMap"
+            | "std::collections::HashSet"
+            | "std::collections::LinkedList"
+            | "std::collections::VecDeque"
+            | "std::option::Option"
+            | "std::result::Result"
+            | "std::vec::Vec"
+    );
+    !def.is_local() && (forwards || format == "debug" && shows_contents)
+}
+// Whether the `Debug` impl for `t` is that of the standard `derive(Debug)`.
+fn derives_debug<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let resolve = |debug| {
+        let method = tcx.associated_item_def_ids(debug)[0];
+        ty::Instance::try_resolve(tcx, env, method, tcx.mk_args(&[t.into()])).ok()?
+    };
+    tcx.get_diagnostic_item(rustc_span::sym::Debug)
+        .and_then(resolve)
+        .and_then(|callee| tcx.impl_of_assoc(callee.def_id()))
+        .is_some_and(|i| tcx.is_builtin_derived(i))
 }
 // The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
 // `unwrap_failed`, which only formats it into the panic message.
@@ -4168,6 +4219,11 @@ fn assigning_call<'a, 'tcx>(
 // function `format`.
 enum FormatStep<'tcx> {
     Text(String),
+    // A `print!` of a scalar or text only reads it.
+    Read {
+        block: BasicBlock,
+        t: Ty<'tcx>,
+    },
     Argument {
         block: BasicBlock,
         t: Ty<'tcx>,
@@ -4211,15 +4267,20 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     })
 }
 // The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
-// capacity `format!` starts with. None if the runtime does not format one of them.
+// capacity `format!` starts with. If it is `printed`, only those with an effect beside the
+// output. None if the runtime does not format one of them.
 fn format_steps<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     arguments: &Operand<'tcx>,
+    printed: bool,
 ) -> Option<(usize, Vec<FormatStep<'tcx>>)> {
     let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
+            if printed {
+                return Some((0, vec![]));
+            }
             let text = constant_str(tcx, text)?;
             return Some((text.len(), vec![FormatStep::Text(text)]));
         }
@@ -4240,33 +4301,38 @@ fn format_steps<'tcx>(
     };
     let step = |piece| {
         let (index, options) = match piece {
-            Piece::Text(text) => return Some(FormatStep::Text(text)),
-            Piece::Argument { index, options } => (index, options?),
+            Piece::Text(_) if printed => return Some(None),
+            Piece::Text(text) => return Some(Some(FormatStep::Text(text))),
+            Piece::Argument { index, options } => (index, options),
         };
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
         let t = generics.types().next()?;
         let constructor = tcx.item_name(constructor);
         let name = constructor.as_str().strip_prefix("new_")?;
+        if printed && formats_silently(tcx, name, t) {
+            let read = crate_unsafe(tcx) && name != "pointer";
+            return Some(read.then_some(FormatStep::Read { block, t }));
+        }
         let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
         let style = appends(tcx, t.peel_refs()).then_some(style);
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
-        let (flags, width) = options;
-        Some(FormatStep::Argument {
+        let (flags, width) = options?;
+        Some(Some(FormatStep::Argument {
             block,
             t,
             format,
             style,
             flags,
             width,
-        })
+        }))
     };
     let pieces = format_pieces(tcx, body, template)?;
     let capacity = estimated_capacity(&pieces);
-    let steps = pieces.into_iter().map(step).collect::<Option<_>>()?;
-    Some((capacity, steps))
+    let steps = pieces.into_iter().map(step).collect::<Option<Vec<_>>>()?;
+    Some((capacity, steps.into_iter().flatten().collect()))
 }
 // Copies the reference of each argument where `Argument` captured it, which may be
 // before its local's scope ends.
@@ -4276,7 +4342,7 @@ fn capture_arguments<'tcx>(
     steps: &[FormatStep<'tcx>],
 ) -> Vec<Option<Place<'tcx>>> {
     let capture = |step: &FormatStep<'tcx>| {
-        let &FormatStep::Argument { block, t, .. } = step else {
+        let (&FormatStep::Argument { block, t, .. } | &FormatStep::Read { block, t }) = step else {
             return None;
         };
         let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind else {
@@ -4291,6 +4357,18 @@ fn capture_arguments<'tcx>(
         Some(value)
     };
     steps.iter().map(capture).collect()
+}
+// Reads the scalar or `&str` of type `t` behind the reference in `value`, which checks it.
+fn read_argument<'tcx>(new: &mut BodyBuilder<'tcx>, t: Ty<'tcx>, value: Place<'tcx>) {
+    let (mut t, mut value) = (t, value);
+    while !t.is_str() {
+        let pointee = Operand::Copy(new.tcx.mk_place_deref(value));
+        value = new.assign(t, Rvalue::Use(pointee));
+        let &ty::Ref(_, inner, _) = t.kind() else {
+            return;
+        };
+        t = inner;
+    }
 }
 // Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`. An
 // impl that the runtime does not replace assigns `result`, and the rest is skipped if that is an `Err`.
@@ -4310,6 +4388,7 @@ fn write_steps<'tcx>(
         let unit = new.local(tcx.types.unit);
         let out = new.borrow(output, Mutability::Mut, out);
         match step {
+            &FormatStep::Read { t, .. } => read_argument(new, t, value.unwrap()),
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
                 let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, u8s);
@@ -4383,6 +4462,8 @@ fn write_steps<'tcx>(
 //     let mut result = Ok(());
 //     bytes.write(b"text"); // or result = display(argument, &mut bytes, ..);
 //     finish(bytes, result)
+// The output of `std::io::_print` and `_eprint` is not modelled: they are a `format!` whose
+// `String` is dropped, without the arguments that have no other effect.
 fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for id in body.basic_blocks.indices() {
         let terminator = body.basic_blocks[id].terminator();
@@ -4401,8 +4482,12 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let &ty::FnDef(callee, _) = func.ty(&body.local_decls, tcx).kind() else {
             continue;
         };
-        let (written, arguments) = match (tcx.def_path_str(callee).as_str(), &args[..]) {
+        let path = tcx.def_path_str(callee);
+        let printed =
+            !callee.is_local() && matches!(path.as_str(), "std::io::_print" | "std::io::_eprint");
+        let (written, arguments) = match (path.as_str(), &args[..]) {
             ("std::fmt::format", [arguments]) => (None, arguments),
+            (_, [arguments]) if printed => (None, arguments),
             (
                 "std::fmt::Write::write_fmt" | "std::fmt::Formatter::<'a>::write_fmt",
                 [out, arguments],
@@ -4413,7 +4498,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             _ => continue,
         };
-        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node) else {
+        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node, printed) else {
             continue;
         };
         let mut new = BodyBuilder::extend(tcx, body, callee, id);
@@ -4421,6 +4506,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let item = |name| runtime_item(tcx, &["format", name]).unwrap();
         let calls_impl =
             |step: &FormatStep| matches!(step, FormatStep::Argument { style: None, .. });
+        let calls_format = |step: &FormatStep| matches!(step, FormatStep::Argument { .. });
         let ok = |new: &mut BodyBuilder<'tcx>, result: Place<'tcx>| {
             let unit = Operand::Constant(Box::new(ConstOperand {
                 span: source_info.span,
@@ -4446,8 +4532,14 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             ok(&mut new, result);
             write_steps(&mut new, &steps, &captured, vec, bytes, Some(result));
             new.assign_to(destination, Rvalue::Use(Operand::Move(result)));
-        } else if steps.iter().any(calls_impl) {
-            let finish = item("finish");
+        } else if printed && !steps.iter().any(calls_format) {
+            for (step, value) in steps.iter().zip(captured) {
+                if let (&FormatStep::Read { t, .. }, Some(value)) = (step, value) {
+                    read_argument(&mut new, t, value);
+                }
+            }
+        } else if printed || steps.iter().any(calls_impl) {
+            let finish = item(if printed { "printed" } else { "finish" });
             let sig = tcx.fn_sig(finish).instantiate_identity();
             let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
             let [bytes, result] = [0, 1].map(|i| new.local(sig.inputs()[i]));
@@ -4461,7 +4553,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         } else {
             let literal = steps.iter().map(|step| match step {
                 FormatStep::Text(text) => text.len(),
-                FormatStep::Argument { .. } => 0,
+                _ => 0,
             });
             let mut operands = [capacity, literal.sum()]
                 .map(|n| new.constant(tcx.types.usize, n as u128))
@@ -9090,22 +9182,6 @@ fn lower<'tcx>(
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         call_args.push(ctx.slot(index, vec![]));
-                        t.target = target.as_usize();
-                    }
-                    // Output is not modelled. Formatting a scalar or string
-                    // argument cannot panic or change state, unlike a user
-                    // `Display` or `Debug` impl.
-                    ("std", "std::io::_print" | "std::io::_eprint", [arguments], Some(target)) => {
-                        let Operand::Move(p) = &arguments.node else {
-                            return ctx.fail(term.source_info.span, "call");
-                        };
-                        let formatted = p.projection.is_empty()
-                            && ctx.locals[p.local.as_usize()].0 == METADATA
-                            && metadata[p.local.as_usize()].is_some();
-                        if !formatted || !plain_format_arguments(tcx, body) {
-                            return ctx.fail(term.source_info.span, "call");
-                        }
-                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     (

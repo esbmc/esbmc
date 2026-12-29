@@ -1204,6 +1204,16 @@ pub mod format {
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
     }
+    /// The end of a `print!`, whose output is not modelled.
+    #[inline]
+    pub fn printed(_: Vec<u8>, result: fmt::Result) {
+        if result.is_err() {
+            panic!(
+                "a formatting trait implementation returned an error when the underlying \
+                 stream did not"
+            );
+        }
+    }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
     #[allow(unsafe_code)]

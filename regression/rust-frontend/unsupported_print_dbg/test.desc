@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust call at 
+unsupported Rust local type at 
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
