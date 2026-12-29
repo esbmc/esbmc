@@ -111,9 +111,11 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
-/// Adds to @p w what assigning to @p target writes.
+/// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
+  if (is_nil_expr(target))
+    return;
   if (is_if2t(target))
   {
     add_target(to_if2t(target).true_value, w);
@@ -166,8 +168,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       case FUNCTION_CALL:
       {
         const code_function_call2t &call = to_code_function_call2t(i_it->code);
-        if (!is_nil_expr(call.ret))
-          add_target(call.ret, w);
+        add_target(call.ret, w);
         if (!is_symbol2t(call.function))
         {
           w.anything = true;
@@ -179,7 +180,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
           for (const expr2tc &arg : call.operands)
-            w.through_pointer |= is_pointer_type(arg);
+            w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
         break;
       }
       case GOTO:
