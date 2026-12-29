@@ -1445,15 +1445,68 @@ static exprt assigns_marker_operand(const exprt &target)
   return address_of_exprt(target);
 }
 
-/// Lower a call to ::operator new(n) into a cpp_new side effect. Kept out of
+/// Whether @p type is that of an allocation or deallocation function of the
+/// library ([new.delete]), which takes a size, an alignment or a nothrow tag
+/// after its first argument, not that of a program's own, such as
+/// operator new(size_t, Arena &).
+static bool is_library_allocation_function(const typet &type)
+{
+  const code_typet::argumentst &params = to_code_type(type).arguments();
+  for (size_t i = 1; i < params.size(); i++)
+  {
+    const typet &param = params[i].type();
+    if (
+      param.is_pointer() &&
+      param.subtype().identifier() != "tag-std::nothrow_t")
+      return false;
+  }
+  return true;
+}
+
+/// Lower a direct call of the library's operator new or operator delete. An
+/// operator delete frees as free() does: operator new may have allocated an
+/// array of bytes, which a delete-expression must not be given. Kept out of
 /// do_function_call_symbol, which is already over the complexity gate.
+bool goto_convertt::do_operator_new_delete(
+  const std::string &base_name,
+  const exprt &lhs,
+  const exprt &function,
+  const exprt::operandst &arguments,
+  goto_programt &dest)
+{
+  const bool is_new =
+    base_name == "operator new" || base_name == "operator new[]";
+  if (
+    !is_new && base_name != "operator delete" &&
+    base_name != "operator delete[]")
+    return false;
+
+  if (!is_library_allocation_function(function.type()))
+    return false;
+
+  if (is_new)
+    do_operator_new(lhs, function, arguments, dest);
+  else
+    do_free(lhs, function, arguments, dest);
+  return true;
+}
+
+/// Lower a call to ::operator new(n) into a cpp_new side effect. The alignment
+/// and the nothrow tag that may follow n do not change what is allocated.
 void goto_convertt::do_operator_new(
   const exprt &lhs,
   const exprt &function,
   const exprt::operandst &arguments,
   goto_programt &dest)
 {
-  assert(arguments.size() == 1);
+  // do_cpp_new needs somewhere to put the pointer
+  if (lhs.is_nil())
+  {
+    const typet &type = to_code_type(function.type()).return_type();
+    symbol_exprt discarded(new_tmp_symbol(type).id, type);
+    do_operator_new(discarded, function, arguments, dest);
+    return;
+  }
 
   // A byte count that is not a constant cannot be encoded in a type's
   // width, and the fallback below would model operator new(n) as a
@@ -2009,8 +2062,8 @@ void goto_convertt::do_function_call_symbol(
     // this is Windows: #e, __FILE__, __LINE__
     do_assert_fail(function, arguments, dest, base_name, 3, 0);
   }
-  else if (base_name == "operator new")
-    do_operator_new(lhs, function, arguments, dest);
+  else if (do_operator_new_delete(base_name, lhs, function, arguments, dest))
+    return;
   else if (base_name == "__ESBMC_va_arg")
   {
     // This does two things.
