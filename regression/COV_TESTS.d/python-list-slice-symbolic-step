@@ -4,3 +4,4 @@ regression/python/list_slice_symbolic_step_zero
 regression/python/list_slice_symbolic_step_nested
 regression/python/list_slice_symbolic_step_mixed
 regression/python/list_slice_symbolic_step_fail
+regression/python/list_slice_symbolic_step_bounds_fail
