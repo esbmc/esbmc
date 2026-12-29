@@ -542,14 +542,7 @@ public:
   }
 
   char *c_str() const;
-  bool operator>(basic_string<CharT, Traits, Alloc> &a);
-  bool operator<(basic_string<CharT, Traits, Alloc> &a);
-  // The const char* relational overloads are non-member free templates (like
-  // operator==/!=), not members: a member operator>(const char*) would be
-  // ambiguous with the free operator>(basic_string&, const char*) for s > "lit".
-  bool operator>=(basic_string<CharT, Traits, Alloc> &a);
   bool operator>=(const char *lhs) const;
-  bool operator<=(basic_string<CharT, Traits, Alloc> &a);
   bool operator<=(const char *lhs) const;
   basic_string<CharT, Traits, Alloc> &
   operator=(basic_string<CharT, Traits, Alloc> &str);
@@ -594,7 +587,8 @@ public:
     size_t pos = 0) const;
   size_t find_first_of(const char *s, size_t pos = 0) const;
   size_t find_first_of(char c, size_t pos = 0) const;
-  size_t find(basic_string<CharT, Traits, Alloc> &s, size_t pos = 0) const;
+  size_t
+  find(const basic_string<CharT, Traits, Alloc> &s, size_t pos = 0) const;
   size_t find(const char *s, size_t pos = 0) const;
   size_t find(const char *s, size_t pos, size_t n) const;
   size_t find(char c, size_t pos = 0) const;
@@ -732,16 +726,15 @@ public:
   size_t capacity() const;
   size_t max_size() const;
   size_t size() const;
-  size_t rfind(basic_string<CharT, Traits, Alloc> &s, size_t pos = npos) const;
+  size_t
+  rfind(const basic_string<CharT, Traits, Alloc> &s, size_t pos = npos) const;
   size_t rfind(const char *s, size_t pos = npos) const;
-  size_t rfind(char *s) const;
   size_t rfind(char c, size_t pos = npos) const;
   size_t rfind(const char *s, size_t pos, size_t n) const;
   size_t find_last_of(
     const basic_string<CharT, Traits, Alloc> &s,
     size_t pos = npos) const;
   size_t find_last_of(const char *s, size_t pos = npos) const;
-  size_t find_last_of(char *s) const;
   size_t find_last_of(char c, size_t pos = npos) const;
   size_t find_first_not_of(
     const basic_string<CharT, Traits, Alloc> &s,
@@ -1204,14 +1197,6 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator>(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) > 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
 bool operator>(
   const basic_string<CharT, Traits, Alloc> &lhs,
   const basic_string<CharT, Traits, Alloc> &rhs)
@@ -1229,10 +1214,6 @@ __ESBMC_HIDE:
   return __esbmc_string_order(lhs, rhs) < 0;
 }
 
-// [string.cmp]: all six comparisons are non-member and take const&. The <= and
-// >= members below cover only non-const operands -- a non-template member wins
-// the tie against these templates -- so without these two, comparing a pair of
-// const strings does not compile.
 template <typename CharT, typename Traits, typename Alloc>
 bool operator<=(
   const basic_string<CharT, Traits, Alloc> &lhs,
@@ -1252,47 +1233,31 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool operator>(const char *lhs, basic_string<CharT, Traits, Alloc> &rhs)
+bool operator>(const char *lhs, const basic_string<CharT, Traits, Alloc> &rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs, strlen(lhs), rhs.str, rhs._size) > 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool operator>(basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
+bool operator>(const basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs.str, lhs._size, rhs, strlen(rhs)) > 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator<(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) < 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool operator<(const char *lhs, basic_string<CharT, Traits, Alloc> &rhs)
+bool operator<(const char *lhs, const basic_string<CharT, Traits, Alloc> &rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs, strlen(lhs), rhs.str, rhs._size) < 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-bool operator<(basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
+bool operator<(const basic_string<CharT, Traits, Alloc> &lhs, const char *rhs)
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(lhs.str, lhs._size, rhs, strlen(rhs)) < 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator>=(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) >= 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -1300,14 +1265,6 @@ bool basic_string<CharT, Traits, Alloc>::operator>=(const char *lhs) const
 {
 __ESBMC_HIDE:
   return __esbmc_string_order(this->str, this->_size, lhs, strlen(lhs)) >= 0;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-bool basic_string<CharT, Traits, Alloc>::operator<=(
-  basic_string<CharT, Traits, Alloc> &a)
-{
-__ESBMC_HIDE:
-  return __esbmc_string_order(*this, a) <= 0;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -1935,7 +1892,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 size_t basic_string<CharT, Traits, Alloc>::find(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos) const
 {
 __ESBMC_HIDE:
@@ -2727,12 +2684,6 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-size_t basic_string<CharT, Traits, Alloc>::find_last_of(char *s) const
-{
-  return find_last_of(static_cast<const char *>(s), npos);
-}
-
-template <typename CharT, typename Traits, typename Alloc>
 size_t
 basic_string<CharT, Traits, Alloc>::find_last_of(char c, size_t pos) const
 {
@@ -2778,7 +2729,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 size_t basic_string<CharT, Traits, Alloc>::rfind(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos) const
 {
 __ESBMC_HIDE:
@@ -2861,48 +2812,6 @@ basic_string<CharT, Traits, Alloc>::rfind(const char *s, size_t pos) const
 __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
   return rfind(s, pos, strlen(s));
-}
-
-template <typename CharT, typename Traits, typename Alloc>
-size_t basic_string<CharT, Traits, Alloc>::rfind(char *s) const
-{
-__ESBMC_HIDE:
-  int pos = 0;
-  //__ESBMC_assert((pos < this->length()) && (pos >= 0),
-  //"overflow");
-  __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  size_t i, j, k;
-  int num = 0;
-  int lim = pos;
-
-  int len = this->length();
-  char s1[STRING_CAPACITY];
-  strcpy(s1, this->str);
-
-  int slen = strlen(s);
-  char s2[STRING_CAPACITY];
-  strcpy(s2, s);
-
-  for (i = len - 1; i >= lim; i--)
-  {
-    for (k = i, j = slen - 1; j >= 0; j--)
-    {
-      if (s1[k] != s2[j])
-      {
-        break;
-      }
-      else
-      {
-        num++;
-        if (num == slen)
-        {
-          return k;
-        }
-        k--;
-      }
-    }
-  }
-  return -1;
 }
 
 template <typename CharT, typename Traits, typename Alloc>
