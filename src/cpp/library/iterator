@@ -271,7 +271,7 @@ public:
   {
   }
   back_insert_iterator<Container> &
-  operator=(typename Container::const_reference value)
+  operator=(const typename Container::value_type &value)
   {
     container->push_back(value);
     return *this;
@@ -303,7 +303,7 @@ public:
   {
   }
   front_insert_iterator<Container> &
-  operator=(typename Container::const_reference value)
+  operator=(const typename Container::value_type &value)
   {
     container->push_front(value);
     return *this;
@@ -337,7 +337,7 @@ public:
   {
   }
   insert_iterator<Container> &
-  operator=(typename Container::const_reference value)
+  operator=(const typename Container::value_type &value)
   {
     iter = container->insert(iter, value);
     ++iter;
@@ -351,20 +351,30 @@ public:
   {
     return *this;
   }
-  insert_iterator<Container> operator++(int)
+  // By reference: `*it++ = value` must advance `it` ([insert.iter.ops]).
+  insert_iterator<Container> &operator++(int)
   {
     return *this;
   }
 };
 
 template <class Container>
-back_insert_iterator<Container> back_inserter(Container &x);
+back_insert_iterator<Container> back_inserter(Container &x)
+{
+  return back_insert_iterator<Container>(x);
+}
 
 template <class Container>
-front_insert_iterator<Container> front_inserter(Container &x);
+front_insert_iterator<Container> front_inserter(Container &x)
+{
+  return front_insert_iterator<Container>(x);
+}
 
 template <class Container, class Inserter>
-insert_iterator<Container> inserter(Container &x, Inserter i);
+insert_iterator<Container> inserter(Container &x, Inserter i)
+{
+  return insert_iterator<Container>(x, i);
+}
 
 template <class Iterator>
 class reverse_iterator
