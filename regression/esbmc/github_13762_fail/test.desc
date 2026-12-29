@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --k-step-factor 2 --k-step-max-jump 100 --unlimited-k-steps
+^Bug found \(k = 327\)$
+^VERIFICATION FAILED$
