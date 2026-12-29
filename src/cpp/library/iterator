@@ -209,19 +209,34 @@ constexpr auto size(const C &c) -> decltype(c.size())
 {
   return c.size();
 }
-template <class T, size_t N>
-constexpr size_t size(const T (&)[N]) noexcept
+template <class T, size_t _Np>
+constexpr size_t size(const T (&)[_Np]) noexcept
 {
-  return N;
+  return _Np;
 }
+
+#  if __cplusplus >= 202002L
+template <class C>
+constexpr auto ssize(const C &c)
+  -> common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>
+{
+  return static_cast<
+    common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>>(c.size());
+}
+template <class T, ptrdiff_t _Np>
+constexpr ptrdiff_t ssize(const T (&)[_Np]) noexcept
+{
+  return _Np;
+}
+#  endif
 
 template <class C>
 constexpr auto empty(const C &c) -> decltype(c.empty())
 {
   return c.empty();
 }
-template <class T, size_t N>
-constexpr bool empty(const T (&)[N]) noexcept
+template <class T, size_t _Np>
+constexpr bool empty(const T (&)[_Np]) noexcept
 {
   return false;
 }
@@ -236,8 +251,8 @@ constexpr auto data(const C &c) -> decltype(c.data())
 {
   return c.data();
 }
-template <class T, size_t N>
-constexpr T *data(T (&array)[N]) noexcept
+template <class T, size_t _Np>
+constexpr T *data(T (&array)[_Np]) noexcept
 {
   return array;
 }
@@ -464,6 +479,202 @@ bool operator!=(
   return !(x == y);
 }
 
+template <class Iterator1, class Iterator2>
+bool operator<(
+  const reverse_iterator<Iterator1> &x,
+  const reverse_iterator<Iterator2> &y)
+{
+  return x.base() > y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator>(
+  const reverse_iterator<Iterator1> &x,
+  const reverse_iterator<Iterator2> &y)
+{
+  return x.base() < y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator<=(
+  const reverse_iterator<Iterator1> &x,
+  const reverse_iterator<Iterator2> &y)
+{
+  return x.base() >= y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator>=(
+  const reverse_iterator<Iterator1> &x,
+  const reverse_iterator<Iterator2> &y)
+{
+  return x.base() <= y.base();
+}
+
+template <class Iterator1, class Iterator2>
+typename iterator_traits<Iterator1>::difference_type operator-(
+  const reverse_iterator<Iterator1> &x,
+  const reverse_iterator<Iterator2> &y)
+{
+  return y.base() - x.base();
+}
+
+#if __cplusplus >= 201402L
+template <class Iterator>
+reverse_iterator<Iterator> make_reverse_iterator(Iterator i)
+{
+  return reverse_iterator<Iterator>(i);
+}
+#endif
+
+#if __cplusplus >= 201103L
+// [move.iterators]: like the iterator it holds, but * gives an rvalue.
+template <class Iterator>
+class move_iterator
+{
+  Iterator current;
+
+public:
+  typedef Iterator iterator_type;
+  typedef
+    typename iterator_traits<Iterator>::iterator_category iterator_category;
+  typedef typename iterator_traits<Iterator>::value_type value_type;
+  typedef typename iterator_traits<Iterator>::difference_type difference_type;
+  typedef Iterator pointer;
+  typedef value_type &&reference;
+
+  move_iterator() : current()
+  {
+  }
+  explicit move_iterator(Iterator i) : current(i)
+  {
+  }
+  template <class U>
+  move_iterator(const move_iterator<U> &u) : current(u.base())
+  {
+  }
+
+  Iterator base() const
+  {
+    return current;
+  }
+  reference operator*() const
+  {
+    return static_cast<reference>(*current);
+  }
+  pointer operator->() const
+  {
+    return current;
+  }
+  reference operator[](difference_type n) const
+  {
+    return static_cast<reference>(current[n]);
+  }
+
+  move_iterator operator+(difference_type n) const
+  {
+    return move_iterator(current + n);
+  }
+  move_iterator operator-(difference_type n) const
+  {
+    return move_iterator(current - n);
+  }
+  move_iterator &operator+=(difference_type n)
+  {
+    current += n;
+    return *this;
+  }
+  move_iterator &operator-=(difference_type n)
+  {
+    current -= n;
+    return *this;
+  }
+  move_iterator &operator++()
+  {
+    ++current;
+    return *this;
+  }
+  move_iterator operator++(int)
+  {
+    move_iterator tmp = *this;
+    ++current;
+    return tmp;
+  }
+  move_iterator &operator--()
+  {
+    --current;
+    return *this;
+  }
+  move_iterator operator--(int)
+  {
+    move_iterator tmp = *this;
+    --current;
+    return tmp;
+  }
+};
+
+template <class Iterator1, class Iterator2>
+bool operator==(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() == y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator!=(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() != y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator<(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() < y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator>(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() > y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator<=(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() <= y.base();
+}
+
+template <class Iterator1, class Iterator2>
+bool operator>=(
+  const move_iterator<Iterator1> &x,
+  const move_iterator<Iterator2> &y)
+{
+  return x.base() >= y.base();
+}
+
+template <class Iterator1, class Iterator2>
+typename iterator_traits<Iterator1>::difference_type
+operator-(const move_iterator<Iterator1> &x, const move_iterator<Iterator2> &y)
+{
+  return x.base() - y.base();
+}
+
+template <class Iterator>
+move_iterator<Iterator> make_move_iterator(Iterator i)
+{
+  return move_iterator<Iterator>(i);
+}
+#endif
+
 template <
   class T,
   class charT = char,
@@ -686,16 +897,16 @@ constexpr auto end(const C &c) -> decltype(c.end())
   return c.end();
 }
 
-template <class T, std::size_t N>
-constexpr T *begin(T (&arr)[N]) noexcept
+template <class T, std::size_t _Np>
+constexpr T *begin(T (&arr)[_Np]) noexcept
 {
   return arr;
 }
 
-template <class T, std::size_t N>
-constexpr T *end(T (&arr)[N]) noexcept
+template <class T, std::size_t _Np>
+constexpr T *end(T (&arr)[_Np]) noexcept
 {
-  return arr + N;
+  return arr + _Np;
 }
 #endif
 
@@ -725,10 +936,17 @@ constexpr auto rend(const C &c) -> decltype(c.rend())
   return c.rend();
 }
 
-/* No array overloads: std::reverse_iterator is declaration-only in this model
- * (no constructors, no definitions), so reverse_iterator<T*>(arr + N) has
- * nothing to construct from. The container overloads above forward to the
- * container's own rbegin, which is implemented. */
+template <class T, size_t _Np>
+reverse_iterator<T *> rbegin(T (&arr)[_Np])
+{
+  return reverse_iterator<T *>(arr + _Np);
+}
+
+template <class T, size_t _Np>
+reverse_iterator<T *> rend(T (&arr)[_Np])
+{
+  return reverse_iterator<T *>(arr);
+}
 
 template <class C>
 constexpr auto crbegin(const C &c) -> decltype(std::rbegin(c))

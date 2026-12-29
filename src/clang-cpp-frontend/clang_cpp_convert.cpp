@@ -517,9 +517,12 @@ bool clang_cpp_convertert::get_method(
   // A captureless lambda's conversion-to-function-pointer operator and the
   // static invoker it returns are implicit too, and skipping them left the
   // conversion bodyless, so the pointer it yielded was invalid (issue #4077).
+  // A defaulted operator<=> declares a defaulted operator== as well
+  // ([class.compare.default]).
   if (
     md.isImplicit() && !is_ConstructorOrDestructor(md) &&
     !is_CopyOrMoveOperator(md) && !md.isLambdaStaticInvoker() &&
+    md.getOverloadedOperator() != clang::OO_EqualEqual &&
     !(md.getParent()->isLambda() && llvm::isa<clang::CXXConversionDecl>(md)))
     return false;
 

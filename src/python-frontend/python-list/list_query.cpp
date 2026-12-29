@@ -374,9 +374,7 @@ exprt python_list::compare(
     const symbolt *retyped_sym =
       converter_.symbol_table().find_symbol("c:@__ESBMC_list_retyped");
     assert(retyped_sym);
-    expr2tc retyped;
-    migrate_expr(build_symbol(*retyped_sym), retyped);
-    const expr2tc not_retyped = not2tc(retyped);
+    const expr2tc not_retyped = not2tc(symbol_expr2tc(*retyped_sym));
     // A tuple never equals a list, whatever their elements.
     auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
       expr2tc lhs_tuple, rhs_tuple;
@@ -789,11 +787,9 @@ exprt python_list::compare(
 
     // Lt / Gt → lt_ret must be true; LtE / GtE → lt_ret must be false
     // V.3: build `lt_ret == (op is Lt/Gt)` in IREP2.
-    expr2tc ltr2;
-    migrate_expr(build_symbol(lt_ret), ltr2);
     const bool want_true = (op == "Lt" || op == "Gt");
-    return migrate_expr_back(
-      equality2tc(ltr2, want_true ? gen_true_expr() : gen_false_expr()));
+    return migrate_expr_back(equality2tc(
+      symbol_expr2tc(lt_ret), want_true ? gen_true_expr() : gen_false_expr()));
   }
 
   // ── Equality operators: Eq, NotEq ─────────────────────────────────────────
@@ -830,10 +826,8 @@ exprt python_list::compare(
   converter_.add_instruction(list_eq_func_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-  expr2tc leqr2;
-  migrate_expr(build_symbol(eq_ret), leqr2);
-  return migrate_expr_back(
-    equality2tc(leqr2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+  return migrate_expr_back(equality2tc(
+    symbol_expr2tc(eq_ret), op == "Eq" ? gen_true_expr() : gen_false_expr()));
 }
 
 const symbolt &
@@ -1321,11 +1315,8 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   converter_.add_instruction(contains_call);
 
   // V.3: build `contains_ret == true` in IREP2.
-  expr2tc cr2;
-  migrate_expr(build_symbol(contains_ret), cr2);
-  exprt result = migrate_expr_back(equality2tc(cr2, gen_true_expr()));
-
-  return result;
+  return migrate_expr_back(
+    equality2tc(symbol_expr2tc(contains_ret), gen_true_expr()));
 }
 
 // list.count(x) / list.index(x): both pass (list, &value, type_id, size) to a

@@ -1138,11 +1138,11 @@ public:
       value_type(k, mapped_type(std::forward<Args>(args)...)));
   }
 
-  template <class M>
-  pair<iterator, bool> insert_or_assign(const key_type &k, M &&obj)
+  template <class _Mp>
+  pair<iterator, bool> insert_or_assign(const key_type &k, _Mp &&obj)
   {
     bool inserted = (this->find(k).it_pos == this->_size);
-    (*this)[k] = std::forward<M>(obj);
+    (*this)[k] = std::forward<_Mp>(obj);
     return pair<iterator, bool>(this->find(k), inserted);
   }
 #endif

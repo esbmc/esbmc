@@ -94,7 +94,8 @@ public:
   {
   }
 
-  void _put_field(const char *s, streamsize n);
+  // `prefix` is the length of the sign or base that `internal` pads after.
+  void _put_field(const char *s, streamsize n, streamsize prefix = 0);
   int _base() const;
   /* `bytes` is sizeof the source type: [ostream.inserters.arithmetic] routes a
    * signed value through the *same-width* unsigned type when the base is not
@@ -248,7 +249,7 @@ namespace std
 {
 /* [ostream.formatted.reqmts]: a formatted insertion pads to width() with
  * fill() and then resets width() to 0. */
-void ostream::_put_field(const char *s, streamsize n)
+void ostream::_put_field(const char *s, streamsize n, streamsize prefix)
 {
   if (_discard())
     return;
@@ -261,6 +262,12 @@ void ostream::_put_field(const char *s, streamsize n)
   {
     _sink_write(s, n);
     _sink_fill(fill(), pad);
+  }
+  else if (prefix > 0 && (flags() & ios_base::internal))
+  {
+    _sink_write(s, prefix);
+    _sink_fill(fill(), pad);
+    _sink_write(s + prefix, n - prefix);
   }
   else
   {
@@ -323,7 +330,10 @@ void ostream::_put_num(long long val, unsigned bytes)
   int base = _base();
   if (base == 10)
   {
-    _put_field(buf, _ostream_itoa(val, buf));
+    bool plus = val >= 0 && (flags() & ios_base::showpos);
+    buf[0] = '+';
+    int n = plus + _ostream_itoa(val, buf + plus);
+    _put_field(buf, n, val < 0 || plus);
     return;
   }
 
@@ -332,8 +342,7 @@ void ostream::_put_num(long long val, unsigned bytes)
   unsigned long long u = (unsigned long long)val;
   if (bytes < sizeof(unsigned long long))
     u &= (1ULL << (bytes * 8)) - 1ULL;
-  _put_field(
-    buf, _ostream_utoa_base(u, base, (flags() & ios_base::uppercase) != 0, buf));
+  _put_unum(u);
 }
 
 void ostream::_put_unum(unsigned long long val)
@@ -341,79 +350,217 @@ void ostream::_put_unum(unsigned long long val)
   if (_discard())
     return;
 
-  char buf[OSTREAM_NUM_SIZE];
-  _put_field(
-    buf,
-    _ostream_utoa_base(
-      val, _base(), (flags() & ios_base::uppercase) != 0, buf));
+  // [facet.num.put.virtuals]: the # of printf, which leaves a zero alone.
+  char buf[OSTREAM_NUM_SIZE + 2];
+  int base = _base(), n = 0;
+  bool upper = (flags() & ios_base::uppercase) != 0;
+  if (val != 0 && (flags() & ios_base::showbase))
+  {
+    if (base != 10)
+      buf[n++] = '0';
+    if (base == 16)
+      buf[n++] = upper ? 'X' : 'x';
+  }
+  // Octal has no prefix: its 0 is a digit.
+  int prefix = n == 2 ? 2 : 0;
+  n += _ostream_utoa_base(val, base, upper, buf + n);
+  _put_field(buf, n, prefix);
 }
 
-/* %g-like formatting to `sig` significant digits, with trailing zeros and a
- * trailing '.' stripped to match the iostream default. Long double maps to
- * double under ESBMC. Deviations from %g a caller can observe: the integer
- * part must fit in `int`; a leading "0." counts against `sig`; there is no
- * switch to exponent notation; and NaN/infinity are not handled. Each digit
- * emitted costs one loop iteration, so a program printing wide values needs a
- * matching --unwind. */
-int _ostream_dtoa(double val, int sig, char *out)
+// 10^k, which is exact up to 10^22.
+static double _ostream_pow10(int k)
 {
-  int len = 0;
-  if (val < 0)
+  double r = 1, b = 10;
+  __ESBMC_unroll(9);
+  for (; k > 0; k /= 2)
   {
-    out[len++] = '-';
+    if (k % 2 == 1)
+      r *= b;
+    if (k > 1)
+      b *= b;
+  }
+  return r;
+}
+
+// The x for which v / 10^x is from 1 up to 10, given a finite v > 0.
+static int _ostream_exponent(double v)
+{
+  int x = 0;
+  __ESBMC_unroll(9);
+  for (int e = 256; e > 0; e /= 2)
+  {
+    double p = _ostream_pow10(e);
+    if (v >= p)
+    {
+      v /= p;
+      x += e;
+    }
+    else if (v < 1 && v * p < 10)
+    {
+      v *= p;
+      x -= e;
+    }
+  }
+  return x;
+}
+
+// v * 10^k, rounded to an integer as printf does: a tie goes to the even one.
+static unsigned long long _ostream_scale(double v, int k)
+{
+  double p = _ostream_pow10(k < 0 ? -k : k);
+  double t = k < 0 ? v / p : v * p;
+  unsigned long long r = (unsigned long long)t;
+  double part = t - (double)r;
+  // t itself is rounded, so what looks like a tie may be just off one.
+  double off = 0;
+  if (part == 0.5)
+    off = k < 0 ? __builtin_fma(-t, p, v) : __builtin_fma(v, p, -t);
+  if (part > 0.5 || off > 0 || (part == 0.5 && off == 0 && r % 2 == 1))
+    ++r;
+  return r;
+}
+
+// The last n digits of v.
+static void _ostream_digits(unsigned long long v, int n, char *out)
+{
+  for (; n > 0; v /= 10)
+    out[--n] = (char)('0' + (int)(v % 10));
+}
+
+// The most digits that _ostream_scale keeps exact.
+#define OSTREAM_DIGITS 15
+
+// As %.*f.
+static int _ostream_fixed(double v, int prec, bool point, char *out)
+{
+  int digits = prec < OSTREAM_DIGITS ? prec : OSTREAM_DIGITS;
+  unsigned long long whole = (unsigned long long)v, part = 0;
+  if (digits == 0)
+    whole = _ostream_scale(v, 0);
+  else
+    part = _ostream_scale(v - (double)whole, digits);
+  if (digits > 0 && part >= (unsigned long long)_ostream_pow10(digits))
+  {
+    ++whole;
+    part = 0;
+  }
+
+  int n = _ostream_utoa(whole, out);
+  if (prec > 0 || point)
+    out[n++] = '.';
+  _ostream_digits(part, digits, out + n);
+  n += digits;
+  for (; digits < prec && n < OSTREAM_CAPACITY - 2; ++digits)
+    out[n++] = '0';
+  return n;
+}
+
+// The first `sig` digits of v as an integer, and in x the exponent of the
+// first.
+static unsigned long long _ostream_significant(double v, int sig, int &x)
+{
+  x = v == 0 ? 0 : _ostream_exponent(v);
+  unsigned long long d = _ostream_scale(v, sig - 1 - x);
+  if (d >= (unsigned long long)_ostream_pow10(sig))
+  {
+    ++x;
+    d = _ostream_scale(v, sig - 1 - x);
+  }
+  return d;
+}
+
+// An exponent as in 1e+06, which has at least two digits.
+static int _ostream_put_exponent(int x, bool upper, char *out)
+{
+  int width = x > -100 && x < 100 ? 2 : 3;
+  out[0] = upper ? 'E' : 'e';
+  out[1] = x < 0 ? '-' : '+';
+  _ostream_digits(x < 0 ? -x : x, width, out + 2);
+  return 2 + width;
+}
+
+// As %.*e if `sci`, else as %.*g.
+static int _ostream_general(
+  double v,
+  int prec,
+  bool sci,
+  bool point,
+  bool upper,
+  char *out)
+{
+  int sig = sci ? prec + 1 : (prec == 0 ? 1 : prec);
+  sig = sig < OSTREAM_DIGITS ? sig : OSTREAM_DIGITS;
+  int x;
+  char digits[OSTREAM_DIGITS];
+  _ostream_digits(_ostream_significant(v, sig, x), sig, digits);
+  bool exponent = sci || x < -4 || x >= sig;
+  int keep = sig;
+  if (!sci && !point)
+    while (keep > 1 && digits[keep - 1] == '0')
+      --keep;
+
+  // The digits before the point, of which there is always one.
+  int whole = exponent ? 1 : (x < 0 ? 0 : x + 1);
+  int n = 0;
+  if (whole == 0)
+    out[n++] = '0';
+  for (int i = 0; i < whole; ++i)
+    out[n++] = digits[i];
+  if (keep > whole || point)
+    out[n++] = '.';
+  if (whole == 0)
+    for (int i = x + 1; i < 0; ++i)
+      out[n++] = '0';
+  for (int i = whole; i < keep; ++i)
+    out[n++] = digits[i];
+
+  if (exponent)
+    n += _ostream_put_exponent(x, upper, out + n);
+  return n;
+}
+
+/* [facet.num.put.virtuals]: a floating-point value, as printf formats it with
+ * the conversion that the flags select. Long double is double under ESBMC.
+ * Deviations: digits after the 15th are 0, a fixed value has to be less than
+ * 2^64, and hexfloat is formatted as the default. Each digit costs one loop
+ * iteration, so a program that prints many needs a matching --unwind. */
+int _ostream_ftoa(double val, int prec, ios_base::fmtflags f, char *out)
+{
+  int n = 0;
+  if (val < 0 || (val == 0 && __builtin_signbit(val)))
+  {
+    out[n++] = '-';
     val = -val;
   }
-  int ipart = (int)val;
-  int idigits = _ostream_utoa((unsigned long long)ipart, out + len);
+  else if (f & ios_base::showpos)
+    out[n++] = '+';
 
-  // A double carries no more than 17 significant decimal digits, and 10^prec
-  // has to stay inside long long.
-  if (sig > 15)
-    sig = 15;
-  // Ternary, not `if (prec < 0) prec = 0;`. With `--unwind 10`
-  // (no `--incremental-bmc`) ESBMC's interval domain widens `prec`
-  // through the if-clamp and produces a false positive on a later
-  // `len` invariant; the ternary is opaque to that widening. Verified
-  // against regression/esbmc-cpp/stream/sstream_str_{char,double,float}
-  // (issue #4401).
-  int prec = (idigits < sig) ? (sig - idigits) : 0;
-
-  char fbuf[OSTREAM_NUM_SIZE];
-  int flen = 0;
-  if (prec > 0)
+  // A negative precision is as if omitted (C17 7.21.6.1p5), which means 6.
+  if (prec < 0)
+    prec = 6;
+  bool upper = (f & ios_base::uppercase) != 0;
+  bool point = (f & ios_base::showpoint) != 0;
+  ios_base::fmtflags field = f & ios_base::floatfield;
+  if (__builtin_isnan(val) || __builtin_isinf(val))
   {
-    double fpart = val - (double)ipart;
-    long long mult = 1;
-    for (int i = 0; i < prec; i++)
-      mult *= 10;
-    long long fint = (long long)(fpart * (double)mult + 0.5);
-
-    // Half-up rounding can produce fint == mult (e.g. fpart = 0.999999,
-    // mult = 1e6). Promote the carry into ipart and re-emit so the
-    // leading digit is not silently dropped from the fractional buffer.
-    if (fint >= mult)
-    {
-      ipart++;
-      idigits = _ostream_utoa((unsigned long long)ipart, out + len);
-      fint = 0;
-    }
-
-    flen = prec;
-    for (int j = prec; j > 0; fint /= 10)
-      fbuf[--j] = (char)('0' + (int)(fint % 10));
-    while (flen > 0 && fbuf[flen - 1] == '0')
-      flen--;
+    const char *s =
+      __builtin_isnan(val) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+    out[n++] = s[0];
+    out[n++] = s[1];
+    out[n++] = s[2];
   }
+  else if (field == ios_base::fixed)
+    n += _ostream_fixed(val, prec, point, out + n);
+  else
+    n += _ostream_general(
+      val, prec, field == ios_base::scientific, point, upper, out + n);
+  out[n] = '\0';
+  return n;
+}
 
-  len += idigits;
-  if (flen > 0)
-  {
-    out[len++] = '.';
-    for (int i = 0; i < flen; i++)
-      out[len++] = fbuf[i];
-  }
-  out[len] = '\0';
-  return len;
+int _ostream_dtoa(double val, int sig, char *out)
+{
+  return _ostream_ftoa(val, sig, ios_base::dec, out);
 }
 
 void ostream::_put_double(double val)
@@ -422,13 +569,10 @@ void ostream::_put_double(double val)
     return;
 
   char buf[OSTREAM_CAPACITY];
-  // A negative precision is as if omitted (C17 7.21.6.1p5), which means 6.
-  _put_field(
-    buf, _ostream_dtoa(val, precision() < 0 ? 6 : (int)precision(), buf));
+  int n = _ostream_ftoa(val, (int)precision(), flags(), buf);
+  _put_field(buf, n, buf[0] == '-' || buf[0] == '+');
 }
 
-/* Only width and fill reach the output; the remaining settings are recorded
- * so that a later flags()/precision() query answers consistently. */
 void ostream::_apply(const smanip &m)
 {
   switch (m._kind)

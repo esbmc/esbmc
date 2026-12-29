@@ -8,6 +8,7 @@
 #include "cstddef" /* ptrdiff_t */
 #include "definitions.h"
 #include "iterator_tags.h"
+#include "erase_if.h"
 #include "type_traits"
 #include "vector"
 #if __cplusplus >= 201103L
@@ -663,30 +664,55 @@ public:
     return iterator(this, i);
   }
 
-  void insert(iterator position, size_type n, const value_type &x)
+  // [sequence.reqmts]: an insert of several elements returns the first of them,
+  // or position if there are none.
+  iterator insert(iterator position, size_type n, const value_type &x)
   {
+    iterator first = position;
     for (size_type i = 0; i < n; i++)
-      insert(position, x);
+    {
+      iterator it = insert(position, x);
+      if (i == 0)
+        first = it;
+    }
+    return first;
   }
 
   template <
     class InputIterator,
     typename =
       typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
-  void insert(iterator position, InputIterator first, InputIterator last)
+  iterator insert(iterator position, InputIterator first, InputIterator last)
   {
-    for (InputIterator p = first; p != last; ++p)
+    if (first == last)
+      return position;
+    iterator result = insert(position, *first);
+    for (InputIterator p = ++first; p != last; ++p)
       insert(position, *p);
+    return result;
   }
 
-  void assign(iterator first, iterator last)
+#if __cplusplus >= 201103L
+  iterator insert(iterator position, std::initializer_list<value_type> init)
   {
-    *this = list(first, last);
+    return insert(position, init.begin(), init.end());
   }
 
-  void assign(value_type *first, value_type *last)
+  void assign(std::initializer_list<value_type> init)
   {
-    *this = list(first, last);
+    assign(init.begin(), init.end());
+  }
+#endif
+
+  template <
+    class InputIterator,
+    typename =
+      typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
+  void assign(InputIterator first, InputIterator last)
+  {
+    clear();
+    for (InputIterator p = first; p != last; ++p)
+      push_back(*p);
   }
 
   void assign(size_type n, const value_type &u)
@@ -702,7 +728,7 @@ public:
     return iterator(this, nx);
   }
 
-  iterator erase(iterator first, iterator &last)
+  iterator erase(iterator first, iterator last)
   {
     while (first != last)
       first = erase(first);
@@ -1059,6 +1085,20 @@ bool operator>=(const list<T, Allocator> &x, const list<T, Allocator> &y)
 {
   return !(x < y);
 }
+
+#if __cplusplus >= 202002L
+template <class T, class Alloc, class Pred>
+typename list<T, Alloc>::size_type erase_if(list<T, Alloc> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class T, class Alloc, class U>
+typename list<T, Alloc>::size_type erase(list<T, Alloc> &c, const U &value)
+{
+  return __erase_if(c, [&](const auto &x) { return x == value; });
+}
+#endif
 
 } // namespace std
 

@@ -98,6 +98,17 @@ public:
       name == "divmod" || name == "slice");
   }
 
+  /// The type that a call of a nondet_<type> function gives, or "" for any
+  /// other function, such as a parameter called nondet_value.
+  static std::string nondet_call_type(const std::string &func_name)
+  {
+    if (func_name.rfind("nondet_", 0) != 0)
+      return "";
+    const std::string name = func_name.substr(func_name.rfind('_') + 1);
+    return is_builtin_type(name) || name == "uint" || name == "string" ? name
+                                                                       : "";
+  }
+
   /// A method of str that int and float lack: set(dir(str)) - set(dir(int))
   /// - set(dir(float)), public names only.
   static bool is_str_only_method(const std::string &name)

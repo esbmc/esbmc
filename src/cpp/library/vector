@@ -16,6 +16,7 @@
 
 #include <utility> /* std::move */
 #include "type_traits" /* enable_if, is_integral */
+#include "erase_if.h"
 #include <new>     /* placement-new */
 #if __cplusplus >= 201103L
 #  include <initializer_list>
@@ -435,6 +436,15 @@ public:
   }
 
 #if __cplusplus >= 201103L
+  // [vector.cons]: x is empty afterwards, and its elements do not move.
+  vector(vector &&x) noexcept
+    : buf(x.buf), _size(x._size), _capacity(x._capacity)
+  {
+    x.buf = OM_NULLPTR;
+    x._size = 0;
+    x._capacity = 0;
+  }
+
   vector(std::initializer_list<T> init, const Allocator &alloc = Allocator())
     : _size(0), _capacity(1)
   {
@@ -461,6 +471,14 @@ public:
     }
     return *this;
   }
+
+#if __cplusplus >= 201103L
+  vector &operator=(vector &&x) noexcept
+  {
+    vector(std::move(x)).swap(*this);
+    return *this;
+  }
+#endif
 
   void assign(size_type n, const T &u)
   {
@@ -975,10 +993,14 @@ public:
 
   void swap(vector &v1)
   {
-    vector aux;
-    aux = v1;
-    v1 = *this;
-    *this = aux;
+    T *old_buf = buf;
+    size_type old_size = _size, old_capacity = _capacity;
+    buf = v1.buf;
+    _size = v1._size;
+    _capacity = v1._capacity;
+    v1.buf = old_buf;
+    v1._size = old_size;
+    v1._capacity = old_capacity;
   }
 
   void clear()
@@ -1019,6 +1041,22 @@ public:
     }
     return this->size() < rhv.size();
   }
+
+#if __cplusplus >= 202002L
+  // a template, as T need not be comparable
+  template <class U = T>
+  __synth_three_way_result<U> operator<=>(const vector &rhv) const
+  {
+    size_type n = this->size() < rhv.size() ? this->size() : rhv.size();
+    for (size_type i = 0; i < n; i++)
+    {
+      auto c = std::__synth_three_way((*this)[i], rhv[i]);
+      if (c != 0)
+        return c;
+    }
+    return this->size() <=> rhv.size();
+  }
+#endif
 
   bool operator>(const vector &rhv) const
   {
@@ -1081,6 +1119,20 @@ private:
   {
   }
 };
+
+#if __cplusplus >= 202002L
+template <class T, class Alloc, class Pred>
+typename vector<T, Alloc>::size_type erase_if(vector<T, Alloc> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class T, class Alloc, class U>
+typename vector<T, Alloc>::size_type erase(vector<T, Alloc> &c, const U &value)
+{
+  return __erase_if(c, [&](const auto &x) { return x == value; });
+}
+#endif
 
 } // namespace std
 

@@ -778,11 +778,31 @@ unique_ptr<T> make_unique(size_t n)
  * control block: __scount owns the pointee, __wcount owns the control block and
  * is held collectively by the shared owners as a single count. That is what
  * makes weak_ptr::expired() observable after the last shared owner dies while
- * the control block is still alive. */
+ * the control block is still alive. The block remembers the pointer that the
+ * first owner was given and how to destroy it, whatever the owners point to. */
 struct __sp_control
 {
-  long __scount;
-  long __wcount;
+  long __scount = 1;
+  long __wcount = 1;
+
+  virtual ~__sp_control() = default;
+  virtual void __dispose() = 0;
+};
+
+template <class P, class D>
+struct __sp_deleter : __sp_control
+{
+  P __owned;
+  D __del;
+
+  __sp_deleter(P p, D d) : __owned(p), __del(std::move(d))
+  {
+  }
+
+  void __dispose() override
+  {
+    __del(__owned);
+  }
 };
 
 template <class T>
@@ -791,7 +811,11 @@ class weak_ptr;
 template <class T>
 class shared_ptr
 {
-  T *__p;
+public:
+  typedef typename remove_extent<T>::type element_type;
+
+private:
+  element_type *__p;
   __sp_control *__c;
 
   template <class U>
@@ -811,7 +835,7 @@ class shared_ptr
       return;
     if (--__c->__scount == 0)
     {
-      delete __p;
+      __c->__dispose();
       if (--__c->__wcount == 0)
         delete __c;
     }
@@ -820,8 +844,6 @@ class shared_ptr
   }
 
 public:
-  typedef T element_type;
-
   constexpr shared_ptr() noexcept : __p(nullptr), __c(nullptr)
   {
   }
@@ -830,10 +852,45 @@ public:
   {
   }
 
-  explicit shared_ptr(T *p) : __p(p), __c(new __sp_control)
+  // The object is destroyed as a U, even if T has no virtual destructor.
+  template <class U>
+  explicit shared_ptr(U *p)
+    : shared_ptr(
+        p,
+        typename conditional<
+          is_array<T>::value,
+          default_delete<U[]>,
+          default_delete<U>>::type())
   {
-    __c->__scount = 1;
-    __c->__wcount = 1;
+  }
+
+  template <class U, class D>
+  shared_ptr(U *p, D d) : __p(p), __c(new __sp_deleter<U *, D>(p, std::move(d)))
+  {
+  }
+
+  template <class D>
+  shared_ptr(nullptr_t, D d)
+    : shared_ptr(static_cast<element_type *>(nullptr), std::move(d))
+  {
+  }
+
+  template <class U, class D>
+  shared_ptr(unique_ptr<U, D> &&o) : __p(nullptr), __c(nullptr)
+  {
+    if (o)
+    {
+      D d = o.get_deleter();
+      shared_ptr(o.release(), std::move(d)).swap(*this);
+    }
+  }
+
+  // Shares the ownership of o, but points to p, usually a part of its object.
+  template <class U>
+  shared_ptr(const shared_ptr<U> &o, element_type *p) noexcept
+    : __p(p), __c(o.__c)
+  {
+    __retain();
   }
 
   shared_ptr(const shared_ptr &o) noexcept : __p(o.__p), __c(o.__c)
@@ -889,18 +946,21 @@ public:
     __release();
   }
 
-  void reset(T *p)
+  template <class U>
+  void reset(U *p)
   {
-    __release();
-    __p = p;
-    __c = new __sp_control;
-    __c->__scount = 1;
-    __c->__wcount = 1;
+    shared_ptr(p).swap(*this);
+  }
+
+  template <class U, class D>
+  void reset(U *p, D d)
+  {
+    shared_ptr(p, std::move(d)).swap(*this);
   }
 
   void swap(shared_ptr &o) noexcept
   {
-    T *p = __p;
+    element_type *p = __p;
     __sp_control *c = __c;
     __p = o.__p;
     __c = o.__c;
@@ -908,17 +968,23 @@ public:
     o.__c = c;
   }
 
-  T *get() const noexcept
+  element_type *get() const noexcept
   {
     return __p;
   }
 
-  typename add_lvalue_reference<T>::type operator*() const
+  typename add_lvalue_reference<element_type>::type operator*() const
   {
     return *__p;
   }
 
-  T *operator->() const
+  template <class U = element_type>
+  U &operator[](ptrdiff_t i) const
+  {
+    return __p[i];
+  }
+
+  element_type *operator->() const
   {
     return __p;
   }
@@ -966,7 +1032,11 @@ bool operator!=(const shared_ptr<T> &a, nullptr_t) noexcept
 template <class T>
 class weak_ptr
 {
-  T *__p;
+public:
+  typedef typename remove_extent<T>::type element_type;
+
+private:
+  element_type *__p;
   __sp_control *__c;
 
   template <class U>
@@ -987,8 +1057,6 @@ class weak_ptr
   }
 
 public:
-  typedef T element_type;
-
   constexpr weak_ptr() noexcept : __p(nullptr), __c(nullptr)
   {
   }
@@ -1171,6 +1239,84 @@ uninitialized_fill_n(ForwardIterator first, Size n, const T &value)
     ::new (static_cast<void *>(&*first))
       typename iterator_traits<ForwardIterator>::value_type(value);
   return first;
+}
+#endif
+
+#if __cplusplus >= 201703L
+// [specialized.destroy]
+template <class T>
+void destroy_at(T *p);
+
+template <class ForwardIterator>
+void destroy(ForwardIterator first, ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::std::destroy_at(::std::addressof(*first));
+}
+
+template <class T>
+void destroy_at(T *p)
+{
+#  if __cplusplus >= 202002L
+  if constexpr (is_array_v<T>)
+    ::std::destroy(::std::begin(*p), ::std::end(*p));
+  else
+#  endif
+    p->~T();
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator destroy_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::std::destroy_at(::std::addressof(*first));
+  return first;
+}
+
+// [uninitialized.construct.default], [uninitialized.construct.value]
+template <class ForwardIterator>
+void uninitialized_default_construct(
+  ForwardIterator first,
+  ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type;
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator uninitialized_default_construct_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type;
+  return first;
+}
+
+template <class ForwardIterator>
+void uninitialized_value_construct(ForwardIterator first, ForwardIterator last)
+{
+  for (; first != last; ++first)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type();
+}
+
+template <class ForwardIterator, class Size>
+ForwardIterator uninitialized_value_construct_n(ForwardIterator first, Size n)
+{
+  for (; n > 0; (void)++first, --n)
+    ::new (static_cast<void *>(::std::addressof(*first)))
+      typename iterator_traits<ForwardIterator>::value_type();
+  return first;
+}
+#endif
+
+#if __cplusplus >= 202002L
+// [specialized.construct]
+template <class T, class... Args>
+constexpr T *construct_at(T *p, Args &&...args)
+{
+  return ::new (static_cast<void *>(p)) T(::std::forward<Args>(args)...);
 }
 #endif
 

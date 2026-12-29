@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("\{name:\.9\}"\)\.capacity\(\) == 13
+^VERIFICATION FAILED$

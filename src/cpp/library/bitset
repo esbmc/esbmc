@@ -63,19 +63,19 @@ public:
   }
 };
 
-template <size_t N>
+template <size_t _Np>
 class bitset
 {
 private:
   static const size_t BITS_PER_WORD = sizeof(unsigned long) * 8;
-  static const size_t WORD_COUNT = (N + BITS_PER_WORD - 1) / BITS_PER_WORD;
+  static const size_t WORD_COUNT = (_Np + BITS_PER_WORD - 1) / BITS_PER_WORD;
   unsigned long data[WORD_COUNT ? WORD_COUNT : 1];
 
   void clear_unused_bits()
   {
-    if (N % BITS_PER_WORD != 0)
+    if (_Np % BITS_PER_WORD != 0)
     {
-      data[WORD_COUNT - 1] &= (1UL << (N % BITS_PER_WORD)) - 1;
+      data[WORD_COUNT - 1] &= (1UL << (_Np % BITS_PER_WORD)) - 1;
     }
   }
 
@@ -112,7 +112,7 @@ public:
 
     std::string &non_const_str = const_cast<std::string &>(str);
     size_t len = str.length();
-    for (size_t i = 0; i < N && i < len; ++i)
+    for (size_t i = 0; i < _Np && i < len; ++i)
     {
       char c = non_const_str[len - 1 - i];
       if (c == '1')
@@ -152,7 +152,7 @@ public:
 
     // Manually extract substring characters
     size_t bit_pos = 0;
-    for (size_t i = pos; i < end_pos && bit_pos < N; ++i, ++bit_pos)
+    for (size_t i = pos; i < end_pos && bit_pos < _Np; ++i, ++bit_pos)
     {
       char c =
         non_const_str[end_pos - 1 - (i - pos)]; // Read from right to left
@@ -169,7 +169,7 @@ public:
   }
 
   // Flip operations
-  bitset<N> &flip()
+  bitset<_Np> &flip()
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -179,9 +179,9 @@ public:
     return *this;
   }
 
-  bitset<N> &flip(size_t pos)
+  bitset<_Np> &flip(size_t pos)
   {
-    assert(pos < N);
+    assert(pos < _Np);
     size_t word_idx = pos / BITS_PER_WORD;
     size_t bit_idx = pos % BITS_PER_WORD;
     data[word_idx] ^= (1UL << bit_idx);
@@ -191,7 +191,7 @@ public:
   // Size
   size_t size() const
   {
-    return N;
+    return _Np;
   }
 
   // Conversion
@@ -228,7 +228,7 @@ public:
   bool all() const
   {
     // Check if all bits are set
-    for (size_t i = 0; i < N; ++i)
+    for (size_t i = 0; i < _Np; ++i)
     {
       if (!test(i))
         return false;
@@ -238,14 +238,14 @@ public:
 
   bool test(size_t pos) const
   {
-    assert(pos < N);
+    assert(pos < _Np);
     size_t word_idx = pos / BITS_PER_WORD;
     size_t bit_idx = pos % BITS_PER_WORD;
     return (data[word_idx] >> bit_idx) & 1UL;
   }
 
   // Reset operations
-  bitset<N> &reset()
+  bitset<_Np> &reset()
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -254,9 +254,9 @@ public:
     return *this;
   }
 
-  bitset<N> &reset(size_t pos)
+  bitset<_Np> &reset(size_t pos)
   {
-    assert(pos < N);
+    assert(pos < _Np);
     size_t word_idx = pos / BITS_PER_WORD;
     size_t bit_idx = pos % BITS_PER_WORD;
     data[word_idx] &= ~(1UL << bit_idx);
@@ -266,20 +266,20 @@ public:
   // Element access
   bool operator[](size_t pos) const
   {
-    assert(pos < N);
+    assert(pos < _Np);
     return test(pos);
   }
 
   reference operator[](size_t pos)
   {
-    assert(pos < N);
+    assert(pos < _Np);
     size_t word_idx = pos / BITS_PER_WORD;
     size_t bit_idx = pos % BITS_PER_WORD;
     return reference(&data[word_idx], bit_idx);
   }
 
   // Set operations
-  bitset<N> &set()
+  bitset<_Np> &set()
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -289,9 +289,9 @@ public:
     return *this;
   }
 
-  bitset<N> &set(size_t pos, bool val = true)
+  bitset<_Np> &set(size_t pos, bool val = true)
   {
-    assert(pos < N);
+    assert(pos < _Np);
     if (val)
     {
       size_t word_idx = pos / BITS_PER_WORD;
@@ -323,7 +323,7 @@ public:
   }
 
   // Bitwise assignment operators
-  bitset<N> &operator&=(const bitset<N> &rhs)
+  bitset<_Np> &operator&=(const bitset<_Np> &rhs)
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -332,7 +332,7 @@ public:
     return *this;
   }
 
-  bitset<N> &operator|=(const bitset<N> &rhs)
+  bitset<_Np> &operator|=(const bitset<_Np> &rhs)
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -341,7 +341,7 @@ public:
     return *this;
   }
 
-  bitset<N> &operator^=(const bitset<N> &rhs)
+  bitset<_Np> &operator^=(const bitset<_Np> &rhs)
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -351,9 +351,9 @@ public:
   }
 
   // Shift assignment operators
-  bitset<N> &operator<<=(size_t pos)
+  bitset<_Np> &operator<<=(size_t pos)
   {
-    if (pos >= N)
+    if (pos >= _Np)
     {
       reset();
       return *this;
@@ -362,7 +362,7 @@ public:
     if (pos > 0)
     {
       // Simple bit-by-bit shift for operational model
-      for (size_t i = N - 1; i >= pos; --i)
+      for (size_t i = _Np - 1; i >= pos; --i)
       {
         if (test(i - pos))
         {
@@ -376,7 +376,7 @@ public:
           break; // Prevent underflow
       }
 
-      for (size_t i = 0; i < pos && i < N; ++i)
+      for (size_t i = 0; i < pos && i < _Np; ++i)
       {
         reset(i);
       }
@@ -384,9 +384,9 @@ public:
     return *this;
   }
 
-  bitset<N> &operator>>=(size_t pos)
+  bitset<_Np> &operator>>=(size_t pos)
   {
-    if (pos >= N)
+    if (pos >= _Np)
     {
       reset();
       return *this;
@@ -395,7 +395,7 @@ public:
     if (pos > 0)
     {
       // Simple bit-by-bit shift for operational model
-      for (size_t i = 0; i < N - pos; ++i)
+      for (size_t i = 0; i < _Np - pos; ++i)
       {
         if (test(i + pos))
         {
@@ -407,7 +407,7 @@ public:
         }
       }
 
-      for (size_t i = N - pos; i < N; ++i)
+      for (size_t i = _Np - pos; i < _Np; ++i)
       {
         reset(i);
       }
@@ -416,27 +416,27 @@ public:
   }
 
   // Unary operators
-  bitset<N> operator~() const
+  bitset<_Np> operator~() const
   {
-    bitset<N> result(*this);
+    bitset<_Np> result(*this);
     return result.flip();
   }
 
   // Shift operators
-  bitset<N> operator<<(size_t pos) const
+  bitset<_Np> operator<<(size_t pos) const
   {
-    bitset<N> result(*this);
+    bitset<_Np> result(*this);
     return result <<= pos;
   }
 
-  bitset<N> operator>>(size_t pos) const
+  bitset<_Np> operator>>(size_t pos) const
   {
-    bitset<N> result(*this);
+    bitset<_Np> result(*this);
     return result >>= pos;
   }
 
   // Comparison operators
-  bool operator==(const bitset<N> &rhs) const
+  bool operator==(const bitset<_Np> &rhs) const
   {
     for (size_t i = 0; i < WORD_COUNT; ++i)
     {
@@ -446,39 +446,39 @@ public:
     return true;
   }
 
-  bool operator!=(const bitset<N> &rhs) const
+  bool operator!=(const bitset<_Np> &rhs) const
   {
     return !operator==(rhs);
   }
 };
 
 // Non-member bitwise operators
-template <size_t N>
-bitset<N> operator&(const bitset<N> &lhs, const bitset<N> &rhs)
+template <size_t _Np>
+bitset<_Np> operator&(const bitset<_Np> &lhs, const bitset<_Np> &rhs)
 {
-  bitset<N> result(lhs);
+  bitset<_Np> result(lhs);
   return result &= rhs;
 }
 
-template <size_t N>
-bitset<N> operator|(const bitset<N> &lhs, const bitset<N> &rhs)
+template <size_t _Np>
+bitset<_Np> operator|(const bitset<_Np> &lhs, const bitset<_Np> &rhs)
 {
-  bitset<N> result(lhs);
+  bitset<_Np> result(lhs);
   return result |= rhs;
 }
 
-template <size_t N>
-bitset<N> operator^(const bitset<N> &lhs, const bitset<N> &rhs)
+template <size_t _Np>
+bitset<_Np> operator^(const bitset<_Np> &lhs, const bitset<_Np> &rhs)
 {
-  bitset<N> result(lhs);
+  bitset<_Np> result(lhs);
   return result ^= rhs;
 }
 
 // Stream insertion operator
-template <size_t N>
-ostream &operator<<(ostream &os, const bitset<N> &bs)
+template <size_t _Np>
+ostream &operator<<(ostream &os, const bitset<_Np> &bs)
 {
-  for (size_t i = N; i > 0; --i)
+  for (size_t i = _Np; i > 0; --i)
   {
     os << (bs.test(i - 1) ? '1' : '0');
   }
