@@ -41,13 +41,31 @@ typedef __PTRDIFF_TYPE__ ssize_t;
 #define SOCK_STREAM    1
 #define SOCK_DGRAM     2
 #define SOCK_RAW       3
+#define SOCK_SEQPACKET 5
+#define SOCK_NONBLOCK  0x800
+#define SOCK_CLOEXEC   0x80000
+
+/* Longest queue that listen() takes */
+#define SOMAXCONN   4096
 
 /* Socket options / levels */
 #define SOL_SOCKET     1
 #define SO_REUSEADDR   2
+#define SO_TYPE        3
+#define SO_ERROR       4
+#define SO_DONTROUTE   5
+#define SO_BROADCAST   6
+#define SO_SNDBUF      7
+#define SO_RCVBUF      8
 #define SO_KEEPALIVE   9
-#define SO_RCVBUF     8
-#define SO_SNDBUF     7
+#define SO_OOBINLINE  10
+#define SO_LINGER     13
+#define SO_REUSEPORT  15
+#define SO_RCVLOWAT   18
+#define SO_SNDLOWAT   19
+#define SO_RCVTIMEO   20
+#define SO_SNDTIMEO   21
+#define SO_ACCEPTCONN 30
 
 /* Shutdown modes */
 #define SHUT_RD    0
@@ -55,9 +73,15 @@ typedef __PTRDIFF_TYPE__ ssize_t;
 #define SHUT_RDWR  2
 
 /* Message flags */
-#define MSG_DONTWAIT  0x40
-#define MSG_NOSIGNAL  0x4000
+#define MSG_OOB       0x01
 #define MSG_PEEK      0x02
+#define MSG_DONTROUTE 0x04
+#define MSG_CTRUNC    0x08
+#define MSG_TRUNC     0x20
+#define MSG_DONTWAIT  0x40
+#define MSG_EOR       0x80
+#define MSG_WAITALL   0x100
+#define MSG_NOSIGNAL  0x4000
 
 /* Socket address length type */
 typedef unsigned int socklen_t;
@@ -98,6 +122,12 @@ struct msghdr {
     int           msg_flags; // cppcheck-suppress unusedStructMember
 };
 
+/* The value of SO_LINGER */
+struct linger {
+    int l_onoff; // cppcheck-suppress unusedStructMember
+    int l_linger; // cppcheck-suppress unusedStructMember
+};
+
 /* Function declarations */
 int    socket(int domain, int type, int protocol);
 int    bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
@@ -120,5 +150,6 @@ int    getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int    getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 
 int    shutdown(int sockfd, int how);
+int    socketpair(int domain, int type, int protocol, int sockets[2]);
 
 __ESBMC_C_CPP_END

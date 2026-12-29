@@ -414,6 +414,26 @@ __ESBMC_HIDE:;
 }
 
 /* ============================================================
+ *  socketpair() — two connected sockets, or -1 on error
+ * ============================================================ */
+int socketpair(int domain, int type, int protocol, int sockets[2])
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int())
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  int first = __VERIFIER_nondet_int();
+  int second = __VERIFIER_nondet_int();
+  __ESBMC_assume(first >= 0 && second >= 0 && first != second);
+  sockets[0] = first;
+  sockets[1] = second;
+  return 0;
+}
+
+/* ============================================================
  *  select()
  *  Returns the number of ready fds (>= 0), or -1 on error.
  *  Havocs the ready-sets so a caller cannot assume an fd it set
