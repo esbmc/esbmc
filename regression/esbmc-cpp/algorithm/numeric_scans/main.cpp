@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cfloat>
 #include <climits>
 #include <numeric>
 
@@ -20,5 +21,7 @@ int main()
 
   assert(std::midpoint(INT_MAX, INT_MAX - 2) == INT_MAX - 1);
   assert(std::midpoint(4, 1) == 3 && std::midpoint(1.0, 2.0) == 1.5);
+  assert(std::midpoint(DBL_TRUE_MIN, DBL_TRUE_MIN) == DBL_TRUE_MIN);
+  assert(std::midpoint(DBL_MAX, DBL_MAX) == DBL_MAX);
   assert(std::midpoint(a, a + 2) == a + 1);
 }

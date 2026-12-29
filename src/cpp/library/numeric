@@ -2,6 +2,7 @@
 #define __STL_NUMERIC
 
 #include <iterator>
+#include <limits>
 #include <type_traits>
 
 namespace std
@@ -313,7 +314,12 @@ template <class T>
 constexpr T midpoint(T a, T b) noexcept
 {
   if constexpr (T(1) / 2 != 0)
-    return a / 2 + b / 2;
+  {
+    // Halving first is only exact for numbers that are not tiny.
+    constexpr T half = numeric_limits<T>::max() / 2;
+    return -half <= a && a <= half && -half <= b && b <= half ? (a + b) / 2
+                                                              : a / 2 + b / 2;
+  }
   else
   {
     typedef make_unsigned_t<T> U;
