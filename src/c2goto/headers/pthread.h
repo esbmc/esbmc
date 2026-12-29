@@ -64,7 +64,8 @@ typedef struct
    mutex gets the default kind. */
 #define PTHREAD_MUTEX_INITIALIZER { 0, 0, 0, 0, 0, }
 
-/* __align holds the mutex kind; see __ESBMC_mutexattr_kind. */
+/* __align holds the mutex kind and the other attributes; see
+   __ESBMC_mutexattr_get. */
 typedef union
 {
   int __align;
@@ -570,7 +571,6 @@ extern int pthread_mutexattr_getprioceiling (__const pthread_mutexattr_t *
 extern int pthread_mutexattr_setprioceiling (pthread_mutexattr_t *__attr,
 					     int __prioceiling);
 
-#ifdef __USE_XOPEN2K
 /* Get the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 					int *__robustness);
@@ -578,7 +578,6 @@ extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 /* Set the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_setrobust (pthread_mutexattr_t *__attr,
 					int __robustness);
-#endif
 
 
 /* Functions for handling read-write locks. Unguarded because ESBMC defines
