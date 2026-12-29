@@ -4236,40 +4236,58 @@ fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
             .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
 }
 // A part of a format template: literal text, or a placeholder for the argument
-// of that index with the `flags`, `width` and `precision` of core's `FormattingOptions`,
-// None if the runtime does not format with these options.
+// of that index, whose options are None if the runtime does not format with them.
 enum Piece {
     Text(String),
     Argument {
         index: usize,
-        options: Option<(u32, u16, u16)>,
+        options: Option<FormatOptions>,
     },
 }
-// The options of `{}`: filled with spaces, no alignment.
-const PLAIN_FORMAT: (u32, u16, u16) = (3 << 29 | ' ' as u32, 0, 0);
+// The width or precision of a placeholder: a constant, or that of the argument at this index.
+#[derive(Clone, Copy)]
+enum Count {
+    Constant(u16),
+    Argument(usize),
+}
+// core's `FormattingOptions`.
+#[derive(Clone, Copy)]
+struct FormatOptions {
+    flags: u32,
+    width: Count,
+    precision: Count,
+}
 // The options of the placeholder that starts with `head` and has these `fields`.
-fn format_options(head: u8, mut fields: &[u8]) -> Option<(u32, u16, u16)> {
+fn format_options(head: u8, mut fields: &[u8]) -> Option<FormatOptions> {
     const FLAGS: u8 = 1;
     const WIDTH: u8 = 2;
     const PRECISION: u8 = 4;
-    const POSITION: u8 = 8;
+    const WIDTH_ARGUMENT: u8 = 16;
+    const PRECISION_ARGUMENT: u8 = 32;
     const FILL: u32 = (1 << 21) - 1;
     const DEBUG_HEX: u32 = 3 << 25;
-    // A width or a precision given by an argument.
-    if head & !(0xC0 | FLAGS | WIDTH | PRECISION | POSITION) != 0 {
-        return None;
-    }
-    let (mut flags, mut width, mut precision) = PLAIN_FORMAT;
+    // Those of `{}`: filled with spaces, no alignment.
+    let mut flags = 3 << 29 | ' ' as u32;
     if head & FLAGS != 0 {
         flags = u32::from_le_bytes(*fields.split_off(..4)?.first_chunk()?);
     }
-    if head & WIDTH != 0 {
-        width = u16::from_le_bytes(*fields.split_off(..2)?.first_chunk()?);
-    }
-    if head & PRECISION != 0 {
-        precision = u16::from_le_bytes(*fields.first_chunk()?);
-    }
-    (flags & FILL < 0x80 && flags & DEBUG_HEX == 0).then_some((flags, width, precision))
+    let mut count = |present, argument| {
+        if head & present == 0 {
+            return Some(Count::Constant(0));
+        }
+        let count = u16::from_le_bytes(*fields.split_off(..2)?.first_chunk()?);
+        Some(if head & argument != 0 {
+            Count::Argument(count.into())
+        } else {
+            Count::Constant(count)
+        })
+    };
+    let options = FormatOptions {
+        flags,
+        width: count(WIDTH, WIDTH_ARGUMENT)?,
+        precision: count(PRECISION, PRECISION_ARGUMENT)?,
+    };
+    (flags & FILL < 0x80 && flags & DEBUG_HEX == 0).then_some(options)
 }
 // The parts a format template encodes (see rustc_ast_lowering's format.rs).
 fn format_template(mut bytes: &[u8]) -> Option<Vec<Piece>> {
@@ -4480,11 +4498,6 @@ fn assigning_call<'a, 'tcx>(
 // function `format`.
 enum FormatStep<'tcx> {
     Text(String),
-    // The width or precision that a `print!` takes from an argument, which panics if it
-    // does not fit in 16 bits.
-    Count {
-        block: BasicBlock,
-    },
     // A `print!` of a scalar or text only reads it.
     Read {
         block: BasicBlock,
@@ -4495,10 +4508,16 @@ enum FormatStep<'tcx> {
         t: Ty<'tcx>,
         format: &'static str,
         style: Option<u8>,
-        flags: u32,
-        width: u16,
-        precision: u16,
+        options: FormatOptions,
     },
+}
+// The `fmt::Arguments` of a call that the runtime replaces.
+struct FormatCall<'tcx> {
+    // The capacity `format!` starts with.
+    capacity: usize,
+    // The arguments that are a width or precision, with the block of `Argument::from_usize`.
+    counts: Vec<(usize, BasicBlock)>,
+    steps: Vec<FormatStep<'tcx>>,
 }
 // The capacity that std's `format!` first gives its `String` for these pieces: core's
 // `Arguments::estimated_capacity`.
@@ -4533,23 +4552,29 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
             .is_some_and(|callee| lowerable(tcx, callee.def))
     })
 }
-// The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
-// capacity `format!` starts with. If it is `printed`, only those with an effect beside the
-// output. None if the runtime does not format one of them.
-fn format_steps<'tcx>(
+// The call whose steps append the `fmt::Arguments` in `arguments` to a `String`. If it is
+// `printed`, only those with an effect beside the output. None if the runtime does not
+// format one of them.
+fn format_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     arguments: &Operand<'tcx>,
     printed: bool,
-) -> Option<(usize, Vec<FormatStep<'tcx>>)> {
+) -> Option<FormatCall<'tcx>> {
     let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
-            if printed {
-                return Some((0, vec![]));
+            let mut call = FormatCall {
+                capacity: 0,
+                counts: vec![],
+                steps: vec![],
+            };
+            if !printed {
+                let text = constant_str(tcx, text)?;
+                call.capacity = text.len();
+                call.steps.push(FormatStep::Text(text));
             }
-            let text = constant_str(tcx, text)?;
-            return Some((text.len(), vec![FormatStep::Text(text)]));
+            return Some(call);
         }
         ("new", [template, array]) => (template, array),
         _ => return None,
@@ -4586,31 +4611,51 @@ fn format_steps<'tcx>(
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
-        let (flags, width, precision) = options?;
         Some(Some(FormatStep::Argument {
             block,
             t,
             format,
             style,
-            flags,
-            width,
-            precision,
+            options: options?,
         }))
     };
     let pieces = format_pieces(tcx, body, template)?;
     let capacity = estimated_capacity(&pieces);
-    let mut steps = Vec::new();
-    // A placeholder that takes one is rejected unless it is `printed`.
-    for argument in arguments.iter().filter(|_| printed) {
+    let mut counts = Vec::new();
+    for (index, argument) in arguments.iter().enumerate() {
         let (block, constructor, ..) = assigning_call(tcx, body, argument.place()?)?;
         if tcx.item_name(constructor).as_str() == "from_usize" {
-            steps.push(Some(FormatStep::Count { block }));
+            counts.push((index, block));
         }
     }
-    for piece in pieces {
-        steps.push(step(piece)?);
-    }
-    Some((capacity, steps.into_iter().flatten().collect()))
+    let steps = pieces.into_iter().map(step).collect::<Option<Vec<_>>>()?;
+    Some(FormatCall {
+        capacity,
+        counts,
+        steps: steps.into_iter().flatten().collect(),
+    })
+}
+// Replaces the calls of `Argument::from_usize` in the blocks of `counts` with that of the
+// runtime, which returns the `u16`, and gives the local that holds it for each index.
+fn convert_counts<'tcx>(
+    new: &mut BodyBuilder<'tcx>,
+    counts: &[(usize, BasicBlock)],
+) -> std::collections::HashMap<usize, Place<'tcx>> {
+    let convert = |&(index, block): &(usize, BasicBlock)| {
+        let count = new.local(new.tcx.types.u16);
+        let span = new.source_info.span;
+        let callee = runtime_item(new.tcx, &["format", "count"]).unwrap();
+        let TerminatorKind::Call {
+            func, destination, ..
+        } = &mut new.blocks[block.as_usize()].terminator_mut().kind
+        else {
+            unreachable!()
+        };
+        *func = Operand::function_handle(new.tcx, callee, [], span);
+        *destination = count;
+        (index, count)
+    };
+    counts.iter().map(convert).collect()
 }
 // Copies the reference of each argument where `Argument` captured it, which may be
 // before its local's scope ends.
@@ -4622,7 +4667,6 @@ fn capture_arguments<'tcx>(
     let capture = |step: &FormatStep<'tcx>| {
         let (block, t) = match *step {
             FormatStep::Argument { block, t, .. } | FormatStep::Read { block, t } => (block, t),
-            FormatStep::Count { block } => (block, new.tcx.types.usize),
             FormatStep::Text(_) => return None,
         };
         let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind else {
@@ -4650,18 +4694,18 @@ fn read_argument<'tcx>(new: &mut BodyBuilder<'tcx>, t: Ty<'tcx>, value: Place<'t
         t = inner;
     }
 }
-// Panics as core's `Argument::from_usize` does for the `usize` behind the reference in `value`.
-fn check_count<'tcx>(new: &mut BodyBuilder<'tcx>, value: Place<'tcx>) {
-    let unit = new.local(new.tcx.types.unit);
-    let check = runtime_item(new.tcx, &["format", "check_count"]).unwrap();
-    new.call(check, [], vec![value], unit);
+// The references that `capture_arguments` made for the steps, and the result of
+// `convert_counts`.
+struct Captured<'tcx> {
+    values: Vec<Option<Place<'tcx>>>,
+    counts: std::collections::HashMap<usize, Place<'tcx>>,
 }
 // Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`. An
 // impl that the runtime does not replace assigns `result`, and the rest is skipped if that is an `Err`.
 fn write_steps<'tcx>(
     new: &mut BodyBuilder<'tcx>,
     steps: &[FormatStep<'tcx>],
-    captured: &[Option<Place<'tcx>>],
+    captured: &Captured<'tcx>,
     output: Ty<'tcx>,
     out: Place<'tcx>,
     result: Option<Place<'tcx>>,
@@ -4670,11 +4714,10 @@ fn write_steps<'tcx>(
     let mut checks = Vec::new();
     let unset = BasicBlock::from_usize(0);
     let item = |path: &[&str]| runtime_item(tcx, &[&["format"], path].concat()).unwrap();
-    for (step, value) in steps.iter().zip(captured) {
+    for (step, value) in steps.iter().zip(&captured.values) {
         let unit = new.local(tcx.types.unit);
         let out = new.borrow(output, Mutability::Mut, out);
         match step {
-            FormatStep::Count { .. } => check_count(new, value.unwrap()),
             &FormatStep::Read { t, .. } => read_argument(new, t, value.unwrap()),
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
@@ -4696,18 +4739,24 @@ fn write_steps<'tcx>(
                 t,
                 format,
                 style,
-                flags,
-                width,
-                precision,
+                options,
                 ..
             } => {
                 let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
                 let value = new.assign(reference, Rvalue::Use(Operand::Copy(value.unwrap())));
                 let mut operands = vec![value, out];
                 operands.extend(style.map(|style| new.constant(tcx.types.u8, style.into())));
-                operands.push(new.constant(tcx.types.u32, flags.into()));
-                operands.push(new.constant(tcx.types.u16, width.into()));
-                operands.push(new.constant(tcx.types.u16, precision.into()));
+                operands.push(new.constant(tcx.types.u32, options.flags.into()));
+                for count in [options.width, options.precision] {
+                    let count = match count {
+                        Count::Constant(count) => new.constant(tcx.types.u16, count.into()),
+                        Count::Argument(index) => {
+                            let count = Operand::Copy(captured.counts[&index]);
+                            new.assign(tcx.types.u16, Rvalue::Use(count))
+                        }
+                    };
+                    operands.push(count);
+                }
                 if style.is_some() {
                     let append = item(&["Append", "append"]);
                     new.call(append, [t.into(), output.into()], operands, unit);
@@ -4787,11 +4836,15 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             _ => continue,
         };
-        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node, printed) else {
+        let Some(call) = format_call(tcx, body, &arguments.node, printed) else {
             continue;
         };
+        let (capacity, steps) = (call.capacity, call.steps);
         let mut new = BodyBuilder::extend(tcx, body, callee, id);
-        let captured = capture_arguments(&mut new, body, &steps);
+        let captured = Captured {
+            values: capture_arguments(&mut new, body, &steps),
+            counts: convert_counts(&mut new, &call.counts),
+        };
         let item = |name| runtime_item(tcx, &["format", name]).unwrap();
         let calls_impl =
             |step: &FormatStep| matches!(step, FormatStep::Argument { style: None, .. });
@@ -4822,11 +4875,9 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             write_steps(&mut new, &steps, &captured, vec, bytes, Some(result));
             new.assign_to(destination, Rvalue::Use(Operand::Move(result)));
         } else if printed && !steps.iter().any(calls_format) {
-            for (step, value) in steps.iter().zip(captured) {
-                match (step, value) {
-                    (&FormatStep::Read { t, .. }, Some(value)) => read_argument(&mut new, t, value),
-                    (FormatStep::Count { .. }, Some(value)) => check_count(&mut new, value),
-                    _ => {}
+            for (step, value) in steps.iter().zip(captured.values) {
+                if let (&FormatStep::Read { t, .. }, Some(value)) = (step, value) {
+                    read_argument(&mut new, t, value);
                 }
             }
         } else if printed || steps.iter().any(calls_impl) {

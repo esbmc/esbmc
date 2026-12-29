@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.as_bytes\(\)\[4\] == b'7'
+^VERIFICATION FAILED$

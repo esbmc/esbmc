@@ -76,7 +76,7 @@ pub mod format {
     }
     pub trait Output {
         /// Announces an argument of at most `most` bytes, a constant unless it is text of
-        /// a symbolic length.
+        /// a symbolic length or an argument gives its width.
         fn expect(&mut self, _most: usize) {}
         fn write(&mut self, piece: &[u8]);
         /// Writes a piece byte by byte: best if it is short and of constant length.
@@ -85,8 +85,8 @@ pub mod format {
             self.write(piece);
         }
         fn write_byte(&mut self, byte: u8);
-        /// Writes `count <= width` bytes, a piece each. `width` is constant and
-        /// bounds the loop.
+        /// Writes `count <= width` bytes, a piece each. `width` bounds the loop, and
+        /// is constant unless an argument gives it.
         fn fill(&mut self, byte: u8, count: usize, width: usize) {
             let mut i = 0;
             while i < width {
@@ -201,8 +201,8 @@ pub mod format {
         }
     }
 
-    /// The text of a `format!`, in room of a constant size, as a symbolic index into an
-    /// object of a symbolic size is expensive for Z3.
+    /// The text of a `format!`, in room of a constant size if `expect` gets one, as a
+    /// symbolic index into an object of a symbolic size is expensive for Z3.
     pub struct Text {
         room: Vec<u8>,
         len: usize,
@@ -1308,13 +1308,13 @@ pub mod format {
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
     }
-    /// The check in core's `Argument::from_usize`, for a width or precision that a `print!`
-    /// takes from an argument.
+    /// core's `Argument::from_usize`, for a width or precision given by an argument.
     #[inline]
-    pub fn check_count(count: &usize) {
+    pub fn count(count: &usize) -> u16 {
         if *count > usize::from(u16::MAX) {
             panic!("Formatting argument out of range");
         }
+        *count as u16
     }
     /// The end of a `print!`, whose output is not modelled.
     #[inline]

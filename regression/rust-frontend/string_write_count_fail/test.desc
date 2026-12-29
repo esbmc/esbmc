@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: out\.as_bytes\(\)\[2\] == b'c'
+^VERIFICATION FAILED$
