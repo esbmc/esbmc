@@ -21,8 +21,11 @@ __ESBMC_HIDE:;
   {
     long any = nondet_long();
     __ESBMC_assume(any >= -1);
-    // Every system has pages.
-    __ESBMC_assume(name != _SC_PAGESIZE || any > 0);
+    // Every system has pages, clock ticks and a processor.
+    if (
+      name == _SC_PAGESIZE || name == _SC_CLK_TCK ||
+      name == _SC_NPROCESSORS_CONF || name == _SC_NPROCESSORS_ONLN)
+      __ESBMC_assume(any > 0);
     __esbmc_limit[name] = any;
     __esbmc_limit_read[name] = 1;
   }
