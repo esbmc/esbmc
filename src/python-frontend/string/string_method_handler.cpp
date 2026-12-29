@@ -36,6 +36,7 @@
 #include <limits>
 #include <optional>
 #include <functional>
+#include <regex>
 #include <stdexcept>
 #include <vector>
 
@@ -3481,6 +3482,60 @@ static nlohmann::json fstring_part(
   return part;
 }
 
+// The ValueError message for a format spec whose presentation type the constant
+// \p value does not have, or an empty string.
+static std::string
+unknown_format_code(const nlohmann::json &value, const std::string &spec)
+{
+  static const std::regex typed(
+    "(.?[<>=^])?[-+ ]?#?0?[0-9]*[,_]?(\\.[0-9]+)?([a-zA-Z%])");
+  std::smatch match;
+  if (
+    value.value("_type", "") != "Constant" || !value.contains("value") ||
+    !std::regex_match(spec, match, typed))
+    return "";
+  const nlohmann::json &constant = value["value"];
+  std::string kind, codes;
+  if (constant.is_boolean() || constant.is_number_integer())
+  {
+    kind = constant.is_boolean() ? "bool" : "int";
+    codes = "bcdeEfFgGnoxX%";
+  }
+  else if (constant.is_number_float())
+  {
+    kind = "float";
+    codes = "eEfFgGn%";
+  }
+  else if (constant.is_string())
+  {
+    kind = "str";
+    codes = "s";
+  }
+  const std::string code = match[3];
+  if (kind.empty() || codes.find(code) != std::string::npos)
+    return "";
+  return "Unknown format code '" + code + "' for object of type '" + kind + "'";
+}
+
+// What a call of format() is worth when the constant \p value of one of its
+// fields does not fold: CPython's ValueError, or a string of any content.
+exprt string_handler::unfolded_format_field(
+  const nlohmann::json &value,
+  const std::string &spec,
+  const std::string &reason,
+  const locationt &location)
+{
+  const std::string error = unknown_format_code(value, spec);
+  if (!error.empty())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "ValueError", error);
+  log_debug(
+    "python-string",
+    "format() argument folding failed ({}): nondet string fallback",
+    reason);
+  return build_nondet_string_fallback(location);
+}
+
 exprt string_handler::handle_string_format(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3568,13 +3623,7 @@ exprt string_handler::handle_string_format(
       {
         at_run_time = node.value("_type", "") == "Name";
         if (!at_run_time)
-        {
-          log_debug(
-            "python-string",
-            "format() argument folding failed ({}): nondet string fallback",
-            e.what());
-          return build_nondet_string_fallback(location);
-        }
+          return unfolded_format_field(node, fmt_spec, e.what(), location);
       }
       folded = result.size();
 

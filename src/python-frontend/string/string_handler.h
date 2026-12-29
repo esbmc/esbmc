@@ -749,6 +749,12 @@ public:
     const locationt &location,
     bool keepends = false);
 
+  exprt unfolded_format_field(
+    const nlohmann::json &value,
+    const std::string &spec,
+    const std::string &reason,
+    const locationt &location);
+
   /**
    * @brief Handle str.format() method (minimal support, constant-only)
    */
