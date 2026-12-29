@@ -79,6 +79,17 @@ void clang_cpp_languaget::build_include_args(
     if (!config.options.get_bool_option("mix-cpp-host-headers"))
       compiler_args.push_back("-nostdinc++");
   }
+  else if (
+    config.ansi_c.target.is_macos() &&
+    !config.options.get_bool_option("nostdinc"))
+  {
+    // libc++ rejects a C library's headers found before its own.
+    std::string sysroot = config.options.get_option("sysroot");
+    if (sysroot.empty())
+      sysroot = default_sysroot();
+    compiler_args.push_back("-isystem");
+    compiler_args.push_back(sysroot + "/usr/include/c++/v1");
+  }
 
   clang_c_languaget::build_include_args(compiler_args);
 
