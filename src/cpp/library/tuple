@@ -11,11 +11,27 @@ namespace std
 template <typename... Types>
 class tuple;
 
+// Select the constructors that build a tuple's tail. Without a tag, a
+// one-element tail such as tuple<any> takes the whole argument as its element,
+// even when the argument is the rest of the source tuple (#14075).
+struct __tuple_from_elements
+{
+};
+struct __tuple_from_tuple
+{
+};
+
 template <>
 class tuple<>
 {
 public:
   tuple() = default;
+  constexpr tuple(__tuple_from_elements)
+  {
+  }
+  constexpr tuple(__tuple_from_tuple, const tuple<> &)
+  {
+  }
   void swap(tuple<> &)
   {
   }
@@ -52,7 +68,14 @@ public:
       (sizeof...(Tail) != 0 ||
        !std::is_same<std::remove_cvref_t<UHead>, tuple>::value)>>
   constexpr tuple(UHead &&h, UTail &&...t)
-    : head(std::forward<UHead>(h)), tail(std::forward<UTail>(t)...)
+    : head(std::forward<UHead>(h)),
+      tail(__tuple_from_elements{}, std::forward<UTail>(t)...)
+  {
+  }
+
+  template <typename UHead, typename... UTail>
+  constexpr tuple(__tuple_from_elements tag, UHead &&h, UTail &&...t)
+    : head(std::forward<UHead>(h)), tail(tag, std::forward<UTail>(t)...)
   {
   }
 
@@ -78,7 +101,13 @@ public:
          std::is_constructible<Head, const tuple<UHead> &>::value ||
          std::is_same<Head, UHead>::value))>>
   constexpr tuple(const tuple<UHead, UTail...> &other)
-    : head(other.head), tail(other.tail)
+    : head(other.head), tail(__tuple_from_tuple{}, other.tail)
+  {
+  }
+
+  template <typename UHead, typename... UTail>
+  constexpr tuple(__tuple_from_tuple tag, const tuple<UHead, UTail...> &other)
+    : head(other.head), tail(tag, other.tail)
   {
   }
 
