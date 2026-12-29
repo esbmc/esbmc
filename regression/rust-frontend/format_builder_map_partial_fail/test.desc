@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  attempted to finish a map with a partial entry
+^VERIFICATION FAILED$

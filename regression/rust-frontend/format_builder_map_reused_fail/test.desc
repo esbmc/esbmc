@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\{\\n    1: 2,\\n\}3: 4,\\n\}"
+^VERIFICATION FAILED$

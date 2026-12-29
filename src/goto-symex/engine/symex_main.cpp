@@ -1680,11 +1680,18 @@ void add_content_edges(
   }
 }
 
-/* The pointer-typed parts of the global `root` that a value-set entry's
- * suffix names, or none when they cannot be enumerated. */
-std::vector<expr2tc>
-leak_root_pointers(const expr2tc &root, const std::string &suffix)
+/* The parts of the global `root` that a value-set entry's suffix names, as
+ * pointers, or none when they cannot be enumerated or `points_to`, the targets
+ * of them all, is empty. */
+std::vector<expr2tc> leak_root_pointers(
+  const expr2tc &root,
+  const std::string &suffix,
+  const value_sett::object_mapt &points_to)
 {
+  /* An array of integers may be huge, and seldom holds an address. */
+  if (points_to.empty())
+    return {};
+
   std::vector<expr2tc> sub_exprs = {root};
   std::string rest = suffix;
   /* A zero-size array, such as a flexible array member, expands to none. */
@@ -1768,6 +1775,9 @@ leak_root_pointers(const expr2tc &root, const std::string &suffix)
     // this is a workaround because there is no implementation, yet
     return {};
   }
+  for (expr2tc &p : sub_exprs)
+    if (!is_pointer_type(p))
+      p = bitcast2tc(pointer_type2tc(get_empty_type()), p);
   return sub_exprs;
 }
 
@@ -1830,7 +1840,7 @@ void goto_symext::add_memory_leak_checks()
      * can statically be encoded, but it poses problems for arrays with dynamic
      * size, see the comments about it when handling the split suffix below. */
     std::list<value_sett::entryt> globals;
-    va.get_globals(globals);
+    value_set_analysist(ns, true).get_globals(globals);
 
     /* A dynamic object reachable only through an in-scope automatic variable of
      * an active call frame is NOT a leak: when __ESBMC_memory_leak_checks() is
@@ -2066,11 +2076,7 @@ void goto_symext::add_memory_leak_checks()
        * symbol based on the suffix so that we catch all the pointers. If
        * the suffix is empty, sym_expr2 already has pointer type. Otherwise
        * the symbol has a compound type. */
-      const std::vector<expr2tc> sub_exprs =
-        leak_root_pointers(sym_expr2, e.suffix);
-      if (sub_exprs.empty()) /* this target is not to be handled */
-        continue;
-
+      const expr2tc root = sym_expr2;
       if (is_symbol2t(sym_expr2))
       {
         symbol2t &s = to_symbol2t(sym_expr2);
@@ -2087,6 +2093,11 @@ void goto_symext::add_memory_leak_checks()
        * will only add targets that are not already in there. */
       cur_state->value_set.get_value_set_rec_cached(
         sym_expr2, points_to, e.suffix, sym_expr2->type);
+
+      const std::vector<expr2tc> sub_exprs =
+        leak_root_pointers(root, e.suffix, points_to);
+      if (sub_exprs.empty()) /* this target is not to be handled */
+        continue;
 
       /* Now add the new found symbols to 'globals_point_to' and also record
        * them in 'globals'. If they were known already, we don't need to handle

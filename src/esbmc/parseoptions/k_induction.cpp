@@ -49,6 +49,7 @@ extern "C"
 #include <goto-programs/goto_loop_simplify.h>
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/abstract-interpretation/interval_analysis.h>
+#include <goto-programs/abstract-interpretation/interval_bound_checks.h>
 #include <goto-programs/abstract-interpretation/gcse.h>
 #include <goto-programs/loop_numbers.h>
 #include <goto-programs/goto_binary_reader.h>
@@ -789,6 +790,7 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("unwind", integer2string(k_step));
   options.set_option("kind-base-cut-loops", "");
   options.set_option("kind-base-cut-loops-running", "");
+  options.set_option("base-case-inside-loop", false);
 
   bmct bmc(goto_functions, options, context);
 
@@ -1052,6 +1054,131 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   return tvt(tvt::TV_UNKNOWN);
 }
 
+/// @p options for an auxiliary run: it writes no output file, builds one trace,
+/// from which bmct::violated_claim is read, and raises no claim that a pass or
+/// symex adds.
+static optionst quiet_run(const optionst &options)
+{
+  optionst run = options;
+  for (const char *unwanted :
+       {"memory-leak-check",
+        "data-races-check",
+        "deadlock-check",
+        "overflow-check",
+        "unsigned-overflow-check",
+        "signed-underflow-check",
+        "unsigned-underflow-check",
+        "fp-overflow-check",
+        "ub-shift-check",
+        "printf-check",
+        "struct-fields-check",
+        "volatile-check",
+        "unknown-method-args-check",
+        "generate-testcase",
+        "generate-json-report",
+        // violated_claim is only set where one trace is built.
+        "multi-property",
+        "parallel-solving",
+        "result-only"})
+    run.set_option(unwanted, false);
+  for (const char *output :
+       {"witness-output-yaml",
+        "witness-output-graphml",
+        "sarif-output",
+        "cex-output"})
+    run.set_option(output, "");
+  return run;
+}
+
+/// Runs the inductive step of the program check_interval_bounds built, and
+/// drops from both programs the bound whose check fails, until none does
+/// (#13765). A run without an answer proves nothing, so it drops them all.
+void esbmc_parseoptionst::drop_unproved_interval_bounds(
+  const optionst &options,
+  goto_functionst &goto_functions)
+{
+  // With the inductive step disabled nothing assumes the bounds.
+  if (
+    !options.get_bool_option("check-interval-bounds") ||
+    options.get_bool_option("disable-inductive-step"))
+    return;
+
+  interval_bound_checkst checks =
+    check_interval_bounds(goto_functions, context);
+  std::set<std::size_t> open;
+  for (std::size_t n = 0; n < checks.bounds.size(); n++)
+    open.insert(n);
+  const auto drop = [&](std::size_t n) {
+    log_debug(
+      "interval-analysis",
+      "dropping unproved bound {} at {}",
+      from_expr(namespacet(context), "", checks.bounds[n]->guard),
+      checks.bounds[n]->location);
+    checks.drop(n);
+    open.erase(n);
+  };
+
+  optionst run = quiet_run(options);
+  // Dropped, not assumed: a bound may not rest on an unproved claim.
+  run.set_option("no-pointer-check", true);
+  run.set_option("no-bounds-check", true);
+  run.set_option("no-div-by-zero-check", true);
+  run.set_option("no-interval-symex-guard", true);
+  run.set_option("interval-symex-assert", false);
+  run.set_option("bidirectional", false);
+  run.set_option("show-cex", true);
+  run.set_option("base-case", false);
+  run.set_option("forward-condition", false);
+  run.set_option("inductive-step", true);
+  run.set_option("no-unwinding-assertions", true);
+  run.set_option("partial-loops", true);
+  // Each head is visited after the havoc and once more; a bound the user set
+  // for one loop could stop before the second visit.
+  run.set_option("unwind", "2");
+  run.set_option("unwindset", "");
+  run.set_option("unwindsetname", "");
+  run.set_option("kind-base-cut-loops", "");
+  // These would drop checks and leave the run nothing to refute.
+  run.set_option("depth", "0");
+  run.set_option("ltl", false);
+  run.set_option("no-assertions", false);
+  run.set_option("conv-assert-to-assume", false);
+
+  const std::string prefix = interval_bound_comment + " ";
+  while (!open.empty())
+  {
+    // Quiet, as the verdict is not the program's.
+    const VerbosityLevel verbosity = messaget::state.verbosity;
+    messaget::state.verbosity = std::min(verbosity, VerbosityLevel::Error);
+    bmct bmc(checks.program, run, context);
+    const int result = do_bmc(bmc);
+    messaget::state.verbosity = verbosity;
+
+    if (
+      result == P_UNSATISFIABLE &&
+      !run.get_bool_option("disable-inductive-step"))
+      break;
+    const std::string &claim = bmc.violated_claim;
+    if (result == P_SATISFIABLE && claim.starts_with(prefix))
+      if (
+        const std::size_t n = std::stoul(claim.substr(prefix.size()));
+        open.count(n))
+      {
+        drop(n);
+        continue;
+      }
+    const std::set<std::size_t> unproved = open;
+    for (const std::size_t n : unproved)
+      drop(n);
+  }
+  goto_functionst::property_verdicts.clear();
+  goto_functionst::reported_verdicts.clear();
+  log_status(
+    "Interval bounds: {} proved, {} dropped",
+    open.size(),
+    checks.bounds.size() - open.size());
+}
+
 // A base case of the program goto_recurrent_state instrumented: a failed check
 // is a loop state that comes back at its head, so the loop can run forever.
 // Returns that loop.
@@ -1069,7 +1196,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
   // past an invalid access crashes instead of looping. A run that fails
   // another claim it still raises shows no recurrent state. The
   // non-termination report writes the witness and the other outputs.
-  optionst run = options;
+  optionst run = quiet_run(options);
   run.set_option("no-pointer-check", false);
   run.set_option("no-bounds-check", false);
   run.set_option("conv-assert-to-assume", true);
@@ -1079,33 +1206,6 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
   run.set_option("no-unwinding-assertions", true);
   run.set_option("partial-loops", false);
   run.set_option("unwind", integer2string(k_step));
-  for (const char *unwanted :
-       {"memory-leak-check",
-        "data-races-check",
-        "deadlock-check",
-        "overflow-check",
-        "unsigned-overflow-check",
-        "signed-underflow-check",
-        "unsigned-underflow-check",
-        "fp-overflow-check",
-        "ub-shift-check",
-        "printf-check",
-        "struct-fields-check",
-        "volatile-check",
-        "unknown-method-args-check",
-        "generate-testcase",
-        "generate-json-report",
-        // violated_claim, read below, is only set where one trace is built.
-        "multi-property",
-        "parallel-solving",
-        "result-only"})
-    run.set_option(unwanted, false);
-  for (const char *output :
-       {"witness-output-yaml",
-        "witness-output-graphml",
-        "sarif-output",
-        "cex-output"})
-    run.set_option(output, "");
 
   // Quiet, as the wrapper reads any "VERIFICATION FAILED" in the output as
   // the verdict, and a failure this check rejects is none.

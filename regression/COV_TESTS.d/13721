@@ -1,0 +1,5 @@
+regression/esbmc-unix/github_13721_fflush_fail
+regression/esbmc-unix/github_13721_fmemopen_fail
+regression/esbmc-unix/github_13721_fputc_fail
+regression/esbmc-unix/github_13721_fputs_fail
+regression/esbmc-unix/github_13721_streams
