@@ -14,10 +14,8 @@
 
 /*************************** Base type2t definitions **************************/
 
-// Pretty names indexed by type2t::type_ids. Driven by type_kinds.inc;
-// adding a new type kind there automatically populates this table.
-// The static_assert guards against the array drifting out of sync
-// with the enum (which is also generated from the same .inc).
+// Pretty names indexed by type2t::type_ids, generated from type_kinds.inc like
+// the enum itself. The static_assert catches the two drifting apart.
 static const char *type_names[] = {
 #define IREP2_TYPE(kind, pretty) pretty,
 #include <irep2/type_kinds.inc>
@@ -53,11 +51,8 @@ void irep2_bad_type_cast(unsigned actual, unsigned expected, const char *target)
 }
 
 // Family accessors (struct_union_member_names, array_or_vector_subtype, ...)
-// reject types outside the family they serve. Every caller passes a
-// `type2t::type_id`, so format with the type-name table — defined here in
-// irep2_type.cpp so `type_names[]` is in scope. (Previously this lived in
-// irep2_expr.cpp and printed via expr_names[], so a rejected `symbol` type
-// (type_id 2) was mislabelled as "constant_floatbv" (expr_id 2).)
+// reject types outside the family they serve. `actual` must be a
+// `type2t::type_id`: it indexes type_names[], not expr_names[].
 void irep2_bad_family_cast(unsigned actual, const char *accessor)
 {
   const char *actual_name =
@@ -244,10 +239,8 @@ unsigned int code_type2t::get_width() const
 }
 
 /*********************** Switch-on-type_id dispatchers ************************/
-// `end_type_id` is a sentinel never used as a live id; including it as a
-// switch case (with -Wswitch enabled) makes the compiler enforce per-kind
-// exhaustiveness via the X-macro — adding a new kind without wiring it into
-// type_kinds.inc fails to compile here.
+// `end_type_id` is a sentinel never used as a live id. Listing it as a case
+// lets -Wswitch check that the X-macro covers every type kind.
 
 bool type2t::cmp(const type2t &o) const
 {
