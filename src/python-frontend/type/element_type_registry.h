@@ -226,6 +226,14 @@ public:
     size_t &float_type_id,
     type_slot slot = type_slot::elements) const;
 
+  /// type_flags merged over the inner lists, when every element of @p id is
+  /// a recorded list; false otherwise.
+  bool nested_type_flags(
+    const std::string &id,
+    const type_handler &th,
+    int &type_flag,
+    size_t &float_type_id) const;
+
 private:
   using slot_map = std::unordered_map<std::string, entries>;
 
