@@ -2,3 +2,4 @@ regression/esbmc/github_13900
 regression/esbmc/github_13900_fail
 regression/esbmc/github_13900_nested_fail
 regression/esbmc/github_13900_unfinished_fail
+regression/esbmc/github_13900_recursion_fail
