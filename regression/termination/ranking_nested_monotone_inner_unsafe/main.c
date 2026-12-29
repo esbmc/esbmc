@@ -2,13 +2,10 @@
 // + 2). The monotone-counter refinement MUST NOT fire — its formula
 // (post r == pre_r + N * 1) would over-count by half. With the
 // detector restricted to ±1 steps, this falls back to pure havoc,
-// and the OUTER's ranking will fail (no measure decreases under a
-// fully havoc'd post-state).
+// and no measure from the OUTER's guard decreases. The synthesised
+// measure y does (#13764): y > 0 before the inner loop, y <= 0 after.
 //
-// Pins that the refinement's step-size guard is honoured. Expected
-// outcome: UNKNOWN (NOT SUCCESSFUL). The outer is in fact terminating
-// (because r grows without bound and y stays bounded), but proving it
-// requires reasoning we don't yet do.
+// ranking_nested_step_two_unsafe pins the refinement's step-size guard.
 extern int __VERIFIER_nondet_int(void);
 
 int main(void)
