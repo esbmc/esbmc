@@ -306,6 +306,38 @@ typedef basic_string_view<char32_t> u32string_view;
 #if __cplusplus >= 202002L
 typedef basic_string_view<char8_t> u8string_view;
 #endif
+
+#  if __cplusplus >= 201703L
+// [string.view.literals]
+inline namespace literals
+{
+inline namespace string_view_literals
+{
+constexpr string_view operator""sv(const char *s, size_t n) noexcept
+{
+  return string_view(s, n);
+}
+constexpr wstring_view operator""sv(const wchar_t *s, size_t n) noexcept
+{
+  return wstring_view(s, n);
+}
+constexpr u16string_view operator""sv(const char16_t *s, size_t n) noexcept
+{
+  return u16string_view(s, n);
+}
+constexpr u32string_view operator""sv(const char32_t *s, size_t n) noexcept
+{
+  return u32string_view(s, n);
+}
+#    if __cplusplus >= 202002L
+constexpr u8string_view operator""sv(const char8_t *s, size_t n) noexcept
+{
+  return u8string_view(s, n);
+}
+#    endif
+} // namespace string_view_literals
+} // namespace literals
+#  endif
 } // namespace std
 
 #include <string> /* completes std::out_of_range for at() */
