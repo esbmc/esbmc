@@ -7760,3 +7760,33 @@ no C++ change and no shared code.
   `ptr::read` of a `Result<char, String>` whose `char` was overwritten with 0xD800 through a reference to it verifies; Miri reports it.
 - Next run: that read (`rust_layout` in `check_validity`, which `mem::swap` does not need); then a width or precision given by an argument
   (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), or `Cow`.
+
+## Width and precision arguments increment (esbmc#13627)
+
+Named next by the last three increments; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change, no
+C++ change and no shared code.
+
+- Fixtures (new, 13): those in the matrix row but `print_count_*`. Removed, as they now lower: `unsupported_format_width` and
+  `unsupported_format_precision_star`. `unsupported_format_precision_argument` now formats a float, and `unsupported_closure_fn_pointer_body` has a
+  fill that is not ASCII.
+- GOTO (`format_width_argument_fail`): `_31=rust::esbmc::format::count(_13)`, `_34=size(_32, _33)`, `ASSIGN _43=_31`, `<u8 as
+  Append>::append::<Size>(_40, _39, _41, _42, _43, _44)`, then the same call for `Text`; in `count`, `IF _2 == 0 THEN GOTO 1`, `ASSERT 0`
+  (`Formatting argument out of range`), `1: ASSIGN _7=*count`, `ASSIGN _0=(unsigned short int)_7`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 (run pending), Z3 4.8.12 (run pending); 20 are pinned to
+  Bitwuzla. Unit tests: (run pending). Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `f9a6e492a`, or the same rejection, for the fixtures that this PR does not add or change, but
+  `print_count_*` and `print_derived_*`: `print!` now checks a count where its `Argument` is made, as core does.
+- `oracle/format_options.rs` compares `Append::append` with std's `format!` for widths and precisions from arguments: 26485504 comparisons agree.
+- Native oracle: 18/18 agree (the new fixtures, `print_count_*` and `print_derived_*`).
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, 120 s, beside other jobs): 4/18 agree. 8 time out (`format_{precision,width}_argument_pass`, `format_width_argument_fail`,
+  `format_width_choice_*`, `format_user_count_pass`, `string_write_count_pass`, `print_count_pass`), the 4 that exceed 65535 fail at the
+  same panic, reported at its line in core with a placeholder message, and its compiler panics on `print_derived_*`. None contradicts ESBMC.
+- Mutation (both solvers): each of 8 mutants fails a fixture: no range check; 65535 refused; the count cut to 8 bits; the index of a width, or of a
+  precision, taken for its value; the two exchanged; the count of the next argument; none converted for `print!`.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none uses such a placeholder, and the driver
+  writes the same output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- The rejected ones by first diagnostic: transmute in the crate 5, call 5, `unsafe` call 2, local type 2, `fn` pointer comparison 2, constant 2,
+  argument of an `extern` function 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: floats in `format!` (esbmc#13627), which need a model of core's digit generation, or `Cow`, whose type is rejected.
