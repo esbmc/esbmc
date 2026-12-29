@@ -3,6 +3,7 @@
 // Post-C++03 header: inert in older modes, matching libstdc++/libc++ (#3387).
 #if __cplusplus >= 201103L
 
+#include <compare>
 #include <cstddef> /* size_t */
 #include <cstdint> /* SIZE_MAX */
 #include <cstring>
@@ -297,6 +298,13 @@ public:
   friend bool operator<=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) <= 0; }
   friend bool operator>(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) > 0; }
   friend bool operator>=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) >= 0; }
+#  if __cplusplus >= 202002L
+  friend strong_ordering
+  operator<=>(basic_string_view lhs, basic_string_view rhs)
+  {
+    return lhs.compare(rhs) <=> 0;
+  }
+#  endif
 };
 
 typedef basic_string_view<char> string_view;
