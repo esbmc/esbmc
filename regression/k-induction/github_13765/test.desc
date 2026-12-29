@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --interval-analysis --check-interval-bounds
+^Interval bounds: 1 proved, 0 dropped$
+^VERIFICATION SUCCESSFUL$
