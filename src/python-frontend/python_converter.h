@@ -1471,6 +1471,9 @@ private:
     const typet &t,
     const std::string &operation,
     const locationt &loc);
+  // Raise TypeError where @p key, which a set, a dict or hash() hashes, is sure
+  // to be a list, a set or a dict, or a tuple that holds one.
+  void raise_if_unhashable(const nlohmann::json &key);
   // The same for the element types recorded for the container @p id.
   bool refuse_skipped_element_dunder(
     const std::string &id,

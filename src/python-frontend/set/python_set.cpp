@@ -189,6 +189,7 @@ exprt python_set::get()
       to_value_expr(
         converter_.get_expr_without_lhs(e), converter_.name_space()));
     const locationt loc = converter_.get_location_from_decl(e);
+    converter_.raise_if_unhashable(e);
     converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
     only_literals = only_literals && (e["_type"] == "Constant" ||
