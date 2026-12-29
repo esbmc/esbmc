@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: p.0 < 255
+^VERIFICATION FAILED$
