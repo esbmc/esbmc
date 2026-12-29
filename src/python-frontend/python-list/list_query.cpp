@@ -313,6 +313,10 @@ exprt python_list::compare(
     // below dereferences the looked-up symbol (#7555).
     if (e.id() != "symbol")
     {
+      const exprt bound = converter_.materialize_list_function_call(
+        e, list_value_, *converter_.current_block);
+      if (bound.id() == "symbol")
+        return bound;
       symbolt &temp_sym = converter_.create_tmp_symbol(
         list_value_, "$list_temp$", e.type(), exprt());
 
