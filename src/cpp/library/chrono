@@ -577,6 +577,69 @@ struct steady_clock
 using high_resolution_clock = steady_clock;
 
 } // namespace chrono
+
+#  if __cplusplus >= 201402L
+// [time.duration.literals]
+inline namespace literals
+{
+inline namespace chrono_literals
+{
+constexpr chrono::hours operator""h(unsigned long long v)
+{
+  return chrono::hours(v);
+}
+constexpr chrono::duration<long double, ratio<3600>> operator""h(long double v)
+{
+  return chrono::duration<long double, ratio<3600>>(v);
+}
+constexpr chrono::minutes operator""min(unsigned long long v)
+{
+  return chrono::minutes(v);
+}
+constexpr chrono::duration<long double, ratio<60>> operator""min(long double v)
+{
+  return chrono::duration<long double, ratio<60>>(v);
+}
+constexpr chrono::seconds operator""s(unsigned long long v)
+{
+  return chrono::seconds(v);
+}
+constexpr chrono::duration<long double> operator""s(long double v)
+{
+  return chrono::duration<long double>(v);
+}
+constexpr chrono::milliseconds operator""ms(unsigned long long v)
+{
+  return chrono::milliseconds(v);
+}
+constexpr chrono::duration<long double, milli> operator""ms(long double v)
+{
+  return chrono::duration<long double, milli>(v);
+}
+constexpr chrono::microseconds operator""us(unsigned long long v)
+{
+  return chrono::microseconds(v);
+}
+constexpr chrono::duration<long double, micro> operator""us(long double v)
+{
+  return chrono::duration<long double, micro>(v);
+}
+constexpr chrono::nanoseconds operator""ns(unsigned long long v)
+{
+  return chrono::nanoseconds(v);
+}
+constexpr chrono::duration<long double, nano> operator""ns(long double v)
+{
+  return chrono::duration<long double, nano>(v);
+}
+} // namespace chrono_literals
+} // namespace literals
+
+namespace chrono
+{
+using namespace literals::chrono_literals;
+}
+#  endif
 } // namespace std
 
 #endif // __cplusplus >= 201103L
