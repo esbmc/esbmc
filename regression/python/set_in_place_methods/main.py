@@ -13,5 +13,13 @@ assert alias == {2, 3}
 a.symmetric_difference_update({3, 5})
 assert alias == {2, 5}
 
+# The argument can be any iterable, and can repeat an item.
+a.symmetric_difference_update([3, 3, 5])
+assert alias == {2, 3} and len(alias) == 2
+assert len(a.symmetric_difference([4, 4])) == 3
+gone = (3, 9)
+a.difference_update(gone)
+assert alias == {2}
+
 a.difference_update(a)
 assert len(alias) == 0

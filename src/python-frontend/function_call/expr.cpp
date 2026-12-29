@@ -3854,8 +3854,8 @@ exprt function_call_expr::handle_set_method() const
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (type_handler::is_list_type(iterable.type()))
       {
-        exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
+        exprt other = set_helper.iterable_argument(args[0]);
         return set_helper.build_set_relation_call(
           iterable, other, call_, method_name);
       }
@@ -3891,7 +3891,7 @@ exprt function_call_expr::handle_set_method() const
     exprt result;
     for (const auto &arg : args)
     {
-      exprt other = converter_.get_expr(arg);
+      exprt other = set_helper.iterable_argument(arg);
       result =
         set_helper.build_set_method_call(*cur, other, call_, method_name);
       const symbolt *next =
@@ -3905,7 +3905,7 @@ exprt function_call_expr::handle_set_method() const
 
   // issubset / issuperset / isdisjoint / update / symmetric_difference take
   // another set/iterable.
-  exprt other = converter_.get_expr(args[0]);
+  exprt other = set_helper.iterable_argument(args[0]);
   return set_helper.build_set_method_call(
     *set_symbol, other, call_, method_name);
 }

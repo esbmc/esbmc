@@ -608,6 +608,31 @@ exprt python_set::build_set_difference_call(
   return build_symbol(result_set);
 }
 
+exprt python_set::iterable_argument(const nlohmann::json &node)
+{
+  const exprt argument = converter_.get_expr(node);
+  return converter_.get_tuple_handler().is_tuple_type(argument.type())
+           ? python_list::build_list_from_tuple(
+               converter_, argument, set_value_)
+           : argument;
+}
+
+exprt python_set::build_unique_items(
+  const exprt &items,
+  const nlohmann::json &element)
+{
+  const symbolt *symbol =
+    items.is_symbol() ? converter_.find_symbol(items.identifier().as_string())
+                      : nullptr;
+  if (symbol && symbol->is_set)
+    return items;
+  symbolt &unique = create_set_list();
+  emit_filtered_extend(
+    converter_, items, build_symbol(unique), unique, false, element);
+  record_shared_number(converter_, unique, items, items);
+  return build_symbol(unique);
+}
+
 exprt python_set::build_set_intersection_call(
   const exprt &lhs,
   const exprt &rhs,
@@ -1005,13 +1030,17 @@ exprt python_set::build_set_method_call(
     {"symmetric_difference_update", "BitXor"}};
   if (const auto it = in_place.find(method_name); it != in_place.end())
   {
-    update_in_place(self, it->second, build_symbol(self), other);
+    update_in_place(
+      self,
+      it->second,
+      build_symbol(self),
+      it->second == "BitXor" ? build_unique_items(other, element) : other);
     return nil_exprt();
   }
 
   if (method_name == "symmetric_difference")
     return build_set_symmetric_difference_call(
-      build_symbol(self), other, element);
+      build_symbol(self), build_unique_items(other, element), element);
 
   // The non-mutating union/intersection/difference methods reuse the same
   // builders as the |, & and - operators; each returns a fresh set and leaves

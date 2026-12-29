@@ -155,7 +155,14 @@ public:
   /// has no method or operator that changes it.
   bool is_declared_frozenset(const nlohmann::json &node) const;
 
+  /// The argument @p node of a set method. A tuple, which is a struct, becomes
+  /// the list that the methods read.
+  exprt iterable_argument(const nlohmann::json &node);
+
 private:
+  /// The set of @p items. An iterable that is not a set can repeat an item.
+  exprt build_unique_items(const exprt &items, const nlohmann::json &element);
+
   /**
    * @brief Create an internal list representation for the set
    * @return Symbol representing the underlying list structure
