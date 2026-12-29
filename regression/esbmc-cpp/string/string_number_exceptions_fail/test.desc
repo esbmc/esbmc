@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--unwind 14
+uncaught exception: std::out_of_range
+^VERIFICATION FAILED$
