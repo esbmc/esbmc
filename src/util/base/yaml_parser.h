@@ -15,9 +15,6 @@ public:
   /// persist for the lifetime of the process.  Do not store the reference
   /// across calls that pass a different witness path.
   static std::vector<waypoint> &get_waypoints(const std::string &path);
-  /// Returns true and sets @p out to the target waypoint if the witness has
-  /// one; otherwise returns false.  Triggers parsing if not yet cached.
-  static bool get_target_waypoint(const std::string &path, waypoint &out);
 
   /// Fills in missing column numbers for waypoints that need it by scanning
   /// the source file at @p src_path.  Idempotent: already-filled waypoints
