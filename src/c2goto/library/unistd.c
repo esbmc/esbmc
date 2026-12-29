@@ -7,16 +7,32 @@ void __VERIFIER_nondet_memory(void *mem, size_t size);
 // Sets errno to any positive value (io.c).
 void __ESBMC_fail_errno(void);
 
-/* Writes any string that fits in SIZE bytes, with its null character, and
- * returns its length. */
-static size_t __esbmc_any_string(char *buf, size_t size)
+/* Writes SIZE bytes, without a loop for an array of that size or of one more:
+ * `readlink(path, buf, sizeof(buf) - 1)` leaves room for a null character. */
+static void __esbmc_any_bytes(char *buf, size_t size)
+{
+__ESBMC_HIDE:;
+  if (
+    __ESBMC_POINTER_OFFSET(buf) == 0 &&
+    size + 1 == __builtin_object_size(buf, 0))
+  {
+    char last = buf[size];
+    __VERIFIER_nondet_memory(buf, size + 1);
+    buf[size] = last;
+  }
+  else
+    __VERIFIER_nondet_memory(buf, size);
+}
+
+/* Writes any string that fits in SIZE bytes, with its null character. What
+ * follows it is not specified. */
+static void __esbmc_any_string(char *buf, size_t size)
 {
 __ESBMC_HIDE:;
   size_t len = nondet_ulong();
   __ESBMC_assume(len < size);
-  __VERIFIER_nondet_memory(buf, len + 1);
+  __esbmc_any_bytes(buf, size);
   buf[len] = 0;
-  return len;
 }
 
 /* With a null BUF, POSIX leaves the result open; glibc and macOS allocate. */
@@ -68,7 +84,7 @@ __ESBMC_HIDE:;
   }
   size_t len = nondet_ulong();
   __ESBMC_assume(len >= 1 && len <= size && len <= SSIZE_MAX);
-  __VERIFIER_nondet_memory(buf, len);
+  __esbmc_any_bytes(buf, size);
   return (ssize_t)len;
 }
 #endif
