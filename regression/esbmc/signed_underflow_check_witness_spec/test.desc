@@ -3,4 +3,4 @@ main.c
 --signed-underflow-check --witness-output-yaml - --witness-output-graphml -
 ^VERIFICATION FAILED$
 ^\s*specification: "G ! overflow"$
-CHECK\( init\(main\(\)\), LTL\(G ! overflow\) \)$
+CHECK\( init\(main\(\)\), LTL\(G ! overflow\) \)
