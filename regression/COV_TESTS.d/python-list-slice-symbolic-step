@@ -1,2 +1,3 @@
 regression/python/list_slice_symbolic_step
 regression/python/list_slice_symbolic_step_bounds
+regression/python/list_slice_symbolic_step_zero
