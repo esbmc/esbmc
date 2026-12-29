@@ -74,6 +74,25 @@ struct numpy_param_call_site
   std::string enclosing_function;
 };
 
+// Sets @p var to @p value for the lifetime of this object.
+template <typename T>
+class restore_on_exit
+{
+public:
+  restore_on_exit(T &var, T value)
+    : var_(var), saved_(std::exchange(var, std::move(value)))
+  {
+  }
+  ~restore_on_exit()
+  {
+    var_ = std::move(saved_);
+  }
+
+private:
+  T &var_;
+  T saved_;
+};
+
 /**
  * @class python_converter
  * @brief Main converter for transforming Python AST into ESBMC's intermediate
@@ -3159,9 +3178,13 @@ private:
     const exprt &rhs,
     const symbol_id &sid,
     const nlohmann::json &stmt) const;
-  /// Whether \p body, a try body on the spine of a function, binds a list
-  /// to a number parameter.
-  bool rebinds_number_to_list(const nlohmann::json &body) const;
+  /// Whether the body of \p if_node, whose test is \p test, always runs on
+  /// the spine of a function; it is then recorded in spine_arms_.
+  bool always_runs_on_spine(const nlohmann::json &if_node, const exprt &test);
+  /// Whether \p try_node, on the spine of a function and with no else or
+  /// finally, binds a list to a number parameter in its body; the body is
+  /// then recorded in spine_arms_.
+  bool try_body_on_spine(const nlohmann::json &try_node);
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,

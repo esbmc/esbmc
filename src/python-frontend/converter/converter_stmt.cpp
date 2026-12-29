@@ -7740,28 +7740,51 @@ bool python_converter::is_local_number_to_list_rebind(
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
-bool python_converter::rebinds_number_to_list(const nlohmann::json &body) const
+bool python_converter::always_runs_on_spine(
+  const nlohmann::json &if_node,
+  const exprt &test)
 {
+  expr2tc decided;
+  migrate_expr(test, decided);
+  simplify(decided);
   if (
+    if_node.value("_type", "") != "If" || !is_true(decided) ||
     enclosing_function_node_ == nullptr ||
     block_nesting_ != function_body_depth_ + 1)
     return false;
-  return std::any_of(body.begin(), body.end(), [&](const nlohmann::json &s) {
-    const std::string kind = s.value("_type", "");
-    const nlohmann::json *target =
-      kind == "AnnAssign"                            ? &s["target"]
-      : kind == "Assign" && s["targets"].size() == 1 ? &s["targets"][0]
-                                                     : nullptr;
-    if (
-      !target || target->value("_type", "") != "Name" || s["value"].is_null() ||
-      s["value"].value("_type", "") != "List")
-      return false;
-    symbol_id sid = create_symbol_id();
-    sid.set_object((*target)["id"].get<std::string>());
-    const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
-    return symbol && symbol->is_parameter &&
-           type_handler_.is_numeric_scalar_type(symbol->get_type());
-  });
+  spine_arms_.insert(&if_node["body"]);
+  return true;
+}
+
+bool python_converter::try_body_on_spine(const nlohmann::json &try_node)
+{
+  if (
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1 ||
+    !try_node.value("orelse", nlohmann::json::array()).empty() ||
+    !try_node.value("finalbody", nlohmann::json::array()).empty())
+    return false;
+  const nlohmann::json &body = try_node["body"];
+  const bool rebinds =
+    std::any_of(body.begin(), body.end(), [&](const nlohmann::json &s) {
+      const std::string kind = s.value("_type", "");
+      const nlohmann::json *target =
+        kind == "AnnAssign"                            ? &s["target"]
+        : kind == "Assign" && s["targets"].size() == 1 ? &s["targets"][0]
+                                                       : nullptr;
+      if (
+        !target || target->value("_type", "") != "Name" ||
+        s["value"].is_null() || s["value"].value("_type", "") != "List")
+        return false;
+      symbol_id sid = create_symbol_id();
+      sid.set_object((*target)["id"].get<std::string>());
+      const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
+      return symbol && symbol->is_parameter &&
+             type_handler_.is_numeric_scalar_type(symbol->get_type());
+    });
+  if (rebinds)
+    spine_arms_.insert(&body);
+  return rebinds;
 }
 
 // A list rebound to a str: retyping its one symbol in place would retype the
@@ -11618,19 +11641,11 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   }
   else
   {
-    expr2tc decided;
-    migrate_expr(cond, decided);
-    simplify(decided);
     // A body that always runs is on the spine, so a rebind in it is seen
     // after the if as one on the function's own body is.
-    const bool always = type == "If" && is_true(decided) &&
-                        function_body_depth_ > 0 &&
-                        block_nesting_ == function_body_depth_ + 1;
-    if (always)
-      spine_arms_.insert(&ast_node["body"]);
-    std::optional<block_nesting_guard> spine_guard;
-    if (always)
-      spine_guard.emplace(spine_arm_depth_);
+    const bool always = always_runs_on_spine(ast_node, cond);
+    const restore_on_exit<unsigned> spine_depth(
+      spine_arm_depth_, spine_arm_depth_ + always);
     if (ast_node["body"].is_array())
       then = get_block(
         ast_node["body"],
