@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract set
+^.*assigns compliance: g->y not in assigns clause.*$
+^VERIFICATION FAILED$

@@ -183,7 +183,8 @@ public:
   };
 
   /// \brief Snapshot of the object a static-lifetime pointer points at, for
-  /// globals the assigns clause does not mention (#11938).
+  /// globals the assigns clause does not mention (#11938) or of which it names
+  /// some members only (#7055).
   struct global_ptr_snapshot_t
   {
     expr2tc ptr_snap;   ///< The pointer's pre-call value
@@ -191,6 +192,8 @@ public:
     expr2tc val_snap;   ///< The pointee's pre-call value
     type2tc pointee;
     std::string label;
+    std::set<irep_idt> assigned_members; ///< Members of the pointee that the
+                                         ///< assigns clause names
   };
 
   std::vector<global_ptr_snapshot_t> materialize_global_ptr_snapshots(

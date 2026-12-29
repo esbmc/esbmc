@@ -3735,6 +3735,76 @@ std::vector<symbolt> collect_global_pointer_symbols(const contextt &context)
   return globals;
 }
 
+/// The member of `*g` that target \p e goes through: x for `g->x`, `g->x.y`,
+/// `g->x[i]` and `g->x->y`. Empty when it has another shape.
+irep_idt entered_member(const expr2tc &e, const irep_idt &g)
+{
+  const expr2tc s = strip_typecasts(e);
+  if (is_address_of2t(s))
+    return entered_member(to_address_of2t(s).ptr_obj, g);
+  if (is_index2t(s))
+    return entered_member(to_index2t(s).source_value, g);
+  if (is_dereference2t(s))
+    return entered_member(to_dereference2t(s).value, g);
+  if (!is_member2t(s))
+    return irep_idt();
+
+  const expr2tc source = strip_typecasts(to_member2t(s).source_value);
+  if (is_dereference2t(source))
+    if (
+      const expr2tc p = strip_typecasts(to_dereference2t(source).value);
+      is_symbol2t(p) && to_symbol2t(p).thename == g)
+      return to_member2t(s).member;
+  return entered_member(source, g);
+}
+
+/// Collect in \p members the members of `*g` that \p targets name. Returns
+/// false when a target mentions g in another way, as `*g` and `a[g->i]` do.
+bool collect_assigned_members(
+  const std::vector<expr2tc> &targets,
+  const irep_idt &g,
+  std::set<irep_idt> &members)
+{
+  for (const expr2tc &t : targets)
+  {
+    if (!expr_mentions_symbol(t, g))
+      continue;
+    const irep_idt member = entered_member(t, g);
+    if (member.empty())
+      return false;
+    members.insert(member);
+  }
+  return true;
+}
+
+/// A pointer to the object that target \p t names, or an empty expression when
+/// finding it takes more than one dereference.
+expr2tc target_object(const expr2tc &t, const contextt &context)
+{
+  const expr2tc e = strip_typecasts(t);
+  if (is_address_of2t(e))
+    return target_object(to_address_of2t(e).ptr_obj, context);
+  if (is_member2t(e))
+    return target_object(to_member2t(e).source_value, context);
+  if (is_index2t(e))
+    return target_object(to_index2t(e).source_value, context);
+  if (is_dereference2t(e))
+  {
+    expr2tc p = strip_typecasts(to_dereference2t(e).value);
+    while (is_add2t(p))
+      p = strip_typecasts(to_add2t(p).side_1);
+    return is_symbol2t(p) && is_pointer_type(p) ? p : expr2tc();
+  }
+  if (!is_symbol2t(e))
+    return expr2tc();
+
+  // A pointer parameter names what it points at, not itself.
+  const symbolt *s = context.find_symbol(to_symbol2t(e).thename);
+  return s && !s->static_lifetime && is_pointer_type(e)
+           ? e
+           : address_of2tc(e->type, e);
+}
+
 /// The pointee of \p gtype whose value can be snapshotted, or an empty
 /// type when there is none (void, code, nil or array pointees).
 type2tc snapshot_pointee(const type2tc &gtype, const namespacet &ns)
@@ -3766,11 +3836,10 @@ code_contractst::materialize_global_ptr_snapshots(
       continue;
 
     const expr2tc sym = symbol2tc(gtype, g.id);
+    std::set<irep_idt> assigned_members;
     if (
-      std::any_of(
-        assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
-          return expr_mentions_symbol(t, g.id);
-        }))
+      !collect_assigned_members(assigns_targets, g.id, assigned_members) ||
+      (!assigned_members.empty() && !is_struct_type(pointee)))
       continue;
 
     const std::string base =
@@ -3784,12 +3853,20 @@ code_contractst::materialize_global_ptr_snapshots(
         "frame: capture global pointer pointee pre-state");
     };
 
+    // Another target may name the same object, whose writes it then allows.
+    expr2tc checked =
+      and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype)));
+    for (const expr2tc &t : assigns_targets)
+      if (const expr2tc object = target_object(t, context))
+        if (!expr_mentions_symbol(object, g.id))
+          checked = and2tc(checked, not2tc(same_object2tc(sym, object)));
+
     global_ptr_snapshot_t entry;
     entry.pointee = pointee;
     entry.label = "*" + get_pretty_name(id2string(g.name));
+    entry.assigned_members = assigned_members;
     entry.ptr_snap = capture("p", sym);
-    entry.valid_snap = capture(
-      "v", and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype))));
+    entry.valid_snap = capture("v", checked);
     entry.val_snap = capture(
       "x",
       if2tc(
@@ -3807,16 +3884,44 @@ void code_contractst::emit_global_ptr_assertions(
   goto_programt &wrapper,
   const locationt &location)
 {
-  for (const auto &snap : snapshots)
-  {
+  auto check = [&](
+                 const global_ptr_snapshot_t &snap,
+                 const std::string &label,
+                 const expr2tc &post,
+                 const expr2tc &pre) {
+    expr2tc same = equality2tc(post, pre);
+    if (is_floatbv_type(post))
+      same = or2tc(same, and2tc(isnan2tc(post), isnan2tc(pre)));
     goto_programt::targett t = wrapper.add_instruction(ASSERT);
-    t->guard = or2tc(
-      not2tc(snap.valid_snap),
-      equality2tc(dereference2tc(snap.pointee, snap.ptr_snap), snap.val_snap));
+    t->guard = or2tc(not2tc(snap.valid_snap), same);
     t->location = location;
     t->location.comment(
-      "assigns compliance: " + snap.label + " not in assigns clause");
+      "assigns compliance: " + label + " not in assigns clause");
     t->location.property("assigns compliance");
+  };
+
+  for (const auto &snap : snapshots)
+  {
+    const expr2tc post = dereference2tc(snap.pointee, snap.ptr_snap);
+    if (snap.assigned_members.empty())
+    {
+      check(snap, snap.label, post, snap.val_snap);
+      continue;
+    }
+
+    const struct_type2t &st = to_struct_type(snap.pointee);
+    for (size_t i = 0; i < st.members.size(); ++i)
+    {
+      const irep_idt &name = st.member_names[i];
+      if (
+        !snap.assigned_members.count(name) &&
+        !is_padding_name(id2string(name)) && !is_array_type(st.members[i]))
+        check(
+          snap,
+          snap.label.substr(1) + "->" + id2string(name),
+          member2tc(st.members[i], post, name),
+          member2tc(st.members[i], snap.val_snap, name));
+    }
   }
 }
 

@@ -212,7 +212,9 @@ snapshots cover:
 - the fields of `*p` for each pointer parameter `p` whose extent is known (see
   [Known limitations](#known-limitations));
 - for each pointer-typed global `g` that no target mentions, the object `*g`
-  points at on entry ([#12600](https://github.com/esbmc/esbmc/pull/12600));
+  points at on entry ([#12600](https://github.com/esbmc/esbmc/pull/12600)). If
+  every target that mentions `g` goes through a member of `*g`, as `g->x` does,
+  the other members are checked, except arrays;
 - for each pointer field of a parameter's struct, followed up to three
   pointer fields deep (`p->f`, `p->f->g`, `p->f->g->h`), the object it points
   at on entry, unless a target writes through that path, as
