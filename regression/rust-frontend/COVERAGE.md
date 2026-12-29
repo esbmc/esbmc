@@ -7799,8 +7799,9 @@ C++ change and no shared code.
   Append>::append::<Size>(_40, _39, _41, _42, _43, _44)`, then the same call for `Text`; in `count`, `IF _2 == 0 THEN GOTO 1`, `ASSERT 0`
   (`Formatting argument out of range`), `1: ASSIGN _7=*count`, `ASSIGN _0=(unsigned short int)_7`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3397/3397, Z3 4.8.12 3377/3377; 20 are pinned to
-  Bitwuzla. Unit tests: 1020/1020. Built with LLVM 18.1.3.
-- The driver writes the same MIR as master `f9a6e492a`, or the same rejection, for the fixtures that this PR does not add or change, but
+  Bitwuzla. Unit tests: 1020/1020. Built with LLVM 18.1.3. With master `6886905ef` merged, the fixtures of formatting, `mem::swap` and validity
+  ran again: 400/400 and 390/390.
+- The driver writes the same MIR as master `6886905ef`, or the same rejection, for the fixtures that this PR does not add or change, but
   `print_count_*` and `print_derived_*`: `print!` now checks a count where its `Argument` is made, as core does.
 - `oracle/format_options.rs` compares `Append::append` with std's `format!` for widths and precisions from arguments: 26485504 comparisons agree.
 - Native oracle: 18/18 agree (the new fixtures, `print_count_*` and `print_derived_*`).
