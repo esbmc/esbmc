@@ -315,6 +315,63 @@ TEST_CASE("a pointer leaf is not immutable", "[symex][constant-propagation]")
 }
 
 TEST_CASE(
+  "a conditional between fixed addresses is immutable",
+  "[symex][constant-propagation]")
+{
+  engine e;
+  const type2tc ptr_type = pointer_type2tc(int_type2());
+  const auto pointer = [&](const char *name, symbol_renaming_level level) {
+    return symbol_at(ptr_type, name, level);
+  };
+  const auto carries = [&](const expr2tc &value) {
+    const expr2tc base = symbol_at(
+      counter_and_pointer_struct(),
+      "c:test.c@F@main@VAR",
+      symbol_renaming_level::level2);
+    return e.state().constant_propagation(with_field(base, "p", value));
+  };
+
+  const expr2tc null = gen_zero(ptr_type);
+  const expr2tc address = address_of2tc(int_type2(), l2_int());
+  const expr2tc p = pointer("c:test.c@F@main@q", symbol_renaming_level::level2);
+  const expr2tc p_is_null = equality2tc(p, null);
+  // The address of a member of a NULL object: `(int *)((char *)0 + 4)`.
+  const type2tc byte_ptr = pointer_type2tc(get_uint8_type());
+  const expr2tc null_member = typecast2tc(
+    ptr_type, add2tc(byte_ptr, typecast2tc(byte_ptr, null), gen_ulong(4)));
+
+  // `&p->m` for a p that may be NULL (#13307).
+  const expr2tc choice = if2tc(ptr_type, p_is_null, null_member, address);
+  REQUIRE(carries(choice));
+  REQUIRE(carries(if2tc(ptr_type, notequal2tc(p, null), address, null)));
+
+  const expr2tc global = pointer("c:@g", symbol_renaming_level::level2_global);
+  REQUIRE(carries(if2tc(ptr_type, equality2tc(global, null), null, address)));
+
+  // An arm at a symbolic offset is not a fixed address.
+  const expr2tc offset = typecast2tc(size_type2(), l2_int());
+  REQUIRE_FALSE(carries(
+    if2tc(ptr_type, p_is_null, null, add2tc(ptr_type, address, offset))));
+
+  // An arm that is a pointer's name resolves against a moved-on value set.
+  REQUIRE_FALSE(carries(if2tc(ptr_type, p_is_null, p, address)));
+  REQUIRE_FALSE(carries(if2tc(ptr_type, p_is_null, address, p)));
+
+  // A nested conditional would let the carried value grow.
+  REQUIRE_FALSE(carries(if2tc(ptr_type, p_is_null, choice, address)));
+
+  // The condition must be a test of a value that is assigned once.
+  const expr2tc l1_pointer =
+    pointer("c:test.c@F@main@w", symbol_renaming_level::level1);
+  REQUIRE_FALSE(
+    carries(if2tc(ptr_type, equality2tc(l1_pointer, null), null, address)));
+  REQUIRE_FALSE(
+    carries(if2tc(ptr_type, equality2tc(null, l1_pointer), null, address)));
+  REQUIRE_FALSE(carries(
+    if2tc(ptr_type, lessthan2tc(l2_int(), int_const(3)), null, address)));
+}
+
+TEST_CASE(
   "an array chain carries an immutable element",
   "[symex][constant-propagation]")
 {
