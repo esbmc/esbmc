@@ -1647,10 +1647,10 @@ class PartialOrderVerifyTest(unittest.TestCase):
     FAILED = "VERIFICATION FAILED\n"
     SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
 
-    def run_wrapper(self, po_output, default_output):
+    def run_wrapper(self, po_output, default_output, po_delay=0, extra_args=()):
         """Run the wrapper with --partial-order on a stand-in esbmc that
-        answers a --partial-order run with po_output and any other with
-        default_output."""
+        answers a --partial-order run with po_output, or sleeps po_delay
+        seconds without answering, and any other with default_output."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("po.out", po_output), ("default.out", default_output),
                                ("task.prp", self.REACH), ("task.c", self.TASK)):
@@ -1658,14 +1658,15 @@ class PartialOrderVerifyTest(unittest.TestCase):
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
+                po_answer = f"exec sleep {po_delay}" if po_delay else "cat po.out"
                 f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--partial-order*) cat po.out ;;'
+                        f'case "$*" in *--partial-order*) {po_answer} ;;'
                         ' *) cat default.out ;; esac\n')
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
                 [sys.executable, script, "-p", "task.prp", "-s", "kinduction", "--partial-order",
-                 "task.c"],
+                 *extra_args, "task.c"],
                 capture_output=True, text=True, check=True, cwd=d).stdout
             with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
                 calls = f.read().splitlines()
@@ -1685,6 +1686,18 @@ class PartialOrderVerifyTest(unittest.TestCase):
         self.assertIn("--partial-order", calls[0])
         self.assertNotIn("--partial-order", calls[1])
 
+    def test_the_attempt_takes_half_the_time_limit(self):
+        started = time.monotonic()
+        verdict, calls = self.run_wrapper(self.SUCCESSFUL, self.FAILED, po_delay=6,
+                                          extra_args=("--time-limit", "4"))
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 2)
+
+    def test_the_default_limit_keeps_the_870_s_budget_split(self):
+        self.assertEqual(wrapper.partial_order_timeout(wrapper.DEFAULT_TIME_LIMIT), 435)
+        self.assertEqual(wrapper.partial_order_timeout(100), 50)
+
 
 class PartialOrderScopeTest(unittest.TestCase):
     """A task --partial-order does not cover goes to the default command."""
@@ -1695,16 +1708,16 @@ class PartialOrderScopeTest(unittest.TestCase):
             f.flush()
             threaded = f.name
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
-                                                           threaded, "witness.yml"))
+                                                           threaded, "witness.yml", 900))
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.memory,
-                                                           threaded, None))
+                                                           threaded, None, 900))
             self.assertIsNone(wrapper.verify_partial_order(False, "", "incr", wrapper.Property.reach,
-                                                           threaded, None))
+                                                           threaded, None, 900))
         with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
             f.write("int main() { return 0; }\n")
             f.flush()
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
-                                                           f.name, None))
+                                                           f.name, None, 900))
 
     def test_only_reach_runs_partial_order(self):
         with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
@@ -1714,11 +1727,11 @@ class PartialOrderScopeTest(unittest.TestCase):
             f.flush()
             self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
                                                            "incr", wrapper.Property.datarace,
-                                                           f.name, None))
+                                                           f.name, None, 900))
             esbmc.assert_not_called()
             self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
                                                           "incr", wrapper.Property.reach,
-                                                          f.name, None),
+                                                          f.name, None, 900),
                              wrapper.Result.success)
             esbmc.assert_called_once()
 
@@ -1738,6 +1751,23 @@ class PointerArithCheckTest(unittest.TestCase):
 
     def test_memsafety_keeps_bounds_checks(self):
         self.assertNotIn("--no-bounds-check", self.command(wrapper.Property.memory))
+
+
+class ExitMemoryLeakTest(unittest.TestCase):
+    """valid-memcleanup wants all memory freed at exit() too; valid-memtrack
+    does not (#13306)."""
+
+    def command(self, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            return wrapper.get_command_line("kinduction", prop, 64, f.name, "", False)
+
+    def test_memcleanup_checks_at_exit(self):
+        self.assertIn("--exit-memory-leak", self.command(wrapper.Property.memcleanup))
+
+    def test_memsafety_does_not(self):
+        self.assertNotIn("--exit-memory-leak", self.command(wrapper.Property.memory))
 
 
 class OverflowFallbackTest(unittest.TestCase):

@@ -25,6 +25,7 @@ CC_DIAGNOSTIC_POP()
 
 #include <clang-cpp-frontend/clang_cpp_convert.h>
 #include <clang-cpp-frontend/clang_cpp_exception_id.h>
+#include <util/config/config.h>
 #include <util/expr/expr_util.h>
 #include <util/message/message.h>
 #include <util/irep/std_code.h>
@@ -382,19 +383,25 @@ bool clang_cpp_convertert::get_type(
     if (get_type(mpt.getPointeeType(), sub_type))
       return true;
 
+    // The type of &Derived::x keeps the qualifier as written, even when x is a
+    // member of Base; only the canonical type names Base ([expr.unary.op]/3).
+    const auto &canonical = static_cast<const clang::MemberPointerType &>(
+      *mpt.getCanonicalTypeInternal());
+
     typet class_type;
 #if CLANG_VERSION_MAJOR >= 22
     // Member-pointer qualifier is always a class type; assert before the
     // (asserting) getAsType() call so a violation surfaces here.
     assert(
-      mpt.getQualifier().getKind() == clang::NestedNameSpecifier::Kind::Type);
-    if (get_type(*mpt.getQualifier().getAsType(), class_type))
+      canonical.getQualifier().getKind() ==
+      clang::NestedNameSpecifier::Kind::Type);
+    if (get_type(*canonical.getQualifier().getAsType(), class_type))
       return true;
 #elif CLANG_VERSION_MAJOR >= 21
-    if (get_type(*mpt.getQualifier()->getAsType(), class_type))
+    if (get_type(*canonical.getQualifier()->getAsType(), class_type))
       return true;
 #else
-    if (get_type(*mpt.getClass(), class_type))
+    if (get_type(*canonical.getClass(), class_type))
       return true;
 #endif
 
@@ -962,6 +969,15 @@ static typet type_info_impl_type(const namespacet &ns, const typet &t)
   if (followed.is_struct() && to_struct_type(followed).components().size() > 1)
     return to_struct_type(followed).components()[1].type();
   return pointer_typet(empty_typet());
+}
+
+/// C++23 extends every temporary of a range-for's initializer to the end of
+/// the loop (P2718R0, [class.temporary]), not only the one the range
+/// reference binds to: mark the range declaration so goto_convert keeps them.
+static void mark_range_declaration(exprt &decl)
+{
+  if (config.language.cpp_std >= cxx_stdt::cpp23)
+    decl.location().set("#extends_all_temporaries", true);
 }
 
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
@@ -1816,6 +1832,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt range;
     if (get_expr(*cxxfor.getRangeStmt(), range))
       return true;
+    mark_range_declaration(range.op0());
 
     exprt begin;
     if (get_expr(*cxxfor.getBeginStmt(), begin))

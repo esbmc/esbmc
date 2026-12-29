@@ -7,6 +7,7 @@
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
 #include <util/expr/expr_util.h>
 #include <util/base/i2string.h>
@@ -323,6 +324,46 @@ static bool is_immutable_address(const expr2tc &e)
   return true;
 }
 
+/// An immutable address, or an integer or NULL constant, under casts and
+/// constant offsets.
+static bool is_fixed_address(const expr2tc &e)
+{
+  const expr2tc b = strip_typecasts(e);
+  if (is_add2t(b))
+    return is_fixed_address(to_add2t(b).side_1) &&
+           is_fixed_address(to_add2t(b).side_2);
+  return is_immutable_address(b) || is_constant_int2t(b) ||
+         (is_symbol2t(b) && to_symbol2t(b).thename == "NULL");
+}
+
+/// `==` or `!=` between level2 symbols and fixed addresses or integers.
+static bool is_immutable_comparison(const expr2tc &e)
+{
+  if (!is_equality2t(e) && !is_notequal2t(e))
+    return false;
+  const auto is_fixed = [](const expr2tc &side) {
+    const expr2tc b = strip_typecasts(side);
+    return is_fixed_address(b) ||
+           (is_symbol2t(b) &&
+            (to_symbol2t(b).rlevel == symbol_renaming_level::level2 ||
+             to_symbol2t(b).rlevel == symbol_renaming_level::level2_global));
+  };
+  return is_fixed(*e->get_sub_expr(0)) && is_fixed(*e->get_sub_expr(1));
+}
+
+/// What `&p->m` is for a p that may be NULL (#13307). The arms name their
+/// objects, so value_sett consults no moved-on points-to set. A nested
+/// conditional is refused, which bounds the carried size.
+static bool is_immutable_conditional_address(const expr2tc &e)
+{
+  if (!is_if2t(e) || !is_pointer_type(e))
+    return false;
+  const if2t &choice = to_if2t(e);
+  return is_immutable_comparison(choice.cond) &&
+         is_fixed_address(choice.true_value) &&
+         is_fixed_address(choice.false_value);
+}
+
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
@@ -331,6 +372,9 @@ static bool is_immutable_value(const expr2tc &expr)
 
   if (is_address_of2t(*b))
     return is_immutable_address(*b);
+
+  if (is_immutable_conditional_address(*b))
+    return true;
 
   if (!immutable_read_type(*b))
     return false;
@@ -378,6 +422,52 @@ static bool is_pointer_width_member_read(const expr2tc &e)
          (*b)->type->get_width() >= config.ansi_c.pointer_width();
 }
 
+namespace
+{
+/// constant_propagation verdicts on `with` update values, live for one
+/// outermost call. A nested member write `y.t.h = v` stores
+/// `y WITH [t := y.t WITH [h := v]]`, where `y.t` folds to the update an
+/// earlier write stored, so every later update shares it. Walked as a tree,
+/// the chain costs a visit per path through the shared updates: symex time
+/// doubled about every two assignments of a nested std::tuple (#13257). Each
+/// entry holds its key, so no address is reused while the table is live.
+struct update_verdict_memot
+{
+  std::unordered_map<const expr2t *, std::pair<expr2tc, bool>> by_node;
+  unsigned depth = 0;
+};
+thread_local update_verdict_memot update_verdict_memo;
+
+struct update_verdict_scopet
+{
+  update_verdict_scopet()
+  {
+    ++update_verdict_memo.depth;
+  }
+  ~update_verdict_scopet()
+  {
+    if (--update_verdict_memo.depth == 0)
+      update_verdict_memo.by_node.clear();
+  }
+};
+} // namespace
+
+/// state.constant_propagation(@p value), asked once per `with` node in an
+/// outermost call (see update_verdict_memot).
+static bool
+update_propagates(const goto_symex_statet &state, const expr2tc &value)
+{
+  if (!is_with2t(value))
+    return state.constant_propagation(value);
+  const update_verdict_scopet scope;
+  auto &memo = update_verdict_memo.by_node;
+  if (auto hit = memo.find(value.get()); hit != memo.end())
+    return hit->second.second;
+  const bool verdict = state.constant_propagation(value);
+  memo.emplace(value.get(), std::make_pair(value, verdict));
+  return verdict;
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -388,7 +478,7 @@ static bool update_may_propagate(
 {
   if (is_pointer_width_member_read(value))
     return false;
-  if (state.constant_propagation(value))
+  if (update_propagates(state, value))
     return true;
   if (!is_immutable_value(value))
     return false;
@@ -522,6 +612,7 @@ static bool incremental_strategy_active()
 
 bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 {
+  const update_verdict_scopet memo_scope;
   if (no_propagation)
     return false;
 

@@ -1,9 +1,10 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-24):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-28):** phases 1 to 3 merged; #10990 is closed, and what
+remains of phase 4 is tracked in #13865; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
-item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
-awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
+item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5 is
+a no-go (2026-12-28); `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
@@ -89,7 +90,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-24.
+**Last updated:** 2026-12-28.
 
 ## 1. Goal
 
@@ -588,9 +589,16 @@ Benchexec on the 789 `unreach-call` concurrency tasks of `svcomp27-freeze`
 the flag 519 (score 695), with no wrong result in either. The flag gains 35
 tasks and loses 2, `pthread/triangular-longest-1` and `-2`. UAutomizer
 confirms 144 of the default's 153 correctness witnesses and 154 of the
-flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. What remains of this
-phase is the maintainer's: whether a run definition passes the flag, whether
-`no-data-race` is measured with it, and whether `--schedule` is removed.
+flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. The maintainer
+decided on 2026-12-28 (#13865) to pass the flag in the ConcurrencySafety run
+definition on `unreach-call`, to measure `no-data-race` with it, and to
+remove `--schedule` in a PR of its own.
+
+The `--partial-order` attempt had a fixed 435 s, so in a 100 s or 300 s run
+a task it did not decide never reached the default command. It now takes
+half of the run's limit, which the wrapper's `--time-limit` gives, 900 s
+unless set; `scripts/benchexec.sh` passes its `TIMEOUT` there, since
+benchexec's `-T` changes the limit without telling the tool.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
@@ -603,6 +611,12 @@ halts was taken never to return, since the disjunction of no halts is true,
 and the joining thread's later claims held. So main's `reach_error()`, which
 `--enable-unreachability-intrinsic` turns into a claim and `assume(0)`, was
 never reported. Fixed: such a thread ends (`partial_order_halt_*`).
+
+Enumerated schedules. `scripts/dev/partial_order_outcomes.py` generates small
+programs with atomic accesses, enumerates their interleavings itself, and
+checks that `--partial-order` reaches exactly the same tuples of read values.
+It shares no code with either exploration, so it also finds an error that both
+have (#13766).
 
 SV-COMP subset. `partial_order_compare.py` also runs SV-COMP task
 definitions, with the phase 0 options. On the 405 `unreach-call` tasks of
@@ -1432,8 +1446,9 @@ decides one of the 68 (`mix018`, 27.9 s). `--rounds` with Bitwuzla fails
 with "SMT solver failed" on `pthread-deagle/circular_buffer_ok` (equality
 over constant arrays); Z3 proves it. So the criterion as stated holds, 11
 tasks `--partial-order` times out on are decided within the bound, but none
-that the default at that bound does not decide. A per-path bound for
-`--infer-rounds` is the next step if the maintainer decides go.
+that the default at that bound does not decide. The maintainer
+decided **no-go** on 2026-12-28: `--rounds` and `--infer-rounds` stay as they
+are, since the default at the same bound decides the same tasks.
 
 Fixed: the round model compared an array's value at the end of a turn as a
 whole, and Bitwuzla answers unknown on such an equality over constant

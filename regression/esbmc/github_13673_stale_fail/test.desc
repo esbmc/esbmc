@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3 --no-unwinding-assertions
+^  dereference failure: invalidated dynamic object$
+^VERIFICATION FAILED$

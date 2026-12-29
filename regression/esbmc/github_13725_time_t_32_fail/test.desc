@@ -1,0 +1,6 @@
+CORE
+main.c
+--32
+REQUIRES arch32
+^VERIFICATION FAILED$
+assertion date.tm_wday != 2

@@ -772,6 +772,27 @@ public:
     const exprt &rhs,
     const nlohmann::json &element);
 
+  /// `xs *= n` repeats xs in place, so an alias of xs sees the new items;
+  /// `xs * n` builds a new list.
+  exprt build_repeat_list_call(
+    const nlohmann::json &left_node,
+    const nlohmann::json &right_node,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// The list the augmented assignment @p element updates in place, @p lhs
+  /// being its target: the target's symbol, or for an attribute a temp that
+  /// points at the same list. Null for any other statement or target.
+  const symbolt *
+  in_place_target(const exprt &lhs, const nlohmann::json &element);
+
+  /// Replaces the items of @p target with those of @p result, a list built
+  /// apart from it, keeping @p target the same object.
+  void replace_items(
+    const symbolt &target,
+    const exprt &result,
+    const nlohmann::json &element);
+
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
     const exprt &lhs,
@@ -1159,6 +1180,16 @@ private:
     const std::string &list_id,
     const locationt &loc,
     codet &target_block);
+
+  /// Asserts that list element @p item, a PyObject pointer, holds @p elem_type.
+  void check_element_type(
+    const exprt &item,
+    const typet &elem_type,
+    const locationt &loc,
+    codet &target_block);
+
+  typet noted_member_elem_type(const exprt &array, typet &elem_type);
+  exprt check_noted_element(const exprt &list_at_call, const typet &noted);
 
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare

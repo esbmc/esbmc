@@ -105,20 +105,21 @@ void python_typechecking::cache_annotation_types(
 {
   if (annotation.is_null())
     return;
-  auto key = symbol.id.as_string();
-  if (annotation_type_cache_.find(key) != annotation_type_cache_.end())
+  const std::string key = symbol.id.as_string();
+  auto cached = annotation_type_cache_.find(key);
+  if (cached == annotation_type_cache_.end())
   {
-    if (symbol.python_annotation_types.empty())
-      symbol.python_annotation_types = annotation_type_cache_.at(key);
+    std::vector<typet> types = collect_annotation_types(annotation);
+    if (types.empty())
+      return;
+    cached = annotation_type_cache_.emplace(key, std::move(types)).first;
+  }
+  else if (!symbol.python_annotation_types.empty())
     return;
-  }
 
-  auto types = collect_annotation_types(annotation);
-  if (!types.empty())
-  {
-    annotation_type_cache_[key] = types;
-    symbol.python_annotation_types = types;
-  }
+  symbol.python_annotation_types.clear();
+  for (const typet &type : cached->second)
+    symbol.python_annotation_types.push_back(migrate_type(type));
 }
 
 std::vector<typet>

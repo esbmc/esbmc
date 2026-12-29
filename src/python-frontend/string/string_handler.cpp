@@ -1673,28 +1673,33 @@ exprt string_handler::format_runtime_padding(
   char align,
   char fill)
 {
-  // __python_decimal_with_width pads on the left, after the sign only for a
-  // '0' fill: the text of a right alignment with any other fill, and of a
-  // sign-aware one with a '0' fill.
-  const bool left_padded = align == '\0' || (align == '>' && fill != '0') ||
-                           (align == '=' && fill == '0');
+  // A number is aligned right, or after the sign for a '0' fill, unless the
+  // spec says otherwise.
+  if (align == '\0')
+    align = fill == '0' ? '=' : '>';
   if (
     (presentation == "d" || presentation.empty()) && width < 1000000 &&
     is_signedbv_type(python_expr::scalar_probe_type(expr.type())) &&
-    !type_utils::is_char_type(expr.type()) && left_padded)
+    !type_utils::is_char_type(expr.type()))
   {
-    const exprt wide = wide_int_to_text(expr, 0, 0, false, width, fill);
-    if (wide.is_not_nil())
-      return wide;
+    // __python_wide_int_to_base pads on the left, after the sign only for a
+    // '0' fill.
+    if (align == (fill == '0' ? '=' : '>'))
+    {
+      const exprt wide = wide_int_to_text(expr, 0, 0, false, width, fill);
+      if (wide.is_not_nil())
+        return wide;
+    }
     if (
       symbolt *decimal =
-        find_cached_c_function_symbol("c:@F@__python_decimal_with_width"))
+        find_cached_c_function_symbol("c:@F@__python_decimal_aligned"))
       return build_call_expr(
         *decimal,
         gen_pointer_type(char_type()),
         {build_typecast(expr, long_long_int_type()),
          from_integer(width, size_type()),
-         from_integer(fill, char_type())});
+         from_integer(fill, char_type()),
+         from_integer(align, char_type())});
   }
   log_warning(
     "f-string format spec '{}' on a value not foldable at conversion "

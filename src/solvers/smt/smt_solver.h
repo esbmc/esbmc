@@ -288,6 +288,14 @@ public:
    *  @return Result code of the call to the solver. */
   virtual smt_resultt dec_solve() = 0;
 
+  /** dec_solve, giving up with P_ERROR after @p ms milliseconds where the
+   *  backend can limit one solve (Bitwuzla and Z3); others have no limit. */
+  virtual smt_resultt dec_solve_within(unsigned ms)
+  {
+    (void)ms;
+    return dec_solve();
+  }
+
   /** Solve with each boolean ast in @p assumptions held true for this query
    *  only. Backends without support abort; check supports_assumptions(). */
   virtual smt_resultt dec_solve_assuming(const ast_vec &assumptions);
@@ -987,6 +995,15 @@ public:
   bool pointer_repr_applies(const type2tc &ptr_type, const type2tc &bv_type);
   /** Convert the given expr to AST, then assert that AST */
   void assert_expr(const expr2tc &e);
+  /** Under the abstract-nonlinear option, @p expr -- a product, quotient or
+   *  remainder of two non-constant integers -- as an uninterpreted function of
+   *  its operands; null for any other expression or without the
+   *  option. Unsatisfiability of the result carries over to the exact formula,
+   *  satisfiability does not. */
+  smt_astt abstract_nonlinear(const expr2tc &expr);
+  /** Whether abstract_nonlinear replaced anything. */
+  bool abstracted_nonlinear = false;
+
   /** Record every division's operand pair in @p expr, recursively.
    *  convert_modulus lowers a remainder compositionally only when its
    *  operands appear here; unconditional lowering costs 3-5x on
@@ -1445,6 +1462,23 @@ public:
 
   /** Counter for generating unique bound-variable names in quantifiers. */
   size_t quantifier_counter = 0;
+
+  /** An array lambda array_convt encodes as an unbounded array. It only
+   *  constrains the elements at the indices it has recorded, so a quantified
+   *  definition would constrain none of them (#13478). */
+  struct flattened_lambda
+  {
+    expr2tc lambda;
+    smt_astt array;
+    unsigned int level;
+    /** The indices defined so far, and the context level of each. */
+    std::unordered_map<expr2tc, unsigned int, irep2_hash> defined;
+  };
+  std::vector<flattened_lambda> flattened_lambdas;
+  /** Define every flattened lambda at the indices its array has recorded. */
+  void define_flattened_lambdas();
+  void define_flattened_lambdas_from(size_t first);
+  void define_flattened_lambda_at(size_t lambda, const expr2tc &idx);
 
   /** One recorded uninterpreted-function application in the Ackermannisation
    *  fallback: the argument asts, the fresh result ast, and the context level

@@ -1026,9 +1026,7 @@ static bool blocks_constant_call_fold(const nlohmann::json &arg_node)
   return arg_is_bigint || usub_operand_is_bigint || arg_is_bytes;
 }
 
-/// A call converted as a statement, as a side-effect expression: goto-convert
-/// hoists it in evaluation order (short-circuit, loop guards).
-static exprt call_as_value(const exprt &call)
+exprt call_as_value(const exprt &call)
 {
   if (
     !call.is_code() || call.statement() != "function_call" ||
