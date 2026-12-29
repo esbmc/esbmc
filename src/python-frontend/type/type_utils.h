@@ -555,7 +555,7 @@ public:
   /// character, or a numeric 8-bit element.
   static bool is_char_integer(const type2tc &type)
   {
-    return type == migrate_type(char_type());
+    return type == char_type2();
   }
 
   static bool is_char_integer(const typet &type)

@@ -4609,10 +4609,8 @@ exprt python_converter::get_binary_operator_expr(
         expr2tc lhs2 = as_char_ptr(lhs);
         expr2tc rhs2 = as_char_ptr(rhs);
         expr2tc strcmp_call2 = side_effect_function_call2tc(
-          migrate_type(int_type()),
-          symbol_expr2tc(*strcmp_symbol),
-          {lhs2, rhs2});
-        expr2tc zero2 = gen_zero(migrate_type(int_type()));
+          int_type2(), symbol_expr2tc(*strcmp_symbol), {lhs2, rhs2});
+        expr2tc zero2 = gen_zero(int_type2());
         expr2tc cmp2 = (op == "Eq") ? equality2tc(strcmp_call2, zero2)
                                     : notequal2tc(strcmp_call2, zero2);
 

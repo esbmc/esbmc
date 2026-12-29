@@ -248,9 +248,10 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -481,9 +482,10 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Build key arg
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -893,9 +895,10 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));

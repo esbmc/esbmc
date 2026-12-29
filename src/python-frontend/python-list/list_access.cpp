@@ -12,7 +12,7 @@ using namespace python_list_detail;
 // integer encoding len + (size_t)-1 is len + 2^64 - 1 (#10481).
 static expr2tc normalize_negative_index(const exprt &index, const exprt &len)
 {
-  const type2tc signed_t2 = migrate_type(signed_size_type());
+  const type2tc signed_t2 = signed_size_type2();
   expr2tc index2, len2;
   migrate_expr(build_typecast(index, signed_size_type()), index2);
   migrate_expr(build_typecast(len, signed_size_type()), len2);
@@ -3834,7 +3834,7 @@ exprt python_list::handle_range_slice(
       expr2tc l, r;
       migrate_expr(lhs, l);
       migrate_expr(rhs, r);
-      return migrate_expr_back(div2tc(migrate_type(size_type()), l, r));
+      return migrate_expr_back(div2tc(size_type2(), l, r));
     };
 
     // Determine element type and logical length
@@ -6368,7 +6368,7 @@ exprt python_list::extract_pyobject_value(
     migrate_expr(float_val, fv2);
     migrate_expr(int_as_float, iaf2);
     const expr2tc is_float =
-      equality2tc(tid2, from_integer(float_type_id, migrate_type(size_type())));
+      equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
 
@@ -6430,7 +6430,7 @@ exprt python_list::extract_pyobject_value(
     migrate_expr(obj_value, ov2);
     migrate_expr(as_default, def2);
     const expr2tc is_str =
-      equality2tc(tid2, from_integer(str_type_id, migrate_type(size_type())));
+      equality2tc(tid2, from_integer(str_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_str, ov2, def2));
   }
 
