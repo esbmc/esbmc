@@ -1,0 +1,20 @@
+#include <cassert>
+#include <unordered_set>
+
+int main()
+{
+  std::unordered_set<int> c;
+  c.reserve(10);
+  c.insert(1);
+  auto it = c.begin();
+  auto end = c.end();
+  c.insert(2);
+  assert(end == c.end());
+  int n = 0;
+  for (; it != end; ++it)
+  {
+    assert(*it == 1 || *it == 2);
+    n++;
+  }
+  assert(n == 1);
+}
