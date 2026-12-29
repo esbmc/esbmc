@@ -274,28 +274,30 @@ void rw_sett::compute(const expr2tc &expr)
 
   const goto_programt::instructiont &instruction = *target;
 
-  if (is_code_assign2t(expr))
+  switch (expr->expr_id)
+  {
+  case expr2t::code_assign_id:
   {
     const code_assign2t &code = to_code_assign2t(expr);
     assign(code.target, code.source);
+    break;
   }
-  else if (is_code_printf2t(expr))
-  {
+  case expr2t::code_printf_id:
     for (const expr2tc &op : to_code_printf2t(expr).operands)
       read_rec(op);
     printf_strings(to_code_printf2t(expr));
-  }
-  else if (is_code_expression2t(expr))
+    break;
+  case expr2t::code_expression_id:
   {
     const symbolt *function = ns.lookup(instruction.function);
     discarded_value(
       to_code_expression2t(expr).operand, function && function->mode == "C++");
+    break;
   }
-  else if (is_code_return2t(expr))
-  {
+  case expr2t::code_return_id:
     read_rec(to_code_return2t(expr).operand);
-  }
-  else if (is_code_function_call2t(expr))
+    break;
+  case expr2t::code_function_call_id:
   {
     const code_function_call2t &code = to_code_function_call2t(expr);
     read_write_rec(code.ret, false, true, "", guard2tc(), expr2tc());
@@ -344,10 +346,14 @@ void rw_sett::compute(const expr2tc &expr)
         }
       memory_function(code);
     }
+    break;
   }
-  else if (
-    instruction.is_goto() || instruction.is_assert() || instruction.is_assume())
-    read_rec(expr);
+  default:
+    if (
+      instruction.is_goto() || instruction.is_assert() ||
+      instruction.is_assume())
+      read_rec(expr);
+  }
 }
 
 void rw_sett::assign(const expr2tc &lhs, const expr2tc &rhs)
