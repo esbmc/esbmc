@@ -153,6 +153,15 @@ bool has_explicit_default(const nlohmann::json &args)
 }
 } // namespace
 
+exprt python_dict_handler::get_method_argument(const nlohmann::json &node)
+{
+  const exprt value = converter_.store_call_result(
+    converter_.get_expr(node),
+    converter_.get_location_from_decl(node),
+    "dict_arg");
+  return converter_.hoist_side_effecting_operand(value, node, "$dict_arg$");
+}
+
 exprt python_dict_handler::handle_dict_get(
   const exprt &dict_expr,
   const nlohmann::json &call_node)
@@ -165,13 +174,13 @@ exprt python_dict_handler::handle_dict_get(
   if (args.empty())
     throw std::runtime_error("get() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_method_argument(args[0]);
 
   // Determine the default value
   exprt default_value;
   if (args.size() >= 2)
   {
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
     // Unwrap Optional if the default comes from a dict.get() without explicit
     // default (which now returns Optional[T]). We want the raw value type so
     // that result_var and default_value have compatible types.
@@ -413,13 +422,13 @@ exprt python_dict_handler::handle_dict_setdefault(
   if (args.empty())
     throw std::runtime_error("setdefault() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_method_argument(args[0]);
 
   // Determine the default value
   bool has_explicit_default = args.size() >= 2;
   exprt default_value;
   if (has_explicit_default)
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
   else
     default_value = gen_zero(none_type());
 
@@ -825,13 +834,13 @@ exprt python_dict_handler::handle_dict_pop(
   if (args.empty())
     throw std::runtime_error("pop() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = get_method_argument(args[0]);
   const bool has_default = (args.size() >= 2);
 
   exprt default_value;
   if (has_default)
   {
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
     default_value = converter_.unwrap_optional_if_needed(default_value);
   }
 

@@ -553,6 +553,10 @@ public:
     const nlohmann::json &target,
     const symbol_id &sid);
 
+  /// An argument of a dict method, evaluated here and once: the default may
+  /// go unused, and Python still evaluates it (#13732).
+  exprt get_method_argument(const nlohmann::json &node);
+
   /**
    * @brief Handles dict.get() method calls
    *
