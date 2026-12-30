@@ -1620,10 +1620,13 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
   bool seen = false;
   for (const auto &entry : *entries)
   {
-    const typet &elem_type = converter_.ns.follow(entry.second);
     // A tuple is stored inline, so its byte width is as static as a scalar's;
-    // a nested list or a dict is stored by pointer, where a byte width says
-    // nothing about the value and the models must keep their identity paths.
+    // a nested list, a dict or an instance is stored by pointer, where a byte
+    // width says nothing about the value and the models must keep their
+    // identity paths.
+    if (converter_.is_heap_migrated_class_type(entry.second))
+      return 0;
+    const typet &elem_type = converter_.ns.follow(entry.second);
     const type2tc elem_type2 =
       elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
     if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
