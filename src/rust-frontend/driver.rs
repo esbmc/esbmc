@@ -4018,7 +4018,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
 // `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
 // `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
-// a loop if it is not an integer. `make_mut` of `Rc` and `Arc` copies the bytes of the value.
+// a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
@@ -4049,6 +4049,8 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::slice::<impl [T]>::repeat"
             | "std::rc::Rc::<T, A>::make_mut"
             | "std::sync::Arc::<T, A>::make_mut"
+            | "std::rc::Rc::<T, A>::from_box_in"
+            | "std::sync::Arc::<T, A>::from_box_in"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
@@ -9662,10 +9664,8 @@ fn lower<'tcx>(
                         projection.extend([Projection::Field(0); 3]);
                         let value = ctx.slot(local, projection);
                         ctx.push_validity(value, element, false)?;
-                        if !layout.is_zst() {
-                            ctx.build(element, 0, Op::Use, value)
-                                .map_or_else(|| ctx.fail(span, "assume_init"), Ok)?;
-                        }
+                        ctx.build(element, 0, Op::Use, value)
+                            .map_or_else(|| ctx.fail(span, "assume_init"), Ok)?;
                     } else if layout.is_uninhabited() {
                         return ctx.fail(span, "unsafe call");
                     } else if !layout.is_zst() {
