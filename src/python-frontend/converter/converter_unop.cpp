@@ -37,8 +37,6 @@ exprt python_converter::build_emptiness_check(
   const exprt &value,
   const nlohmann::json &element)
 {
-  typet list_type = type_handler_.get_list_type();
-
   // A tuple literal's length is its type's. A tuple variable keeps its first
   // binding's type when rebound (x = (1,); x = ()), so its length is unknown.
   if (tuple_handler_->is_tuple_type(value.type()))
@@ -64,8 +62,8 @@ exprt python_converter::build_emptiness_check(
     // member2t source precondition holds.
     expr2tc dict2;
     migrate_expr(value, dict2);
-    exprt keys_member =
-      migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
+    exprt keys_member = migrate_expr_back(
+      member2tc(type_handler_.get_list_type2(), dict2, "keys"));
 
     // Find __ESBMC_list_size function
     const symbolt *size_func =

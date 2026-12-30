@@ -63,7 +63,9 @@ This page is a reference of all Python language constructs, data structures, and
 - **Return-by-reference for class instances**: A function whose return annotation resolves to a user-defined class returns a `Cls*` reference to the heap-allocated object rather than a value copy, so the returned object survives the callee frame and preserves identity/aliasing across the call boundary (`y = f(x); y.v = 1` is observed through `x` when `f` returns its argument). This matches CPython and the pointer representation already used for locals, parameters, and `self`; `return self` / `return param` and `return ClassName(...)` are all handled.
 - **Self-referential instance attributes**: When an attribute set in `__init__` from a `param=None`-defaulted parameter (e.g. `self.successor = successor`) is populated at construction time (`Node(2, a)`), its field type is recovered by unifying the matching positional constructor argument across module-level `ClassName(...)` calls — enabling linked-list / tree patterns and multi-level attribute chains such as `c.successor.successor`. This also works when the class is imported from another module (`from node import Node`): the attribute types are inferred across the module boundary, so a nested read like `node.successor.value` on an imported-class instance resolves.
 - **Inheritance**: Single and multi-level inheritance; verification of scenarios involving overridden methods
-- **`super()` calls**: `super().__init__(...)` and other `super().method(...)` calls, enabling verification of polymorphic behavior and parent-constructor side effects
+- **`super()` calls**: `super().__init__(...)` and other `super().method(...)` calls continue in the method resolution order of the object's class, also under multiple inheritance ([#13908](https://github.com/esbmc/esbmc/pull/13908))
+- **Private names**: `self.__x` in a class `C` is renamed to `_C__x`, so a base class and a subclass can each have their own `__x` ([#13820](https://github.com/esbmc/esbmc/pull/13820))
+- **Frozen dataclasses**: assigning to or deleting a field of a `@dataclass(frozen=True)` instance raises `FrozenInstanceError` ([#13918](https://github.com/esbmc/esbmc/pull/13918))
 - **Explicit base-class `__init__`**: unbound parent-constructor calls of the form `Base.__init__(self, ...)` (the pre-`super()` idiom) are dispatched to the base constructor with `self` bound correctly
 - **`@staticmethod` and `@classmethod`**: receiver binding is taken from the method's decorator list rather than guessed from the first parameter's name. A `@staticmethod` receives no implicit receiver (so `M.twice(6)` binds `6` to the first real parameter), and a `@classmethod`'s `cls` parameter is typed against the enclosing class, so `cls.<attr>` resolves and `cls(...)` constructs the class the method runs on, including a subclass that inherits it. The decorator lookup walks the base classes, stopping at the first class that declares the method, so an **inherited** `@staticmethod` called through an instance (`D().add(10, 4)`, where `add` is on `D`'s base) binds its arguments to the right slots and a derived override still wins
 - **`@property` getters**: reading a `@property`-decorated attribute (`obj.area`) invokes the decorated getter method rather than looking up a struct field; inherited properties resolve through the base class
@@ -118,7 +120,7 @@ This page is a reference of all Python language constructs, data structures, and
 
 `startswith()`/`endswith()` also accept a **tuple of affixes** (`s.startswith(("ab", "x"))` is true if `s` matches any element) and the optional **position arguments** `s.startswith(prefix, start[, end])`, evaluated as `s[start:end].startswith(prefix)` with Python slice clamping over constant receivers.
 
-**Case conversion**: `lower()`, `upper()`, `capitalize()`, `title()`, `swapcase()`, `casefold()`. On a constant receiver (a literal or a name bound to one), `upper()` and `lower()` also map non-ASCII letters as CPython does (`"é".upper()` is `"É"`, `"ß".upper()` is `"SS"`) ([#12232](https://github.com/esbmc/esbmc/pull/12232)); see [Limitations](/docs/python/limitations#strings) for other receivers
+**Case conversion**: `lower()`, `upper()`, `capitalize()`, `title()`, `swapcase()`, `casefold()`. On a constant receiver (a literal or a name bound to one), `upper()` and `lower()` map non-ASCII letters as CPython does (`"é".upper()` is `"É"`, `"ß".upper()` is `"SS"`) ([#12232](https://github.com/esbmc/esbmc/pull/12232)). On other receivers the runtime model maps the letters of two UTF-8 bytes, such as `é`
 
 **Search**: `find()`, `rfind()`, `index()`, `rindex()`, `count()` (with optional range arguments). `index()`/`rindex()` are the raising forms of `find()`/`rfind()` — they return the first/last position and raise `ValueError` when the substring is absent (rather than returning `-1`). All four are constant-folded when receiver and argument are both constants, so the answer is exact and independent of `--unwind`; `index`/`rindex` decline the fold on a miss, leaving the model to raise.
 
@@ -146,12 +148,12 @@ This page is a reference of all Python language constructs, data structures, and
 
 ### Sets
 
-- **Literals**: `{1, 2, 3}`
+- **Literals**: `{1, 2, 3}`. A `list`, `set` or `dict` used as an element, or as a dict key, raises `TypeError` ([#13921](https://github.com/esbmc/esbmc/pull/13921))
 - **Empty set**: `set()` (note: `{}` creates an empty dict, not a set)
 - **From iterable**: `set(list)`, `set(str)`, `set(d.keys())`, `set(d.values())`
-- **Operators**: `-` (difference), `&` (intersection), `|` (union), `^` (symmetric difference, equivalent to `.symmetric_difference()`); the augmented assignment `^=` is supported too
+- **Operators**: `-` (difference), `&` (intersection), `|` (union), `^` (symmetric difference, equivalent to `.symmetric_difference()`); `|=`, `&=`, `-=` and `^=` update the set in place, so its aliases see the change ([#13827](https://github.com/esbmc/esbmc/pull/13827))
 - **Ordering**: `a <= b` and `a >= b` are the subset and superset tests; `a < b` and `a > b` also require that the sets differ
-- **Methods**: `add(x)`, `discard(x)`, `issubset(other)`, `issuperset(other)`, `isdisjoint(other)`, `symmetric_difference(other)`, `update(other)`, and the variadic method forms `union(*others)`, `intersection(*others)`, `difference(*others)` (non-mutating; they accept any number of operands, route to the same builders as the `|`/`&`/`-` operators, and return a fresh set). Subset/superset/disjointness relations are evaluated directly over the operand lists (a set-materialization bypass), so `set(iterable).issuperset(...)` works without first building the set.
+- **Methods**: `add(x)`, `discard(x)`, `remove(x)` (raises `KeyError` if absent), `pop()`, `clear()`, `copy()`, `issubset(other)`, `issuperset(other)`, `isdisjoint(other)`, `symmetric_difference(other)`, `update(other)`, and the variadic method forms `union(*others)`, `intersection(*others)`, `difference(*others)` (non-mutating; they accept any number of operands, route to the same builders as the `|`/`&`/`-` operators, and return a fresh set). Subset/superset/disjointness relations are evaluated directly over the operand lists (a set-materialization bypass), so `set(iterable).issuperset(...)` works without first building the set.
 - **Membership**: `x in s`, `x not in s`
 - **Equality**: `s1 == s2`, `s1 != s2` (order-independent)
 - **`len()`** built-in
@@ -207,7 +209,7 @@ This page is a reference of all Python language constructs, data structures, and
 
 ## Enum Module (`enum`)
 
-- **`Enum`** base class: members store `value: int` and `name: str`
+- **`Enum`** base class: members store `value: int` and `name: str`; `len()`, `list()` and `tuple()` of the class read its members ([#13910](https://github.com/esbmc/esbmc/pull/13910))
 - **Comparison**: `==`, `!=`
 - **Hash**: `__hash__()` returns `value`
 - **Representation**: `__str__()` and `__repr__()` return `name`
@@ -255,11 +257,11 @@ Exception instances expose a message attribute and support `__str__()`. A builti
 Built-in operations raise the exception CPython raises, which the program can catch:
 
 - `ZeroDivisionError` for `divmod(a, 0)`, a float `% 0.0`, `0 ** n` with a negative int `n`, a `Decimal` divided by zero, and a `False` divisor
-- `ValueError` for a negative shift count, for a zero `range()` step in a `for` loop ([#10471](https://github.com/esbmc/esbmc/pull/10471)), and for `math.log(x, base)` with `x <= 0` or `base <= 0`; `ZeroDivisionError` for a base of 1. Also `ValueError` for `math.fmod(x, y)` and `math.remainder(x, y)` with an infinite `x` or a zero `y`, and for `math.fsum` of values that include both infinities ([#12944](https://github.com/esbmc/esbmc/pull/12944)); and for `float()` of a hex-float or NaN-payload string (`float("0x1p3")`) and `int(s, 0)` of a decimal with a leading zero (`int("010", 0)`) ([#12922](https://github.com/esbmc/esbmc/pull/12922))
+- `ValueError` for a negative `k` in `math.perm(n, k)` ([#13915](https://github.com/esbmc/esbmc/pull/13915)), for a format code its literal value does not support (`"{:q}".format(5)`) ([#13937](https://github.com/esbmc/esbmc/pull/13937)), for a negative shift count, for a zero `range()` step in a `for` loop ([#10471](https://github.com/esbmc/esbmc/pull/10471)), and for `math.log(x, base)` with `x <= 0` or `base <= 0`; `ZeroDivisionError` for a base of 1. Also `ValueError` for `math.fmod(x, y)` and `math.remainder(x, y)` with an infinite `x` or a zero `y`, and for `math.fsum` of values that include both infinities ([#12944](https://github.com/esbmc/esbmc/pull/12944)); and for `float()` of a hex-float or NaN-payload string (`float("0x1p3")`) and `int(s, 0)` of a decimal with a leading zero (`int("010", 0)`) ([#12922](https://github.com/esbmc/esbmc/pull/12922))
 - `IndexError` for an out-of-range tuple index, for an out-of-range index into a `bytes` parameter, and for an out-of-range list index, including one computed by `len()` such as `xs[len(xs)]` ([#10726](https://github.com/esbmc/esbmc/pull/10726)), and for `list.pop(i)` with any out-of-range `i` ([#12924](https://github.com/esbmc/esbmc/pull/12924))
 - `TypeError` for `-` between two `str` operands, for `+`, `-` and `/` between a `str` and a number, for `@` and the bitwise and shift operators on `str` or `bytes` operands ([#10404](https://github.com/esbmc/esbmc/pull/10404)), for an operator on a class that defines no matching method, for a call with an unexpected keyword argument, and for calling a value that is not callable: a module ([#10435](https://github.com/esbmc/esbmc/pull/10435)), a name whose one module-level binding is a constant, called after that binding ([#10440](https://github.com/esbmc/esbmc/pull/10440)), or a function-or-`None` variable that holds `None` ([#10593](https://github.com/esbmc/esbmc/pull/10593)). Also `TypeError` for `None + str`, for a `float` list index or slice bound ([#12403](https://github.com/esbmc/esbmc/pull/12403)), and for `len()` of a generator, of `reversed(...)`, or of a call to a function that returns one of these ([#12930](https://github.com/esbmc/esbmc/pull/12930), [#12740](https://github.com/esbmc/esbmc/pull/12740), [#12963](https://github.com/esbmc/esbmc/pull/12963))
 - `AttributeError` for reading an attribute that was set on a different instance of the class, and for calling a method on an attribute that holds `None` (`h.c.val()`) ([#12753](https://github.com/esbmc/esbmc/pull/12753))
-- `OverflowError` when `math.expm1()` or `math.ldexp()` overflows, and when a float `**` of finite operands overflows (`10.0 ** 400`) ([#12292](https://github.com/esbmc/esbmc/pull/12292))
+- `OverflowError` when `int.to_bytes()` is given a value that does not fit in `length`, or a negative one without `signed=True` ([#13916](https://github.com/esbmc/esbmc/pull/13916)), when `math.expm1()` or `math.ldexp()` overflows, and when a float `**` of finite operands overflows (`10.0 ** 400`) ([#12292](https://github.com/esbmc/esbmc/pull/12292))
 - `NameError` for reading a name or class after `del` (see [Basic Constructs](#basic-constructs))
 
 ## Concurrency (`threading` module)
@@ -544,7 +546,7 @@ All functions are modelled using nondeterministic values with appropriate constr
 
 - `random.random()` → nondeterministic `float` in `[0.0, 1.0)`
 - `random.uniform(a, b)` → nondeterministic `float` N where `min(a,b) ≤ N ≤ max(a,b)`
-- `random.randint(a, b)` → nondeterministic `int` N where `a ≤ N ≤ b`
+- `random.randint(a, b)` → nondeterministic `int` N where `a ≤ N ≤ b`; raises `ValueError` if `b < a` ([#13821](https://github.com/esbmc/esbmc/pull/13821))
 - `random.getrandbits(k)` → nondeterministic non-negative `int` in `[0, 2**k − 1]`; raises `ValueError` if `k < 0`; returns `0` when `k == 0`
 - `random.randrange(start[, stop[, step]])` → randomly selected integer from the specified range; single-argument form (`randrange(stop)`) is also supported
 - `random.choice(seq)` → nondeterministic element `seq[i]` for a constrained index; raises `IndexError` on an empty sequence
@@ -663,7 +665,7 @@ Functions use a monotonic counter model.
 
 All `os` functions use nondeterministic modelling to verify both success and failure paths.
 
-**Path**: `os.path.exists(path)`, `os.path.basename(path)`, `os.path.join(a, b)` (exact for two arguments), `os.path.realpath`, `os.path.relpath` and `os.path.commonpath` (raise CPython's `ValueError`s, otherwise return an unknown string), `os.path.islink` (nondeterministic)
+**Path**: `os.path.exists(path)` (nondeterministic, so both outcomes are checked) and `os.path.basename(path)` ([#13922](https://github.com/esbmc/esbmc/pull/13922)), `os.path.join(a, *parts)` (exact) ([#13911](https://github.com/esbmc/esbmc/pull/13911)), `os.path.realpath`, `os.path.relpath` and `os.path.commonpath` (raise CPython's `ValueError`s, otherwise return an unknown string), `os.path.islink` (nondeterministic)
 
 **`os.walk(top)`**: yields either nothing or `top` as an empty directory; iterating the result needs `--unwind`, as for any list of nondeterministic length
 

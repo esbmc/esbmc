@@ -124,13 +124,12 @@ void python_list::require_stored_types(
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
-    expr2tc stored, expected;
+    expr2tc stored;
     migrate_expr(build_deref_member(at, "type_id", size_type()), stored);
-    migrate_expr(
+    return equality2tc(
+      stored,
       from_integer(
-        std::hash<std::string>{}(th.type_to_string(type)), size_type()),
-      expected);
-    return equality2tc(stored, expected);
+        std::hash<std::string>{}(th.type_to_string(type)), size_type2()));
   };
   sizes_ok = and2tc(
     sizes_ok,
