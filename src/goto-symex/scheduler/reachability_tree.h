@@ -28,17 +28,15 @@ inline bool is_esbmc_internal_symbol(const std::string &n)
 }
 
 /**
- *  Class to explore states reachable through threading.
- *  Runs an execution_statet that explores code containing threading functions,
- *  and when notified of context-switch generating operations, attempts to
- *  interleave threads in all possible ways.
+ *  Explores the interleavings of a multi-threaded program.
+ *  Runs an execution_statet and, at each context-switch point it reports, tries
+ *  to interleave threads in all possible ways.
  *
- *  The primary piece of state is an ordered sequence of
- *  exploration_framet (a std::list, intentionally — we hand out
- *  iterators that must stay stable across pushes/erases elsewhere in
- *  the sequence), each pairing one execution_statet (the program state
- *  at a context-switch point) with a scheduler_framet that tracks
- *  which switches from that point have already been explored.
+ *  Its main state is an ordered sequence of exploration_framet, each pairing an
+ *  execution_statet (the program state at a context-switch point) with a
+ *  scheduler_framet that tracks which switches from that point have already
+ *  been explored. The sequence is a std::list because we hand out iterators
+ *  that must stay valid across insertions and erasures elsewhere in it.
  *
  *  The algorithm is to run until the program completes and feed the trace
  *  to the caller. From then on, when asked to generate a new trace we:
@@ -46,35 +44,28 @@ inline bool is_esbmc_internal_symbol(const std::string &n)
  *    -# Pop the final exploration frame.
  *    -# Move to the new final frame on the stack.
  *    -# Inspect whether we've explored all switches from this state.
- *       If yes, goto 1.
+ *       If yes, go to step 1.
  *    -# Pick a context switch to take from the current state and mark it
  *       explored on the frame's scheduler.
  *    -# Push a fresh exploration frame: a clone of the execution state
  *       paired with a default scheduler_framet sized to the new thread
  *       count.
  *    -# In the new top frame, switch to the chosen thread and continue
- *       symbolic execution from there. Fin.
+ *       symbolic execution from there.
  *
- *  The default is depth-first search, where we just follow the algorithm
- *  above and return all the traces to the caller. --partial-order instead
- *  runs each thread once and lets the solver order the shared accesses.
- *
- *  Some kind of scheduling interface/api would be good for the future.
+ *  This is a depth-first search. --partial-order instead runs each thread once
+ *  and lets the solver order the shared accesses.
  */
 
 class reachability_treet
 {
 public:
   /**
-   *  Default constructor.
-   *  Requires a list of functions, and the namespace/context that we'll be
-   *  working it, as well as the list of options to work with.
-   *  The symex_targett pointer exists to allow the creator of this RT to
-   *  feed a subclass of symex_targett into the RT, performing some additional
-   *  actions than just collecting assignments/etc.
    *  @param goto_functions GOTO functions to operate over. Must contain main.
    *  @param ns Namespace to operate in
-   *  @param target Target to listen in on assigns/asserts/assumes. Is cloned.
+   *  @param opts Options to work with.
+   *  @param target Target to listen in on assigns/asserts/assumes. Is cloned,
+   *         and may be of a subclass that does more than collect them.
    *  @param context Context to operate in.
    */
   reachability_treet(
@@ -84,65 +75,51 @@ public:
     std::shared_ptr<symex_targett> target,
     contextt &context);
 
-  /**
-   *  Default destructor.
-   */
   virtual ~reachability_treet() = default;
 
-  /** Reinitialize for making new exploration of given functions.
-   *  Sets up the flags and fields of the object to start a new exploration of
-   *  the goto functions we're operating over. To be called when the previous
-   *  exploration using this object has been completed. */
+  /** Start a new exploration of the goto functions we're operating over. To be
+   *  called when the previous exploration using this object has completed. */
   void setup_for_new_explore();
 
   /**
-   *  Return current execution_statet being explored / symex'd.
-   *  @return Current execution_statet being explored.
+   *  Return the execution_statet being explored.
    *  Only valid while exploration_frames is non-empty.
    */
   execution_statet &get_cur_state();
   const execution_statet &get_cur_state() const;
 
   /**
-   *  Walks back to an unexplored context switch.
-   *  Follows the algorithm described in reachability_treet, and walk back up
-   *  the stack of current exploration_frames to find a context-switch that
-   *  hasn't yet been explored.
+   *  Walk back up exploration_frames to a context switch that hasn't yet been
+   *  explored, as described in reachability_treet, and take it.
    *  @return True if there are more states to be explored
    */
   bool reset_to_unexplored_state();
 
-  /**
-   *  Are there more execution_statet s to explore.
-   *  @return True if there are more execution_statet s to explore
-   */
+  /** Are there more execution states to explore? */
   bool has_more_states();
 
   /**
-   *  Permitted number of context switches to take.
-   *  Set with --context-bound <integer> on the command line. Paths where more
-   *  than this many context switches occur will not be explored.
+   *  Permitted number of context switches to take, set with --context-bound; -1
+   *  for no limit. Paths with more context switches are not explored.
    */
   int get_CS_bound() const;
 
   /**
-   *  Ask user for context switch to take.
-   *  Enabled with --interactive-ileaves. Prints out a list of current thread
-   *  states, their stack traces and the current instruction being executed.
-   *  Then ask the user what thread to switch to; giving feedback and asking
-   *  again if that switch is blocked somehow.
-   *  @return Thread ID user desires us to switch to
+   *  Ask the user which context switch to take, for --interactive-ileaves.
+   *  Prints each thread's stack trace, and asks again if the chosen thread
+   *  cannot be run.
+   *  @return Thread ID to switch to, or the number of threads if none can be
+   *  run.
    */
   int get_ileave_direction_from_user() const;
 
   /**
-   *  Determine if a thread can be run.
-   *  Checks that the thread has not already been explored from this frame,
-   *  has not ended, has a non-empty call stack, and is not the monitor
-   *  thread. Potentially prints a comment as to why the thread is blocked,
-   *  for user feedback from get_ileave_direction_from_user
+   *  Determine if a thread can be run: it has not already been explored from
+   *  this frame, has not ended, has a non-empty call stack, and is not the
+   *  monitor thread.
    *  @param tid Thread ID to switch to
-   *  @param quiet If false, will print to stdout why this thread is blocked
+   *  @param quiet If false, print why the thread is blocked, for
+   *         get_ileave_direction_from_user
    *  @return True if thread is viable; false otherwise.
    */
   bool check_thread_viable(unsigned int tid, bool quiet) const;
@@ -152,20 +129,19 @@ public:
   void mark_active_thread_explored();
 
   /**
-   *  Check whether current ex_state is a state hash collision.
-   *  @return True if this state has already been visited
+   *  Check whether the current state's hash was already seen, with at least as
+   *  many context switches left if there is a context bound.
+   *  @return True if this state need not be explored again
    */
   bool check_for_hash_collision() const;
 
   /**
-   *  Perform various pieces of accounting after a hash collision - primarily,
-   *  ensuring that no further paths from this cswitch are explored.
+   *  After a hash collision, ensure that no further paths from this context
+   *  switch are explored.
    */
   void post_hash_collision_cleanup();
 
-  /**
-   *  Update seen state hashes to contain current state.
-   */
+  /** Add the current state's hash to the seen set. */
   void update_hash_collision_set();
 
   /**
@@ -177,64 +153,47 @@ public:
   void remove_hash_collision_entry();
 
   /**
-   *  Perform context switch operation triggered elsewhere.
-   *  The analyse_* functions make a decision on whether or not to take a
-   *  context switch, but defer the actual taking of this switch until later,
-   *  to prevent switching with inconsistent state. This method causes that
-   *  context switch, which has been decided upon, to actually be taken.
-   *  As referred to in the reachability_treet algorithm, this makes up steps
-   *  five and six.
+   *  Switch to next_thread_id in a new exploration frame, if it names a thread:
+   *  steps 5 and 6 of the reachability_treet algorithm. Choosing a switch and
+   *  taking it are separate, to avoid switching with inconsistent state.
    */
   void create_next_state();
 
   /**
-   *  Force a context switch, and take it.
-   *  Calls decide_ileave_direction, then create_next_state. The upshot of
-   *  this is that if there is a context switch that could be taken, we find
-   *  and take it. This implements steps 4-6 of the reachability_treet
-   *  algorithm.
+   *  Find a context switch that could be taken, and take it: steps 4-6 of the
+   *  reachability_treet algorithm.
    *  @return True if context switch was generated and taken
    */
   bool step_next_state();
 
   /**
-   *  Pick a context switch to take.
-   *  Determines which thread to switch to now, according to whatever
-   *  scheduling method/option is enabled. Called internally by various
-   *  analysis routines.
+   *  Pick the thread to switch to next, from the user under
+   *  --interactive-ileaves.
    *  @param ex_state Execution state to analyse for switch direction
-   *  @return Thread ID of what thread to switch to next.
+   *  @return ID of the thread to switch to, or the number of threads if none
+   *          can be scheduled.
    */
   unsigned int decide_ileave_direction(execution_statet &ex_state);
 
   /**
-   *  Prints state of execution_statet stack.
-   *  Primarily for debugging; takes the current stack of execution_statet s
-   *  and prints a stack trace from the thread executing where the context
-   *  switch was caused in each state. Gives you a good idea of how the current
-   *  interleaving of ex_state shas been reached.
+   *  Print every thread's stack trace at each context switch point, for
+   *  debugging: it shows how the current interleaving was reached.
    */
   void print_ileave_trace() const;
 
-  /**
-   *  Have we generated a full program trace.
-   *  @return True if all threads have run to completion
-   */
+  /** Have we generated a full program trace? @see has_complete_formula */
   bool is_has_complete_formula();
 
   /**
-   *  Switch into just-generated execution state.
-   *  Run after a context switch has just been generated, switches current
-   *  state to the newest one. Optionally generates more states if we were
-   *  already on the last one (this may be un-needed).
+   *  Move to the exploration frame after the current one. If there is none, try
+   *  to create one; if that fails too, the trace is complete.
    */
   void switch_to_next_execution_state();
 
   // Interface for bmc operation goes here
 
   /**
-   *  Run threads to generate new trace.
-   *  Explores a new thread interleaving and returns its trace.
+   *  Explore a new thread interleaving.
    *  @return A symex_resultt recording the trace that we just generated.
    */
   goto_symext::symex_resultt get_next_formula();
@@ -267,9 +226,7 @@ public:
     std::map<irep_idt, expr2tc> heap_objects;
   } partial_order_pointers;
 
-  /**
-   *  Reset ex_state stack to unexplored state.
-   *  This is just a wrapper around reset_to_unexplored_state
+  /** Wrapper around reset_to_unexplored_state.
    *  @return True if there is another state to be explored
    */
   bool setup_next_formula();
@@ -278,14 +235,13 @@ public:
   goto_functionst &goto_functions;
   /** Context we're operating upon */
   contextt &permanent_context;
-  /** Flag indicating we've executed all threads to exhaustion.
-   *  That is; for this particular interleaving. There may still be other
-   *  interleavings to explore */
+  /** Whether the current interleaving is complete: no further context switch
+   *  can be taken from it. Other interleavings may remain to be explored. */
   bool has_complete_formula;
   /** State hashing is enabled */
   bool state_hashing;
-  /** Functions dictate interleavings; perform no exploration.
-   *  Used by --directed-interleavings */
+  /** --direct-interleavings: intrinsics in the program dictate the
+   *  interleavings; perform no exploration. */
   bool directed_interleavings;
   /** Namespace we're operating in */
   const namespacet &ns;
@@ -295,8 +251,8 @@ public:
    *  rather than exhausted (issue #6480). */
   bool cs_bound_pruned;
 
-  /** Why the schedule space shrank. Without these, the contribution of each
-   *  reduction can only be obtained by toggling its flag and re-running the
+  /** Why the schedule space shrank. Otherwise, the contribution of each
+   *  reduction could only be obtained by toggling its flag and re-running the
    *  whole verification, which does not scale to a benchmark set (issue #6831,
    *  cause 1). */
   struct reduction_statst
@@ -306,23 +262,24 @@ public:
     unsigned long peak_threads = 1;
     /** Formulas handed to the caller, one per schedule.
      *
-     *  Not all of them ran to the end of a schedule: an MPOR or hash prune cuts
-     *  the prefix and get_next_formula still returns a formula for it, so under
-     *  DFS the complete schedules are
-     *  `schedules_explored - pruned_by_mpor - pruned_by_hash`. Comparing this
-     *  figure across configurations without that subtraction reads a reduction
-     *  that is working as one that made the search bigger (issue #6831, #6953).
+     *  This includes schedules cut short: get_next_formula still returns a
+     *  formula for the prefix when MPOR or a hash collision prunes it. Under
+     *  DFS the complete schedules are therefore `schedules_explored -
+     *  pruned_by_mpor - pruned_by_hash`. Compare that figure across
+     *  configurations, not this one, which can make an effective reduction look
+     *  like a bigger search (issue #6831, #6953).
      */
     unsigned long schedules_explored = 0;
-    /** These three prune counters share a unit: context-switch points at which
-     *  that reduction stopped the search from branching further. */
+    /** pruned_by_mpor, pruned_by_hash and pruned_by_cs_bound share a unit:
+     *  context-switch points at which that reduction stopped the search from
+     *  branching further. */
     unsigned long pruned_by_mpor = 0;
     unsigned long pruned_by_hash = 0;
     /** Switch targets a sleep set removed. Not the same unit as the others:
      *  each node decides its next thread twice (get_next_formula and again
-     *  via step_next_state on backtracking), so one skip can count twice.
-     *  Read it as "did sleep sets fire, and roughly how hard", not as a count
-     *  of nodes. */
+     *  via step_next_state on backtracking), so one skip can count twice. It
+     *  shows whether and roughly how often sleep sets fired, not a count of
+     *  nodes. */
     unsigned long pruned_by_sleep = 0;
     /** Only counts points where a switch was still available, i.e. where the
      *  bound truncated rather than the program simply terminating. */
@@ -349,16 +306,17 @@ public:
    *  two orders also differ in cost, so under --context-bound the covering
    *  schedule can need one context switch more than the budget allows.
    *
-   *  Two cuts are knowingly excluded, both because marking them makes the
-   *  reduction inert rather than merely weaker; see get_next_formula for why
-   *  an unviable interleaving still loses no coverage, and note that the
-   *  argument is about the active thread's guard, not the whole state's.
-   *  check_if_ileaves_blocked's main-thread-ended rule is excluded because it
-   *  fires on a property of the state rather than of the search order (#4584),
-   *  so it cuts every branch alike: past that node no switch is honoured, each
-   *  surviving thread runs as one transition, and a recorded footprint covers
-   *  that thread's whole remaining access set -- coarse enough that a
-   *  conflicting thread wakes.
+   *  Two cuts are deliberately not recorded, as doing so would make sleep sets
+   *  inert rather than merely weaker:
+   *   - An unviable interleaving. See get_next_formula for why it loses no
+   *     coverage; the argument is about the active thread's guard, not the
+   *     whole state's.
+   *   - check_if_ileaves_blocked's main-thread-ended rule. It fires on a
+   *     property of the state rather than of the search order (#4584), so it
+   *     cuts every branch alike: past that node no switch is honoured, each
+   *     surviving thread runs as one transition, and a recorded footprint
+   *     covers that thread's whole remaining access set -- coarse enough that a
+   *     conflicting thread wakes.
    */
   void mark_search_truncated();
 
@@ -405,31 +363,28 @@ protected:
   bool dfs_explore_thread(unsigned int tid);
   void erase_current_frame();
 
-  /** Drain fully-explored frames from the top of exploration_frames
-   *  until step_next_state finds an unexplored switch (or the stack
-   *  empties). On return, cur_frame_it points at the newly pushed top
-   *  frame (the unexplored switch) when exploration_frames is non-empty. */
+  /** Erase fully-explored frames from the top of exploration_frames until
+   *  step_next_state takes an unexplored switch or the stack empties. In the
+   *  former case, cur_frame_it then points at the newly pushed top frame. */
   void drain_to_unexplored();
 
   /** Stack of exploration frames representing the current interleaving.
-   *  Each frame owns one execution state plus the scheduler bookkeeping for
-   *  the context-switch point that led to it. The stack is initialized with a
-   *  single frame containing the "main" state. During exploration it contains
-   *  various numbers of frames; at the end it is empty.
+   *  Each frame owns one execution state plus the scheduler bookkeeping for the
+   *  switches out of it. The stack starts with a single frame containing the
+   *  "main" state, and is empty once exploration ends.
    *  @see print_ileave_trace
    */
   std::list<exploration_framet> exploration_frames;
   /** Iterator recording the exploration frame we're operating on. */
   std::list<exploration_framet>::iterator cur_frame_it;
-  /** Target template; from which all targets are cloned.
-   *  This allows for the use of a non-concrete target class throughout
-   *  exploration */
+  /** Target from which all targets are cloned, so that exploration need not
+   *  know its concrete class. */
   std::shared_ptr<symex_targett> target_template;
   /** Limit on context switches; -1 for no limit */
   int CS_bound;
   /** Timeslice limit read from the "time-slice" option; currently unused. */
   int TS_slice;
-  /** Next thread ID to switch to, decided by analyse_* routines */
+  /** Next thread ID to switch to, as decide_ileave_direction chose. */
   unsigned int next_thread_id;
   /** Whether partial-order-reduction is enabled */
   bool por;
@@ -440,16 +395,16 @@ protected:
    *  no greater than the current state's; pruning a state with more remaining
    *  budget would be unsound under --context-bound. */
   std::unordered_map<std::size_t, int> hit_hashes;
-  /** Flag as to whether we're picking interleaving directions explicitly.
-   *  Corresponds to the --interactive-ileaves option. */
+  /** --interactive-ileaves: the user picks the interleaving directions. */
   bool interactive_ileaves;
   /** Are we using the --smt-during-symex method? */
   bool smt_during_symex;
 
-  /* Map to store the expression and thread ID,
-   * which that expression belongs to. */
+  /** For each accessed object, the IDs of the threads that accessed it in any
+   *  interleaving explored so far. */
   std::unordered_map<expr2tc, std::list<unsigned int>, irep2_hash> vars_map;
-  /* associative container that contains global writes in */
+  /** The accessed objects that record_access_key has treated as global, in any
+   *  interleaving. */
   std::unordered_set<expr2tc, irep2_hash> is_global;
 
   /** Static over-approximation of globals that may be written anywhere in
@@ -470,12 +425,12 @@ protected:
   std::unordered_set<irep_idt, irep_id_hash> address_taken_locals;
 
   /** Set when the static scan sees a write through a pointer it cannot
-   *  resolve. On its own this no longer disables the optimisation globally:
-   *  an unresolved write can only land on a global whose address escaped, so
-   *  may_be_written() gates this flag on pointer_writable_globals. */
+   *  resolve. Such a write can only land on a global whose address escaped, so
+   *  may_be_written() combines this flag with pointer_writable_globals. */
   bool any_indirect_write = false;
 
-  /** Master switch; wired to --cswitch-skip-readonly-globals. */
+  /** --cswitch-skip-readonly-globals: skip context switches on reads of globals
+   *  that are never written. */
   bool readonly_global_opt = false;
 
   /** Walk all goto instructions once and collect the names of every global

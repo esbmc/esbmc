@@ -114,7 +114,18 @@ end of `main` is reported. `--no-reachable-memory-leak` keeps only the
 unreachable half, and the reachability walk follows the object's contents as
 well as its type, so an object held only through an allocation that was never
 cast at the site — a `void *` returned by a `safe_malloc`-style wrapper, which
-is modelled as a flat byte array — is not mistaken for forgotten memory.
+is modelled as a flat byte array — is not mistaken for forgotten memory. A
+global integer as wide as a pointer also keeps the block whose address it holds
+([#13845](https://github.com/esbmc/esbmc/pull/13845)). In a heap table of
+symbolic size, such as `g = malloc((n + 1) * sizeof(*g))`, the walk reads the
+indices the program stored to
+([#13934](https://github.com/esbmc/esbmc/pull/13934)). It skips a table with
+more than 8 such indices, so a block held only by that table, or by one grown
+with `realloc`, can still be reported as forgotten.
+
+A `_Thread_local` object is live until its thread ends (C17 6.2.4p4), so reading
+it through a pointer after that is reported. `--partial-order` does not make
+this check ([#13847](https://github.com/esbmc/esbmc/pull/13847)).
 
 ## Why formulas are pointer-heavy
 

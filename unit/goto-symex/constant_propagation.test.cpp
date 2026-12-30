@@ -727,7 +727,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-  "a merge both arms agree on needs no pinning",
+  "a merge both arms agree on is carried as their value",
   "[symex][constant-propagation]")
 {
   engine e;
@@ -736,13 +736,12 @@ TEST_CASE(
   const expr2tc cond = symbol_at(
     get_bool_type(), "nondet$symex::g", symbol_renaming_level::level0);
 
-  // Nothing to re-offer: every member is the branch's value either way, so the
-  // rebuild would carry no read and pinning declines.
   const expr2tc same = constant_struct2tc(
     pair_struct(), std::vector<expr2tc>{int_const(3), int_const(7)});
 
-  REQUIRE(is_nil_expr(e.state().pin_symbolic_updates(
-    if2tc(pair_struct(), cond, same, same), var)));
+  REQUIRE(
+    e.state().pin_symbolic_updates(
+      if2tc(pair_struct(), cond, same, same), var) == same);
 }
 
 TEST_CASE(
