@@ -127,6 +127,19 @@ for type checking.)
 - **Lint and typecheck.** Run lint and typecheckers and fix any errors. For
   Python code, use `pylint`. For C++ code, ensure clang-format compliance (CI
   enforces this).
+- **clang-tidy.** The checks live in `.clang-tidy`, and every enabled check
+  is an error. Run the pinned version on the sources you changed, from a
+  configured `build/` (`ninja -C build generated_sources` is enough; no full
+  build needed):
+
+  ```sh
+  pipx install "clang-tidy==$(cat scripts/clang-tools-version)"
+  run-clang-tidy.py -p build -quiet \
+    $(git diff --name-only origin/master...HEAD -- src unit | grep '\.cpp$')
+  ```
+
+  A suppression names the check and says why:
+  `// NOLINT(bugprone-foo): <reason>`. A bare `NOLINT` is not accepted.
 - **Cyclomatic complexity.** `python3 scripts/complexity/ccn_report.py --gate`
   reports what the branch adds against its merge base, the same check the
   Complexity workflow runs on the PR (needs `pip install lizard==1.23.0`). It is
