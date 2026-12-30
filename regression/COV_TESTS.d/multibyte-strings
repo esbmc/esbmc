@@ -1,0 +1,3 @@
+regression/esbmc/multibyte_strings
+regression/esbmc/multibyte_strings_fail
+regression/esbmc/multibyte_strings_invalid_fail

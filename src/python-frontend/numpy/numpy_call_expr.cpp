@@ -12373,11 +12373,11 @@ exprt numpy_call_expr::create_expr_from_call()
           // lowers a legacy `minus` (id "-") to sub2t unconditionally (no
           // rounding mode, even for floatbv), so this sub2tc is the exact
           // round-trip of the legacy minus_exprt.
-          expr2tc zero2, imag2;
-          migrate_expr(from_double(0.0, dt), zero2);
+          const type2tc dt2 = double_type2();
+          expr2tc imag2;
           migrate_expr(imag, imag2);
           return make_complex(
-            real, migrate_expr_back(sub2tc(migrate_type(dt), zero2, imag2)));
+            real, migrate_expr_back(sub2tc(dt2, from_double(0.0, dt2), imag2)));
         }
         if (function == "abs")
           return converter_.get_complex_handler().handle_abs(arg_expr);
