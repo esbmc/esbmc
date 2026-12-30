@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 from preprocessor.bound_method_dispatch import _scope_nodes
 from preprocessor.bound_method_values import constructions_in
+from preprocessor.char_strings import _single_target
 # pylint: disable=too-many-boolean-expressions
 
 
@@ -1221,15 +1222,19 @@ class ClassContextMixin:
             for name, cls in constructions_in(module.body) if counts[name] == 1 and cls in methods
         }
         self.once_bound_names = {name for name, count in counts.items() if count == 1}
-        # The value of that one binding, at module level or in a function.
-        self.once_bound_values = {}
-        for node in ast.walk(module):
-            target = (node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1
-                      else node.target if isinstance(node, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id in self.once_bound_names:
-                self.once_bound_values[target.id] = node.value
+        self._scan_once_bound_values(module)
         # Holding the nodes keeps their ids from being reused.
         self.module_statements = {id(stmt): stmt for stmt in module.body}
+
+    def _scan_once_bound_values(self, module):
+        """Map each once-bound name an assignment binds, at module level or in
+        a function, to the value it assigns."""
+        values = self.once_bound_values
+        values.clear()
+        for node in ast.walk(module):
+            target = _single_target(node)
+            if target is not None and target.id in self.once_bound_names:
+                values[target.id] = node.value
 
     def _record_exit_suppresses_all(self, class_node):
         """Cache classes whose __exit__ unconditionally returns True."""
