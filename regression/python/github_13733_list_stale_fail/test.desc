@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 18
+^VERIFICATION FAILED$
+^  assertion calls == 1$
