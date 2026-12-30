@@ -4,12 +4,15 @@
 #  include <stdint.h>
 #  include <sys/types.h>
 
-// Not taken from <sys/uio.h> and <unistd.h>, which clash on macOS.
+// Not taken from <sys/uio.h> and <unistd.h>, which clash on macOS. On glibc,
+// <sys/types.h> has already brought in the bundled <sys/socket.h>.
+#  ifndef __iovec_defined
 struct iovec
 {
   void *iov_base;
   size_t iov_len;
 };
+#  endif
 ssize_t read(int fd, void *buf, size_t count);
 ssize_t write(int fd, const void *buf, size_t count);
 
