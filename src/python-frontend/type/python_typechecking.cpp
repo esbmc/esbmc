@@ -194,7 +194,7 @@ bool python_typechecking::build_type_assertion(
 
   std::vector<expr2tc> checks;
   bool allow_none = false;
-  const type2tc none = migrate_type(none_type());
+  const type2tc none = pointer_type2tc(get_bool_type());
   for (const typet &allowed : effective_types)
   {
     const type2tc type = migrate_type(allowed);

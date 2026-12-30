@@ -1,0 +1,5 @@
+regression/loop-invariants/github_14162
+regression/loop-invariants/github_14162_fail
+regression/loop-invariants/github_14162_invariant_fail
+regression/loop-invariants/github_14162_local_fail
+regression/loop-invariants/github_14162_nested_fail

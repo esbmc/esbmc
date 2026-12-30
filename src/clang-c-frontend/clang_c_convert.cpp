@@ -468,6 +468,10 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
       sym->set_type(std::move(t));
       return true;
     }
+    /* Converting the methods can complete this record too, by way of a class
+     * derived from it. */
+    if (!holds_incomplete_record(sym->get_type()))
+      return false;
     // Struct is complete
     t.remove(irept::a_incomplete);
     sym->set_type(std::move(t));
@@ -5580,7 +5584,8 @@ bool clang_c_convertert::get_compound_assign_expr(
     const typet lhs_type = ns.follow(lhs.type());
     if (lhs_type.id() == "unsignedbv")
       new_expr.statement("assign_lshr");
-    else if (lhs_type.id() == "signedbv")
+    // A _Bool is promoted to int.
+    else if (lhs_type.id() == "signedbv" || lhs_type.is_bool())
       new_expr.statement("assign_ashr");
   }
 

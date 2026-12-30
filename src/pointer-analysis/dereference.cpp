@@ -976,13 +976,15 @@ static bool has_field_at(
   const type2tc &t,
   const BigInt &offs_bits,
   const type2tc &target,
-  const namespacet &ns);
+  const namespacet &ns,
+  bool any_pointer = false);
 
 static bool struct_has_field_at(
   const type2tc &t,
   const BigInt &offs_bits,
   const type2tc &target,
-  const namespacet &ns)
+  const namespacet &ns,
+  bool any_pointer)
 {
   const type2tc layout = struct_layout(t);
   const struct_type2t &st = to_struct_type(layout);
@@ -992,7 +994,7 @@ static bool struct_has_field_at(
     if (
       offs_bits >= m_offs &&
       offs_bits < m_offs + type_byte_size_bits(st.members[i], &ns) &&
-      has_field_at(st.members[i], offs_bits - m_offs, target, ns))
+      has_field_at(st.members[i], offs_bits - m_offs, target, ns, any_pointer))
       return true;
   }
   return false;
@@ -1014,16 +1016,22 @@ static bool union_has_field_at(
 
 // Whether an object of type t holds a field of exactly type target at
 // offs_bits, through any nesting of structs, unions and constant-size arrays.
+// With any_pointer, one pointer type matches another, except in a union, where
+// the read could go through a member that is not the pointer.
 static bool has_field_at(
   const type2tc &t,
   const BigInt &offs_bits,
   const type2tc &target,
-  const namespacet &ns)
+  const namespacet &ns,
+  bool any_pointer)
 {
-  if (offs_bits == 0 && base_type_eq(t, target, ns))
+  if (
+    offs_bits == 0 &&
+    (base_type_eq(t, target, ns) ||
+     (any_pointer && is_pointer_type(t) && is_pointer_type(target))))
     return true;
   if (has_struct_layout(t))
-    return struct_has_field_at(t, offs_bits, target, ns);
+    return struct_has_field_at(t, offs_bits, target, ns, any_pointer);
   if (is_union_type(t))
     return union_has_field_at(t, offs_bits, target, ns);
   if (!is_array_type(t) || !is_constant_int2t(to_array_type(t).array_size))
@@ -1031,7 +1039,7 @@ static bool has_field_at(
   const type2tc &sub = to_array_type(t).subtype;
   const BigInt sub_size = type_byte_size_bits(sub, &ns);
   return sub_size > 0 && offs_bits < type_byte_size_bits(t, &ns) &&
-         has_field_at(sub, offs_bits % sub_size, target, ns);
+         has_field_at(sub, offs_bits % sub_size, target, ns, any_pointer);
 }
 
 // The union member a read of type at offset goes through. A member with a
@@ -2254,8 +2262,9 @@ void dereferencet::construct_from_const_offset(
   if (theint.value == 0 && value->type->get_width() == type->get_width())
   {
     // Offset is zero, and we select the entire contents of the field. We may
-    // need to perform a cast though.
-    if (!base_type_eq(value->type, type, ns))
+    // need to perform a cast though. Not base_type_eq: it equates pointers to
+    // different structs of the same layout.
+    if (!dereference_type_compare(value, type))
       value = bitcast2tc(type, value);
     return;
   }
@@ -3202,7 +3211,7 @@ expr2tc dereferencet::construct_member_from_members(
   // field is read directly, which keeps a pointer's object.
   if (
     is_scalar_type(member_type) &&
-    !has_field_at(value->type, member_offs, member_type, ns) &&
+    !has_field_at(value->type, member_offs, member_type, ns, true) &&
     occupies_whole_bytes(member_offs, type_byte_size_bits(member_type)) &&
     !options.get_bool_option("int-encoding"))
     construct_from_bytes(field, gen_ulong(member_offs), member_type);
