@@ -101,10 +101,10 @@ exprt complex_handler::complex_div(
   // path (goto byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc x2, y2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc x2, y2;
   migrate_expr(x, x2);
   migrate_expr(y, y2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc xr = complex_part(x2, "real");
   const expr2tc xi = complex_part(x2, "imag");
   const expr2tc yr = complex_part(y2, "real");
@@ -167,7 +167,7 @@ exprt complex_handler::complex_log(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node,
   // so the back-migrated node matches the legacy ieee_* tree (goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc zr_2, zi_2;
   migrate_expr(zr, zr_2);
@@ -215,7 +215,7 @@ exprt complex_handler::complex_exp(
   // V.3: e^zr * cos(zi) and e^zr * sin(zi) built in IREP2, back-migrated for
   // the legacy make_complex consumer (default __ESBMC_rounding_mode; goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc er, ci, si;
   migrate_expr(exp_real, er);
@@ -663,9 +663,9 @@ exprt complex_handler::handle_unary_op(
   // migrate_expr attaches to a legacy ieee_sub node). Mirrors complex_mul.
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc operand2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc operand2;
   migrate_expr(operand, operand2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc real = complex_part(operand2, "real");
   const expr2tc imag = complex_part(operand2, "imag");
 

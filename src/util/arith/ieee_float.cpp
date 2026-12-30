@@ -1090,9 +1090,10 @@ void ieee_floatt::change_spec(const ieee_float_spect &dest_spec)
     _fraction.negate();
 
   spec = dest_spec;
-  if (_fraction == 0)
+  if (infinity_flag || _fraction == 0)
   {
-    // We have a zero. It stays a zero.
+    // Zeros, infinities and NaNs are the same in every format. An infinity may
+    // carry a stale finite fraction, which build() would round (#13881).
     // Don't call build to preserve sign.
   }
   else

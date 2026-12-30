@@ -1039,7 +1039,7 @@ void python_converter::track_unbound_global(
     bool_type());
   flag.lvalue = true;
   flag.static_lifetime = true;
-  flag.set_value(migrate_expr(false_exprt()));
+  flag.set_value(gen_false_expr());
   symbol_table_.add(flag);
   unbound_global_flags_.emplace(id, unbound_globalt{flag_id, type, bindings});
 }

@@ -31,7 +31,10 @@
 #include <util/lang/exception_specification.h>
 #include <util/lang/python_types.h>
 #include <util/arith/arith_tools.h>
+#include <cfloat>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace
@@ -130,6 +133,37 @@ void require_same_scalar_types()
   require_same_type(size_type2(), size_type());
   require_same_type(signed_size_type2(), signed_size_type());
   require_same_type(double_type2(), double_type());
+  require_same_type(index_type2(), index_type());
+}
+
+void require_same_constant(const expr2tc &native, const exprt &legacy)
+{
+  expr2tc migrated;
+  migrate_expr(legacy, migrated);
+  REQUIRE(native == migrated);
+  REQUIRE(full_eq(migrate_expr_back(native), migrate_expr_back(migrated)));
+}
+
+void require_same_integer_constants(const type2tc &type, const typet &legacy)
+{
+  require_same_constant(gen_zero(type), gen_zero(legacy));
+  // 195 is a byte of a UTF-8 character, which a signed char wraps; the last is
+  // a std::hash value above INT64_MAX.
+  for (const BigInt &value :
+       {BigInt(0), BigInt(1), BigInt(-1), BigInt(195), BigInt(UINT64_MAX)})
+    require_same_constant(
+      from_integer(value, type), from_integer(value, legacy));
+}
+
+void require_same_integer_constants()
+{
+  require_same_integer_constants(char_type2(), char_type());
+  require_same_integer_constants(int_type2(), int_type());
+  require_same_integer_constants(long_long_int_type2(), long_long_int_type());
+  require_same_integer_constants(size_type2(), size_type());
+  require_same_integer_constants(signed_size_type2(), signed_size_type());
+  require_same_integer_constants(index_type2(), index_type());
+  require_same_integer_constants(get_int64_type(), signedbv_typet(64));
 }
 } // namespace
 
@@ -154,6 +188,42 @@ TEST_CASE("the native C scalar types are the migrated legacy ones", "[migrate]")
   config.ansi_c.char_is_unsigned = true;
   config.ansi_c.use_fixed_for_float = true;
   require_same_scalar_types();
+}
+
+TEST_CASE("the native integer constants are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.char_is_unsigned = false;
+  require_same_integer_constants();
+
+  config.ansi_c.set_data_model(configt::ILP32);
+  config.ansi_c.char_is_unsigned = true;
+  require_same_integer_constants();
+}
+
+TEST_CASE("the native zeros and doubles are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.use_fixed_for_float = false;
+
+  const typet str =
+    array_typet(char_type(), from_integer(BigInt(0), size_type()));
+  for (const typet &type :
+       {bool_type(),
+        int_type(),
+        size_type(),
+        long_long_int_type(),
+        double_type(),
+        typet(pointer_typet(char_type())),
+        str})
+    require_same_constant(gen_zero(migrate_type(type)), gen_zero(type));
+
+  for (const double value : {0.0, -0.0, 0.1, -2.5, DBL_MAX, 5e-324, HUGE_VAL})
+    require_same_constant(
+      from_double(value, double_type2()), from_double(value, double_type()));
 }
 
 TEST_CASE("migrate type round-trips for composite kinds", "[migrate]")
