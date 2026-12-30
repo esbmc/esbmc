@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+^  assertion b.read\(d\) == 5$
+^VERIFICATION FAILED$

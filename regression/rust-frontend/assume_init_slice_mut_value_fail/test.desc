@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: unsafe \{ buf\[0\]\.assume_init\(\) \} == x$
+^VERIFICATION FAILED$
