@@ -139,7 +139,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
   // rounding mode implicit), so the back-migrated struct is byte-identical to
   // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
 
   auto to_double2 = [&](const exprt &v) -> expr2tc {
     expr2tc v2;

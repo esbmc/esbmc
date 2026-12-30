@@ -48,7 +48,7 @@ static exprt normalize_positive_slice_bound_expr(
   const exprt &logical_len)
 {
   const typet signed_t = signed_size_type();
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   const exprt bound_signed = build_typecast(bound, signed_t);
   const exprt len_signed = build_typecast(logical_len, signed_t);
 
@@ -73,7 +73,7 @@ static exprt
 normalize_reverse_slice_bound_expr(const exprt &bound, const exprt &logical_len)
 {
   const typet signed_t = signed_size_type();
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   expr2tc bound2, len2;
   migrate_expr(build_typecast(bound, signed_t), bound2);
   migrate_expr(build_typecast(logical_len, signed_t), len2);
@@ -97,7 +97,7 @@ static exprt build_reverse_slice_length(
   long long abs_step)
 {
   const typet signed_t = signed_size_type();
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   expr2tc start2, stop2;
   migrate_expr(build_typecast(start, signed_t), start2);
   migrate_expr(build_typecast(stop, signed_t), stop2);
@@ -117,7 +117,7 @@ static exprt
 build_nonnegative_slice_span(const exprt &lower, const exprt &upper)
 {
   const typet signed_t = signed_size_type();
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   const exprt lower_signed = build_typecast(lower, signed_t);
   const exprt upper_signed = build_typecast(upper, signed_t);
 
@@ -1333,7 +1333,7 @@ exprt python_list::resolve_fixed_axis_index(
   const typet signed_t = signed_size_type();
   exprt idx_signed = build_typecast(idx_expr, signed_t);
 
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   expr2tc idx2;
   migrate_expr(idx_signed, idx2);
   const expr2tc len2 = from_integer(axis_len, signed_t2);
@@ -2079,7 +2079,7 @@ python_list::symbolic_slice_params python_list::emit_symbolic_slice_params(
   const exprt &extent)
 {
   const typet ll_type = signedbv_typet(64);
-  const type2tc t = migrate_type(ll_type);
+  const type2tc t = get_int64_type();
   const locationt loc = converter_.get_location_from_decl(slice_node);
 
   auto lit = [&](long long v) -> expr2tc {
@@ -3478,7 +3478,7 @@ exprt python_list::normalize_and_scale_index(
   normalize_guard.location().property("skipped");
   converter_.add_instruction(normalize_guard);
 
-  const type2tc ll_type2 = migrate_type(ll_type);
+  const type2tc ll_type2 = get_int64_type();
   const expr2tc idx2 = symbol_expr2tc(idx_sym);
   expr2tc len2;
   migrate_expr(view_len, len2);
@@ -4094,7 +4094,7 @@ exprt python_list::handle_range_slice(
   // build_typecast, one_s via from_integer), so add2t/sub2t with an explicit
   // signed_t2 result is the exact round-trip of the legacy plus/minus whose
   // result type was overridden to signed_t.
-  const type2tc signed_t2 = migrate_type(signed_t);
+  const type2tc signed_t2 = signed_size_type2();
   auto signed_add = [&](const exprt &lhs, const exprt &rhs) -> exprt {
     expr2tc lhs2, rhs2;
     migrate_expr(lhs, lhs2);
@@ -6063,7 +6063,7 @@ exprt python_list::handle_index_access(
 
     // --- 4. OOB check: if (idx < 0 || idx >= (ll)len) raise IndexError ---
     // V.3: built in IREP2, back-migrated for the legacy code_ifthenelset.
-    const type2tc oob_llt = migrate_type(ll_type);
+    const type2tc oob_llt = get_int64_type();
     const expr2tc oob_idx = symbol_expr2tc(idx_sym);
     expr2tc oob_len;
     migrate_expr(build_typecast(build_symbol(len_sym), ll_type), oob_len);
