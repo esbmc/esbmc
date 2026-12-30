@@ -1424,46 +1424,28 @@ bool esbmc_parseoptionst::output_goto_program(
   return false;
 }
 
-// This performs the preprocessing of the input program
-// when the old C/C++ frontend (i.e., from "ansi-c/" or "cpp/") is used.
-void esbmc_parseoptionst::preprocessing()
+// Print the preprocessed input program. Returns true on an error.
+bool esbmc_parseoptionst::preprocessing()
 {
-  try
+  if (cmdline.args.size() != 1)
   {
-    if (cmdline.args.size() != 1)
-    {
-      log_error("Please provide one program to preprocess");
-      return;
-    }
-
-    std::string filename = cmdline.args[0];
-
-    // To test that the file exists,
-    std::ifstream infile(filename.c_str());
-    if (!infile)
-    {
-      log_error("failed to open input file");
-      return;
-    }
-#ifdef ENABLE_OLD_FRONTEND
-    std::ostringstream oss;
-    if (c_preprocess(filename, oss))
-      log_error("PREPROCESSING ERROR");
-    log_status("{}", oss.str());
-#endif
-  }
-  catch (const char *e)
-  {
-    log_error("{}", e);
+    log_error("Please provide one program to preprocess");
+    return true;
   }
 
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-  }
+  optionst options;
+  get_command_line_options(options);
 
-  catch (std::bad_alloc &)
+  const std::string &filename = cmdline.args[0];
+  config.language.lid = language_id_by_path(filename);
+  const std::unique_ptr<languaget> language(
+    config.language.lid == language_idt::NONE
+      ? nullptr
+      : new_language(config.language.lid));
+  if (!language)
   {
-    log_error("Out of memory");
+    log_error("failed to figure out type of file {}", filename);
+    return true;
   }
+  return language->preprocess(filename);
 }

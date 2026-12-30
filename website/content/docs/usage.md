@@ -222,6 +222,9 @@ runs [`--static-race-check`](/docs/theory/concurrency#concurrency-properties)
 with a 120-second limit and answers `TRUE` only on its `Static race check: no
 data race` line; any other outcome goes on to the run above
 ([#11328](https://github.com/esbmc/esbmc/pull/11328)).
+On an `unreach-call` task it runs
+[`--static-reachability-check`](/docs/theory/interval-analysis#static-reachability)
+first in the same way.
 
 ### Partial-order encoding options
 
@@ -1301,6 +1304,13 @@ int main(void)
 ```sh
 esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
 esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
+```
+
+`--preprocess` prints a C or C++ file as it looks after preprocessing, with
+these options applied, and stops. This shows what a macro or an `#if` became:
+
+```sh
+esbmc file.c -DBUF_SIZE=8 --preprocess
 ```
 
 ## Library models, string literals and nested functions

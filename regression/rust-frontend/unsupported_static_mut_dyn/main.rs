@@ -1,6 +1,7 @@
-static mut D: Option<&'static dyn Fn() -> u8> = None;
+static mut D: &'static dyn Fn() -> u8 = &|| 3;
+
 fn main() {
     unsafe {
-        assert!(D.is_none());
+        assert!(D() == 3);
     }
 }

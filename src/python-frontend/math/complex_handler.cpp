@@ -85,7 +85,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
 
   std::vector<expr2tc> members{re, im};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 exprt complex_handler::complex_div(
@@ -127,8 +127,8 @@ exprt complex_handler::complex_div(
   std::vector<expr2tc> members{
     ieee_div2tc(dt2, numer_real, denom, rm),
     ieee_div2tc(dt2, numer_imag, denom, rm)};
-  exprt normal_result = migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+  exprt normal_result =
+    migrate_expr_back(constant_struct2tc(get_complex_struct_type2(), members));
 
   // Runtime ZeroDivisionError guard — denom==0 iff yr==0 AND yi==0.
   exprt denom_is_zero =
@@ -622,7 +622,7 @@ exprt complex_handler::handle_binary_op(
     auto mk = [&](const expr2tc &re, const expr2tc &im) {
       std::vector<expr2tc> members{re, im};
       return migrate_expr_back(
-        constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+        constant_struct2tc(get_complex_struct_type2(), members));
     };
 
     if (op == "Add")
@@ -674,7 +674,7 @@ exprt complex_handler::handle_unary_op(
 
   std::vector<expr2tc> members{neg_real, neg_imag};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 // -----------------------------------------------------------------------

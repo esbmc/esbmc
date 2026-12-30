@@ -1,0 +1,6 @@
+regression/python/str_non_ascii_positions
+regression/python/str_non_ascii_positions_center_fail
+regression/python/str_non_ascii_positions_count_fail
+regression/python/str_non_ascii_positions_fail
+regression/python/str_non_ascii_positions_literal_fail
+regression/python/str_non_ascii_positions_range_fail

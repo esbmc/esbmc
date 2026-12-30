@@ -102,13 +102,18 @@ exprt build_symbol(const symbolt &sym)
   return result;
 }
 
+expr2tc build_typecast2(const exprt &from, const type2tc &t)
+{
+  expr2tc from2;
+  migrate_expr(from, from2);
+  return typecast2tc(t, from2);
+}
+
 exprt build_typecast(const exprt &from, const typet &t)
 {
   if (contains_dyn_array(t) || contains_dyn_array(from.type()))
     return typecast_exprt(from, t);
-  expr2tc from2;
-  migrate_expr(from, from2);
-  exprt result = migrate_expr_back(typecast2tc(migrate_type(t), from2));
+  exprt result = migrate_expr_back(build_typecast2(from, migrate_type(t)));
   // migrate_type carries #cpp_type (§10) but not every attribute; restore the
   // exact target type
   // so legacy typecast_exprt(from, t) is reproduced faithfully.
@@ -118,9 +123,7 @@ exprt build_typecast(const exprt &from, const typet &t)
 
 exprt build_plain_typecast(const exprt &from, const typet &t)
 {
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
+  return migrate_expr_back(build_typecast2(from, migrate_type(t)));
 }
 
 // address_of2t's sources here are lvalues (symbols/members/indices), so no
