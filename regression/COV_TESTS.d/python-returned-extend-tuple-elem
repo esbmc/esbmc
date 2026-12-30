@@ -1,2 +1,3 @@
 regression/python/list_extend_return_tuple
 regression/python/list_extend_return_tuple_fail
+regression/python/list_extend_return_unpack_fail
