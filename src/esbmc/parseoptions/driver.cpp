@@ -232,17 +232,6 @@ static bool parallel_solving_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
-/// generate_hash needs a state_hashing_level2t, which the --schedule execution
-/// state never installs (#10296).
-static bool schedule_conflicts(const cmdlinet &cmdline)
-{
-  if (!cmdline.isset("schedule") || !cmdline.isset("state-hashing"))
-    return false;
-
-  log_error("--schedule cannot be combined with --state-hashing");
-  return true;
-}
-
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
@@ -259,8 +248,7 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
     return false;
 
   for (const char *incompatible :
-       {"schedule",
-        "incremental-context-bound",
+       {"incremental-context-bound",
         "state-hashing",
         "termination",
         "ltl",
@@ -348,8 +336,8 @@ static bool rounds_conflicts(const cmdlinet &cmdline)
 
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
-         rounds_conflicts(cmdline) || spin_loop_reduction_conflicts(cmdline);
+  return partial_order_conflicts(cmdline) || rounds_conflicts(cmdline) ||
+         spin_loop_reduction_conflicts(cmdline);
 }
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a

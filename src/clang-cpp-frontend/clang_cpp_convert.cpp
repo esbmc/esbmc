@@ -983,6 +983,19 @@ static void mark_range_declaration(exprt &decl)
     decl.location().set("#extends_all_temporaries", true);
 }
 
+// The converter leaves the decay of a function or array to the adjuster. That
+// is too late for a temporary, whose type must already be the pointer's.
+static void
+decay_if_pointer(const namespacet &ns, const clang::QualType &t, exprt &expr)
+{
+  if (!t->isPointerType())
+    return;
+  if (expr.type().is_code())
+    expr = address_of_exprt(expr);
+  else if (expr.type().is_array())
+    gen_typecast(ns, expr, pointer_typet(expr.type().subtype()));
+}
+
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -1224,6 +1237,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       addr = address_of_exprt(tmp);
     else
     {
+      decay_if_pointer(ns, mtemp.getType(), tmp);
       side_effect_exprt temporary("temporary_object");
       temporary.type() = tmp.type();
       temporary.copy_to_operands(tmp);
@@ -1880,78 +1894,31 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   }
 
   case clang::Stmt::ArrayInitLoopExprClass:
-  {
-    const clang::ArrayInitLoopExpr &aile =
-      static_cast<const clang::ArrayInitLoopExpr &>(stmt);
-
-    exprt common;
-    if (get_expr(*aile.getCommonExpr(), common))
+    if (
+      get_array_init_loop(
+        static_cast<const clang::ArrayInitLoopExpr &>(stmt), new_expr))
       return true;
-
-    exprt init;
-    if (get_expr(*aile.getSubExpr(), init))
-      return true;
-
-    const llvm::APInt &Int = aile.getArraySize();
-    std::size_t size = Int.getSExtValue();
-    exprt inits("constant", common.type());
-
-    // A class-typed element copies through its copy constructor, so the
-    // sub-expression is a CXXConstructExpr rather than the indexed read a
-    // scalar element yields. Casting it to an index walked off the end of the
-    // expression and crashed the frontend (issue #6717). A trivial
-    // constructor copies the representation and nothing else, so the
-    // element-wise read below says the same thing.
-    if (!init.is_index())
-    {
-      const auto *ctor = llvm::dyn_cast<clang::CXXConstructExpr>(
-        aile.getSubExpr()->IgnoreImplicit());
-      if (!ctor || !ctor->getConstructor()->isTrivial())
-      {
-        log_error(
-          "ESBMC currently does not support an array copy whose element "
-          "constructor is non-trivial");
-        return true;
-      }
-
-      const typet &elem_t = common.type().subtype();
-      for (std::size_t i = 0; i < size; ++i)
-        inits.copy_to_operands(
-          index_exprt(common, from_integer(i, index_type()), elem_t));
-
-      new_expr = inits;
-      break;
-    }
-
-    index_exprt ind = to_index_expr(init);
-
-    // { ref->arr[0], ref->arr[1], ... ,ref->arr[i]}
-    for (std::size_t i = 0; i < size; ++i)
-    {
-      exprt new_index = constant_exprt(
-        integer2binary(i, bv_width(ind.index().type())),
-        integer2string(i),
-        ind.index().type());
-
-      ind.index() = new_index;
-      inits.copy_to_operands(ind);
-    }
-    new_expr = inits;
-
     break;
-  }
 
   case clang::Stmt::ArrayInitIndexExprClass:
   {
-    const clang::ArrayInitIndexExpr &aiie =
-      static_cast<const clang::ArrayInitIndexExpr &>(stmt);
-
     typet t;
-    if (get_type(aiie.getType(), t))
+    if (
+      get_type(
+        static_cast<const clang::ArrayInitIndexExpr &>(stmt).getType(), t))
       return true;
 
-    new_expr = gen_zero(t);
+    new_expr = from_integer(array_init_index, t);
+    break;
+  }
 
+  case clang::Stmt::OpaqueValueExprClass:
+  {
+    auto source = array_init_sources.find(&stmt);
+    if (source == array_init_sources.end())
+      return clang_c_convertert::get_expr(stmt, new_expr);
+
+    new_expr = source->second;
     break;
   }
 
@@ -3566,9 +3533,13 @@ void clang_cpp_convertert::name_param_and_continue(
    * not implicit — with an unnamed parameter, so their synthesised body read
    * from an unbound operand (github #4377). Matching CXXMethodDecl alone left
    * the same hole for a defaulted comparison declared as a friend, which is a
-   * plain FunctionDecl taking both operands as parameters (github #6578). */
+   * plain FunctionDecl taking both operands as parameters (github #6578).
+   * A function also destroys a class it takes by value, named or not. */
   const auto *fd = llvm::dyn_cast_or_null<clang::FunctionDecl>(dcxt);
-  if (!fd || !(fd->isImplicit() || fd->isDefaulted()))
+  if (
+    !fd ||
+    !(fd->isImplicit() || fd->isDefaulted() ||
+      pd.getType().isDestructedType() == clang::QualType::DK_cxx_destructor))
     return;
 
   get_decl_name(*fd, name, id);
@@ -4528,6 +4499,54 @@ bool clang_cpp_convertert::get_align_val(
     from_integer(
       ASTContext->getTypeAlignInChars(type).getQuantity(), size_type()),
     t);
+  return false;
+}
+
+bool clang_cpp_convertert::get_array_init_loop(
+  const clang::ArrayInitLoopExpr &loop,
+  exprt &new_expr)
+{
+  exprt common;
+  if (get_expr(*loop.getCommonExpr(), common))
+    return true;
+
+  // An array element is itself copied by a loop, whose source depends on the
+  // index of this one, so it must not be converted again inside that loop.
+  array_init_sources[loop.getCommonExpr()] = common;
+  const std::size_t outer_index = array_init_index;
+  const std::size_t size = loop.getArraySize().getZExtValue();
+  exprt inits("constant", common.type());
+
+  for (array_init_index = 0; array_init_index < size; ++array_init_index)
+  {
+    exprt element;
+    if (get_array_init_element(loop, common, element))
+      return true;
+    inits.move_to_operands(element);
+  }
+
+  array_init_index = outer_index;
+  array_init_sources.erase(loop.getCommonExpr());
+  new_expr = inits;
+  return false;
+}
+
+bool clang_cpp_convertert::get_array_init_element(
+  const clang::ArrayInitLoopExpr &loop,
+  const exprt &common,
+  exprt &new_expr)
+{
+  // A trivial constructor copies the representation and nothing else, so it
+  // reads the element, as for a scalar.
+  const auto *ctor = llvm::dyn_cast<clang::CXXConstructExpr>(
+    loop.getSubExpr()->IgnoreImplicit());
+  if (!ctor || !ctor->getConstructor()->isTrivial())
+    return get_expr(*loop.getSubExpr(), new_expr);
+
+  new_expr = index_exprt(
+    common,
+    from_integer(array_init_index, index_type()),
+    common.type().subtype());
   return false;
 }
 

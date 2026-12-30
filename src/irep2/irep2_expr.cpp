@@ -14,10 +14,8 @@
 #include <util/message/format.h>
 #include <util/irep/migrate.h>
 
-// Pretty names indexed by expr2t::expr_ids. Driven by expr_kinds.inc;
-// adding a new expression kind there automatically populates this
-// table and the static_assert below guards against the array drifting
-// out of sync with the enum (which is also generated from the .inc).
+// Pretty names indexed by expr2t::expr_ids, generated from expr_kinds.inc like
+// the enum itself. The static_assert catches the two drifting apart.
 static const char *expr_names[] = {
 #define IREP2_EXPR(kind, pretty) pretty,
 #include <irep2/expr_kinds.inc>
@@ -130,20 +128,13 @@ bool constant_bool2t::is_false() const
 
 std::string symbol2t::get_symbol_name() const
 {
-  // The fully-qualified SSA name is a pure function of the symbol's
-  // (thename, rlevel, l1, thread, node, l2) identity fields, which are
-  // immutable for a given node. symex requests the same symbol's name many
-  // times (~18x measured on test_locks_13), and each rebuild allocated
-  // several short-lived strings. Memoise via a thread-local side table keyed
-  // by that identity: the qualified name accounted for ~16% of runtime
-  // (mostly i2string + string concatenation), and caching removes the bulk
-  // of it.
+  // Memoise the qualified SSA name, a pure function of the symbol's identity
+  // fields. symex requests each name many times (~18x on test_locks_13), and
+  // building it took ~16% of runtime.
   //
-  // The cache lives outside the node because irep2's node-layout invariant
-  // (fields_cover_class) does not admit a non-identity member on the node.
-  // thread_local keeps it correct under the single-writer-per-thread
-  // contract without locking; values are interned irep_idt (4 bytes) so the
-  // table stays compact regardless of name length.
+  // The cache is a side table because a node may not hold a member that is
+  // neither in `fields` nor declared excluded (fields_cover_class).
+  // thread_local avoids locking.
   struct keyt
   {
     unsigned name_no, l1, thr, node, l2;
@@ -180,11 +171,8 @@ std::string symbol2t::get_symbol_name() const
   if (it != memo.end())
     return it->second.as_string();
 
-  // Build the qualified name into a single pre-sized buffer. The previous
-  // `as_string() + "?" + i2string(n) + ...` form allocated ~9 temporary
-  // strings per name (each i2string is an sprintf + heap string, and each
-  // operator+ reallocates the growing prefix). Appending decimal digits in
-  // place with std::to_chars keeps it to one allocation and no sprintf.
+  // Build the name in one pre-sized buffer: one allocation and no sprintf,
+  // against ~9 temporary strings per name with operator+ and i2string.
   auto append_uint = [](std::string &out, unsigned v) {
     char buf[10]; // unsigned <= 4294967295 -> at most 10 digits
     auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), v);
@@ -408,11 +396,8 @@ printf_kindt printf_kind_from_name(const irep_idt &name)
 }
 
 /********************** Switch-based v2 dispatchers ***************************/
-// Every expr kind exposes `fields`; every case uses the generic path.
-// `end_expr_id` is a sentinel never assigned to a live node; including it as
-// a switch case (with -Wswitch enabled) makes the compiler enforce per-kind
-// exhaustiveness via the X-macro — adding a new kind without wiring it into
-// expr_kinds.inc fails to compile here.
+// `end_expr_id` is a sentinel never used as a live id. Listing it as a case
+// lets -Wswitch check that the X-macro covers every expr kind.
 
 namespace
 {
@@ -550,26 +535,18 @@ expr2tc expr2t::clone() const
 namespace
 {
 // Compile-time trait: K supports type substitution iff
-//   * K::fields is non-empty AND
-//   * the first member pointer is a `(const) type2tc expr2t::*` (i.e. it
-//     refers to expr2t::type) AND
-//   * K is constructible from `(const type2tc &, rest...)` where rest...
-//     is the value types of the remaining fields.
+//   * the first entry of K::fields is `expr2t::type` AND
+//   * K is constructible from `(const type2tc &, rest...)` where rest... are
+//     the value types of the remaining fields.
 //
-// The first-field check rules out kinds that derive their type from
-// operands and list a different first field (constant_bool, relation
-// ops, ...). The constructor check rules out kinds whose `fields` tuple
-// starts with `&expr2t::type` for cmp/crc/hash purposes but whose
-// constructor synthesises the type from operands and rejects a leading
-// `type2tc` (e.g. and/or/xor/implies/isinstance/hasattr/isnone,
-// signbit/popcount). Treating those as
-// supported would silently fail to instantiate at the make_irep call
-// inside `rebuild_with_type_impl`; the trait pushes the failure to a
-// readable "kind unsupported" path instead.
+// The first check rules out kinds that derive their type from operands and
+// list a different first field (constant_bool, relation ops, ...). The second
+// rules out kinds that list `&expr2t::type` first but whose constructor
+// derives the type and rejects a leading `type2tc` (e.g. and/or/xor/implies/
+// isinstance/hasattr/isnone, signbit/popcount).
 //
-// Neither check sees address_of2t, whose constructor accepts a leading
-// `type2tc` and means the pointee by it; an explicit specialization of
-// rebuild_with_type below overrides the generic rebuild for that kind.
+// Neither check catches address_of2t, whose constructor takes the *pointee*
+// type first; rebuild_with_type is specialized for it below.
 template <class K, std::size_t... Is>
 constexpr bool ctor_takes_type_first(std::index_sequence<Is...>)
 {
@@ -601,10 +578,8 @@ constexpr bool supports_with_type_v = []() {
   }
 }();
 
-// rebuild_with_type<K> is only instantiated for kinds where
-// supports_with_type_v<K> holds. The dispatcher gates the call on that
-// trait; instantiating for an unsupported kind is a programmer error
-// that the static_assert below catches at compile time.
+// Only instantiated for kinds where supports_with_type_v<K> holds; the
+// static_assert reports any other use.
 template <class K, std::size_t... Is>
 expr2tc rebuild_with_type_impl(
   const K &k,
@@ -630,14 +605,13 @@ expr2tc rebuild_with_type(const K &k, const type2tc &new_type)
   return rebuild_with_type_impl(k, new_type, std::make_index_sequence<N - 1>{});
 }
 
-// address_of2t passes both gates but means the *pointee* type by the type2tc
-// its primary constructor takes, building the pointer itself; the generic
-// rebuild would wrap new_type a second time. ref_kind is forwarded, since a
-// reference destination's address-of has to keep the spelling or do_typecast
-// sees a type mismatch and adds a cast the irept copy does not.
-// pointer_type2t::carry_provenance is still re-defaulted to false, as it is at
-// every other address_of2t construction (migrate.cpp), and no with_type caller
-// derives a provenance-carrying type.
+// address_of2t's primary constructor takes the *pointee* type and builds the
+// pointer itself, so the generic rebuild would wrap new_type a second time.
+// ref_kind is forwarded: without it, do_typecast sees a type mismatch for a
+// reference destination and adds a cast the irept copy does not.
+// pointer_type2t::carry_provenance is reset to false, as at every other
+// address_of2t construction (migrate.cpp); no with_type caller derives a
+// provenance-carrying type.
 template <>
 expr2tc
 rebuild_with_type<address_of2t>(const address_of2t &k, const type2tc &new_type)
@@ -649,10 +623,9 @@ rebuild_with_type<address_of2t>(const address_of2t &k, const type2tc &new_type)
     to_pointer_type(new_type).ref_kind);
 }
 
-// sideeffect2t carries `constructor` outside `fields` (see irep2_expr.h), so
-// the generic rebuild would drop it and a constructor call would stop reading
-// as one in clang_cpp_maint::adjust_init. Forwarded here for the same reason
-// address_of2t forwards ref_kind.
+// `constructor` is outside `fields` (see irep2_expr.h), so the generic rebuild
+// would drop it and clang_cpp_maint::adjust_init would no longer recognise a
+// constructor call.
 template <>
 expr2tc
 rebuild_with_type<sideeffect2t>(const sideeffect2t &k, const type2tc &new_type)
@@ -668,10 +641,9 @@ rebuild_with_type<sideeffect2t>(const sideeffect2t &k, const type2tc &new_type)
     k.constructor);
 }
 
-// sideeffect_assign2t carries `member_init` outside `fields` for the same
-// reason (irep2_expr.h), and the generic rebuild would drop it -- turning a
-// member initialiser into an ordinary assignment, which is the distinction the
-// C++ pass reads to leave a reference binding alone.
+// `member_init` is outside `fields` too (see irep2_expr.h). Dropping it would
+// turn a member initialiser into an ordinary assignment, and the C++ pass
+// would no longer leave a reference binding alone.
 template <>
 expr2tc rebuild_with_type<sideeffect_assign2t>(
   const sideeffect_assign2t &k,
@@ -692,10 +664,7 @@ expr2tc rebuild_with_type<sideeffect_assign2t>(
 
 expr2tc expr2t::with_type(const type2tc &new_type) const
 {
-  // Dispatcher: instantiate rebuild_with_type<K> only for kinds that
-  // support it. Unsupported kinds go to a shared runtime error path; the
-  // static_assert inside rebuild_with_type then guards against accidentally
-  // instantiating it for an unsupported K from anywhere else.
+  // Unsupported kinds go to a shared runtime error path.
   switch (expr_id)
   {
 #define IREP2_EXPR(kind, _)                                                    \

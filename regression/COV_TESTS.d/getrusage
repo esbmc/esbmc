@@ -1,0 +1,2 @@
+regression/esbmc-unix/getrusage_limits
+regression/esbmc-unix/getrusage_limits_fail
