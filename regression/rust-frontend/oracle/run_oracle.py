@@ -104,6 +104,16 @@ KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
             "($($v:expr),+) => { ($(dbg!($v)),+,) }; } ")
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "write_copy_of_slice_pass": 5,
+    "write_copy_of_slice_types_pass": 5,
+    "write_copy_of_slice_vec_pass": 5,
+    "write_copy_of_slice_partial_fail": 5,
+    "write_slice_empty_pass": 5,
+    "write_clone_of_slice_pass": 5,
+    "write_clone_of_slice_impl_pass": 5,
+    "write_clone_of_slice_impl_fail": 5,
+    "write_clone_of_slice_panic_fail": 5,
+    "write_clone_of_slice_len_fail": 5,
     "assume_init_slice_symbolic_fail": 5,
     "assume_init_slice_symbolic_pass": 5,
     "assume_init_slice_drop_pass": 4,
