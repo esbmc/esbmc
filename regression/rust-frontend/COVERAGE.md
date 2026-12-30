@@ -7949,8 +7949,9 @@ and no shared code; the FFI's `zero` may now be a statement too.
   (`once_user_module_fail`), and its `union Data` was taken for `LazyLock`'s (`lazy_lock_user_union_fail`). Both compare the crate now.
 - GOTO (`once_lock_reentrant_fail`, `once::call`): `_3=..::Atomic::<u32>::load(state, _4)`, `IF _3 == 0 THEN GOTO 3`, `IF _3 == 1 THEN GOTO 1`,
   the store of 1, `GOTO 2`, `1: ASSERT 0` (`deadlock: Once initialized again by its own closure`), `2:` the call of the closure and the store of 0.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): full run in progress
-- The driver writes the same MIR as master `a5cc740dc`, or the same rejection, for the other fixtures (final run in progress).
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3528/3528, Z3 3508/3508; 20 are
+  pinned to Bitwuzla. Unit tests: 1025/1025.
+- The driver writes the same MIR as master `a5cc740dc`, or the same rejection, for the 3471 other fixtures.
 - Native oracle: 49/50 agree, and 20/21 of the `_fail` ones with Z3's counterexamples. `once_lock_uninit_fail` is undefined behaviour without a
   panic; Miri (nightly-2026-05-01) reports it at the same read. The 5 deadlocks (`*_reentrant_fail`, `*_wait_fail`) are not given to the oracle: natively they
   hang (`timeout 3` exits 124), as `mutex_relock_fail` does.
