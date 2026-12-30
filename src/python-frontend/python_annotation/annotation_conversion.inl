@@ -6552,13 +6552,6 @@ std::string python_annotation<Json>::infer_type_from_parameter_default(
   return "";
 }
 
-template <class Json>
-static bool is_none_constant(const Json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 /// The calls that type parameter @p index. A None passed to a None default is
 /// left out, as the converter tracks that None itself (#9286), unless every
 /// call passes it.
@@ -6574,13 +6567,13 @@ static std::vector<Json> calls_typing_param(
   const size_t first_default = args["args"].size() - args["defaults"].size();
   if (
     index < first_default ||
-    !is_none_constant(args["defaults"][index - first_default]))
+    !json_utils::is_none_literal(args["defaults"][index - first_default]))
     return calls;
   std::vector<Json> typing;
   for (const Json &call : calls)
     if (
       !call.contains("args") || index >= call["args"].size() ||
-      !is_none_constant(call["args"][index]))
+      !json_utils::is_none_literal(call["args"][index]))
       typing.push_back(call);
   return typing.empty() ? calls : typing;
 }

@@ -3226,9 +3226,7 @@ exprt python_converter::handle_tagged_scalar_binop(
       return folded;
     const auto &other =
       type_handler_.is_tagged_scalar_type(lhs.type()) ? right : left;
-    if (
-      other.value("_type", "") == "Constant" && other.contains("value") &&
-      other["value"].is_null())
+    if (is_none_literal(other))
       return migrate_expr_back(
         op == "IsNot" ? gen_true_expr() : gen_false_expr());
   }
