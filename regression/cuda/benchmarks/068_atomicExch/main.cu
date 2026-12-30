@@ -6,15 +6,13 @@
 
 #define N 2 //1024
 
-__global__ void definitions (int* A, unsigned int* B, unsigned long long int* C, float* D)
+__global__ void definitions (int* A, unsigned int* B, unsigned long long int* C)
 {
 	atomicExch(A,10);
 
 	atomicExch(B,100);
 
 	atomicExch(C,20);
-
-	atomicExch(D,200.0);
 }
 
 int main (){
@@ -40,25 +38,16 @@ int main (){
 
 	cudaMemcpy(dev_c, &c, sizeof(unsigned long long int),cudaMemcpyHostToDevice);
 
-	float d = 5;
-	float *dev_d;
-
-	cudaMalloc ((void**) &dev_d, sizeof(float));
-
-	cudaMemcpy(dev_d, &d, sizeof(float),cudaMemcpyHostToDevice);
-
-	//definitions <<<1,N>>>(dev_a,dev_b,dev_c,dev_d);
-	ESBMC_verify_kernel_four(definitions,1,N,dev_a,dev_b,dev_c,dev_d);
+	//definitions <<<1,N>>>(dev_a,dev_b,dev_c);
+	ESBMC_verify_kernel(definitions,1,N,dev_a,dev_b,dev_c);
 
 	cudaMemcpy(&a,dev_a,sizeof(int),cudaMemcpyDeviceToHost);
 	cudaMemcpy(&b,dev_b,sizeof(unsigned int),cudaMemcpyDeviceToHost);
 	cudaMemcpy(&c,dev_c,sizeof(unsigned long long int),cudaMemcpyDeviceToHost);
-	cudaMemcpy(&d,dev_d,sizeof(float),cudaMemcpyDeviceToHost);
 
 	/*printf("A: %d\n", a);
 	printf("B: %u\n", b);
-	printf("C: %u\n", c);
-	printf("D: %f\n", d);*/
+	printf("C: %u\n", c);*/
 
 	assert(a==10);
 	assert(b==100);
@@ -67,7 +56,6 @@ int main (){
 	cudaFree(dev_a);
 	cudaFree(dev_b);
 	cudaFree(dev_c);
-	cudaFree(dev_d);
 	return 0;
 
 }

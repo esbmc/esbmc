@@ -1094,8 +1094,9 @@ public:
    *
    * The list models apply one copy length to every element, so a width is only
    * usable when all of them agree. Scalars and tuples have one, both being
-   * stored inline; a pointer-stored element (a nested list, a dict) and mixed
-   * widths yield 0, which keeps the model on its symbolic o->size path.
+   * stored inline; a pointer-stored element (a nested list, a dict, an
+   * instance) and mixed widths yield 0, which keeps the model on its symbolic
+   * o->size path.
    * Distinct from build_shallow_copy_call, which reads only the last type-map
    * entry.
    */

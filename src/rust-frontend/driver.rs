@@ -2359,10 +2359,14 @@ fn model_instance<'tcx>(
 }
 // An intrinsic whose fallback body in core is plain Rust over the integer
 // types, which a backend may replace: `carrying_mul_add` (the body behind
-// `widening_mul` and `carrying_mul`).
+// `widening_mul` and `carrying_mul`) and `disjoint_bitor` (behind
+// `carrying_add` and `borrowing_sub`).
 fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
-        && tcx.item_name(def).as_str() == "carrying_mul_add"
+        && matches!(
+            tcx.item_name(def).as_str(),
+            "carrying_mul_add" | "disjoint_bitor"
+        )
         && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
 }
 // `core::hint::select_unpredictable`, whose body drops the unselected value
