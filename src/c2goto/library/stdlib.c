@@ -653,6 +653,31 @@ __ESBMC_HIDE:;
   return r;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+/* Splits the next `name=value` or `name` off a comma-separated list. */
+int getsubopt(char **list, char *const *names, char **value)
+{
+__ESBMC_HIDE:;
+  char *name = *list;
+  size_t length = strcspn(name, ",");
+  char *end = name + length;
+  *list = *end ? end + 1 : end;
+  *value = name;
+  if (!length)
+    return -1;
+  *end = 0;
+  length = strcspn(name, "=");
+  for (int i = 0; names[i]; i++)
+    if (!strncmp(names[i], name, length) && !names[i][length])
+    {
+      *value = name[length] ? name + length + 1 : NULL;
+      return i;
+    }
+  // An unknown option is returned whole.
+  return -1;
+}
+#endif
+
 static void __ESBMC_swap_elements(char *x, char *y, size_t size)
 {
 __ESBMC_HIDE:;
