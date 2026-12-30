@@ -635,7 +635,7 @@ exprt python_dict_handler::handle_dict_setdefault(
     if (
       const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
       is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+      to_pointer_type(sym_type).subtype == char_type2())
       value_arg = build_symbol(*value_info.elem_symbol);
     else
       value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
