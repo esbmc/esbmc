@@ -368,12 +368,11 @@ static void generate_symbol_deps(
   const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
-  std::pair<irep_idt, irep_idt> type;
-
-  if (irep.id() == "symbol")
+  if (irep.id() == "argument")
+    deps.emplace(name, irep.cmt_identifier());
+  else if (irep.id() == "symbol")
   {
-    type = std::pair<irep_idt, irep_idt>(name, irep.identifier());
-    deps.insert(type);
+    deps.emplace(name, irep.identifier());
 
     /* Cannot return here just yet
      * Symbol identifier may point to variable identifier
@@ -383,20 +382,12 @@ static void generate_symbol_deps(
 
   forall_irep (irep_it, irep.get_sub())
   {
-    if (irep_it->id() == "argument")
-    {
-      type = std::pair<irep_idt, irep_idt>(name, irep_it->cmt_identifier());
-      deps.insert(type);
-    }
-    else
-    {
-      /* Even if symbol & identifier found, further traversal might be needed
-       * for type identifier Continue traversing to find symbol dependencies The
-       * subcall will add the symbol identifier before traversing named and
-       * unnamed ireps so does not need to be done explicitly here
-       */
-      generate_symbol_deps(name, *irep_it, deps);
-    }
+    /* Even if symbol & identifier found, further traversal might be needed
+     * for type identifier Continue traversing to find symbol dependencies The
+     * subcall will add the symbol identifier before traversing named and
+     * unnamed ireps so does not need to be done explicitly here
+     */
+    generate_symbol_deps(name, *irep_it, deps);
   }
 
   /* The case where symbol identifier is reached but there are more nested type
@@ -410,20 +401,9 @@ static void generate_symbol_deps(
   forall_named_irep (irep_it, irep.get_named_sub())
   {
     if (irep_it->second.id() == "symbol")
-    {
-      type = std::pair<irep_idt, irep_idt>(name, irep_it->second.identifier());
-      deps.insert(type);
-    }
-    else if (irep_it->second.id() == "argument")
-    {
-      type =
-        std::pair<irep_idt, irep_idt>(name, irep_it->second.cmt_identifier());
-      deps.insert(type);
-    }
+      deps.emplace(name, irep_it->second.identifier());
     else
-    {
       generate_symbol_deps(name, irep_it->second, deps);
-    }
   }
 }
 

@@ -20,6 +20,21 @@ inline const typet &cached_double_type()
   return instance;
 }
 
+/// The type of a C model function: unnamed arguments, no ellipsis.
+inline type2tc
+function_type2(const type2tc &ret, const std::vector<type2tc> &args = {})
+{
+  const std::vector<irep_idt> names(args.size());
+  return code_type2tc(args, ret, names, /*ellipsis=*/false, names);
+}
+
+/// The type of a str of unknown length, an array of no characters, as
+/// get_typet("str", 0) gives it.
+inline type2tc untyped_str_type2()
+{
+  return array_type2tc(char_type2(), gen_zero(size_type2()), false);
+}
+
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {
@@ -37,18 +52,6 @@ inline const struct_typet &get_complex_struct_type()
 {
   static const struct_typet instance =
     to_struct_type(migrate_type_back(get_complex_struct_type2()));
-  return instance;
-}
-
-/// The IREP2 form of get_complex_struct_type().
-inline const type2tc &get_complex_struct_type2()
-{
-  static const std::vector<irep_idt> names{"real", "imag"};
-  static const type2tc instance = struct_type2tc(
-    std::vector<type2tc>{double_type2(), double_type2()},
-    names,
-    names,
-    "complex");
   return instance;
 }
 

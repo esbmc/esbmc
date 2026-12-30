@@ -1,0 +1,11 @@
+regression/python/github_13735_conditional_read_unsupported
+regression/python/github_13735_generator
+regression/python/github_13735_generator_fail
+regression/python/github_13735_loop_fail
+regression/python/github_13735_outer_reader_unsupported
+regression/python/github_13735_partial_read_unsupported
+regression/python/github_13735_reversed_store_unsupported
+regression/python/github_13735_source
+regression/python/github_13735_source_fail
+regression/python/github_13735_twice
+regression/python/github_13735_twice_fail
