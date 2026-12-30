@@ -25,26 +25,28 @@ namespace std
 {
 namespace __thread_detail
 {
-// A callable and its arguments, decay-copied ([thread.thread.constr]).
+// A callable and its arguments, decay-copied ([thread.thread.constr]). Each has
+// its own base, so that one with a deleted move constructor is copied when a
+// __call is moved, and the others are still moved.
 template <class _Slots, class F, class... Args>
 struct __call;
 
 template <int... _Is, class F, class... Args>
-struct __call<__bind_slots<_Is...>, F, Args...> : __bind_slot<_Is, Args>...
+struct __call<__bind_slots<_Is...>, F, Args...>
+  : __bind_slot<_Is, Args>..., __bind_slot<sizeof...(Args), F>
 {
-  F f;
-
   // The int keeps this constructor out of the copy of a __call.
   template <class G, class... As>
   explicit __call(int, G &&g, As &&...as)
-    : __bind_slot<_Is, Args>(std::forward<As>(as), 0)..., f(std::forward<G>(g))
+    : __bind_slot<_Is, Args>(std::forward<As>(as), 0)...,
+      __bind_slot<sizeof...(Args), F>(std::forward<G>(g), 0)
   {
   }
 
   void run()
   {
     std::invoke(
-      std::move(f),
+      std::move(static_cast<__bind_slot<sizeof...(Args), F> &>(*this).__v),
       std::move(static_cast<__bind_slot<_Is, Args> &>(*this).__v)...);
   }
 };
