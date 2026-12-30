@@ -5,6 +5,7 @@
 #include <goto-programs/exception_globals.h>
 #include <goto-programs/rw_set.h>
 #include <goto-programs/goto_convert_class.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
 #include <util/config/config.h>
@@ -722,6 +723,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // this saves the size of the destructor stack
   destructor_stackt old_stack = targets.destructor_stack;
+  const size_t before = dest.instructions.size();
 
   // Convert each expression
   for (auto const &it : code.operands())
@@ -749,6 +751,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // remove those destructors
   targets.destructor_stack = old_stack;
+  mark_longjmp_block(context, dest, before, ++block_count);
 }
 
 void goto_convertt::convert_controlled(const codet &code, goto_programt &dest)
@@ -2477,11 +2480,11 @@ void goto_convertt::remove_return_value_sideeffects(
   exprt &value,
   goto_programt &dest)
 {
-  // A temporary under `?:`, `&&` or `||` exists on one path only, so every
-  // entry is dropped; a conditional inside a temporary's initializer escapes
-  // has_conditional_sideeffect, so a class-type value that branches drops them
-  // too. Otherwise a class-type value drops the entries of its sources, the
-  // temporaries it is copied bitwise from (`return A(n);`, `return H{q};`).
+  // A class-type value drops the entries of its sources, the temporaries it is
+  // copied bitwise from (`return A(n);`, `return H{q};`), and every entry if it
+  // branches: value_sources misses the source of an elidable copy in an arm of
+  // `?:`. A conditional inside a temporary's initializer escapes
+  // has_conditional_sideeffect, so look for branches too.
   const typet &type = ns.follow(value.type());
   const bool is_class = type.id() == "struct" || type.id() == "union";
   const bool conditional = has_conditional_sideeffect(value);
@@ -2493,7 +2496,7 @@ void goto_convertt::remove_return_value_sideeffects(
     sideeffects.instructions.begin(),
     sideeffects.instructions.end(),
     [](const goto_programt::instructiont &i) { return i.is_goto(); });
-  if (conditional || (is_class && branches))
+  if (is_class && (conditional || branches))
     stack.resize(stack_size);
   else if (is_class)
   {
