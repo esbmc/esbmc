@@ -1189,7 +1189,7 @@ static bool is_plain_class(const std::string &name, const nlohmann::json &ast)
 
 /// Whether @p node stores to, or deletes, an attribute that changes how an
 /// instance prints, or calls setattr, which can do either.
-static bool rebinds_repr_attribute(const nlohmann::json &node)
+bool rebinds_repr_attribute(const nlohmann::json &node)
 {
   if (node.is_object())
   {
@@ -1369,6 +1369,7 @@ exprt function_call_expr::handle_repr_call()
     exprt object_repr = repr_of_object(object_value);
     if (object_repr.is_not_nil())
       return object_repr;
+    converter_.run_element_reprs(value_expr, arg);
     // Types without a repr model keep the general-call fallback: a clean
     // error, never a wrong fold.
     exprt repr = converter_.get_string_handler().build_repr(
@@ -1872,6 +1873,7 @@ exprt function_call_expr::build_constant_from_arg() const
       if (!dunder_result.is_nil())
         return dunder_result;
 
+      converter_.run_element_reprs(value_expr, arg);
       // Numeric / boolean variables: convert_to_string folds constants to a
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.

@@ -4520,7 +4520,12 @@ private:
     const std::string &op,
     exprt &operand,
     const locationt &loc);
+  symbolt *own_text_method(
+    const std::string &cls,
+    std::initializer_list<const char *> names);
   exprt str_dunder_call(const exprt &value, const locationt &loc);
+  const symbolt *exact_repr_method(const nlohmann::json &node);
+  void run_element_reprs(const exprt &list, const nlohmann::json &node);
   bool try_dispatch_dunder_setitem(
     const nlohmann::json &target,
     const nlohmann::json &ast_node,
