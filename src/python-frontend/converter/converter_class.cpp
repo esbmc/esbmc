@@ -57,8 +57,8 @@ exprt python_converter::make_enum_member_struct_expr(
     symbolt str_sym;
     str_sym.id = str_id;
     str_sym.name = "_name_" + name;
-    str_sym.set_type(migrate_type(str_val.type()));
     str_sym.set_value(migrate_expr(str_val));
+    str_sym.set_type(str_sym.get_value2()->type);
     str_sym.static_lifetime = true;
     str_sym.is_extern = false;
     str_sym.file_local = true;
@@ -73,8 +73,7 @@ exprt python_converter::make_enum_member_struct_expr(
   exprt str_expr = symbol_expr(*str_sym);
   expr2tc se2;
   migrate_expr(str_expr, se2);
-  expr2tc idx2 = index2tc(
-    migrate_type(str_expr.type().subtype()), se2, gen_zero(index_type2()));
+  expr2tc idx2 = index2tc(char_type2(), se2, gen_zero(index_type2()));
   exprt name_ptr = migrate_expr_back(address_of2tc(idx2->type, idx2));
   name_ptr.type() = gen_pointer_type(char_type());
 
@@ -1491,8 +1490,7 @@ typet python_converter::dict_get_optional_type(
     dict_handler_->get_dict_value_type_from_annotation(param->second);
   const type2tc held2 = migrate_type(held);
   if (
-    !is_signedbv_type(held2) && !is_floatbv_type(held2) &&
-    !is_bool_type(held2))
+    !is_signedbv_type(held2) && !is_floatbv_type(held2) && !is_bool_type(held2))
     return fallback;
   return type_handler_.build_optional_type(held);
 }

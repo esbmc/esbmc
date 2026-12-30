@@ -248,7 +248,8 @@ static nlohmann::json binding_scope(
 }
 
 /// The annotation that types the value `rhs` in the scope `func`: that of a
-/// variable bound once, or the return annotation of a module-level function.
+/// variable bound once, the return annotation of a module-level function, or
+/// `int` for a call to `len`.
 /// Null for any other value (#10432).
 static nlohmann::json stored_value_annotation(
   const nlohmann::json &ast,
@@ -275,9 +276,11 @@ static nlohmann::json stored_value_annotation(
   // stores is typed as its name annotates (#13413).
   static const std::set<std::string> builtins = {
     "bool", "complex", "float", "int", "str"};
-  return builtins.count(callee) && !json_utils::is_class(callee, ast)
-           ? rhs["func"]
-           : nlohmann::json();
+  if (json_utils::is_class(callee, ast))
+    return nlohmann::json();
+  if (callee == "len")
+    return {{"_type", "Name"}, {"id", "int"}};
+  return builtins.count(callee) ? rhs["func"] : nlohmann::json();
 }
 
 /// The scalar type the annotation `node` names: `int`, `float`, `bool`,

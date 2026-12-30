@@ -3,7 +3,7 @@
 Loaded in place of ``threading.py`` when ESBMC is invoked with
 ``--deadlock-check``. The Python frontend's ``parser.py`` performs the
 swap, mirroring the C preprocessor swap of ``pthread_mutex_lock`` to
-``pthread_mutex_lock_check`` in ``src/clang-c-frontend/c_preprocess.cpp``.
+``pthread_mutex_lock_check`` in ``src/clang-c-frontend/clang_c_language.cpp``.
 
 The acquire path mirrors ``pthread_mutex_lock_check`` in
 ``src/c2goto/library/pthread_lib.c``: read the lock field inside an

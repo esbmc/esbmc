@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 11 function .*
+^  assertion failed: to\[1\]\.b != 77 \|\| to\[2\]\.b != 3
+^VERIFICATION FAILED$

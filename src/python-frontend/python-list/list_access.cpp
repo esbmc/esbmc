@@ -1915,15 +1915,10 @@ const symbolt &python_list::get_str_slice_sym(bool by_codepoint)
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
     // char* __python_str_slice(const char*, long long, long long, long long)
-    code_typet slice_type;
-    typet char_ptr = gen_pointer_type(char_type());
-    typet ll_type = signedbv_typet(64);
-    slice_type.return_type() = char_ptr;
-    slice_type.arguments().push_back(code_typet::argumentt(char_ptr));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    new_symbol.set_type(migrate_type(slice_type));
+    const type2tc char_ptr = pointer_type2tc(char_type2());
+    const type2tc ll_type = get_int64_type();
+    new_symbol.set_type(
+      function_type2(char_ptr, {char_ptr, ll_type, ll_type, ll_type}));
     converter_.symbol_table().add(new_symbol);
     sym = converter_.symbol_table().find_symbol(id);
   }
@@ -4879,6 +4874,7 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   // caller-scope symbol, and give that symbol the inner element types
   // so deeper subscripts (Q[i][j]) still resolve int/float.
   exprt list_at_call = build_list_at_call(array, pos_expr, list_value_, true);
+  list_at_call = check_mixed_element(array, list_at_call, elem_type);
   exprt inner_ptr = extract_pyobject_value(list_at_call, elem_type);
 
   // As a store target the subscript must stay an lvalue into the
@@ -4907,6 +4903,10 @@ std::optional<exprt> python_list::resolve_nested_list_element(
     elem_types().assign(inner_sym.id.as_string(), annotated_inner);
   else
     elem_types().assign_from(elem_id, inner_sym.id.as_string());
+  // The inner list may be the one recorded for another index.
+  if (
+    array.is_symbol() && elem_types().is_mixed(array.identifier().as_string()))
+    elem_types().mark_mixed(inner_sym.id.as_string());
   return build_symbol(inner_sym);
 }
 
@@ -5108,6 +5108,49 @@ exprt python_list::check_noted_element(
   check_element_type(
     item,
     noted,
+    converter_.get_location_from_decl(list_value_),
+    *converter_.current_block);
+  return item;
+}
+
+bool python_list::is_mixed_read(
+  const std::string &list_id,
+  const typet &elem_type) const
+{
+  return elem_types().is_mixed(list_id) && !elem_type.is_empty() &&
+         !python_expr::is_void_pointer(elem_type) &&
+         !converter_.get_type_handler().is_tagged_scalar_type(elem_type);
+}
+
+bool python_list::isinstance_reads_stored_type(const typet &elem_type) const
+{
+  // A float or an aggregate gets an answer fixed by its inferred type.
+  const type2tc type = python_expr::scalar_probe_type(elem_type);
+  return converter_.scalar_isinstance_operand_ == &list_value_ &&
+         list_value_["_type"] == "Subscript" &&
+         (is_bv_type(type) || is_bool_type(type) ||
+          type_utils::is_string_type(elem_type));
+}
+
+exprt python_list::check_mixed_element(
+  const exprt &list,
+  const exprt &list_at_call,
+  const typet &elem_type,
+  bool numeric)
+{
+  if (
+    !list.is_symbol() ||
+    !is_mixed_read(list.identifier().as_string(), elem_type) ||
+    isinstance_reads_stored_type(elem_type) ||
+    !converter_.can_emit_runtime_guard())
+    return list_at_call;
+  if (!numeric)
+    return check_noted_element(list_at_call, elem_type);
+  const exprt item =
+    list_at_call.is_symbol() ? list_at_call : bind_list_element(list_at_call);
+  check_stored_type(
+    converter_.get_type_handler().tagged_scalar_is_number(
+      build_deref_member(item, "type_id", size_type())),
     converter_.get_location_from_decl(list_value_),
     *converter_.current_block);
   return item;
@@ -5922,6 +5965,8 @@ exprt python_list::handle_index_access(
     if (dispatch_numeric)
       list_at_call = bind_list_element(list_at_call);
     list_at_call = check_noted_element(list_at_call, noted);
+    list_at_call =
+      check_mixed_element(array, list_at_call, elem_type, dispatch_numeric);
 
     // Extract and dereference PyObject value. string_safe: a subscript read is
     // value-context (assigned to the target), so an any_type string element may
