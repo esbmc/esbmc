@@ -368,10 +368,9 @@ static void generate_symbol_deps(
   const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
-  static const irep_idt symbol_id("symbol"), argument_id("argument");
   std::pair<irep_idt, irep_idt> type;
 
-  if (irep.id() == symbol_id)
+  if (irep.is_symbol())
   {
     type = std::pair<irep_idt, irep_idt>(name, irep.identifier());
     deps.insert(type);
@@ -384,7 +383,7 @@ static void generate_symbol_deps(
 
   forall_irep (irep_it, irep.get_sub())
   {
-    if (irep_it->id() == argument_id)
+    if (irep_it->id() == exprt::argument)
     {
       type = std::pair<irep_idt, irep_idt>(name, irep_it->cmt_identifier());
       deps.insert(type);
@@ -410,12 +409,12 @@ static void generate_symbol_deps(
    */
   forall_named_irep (irep_it, irep.get_named_sub())
   {
-    if (irep_it->second.id() == symbol_id)
+    if (irep_it->second.is_symbol())
     {
       type = std::pair<irep_idt, irep_idt>(name, irep_it->second.identifier());
       deps.insert(type);
     }
-    else if (irep_it->second.id() == argument_id)
+    else if (irep_it->second.id() == exprt::argument)
     {
       type =
         std::pair<irep_idt, irep_idt>(name, irep_it->second.cmt_identifier());
