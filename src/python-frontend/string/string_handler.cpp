@@ -2431,12 +2431,8 @@ exprt string_handler::handle_string_membership(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet strchr_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      strchr_type.return_type() = char_ptr;
-      strchr_type.arguments().push_back(code_typet::argumentt(char_ptr));
-      strchr_type.arguments().push_back(code_typet::argumentt(int_type()));
-      new_symbol.set_type(migrate_type(strchr_type));
+      const type2tc char_ptr = pointer_type2tc(char_type2());
+      new_symbol.set_type(function_type2(char_ptr, {char_ptr, int_type2()}));
 
       symbol_table_.add(new_symbol);
       strchr_symbol = find_cached_c_function_symbol("c:@F@strchr");

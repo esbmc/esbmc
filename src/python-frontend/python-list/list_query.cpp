@@ -209,15 +209,11 @@ exprt python_list::compare_sets(
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
 
-    code_typet func_type;
-    func_type.return_type() = bool_type();
-    typet list_ptr = converter_.get_type_handler().get_list_type();
-    func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-    func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-    // The int, float and bool type ids.
-    func_type.arguments().insert(
-      func_type.arguments().end(), 3, code_typet::argumentt(size_type()));
-    new_symbol.set_type(migrate_type(func_type));
+    const type2tc list_ptr = converter_.get_type_handler().get_list_type2();
+    // The last three are the int, float and bool type ids.
+    new_symbol.set_type(function_type2(
+      get_bool_type(),
+      {list_ptr, list_ptr, size_type2(), size_type2(), size_type2()}));
 
     converter_.symbol_table().add(new_symbol);
     set_eq_func =
@@ -751,14 +747,9 @@ exprt python_list::compare(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet func_type;
-      func_type.return_type() = bool_type();
-      typet list_ptr = converter_.get_type_handler().get_list_type();
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(int_type()));
-      func_type.arguments().push_back(code_typet::argumentt(size_type()));
-      new_symbol.set_type(migrate_type(func_type));
+      const type2tc list_ptr = converter_.get_type_handler().get_list_type2();
+      new_symbol.set_type(function_type2(
+        get_bool_type(), {list_ptr, list_ptr, int_type2(), size_type2()}));
 
       converter_.symbol_table().add(new_symbol);
       list_lt_func_sym =
