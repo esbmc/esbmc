@@ -92,6 +92,10 @@ long long int strtoll(const char *__ESBMC_restrict str, char **__ESBMC_restrict 
 unsigned long int strtoul(const char *__ESBMC_restrict str, char **__ESBMC_restrict endptr, int base);
 unsigned long long int strtoull(const char *__ESBMC_restrict str, char **__ESBMC_restrict endptr, int base);
 
+#ifndef __APPLE__
+void *reallocarray(void *ptr, size_t nmemb, size_t size);
+#endif
+
 char * getenv(const char * name);
 
 #ifndef _WIN32
@@ -118,10 +122,18 @@ void quick_exit(int status);
 
 int rand(void);
 
+int rand_r(unsigned int *seedp);
+
 long random(void);
 
 void srandom(unsigned int seed);
 
 void srand(unsigned int s);
+
+#ifndef _WIN32
+/* POSIX.1-2008 */
+int mkstemp(char *name);
+char *mkdtemp(char *name);
+#endif
 
 __ESBMC_C_CPP_END

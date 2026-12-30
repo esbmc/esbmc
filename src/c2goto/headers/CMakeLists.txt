@@ -10,6 +10,7 @@ set(inputs
            string.h
            time.h
            wchar.h
+           wctype.h
            __esbmc/stddefs.h
            semaphore.h
 
