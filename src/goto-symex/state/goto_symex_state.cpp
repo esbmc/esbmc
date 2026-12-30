@@ -53,7 +53,6 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
   global_guard = state.global_guard;
   source = state.source;
   variable_instance_nums = state.variable_instance_nums;
-  loop_iterations = state.loop_iterations;
   spawn_site = state.spawn_site;
   function_unwind = state.function_unwind;
   use_value_set = state.use_value_set;
@@ -1957,6 +1956,14 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
     os << spaces << "Next instruction to be executed:" << "\n";
     source.pc->output_instruction(ns, "", os);
   }
+}
+
+BigInt goto_symex_statet::loop_unwinds(unsigned loop) const
+{
+  for (auto frame = call_stack.rbegin(); frame != call_stack.rend(); ++frame)
+    if (auto it = frame->unwinds.find(loop); it != frame->unwinds.end())
+      return it->second;
+  return 0;
 }
 
 std::string goto_symex_statet::instance_key() const

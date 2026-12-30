@@ -280,11 +280,13 @@ inline int __try_lock_from(int)
 template <class L, class... Ls>
 int __try_lock_from(int index, L &l, Ls &...ls)
 {
-  if (!l.try_lock())
+  // Unlocks L if a later lock is taken or throws.
+  std::unique_lock<L> held(l, std::try_to_lock);
+  if (!held.owns_lock())
     return index;
   int taken = std::__try_lock_from(index + 1, ls...);
-  if (taken != -1)
-    l.unlock();
+  if (taken == -1)
+    held.release();
   return taken;
 }
 
@@ -301,15 +303,26 @@ void __wait_until_free(int index, L &l, Ls &...ls)
   l.unlock();
 }
 
+// Ends the atomic section when try_lock() throws, too.
+struct __atomic_step
+{
+  __atomic_step()
+  {
+    __ESBMC_atomic_begin();
+  }
+  ~__atomic_step()
+  {
+    __ESBMC_atomic_end();
+  }
+};
+
 // [thread.lock.algorithm]. One step for the other threads: a lock that is taken
 // and released again could only make their try_lock fail, which it may anyway.
 template <class L1, class L2, class... Ls>
 int try_lock(L1 &l1, L2 &l2, Ls &...ls)
 {
-  __ESBMC_atomic_begin();
-  int taken = std::__try_lock_from(0, l1, l2, ls...);
-  __ESBMC_atomic_end();
-  return taken;
+  __atomic_step step;
+  return std::__try_lock_from(0, l1, l2, ls...);
 }
 
 // Holds no lock while it waits, so it takes no part in a deadlock. A second
@@ -369,17 +382,49 @@ public:
 template <class M1, class M2, class... Ms>
 class scoped_lock<M1, M2, Ms...>
 {
-  scoped_lock<M2, Ms...> __rest;
-  scoped_lock<M1> __first;
+  // Nested, so that a mutex may befriend scoped_lock ([class.friend]/2).
+  template <size_t I, class _Mp>
+  struct __held_lock
+  {
+    _Mp &__m;
+
+    explicit __held_lock(_Mp &m) : __m(m)
+    {
+    }
+    __held_lock(const __held_lock &) = delete;
+
+    ~__held_lock()
+    {
+      __m.unlock();
+    }
+  };
+
+  template <class Indices, class... Ls>
+  struct __held_locks;
+
+  // Bases are destroyed last to first, so they are listed in reverse to unlock
+  // the first mutex first.
+  template <size_t... Is, class... Ls>
+  struct __held_locks<index_sequence<Is...>, Ls...>
+    : __held_lock<
+        sizeof...(Is) - 1 - Is,
+        __type_pack_element<sizeof...(Is) - 1 - Is, Ls...>>...
+  {
+    explicit __held_locks(adopt_lock_t, Ls &...ls) : __held_lock<Is, Ls>(ls)...
+    {
+    }
+  };
+
+  __held_locks<index_sequence_for<M1, M2, Ms...>, M1, M2, Ms...> __locks;
 
 public:
+  // Locks before a member owns a mutex, so an exception unlocks none of them.
   explicit scoped_lock(M1 &m1, M2 &m2, Ms &...ms)
-    : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)
+    : __locks((std::lock(m1, m2, ms...), adopt_lock), m1, m2, ms...)
   {
-    std::lock(m1, m2, ms...);
   }
   explicit scoped_lock(adopt_lock_t, M1 &m1, M2 &m2, Ms &...ms)
-    : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)
+    : __locks(adopt_lock, m1, m2, ms...)
   {
   }
 };

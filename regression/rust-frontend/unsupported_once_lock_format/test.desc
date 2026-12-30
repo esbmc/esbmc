@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust use of panic metadata at .*once_lock\.rs.* called at .*main\.rs:5:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
