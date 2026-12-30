@@ -4602,11 +4602,10 @@ fn slice_iter_length<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'t
 // The `&str` constant a pointer was derived from, through the
 // temporaries of `str::as_ptr` and its casts.
 fn traced_str<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'tcx>) -> Option<String> {
+    let uses = count_uses(body);
     let mut op = op.clone();
-    while let Operand::Copy(p) | Operand::Move(p) = op {
-        if !p.projection.is_empty() {
-            return None;
-        }
+    while matches!(op, Operand::Copy(_) | Operand::Move(_)) {
+        let p = temporary(&uses, &op)?;
         op = match assigned(body, p)? {
             Rvalue::Use(next) | Rvalue::Cast(_, next, _) => next.clone(),
             Rvalue::RawPtr(_, q) | Rvalue::Ref(_, _, q)
@@ -4775,6 +4774,36 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
             .is_some_and(|callee| lowerable(tcx, callee.def))
     })
 }
+// The call of an inherent method of `fmt::Arguments` that makes the one in `p`. A function of
+// the crate can have the same name.
+fn arguments_call<'a, 'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    p: Place<'tcx>,
+) -> Option<CallSite<'a, 'tcx>> {
+    assigning_call(tcx, body, p).filter(|&(_, constructor, ..)| {
+        method_owner(tcx, constructor)
+            .is_some_and(|owner| tcx.is_lang_item(owner, LangItem::FormatArguments))
+    })
+}
+// The constant `text`, of type `&str` or `&[u8]`.
+fn text_constant<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    text: &str,
+    pointee: Ty<'tcx>,
+    span: rustc_span::Span,
+) -> Operand<'tcx> {
+    let value = ConstValue::Slice {
+        alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
+        meta: text.len() as u64,
+    };
+    let t = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, pointee);
+    Operand::Constant(Box::new(ConstOperand {
+        span,
+        user_ty: None,
+        const_: Const::Val(value, t),
+    }))
+}
 // The call whose steps append the `fmt::Arguments` in `arguments` to a `String`. If it is
 // `printed`, only those with an effect beside the output. None if the runtime does not
 // format one of them.
@@ -4784,7 +4813,7 @@ fn format_call<'tcx>(
     arguments: &Operand<'tcx>,
     printed: bool,
 ) -> Option<FormatCall<'tcx>> {
-    let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
+    let (_, constructor, _, operands) = arguments_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
             let mut call = FormatCall {
@@ -4945,15 +4974,7 @@ fn write_steps<'tcx>(
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
                 let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, u8s);
-                let value = ConstValue::Slice {
-                    alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
-                    meta: text.len() as u64,
-                };
-                let text = Operand::Constant(Box::new(ConstOperand {
-                    span: new.source_info.span,
-                    user_ty: None,
-                    const_: Const::Val(value, slice),
-                }));
+                let text = text_constant(tcx, text, u8s, new.source_info.span);
                 let text = new.assign(slice, Rvalue::Use(text));
                 let write = item(&["Output", "write"]);
                 new.call(write, [output.into()], vec![out, text], unit);
@@ -5402,7 +5423,7 @@ fn literal_arguments<'tcx>(
     if let Some(Rvalue::Aggregate(_, fields)) = assigned(body, place) {
         return Some((traced_str(tcx, body, fields.iter().next()?)?, None));
     }
-    let (block, constructor, _, operands) = assigning_call(tcx, body, place)?;
+    let (block, constructor, _, operands) = arguments_call(tcx, body, place)?;
     match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => Some((constant_str(tcx, text)?, Some(block))),
         _ => None,
@@ -5447,15 +5468,7 @@ fn expand_literals<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         }
         body.local_decls[arguments.local].ty = literal;
         let source_info = body.local_decls[arguments.local].source_info;
-        let value = ConstValue::Slice {
-            alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
-            meta: text.len() as u64,
-        };
-        let text = Operand::Constant(Box::new(ConstOperand {
-            span: source_info.span,
-            user_ty: None,
-            const_: Const::Val(value, Ty::new_imm_ref(tcx, erased, tcx.types.str_)),
-        }));
+        let text = text_constant(tcx, &text, tcx.types.str_, source_info.span);
         let value = Rvalue::Aggregate(
             Box::new(AggregateKind::Adt(
                 model,

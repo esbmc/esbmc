@@ -5,7 +5,7 @@ use std::rc::Rc;
 #[derive(Debug)]
 struct Shared {
     id: u8,
-    data: Rc<RefCell<Option<bool>>>,
+    data: Rc<RefCell<Option<u8>>>,
 }
 fn main() {
     let data = Rc::new(RefCell::new(None));
@@ -13,8 +13,8 @@ fn main() {
         id: 1,
         data: data.clone(),
     };
-    *data.borrow_mut() = Some(true);
-    assert!(format!("{shared:?}") == "Shared { id: 1, data: RefCell { value: Some(true) } }");
+    *data.borrow_mut() = Some(6);
+    assert!(format!("{shared:?}") == "Shared { id: 1, data: RefCell { value: Some(6) } }");
     let _unique = data.borrow_mut();
     assert!(format!("{shared:?}") == "Shared { id: 1, data: RefCell { value: <borrowed> } }");
 }

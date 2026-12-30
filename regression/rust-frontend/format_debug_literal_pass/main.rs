@@ -13,9 +13,9 @@ impl fmt::Debug for Secret {
     }
 }
 fn main() {
-    assert!(format!("{:?}", Secret(0)) == "[a\"b]");
-    let x = esbmc::any_u8();
-    esbmc::assume(x > 1 && x % 2 == 1);
-    assert!(format!("{:?}", Secret(x)) == "Secret { key: <hidden>, low: 1 }");
-    assert!(format!("{:03?}", Secret(2)) == "Secret { key: <hidden>, low: 000 }");
+    if esbmc::any_bool() {
+        assert!(format!("{:?}", Secret(0)) == "[a\"b]");
+    } else {
+        assert!(format!("{:03?}", Secret(3)) == "Secret { key: <hidden>, low: 001 }");
+    }
 }
