@@ -58,6 +58,7 @@ class PreprocessorStateMixin:
         self.listcomp_counter = 0
         self.comprehension_targets = set()
         self.outer_stored_names = set()
+        self.literals_changed_across_scopes = set()
         self.rebindable_names = None
         self.rebindable_attributes = set()
         self.functools_reduce_names = set()
@@ -121,6 +122,7 @@ class PreprocessorStateMixin:
         # is never resolved at its calls.
         self.fixed_receivers = {}
         self.once_bound_names = set()
+        self.once_bound_values = {}
         self.module_statements = {}
         self.unbound_checked_globals = set()
         # Name -> values stored by `name[key] = value` anywhere in the module.

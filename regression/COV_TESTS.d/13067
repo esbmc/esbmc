@@ -5,3 +5,5 @@ regression/esbmc-cpp/deque/github_13067_erase_middle_fail
 regression/esbmc-cpp/deque/github_13067_pop_front_fail
 regression/esbmc-cpp/deque/github_13067_pop_back_fail
 regression/esbmc-cpp/string/github_13067_erase_fail
+regression/esbmc-cpp/vector/github_13067_clear_fail
+regression/esbmc-cpp/vector/github_13067_clear_reuse_fail

@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+main.rs line 14 
+  assertion failed: item != -300
+^VERIFICATION FAILED$

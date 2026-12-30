@@ -25,6 +25,7 @@ from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
 from preprocessor.frozen_dataclasses import guard_frozen_fields
+from preprocessor.ragged_tuple_lists import build_ragged_tuple_lists
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
@@ -37,6 +38,7 @@ from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
+from preprocessor.one_shot_iterators import lower_one_shot_iterators
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
 from preprocessor.rebound_defs import rename_rebound_defs
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
@@ -613,8 +615,10 @@ class ModuleRewriteMixin:
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
+        lower_one_shot_iterators(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
+        build_ragged_tuple_lists(node)
         lower_counter_iterables(node)
         _drop_none_slice_bounds(node)
         lower_coroutines(node, self.module_name)
@@ -701,6 +705,7 @@ class ModuleRewriteMixin:
                 self.called_names.add(n.func.id)
         self.referenced_names = _referenced_names(node)
         self.outer_stored_names = self._outer_stored_names(node)
+        self.literals_changed_across_scopes = self._literals_changed_across_scopes(node)
         self.rebindable_names = self._rebindable_names(node)
         self.rebindable_attributes = self._rebindable_attributes(node)
         self._scan_fixed_receivers(node)
