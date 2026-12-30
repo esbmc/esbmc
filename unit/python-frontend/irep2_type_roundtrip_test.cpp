@@ -1502,3 +1502,39 @@ TEST_CASE(
 
   REQUIRE(migrate_type(char_type().subtype()) == get_empty_type());
 }
+
+TEST_CASE(
+  "build_typecast2 gives the cast that build_typecast migrates to",
+  "[python-frontend][irep2][typecast]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const std::vector<exprt> operands = {
+    from_integer(-1, int_type()),
+    symbol_exprt("i", long_long_int_type()),
+    symbol_exprt("n", size_type()),
+    symbol_exprt("b", bool_type()),
+    symbol_exprt("d", double_type())};
+  const std::vector<std::pair<typet, type2tc>> types = {
+    {signed_size_type(), signed_size_type2()},
+    {signedbv_typet(64), get_int64_type()},
+    {double_type(), double_type2()}};
+
+  for (const exprt &from : operands)
+    for (const auto &[legacy, native] : types)
+    {
+      expr2tc migrated;
+      migrate_expr(python_expr::build_typecast(from, legacy), migrated);
+      const expr2tc built = python_expr::build_typecast2(from, native);
+      REQUIRE(built == migrated);
+      REQUIRE(full_eq(migrate_expr_back(built), migrate_expr_back(migrated)));
+    }
+
+  migrate_namespace_lookup = saved;
+}
