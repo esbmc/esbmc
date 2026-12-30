@@ -36,6 +36,18 @@ inline const struct_typet &get_complex_struct_type()
   return instance;
 }
 
+/// The IREP2 form of get_complex_struct_type().
+inline const type2tc &get_complex_struct_type2()
+{
+  static const std::vector<irep_idt> names{"real", "imag"};
+  static const type2tc instance = struct_type2tc(
+    std::vector<type2tc>{double_type2(), double_type2()},
+    names,
+    names,
+    "complex");
+  return instance;
+}
+
 // complex64: two float32 components. Its readers go through complex_part, which
 // widens them, so the handlers over complex stay in double.
 inline const struct_typet &get_complex64_struct_type()
@@ -105,8 +117,7 @@ inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
   const type2tc wide = double_type2();
   if (is_complex64_struct(value->type))
-    return typecast2tc(
-      wide, member2tc(migrate_type(build_float_type(32)), value, component));
+    return typecast2tc(wide, member2tc(float_type2(), value, component));
   return member2tc(wide, value, component);
 }
 
@@ -149,7 +160,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
 
   std::vector<expr2tc> members{to_double2(real), to_double2(imag)};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 /// @p value, real or complex, stored as an element of the complex type @p type.
@@ -164,7 +175,7 @@ complex_as_element(const exprt &real, const exprt &imag, const typet &type)
     if (!is_complex64_struct(element))
       return part.type() == cached_double_type() ? value
                                                  : typecast2tc(dt, value);
-    return typecast2tc(migrate_type(build_float_type(32)), value);
+    return typecast2tc(float_type2(), value);
   };
   std::vector<expr2tc> members{component(real), component(imag)};
   return migrate_expr_back(constant_struct2tc(element, members));
