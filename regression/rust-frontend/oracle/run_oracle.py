@@ -860,8 +860,9 @@ class Fixture:
         flags += ["-Zprint-formatting"] if prints else []
         text = LOOP_INVARIANT.sub(
             r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
-        once = KANI_ONCE_UNWIND if ONCE.search(text) else None
-        unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else once)
+        unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else None)
+        if unwind is None and ONCE.search(text):
+            unwind = KANI_ONCE_UNWIND
         attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
