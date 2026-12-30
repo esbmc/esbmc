@@ -1,2 +1,3 @@
 regression/python/dict_user_module_int_key
 regression/python/dict_user_module_attr_int_key
+regression/python/dict_user_module_int_key_fail
