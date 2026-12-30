@@ -2,6 +2,8 @@
 #include <goto-symex/engine/goto_symex.h>
 #include <util/irep/std_expr.h>
 
+#include <algorithm>
+
 static const expr2tc *get_object(const expr2tc &expr)
 {
   if (is_symbol2t(expr))
@@ -236,6 +238,77 @@ void goto_symext::replace_dynamic_size(expr2tc &expr)
     default_replace_dynamic_allocation(expr);
 }
 
+static bool is_rust_tracked_object(const expr2tc &expr)
+{
+  return is_symbol2t(expr) &&
+         to_symbol2t(expr).thename == "c:@__ESBMC_rust_tracked_object";
+}
+
+/// Add to \p names the objects whose numbers the renamed \p expr may be.
+/// False if it does not spell them out. The value set does not serve here: it
+/// can lack the object of an address computed as an integer.
+bool goto_symext::collect_named_objects(
+  const expr2tc &expr,
+  std::unordered_set<std::string> &names) const
+{
+  if (is_pointer_object2t(expr))
+    return collect_named_objects(to_pointer_object2t(expr).ptr_obj, names);
+  if (is_if2t(expr))
+    return collect_named_objects(to_if2t(expr).true_value, names) &&
+           collect_named_objects(to_if2t(expr).false_value, names);
+  if (
+    is_pointer_type(expr) && is_typecast2t(expr) &&
+    is_pointer_type(to_typecast2t(expr).from))
+    return collect_named_objects(to_typecast2t(expr).from, names);
+  if (is_pointer_type(expr) && (is_add2t(expr) || is_sub2t(expr)))
+  {
+    const expr2tc &lhs = *expr->get_sub_expr(0);
+    return collect_named_objects(
+      is_pointer_type(lhs) ? lhs : *expr->get_sub_expr(1), names);
+  }
+  if (is_address_of2t(expr))
+  {
+    const expr2tc *object = get_object(to_address_of2t(expr).ptr_obj);
+    if (object)
+      names.insert(to_symbol2t(*object).get_symbol_name());
+    return object != nullptr;
+  }
+  // The null object, which no name denotes, or the value before.
+  return (is_constant_int2t(expr) && to_constant_int2t(expr).value.is_zero()) ||
+         is_rust_tracked_object(expr);
+}
+
+void goto_symext::record_rust_tracked_object(
+  const expr2tc &lhs,
+  const expr2tc &rhs)
+{
+  if (!is_rust_tracked_object(lhs))
+    return;
+  expr2tc value = rhs;
+  cur_state->rename(value);
+  rust_tracked_objects_known &=
+    collect_named_objects(value, rust_tracked_objects);
+}
+
+/// The Rust frontend checks every read against the one uninitialised byte it
+/// follows. Which one that is stays symbolic, so without this a read of an
+/// object that byte is never in would leave a claim to the solver (#14255).
+void goto_symext::replace_rust_tracked_object(expr2tc &expr)
+{
+  const equality2t &eq = to_equality2t(expr);
+  if (!rust_tracked_objects_known || !is_rust_tracked_object(eq.side_1))
+    return;
+  expr2tc object = eq.side_2;
+  cur_state->rename(object);
+  std::unordered_set<std::string> names;
+  if (
+    collect_named_objects(object, names) && !names.empty() &&
+    std::none_of(names.begin(), names.end(), [this](const std::string &name) {
+      return rust_tracked_objects.count(name) != 0;
+    }))
+    expr = gen_false_expr();
+}
+
 void goto_symext::replace_dynamic_allocation(expr2tc &expr)
 {
   if (is_nil_expr(expr))
@@ -250,6 +323,10 @@ void goto_symext::replace_dynamic_allocation(expr2tc &expr)
   else if (is_dynamic_size2t(expr))
   {
     replace_dynamic_size(expr);
+  }
+  else if (is_equality2t(expr))
+  {
+    replace_rust_tracked_object(expr);
   }
   else if (is_invalid_pointer2t(expr))
   {

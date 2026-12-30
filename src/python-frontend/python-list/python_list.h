@@ -1014,10 +1014,18 @@ public:
   /// Whether @p seq is a str, or a conditional with a str arm.
   static bool may_be_str(const exprt &seq);
 
-  /// reversed(@p value) for a str: a new list of its one-character strs, last
-  /// first. An arm of a conditional @p value that is a list is reversed as
-  /// one.
-  exprt build_reversed_str_call(const exprt &value);
+  /// list(@p value), or reversed(@p value) with @p reversed, for a str: a new
+  /// list of its one-character strs. An arm of a conditional @p value that is a
+  /// list is copied as one.
+  exprt build_char_list_call(const exprt &value, bool reversed = false);
+  exprt build_reversed_str_call(const exprt &value)
+  {
+    return build_char_list_call(value, true);
+  }
+
+  /// The list of the characters of @p value when it is a str that may not be
+  /// ASCII, whose elements would be bytes; otherwise @p value itself.
+  exprt split_non_ascii(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1499,6 +1507,10 @@ private:
     const nlohmann::json &slice_node,
     bool literal_zero_step);
 
+  exprt symbolic_step_list_slice(
+    const exprt &array,
+    const nlohmann::json &slice_node);
+  exprt record_slice_elem_types(const exprt &array, const exprt &sliced);
   exprt str_slice_step(
     const nlohmann::json &slice_node,
     long long step_val,

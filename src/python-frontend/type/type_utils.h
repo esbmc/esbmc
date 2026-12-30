@@ -6,6 +6,7 @@
 #include <util/expr/expr_util.h>
 #include <util/irep/type.h>
 #include <util/lang/python_types.h>
+#include <python-frontend/json_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
 
@@ -495,13 +496,9 @@ public:
       ann["op"].value("_type", "") != "BitOr" || !ann.contains("left") ||
       !ann.contains("right"))
       return "";
-    auto is_none = [](const nlohmann::json &n) {
-      return n.value("_type", "") == "Constant" && n.contains("value") &&
-             n["value"].is_null();
-    };
-    if (is_none(ann["right"]))
+    if (json_utils::is_none_literal(ann["right"]))
       return ann["left"].value("id", "");
-    if (is_none(ann["left"]))
+    if (json_utils::is_none_literal(ann["left"]))
       return ann["right"].value("id", "");
     return "";
   }

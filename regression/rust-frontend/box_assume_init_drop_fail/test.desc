@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: n\.get\(\) == 0$
+^VERIFICATION FAILED$
