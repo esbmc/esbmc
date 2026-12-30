@@ -1227,8 +1227,8 @@ struct rootst
 /// jump into the body assigns them whole before reading them, no loop nested
 /// in the body assigns them, and no path from an exit reads them before
 /// assigning them. None in a loop a conditional jump enters, which gets no
-/// havoc. Those hold what the body assigned them, provided a call writes no
-/// variable whose address is not taken.
+/// havoc. Read in the iteration, those hold what the body assigned them,
+/// provided a call writes no variable whose address is not taken.
 struct iterationt
 {
   unsigned head = 0;
