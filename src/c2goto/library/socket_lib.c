@@ -156,6 +156,13 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  return accept(sockfd, addr, addrlen);
+}
+
 /* Store a message of RECEIVED bytes, at least 1, in a buffer of LEN bytes. */
 static void __esbmc_receive(uint8_t *buf, size_t received, size_t len)
 {
@@ -314,6 +321,64 @@ __ESBMC_HIDE:;
   }
 
   __ESBMC_assume((size_t)result <= len);
+  return result;
+}
+
+/* ============================================================
+ *  sendmsg() / recvmsg()
+ *  Transfer the buffers of msg_iov in turn. A later one is used only when
+ *  those before it are full.
+ * ============================================================ */
+ssize_t sendmsg(int sockfd, const struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  size_t total = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+    total += message->msg_iov[i].iov_len;
+  ssize_t result = (ssize_t)__VERIFIER_nondet_int();
+  if (result < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  __ESBMC_assume((size_t)result <= total);
+  return result;
+}
+
+ssize_t recvmsg(int sockfd, struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int() < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  ssize_t result = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+  {
+    size_t len = message->msg_iov[i].iov_len;
+    size_t received = __VERIFIER_nondet_ulong();
+    __ESBMC_assume(received <= len);
+    if (received)
+      __esbmc_receive(message->msg_iov[i].iov_base, received, len);
+    result += received;
+    if (received < len)
+      break;
+  }
+  if (message->msg_name != (void *)0)
+  {
+    socklen_t max = message->msg_namelen;
+    if (max > sizeof(struct sockaddr))
+      max = sizeof(struct sockaddr);
+    for (socklen_t i = 0; i < max; i++)
+      ((uint8_t *)message->msg_name)[i] = __VERIFIER_nondet_uchar();
+    message->msg_namelen = max;
+  }
+  /* No control data arrives. */
+  message->msg_controllen = 0;
+  message->msg_flags = __VERIFIER_nondet_int();
   return result;
 }
 
