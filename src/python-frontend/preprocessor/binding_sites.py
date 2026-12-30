@@ -44,6 +44,15 @@ def classes_by_name(module):
     return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
 
 
+def abc_names(module):
+    """The names that `module` imports `abc.ABC` under at top level."""
+    return {
+        a.asname or a.name
+        for s in module.body if isinstance(s, ast.ImportFrom) and s.module == "abc" for a in s.names
+        if a.name == "ABC"
+    }
+
+
 def parent_map(tree):
     """The parent of each node under `tree`, by the node's id."""
     return {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
