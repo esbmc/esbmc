@@ -822,6 +822,77 @@ __ESBMC_HIDE:;
   return nondet_ulong() % ((unsigned)INT32_MAX + 1);
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+/* The family of drand48. As for rand, the sequence is not modelled: a call
+ * returns any value of its range, and any state follows another. */
+static void __ESBMC_next_state48(unsigned short state[3])
+{
+__ESBMC_HIDE:;
+  state[0] = nondet_ushort();
+  state[1] = nondet_ushort();
+  state[2] = nondet_ushort();
+}
+
+double drand48(void)
+{
+__ESBMC_HIDE:;
+  double value = nondet_double();
+  __ESBMC_assume(value >= 0.0 && value < 1.0);
+  return value;
+}
+
+double erand48(unsigned short state[3])
+{
+__ESBMC_HIDE:;
+  __ESBMC_next_state48(state);
+  return drand48();
+}
+
+long lrand48(void)
+{
+__ESBMC_HIDE:;
+  return nondet_uint() & INT32_MAX;
+}
+
+long nrand48(unsigned short state[3])
+{
+__ESBMC_HIDE:;
+  __ESBMC_next_state48(state);
+  return lrand48();
+}
+
+long mrand48(void)
+{
+__ESBMC_HIDE:;
+  return (int32_t)nondet_int();
+}
+
+long jrand48(unsigned short state[3])
+{
+__ESBMC_HIDE:;
+  __ESBMC_next_state48(state);
+  return mrand48();
+}
+
+void srand48(long seed)
+{
+__ESBMC_HIDE:;
+}
+
+unsigned short *seed48(unsigned short state[3])
+{
+__ESBMC_HIDE:;
+  static unsigned short previous[3];
+  __ESBMC_next_state48(previous);
+  return previous;
+}
+
+void lcong48(unsigned short parameters[7])
+{
+__ESBMC_HIDE:;
+}
+#endif
+
 #if 0
 void srand (unsigned int s)
 {

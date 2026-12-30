@@ -1,0 +1,2 @@
+regression/esbmc-unix/drand48_range
+regression/esbmc-unix/drand48_state_fail
