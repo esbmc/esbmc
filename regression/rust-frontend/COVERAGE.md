@@ -8166,3 +8166,34 @@ Named next by the last two increments. No irep2 extension, no FFI change, no C++
 - Limitations: those in the matrix row.
 - Next run: `make_contiguous` and `Vec::from` a `VecDeque`, or `{:?}` of `OnceLock` and `LazyLock`, which stops at the `format_args!` of
   `<uninit>`.
+
+## `{:?}` of cells and locks increment
+
+Named next by the last three increments for `OnceLock` and `LazyLock`; `RefCell`, `OnceCell` and `LazyCell` stopped at the same value. `make_contiguous`
+and `Vec::from` a `VecDeque` of boxes, also named, already lower since #14314 and have no fixture. No irep2 extension, no FFI change, no C++ change
+and no shared code.
+
+- Fixtures (new, 28): those in the matrix row. Removed: `unsupported_once_lock_format`, `unsupported_dbg_ref_cell`, now `dbg_ref_cell_*`, and
+  `unsupported_print_ref_cell`, whose cyclic value prints without end natively; `print_ref_cell_pass` cuts the cycle with a borrow.
+- GOTO (`format_debug_ref_cell_fail`, `<RefCell<u8> as Debug>::fmt`): `ASSIGN const#61={ .data=&(*const#60)[0], .len=5 }`, `FUNCTION_CALL:
+  _10=rust::esbmc::format::DebugStruct::field::<esbmc::format::Literal>(_11, const#61, _12)`; in `<Literal as Debug>::fmt`, `ASSIGN _3=self->0`,
+  `FUNCTION_CALL: _0=rust::esbmc::format::Formatter::write_str(f, _3)`.
+- A wrong success found in review, before merging: a function of the crate named `from_str` was taken for `Arguments::from_str`
+  (`unsupported_format_args_named`). `format_call` matched by name too; there the program was still rejected (`unsupported_format_named`).
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), 6 GB each: Bitwuzla 0.9.0 3702/3702, Z3 4.13.3 3682/3682; 20 are pinned to
+  Bitwuzla. Unit tests: 1026/1026. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `176cbd4a3`, or the same rejection, for the 3674 other fixtures.
+- Native oracle: 25/25 agree, and 11/11 of the `_fail` ones with Z3's counterexamples. The 3 rejected ones have no verdict.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, 100 s, 7.5 GB): 16/25 agree, `format_debug_ref_cell_pass` only with 13.5 GB, in 153 s. 7 ran out of
+  time (`dbg_ref_cell_*`, `format_debug_ref_cell_pretty_*`, `format_debug_literal_{lines_pass,lines_fail,options_pass}`) and 2 out of memory also with
+  13.5 GB (`format_debug_literal_pass`, `format_debug_ref_cell_nested_pass`), which Kani prints as FAILED with 0 failed checks.
+- Mutation (Bitwuzla): master's driver fails the 25 that have a verdict. Each of 6 mutants fails a fixture: the text padded, quoted or
+  not written, constructors matched by name, only the inlined or only the called `from_str` expanded.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for
+  all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only. The rejected ones by first diagnostic: transmute in the
+  crate 5, call 4, `unsafe` call 2, local type 2, `fn` pointer comparison 2, expression 2, constant 2, argument of an `extern` function 2, unsize
+  coercion 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. A text whose length depends on the path got no verdict from Z3 in 55 s. `Rc::new(Some(true))` fails
+  `the layout's size differs from the allocation's` when dropped, a false failure also on master: `Option<bool>` is larger here than in rustc.
+- Next run: that false failure, or the 5 harnesses that stop at a `transmute`.
