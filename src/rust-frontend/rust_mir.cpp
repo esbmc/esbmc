@@ -794,8 +794,8 @@ private:
     const expr2tc &len,
     const locationt &loc);
   void copy_loop(
-    const expr2tc &target,
-    const expr2tc &source,
+    expr2tc target,
+    expr2tc source,
     const expr2tc &count,
     const expr2tc &index,
     const std::string &label,
@@ -4980,8 +4980,8 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
 // overlapping copy is a memmove: backward when the destination lies above the
 // source in one object.
 void convertert::copy_loop(
-  const expr2tc &target,
-  const expr2tc &source,
+  expr2tc target,
+  expr2tc source,
   const expr2tc &count,
   const expr2tc &index,
   const std::string &label,
@@ -4992,20 +4992,20 @@ void convertert::copy_loop(
   // symex cannot read an object that holds one-bit bools through a pointer to a
   // struct around them (`MaybeUninit<bool>`): the value inside is copied.
   if (holds_bool(element))
+  {
     while (is_struct_type(element) &&
            to_struct_type(element).members.size() == 1)
       element = type2tc(to_struct_type(element).members.front());
-  const type2tc pointer = pointer_type2tc(element);
+    target = typecast2tc(pointer_type2tc(element), target);
+    source = typecast2tc(pointer_type2tc(element), source);
+  }
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
   // An element without bytes is not written: the target may be immutable.
   const bool empty_element = type_byte_size(element).is_zero();
   const auto copy_element = [&](const expr2tc &i) {
-    const auto at = [&](const expr2tc &base) {
-      return dereference2tc(
-        element, typecast2tc(pointer, add2tc(base->type, base, i)));
-    };
-    const expr2tc to = at(target);
-    const expr2tc from = at(source);
+    const expr2tc to = dereference2tc(element, add2tc(target->type, target, i));
+    const expr2tc from =
+      dereference2tc(element, add2tc(source->type, source, i));
     if (!empty_element)
     {
       store(to, from, loc);
