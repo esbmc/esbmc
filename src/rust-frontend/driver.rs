@@ -6917,7 +6917,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             "atomic_cxchg" | "atomic_cxchgweak" => {
                 let (old, ok) = (field(0), field(1));
                 let mut statements = vec![assign(Op::Use, old, target, unit)];
-                if name == "atomic_cxchg" || self.retry_loop().is_some() {
+                if name == "atomic_cxchg" || self.in_rwlock() {
                     statements.push(assign(Op::Eq, ok, old, value(0)?));
                 } else {
                     let (equal, spurious) =
@@ -10304,8 +10304,11 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
-                    ("core", "std::intrinsics::atomic_cxchgweak", [count, expected, new], Some(target))
-                        if ctx.retry_loop() == Some(RetryLoop::Arc) =>
+                    ("core", _, [count, expected, new], Some(target))
+                        if tcx
+                            .intrinsic(id)
+                            .is_some_and(|i| i.name.as_str() == "atomic_cxchgweak")
+                            && ctx.retry_loop() == Some(RetryLoop::Arc) =>
                     {
                         let (exchange, unchanged) =
                             ctx.exchange_count([count, expected, new], *destination)?;
