@@ -1,0 +1,6 @@
+regression/python/attribute_int_called
+regression/python/attribute_method_or_int
+regression/python/attribute_method_or_int_fail
+regression/python/github_14339
+regression/python/github_14339_call_fail
+regression/python/github_14339_fail
