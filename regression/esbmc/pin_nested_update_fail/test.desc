@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion b->value\.vals\[0\] == x$
+^VERIFICATION FAILED$
