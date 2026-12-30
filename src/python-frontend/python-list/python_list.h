@@ -909,9 +909,14 @@ public:
   bool
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
+  /// Whether storing a `new_type` value into an element of `list` replaces the
+  /// element because the list holds several types.
+  bool
+  store_replaces_mixed_element(const exprt &list, const typet &new_type) const;
+
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds or the type of the element is
-  /// only known at run time; nullopt otherwise.
+  /// reads, when store_replaces_element or store_replaces_mixed_element holds
+  /// or the type of the element is only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,
