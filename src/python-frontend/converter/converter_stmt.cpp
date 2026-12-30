@@ -9112,6 +9112,18 @@ static exprt indexed_char_to_string(
   return strings.char_to_string(rhs);
 }
 
+/// The variable that an assignment to @p sid binds: @p found, or the module's
+/// one, which `global s` makes `s = s.upper()` bind.
+static symbolt *bound_symbol(
+  contextt &symbols,
+  const symbol_id &sid,
+  symbolt *found,
+  bool is_global)
+{
+  return found || !is_global ? found
+                             : symbols.find_symbol(sid.global_to_string());
+}
+
 void python_converter::get_var_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9617,6 +9629,7 @@ void python_converter::get_var_assign(
       target, name, symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
+    lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);
 
     reject_copied_numpy_view_in_container(ast_node, {"Dict"});
 
