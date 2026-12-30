@@ -28,6 +28,7 @@ unsigned cbmc_irep_readert::read_word()
     return 0;
 
   unsigned shift_distance = 0;
+  // Keep shifted bits visible so over-wide varints are rejected, not truncated.
   uint64_t res = 0;
 
   while (!in.empty())
@@ -54,6 +55,8 @@ unsigned cbmc_irep_readert::read_word()
       return static_cast<unsigned>(res);
   }
 
+  // A continuation byte at end of input used to become 0xff through stream
+  // EOF handling, eventually reaching migration with an invalid empty IRep.
   log_error("CBMC goto-binary: truncated varint (end of input)");
   failed_ = true;
   return 0;
@@ -70,7 +73,7 @@ std::string cbmc_irep_readert::read_string()
     unsigned char c = in.get();
     if (c == 0)
       return result;
-    if (c == '\\')
+    if (c == '\\') // escaped character
     {
       if (in.empty())
         break;
@@ -153,7 +156,8 @@ void cbmc_irep_readert::read_irep(irept &irep)
   }
 }
 
-// A table count cannot exceed the bytes remaining in the mapped input.
+// Every table entry requires at least one byte, so a larger count is corrupt
+// and must be rejected before reserve() to avoid an oversized allocation.
 static bool
 implausible_count(const irep_inputt &in, unsigned count, const char *what)
 {
