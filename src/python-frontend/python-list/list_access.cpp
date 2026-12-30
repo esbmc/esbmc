@@ -1915,15 +1915,10 @@ const symbolt &python_list::get_str_slice_sym(bool by_codepoint)
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
     // char* __python_str_slice(const char*, long long, long long, long long)
-    code_typet slice_type;
-    typet char_ptr = gen_pointer_type(char_type());
-    typet ll_type = signedbv_typet(64);
-    slice_type.return_type() = char_ptr;
-    slice_type.arguments().push_back(code_typet::argumentt(char_ptr));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    slice_type.arguments().push_back(code_typet::argumentt(ll_type));
-    new_symbol.set_type(migrate_type(slice_type));
+    const type2tc char_ptr = pointer_type2tc(char_type2());
+    const type2tc ll_type = get_int64_type();
+    new_symbol.set_type(
+      function_type2(char_ptr, {char_ptr, ll_type, ll_type, ll_type}));
     converter_.symbol_table().add(new_symbol);
     sym = converter_.symbol_table().find_symbol(id);
   }
