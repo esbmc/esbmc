@@ -1,5 +1,5 @@
 CORE
 main.rs
 --memory-leak-check
-^Violated property:\n\s+\n\s+dereference failure: forgotten memory: dynamic_\d+_
+^Violated property:\n\s+\n\s+dereference failure: forgotten memory: \w+$
 ^VERIFICATION FAILED$

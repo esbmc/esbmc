@@ -1,6 +1,10 @@
 use std::borrow::Cow;
 
+fn shout(c: Cow<str>) -> bool {
+    format!("{c}!") == "ab!"
+}
+
 fn main() {
-    let c: Cow<str> = if esbmc::any_bool() { String::from("cd").into() } else { "ab".into() };
-    assert!(format!("{c}!") == "ab!");
+    let same = if esbmc::any_bool() { shout(String::from("cd").into()) } else { shout("ab".into()) };
+    assert!(same);
 }

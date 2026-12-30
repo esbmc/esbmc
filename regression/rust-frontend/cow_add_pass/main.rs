@@ -1,18 +1,24 @@
 // `+` and `+=` borrow the other text if the left one is empty, and own a copy otherwise.
 use std::borrow::Cow;
 
-fn main() {
-    let n = esbmc::any_u8();
-    let left = if n == 0 { "" } else { "ab" };
+fn check(left: &str, sum: &str, longer: &str) {
     let mut c = Cow::Borrowed(left);
     c += "";
     assert!(matches!(c, Cow::Borrowed(_)));
     c += "c";
-    assert_eq!(matches!(c, Cow::Borrowed(_)), n == 0);
-    assert!(c == if n == 0 { "c" } else { "abc" });
+    assert!(matches!(c, Cow::Borrowed(_)) == left.is_empty());
+    assert!(c == sum);
     let d = c + Cow::Owned(String::from("d"));
     assert!(matches!(d, Cow::Owned(_)));
-    assert!(d == if n == 0 { "cd" } else { "abcd" });
+    assert!(d == longer);
     let e = Cow::Borrowed("") + d;
-    assert!(e.len() == if n == 0 { 2 } else { 4 });
+    assert!(matches!(e, Cow::Owned(_)) && e == longer);
+}
+
+fn main() {
+    if esbmc::any_bool() {
+        check("", "c", "cd");
+    } else {
+        check("ab", "abc", "abcd");
+    }
 }

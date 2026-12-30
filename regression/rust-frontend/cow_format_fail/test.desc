@@ -2,6 +2,6 @@ CORE
 main.rs
 
 ^Violated property:$
-main.rs line 5 
-  assertion failed: format!\("\{c\}!"\) == "ab!"
+main.rs line 9 
+  assertion failed: same
 ^VERIFICATION FAILED$

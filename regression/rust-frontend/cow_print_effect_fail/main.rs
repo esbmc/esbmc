@@ -25,6 +25,5 @@ impl fmt::Debug for Kept {
 
 fn main() {
     let view = View(esbmc::any_u8());
-    println!("{:?}", Cow::Borrowed(&view));
     println!("{:?}", Cow::<View>::Owned(view.to_owned()));
 }

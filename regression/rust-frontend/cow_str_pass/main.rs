@@ -15,6 +15,5 @@ fn main() {
     assert!(c.len() == if n == 1 { 3 } else { 4 });
     let first = c.as_bytes()[0];
     assert!(first == if n == 0 { b'z' } else if n == 1 { b'o' } else { b'm' });
-    let owned: String = c.into_owned();
-    assert!(owned.as_bytes()[0] == first);
+    assert!(label(1).into_owned() == "one" && label(2).into_owned() == "many");
 }

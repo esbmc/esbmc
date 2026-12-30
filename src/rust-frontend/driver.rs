@@ -2348,8 +2348,12 @@ fn model_instance<'tcx>(
         "eq" | "ne" => equal,
         _ => None,
     };
-    if implements(tcx, key, &[equal, hash, observed])
-        || generic("V").is_some_and(|v| observed.is_some() && implements(tcx, v, &[observed]))
+    // `Cow` calls the `ToOwned` impl when cloned, and otherwise the `Borrow` impl of
+    // its owned type, which is the crate's only if the former is.
+    let to_owned = tcx.get_diagnostic_item(rustc_span::Symbol::intern("ToOwned"));
+    let observes = |v| observed.is_some() && implements(tcx, v, &[observed, to_owned]);
+    if implements(tcx, key, &[equal, hash, observed, to_owned])
+        || generic("V").is_some_and(observes)
         || !generic("Q").is_none_or(|q| borrows(key, q) == Some(true))
         || !generic("S").is_none_or(|s| models_hasher(tcx, s, &[key, generic("Q").unwrap_or(key)]))
     {

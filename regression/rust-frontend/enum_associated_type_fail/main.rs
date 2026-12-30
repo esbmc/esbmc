@@ -5,7 +5,7 @@ enum Next<I: Iterator> {
 
 fn main() {
     let x = esbmc::any_i16();
-    let mut values = [x, 1].into_iter();
+    let mut values = IntoIterator::into_iter([x, 1]);
     let next = match values.next() {
         Some(item) if item < 0 => Next::Item(item),
         _ => Next::Rest(values),

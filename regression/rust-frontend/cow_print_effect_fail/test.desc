@@ -3,5 +3,5 @@ main.rs
 
 ^Violated property:$
 main.rs line 21 
-  assertion failed: self\.0 \.0 != 3
+  assertion failed: self\.0\.0 != 3
 ^VERIFICATION FAILED$

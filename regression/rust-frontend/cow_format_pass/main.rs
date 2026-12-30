@@ -1,10 +1,15 @@
 use std::borrow::Cow;
 
-fn main() {
-    let owned = esbmc::any_bool();
-    let c: Cow<str> = if owned { String::from("cd").into() } else { "ab".into() };
-    let text = format!("{c}{c:?}{c:>3}");
-    assert!(text == if owned { "cd\"cd\" cd" } else { "ab\"ab\" ab" });
+fn check(c: Cow<str>, text: &str) {
+    assert!(format!("{c}{c:?}{c:>3}") == text);
     assert!(c.to_string() == c);
     println!("{c}");
+}
+
+fn main() {
+    if esbmc::any_bool() {
+        check(String::from("cd").into(), "cd\"cd\" cd");
+    } else {
+        check("ab".into(), "ab\"ab\" ab");
+    }
 }
