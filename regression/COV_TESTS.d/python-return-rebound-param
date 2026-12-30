@@ -2,3 +2,4 @@ regression/python/param_rebound_return_list
 regression/python/param_rebound_return_tuple
 regression/python/param_rebound_return_list_fail
 regression/python/param_rebound_return_tuple_fail
+regression/python/param_rebound_return_pair_fail
