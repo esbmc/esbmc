@@ -38,6 +38,7 @@ from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
+from preprocessor.one_shot_iterators import lower_one_shot_iterators
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
 from preprocessor.rebound_defs import rename_rebound_defs
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
@@ -614,6 +615,7 @@ class ModuleRewriteMixin:
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
+        lower_one_shot_iterators(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
         build_ragged_tuple_lists(node)

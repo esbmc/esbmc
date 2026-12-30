@@ -1307,6 +1307,7 @@ private:
     std::set<std::string> followed = {});
   typet param_list_dict_value_type(const std::string &list);
 
+  bool is_boolop_bound(const nlohmann::json &name);
   bool is_call_bound_dict(const nlohmann::json &name);
 
   symbolt create_return_temp_variable(
@@ -2529,6 +2530,9 @@ private:
     const std::string &dir_path);
 
   typet nullable_dict_pointee(const typet &t) const;
+  bool is_dict(const typet &t) const;
+  bool holds_dict(const symbolt *symbol) const;
+  bool is_optional_dict(const typet &t) const;
   bool keeps_pointer_type_on_none(const typet &t);
   void adopt_none_rhs(symbolt &lhs_symbol, exprt &lhs, exprt &rhs);
   void guard_none_container(
@@ -4370,6 +4374,7 @@ private:
   // =========================================================================
 
   static std::string op_to_rdunder(const std::string &op);
+  exprt optional_truthiness(const exprt &optional);
   /// Rewrite @p cond into its class's __bool__, or else __len__() != 0, when
   /// it has one.
   exprt apply_bool_dunder(exprt cond, const locationt &location);
@@ -5290,4 +5295,12 @@ private:
   void type_none_operands_as_list(exprt &logical_expr) const;
   bool is_list_value(const typet &type) const;
   exprt list_truthiness(const exprt &value, const locationt &location);
+  exprt dict_truthiness(const exprt &value, const locationt &location);
+  void take_dict_operand_truth(
+    exprt &logical_expr,
+    bool &contains_non_boolean,
+    const std::function<exprt(const exprt &)> &truthy,
+    const nlohmann::json &element);
+  exprt or_yielded_types(const exprt &logical_expr) const;
+  exprt value_held(const exprt &value, const nlohmann::json &element);
 };

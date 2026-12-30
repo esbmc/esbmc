@@ -217,9 +217,7 @@ void reads_and_assigns(
     add_reads(target);
 }
 
-/// The instructions that can follow \p from. A run may go on past a failed
-/// assertion (--multi-property, #7900).
-static std::vector<goto_programt::const_targett>
+std::vector<goto_programt::const_targett>
 successors_of(const goto_programt &program, goto_programt::const_targett from)
 {
   goto_programt::const_targetst successors;

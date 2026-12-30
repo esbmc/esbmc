@@ -925,6 +925,8 @@ void interval_domaint::output(std::ostream &out) const
 
 bool contains_float(const expr2tc &e)
 {
+  if (is_nil_expr(e))
+    return false;
   if (is_floatbv_type(e->type))
     return true;
 
@@ -992,7 +994,7 @@ void interval_domaint::transform(
   const namespacet &ns)
 {
   (void)ns;
-  left_call_cycle = false;
+  on_call_cycle = false;
 
   const goto_programt::instructiont &instruction = *from;
 
@@ -1071,8 +1073,15 @@ void interval_domaint::transform(
     break;
 
   case FUNCTION_CALL:
-    havoc_written_arguments(to_code_function_call2t(instruction.code), &ai);
+  {
+    const code_function_call2t &call =
+      to_code_function_call2t(instruction.code);
+    havoc_written_arguments(call, &ai);
+    on_call_cycle = to != std::next(from) &&
+                    ai.reentered_locals(
+                      ai.function_of(from), to_symbol2t(call.function).thename);
     break;
+  }
 
   case END_FUNCTION:
   case ATOMIC_BEGIN:
@@ -1094,7 +1103,7 @@ void interval_domaint::transform(
    * instruction is a function call!
    */
   if (from->is_end_function() && std::prev(to)->is_function_call())
-    apply_return(std::prev(to), ai, ns);
+    apply_return(std::prev(to), ai);
 
   if (to->is_function_call())
   {
@@ -1109,33 +1118,37 @@ void interval_domaint::transform(
   }
 }
 
-/// The edge from the callee's END_FUNCTION back to @p call. Only a direct
-/// call takes this edge (see ai_baset::do_function_call_rec), and the caller is
-/// the function holding @p call, which an inlined instruction's own `function`
-/// does not name (#9500).
+/// The edge from the callee's END_FUNCTION back to @p call. The caller is the
+/// function holding @p call, which an inlined instruction's own `function` does
+/// not name (#9500).
 void interval_domaint::apply_return(
   goto_programt::const_targett call,
-  const ai_baset &ai,
-  const namespacet &ns)
+  const ai_baset &ai)
 {
   const code_function_call2t &code = to_code_function_call2t(call->code);
   const irep_idt &caller = ai.function_of(call);
-  const irep_idt &callee = to_symbol2t(code.function).thename;
+  const irep_idt &callee = ai.callee_of(code);
 
   // The callee's exit state may hold a nested activation's values for the
   // caller's own locals.
   if (const std::vector<expr2tc> *locals = ai.reentered_locals(caller, callee))
   {
-    left_call_cycle = true;
+    on_call_cycle = true;
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
-    havoc_arguments(caller, ns);
   }
   else
     restore_unwritten(call, callee, ai);
 
   if (is_nil_expr(code.ret))
     return;
+
+  // The targets of a function pointer may return different types.
+  if (!is_symbol2t(code.function))
+  {
+    havoc_target(code.ret, &ai);
+    return;
+  }
 
   // c:callee:ret is not tracked across a self-recursive return.
   if (caller == callee)
@@ -1210,7 +1223,7 @@ bool interval_domaint::join_intervals(
   joined.join(*after);
   if (before != joined)
   {
-    if (widening_extrapolate && can_extrapolate)
+    if (can_extrapolate)
       joined = extrapolate_intervals(before, joined);
 
     dst = std::make_shared<Interval>(joined);
@@ -1351,19 +1364,32 @@ bool interval_domaint::join(
   // inside the body would throw away the bound the loop condition just gave.
   const bool closes_cycle =
     (from->is_goto() && to->location_number <= from->location_number) ||
-    (from->is_function_call() && std::next(from) != to) || b.left_call_cycle;
+    (from->is_function_call() && std::next(from) != to) || b.on_call_cycle;
 
-  // A recursive call also closes one where it returns. Most calls that return
-  // are not recursive, so they must not use up the limit of a loop head.
-  // Any other join is never widened.
+  // Any join not counted here is never widened.
   unsigned uncounted = 0;
-  unsigned &changes = closes_cycle              ? cycle_changes
-                      : from->is_end_function() ? return_changes
-                                                : uncounted;
-  const unsigned limit = closes_cycle ? fixpoint_limit : return_limit;
+  unsigned *changes = &uncounted;
+  unsigned limit = return_limit;
+  if (!widening_extrapolate)
+  {
+    // A loop is followed until its range settles, but each recursive call nests
+    // another fixpoint, which overflows the stack (#13779).
+    limit = recursion_limit;
+    if (b.on_call_cycle)
+      changes = &return_changes;
+  }
+  else if (closes_cycle)
+  {
+    changes = &cycle_changes;
+    limit = fixpoint_limit;
+  }
+  // A recursive call also closes a cycle where it returns. Most calls that
+  // return are not recursive, so they must not use up the limit of a loop head.
+  else if (from->is_end_function())
+    changes = &return_changes;
 
-  const bool result = join(*intervals, *b.intervals, changes >= limit);
-  changes += result;
+  const bool result = join(*intervals, *b.intervals, *changes >= limit);
+  *changes += result;
   return result;
 }
 

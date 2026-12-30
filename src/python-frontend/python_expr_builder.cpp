@@ -163,38 +163,54 @@ exprt build_dereference(const exprt &ptr, const typet &t)
   return result;
 }
 
-// member2t needs a struct/union/symbol source; fall back to the legacy node
-// otherwise (and for dyn-array result/base types).
-exprt build_member(const exprt &base, const irep_idt &name, const typet &t)
+// member2t needs a struct/union/symbol source.
+expr2tc build_member2(const exprt &base, const irep_idt &name, const typet &t)
 {
-  if (contains_dyn_array(t) || contains_dyn_array(base.type()))
-    return member_exprt(base, name, t);
   expr2tc base2;
   migrate_expr(base, base2);
   if (
     is_struct_type(base2->type) || is_union_type(base2->type) ||
     is_symbol_type(base2->type))
-  {
-    exprt result = migrate_expr_back(member2tc(migrate_type(t), base2, name));
-    // migrate_type carries #cpp_type (§10) but not every attribute; restore the
-    // exact member type.
-    result.type() = t;
-    return result;
-  }
-  return member_exprt(base, name, t);
+    return member2tc(migrate_type(t), base2, name);
+  return expr2tc();
+}
+
+// Fall back to the legacy node for another source, and for dyn-array
+// result/base types.
+exprt build_member(const exprt &base, const irep_idt &name, const typet &t)
+{
+  if (contains_dyn_array(t) || contains_dyn_array(base.type()))
+    return member_exprt(base, name, t);
+  const expr2tc member2 = build_member2(base, name, t);
+  if (is_nil_expr(member2))
+    return member_exprt(base, name, t);
+  exprt result = migrate_expr_back(member2);
+  // migrate_type carries #cpp_type (§10) but not every attribute; restore the
+  // exact member type.
+  result.type() = t;
+  return result;
 }
 
 // Build (*obj).field : field_type. `obj` is a pointer to a struct, so the
 // dereferenced struct is the resolved member source.
+expr2tc build_deref_member2(
+  const exprt &obj,
+  const irep_idt &field,
+  const type2tc &field_type)
+{
+  expr2tc obj2;
+  migrate_expr(obj, obj2);
+  expr2tc deref2 = dereference2tc(migrate_type(obj.type().subtype()), obj2);
+  return member2tc(field_type, deref2, field);
+}
+
 exprt build_deref_member(
   const exprt &obj,
   const irep_idt &field,
   const typet &field_type)
 {
-  expr2tc obj2;
-  migrate_expr(obj, obj2);
-  expr2tc deref2 = dereference2tc(migrate_type(obj.type().subtype()), obj2);
-  return migrate_expr_back(member2tc(migrate_type(field_type), deref2, field));
+  return migrate_expr_back(
+    build_deref_member2(obj, field, migrate_type(field_type)));
 }
 
 // index2t needs an array/vector/symbol source; fall back to the legacy node

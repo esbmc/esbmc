@@ -107,6 +107,8 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "arc_make_mut_weak_fail": 3,
+    "arc_make_mut_weak_pass": 3,
     "arc_weak_count_fail": 3,
     "arc_weak_dyn_fail": 3,
     "arc_weak_dyn_pass": 3,
@@ -193,6 +195,10 @@ KANI_UNWIND = {
     "str_to_ascii_case_fail": 5,
     "slice_to_ascii_case_pass": 4,
     "slice_to_ascii_case_fail": 4,
+    "align_offset_loop_pass": 18,
+    "align_offset_loop_fail": 18,
+    "align_to_loop_pass": 34,
+    "align_to_loop_fail": 34,
     "format_derived_precision_fail": 45,
     "format_derived_precision_pass": 45,
     "format_count_order_fail": 20,
