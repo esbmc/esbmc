@@ -3224,8 +3224,9 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         )
         || assume_init_owner(tcx, def).is_some()
 }
-// `Box::from` a value, the conversions between `Box<[T]>` or `Box<str>` and slices, `Vec`, `String`,
-// arrays and iterators, and `clone`, `default` and `into_iter` of a `Box<[T]>`.
+// `Box::from` a value, the conversions between `Box<[T]>` or `Box<str>` and slices,
+// `Vec`, `String`, arrays and iterators, and `clone`, `default` and `into_iter` of a
+// `Box<[T]>`.
 fn boxed_slice_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let of_boxed_slice = tcx.impl_of_assoc(def).is_some_and(|i| {
         tcx.type_of(i)
@@ -3409,24 +3410,28 @@ fn slice_element<'tcx>(tcx: TyCtxt<'tcx>, slice: Ty<'tcx>) -> Ty<'tcx> {
     }
 }
 // A slice, a `str`, single-field structs around one (`ManuallyDrop<[T]>`), or an
-// `RcInner` or `ArcInner` that ends in one. alloc casts a pointer to the first to one
-// to the last once it has allocated memory for it. Those are `repr(C)`: the slice
-// follows two counts, at 16 unless its elements have a larger alignment, which
-// `repr(align)` gives and the C++ side does not know.
+// `RcInner` or `ArcInner` of one. alloc casts a pointer to the first to one to the
+// last once it has allocated memory for it. Those are `repr(C)`: the slice follows
+// two counts, at 16 unless `repr(align)` gives its elements a larger alignment,
+// which the C++ side does not know.
 fn alloc_slice<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    let ty::Adt(def, _) = t.kind() else {
-        return t.is_slice() || t.is_str();
-    };
-    let Some(tail) = slice_newtype(tcx, t).or_else(|| slice_tail(tcx, t)) else {
+    if t.is_slice() || t.is_str() || slice_newtype(tcx, t).is_some() {
+        return true;
+    }
+    let (ty::Adt(def, _), Some(last)) = (t.kind(), last_field(tcx, t)) else {
         return false;
     };
     let counted = matches!(
         tcx.def_path_str(def.did()).as_str(),
         "std::rc::RcInner" | "alloc::sync::ArcInner"
     );
-    let element = ty::TypingEnv::fully_monomorphized().as_query_input(slice_element(tcx, tail));
-    counted && tcx.layout_of(element).is_ok_and(|e| e.align.abi.bytes() <= 16)
-        || wrapped(tcx, t, tail, false).is_some()
+    let env = ty::TypingEnv::fully_monomorphized();
+    counted
+        && (last.is_slice() || last.is_str() || slice_newtype(tcx, last).is_some())
+        && tcx
+            .layout_of(env.as_query_input(last))
+            .is_ok_and(|layout| layout.align.abi.bytes() <= 16)
+        || slice_tail(tcx, t).is_some_and(|tail| wrapped(tcx, t, tail, false).is_some())
 }
 // A raw pointer or `NonNull` to an `alloc_slice`.
 fn alloc_slice_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -4158,8 +4163,9 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in
 // `copy_from_slice`, `ptr::swap`, `VecDeque`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
-// `<[T]>::repeat`, the drop of a `Drain`, core's sorts and the slices that an `Rc`, `Arc` or `Box`
-// is made from are modelled for every sized element: a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
+// `<[T]>::repeat`, the drop of a `Drain`, core's sorts and the conversion of a slice or
+// `Vec` to an `Rc`, `Arc` or `Box` are modelled for every sized element: a loop if it is
+// not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
@@ -7801,9 +7807,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // the field's type.
             Rvalue::Cast(CastKind::Transmute, o, to)
                 if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                        || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
+                    || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
                         ty::Ref(_, pointee, _) if pointee.is_array()))
-                        && matches!(to.kind(), ty::Adt(def, args)
+                    && matches!(to.kind(), ty::Adt(def, args)
                         if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
                             && thin_pointer(self.tcx,
                                 Ty::new_ptr(self.tcx, args.type_at(0), ty::Mutability::Not))) =>
@@ -8047,10 +8053,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 } else {
                     Op::UnsizeTailStruct
                 };
-                if let Some(length) = length {
-                    s.rhs = FfiOperand::bits(Type::U64, length.into());
-                } else if !upcast {
-                    s.rhs = self.dyn_tag(object, concrete);
+                if !upcast && !target.is_slice() {
+                    s.rhs = match length {
+                        Some(length) => FfiOperand::bits(Type::U64, length.into()),
+                        None => self.dyn_tag(object, concrete),
+                    };
                 }
             }
             Rvalue::Cast(

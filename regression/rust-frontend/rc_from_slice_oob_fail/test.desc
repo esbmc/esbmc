@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-dereference failure
+dereference failure: array bounds violated: heap object
 ^VERIFICATION FAILED$
