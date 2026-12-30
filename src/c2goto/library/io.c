@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -779,6 +780,34 @@ __ESBMC_HIDE:;
   __ESBMC_assume(fd >= 0);
   return fd;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int fcntl(int fd, int command, ...)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd);
+    return -1;
+  }
+  va_list arguments;
+  va_start(arguments, command);
+  int result = nondet_int();
+  __ESBMC_assume(result >= 0);
+  if (command == F_GETLK)
+  {
+    struct flock any;
+    *va_arg(arguments, struct flock *) = any;
+  }
+  else if (command == F_DUPFD || command == F_DUPFD_CLOEXEC)
+    // The lowest descriptor not in use from the given one on.
+    __ESBMC_assume(result >= va_arg(arguments, int) && result != fd);
+  else if (command == F_SETFD || command == F_SETFL)
+    result = 0;
+  va_end(arguments);
+  return result;
+}
+#endif
 
 int remove(const char *pathname)
 {
