@@ -6,6 +6,7 @@
 #include <cassert>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -126,6 +127,16 @@ public:
 
   size_t
   size(const std::string &id, type_slot slot = type_slot::elements) const;
+
+  /// Whether @p id has held elements that do not read alike, such as an int
+  /// and a list. A change that the conversion cannot follow (a pop on one path,
+  /// in a loop or in a callee) may have moved them, so its entries are a guess
+  /// that a read has to check.
+  bool is_mixed(const std::string &id) const;
+  void mark_mixed(const std::string &id);
+
+  /// assign_from() for a rebinding of @p to that not every path runs.
+  void assign_on_one_path(const std::string &from, const std::string &to);
 
   /// The recorded entries, or nullptr when nothing is recorded.
   const entries *
@@ -250,11 +261,20 @@ private:
     bool active;
   };
 
+  /// Whether an element of either entry can be read as the other's type.
+  bool read_alike(const entry &l, const entry &r) const;
+
+  /// Marks @p id as mixed when @p added and its first entry do not read alike.
+  void note_mix(const std::string &id, const entry &added, type_slot slot);
+
   /// Makes @p id's entries real; returns whether they were its placeholder.
   bool settle_placeholder(const std::string &id, type_slot slot);
 
   /// The `elements` instances given a placeholder.
   std::unordered_map<std::string, placeholder> placeholders_;
+
+  /// The `elements` instances of is_mixed().
+  std::unordered_set<std::string> mixed_;
 
   /// Keyed by "<list id>:<line>:<column>" — one syntactic pop() site.
   std::unordered_map<std::string, typet> pop_memo_;
