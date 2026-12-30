@@ -8105,7 +8105,7 @@ extension, no FFI change and no shared code.
   `make_mut` not modelled 4, the metadata of a thin reference 8, `transmute` to thin pointers only 11. Without the check of a null `fn` pointer 1
   fails. The assertion for a slice of a zero-sized `T`, which the FFI forbids, changes no verdict.
 - Coverage: the 2 C++ lines added run in `box_new_zeroed_fn_fail`, which fails without them; gcov was not run. The driver's is unmeasured. The Kani suite was not run again.
-- Limitations: those in the matrix row. `new_zeroed_slice` of a symbolic length unwinds without end, as `vec![0; n]` does (since fixed, see the entry on zeroed allocations).
+- Limitations: those in the matrix row. `new_zeroed_slice` of a symbolic length unwinds without end, as `vec![0; n]` does (since fixed, see "Zeroed allocations of any length increment").
 
 ## `VecDeque` of elements that are not integers increment
 
