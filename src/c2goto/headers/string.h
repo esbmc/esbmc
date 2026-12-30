@@ -32,5 +32,16 @@ int memcmp(const void *s1, const void *s2, size_t n);
 void *memchr(const void *buf, int ch, size_t n);
 size_t strxfrm (char *__ESBMC_restrict dst, const char *__ESBMC_restrict src, size_t n);
 int strcoll (const char *s1, const char *s2);
+char *stpncpy(char *__ESBMC_restrict dst, const char *__ESBMC_restrict src, size_t n);
+
+/* glibc declares these for _GNU_SOURCE only, so that another program can
+ * define a function of the same name. */
+#if defined(_GNU_SOURCE) || defined(__APPLE__)
+void *mempcpy(void *__ESBMC_restrict dst, const void *__ESBMC_restrict src, size_t n);
+char *strchrnul(const char *s, int c);
+void *memrchr(const void *s, int c, size_t n);
+char *strcasestr(const char *haystack, const char *needle);
+void *memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen);
+#endif
 
 __ESBMC_C_CPP_END

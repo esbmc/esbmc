@@ -2,11 +2,15 @@
 #include <stdlib.h>
 #include <ctype.h>
 
+int strncasecmp(const char *s1, const char *s2, size_t n);
+
 #undef strcpy
 #undef stpcpy
 #undef strlcpy
 #undef memccpy
 #undef strncpy
+#undef stpncpy
+#undef mempcpy
 #undef strcat
 #undef strncat
 #undef strlen
@@ -262,6 +266,59 @@ __ESBMC_HIDE:;
       return count;
 
   return count;
+}
+
+char *stpncpy(char *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = strnlen(src, n);
+  strncpy(dst, src, n);
+  return dst + len;
+}
+
+void *mempcpy(void *dst, const void *src, size_t n)
+{
+__ESBMC_HIDE:;
+  return (char *)memcpy(dst, src, n) + n;
+}
+
+char *strchrnul(const char *s, int c)
+{
+__ESBMC_HIDE:;
+  while (*s && *s != (char)c)
+    s++;
+  return (char *)s;
+}
+
+void *memrchr(const void *s, int c, size_t n)
+{
+__ESBMC_HIDE:;
+  const unsigned char *p = s;
+  while (n != 0)
+    if (p[--n] == (unsigned char)c)
+      return (void *)(p + n);
+  return NULL;
+}
+
+char *strcasestr(const char *haystack, const char *needle)
+{
+__ESBMC_HIDE:;
+  size_t n = strlen(needle);
+  do
+    if (strncasecmp(haystack, needle, n) == 0)
+      return (char *)haystack;
+  while (*haystack++);
+  return NULL;
+}
+
+void *memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen)
+{
+__ESBMC_HIDE:;
+  const char *p = haystack;
+  for (; nlen <= hlen; p++, hlen--)
+    if (memcmp(p, needle, nlen) == 0)
+      return (void *)p;
+  return NULL;
 }
 
 char *strpbrk(const char *s, const char *accept)
