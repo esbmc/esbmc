@@ -531,18 +531,16 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   if (!item_type_id)
     return std::nullopt;
   const typet &list_type = type_handler_.get_list_type();
-  const exprt list_id = from_integer(
+  const expr2tc list_id2 = from_integer(
     std::hash<std::string>{}(type_handler_.type_to_string(list_type)),
-    size_type());
+    size_type2());
   // A value pushed with no type of its own, such as a `void *` one, carries
   // the id of every pointer that is not a str or a list.
-  const exprt untyped_id =
-    from_integer(std::hash<std::string>{}(""), size_type());
+  const expr2tc untyped2 =
+    from_integer(std::hash<std::string>{}(""), size_type2());
   const expr2tc type_id2 = symbol_expr2tc(*item_type_id);
   if (converter_.can_emit_runtime_guard())
   {
-    expr2tc untyped2;
-    migrate_expr(untyped_id, untyped2);
     const exprt typed = migrate_expr_back(notequal2tc(type_id2, untyped2));
     code_assertt refusal(typed);
     refusal.location() = converter_.get_location_from_decl(call_);
@@ -553,8 +551,7 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   const exprt list = typecast_exprt(obj, list_type);
   const exprt is_tuple =
     python_list(converter_, call_).build_is_tuple_call(list);
-  expr2tc list_id2, list2, tuple2;
-  migrate_expr(list_id, list_id2);
+  expr2tc list2, tuple2;
   migrate_expr(list, list2);
   migrate_expr(is_tuple, tuple2);
   return migrate_expr_back(and2tc(
@@ -581,6 +578,11 @@ std::optional<exprt> function_call_expr::list_isinstance(
                                  obj.type().subtype().id() == "empty";
   if (!list_typed)
   {
+    // A number is never a tuple, whose type has no value to compare with.
+    if (type_name == "tuple")
+      return type_handler_.is_numeric_scalar_type(obj.type())
+               ? std::optional<exprt>(false_exprt())
+               : std::nullopt;
     if (type_name != "list")
       return std::nullopt;
     if (std::optional<exprt> item = isinstance_list_item(obj))
@@ -667,6 +669,11 @@ exprt function_call_expr::isinstance_without_type_name(
   const exprt &obj_expr,
   const std::vector<nlohmann::json> &types) const
 {
+  const nlohmann::json &classinfo = call_["args"][1];
+  if (classinfo["_type"] == "Constant" && !classinfo["value"].is_null())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError",
+      "isinstance() arg 2 must be a type, a tuple of types, or a union");
   if (is_class_object_operand(obj_arg, obj_expr))
     return gen_boolean(admits_class_object(types));
 
@@ -848,6 +855,27 @@ void function_call_expr::plant_untyped_isinstance_refusal(
   converter_.current_block->copy_to_operands(refusal, code_assumet(traced));
 }
 
+exprt function_call_expr::isinstance_operand(
+  const nlohmann::json &arg,
+  const std::vector<nlohmann::json> &types) const
+{
+  const nlohmann::json *const saved = converter_.scalar_isinstance_operand_;
+  converter_.scalar_isinstance_operand_ =
+    std::all_of(
+      types.begin(),
+      types.end(),
+      [](const nlohmann::json &type) {
+        const std::string name = type.value("id", "");
+        return name == "int" || name == "float" || name == "bool" ||
+               name == "str";
+      })
+      ? &arg
+      : nullptr;
+  const exprt operand = converter_.get_expr(arg);
+  converter_.scalar_isinstance_operand_ = saved;
+  return operand;
+}
+
 exprt function_call_expr::handle_isinstance() const
 {
   const auto &args = call_["args"];
@@ -856,11 +884,11 @@ exprt function_call_expr::handle_isinstance() const
   if (args.size() != 2)
     throw std::runtime_error("isinstance() expects 2 arguments");
 
-  exprt obj_expr = converter_.get_expr(args[0]);
-  const exprt binding = bind_isinstance_call(obj_expr);
-  const auto &obj_arg = args[0];
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
+  exprt obj_expr = isinstance_operand(args[0], types);
+  const exprt binding = bind_isinstance_call(obj_expr);
+  const auto &obj_arg = args[0];
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
   refuse_int_check_with_sklearn(
     "isinstance",
@@ -1636,6 +1664,11 @@ exprt function_call_expr::handle_str_of_type_call() const
     converter_.type_compared_operands_ = {&call_["args"][0], nullptr};
   exprt cls = converter_.get_expr(call_["args"][0]);
   converter_.type_compared_operands_ = saved_compared;
+  // str() of a variable's class is not modelled, nor is it of a caught
+  // exception's, which is chosen at run time.
+  if (converter_.get_exception_handler().is_caught_class(cls))
+    return converter_.get_string_handler().build_nondet_string_fallback(
+      converter_.get_location_from_decl(call_));
   if (type_handler::is_class_value_type(cls.type()))
     throw std::runtime_error(
       "Unsupported: str() of a class that is only known at run time");
@@ -1660,6 +1693,10 @@ exprt function_call_expr::handle_type_call() const
   refuse_on_path_dependent_number(args[0], "type");
   refuse_int_check_with_sklearn(
     "type", is_signedbv_type(python_expr::scalar_probe_type(arg_expr.type())));
+  const exprt caught =
+    converter_.get_exception_handler().caught_class(arg_expr);
+  if (caught.is_not_nil())
+    return caught;
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
@@ -1867,8 +1904,10 @@ static bool defines_method(const nlohmann::json &cls, const std::string &name)
 
 /// `cls` and the classes it inherits, explicitly or implicitly, nearest
 /// first. For single inheritance this is the method resolution order.
-static std::vector<std::string>
-class_ancestors(const std::string &cls, const nlohmann::json &ast)
+static std::vector<std::string> class_ancestors(
+  const std::string &cls,
+  const nlohmann::json &ast,
+  const namespacet &ns)
 {
   std::vector<std::string> ancestors;
   std::vector<std::string> work{cls};
@@ -1894,6 +1933,10 @@ class_ancestors(const std::string &cls, const nlohmann::json &ast)
           work.push_back(key);
       }
     }
+    // A builtin exception is a class of a model, not of the program
+    else if (const symbolt *tag = ns.lookup("tag-" + c))
+      forall_irep (it, tag->get_type().find("bases").get_sub())
+        work.push_back(it->id_string().substr(4));
   }
   return ancestors;
 }
@@ -1989,7 +2032,8 @@ exprt function_call_expr::handle_issubclass() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "issubclass() arg 2 must be a class or tuple of classes");
 
-  const std::vector<std::string> ancestors = class_ancestors(cls, ast);
+  const std::vector<std::string> ancestors =
+    class_ancestors(cls, ast, converter_.ns);
   for (const std::string &t : targets)
     if (is_subclass(ancestors, t, ast))
       return true_exprt();
@@ -2695,12 +2739,10 @@ exprt function_call_expr::handle_complex() const
 
             symbolt true_sym;
             true_sym.set_value(migrate_expr(sym_val.operands()[1]));
-            true_sym.set_type(migrate_type(true_sym.get_value().type()));
             auto true_text = extract_string_from_symbol(&true_sym);
 
             symbolt false_sym;
             false_sym.set_value(migrate_expr(sym_val.operands()[2]));
-            false_sym.set_type(migrate_type(false_sym.get_value().type()));
             auto false_text = extract_string_from_symbol(&false_sym);
 
             auto parse_complex_text =
@@ -2740,16 +2782,12 @@ exprt function_call_expr::handle_complex() const
               // V.3: build the per-part conditional selects in IREP2 (both
               // branches are double constants, so the if2t types agree).
               const type2tc dbl2 = double_type2();
-              expr2tc cond2, tr2, fr2, ti2, fi2;
+              expr2tc cond2;
               migrate_expr(cond, cond2);
-              migrate_expr(
-                from_double(true_complex->first, double_type()), tr2);
-              migrate_expr(
-                from_double(false_complex->first, double_type()), fr2);
-              migrate_expr(
-                from_double(true_complex->second, double_type()), ti2);
-              migrate_expr(
-                from_double(false_complex->second, double_type()), fi2);
+              const expr2tc tr2 = from_double(true_complex->first, dbl2);
+              const expr2tc fr2 = from_double(false_complex->first, dbl2);
+              const expr2tc ti2 = from_double(true_complex->second, dbl2);
+              const expr2tc fi2 = from_double(false_complex->second, dbl2);
               exprt real_part = migrate_expr_back(if2tc(dbl2, cond2, tr2, fr2));
               exprt imag_part = migrate_expr_back(if2tc(dbl2, cond2, ti2, fi2));
               return make_complex(real_part, imag_part);
@@ -3410,13 +3448,12 @@ void function_call_expr::refuse_int_lambda_min_max(
 
   // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
-                   python_expr::scalar_probe_type(exprs[0].type())));
-  migrate_expr(build_typecast(exprs[0], result_type), best2);
+  expr2tc best2 = build_typecast2(exprs[0], rt2);
+  expr2tc returns_float2 = constant_bool2tc(
+    is_floatbv_type(python_expr::scalar_probe_type(exprs[0].type())));
   for (size_t i = 1; i < exprs.size(); ++i)
   {
-    expr2tc e2;
-    migrate_expr(build_typecast(exprs[i], result_type), e2);
+    const expr2tc e2 = build_typecast2(exprs[i], rt2);
     const expr2tc cond = comparison_op == exprt::i_lt
                            ? lessthan2tc(e2, best2)
                            : greaterthan2tc(e2, best2);

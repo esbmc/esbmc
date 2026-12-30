@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 6
+^ERROR: .*main.py:4:4: unsupported: the values iterator 'later' reads may change before it is consumed$

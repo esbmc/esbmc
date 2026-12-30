@@ -1,0 +1,3 @@
+regression/esbmc-cpp20/cpp/library_spaceship
+regression/esbmc-cpp20/cpp/library_spaceship_fail
+regression/esbmc-cpp20/cpp/library_spaceship_categories

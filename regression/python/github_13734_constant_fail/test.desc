@@ -1,0 +1,7 @@
+CORE
+main.py
+--multi-property
+^  FAILED .* line +4 +assertion
+^  FAILED .* line +6 +assertion
+^  FAILED .* line +8 +assertion
+^VERIFICATION FAILED$

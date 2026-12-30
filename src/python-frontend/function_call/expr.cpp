@@ -240,7 +240,13 @@ exprt function_call_expr::build_temporary_receiver(
     converter_.add_instruction(
       code_expressiont(abstract_instantiation_error(ctor_call)));
 
-  if (is_abstract || !class_defines_init(converter_.ast(), class_name))
+  // An imported class is defined in its own module (#13926).
+  const nlohmann::json *home = nullptr;
+  if (find_class_def(converter_.ast(), class_name).is_null())
+    home = converter_.find_imported_class_module(class_name).first;
+  if (
+    is_abstract ||
+    !class_defines_init(home ? *home : converter_.ast(), class_name))
   {
     // No __init__ anywhere in the MRO: there is no constructor symbol to call,
     // so an uninitialised instance is all the receiver can be.
@@ -527,6 +533,7 @@ exprt function_call_expr::handle_generic_hash()
     return build_symbol(tmp);
   }
 
+  converter_.raise_if_unhashable(arg_node);
   converter_.refuse_skipped_hash(arg.type(), "hash()", location);
   exprt nondet_value("sideeffect", int_type);
   nondet_value.statement("nondet");
@@ -2968,15 +2975,14 @@ exprt function_call_expr::handle_tuple_method() const
   if (method_name == "count")
   {
     // sum(t.element_i == elem ? 1 : 0), built in IREP2 (V.3).
-    const type2tc result_type = migrate_type(long_long_int_type());
+    const type2tc result_type = long_long_int_type2();
     expr2tc elem2;
     migrate_expr(elem, elem2);
     expr2tc total = gen_zero(result_type);
     for (const auto &comp : components)
     {
-      expr2tc member2;
-      migrate_expr(
-        build_member(receiver, comp.get_name(), comp.type()), member2);
+      const expr2tc member2 =
+        build_member2(receiver, comp.get_name(), comp.type());
       expr2tc sel = if2tc(
         result_type,
         converter_.member_equal(member2, elem2),
@@ -2993,14 +2999,14 @@ exprt function_call_expr::handle_tuple_method() const
     throw std::runtime_error("tuple.index() on empty tuple");
 
   // Build "any matched" guard so we can assert the element is present (V.3).
-  const type2tc result_type = migrate_type(long_long_int_type());
+  const type2tc result_type = long_long_int_type2();
   expr2tc elem2;
   migrate_expr(elem, elem2);
   expr2tc any_match = gen_false_expr();
   for (const auto &comp : components)
   {
-    expr2tc member2;
-    migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
+    const expr2tc member2 =
+      build_member2(receiver, comp.get_name(), comp.type());
     any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
@@ -3014,10 +3020,8 @@ exprt function_call_expr::handle_tuple_method() const
   expr2tc result = from_integer(BigInt(n - 1), result_type);
   for (size_t k = n - 1; k-- > 0;)
   {
-    expr2tc member2;
-    migrate_expr(
-      build_member(receiver, components[k].get_name(), components[k].type()),
-      member2);
+    const expr2tc member2 =
+      build_member2(receiver, components[k].get_name(), components[k].type());
     result = if2tc(
       result_type,
       converter_.member_equal(member2, elem2),
@@ -3209,8 +3213,12 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  const exprt copy =
-    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt source = build_symbol(*list_symbol);
+  const exprt copy = list_helper.build_shallow_copy_call(source, call_);
+  if (
+    type_handler::is_list_type(copy.type()) &&
+    type_handler::is_list_type(source.type()))
+    list_helper.build_mark_like_call(copy, source);
   // The copy of a set is a set, so a later s.add() on it is a set method.
   if (copy.is_symbol())
     if (
@@ -3465,7 +3473,15 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
       .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
   const typet tuple_type = converter_.ns.follow(elem_type);
-  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+  int inner_flag = 0;
+  size_t float_type_id = 0;
+  const bool lists = list_arg.is_symbol() &&
+                     converter_.get_element_type_registry().nested_type_flags(
+                       list_arg.identifier().as_string(),
+                       converter_.get_type_handler(),
+                       inner_flag,
+                       float_type_id);
+  if (ordering_refused || (!lists && !tuple_handler::is_tuple_type(tuple_type)))
     return std::nullopt;
 
   exprt reverse = false_exprt();
@@ -3479,7 +3495,11 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
-  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  if (lists)
+    converter_.add_instruction(
+      list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
+  else
+    converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
   return copy;
 }
 
@@ -3535,14 +3555,32 @@ exprt function_call_expr::handle_list_sort() const
 
   int type_flag = 0;
   size_t float_type_id = 0;
-  converter_.get_element_type_registry().type_flags(
-    list_id, converter_.get_type_handler(), type_flag, float_type_id);
-  // Element reads are typed by position, and the positions of the int and
-  // float elements after the sort depend on their values.
-  if (type_flag == 3)
-    throw std::runtime_error(
-      "Unsupported: sort() over a list mixing int and float");
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  if (
+    registry.nested_type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id))
+    type_flag += 4;
+  else
+  {
+    registry.type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id);
+    // Element reads are typed by position, and the positions of the int and
+    // float elements after the sort depend on their values.
+    if (type_flag == 3)
+      throw std::runtime_error(
+        "Unsupported: sort() over a list mixing int and float");
+  }
+  return list_sort_code(
+    build_symbol(*list_symbol), type_flag, float_type_id, reverse);
+}
 
+codet function_call_expr::list_sort_code(
+  const exprt &list,
+  int type_flag,
+  size_t float_type_id,
+  const exprt &reverse) const
+{
   // ── Locate the C model function ────────────────────────────────────────────
   const symbolt *sort_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort");
@@ -3553,7 +3591,7 @@ exprt function_call_expr::handle_list_sort() const
   // ── Emit the call: __ESBMC_list_sort(list, type_flag, float_type_id) ──────
   code_function_callt sort_call;
   sort_call.function() = build_symbol(*sort_func);
-  sort_call.arguments().push_back(build_symbol(*list_symbol));
+  sort_call.arguments().push_back(list);
   sort_call.arguments().push_back(from_integer(type_flag, int_type()));
   sort_call.arguments().push_back(
     from_integer(float_type_id, unsignedbv_typet(config.ansi_c.address_width)));
@@ -3573,7 +3611,7 @@ exprt function_call_expr::handle_list_sort() const
 
   code_function_callt reverse_call;
   reverse_call.function() = build_symbol(*reverse_func);
-  reverse_call.arguments().push_back(build_symbol(*list_symbol));
+  reverse_call.arguments().push_back(list);
   reverse_call.type() = empty_typet();
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
@@ -3791,7 +3829,10 @@ bool function_call_expr::is_set_method_call() const
     "union",
     "intersection",
     "difference"};
-  if (!set_methods.count(function_id_.get_function()))
+  static const std::set<std::string> in_place_methods = {
+    "difference_update", "intersection_update", "symmetric_difference_update"};
+  const bool in_place = in_place_methods.count(function_id_.get_function());
+  if (!in_place && !set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3808,7 +3849,10 @@ bool function_call_expr::is_set_method_call() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->is_set;
+  // A frozenset has no method that changes it, so the call raises.
+  return sym != nullptr && sym->is_set &&
+         !(in_place &&
+           python_set(converter_, call_).is_declared_frozenset(func_value));
 }
 
 exprt function_call_expr::handle_set_method() const
@@ -3848,8 +3892,8 @@ exprt function_call_expr::handle_set_method() const
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (type_handler::is_list_type(iterable.type()))
       {
-        exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
+        exprt other = set_helper.iterable_argument(args[0]);
         return set_helper.build_set_relation_call(
           iterable, other, call_, method_name);
       }
@@ -3866,6 +3910,7 @@ exprt function_call_expr::handle_set_method() const
   if (method_name == "add" || method_name == "discard")
   {
     exprt elem = get_expr_without_lhs(args[0]);
+    converter_.raise_if_unhashable(args[0]);
     python_list helper(converter_, call_);
     return helper.build_set_membership_call(
       *set_symbol, call_, elem, method_name);
@@ -3885,7 +3930,7 @@ exprt function_call_expr::handle_set_method() const
     exprt result;
     for (const auto &arg : args)
     {
-      exprt other = converter_.get_expr(arg);
+      exprt other = set_helper.iterable_argument(arg);
       result =
         set_helper.build_set_method_call(*cur, other, call_, method_name);
       const symbolt *next =
@@ -3899,7 +3944,7 @@ exprt function_call_expr::handle_set_method() const
 
   // issubset / issuperset / isdisjoint / update / symmetric_difference take
   // another set/iterable.
-  exprt other = converter_.get_expr(args[0]);
+  exprt other = set_helper.iterable_argument(args[0]);
   return set_helper.build_set_method_call(
     *set_symbol, other, call_, method_name);
 }
@@ -4205,22 +4250,25 @@ exprt function_call_expr::handle_list_method() const
   throw std::runtime_error("Unsupported list method: " + method_name);
 }
 
-/// An in-place list method returns None, so assigned to a name or read as an
-/// and/or operand the call runs and its value is None rather than the model
-/// function's own result (#10160). Other value positions are left alone: the
-/// conditional and str() lowerings copy or fold a None-typed operand and would
-/// drop or repeat the call.
+/// An in-place list, set or dict method returns None, so assigned to a name or
+/// read as an and/or operand the call runs and its value is None rather than
+/// the model function's own result (#10160, #13737). Other value positions are
+/// left alone: the conditional and str() lowerings copy or fold a None-typed
+/// operand and would drop or repeat the call.
 exprt function_call_expr::none_if_assigned(exprt call) const
 {
   static const std::set<std::string> in_place = {
+    "add",
     "append",
     "appendleft",
     "clear",
+    "discard",
     "extend",
     "insert",
     "remove",
     "reverse",
-    "sort"};
+    "sort",
+    "update"};
   if (
     !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
     !in_place.count(function_id_.get_function()))
@@ -5126,10 +5174,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2, zero2;
+  expr2tc zr2;
   migrate_expr(zr, zr2);
-  migrate_expr(zero, zero2);
-  expr2tc fast_guard = equality2tc(zr2, zero2);
+  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -5149,8 +5196,7 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
         return asinh_zi;
       expr2tc asinh_zi2;
       migrate_expr(asinh_zi, asinh_zi2);
-      exprt neg_asinh =
-        migrate_expr_back(neg2tc(migrate_type(double_type()), asinh_zi2));
+      exprt neg_asinh = migrate_expr_back(neg2tc(double_type2(), asinh_zi2));
       fast_path = make_complex(half_pi, neg_asinh);
     }
     else
@@ -5194,10 +5240,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
     if (is_cpp_throw_expr(abs_zi))
       return abs_zi;
 
-    exprt one = from_double(1.0, double_type());
-    expr2tc abs_zi2, one2;
+    const expr2tc one2 = from_double(1.0, double_type2());
+    expr2tc abs_zi2;
     migrate_expr(abs_zi, abs_zi2);
-    migrate_expr(one, one2);
     expr2tc imag_guard = func_name == "atan" ? lessthan2tc(abs_zi2, one2)
                                              : lessthanequal2tc(abs_zi2, one2);
     fast_guard = and2tc(fast_guard, imag_guard);
@@ -5499,8 +5544,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
   if (!is_floatbv_type(fp_operand))
-    fp_operand = typecast2tc(
-      migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
+    fp_operand = typecast2tc(double_type2(), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
     "ValueError", "math domain error");
   const locationt loc = converter_.get_location_from_decl(call_);
@@ -5712,8 +5756,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
       if (!is_floatbv_type(double_operand))
-        double_operand = typecast2tc(
-          migrate_type(type_handler_.get_typet("float", 0)), double_operand);
+        double_operand = typecast2tc(double_type2(), double_operand);
 
       domain_check = migrate_expr_back(
         lessthan2tc(double_operand, gen_zero(double_operand->type)));
@@ -5759,8 +5802,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
-    const type2tc float_type2 =
-      migrate_type(type_handler_.get_typet("float", 0));
+    const type2tc float_type2 = double_type2();
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
     if (!is_floatbv_type(double_operand))
@@ -6020,7 +6062,7 @@ function_call_expr::get_dispatch_table()
     // Set methods (add, discard) — matched before list methods so set
     // receivers don't fall through to the list handler.
     {[this]() { return is_set_method_call(); },
-     [this]() { return handle_set_method(); },
+     [this]() { return none_if_assigned(handle_set_method()); },
      "set methods"},
 
     // A method a list lacks, on an attribute that only ever holds a list.
@@ -6049,7 +6091,7 @@ function_call_expr::get_dispatch_table()
 
     // Dict methods
     {[this]() { return is_dict_method_call(); },
-     [this]() { return handle_dict_method(); },
+     [this]() { return none_if_assigned(handle_dict_method()); },
      "dict methods"},
 
     // Math module functions (isnan, isinf)
@@ -7614,8 +7656,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
   if (!tuple_members_are_numeric(members, converter_.ns, any_float))
     return std::nullopt;
 
-  const type2tc sum_type =
-    migrate_type(any_float ? double_type() : long_long_int_type());
+  const type2tc sum_type = any_float ? double_type2() : long_long_int_type2();
 
   expr2tc acc;
   if (n_args == 2)
@@ -7629,8 +7670,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
 
   for (const auto &member : members)
   {
-    expr2tc value;
-    migrate_expr(build_member(arg, member.get_name(), member.type()), value);
+    expr2tc value = build_member2(arg, member.get_name(), member.type());
     if (value->type != sum_type)
       value = typecast2tc(sum_type, value);
     acc = add2tc(sum_type, acc, value);
@@ -8519,7 +8559,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             locationt location = converter_.get_location_from_decl(call_);
             flag_unresolved_method_call(method_name, location);
             exprt zero_fallback =
-              migrate_expr_back(gen_zero(migrate_type(any_type())));
+              migrate_expr_back(gen_zero(pointer_type2tc(get_empty_type())));
             zero_fallback.set(PYTHON_UNRESOLVED_CALL_ATTR, true);
             zero_fallback.location() = location;
             zero_fallback.location().user_provided(true);

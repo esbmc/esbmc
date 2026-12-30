@@ -2225,8 +2225,7 @@ exprt dynamic_type_handler::build_numeric_conversion(
     build_dereference(build_typecast(value, pointer_typet(int_t)), int_t);
   expr2tc int2;
   migrate_expr(as_int, int2);
-  exprt as_float =
-    migrate_expr_back(bitcast2tc(migrate_type(double_type()), int2));
+  exprt as_float = migrate_expr_back(bitcast2tc(double_type2(), int2));
 
   code_blockt from_number;
   if (to_float)

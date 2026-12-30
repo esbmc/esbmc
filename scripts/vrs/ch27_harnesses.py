@@ -174,6 +174,20 @@ fn main() {{
     assert!(*a == x);
 }}
 ''')
+    case(f"new_uninit_unwritten_{t}_fail", f'''
+fn main() {{
+    let a = Arc::<{t}>::new_uninit();
+    let a = unsafe {{ a.assume_init() }};
+    assert!(Arc::strong_count(&a) == 1);
+}}
+''')
+    case(f"new_zeroed_{t}", f'''
+fn main() {{
+    let a = Arc::<{t}>::new_zeroed();
+    let a = unsafe {{ a.assume_init() }};
+    assert!(*a == 0);
+}}
+''')
     case(f"pin_{t}", f'''
 fn main() {{
     let x = esbmc::any_{t}();

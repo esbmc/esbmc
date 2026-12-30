@@ -28,6 +28,25 @@
 # 3) String constraint solving can be expensive; we may need further strategies for handling large string programs.
 
 
+def _starts_with_char_range(pattern: str) -> bool:
+    """Whether pattern, of five characters or more, starts with a class [x-y]"""
+    return (pattern[0] == '[' and pattern[1] != '^' and pattern[1] != '\\' and pattern[2] == '-'
+            and pattern[4] == ']')
+
+
+def _all_in_range(string: str, start: int, low: str, high: str) -> int:
+    """1 if every character of string from start on lies in [low, high], or 0"""
+    i: int = start
+    while i < len(string):
+        c: str = string[i]
+        # Use direct character comparison with string literals
+        # This avoids ord() issues with variables and works correctly
+        if c < low or c > high:
+            return 0
+        i = i + 1
+    return 1
+
+
 def try_match_char_class_range(pattern: str,
                                pattern_len: int,
                                string: str,
@@ -47,11 +66,7 @@ def try_match_char_class_range(pattern: str,
     if pattern_len != 5 and pattern_len != 6:
         return -1
 
-    # Extract pattern characters to avoid constant folding issues
-    ch0: str = pattern[0]
-    ch2: str = pattern[2]
-    ch4: str = pattern[4]
-    if not (ch0 == '[' and ch2 == '-' and ch4 == ']'):
+    if not _starts_with_char_range(pattern):
         return -1
 
     start_char: str = pattern[1]
@@ -87,15 +102,7 @@ def try_match_char_class_range(pattern: str,
             return 0
         return 1
 
-    i: int = 0
-    while i < string_len:
-        c: str = string[i]
-        # Use direct character comparison with string literals
-        # This avoids ord() issues with variables and works correctly
-        if c < start_char or c > end_char:
-            return 0
-        i = i + 1
-    return 1
+    return _all_in_range(string, 0, start_char, end_char)
 
 
 def try_match_digit_sequence(pattern: str,
@@ -133,20 +140,14 @@ def try_match_digit_sequence(pattern: str,
             return 0
         return 1
 
-    i: int = 0
-    while i < string_len:
-        c: str = string[i]
-        # Use direct character comparison with string literals
-        # This avoids ord() issues with variables and works correctly
-        if c < '0' or c > '9':
-            return 0
-        i = i + 1
-
-    return 1
+    return _all_in_range(string, 0, '0', '9')
 
 
-def try_match_alternation(pattern: str, pattern_len: int, string: str) -> int:
-    """Match (x|y)z* patterns"""
+def try_match_alternation(pattern: str,
+                          pattern_len: int,
+                          string: str,
+                          prefix_only: bool = False) -> int:
+    """Match (x|y)z* patterns; see try_match_char_class_range for prefix_only"""
     if pattern_len != 7:
         return -1
 
@@ -160,13 +161,19 @@ def try_match_alternation(pattern: str, pattern_len: int, string: str) -> int:
 
     option1: str = pattern[1]
     option2: str = pattern[3]
+    repeated: str = pattern[5]
+    if _is_regex_meta(option1) or _is_regex_meta(option2) or repeated == '\\':
+        return -1
 
-    if len(string) == 0:
+    string_len: int = len(string)
+    if string_len == 0 or (string[0] != option1 and string[0] != option2):
         return 0
-
-    if string[0] == option1 or string[0] == option2:
+    if prefix_only:
         return 1
-    return 0
+    if _is_regex_meta(repeated):
+        return -1
+
+    return _all_in_range(string, 1, repeated, repeated)
 
 
 def try_match_two_char_class_range(pattern: str, pattern_len: int, string: str) -> int:
@@ -209,7 +216,10 @@ def try_match_two_char_class_range(pattern: str, pattern_len: int, string: str) 
     return 1
 
 
-def try_match_dot_literal(pattern: str, pattern_len: int, string: str) -> int:
+def try_match_dot_literal(pattern: str,
+                          pattern_len: int,
+                          string: str,
+                          prefix_only: bool = False) -> int:
     """Match .x patterns (any character followed by literal character)"""
     if pattern_len != 2:
         return -1
@@ -221,16 +231,13 @@ def try_match_dot_literal(pattern: str, pattern_len: int, string: str) -> int:
 
     # Second character should be a literal (not a metacharacter)
     literal_char: str = pattern[1]
-    if (literal_char == '.' or literal_char == '*' or literal_char == '+' or literal_char == '?'
-            or literal_char == '[' or literal_char == ']' or literal_char == '('
-            or literal_char == ')' or literal_char == '|' or literal_char == '^'
-            or literal_char == '$' or literal_char == '\\'):
+    if _is_regex_meta(literal_char):
         return -1
 
     string_len: int = len(string)
 
-    # Must be at least 2 characters
-    if string_len < 2:
+    # Must be 2 characters, or at least 2 for a prefix
+    if string_len < 2 or (string_len > 2 and not prefix_only):
         return 0
 
     # Second character must match the literal
@@ -276,12 +283,11 @@ def match(pattern: str, string: str) -> bool:
     """
     pattern_len: int = len(pattern)
 
-    # Empty or single-char pattern: treated as an unconditional match (over-approximation)
-    if pattern_len <= 1:
+    if pattern_len == 0:
         return True
 
     # Universal match ".*"
-    if pattern_len >= 2:
+    if pattern_len == 2:
         # Extract pattern characters to avoid constant folding issues
         ch0: str = pattern[0]
         ch1: str = pattern[1]
@@ -300,7 +306,7 @@ def match(pattern: str, string: str) -> bool:
     if result >= 0:
         return result == 1
 
-    result = try_match_alternation(pattern, pattern_len, string)
+    result = try_match_alternation(pattern, pattern_len, string, True)
     if result >= 0:
         return result == 1
 
@@ -308,7 +314,7 @@ def match(pattern: str, string: str) -> bool:
     if result >= 0:
         return result == 1
 
-    result = try_match_dot_literal(pattern, pattern_len, string)
+    result = try_match_dot_literal(pattern, pattern_len, string, True)
     if result >= 0:
         return result == 1
 
@@ -322,9 +328,7 @@ def match(pattern: str, string: str) -> bool:
             has_meta_in_prefix: bool = False
             i: int = 0
             while i < prefix_len:
-                c: str = pattern[i]
-                if (c == '.' or c == '*' or c == '+' or c == '?' or c == '[' or c == ']' or c == '('
-                        or c == ')' or c == '|' or c == '^' or c == '$' or c == '\\'):
+                if _is_regex_meta(pattern[i]):
                     has_meta_in_prefix = True
                     break
                 i = i + 1
@@ -339,19 +343,8 @@ def match(pattern: str, string: str) -> bool:
                     j = j + 1
                 return True
 
-    # Check for metacharacters
-    has_meta: bool = False
-    k: int = 0
-    while k < pattern_len - 1:
-        ch: str = pattern[k]
-        if (ch == '.' or ch == '*' or ch == '+' or ch == '?' or ch == '[' or ch == ']' or ch == '('
-                or ch == ')' or ch == '|' or ch == '^' or ch == '$' or ch == '\\'):
-            has_meta = True
-            break
-        k = k + 1
-
     # Literal pattern matching
-    if not has_meta:
+    if not _has_regex_meta(pattern):
         effective_pattern_len: int = pattern_len
         string_len: int = len(string)
         if string_len < effective_pattern_len:
@@ -375,7 +368,7 @@ def search(pattern: str, string: str) -> bool:
     """
 
     # ".*" pattern always matches
-    if len(pattern) >= 2:
+    if len(pattern) == 2:
         # Extract pattern characters to avoid constant folding issues
         ch0: str = pattern[0]
         ch1: str = pattern[1]
@@ -385,14 +378,7 @@ def search(pattern: str, string: str) -> bool:
     pattern_len: int = len(pattern)
 
     # Check if pattern contains regex metacharacters
-    has_meta: bool = False
-    i: int = 0
-    while i < pattern_len:
-        c: str = pattern[i]
-        if c == '.' or c == '*' or c == '+' or c == '?' or c == '[' or c == ']' or c == '(' or c == ')' or c == '|' or c == '^' or c == '$' or c == '\\':
-            has_meta = True
-            break
-        i = i + 1
+    has_meta: bool = _has_regex_meta(pattern)
 
     # For literal patterns, check if pattern appears anywhere in string
     if not has_meta:
@@ -418,10 +404,7 @@ def search(pattern: str, string: str) -> bool:
     # some character lies in the range. Recognised here so search() does not
     # fall through to the non-deterministic result for this common pattern.
     if pattern_len == 5:
-        cc0: str = pattern[0]
-        cc2: str = pattern[2]
-        cc4: str = pattern[4]
-        if cc0 == '[' and cc2 == '-' and cc4 == ']':
+        if _starts_with_char_range(pattern):
             start_char: str = pattern[1]
             end_char: str = pattern[3]
             string_len: int = len(string)
@@ -524,7 +507,7 @@ def fullmatch(pattern: str, string: str) -> bool:
     """
 
     # ".*" pattern matches everything
-    if len(pattern) >= 2:
+    if len(pattern) == 2:
         # Extract pattern characters to avoid constant folding issues
         ch0: str = pattern[0]
         ch1: str = pattern[1]
@@ -555,14 +538,7 @@ def fullmatch(pattern: str, string: str) -> bool:
         return result == 1
 
     # Check if pattern contains regex metacharacters
-    has_meta: bool = False
-    i: int = 0
-    while i < pattern_len:
-        c: str = pattern[i]
-        if c == '.' or c == '*' or c == '+' or c == '?' or c == '[' or c == ']' or c == '(' or c == ')' or c == '|' or c == '^' or c == '$' or c == '\\':
-            has_meta = True
-            break
-        i = i + 1
+    has_meta: bool = _has_regex_meta(pattern)
 
     # For literal patterns, check if pattern exactly matches entire string
     if not has_meta:

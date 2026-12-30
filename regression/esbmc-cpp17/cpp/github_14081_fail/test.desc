@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 5
+^  assertion peak == 9$
+^VERIFICATION FAILED$
