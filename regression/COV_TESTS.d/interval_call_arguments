@@ -1,0 +1,3 @@
+regression/esbmc/interval_analysis_nan_fail
+regression/esbmc/interval_analysis_nil_operand_fail
+regression/esbmc/interval_analysis_swapped_arguments_fail

@@ -27,9 +27,27 @@ public:
     return get_guard_symbol_expr(entry.original_expr);
   }
 
-  expr2tc get_assertion(const rw_sett::entryt &entry)
+  // The value that records a write in its flag. Two conditional writes of one
+  // statement can name the same object, so the one not taken keeps the flag.
+  expr2tc get_w_guard_value(const rw_sett::entryt &entry)
   {
-    return not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (entry.get_guard().is_true())
+      return gen_true_expr();
+    return or2tc(get_w_guard_expr(entry), entry.get_guard().as_expr());
+  }
+
+  // An access that is conditional races only when its guard holds. The guard is
+  // read again here, so it counts only if its value is the statement's own. The
+  // guard of a memory function's byte always counts: past the length, the
+  // arbitrary byte index names memory that the function does not access.
+  expr2tc get_assertion(const rw_sett::entryt &entry, const rw_sett &rw_set)
+  {
+    expr2tc no_race = not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (
+      entry.guarded ||
+      !rw_set.may_change_unreported(entry.get_guard().as_expr()))
+      entry.get_guard().guard_expr(no_race);
+    return no_race;
   }
 
   void add_initialization(goto_programt &goto_program);
@@ -70,6 +88,12 @@ void w_guardst::add_initialization(goto_programt &goto_program)
     goto_program.insert(goto_program.instructions.begin());
   t->type = ASSIGN;
   t->code = code_assign2tc(flag_symbol, all_false);
+
+  symbolt byte_index;
+  byte_index.id = byte_index.name = to_symbol2t(race_byte_index()).thename;
+  set_symbol_type(byte_index, race_byte_index()->type);
+  byte_index.lvalue = true;
+  context.move_symbol_to_context(byte_index);
 }
 
 // The operational models' own bookkeeping (thread counters, join waiters, end
@@ -537,6 +561,44 @@ static bool has_write(const rw_sett &rw_set)
     });
 }
 
+// Declare the byte index before pos, with a nondeterministic value, if an
+// access in rw_set uses it.
+static void declare_byte_index(
+  goto_programt &goto_program,
+  goto_programt::targett pos,
+  const goto_programt::instructiont &access,
+  const rw_sett &rw_set)
+{
+  const expr2tc index = race_byte_index();
+  const irep_idt &name = to_symbol2t(index).thename;
+  if (
+    std::none_of(
+      rw_set.entries.begin(), rw_set.entries.end(), [&](const auto &entry) {
+        return mentions_symbol(entry.second.original_expr, name);
+      }))
+    return;
+
+  const auto add = [&](goto_program_instruction_typet type, expr2tc code) {
+    goto_programt::targett t = goto_program.insert(pos);
+    t->type = type;
+    t->code = code;
+    t->function = access.function;
+    t->location = access.location;
+  };
+  add(DECL, code_decl2tc(index->type, name));
+  add(
+    ASSIGN,
+    code_assign2tc(
+      index,
+      sideeffect2tc(
+        index->type,
+        expr2tc(),
+        expr2tc(),
+        std::vector<expr2tc>(),
+        type2tc(),
+        sideeffect2t::allockind::nondet)));
+}
+
 // For a call that runs a body, rw_sett records a write only for its `ret`.
 static bool stores_call_result_in_shared(
   const goto_programt::instructiont &instruction,
@@ -618,6 +680,15 @@ static bool is_sync_primitive(const irep_idt &function)
   const std::string name = id2string(function);
   return name.find("@F@pthread_") != std::string::npos ||
          name.find("@F@__ESBMC_") != std::string::npos;
+}
+
+// The loops symex runs when it cannot model a call to __ESBMC_memcpy and the
+// like in one step. The call itself is checked for a race, and its write flag
+// is still set while the loop runs.
+static bool is_memory_function_fallback(const irep_idt &function)
+{
+  return function == "c:@F@__memcpy_impl" ||
+         function == "c:@F@__memmove_impl" || function == "c:@F@__memset_impl";
 }
 
 static goto_programt::instructiont
@@ -739,8 +810,8 @@ void add_race_assertions(
 
           goto_programt::targett t = goto_program.insert(i_it);
           t->type = ASSIGN;
-          t->code =
-            code_assign2tc(guard_expr, e_it->second.get_guard().as_expr());
+          t->code = code_assign2tc(
+            guard_expr, w_guards.get_w_guard_value(e_it->second));
           t->location = original_instruction.location;
           i_it = ++t;
 
@@ -786,6 +857,8 @@ void add_race_assertions(
       instruction.make_skip();
       i_it++;
 
+      declare_byte_index(goto_program, i_it, original_instruction, rw_set);
+
       {
         goto_programt::targett t = goto_program.insert(i_it);
         *t = yield_instruction(context, original_instruction.location);
@@ -806,7 +879,7 @@ void add_race_assertions(
       {
         goto_programt::targett t = goto_program.insert(i_it);
 
-        t->make_assertion(w_guards.get_assertion(e_it->second));
+        t->make_assertion(w_guards.get_assertion(e_it->second, rw_set));
         t->location = original_instruction.location;
         t->location.user_provided(false);
         t->location.comment(e_it->second.get_comment());
@@ -821,7 +894,7 @@ void add_race_assertions(
         t->type = ASSIGN;
         t->code = code_assign2tc(
           w_guards.get_w_guard_expr(e_it->second),
-          e_it->second.get_guard().as_expr());
+          w_guards.get_w_guard_value(e_it->second));
 
         t->location = original_instruction.location;
         i_it = ++t;
@@ -973,7 +1046,9 @@ void add_race_assertions(contextt &context, goto_functionst &goto_functions)
     always_atomic.insert(f);
 
   Forall_goto_functions (f_it, goto_functions)
-    if (f_it->first != goto_functions.main_id())
+    if (
+      f_it->first != goto_functions.main_id() &&
+      !is_memory_function_fallback(f_it->first))
       add_race_assertions(
         context,
         f_it->second.body,

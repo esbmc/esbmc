@@ -20,19 +20,35 @@ inline const typet &cached_double_type()
   return instance;
 }
 
+/// The struct of a Python complex: two doubles.
+inline const type2tc &get_complex_struct_type2()
+{
+  static const type2tc instance = []() {
+    const std::vector<irep_idt> names{"real", "imag"};
+    return struct_type2tc(
+      std::vector<type2tc>(2, double_type2()), names, names, "complex");
+  }();
+  return instance;
+}
+
 // P4: Static-local struct type — eliminates repeated heap allocations.
 // Returns a const reference to the single global instance.
 inline const struct_typet &get_complex_struct_type()
 {
-  static const struct_typet instance = []() {
-    struct_typet t;
-    t.tag("complex");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", double_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", double_type()));
-    return t;
-  }();
+  static const struct_typet instance =
+    to_struct_type(migrate_type_back(get_complex_struct_type2()));
+  return instance;
+}
+
+/// The IREP2 form of get_complex_struct_type().
+inline const type2tc &get_complex_struct_type2()
+{
+  static const std::vector<irep_idt> names{"real", "imag"};
+  static const type2tc instance = struct_type2tc(
+    std::vector<type2tc>{double_type2(), double_type2()},
+    names,
+    names,
+    "complex");
   return instance;
 }
 
@@ -103,10 +119,9 @@ inline bool is_complex64_type(const typet &type)
 /// A component of the complex value @p value, as a double.
 inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
-  const type2tc wide = migrate_type(cached_double_type());
+  const type2tc wide = double_type2();
   if (is_complex64_struct(value->type))
-    return typecast2tc(
-      wide, member2tc(migrate_type(build_float_type(32)), value, component));
+    return typecast2tc(wide, member2tc(float_type2(), value, component));
   return member2tc(wide, value, component);
 }
 
@@ -139,7 +154,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
   // rounding mode implicit), so the back-migrated struct is byte-identical to
   // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
 
   auto to_double2 = [&](const exprt &v) -> expr2tc {
     expr2tc v2;
@@ -149,14 +164,14 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
 
   std::vector<expr2tc> members{to_double2(real), to_double2(imag)};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 /// @p value, real or complex, stored as an element of the complex type @p type.
 inline exprt
 complex_as_element(const exprt &real, const exprt &imag, const typet &type)
 {
-  const type2tc dt = migrate_type(cached_double_type());
+  const type2tc dt = double_type2();
   const type2tc element = migrate_type(type);
   const auto component = [&](const exprt &part) -> expr2tc {
     expr2tc value;
@@ -164,7 +179,7 @@ complex_as_element(const exprt &real, const exprt &imag, const typet &type)
     if (!is_complex64_struct(element))
       return part.type() == cached_double_type() ? value
                                                  : typecast2tc(dt, value);
-    return typecast2tc(migrate_type(build_float_type(32)), value);
+    return typecast2tc(float_type2(), value);
   };
   std::vector<expr2tc> members{component(real), component(imag)};
   return migrate_expr_back(constant_struct2tc(element, members));
@@ -189,18 +204,15 @@ inline exprt promote_to_complex(const exprt &value)
 
 inline exprt complex_to_bool_expr(const exprt &complex_expr)
 {
-  const typet &dt = cached_double_type();
   // V.3: build `z.real != 0.0 || z.imag != 0.0` in IREP2, back-migrating once.
   // member2t over a complex source is exactly the node migrate_expr builds for
   // the legacy member access at goto-convert (util/migrate.cpp:1580), and the
   // not(equal) shape mirrors the legacy
   // or_exprt(not_exprt(equality_exprt(...))) verbatim, so the back-migrated
   // tree is byte-identical to the old one.
-  const type2tc dt2 = migrate_type(dt);
+  const expr2tc zero2 = from_double(0.0, double_type2());
   expr2tc complex2;
   migrate_expr(complex_expr, complex2);
-  expr2tc zero2;
-  migrate_expr(from_double(0.0, dt), zero2);
 
   expr2tc real_nz = not2tc(equality2tc(complex_part(complex2, "real"), zero2));
   expr2tc imag_nz = not2tc(equality2tc(complex_part(complex2, "imag"), zero2));
@@ -307,6 +319,7 @@ public:
    * intermediate values. See issue #4642.
    */
   static typet python_int_typet();
+  static type2tc python_int_type2();
 
   /// The type a container cell of type @p t has. The list model compares sizes
   /// before values, so python_int_typet() is stored at the size of other ints;
@@ -345,6 +358,7 @@ public:
   typet get_list_type(const nlohmann::json &list_value) const;
 
   const typet get_list_type() const;
+  type2tc get_list_type2() const;
 
   /// Whether @p t is get_list_type(), the pointer to the list model.
   static bool is_list_type(const typet &t);

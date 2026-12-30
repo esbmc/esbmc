@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: calls.get\(\) == 14
+^VERIFICATION FAILED$

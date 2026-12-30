@@ -209,6 +209,14 @@ exprt string_builder::ensure_null_terminated_string(exprt &e)
   if (e.type().is_array() && type_utils::is_char_integer(e.type().subtype()))
     return e;
 
+  // The C models read chars up to a NUL; a bytes object holds wider integers.
+  if (
+    (e.type().is_array() || e.type().is_pointer()) &&
+    is_bv_type(type_utils::scalar_kind(e.type().subtype())) &&
+    !type_utils::is_char_integer(e.type().subtype()))
+    throw std::runtime_error(
+      "unsupported: a str operation on a bytes object or an array");
+
   // Single character constant - convert to null-terminated string
   const type2tc e_type = python_expr::scalar_probe_type(e.type());
   if (
@@ -687,10 +695,12 @@ exprt string_builder::build_str_join_chars_call(
      str_handler_->get_array_base_address(str)});
 }
 
-exprt string_builder::build_runtime_list_repr_call(const exprt &list_expr)
+exprt string_builder::build_runtime_list_repr_call(
+  const exprt &list_expr,
+  const std::string &model)
 {
   const symbolt &fn_symbol = char_ptr_model_function(
-    "__python_list_repr",
+    model,
     {get_type_handler().get_list_type(),
      size_type(),
      size_type(),

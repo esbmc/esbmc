@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*a str operation on a bytes object or an array$

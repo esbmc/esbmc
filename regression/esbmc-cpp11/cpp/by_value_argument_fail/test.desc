@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+^  assertion last != 5$
+^VERIFICATION FAILED$

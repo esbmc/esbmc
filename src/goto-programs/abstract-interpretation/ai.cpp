@@ -75,6 +75,7 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
 {
   forall_goto_functions (it, goto_functions)
     initialize(it->second);
+  pointer_call_reached = false;
   find_call_cycles(goto_functions);
   taken.emplace();
   forall_goto_functions (f_it, goto_functions)
@@ -111,9 +112,27 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
-/// Adds to @p w what assigning to @p target writes.
+static bool contains_printf(const expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool found = is_code_printf2t(expr);
+  expr->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_printf(op); });
+  return found;
+}
+
+bool contains_printf(const goto_programt::instructiont &instruction)
+{
+  return contains_printf(instruction.code) ||
+         contains_printf(instruction.guard);
+}
+
+/// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
+  if (is_nil_expr(target))
+    return;
   if (is_if2t(target))
   {
     add_target(to_if2t(target).true_value, w);
@@ -143,6 +162,8 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     // havocs what their arguments point to on the way in.
     w.through_pointer = first_written_argument(f_it->first).has_value();
     forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      w.through_pointer |= contains_printf(*i_it);
       switch (i_it->type)
       {
       case ASSIGN:
@@ -166,8 +187,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       case FUNCTION_CALL:
       {
         const code_function_call2t &call = to_code_function_call2t(i_it->code);
-        if (!is_nil_expr(call.ret))
-          add_target(call.ret, w);
+        add_target(call.ret, w);
         if (!is_symbol2t(call.function))
         {
           w.anything = true;
@@ -179,7 +199,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
           for (const expr2tc &arg : call.operands)
-            w.through_pointer |= is_pointer_type(arg);
+            w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
         break;
       }
       case GOTO:
@@ -197,6 +217,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       default:
         w.through_pointer = true;
       }
+    }
   }
 
   // A local another function writes by name, as a Python nonlocal does, is
@@ -550,6 +571,7 @@ bool ai_baset::do_function_call_rec(
      affect global state. However, I do not think its a good idea to optimize
      for a hacky behavior. Let's first fix the AI. */
   tmp_state->make_entry();
+  pointer_call_reached = true;
   return merge(*tmp_state, l_call, l_return);
 }
 
@@ -562,4 +584,42 @@ void ai_baset::sequential_fixedpoint(
 
   if (f_it != goto_functions.function_map.end())
     fixedpoint(f_it->second.body, goto_functions, ns);
+
+  bool targets_entered = false;
+  bool changed;
+  do
+  {
+    changed = false;
+    // Any function whose address is taken may be the callee, in any state.
+    // Enter them only now: during the fixedpoint of another function, a target
+    // that calls it would read its unfinished exit state.
+    if (pointer_call_reached && !targets_entered)
+    {
+      targets_entered = true;
+      for (const irep_idt &id : *taken)
+      {
+        const auto target = goto_functions.function_map.find(id);
+        if (
+          target == goto_functions.function_map.end() ||
+          !target->second.body_available)
+          continue;
+        entry_state(target->second.body);
+        fixedpoint(target->second.body, goto_functions, ns);
+      }
+    }
+
+    // A call inside a call cycle may have read the exit state of its callee
+    // before it settled, and visit() only repeats the calls of one body. Repeat
+    // every reached edge until no state changes, which may be what reaches the
+    // first call through a pointer.
+    if (!call_cycle.empty())
+      forall_goto_functions (it, goto_functions)
+        forall_goto_program_instructions (l, it->second.body)
+          if (!get_state(l).is_bottom())
+          {
+            working_sett successors;
+            changed |=
+              visit(l, successors, it->second.body, goto_functions, ns);
+          }
+  } while (changed || pointer_call_reached != targets_entered);
 }

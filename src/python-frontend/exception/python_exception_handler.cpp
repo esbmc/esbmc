@@ -22,25 +22,6 @@
 
 using namespace python_expr;
 
-// Sets @p var to @p value for the lifetime of this object.
-template <typename T>
-class restore_on_exit
-{
-public:
-  restore_on_exit(T &var, T value)
-    : var_(var), saved_(std::exchange(var, std::move(value)))
-  {
-  }
-  ~restore_on_exit()
-  {
-    var_ = std::move(saved_);
-  }
-
-private:
-  T &var_;
-  T saved_;
-};
-
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -101,7 +82,8 @@ void python_exception_handler::get_try_statement(
   // duplicating the finally body on the normal path (after the try/catch) and
   // inside a catch-all handler that re-raises; the fourth by copying it in
   // front of each escaping statement (#7076).
-  nlohmann::json try_body = element["body"];
+  nlohmann::json injected_body;
+  const nlohmann::json *try_body = &element["body"];
   nlohmann::json else_body =
     element.contains("orelse") ? element["orelse"] : nlohmann::json::array();
   nlohmann::json handlers = element["handlers"];
@@ -114,7 +96,7 @@ void python_exception_handler::get_try_statement(
     // under a try or with, whose own cleanup would have to run first.
     if (
       body_has_escaping_control_flow(element["finalbody"], false) ||
-      escape_in_nested_cleanup_scope(try_body, false) ||
+      escape_in_nested_cleanup_scope(*try_body, false) ||
       escape_in_nested_cleanup_scope(else_body, false) ||
       escape_in_nested_cleanup_scope(handlers, false))
       throw std::runtime_error(
@@ -122,15 +104,22 @@ void python_exception_handler::get_try_statement(
         "finally body is not supported");
 
     const nlohmann::json &finalbody = element["finalbody"];
-    try_body = inject_finally_before_escapes(try_body, finalbody, false);
+    injected_body = inject_finally_before_escapes(*try_body, finalbody, false);
+    try_body = &injected_body;
     else_body = inject_finally_before_escapes(else_body, finalbody, false);
     for (auto &h : handlers)
       if (h.is_object() && h.contains("body"))
         h["body"] = inject_finally_before_escapes(h["body"], finalbody, false);
   }
 
+  // A handler of a try whose body is on the spine may still see the number
+  // the body rebound to a list, so it is refused.
+  const bool spine_body = converter_.try_body_on_spine(element);
+  const restore_on_exit<unsigned> spine_depth(
+    converter_.spine_arm_depth_, converter_.spine_arm_depth_ + spine_body);
   ++converter_.try_body_depth_;
-  exprt try_block = converter_.get_block(try_body);
+  exprt try_block =
+    converter_.get_block(*try_body, /*is_function_body=*/spine_body);
   --converter_.try_body_depth_;
 
   // The `else` clause runs only when the try body completes without an
@@ -156,6 +145,7 @@ void python_exception_handler::get_try_statement(
     try_block.move_to_operands(set);
   }
 
+  const restore_on_exit<bool> refusing(refuse_handlers_, spine_body);
   exprt handler = converter_.get_block(handlers);
 
   exprt new_expr = codet("cpp-catch");
@@ -774,6 +764,58 @@ static std::string reraisable_var(const nlohmann::json &handler)
   return rebinds(handler["body"], name) ? "" : name;
 }
 
+/// Whether @p node reads the class of @p name: `type(name)` or
+/// `name.__class__`.
+static bool reads_class_of(const nlohmann::json &node, const std::string &name)
+{
+  if (!node.is_structured())
+    return false;
+  const auto is_name = [&](const nlohmann::json &n) {
+    return n.is_object() && n.value("_type", "") == "Name" &&
+           n.value("id", "") == name;
+  };
+  if (
+    (calls_name(node, "type") && node["args"].size() == 1 &&
+     is_name(node["args"][0])) ||
+    (node.is_object() && node.value("_type", "") == "Attribute" &&
+     node.value("attr", "") == "__class__" && is_name(node["value"])))
+    return true;
+  return std::any_of(node.begin(), node.end(), [&](const auto &child) {
+    return reads_class_of(child, name);
+  });
+}
+
+static std::string class_of_tag(const irep_idt &id)
+{
+  const std::string &tag = id.as_string();
+  return tag.starts_with("tag-") ? tag.substr(4) : tag;
+}
+
+/// The length of the longest chain of bases from class @p cls up to class
+/// @p base, or -1 when @p cls does not derive from @p base. A class that
+/// shadows its base's name lists itself as a base, so the walk is bounded.
+static int derivation_depth(
+  const contextt &context,
+  const std::string &cls,
+  const std::string &base,
+  int bound = 64)
+{
+  if (cls == base)
+    return 0;
+  const symbolt *symbol = context.find_symbol("tag-" + cls);
+  if (!symbol || bound == 0)
+    return -1;
+  int depth = -1;
+  for (const irept &b : symbol->get_type().find("bases").get_sub())
+  {
+    const int above =
+      derivation_depth(context, class_of_tag(b.id()), base, bound - 1);
+    if (above >= 0)
+      depth = std::max(depth, above + 1);
+  }
+  return depth;
+}
+
 code_blockt python_exception_handler::save_handled_exception(
   const nlohmann::json &element,
   std::vector<handled_exceptiont> &handled_stack)
@@ -816,6 +858,134 @@ code_blockt python_exception_handler::save_exception_state(
     handled.saved.push_back(copy);
   }
   return saves;
+}
+
+code_blockt python_exception_handler::save_caught_exception(
+  const nlohmann::json &element,
+  const symbolt *var,
+  const std::string &cls,
+  std::vector<caught_exceptiont> &caught_stack)
+{
+  const std::string name = reraisable_var(element);
+  if (!var || name.empty() || !reads_class_of(element["body"], name))
+    return code_blockt();
+  caught_exceptiont caught{
+    converter_.current_function_name(),
+    var->id,
+    cls,
+    derived_classes(cls),
+    nil_exprt()};
+  if (caught.derived.empty())
+    return code_blockt();
+
+  // The class value id of the first class, the deepest tested first, that
+  // the exception in flight is an instance of.
+  contextt &context = converter_.symbol_table();
+  create_exception_state_symbols(context);
+  expr2tc thrown;
+  migrate_expr(
+    build_symbol(*context.find_symbol(exception_globals::value_id)), thrown);
+  exprt class_id = converter_.class_value(cls).op0();
+  for (const std::string &derived : caught.derived)
+  {
+    expr2tc type;
+    migrate_expr(build_symbol(*context.find_symbol("tag-" + derived)), type);
+    class_id = if_exprt(
+      migrate_expr_back(isinstance2tc(thrown, type)),
+      converter_.class_value(derived).op0(),
+      class_id);
+  }
+
+  const locationt location = converter_.get_location_from_decl(element);
+  symbolt saved = converter_.create_return_temp_variable(
+    class_id.type(), location, "caught_class");
+  caught.class_id = build_symbol(*context.move_symbol_to_context(saved));
+  code_blockt saves;
+  code_declt decl(caught.class_id);
+  decl.location() = location;
+  saves.copy_to_operands(converter_.convert_expression_to_code(decl));
+  code_assignt assign(caught.class_id, class_id);
+  assign.location() = location;
+  saves.copy_to_operands(assign);
+  caught_stack.push_back(std::move(caught));
+  return saves;
+}
+
+const python_exception_handler::caught_exceptiont *
+python_exception_handler::caught_by(const exprt &operand) const
+{
+  if (!operand.is_symbol())
+    return nullptr;
+  for (auto it = caught_.rbegin(); it != caught_.rend(); ++it)
+    if (
+      it->var == operand.identifier() &&
+      it->function == converter_.current_function_name())
+      return &*it;
+  return nullptr;
+}
+
+std::vector<std::string>
+python_exception_handler::derived_classes(const std::string &cls) const
+{
+  const contextt &context = converter_.symbol_table();
+  std::vector<std::pair<int, std::string>> derived;
+  context.foreach_operand_in_order([&](const symbolt &symbol) {
+    if (
+      !symbol.is_type || !symbol.get_type().is_struct() ||
+      !symbol.id.as_string().starts_with("tag-"))
+      return;
+    const std::string name = class_of_tag(symbol.id);
+    const int depth = derivation_depth(context, name, cls);
+    if (depth > 0)
+      derived.emplace_back(depth, name);
+  });
+  std::stable_sort(
+    derived.begin(), derived.end(), [](const auto &a, const auto &b) {
+      return a.first < b.first;
+    });
+  std::vector<std::string> names;
+  for (const auto &[depth, name] : derived)
+    names.push_back(name);
+  return names;
+}
+
+exprt python_exception_handler::caught_class(const exprt &operand) const
+{
+  const caught_exceptiont *caught = caught_by(operand);
+  if (!caught)
+    return nil_exprt();
+  exprt value("struct", type_handler::class_value_type());
+  value.copy_to_operands(caught->class_id);
+  return value;
+}
+
+bool python_exception_handler::is_caught_class(const exprt &value) const
+{
+  return type_handler::is_class_value_type(value.type()) &&
+         value.operands().size() == 1 &&
+         std::any_of(caught_.begin(), caught_.end(), [&](const auto &caught) {
+           return caught.class_id == value.op0();
+         });
+}
+
+exprt python_exception_handler::caught_class_text(
+  const exprt &operand,
+  const std::function<std::string(const std::string &)> &text) const
+{
+  const caught_exceptiont *caught = caught_by(operand);
+  if (!caught)
+    return nil_exprt();
+  const auto leaf = [&](const std::string &cls) {
+    return converter_.get_string_handler().get_array_base_address(
+      converter_.get_string_builder().build_string_literal(text(cls)));
+  };
+  exprt chosen = leaf(caught->cls);
+  for (const std::string &derived : caught->derived)
+    chosen = if_exprt(
+      equality_exprt(caught->class_id, converter_.class_value(derived).op0()),
+      leaf(derived),
+      chosen);
+  return chosen;
 }
 
 const python_exception_handler::handled_exceptiont *
@@ -1060,6 +1230,7 @@ void python_exception_handler::emit_catch_block(
 {
   symbolt *exception_symbol = nullptr;
   typet exception_type;
+  std::string class_name;
   const restore_on_exit<decltype(converter_.retype_aliases_)> alias_scope(
     converter_.retype_aliases_, converter_.retype_aliases_);
 
@@ -1070,10 +1241,9 @@ void python_exception_handler::emit_catch_block(
     // module_class_name reads.
     const bool linalg_error = type_node.value("attr", "") == "LinAlgError" &&
                               type_node["value"].value("attr", "") == "linalg";
-    const std::string class_name =
-      type_node.contains("id") ? type_node["id"].get<std::string>()
-      : linalg_error           ? "LinAlgError"
-                               : module_class_name(type_node, element);
+    class_name = type_node.contains("id") ? type_node["id"].get<std::string>()
+                 : linalg_error ? "LinAlgError"
+                                : module_class_name(type_node, element);
     if (class_name.empty())
       throw std::runtime_error(
         "except with a dotted/attribute exception type is not supported");
@@ -1084,15 +1254,37 @@ void python_exception_handler::emit_catch_block(
 
   decltype(handled_) inner = handled_;
   const code_blockt saves = save_handled_exception(element, inner);
+  decltype(caught_) caught = caught_;
+  const code_blockt caught_saves =
+    save_caught_exception(element, exception_symbol, class_name, caught);
 
   // Process exception handler body (symbol now exists)
   exprt catch_block;
   {
     const restore_on_exit<decltype(handled_)> scope(handled_, std::move(inner));
+    const restore_on_exit<decltype(caught_)> caught_scope(
+      caught_, std::move(caught));
     catch_block = converter_.get_block(element["body"]);
   }
   codet::operandst &ops = catch_block.operands();
   ops.insert(ops.begin(), saves.operands().begin(), saves.operands().end());
+  ops.insert(
+    ops.begin(),
+    caught_saves.operands().begin(),
+    caught_saves.operands().end());
+  if (refuse_handlers_)
+  {
+    code_blockt refusal;
+    code_blockt *const saved = converter_.current_block;
+    converter_.current_block = &refusal;
+    converter_.end_path_as_unsupported(
+      "an except handler of a try that rebinds a number to a list is not "
+      "supported",
+      converter_.get_location_from_decl(element));
+    converter_.current_block = saved;
+    ops.insert(
+      ops.begin(), refusal.operands().begin(), refusal.operands().end());
+  }
 
   // Add type and declaration if exception variable was created
   if (exception_symbol != nullptr)
@@ -1329,7 +1521,7 @@ symbolt python_exception_handler::create_assert_temp_variable(
   symbolt temp_symbol;
   temp_symbol.id = temp_sid_str;
   temp_symbol.name = temp_sid_str;
-  temp_symbol.set_type(migrate_type(bool_type()));
+  temp_symbol.set_type(get_bool_type());
   temp_symbol.lvalue = true;
   temp_symbol.static_lifetime = false;
   temp_symbol.location = location;

@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+assertion r == 1$
+^VERIFICATION FAILED$

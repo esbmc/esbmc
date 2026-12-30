@@ -31,6 +31,10 @@
 /// or none.
 std::optional<size_t> first_written_argument(const irep_idt &callee);
 
+/// Whether evaluating \p instruction runs a printf, whose %n conversion writes
+/// through its argument.
+bool contains_printf(const goto_programt::instructiont &instruction);
+
 class ai_baset
 {
 public:
@@ -143,6 +147,7 @@ protected:
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash>
     private_locals;
   std::optional<std::unordered_set<irep_idt, irep_id_hash>> taken;
+  bool pointer_call_reached = false;
 
   // overload to add a factory
   virtual void initialize(const goto_programt &);
@@ -216,12 +221,6 @@ protected:
     const statet &src,
     goto_programt::const_targett from,
     goto_programt::const_targett to) = 0;
-  // for concurrent fixedpoint
-  virtual bool merge_shared(
-    const statet &src,
-    goto_programt::const_targett from,
-    goto_programt::const_targett to,
-    const namespacet &ns) = 0;
   virtual statet &get_state(goto_programt::const_targett l) = 0;
   virtual const statet &find_state(goto_programt::const_targett l) const = 0;
   virtual std::unique_ptr<statet> make_temporary_state(const statet &s) = 0;
@@ -328,16 +327,6 @@ private:
   {
     const statet &x = s;
     (void)x;
-  }
-
-  // not implemented in sequential analyses
-  bool merge_shared(
-    const statet &,
-    goto_programt::const_targett,
-    goto_programt::const_targett,
-    const namespacet &) override
-  {
-    throw "not implemented";
   }
 };
 

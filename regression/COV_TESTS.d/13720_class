@@ -1,0 +1,3 @@
+regression/python/github_13720_class
+regression/python/github_13720_isinstance_fail
+regression/python/github_13720_issubclass_fail

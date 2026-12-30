@@ -1,0 +1,5 @@
+CORE
+main.c
+--overflow-check --unwind 70 --no-unwinding-assertions
+^  arithmetic overflow on add$
+^VERIFICATION FAILED$

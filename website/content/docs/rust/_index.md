@@ -95,6 +95,8 @@ needed.
 | `esbmc::any_f32()`, `esbmc::any_f64()` | Any value of that float type |
 | `esbmc::assume(cond)` | Keep only the executions where `cond` holds |
 
+`esbmc::loop_invariant` is described under [Loop invariants](#loop-invariants).
+
 There is no `any` function for aggregates (structs, enums, arrays); build them
 from scalar inputs. A Kani harness can be adapted by renaming its
 `#[kani::proof]` function to `main` and replacing `kani::any()` on a scalar
@@ -181,6 +183,33 @@ not success. `--k-induction` proves the property for every `n` when its
 inductive step succeeds. A call through a `fn` pointer turns off the inductive
 step, so such programs can only be proved by the bounded checks.
 
+### Loop invariants
+
+`esbmc::loop_invariant(|| condition)`, placed right before a loop, states what
+holds whenever control reaches the loop's head. With `--loop-invariant-check`,
+ESBMC proves the invariant and then uses it in place of unwinding, so the result
+covers any number of iterations. Use one call per loop and join conditions with
+`&&` ([#13814](https://github.com/esbmc/esbmc/pull/13814)):
+
+```rust
+fn main() {
+    let n = esbmc::any_u32();
+    let mut i: u32 = 0;
+    esbmc::loop_invariant(|| i <= n);
+    while i < n {
+        i += 1;
+    }
+    assert!(i == n);
+}
+```
+
+```sh
+esbmc count.rs --loop-invariant-check    # VERIFICATION SUCCESSFUL
+```
+
+As in C, this does not prove that the loop ends; see
+[Loop Invariants](/docs/loop-invariants).
+
 A loop whose bound is a constant, or that ends within the range of its counter
 type, needs no option. The frontend also rejects `--no-unwinding-assertions`
 and `--partial-loops`, so a Rust run never drops the executions beyond a
@@ -197,8 +226,8 @@ bound.
 | Array and slice index out of bounds | `index out of bounds` |
 | Preconditions of `unsafe` core functions (core's UB checks are enabled) | `unsafe precondition(s) violated: ...` |
 | Invalid dereference of a raw pointer in `unsafe` code, or of a dangling reference or `Box` | `dereference failure: NULL pointer` |
-| Read of an invalid `bool`, `char`, enum or `NonZero`, or of a null or misaligned reference, in a crate with `unsafe` code | `read of an invalid value` |
-| Read of memory that was never written, in a crate with `unsafe` code | `read of uninitialised memory` |
+| Read, or exchange with `mem::swap`, of an invalid `bool`, `char`, enum or `NonZero`, or of a null or misaligned reference, in a crate with `unsafe` code | `read of an invalid value` |
+| Read of memory that was never written, or of padding, in a crate with `unsafe` code | `read of uninitialised memory` |
 | Locking a `Mutex` the current thread already holds | `deadlock: Mutex locked by the current thread` |
 | Leaked heap memory, with `--memory-leak-check` | `dereference failure: forgotten memory: dynamic_1_value` |
 
@@ -231,17 +260,22 @@ and structs of integers, and fixed-size arrays.
 
 **Floating point.** IEEE 754 arithmetic, `%`, comparisons and saturating `as`
 casts, and the methods with exactly specified results: `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round`, `copysign`. `sin` and `cos`
-return any value in [-1, 1] for a finite nonzero argument (exact at zero, NaN
-for NaN or infinity), and `powi` only fixes the result's sign. Each call
-returns an independent value, so `x.sin() == x.sin()` can fail. `f16`, `f128`
-and functions such as `exp`, `ln` and `powf` are rejected.
+`mul_add`, `floor`, `ceil`, `trunc`, `round`, `copysign`, `min`, `max`. Other
+functions return any value in a range that contains the true result: `sin` and
+`cos` in [-1, 1] for a finite nonzero argument (exact at zero, NaN for NaN or
+infinity); `exp` and `exp2` within a few per cent of it; `ln`, `log2` and `log10`
+in a small interval around it; `powi` and `powf` fix only the sign, so
+`2.0f64.powf(2.0) == 4.0` cannot be proved. Each call returns an independent
+value, so `x.sin() == x.sin()` can fail. `f16` and `f128` are rejected.
 
 **References and pointers.** Shared and mutable references; slices borrowed
 from arrays (indexing, `len`, slice patterns, range slicing, `iter`,
 `iter_mut` and core's iterator adaptors); `&str` literals with `len`,
-`as_bytes`, `bytes`, `chars`, range slicing, and `split` and `match_indices`
-on a `char`; thin raw pointers, with dereference and a listed set of `unsafe`
+`as_bytes`, `bytes`, `chars`, range slicing, `split` and `match_indices`
+on a `char` or `&str`,
+`replace`, `replacen`, `repeat` and the ASCII case conversions
+([#14078](https://github.com/esbmc/esbmc/pull/14078)); `concat` and
+`join` of slices ([#13901](https://github.com/esbmc/esbmc/pull/13901)); thin raw pointers, with dereference and a listed set of `unsafe`
 operations (pointer arithmetic, `ptr::read`/`write`/`copy` and related
 functions, `mem::zeroed`, unchecked integer arithmetic).
 
@@ -253,27 +287,54 @@ crate-local traits and of core traits outside `core::fmt`; `dyn Any`
 downcasts; `async fn` and `async` blocks with `.await`, polled by the program. A
 loop that polls until a future is ready may need `--incremental-bmc`.
 
+**Extern functions.** A call of an `extern` function returns any value of its
+integer, float, `bool` or `()` result type and may write any `extern` `static
+mut`. ESBMC assumes that the function returns and does nothing undefined, and
+warns that it has no body. A `&mut` argument to integers, floats and `bool`s, of
+at most 4096 bytes, holds any value after the call. The function is assumed not
+to keep that reference, so a later write through it is missed. Calls through a
+pointer to a non-variadic `extern` function are supported; raw writable pointer
+arguments are rejected
+([#13870](https://github.com/esbmc/esbmc/pull/13870),
+[#13883](https://github.com/esbmc/esbmc/pull/13883),
+[#13992](https://github.com/esbmc/esbmc/pull/13992)).
+
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
 and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
 without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
-and `HashSet` with the default hasher, basic `String` operations, `format!` with `{}`,
-`{:?}`, `{:x}`, `{:o}` and `{:b}` placeholders of common types, also with a
-constant width, alignment and sign, `Rc` and `rc::Weak`, `Arc` (without
+and `HashSet` with the default hasher or with `BuildHasherDefault` of a hasher that
+depends only on the key
+([#13929](https://github.com/esbmc/esbmc/pull/13929)), basic `String` operations,
+`format!`, `write!` to a `String` and `to_string`, `Rc` and `rc::Weak`, `Arc` (without
 `downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
 single-threaded atomics, drop glue and user `Drop` impls.
-`print!` and `println!` with scalar and `&str` arguments are accepted; their
-output is not modelled.
+
+**Formatting.** The placeholders are `{}`, `{:?}`, `{:#?}`, `{:x}`, `{:X}`, `{:o}`
+and `{:b}`, with a constant width, precision, fill, alignment and sign. The values
+are integers, `bool`, `char`, text, collections, and types with a derived or
+user-written `Display` or `Debug` impl, whose code runs
+([#13811](https://github.com/esbmc/esbmc/pull/13811),
+[#13874](https://github.com/esbmc/esbmc/pull/13874),
+[#14070](https://github.com/esbmc/esbmc/pull/14070)). `print!`,
+`println!`, `eprint!`, `eprintln!` and `dbg!` take the same values, and in a crate
+without `unsafe` code also floats. The output itself is not modelled
+([#13932](https://github.com/esbmc/esbmc/pull/13932),
+[#14011](https://github.com/esbmc/esbmc/pull/14011)).
 
 **Statics.** Immutable statics, `static mut` accessed in `unsafe` code,
 statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
-**Not supported** (rejected), among others: threads; `write!`, `format!` with a
-precision, a width given by an argument or a float, and user `Display` or `Debug` impls; `std` and
-`alloc` APIs not listed above; `core` functions without exported MIR; calls to
-`extern` functions; comparing wide raw pointers or `fn` pointers; `char` methods
-that need Unicode tables.
+**Not supported** (rejected), among others: threads; `write!` to a writer other
+than a `String` or `Formatter`; `format!` of a float, or with a width or precision
+given by an argument; `std` and `alloc` APIs not listed above; `core` functions
+without exported MIR; comparing wide raw pointers or `fn` pointers; `char` and
+`str` methods that need Unicode tables, such as `to_uppercase`.
+
+A supported operation can still be too hard to verify. Text whose length ESBMC
+cannot compute, such as the `concat` of strings held in a `Vec`, unwinds without
+bound.
 
 ## Semantics and caveats
 

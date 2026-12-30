@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+assertion g\(1\) == 3
+^VERIFICATION FAILED$
