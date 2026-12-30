@@ -1473,3 +1473,32 @@ TEST_CASE(
   returns_bool.return_type() = bool_type();
   same(function_type2(get_bool_type()), returns_bool);
 }
+
+TEST_CASE(
+  "untyped_str_type2 gives the type of a str of unknown length",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+
+  const type2tc migrated =
+    migrate_type(converter.get_type_handler().get_typet("str", 0));
+  REQUIRE(untyped_str_type2() == migrated);
+  REQUIRE(full_eq(
+    migrate_type_back(untyped_str_type2()), migrate_type_back(migrated)));
+}
+
+TEST_CASE(
+  "the subtype of a char migrates to the empty type",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  REQUIRE(migrate_type(char_type().subtype()) == get_empty_type());
+}

@@ -1897,6 +1897,55 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MovedOut<'_> {
         }
     }
 }
+// Code of std and alloc that repeats a weak compare-exchange until it succeeds.
+#[derive(Clone, Copy, PartialEq)]
+enum RetryLoop {
+    RwLock,
+    Arc,
+}
+// The loop that `instance`, called by the function `caller` of `ids`, is part of,
+// with no code of the crate between them. A spurious failure of a weak
+// compare-exchange only adds a retry there, so it is not modelled (it would make
+// the loop unbounded). `Arc` is `Arc::downgrade` and `sync::Weak::upgrade`.
+fn retry_loop<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ids: &Instances<'tcx>,
+    mut instance: ty::Instance<'tcx>,
+    mut caller: usize,
+) -> Option<RetryLoop> {
+    // The first function of `ids` is the crate's `main`.
+    while !instance.def_id().is_local() {
+        // A method of a trait impl is `<RwLockWriteGuard<'_, T> as Drop>::drop`.
+        let path = tcx.def_path_str(instance.def_id());
+        let path = path.trim_start_matches('<');
+        if path.starts_with("std::sys::sync::rwlock::") || path.starts_with("std::sync::RwLock") {
+            return Some(RetryLoop::RwLock);
+        }
+        // `alloc::` in a `no_std` crate.
+        let path = path
+            .trim_start_matches("std::")
+            .trim_start_matches("alloc::");
+        if path.starts_with("sync::Arc::<T, A>::downgrade")
+            || path.starts_with("sync::Weak::<T, A>::upgrade")
+        {
+            return Some(RetryLoop::Arc);
+        }
+        (instance, caller, _) = ids[caller];
+    }
+    None
+}
+// The index of `new` in `ids`. Calls made by one repetition of a macro have the
+// same span, and the body of a weak compare-exchange depends on its `retry_loop`.
+fn known_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ids: &Instances<'tcx>,
+    new: (ty::Instance<'tcx>, usize, Option<rustc_span::Span>),
+) -> Option<usize> {
+    let retries = |f, caller| retry_loop(tcx, ids, f, caller);
+    ids.iter().position(|&(f, caller, entry)| {
+        (f, entry) == (new.0, new.2) && retries(f, caller) == retries(new.0, new.1)
+    })
+}
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
@@ -3638,14 +3687,7 @@ fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             || path.starts_with("std::sync::")
             || path.starts_with("alloc::sync::")
     };
-    // `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange,
-    // which may fail spuriously without bound.
-    let retries = matches!(
-        tcx.opt_item_name(def).as_ref().map(|n| n.as_str()),
-        Some("downgrade" | "upgrade")
-    ) && tcx.def_path_str(def).starts_with("std::sync::");
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && !retries
         && (in_rc(def)
             || tcx.impl_of_assoc(def).is_some_and(|i| {
                 matches!(
@@ -3852,6 +3894,17 @@ fn wrapped<'tcx>(
     }
     (depth > 0).then_some(depth)
 }
+// `&[T]` to `&[MaybeUninit<T>]`, as core's `write_copy_of_slice` reads its source.
+fn slice_to_uninit<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let (ty::Ref(_, from, ty::Mutability::Not), ty::Ref(_, to, ty::Mutability::Not)) =
+        (from.kind(), to.kind())
+    else {
+        return false;
+    };
+    matches!((from.kind(), to.kind()), (ty::Slice(from), ty::Slice(to))
+        if maybe_uninit(tcx, *to)
+            && matches!(to.kind(), ty::Adt(_, args) if args.type_at(0) == *from))
+}
 // `*mut [MaybeUninit<T>]` to `NonNull<[T]>`, or between `[u8]` and `str`:
 // `Box::from_raw` inlined after the cast that retypes the slice.
 fn slice_to_non_null<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
@@ -4015,23 +4068,14 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
-// `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// or `memmove`, so it is modelled without a loop. The copies that move elements in
+// `copy_from_slice`, `ptr::swap`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
+// `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
-    let copy_from_slice =
-        || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl";
-    let integer = |t: &Ty<'tcx>| {
-        matches!(t.kind(), ty::RawPtr(p, _) if match p.kind() {
-            ty::Adt(_, args) if maybe_uninit(tcx, *p) => {
-                copy_from_slice() && args.type_at(0).is_integral()
-            }
-            _ => p.is_integral(),
-        })
-    };
+    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let in_vec_deque = || {
         tcx.def_path(owner).data.iter().any(|d| {
             d.data
@@ -4051,7 +4095,8 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::sync::Arc::<T, A>::make_mut"
             | "std::rc::Rc::<T, A>::from_box_in"
             | "std::sync::Arc::<T, A>::from_box_in"
-    ) || core_sort_item(tcx, owner)
+    ) || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl"
+        || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
     {
@@ -6799,30 +6844,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ]);
         Ok(statements)
     }
-    // The function being lowered was reached from std's `RwLock`, whose
-    // weak compare-exchanges sit in retry loops: a spurious failure only adds
-    // a retry, so it is not modelled (it would make the loops unbounded).
+    // The function being lowered was reached from std's `RwLock`.
     fn in_rwlock(&self) -> bool {
+        self.retry_loop() == Some(RetryLoop::RwLock)
+    }
+    fn retry_loop(&self) -> Option<RetryLoop> {
         let ids = self.ids.borrow();
-        let mut index = self.index;
-        loop {
-            let (instance, parent, _) = ids[index];
-            // Code of the crate that std calls, such as `T::default`, is not the lock's.
-            if instance.def_id().is_local() {
-                return false;
-            }
-            // A method of a trait impl is `<RwLockWriteGuard<'_, T> as Drop>::drop`.
-            let path = self.tcx.def_path_str(instance.def_id());
-            let path = path.trim_start_matches('<');
-            if path.starts_with("std::sys::sync::rwlock::") || path.starts_with("std::sync::RwLock")
-            {
-                return true;
-            }
-            if parent == index {
-                return false;
-            }
-            index = parent;
-        }
+        let (instance, caller, _) = ids[self.index];
+        retry_loop(self.tcx, &ids, instance, caller)
     }
     // An atomic intrinsic on `*args[0]` of type `T`: it reads the old value
     // into the destination, then stores the new one. Threads are rejected,
@@ -6961,6 +6990,49 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => Err(error()),
         }
     }
+    // The exchange of `*count`, just loaded into `expected`, for `new` in
+    // `RetryLoop::Arc`, and whether the count was `expected`. Without threads it
+    // is, which the caller asserts, so the result is a constant success that
+    // ends the loop also when symex cannot fold the count.
+    fn exchange_count(
+        &self,
+        [count, expected, new]: [&rustc_span::Spanned<Operand<'tcx>>; 3],
+        destination: Place<'tcx>,
+    ) -> Result<([Statement; 4], FfiOperand), String> {
+        let span = count.span;
+        let (id, mut projection) = self.operand_place(&count.node)?;
+        projection.push(Projection::Deref);
+        let count = self.slot(id, projection);
+        let (id, projection) = self.place(destination)?;
+        let field = |i| {
+            let mut projection = projection.clone();
+            projection.push(Projection::Field(i));
+            self.slot(id, projection)
+        };
+        let unchanged = self
+            .temp(self.tcx.types.bool, 0)
+            .map(|t| self.slot(t, vec![]))
+            .ok_or_else(|| self.fail::<()>(span, "atomic operation").unwrap_err())?;
+        let assign = |op, dst, lhs, rhs| Statement {
+            op,
+            dst,
+            lhs,
+            rhs,
+            ..Default::default()
+        };
+        let (expected, new) = (self.operand(&expected.node)?, self.operand(&new.node)?);
+        let unit = FfiOperand::default();
+        let success = FfiOperand::bits(Type::Boolean, 1);
+        Ok((
+            [
+                assign(Op::Eq, unchanged, count, expected),
+                assign(Op::Use, field(0), count, unit),
+                assign(Op::Use, field(1), success, unit),
+                assign(Op::Use, count, new, unit),
+            ],
+            unchanged,
+        ))
+    }
     // An atomic intrinsic on the state of macOS's `RwLock`, a pointer that holds
     // flags and a count of readers. With one thread no waiter queues, so it is
     // never the address of an object, and it is compared and changed as one.
@@ -7095,7 +7167,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         let entry = (!owner.is_local()).then(|| self.entry.unwrap_or(span));
         let mut ids = self.ids.borrow_mut();
-        let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
+        let known = known_instance(self.tcx, &ids, (callee, self.index, entry));
         // A new instance of a function on its own call chain may instantiate
         // without bound, and rustc's collector only rejects that at codegen.
         // Finite chains (`Option<Option<T>>`'s `==`) are lowered up to
@@ -7445,6 +7517,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ) =>
             {
                 s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
+            // The pointer inside is cast, the length kept.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if slice_to_uninit(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
             // `Context::from_waker` keeps a `&Waker` as a `&LocalWaker` as well: a
@@ -8583,7 +8662,7 @@ fn dispatch<'tcx>(
             _ => call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![]))),
         }
         let entry = entry.filter(|_| !callee.def_id().is_local());
-        let target = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
+        let target = known_instance(tcx, ids, (callee, index, entry));
         blocks.push(Block {
             statements: (!fn_item)
                 .then(|| Statement {
@@ -9897,26 +9976,28 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     ("core", "core::panicking::assert_failed", [kind, _, _, arguments], None) => {
-                        let (operator, text) = match (&kind.node, &arguments.node) {
-                            (Operand::Move(p), Operand::Move(q))
-                                if p.projection.is_empty() && q.projection.is_empty() =>
-                            {
-                                let operator = match metadata[p.local.as_usize()].as_deref() {
-                                    Some("Eq") => "==",
-                                    Some("Ne") => "!=",
-                                    _ => return ctx.fail(term.source_info.span, "panic message"),
-                                };
-                                (operator, metadata[q.local.as_usize()].clone())
-                            }
-                            // core's optimised MIR keeps `AssertKind::Eq` and
-                            // `None` as constants.
-                            (Operand::Constant(k), Operand::Constant(a)) => {
-                                match (ctx.assert_kind(k), ctx.none_constant(a)) {
-                                    (Some(operator), true) => (operator, None),
-                                    _ => return ctx.fail(term.source_info.span, "panic message"),
+                        // core's optimised MIR keeps `AssertKind::Eq` and `None`
+                        // as constants.
+                        let operator = match &kind.node {
+                            Operand::Move(p) if p.projection.is_empty() => {
+                                match metadata[p.local.as_usize()].as_deref() {
+                                    Some("Eq") => Some("=="),
+                                    Some("Ne") => Some("!="),
+                                    _ => None,
                                 }
                             }
-                            _ => return ctx.fail(term.source_info.span, "panic message"),
+                            Operand::Constant(k) => ctx.assert_kind(k),
+                            _ => None,
+                        };
+                        let text = match &arguments.node {
+                            Operand::Move(p) if p.projection.is_empty() => {
+                                Some(metadata[p.local.as_usize()].clone())
+                            }
+                            Operand::Constant(a) if ctx.none_constant(a) => Some(None),
+                            _ => None,
+                        };
+                        let (Some(operator), Some(text)) = (operator, text) else {
+                            return ctx.fail(term.source_info.span, "panic message");
                         };
                         t.op = Op::Panic;
                         message = format!("assertion `left {operator} right` failed");
@@ -10317,6 +10398,22 @@ fn lower<'tcx>(
                         ctx.arena.borrow_mut().operands.push(operands);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
+                    }
+                    ("core", _, [count, expected, new], Some(target))
+                        if tcx
+                            .intrinsic(id)
+                            .is_some_and(|i| i.name.as_str() == "atomic_cxchgweak")
+                            && ctx.retry_loop() == Some(RetryLoop::Arc) =>
+                    {
+                        let (exchange, unchanged) =
+                            ctx.exchange_count([count, expected, new], *destination)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.extend(exchange.map(|s| Statement { line, ..s }));
+                        t.op = Op::Assert;
+                        t.arg = unchanged;
+                        t.expected = 1;
+                        t.target = target.as_usize();
+                        message = "count of an Arc changed by another thread".into();
                     }
                     ("core", _, [_, ..], Some(target))
                         if tcx
@@ -10781,13 +10878,19 @@ fn lower<'tcx>(
                         t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
                     }
-                    // `hint::spin_loop` ends in the x86 `pause` instruction, a
-                    // scheduling hint with no effect on the program state.
-                    ("core", _, [], Some(target))
-                        if tcx.is_foreign_item(id) && tcx.item_name(id).as_str() == "pause" =>
+                    // `hint::spin_loop` ends in the x86 `pause` instruction or the arm64
+                    // `isb` barrier, neither with an effect on the program state.
+                    ("core", _, [] | [_], Some(target))
+                        if tcx.is_foreign_item(id)
+                            && matches!(tcx.item_name(id).as_str(), "pause" | "isb") =>
                     {
                         t.op = Op::Goto;
                         t.target = target.as_usize();
+                        // `Arc::downgrade` waits for another thread to unlock the count.
+                        if ctx.retry_loop() == Some(RetryLoop::Arc) {
+                            t.op = Op::Panic;
+                            message = "deadlock: Arc locked by the current thread".into();
+                        }
                     }
                     // A process abort ends the run abnormally, so a path that
                     // reaches one is reported as a failure.
