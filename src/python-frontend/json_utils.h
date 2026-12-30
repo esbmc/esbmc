@@ -816,11 +816,13 @@ find_imported_function(const JsonType &ast, const std::string &func_name)
     if (node["_type"] == "ImportFrom" || node["_type"] == "Import")
     {
       for (const auto &name : node["names"])
+      {
         // `from m import f as h` binds h, not f (#13183).
-        if (
-          name["name"] == func_name &&
-          (!name.contains("asname") || name["asname"].is_null()))
+        const bool aliased =
+          name.contains("asname") && !name["asname"].is_null();
+        if ((aliased ? name["asname"] : name["name"]) == func_name)
           return node;
+      }
     }
   }
   throw std::runtime_error("Function " + func_name + " not found\n");
