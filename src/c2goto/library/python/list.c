@@ -1346,6 +1346,35 @@ PyListObject *__ESBMC_tlist_slice_untyped(
   return r;
 }
 
+/* l[start:stop:step] for an untyped list and a nonzero step only known at
+ * run time, as the frontend's constant-step slice copies it: each element
+ * is pushed shallow, by __ESBMC_list_push_shallow_tagged when tagged. */
+PyListObject *__ESBMC_list_slice_step(
+  PyListObject *l,
+  bool has_start,
+  long long start,
+  bool has_stop,
+  long long stop,
+  long long step,
+  size_t list_type_id,
+  bool tagged,
+  size_t last_arg)
+{
+  long long n = __ESBMC_tlist_slice_length(
+    l->size, has_start, &start, has_stop, &stop, step);
+  PyListObject *r = __ESBMC_list_create();
+  // n never exceeds l->size, which bounds the loop when n is symbolic.
+  for (size_t j = 0; j < l->size && j < (size_t)n; j++)
+  {
+    PyObject *o = &l->items[start + (long long)j * step];
+    if (tagged)
+      __ESBMC_list_push_shallow_tagged(r, o, list_type_id, last_arg);
+    else
+      __ESBMC_list_push_shallow(r, o, list_type_id, last_arg);
+  }
+  return r;
+}
+
 /* l.extend(m): m's elements appended to l. m may be l itself, so its size
  * is read first. As in __ESBMC_tlist_repeat, the first 8 elements come from
  * a loop unwound in full. */
@@ -2417,18 +2446,41 @@ PyListObject *__ESBMC_list_reversed(
   return reversed;
 }
 
+// The characters of a str s, each a one-character str: all bytes 0b10xxxxxx
+// belong to the character that starts before them.
+PyListObject *__ESBMC_list_of_str(const char *s, size_t str_type_id)
+{
+  __ESBMC_assert(s != NULL, "list_of_str: str is null");
+  PyListObject *chars = __ESBMC_list_create();
+  while (*s)
+  {
+    char c[5] = {0};
+    size_t n = 0;
+    do
+      c[n++] = *s++;
+    while (n < 4 && ((unsigned char)*s & 0xC0) == 0x80);
+    __ESBMC_list_push(chars, c, str_type_id, n + 1, 0, 1);
+  }
+  return chars;
+}
+
 // reversed(s) for a str s: its characters, each a one-character str, in
 // reverse order.
 PyListObject *__ESBMC_list_reversed_str(const char *s, size_t str_type_id)
 {
   __ESBMC_assert(s != NULL, "list_reversed_str: str is null");
   PyListObject *reversed = __ESBMC_list_create();
-  size_t i = strlen(s);
-  while (i > 0)
+  size_t end = strlen(s);
+  while (end > 0)
   {
-    i--;
-    const char c[2] = {s[i], '\0'};
-    __ESBMC_list_push(reversed, c, str_type_id, 2, 0, 1);
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80)
+      i--;
+    char c[5] = {0};
+    for (size_t k = i; k < end && k < i + 4; k++)
+      c[k - i] = s[k];
+    __ESBMC_list_push(reversed, c, str_type_id, end - i + 1, 0, 1);
+    end = i;
   }
   return reversed;
 }

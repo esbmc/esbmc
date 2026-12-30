@@ -2983,9 +2983,8 @@ exprt function_call_expr::handle_tuple_method() const
     expr2tc total = gen_zero(result_type);
     for (const auto &comp : components)
     {
-      expr2tc member2;
-      migrate_expr(
-        build_member(receiver, comp.get_name(), comp.type()), member2);
+      const expr2tc member2 =
+        build_member2(receiver, comp.get_name(), comp.type());
       expr2tc sel = if2tc(
         result_type,
         converter_.member_equal(member2, elem2),
@@ -3008,8 +3007,8 @@ exprt function_call_expr::handle_tuple_method() const
   expr2tc any_match = gen_false_expr();
   for (const auto &comp : components)
   {
-    expr2tc member2;
-    migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
+    const expr2tc member2 =
+      build_member2(receiver, comp.get_name(), comp.type());
     any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
@@ -3023,10 +3022,8 @@ exprt function_call_expr::handle_tuple_method() const
   expr2tc result = from_integer(BigInt(n - 1), result_type);
   for (size_t k = n - 1; k-- > 0;)
   {
-    expr2tc member2;
-    migrate_expr(
-      build_member(receiver, components[k].get_name(), components[k].type()),
-      member2);
+    const expr2tc member2 =
+      build_member2(receiver, components[k].get_name(), components[k].type());
     result = if2tc(
       result_type,
       converter_.member_equal(member2, elem2),
@@ -3834,7 +3831,10 @@ bool function_call_expr::is_set_method_call() const
     "union",
     "intersection",
     "difference"};
-  if (!set_methods.count(function_id_.get_function()))
+  static const std::set<std::string> in_place_methods = {
+    "difference_update", "intersection_update", "symmetric_difference_update"};
+  const bool in_place = in_place_methods.count(function_id_.get_function());
+  if (!in_place && !set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3851,7 +3851,10 @@ bool function_call_expr::is_set_method_call() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->is_set;
+  // A frozenset has no method that changes it, so the call raises.
+  return sym != nullptr && sym->is_set &&
+         !(in_place &&
+           python_set(converter_, call_).is_declared_frozenset(func_value));
 }
 
 exprt function_call_expr::handle_set_method() const
@@ -3891,8 +3894,8 @@ exprt function_call_expr::handle_set_method() const
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (type_handler::is_list_type(iterable.type()))
       {
-        exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
+        exprt other = set_helper.iterable_argument(args[0]);
         return set_helper.build_set_relation_call(
           iterable, other, call_, method_name);
       }
@@ -3929,7 +3932,7 @@ exprt function_call_expr::handle_set_method() const
     exprt result;
     for (const auto &arg : args)
     {
-      exprt other = converter_.get_expr(arg);
+      exprt other = set_helper.iterable_argument(arg);
       result =
         set_helper.build_set_method_call(*cur, other, call_, method_name);
       const symbolt *next =
@@ -3943,7 +3946,7 @@ exprt function_call_expr::handle_set_method() const
 
   // issubset / issuperset / isdisjoint / update / symmetric_difference take
   // another set/iterable.
-  exprt other = converter_.get_expr(args[0]);
+  exprt other = set_helper.iterable_argument(args[0]);
   return set_helper.build_set_method_call(
     *set_symbol, other, call_, method_name);
 }
@@ -5173,10 +5176,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2, zero2;
+  expr2tc zr2;
   migrate_expr(zr, zr2);
-  migrate_expr(zero, zero2);
-  expr2tc fast_guard = equality2tc(zr2, zero2);
+  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -5240,10 +5242,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
     if (is_cpp_throw_expr(abs_zi))
       return abs_zi;
 
-    exprt one = from_double(1.0, double_type());
-    expr2tc abs_zi2, one2;
+    const expr2tc one2 = from_double(1.0, double_type2());
+    expr2tc abs_zi2;
     migrate_expr(abs_zi, abs_zi2);
-    migrate_expr(one, one2);
     expr2tc imag_guard = func_name == "atan" ? lessthan2tc(abs_zi2, one2)
                                              : lessthanequal2tc(abs_zi2, one2);
     fast_guard = and2tc(fast_guard, imag_guard);
@@ -7671,8 +7672,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
 
   for (const auto &member : members)
   {
-    expr2tc value;
-    migrate_expr(build_member(arg, member.get_name(), member.type()), value);
+    expr2tc value = build_member2(arg, member.get_name(), member.type());
     if (value->type != sum_type)
       value = typecast2tc(sum_type, value);
     acc = add2tc(sum_type, acc, value);
