@@ -8009,7 +8009,7 @@ irep2 extension, no FFI change, no C++ change and no shared code.
 Challenges 26, 27 and 29 of verify-rust-std need it; the numbers for their crates are in `docs/roadmap/verify-rust-std-challenge-prs.md`. No irep2
 extension, no FFI change and no shared code.
 
-- Fixtures (new, 53): those in the matrix row, `rc_make_mut_*`, `arc_make_mut_*`, `rc_from_box_*` and `arc_from_box_*`. Removed, as they now
+- Fixtures (new, 55, `arc_make_mut_weak_*` after the merge below): those in the matrix row, `rc_make_mut_*`, `arc_make_mut_*`, `rc_from_box_*` and `arc_from_box_*`. Removed, as they now
   lower: `unsupported_box_assume_init`, `unsupported_box_new_zeroed`, `unsupported_rc_make_mut`, `unsupported_arc_make_mut`, which earlier
   entries name.
 - GOTO (`rc_assume_init_unread_fail`): `ASSERT !(rust_uninit && rust_tracked_object == POINTER_OBJECT(_3.ptr.pointer + 16) &&
@@ -8017,13 +8017,13 @@ extension, no FFI change and no shared code.
   const#12=_3.ptr.pointer->value.value.value.0`, then the call of `assume_init`.
 - A null `fn` pointer is now an invalid value at every read. Without that `Box::<fn()>::new_zeroed().assume_init()` verified.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3521/3521, Z3 4.13.3 3501/3501; 20 are pinned to Bitwuzla.
-  Unit tests: 1025/1025. Built with LLVM 18.1.3.
+  Unit tests: 1025/1025. With master `44c754c88c` merged: 3567/3567, 3547/3547 and 1025/1025. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `a5cc740dc`, or the same rejection, for the fixtures that this PR does not add or change (checked
   before `from` a `Box` was added).
 - Native oracle: 38 of the 49 with a verdict agree. The other 11 are undefined behaviour without a panic; Miri (nightly-2026-05-01,
   `-Zmiri-recursive-validation`) reports each and accepts the `_pass` ones.
 - Kani 0.69.0: 38/49 agree; it accepts the same 11. With `-Z uninit-checks` it fails the 7 with uninitialised contents; the other 4 hold an invalid value,
-  which it does not check by default.
+  which it does not check by default. Both agree on `arc_make_mut_weak_*`, run after the merge.
 - Mutation (Bitwuzla): master's driver fails 47 of the first 50. Each of 10 mutants fails a fixture: no check 11, no validity check 4, no read 4, no
   assertion for a slice 2, a slice of a `T` without values admitted 1, one count in the layout 20, no `pad_to_align` 12, the copy of
   `make_mut` not modelled 4, the metadata of a thin reference 8, `transmute` to thin pointers only 11. Without the check of a null `fn` pointer 1

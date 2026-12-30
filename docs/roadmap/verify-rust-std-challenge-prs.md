@@ -5025,11 +5025,13 @@ wrote or that is partly written (`_fail`), and `new_zeroed` of `Rc` and `Arc`. P
 | Ch27, 67 crates | 47 (70.1%) | 58 (86.6%) | 58 (86.6%) |
 | Ch29, 79 crates | 46 (58.2%) | 61 (77.2%) | 61 (77.2%) |
 
-All others are rejected; none has a wrong verdict or runs out of time. CBMC
-(Kani 0.69.0, `-Z uninit-checks`, unwind 20) gives the same verdict for 35 of the 37 crates that change. The other 2, `from` a `Box`, it fails
+All others are rejected; none has a wrong verdict or runs out of time. With master `44c754c88c` merged, which has `Arc::downgrade`
+(esbmc#14300), Ch27 has 65 (97.0%) under both solvers and the others are unchanged.
+
+CBMC (Kani 0.69.0, `-Z uninit-checks`, unwind 20) gives the same verdict for 35 of the 37 crates that change. The other 2, `from` a `Box`, it fails
 at a read inside alloc that Miri accepts, and without that option it agrees on them.
 
-First construct of the 29 that are left: `Arc::downgrade` 7 (esbmc#14300 is open for it), `Box<[T]>` or `Box<str>` from a slice, cloned,
+First construct of the 22 that are then left: `Box<[T]>` or `Box<str>` from a slice, cloned,
 `default` or `into` 6, `Box<[T]>::try_into` an array 4, the cast to an `RcInner<[T]>` 4, `Box::from(T)` 1. The other 7 of Ch29 do not
 compile: `from_non_null` 3 and `ThinBox` 1 are unstable, and `into_boxed_slice` 3 is not a method of `Box<T>`.
 
