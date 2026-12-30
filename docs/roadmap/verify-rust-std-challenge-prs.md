@@ -3160,7 +3160,8 @@ applicable.
 frontend does not track initialisation, so `Box::<u32>::new_uninit()` followed by
 `assume_init` and a read would verify with a nondeterministic value instead of
 failing as undefined behaviour. `new_zeroed` would need the same call. Both stay
-rejected (`unsupported_box_assume_init`, `unsupported_box_new_zeroed`).
+rejected (`unsupported_box_assume_init`, `unsupported_box_new_zeroed`). Superseded
+2026-12-30: PR vrs/box-rc-assume-init, last entry, admits both.
 
 **What a submission would need.** As for Challenge 30: contracts on the
 functions in `alloc::boxed` passing the ESBMC `--binary` workflow; these are
@@ -5008,4 +5009,35 @@ Next: `Box`, `Rc` and `Arc` of `MaybeUninit` (Ch29, Ch26, Ch27, 16 crates), or `
 
 ### Challenges 26, 27 and 29: `assume_init` of `Box`, `Rc` and `Arc` (PR vrs/box-rc-assume-init)
 
-Status: in progress (this PR). First by the ranking of the entry above: the crates of `new_uninit`, `new_zeroed` and their slice forms.
+Status: done in this PR (`vrs/box-rc-assume-init`, esbmc#14309). First by the ranking of the entry above: 16 crates stopped at
+`assume_init`, `new_zeroed` or `new_uninit_slice`. Their entries above kept them out because initialisation was not tracked; it now is.
+
+alloc's bodies only cast the pointer, so the contents are checked to be initialised where the crate calls `assume_init`. rustc exports
+no MIR for the function that computes the layout of an `Rc` or `Arc` allocation; with a body for it `make_mut` and `from` a `Box` lower too.
+
+Measured 2026-12-30 on ESBMC 9.0.2, master `a5cc740dc` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 17 crates: a box that nobody
+wrote or that is partly written (`_fail`), and `new_zeroed` of `Rc` and `Arc`. Plain `esbmc main.rs`, 60 s, 4 jobs, 7 GB:
+
+| Expected verdict | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch26, 67 crates | 54 (80.6%) | 65 (97.0%) | 65 (97.0%) |
+| Ch27, 67 crates | 47 (70.1%) | 58 (86.6%) | 58 (86.6%) |
+| Ch29, 79 crates | 46 (58.2%) | 61 (77.2%) | 61 (77.2%) |
+
+All others are rejected; none has a wrong verdict or runs out of time. CBMC
+(Kani 0.69.0, `-Z uninit-checks`, unwind 20) gives the same verdict for 35 of the 37 crates that change. The other 2, `from` a `Box`, it fails
+at a read inside alloc that Miri accepts, and without that option it agrees on them.
+
+First construct of the 29 that are left: `Arc::downgrade` 7 (esbmc#14300 is open for it), `Box<[T]>` or `Box<str>` from a slice, cloned,
+`default` or `into` 6, `Box<[T]>::try_into` an array 4, the cast to an `RcInner<[T]>` 4, `Box::from(T)` 1. The other 7 of Ch29 do not
+compile: `from_non_null` 3 and `ThinBox` 1 are unstable, and `into_boxed_slice` 3 is not a method of `Box<T>`.
+
+**What is proved.** For one allocation and every value of `u8`, `u32` and `i64`: the functions of alloc itself keep the value and have no
+undefined behaviour that ESBMC checks. **Bounded evidence:** the slices have 2 or 3 elements, and Ch29 asks for any length and a generic `T`.
+No challenge is solved. A submission needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+**Limitations.** An invalid value in a slice, such as a `bool` of 2, is reported when it is read, not at `assume_init`.
+
+Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
+keeps the Dragon functions of Ch28 from a verdict.
