@@ -407,11 +407,17 @@ stored_literal_type(const nlohmann::json &rhs, type_handler &handler)
   return empty_typet();
 }
 
-/// The type of the values of the dict literals @p func returns, when every
-/// return is one and its values are constants of one type; else empty.
-static typet
-returned_literal_value_type(const nlohmann::json &func, type_handler &handler)
+/// The value type of the dicts @p func returns: @p annotated, the one its
+/// return annotation names, else the type of the values of the dict literals
+/// it returns, when every return is one and its values are constants of one
+/// type; else empty.
+static typet returned_value_type(
+  const typet &annotated,
+  const nlohmann::json &func,
+  type_handler &handler)
 {
+  if (!annotated.is_empty())
+    return annotated;
   std::vector<nlohmann::json> returned;
   json_utils::collect_return_values(func["body"], returned);
   typet result = empty_typet();
@@ -1085,9 +1091,10 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
       !func_def["returns"].is_null())
     {
       // Extract the value type from the function's return annotation
-      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
-      if (result.is_empty())
-        result = returned_literal_value_type(func_def, type_handler_);
+      typet result = returned_value_type(
+        get_dict_value_type_from_annotation(func_def["returns"]),
+        func_def,
+        type_handler_);
       if (!result.is_nil())
         return result;
     }
