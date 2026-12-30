@@ -13,7 +13,8 @@ The functions of the challenge's two tables are covered except `as_simd`,
 `as_simd_mut` and `partition_dedup_by` (unstable features behind `portable_simd`
 and `slice_partition_dedup`). A `_fail` crate drops one precondition of an
 unsafe function (so core's `assert_unsafe_precondition!` must report it) or
-states a wrong property of a safe one. No code is copied from core. These are
+states a wrong property of a safe one. `align_to_from_*` walk the three parts
+of 8 or 16 bytes at each distance from an aligned address. No code is copied from core. These are
 not Kani's contracts and the set is not Kani's: "expected" is the challenge
 text's verdict.
 
@@ -416,13 +417,49 @@ def crates(n):
     return out
 
 
+# The address is `start` bytes above a multiple of 4, so the parts have known lengths.
+ALIGNED = """#[repr(align(4))]
+struct Aligned([u8; {size}]);
+
+fn main() {{
+    let v: [u8; 4] = [esbmc::any_u8(), esbmc::any_u8(), esbmc::any_u8(), esbmc::any_u8()];
+    let mut a = Aligned([v[0]; {size}]);
+    for i in 0..{size} {{
+        a.0[i] = v[i % 4];
+    }}
+    let s = &mut a.0[{start}..];
+    let (head, body, tail) = unsafe {{ s.{method}::<u32>() }};
+    let mut n = {start};
+    for &b in head.iter() {{
+        assert!(b == v[n % 4]);
+        n += 1;
+    }}
+    for &w in body.iter() {{
+        assert!(w == u32::from_ne_bytes(v));
+        n += 4;
+    }}
+    assert!(n == {end} && tail.is_empty());
+}}
+"""
+
+
+def aligned_crates(size):
+    out = {}
+    for method in ("align_to", "align_to_mut"):
+        for start in range(4):
+            for suffix, end in (("", size), ("_fail", size + 1)):
+                out[f"{method}_from_{start}{suffix}_{size}"] = ALIGNED.format(
+                    size=size, start=start, method=method, end=end)
+    return out
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = Path(sys.argv[1])
     count = 0
     for n in SIZES:
-        for name, text in crates(n).items():
+        for name, text in {**crates(n), **aligned_crates(2 * n)}.items():
             d = root / name
             d.mkdir(parents=True, exist_ok=True)
             (d / "main.rs").write_text(text)

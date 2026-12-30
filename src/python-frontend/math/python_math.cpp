@@ -529,8 +529,7 @@ static exprt sqrt_for_half_power(const expr2tc &x)
 {
   const type2tc &type = x->type;
   const expr2tc zero = gen_zero(type);
-  expr2tc inf;
-  migrate_expr(from_double(INFINITY, migrate_type_back(type)), inf);
+  const expr2tc inf = from_double(INFINITY, type);
   const expr2tc root = ieee_sqrt2tc(
     type, x, symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode"));
   return migrate_expr_back(if2tc(
