@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-// `insert` moves the elements in front of the new one, across the end of the buffer.
+// `insert` moves the elements in front of the new one.
 fn main() {
     let x = esbmc::any_u8();
     let mut v = VecDeque::with_capacity(4);
