@@ -386,7 +386,6 @@ static bool early_answer_allowed(
     "check-vacuity",
     "memstats",
     "cov-report-json",
-    "schedule",
     "ts-bmc",
     "ts-pdr",
     "abort-on-recursion",

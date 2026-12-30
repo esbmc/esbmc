@@ -801,7 +801,7 @@ class CoreVisitorsMixin:
         arg = node.args[0]
         if isinstance(arg, ast.Constant):
             return isinstance(arg.value, str)
-        return isinstance(arg, ast.Name) and self.known_variable_types.get(arg.id) == "str"
+        return self._is_str_name(arg)
 
     def _maybe_rewrite_sorted_over_str(self, node):
         """sorted(s) of a str -> sorted([c for c in s]).

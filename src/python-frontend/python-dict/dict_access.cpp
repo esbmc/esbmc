@@ -6,7 +6,9 @@ using namespace python_expr;
 
 exprt python_dict_handler::get_key_expr(const nlohmann::json &slice_node)
 {
-  return converter_.get_expr(slice_node);
+  exprt key = converter_.get_expr(slice_node);
+  converter_.raise_if_unhashable(slice_node);
+  return key;
 }
 
 void python_dict_handler::check_value_type(

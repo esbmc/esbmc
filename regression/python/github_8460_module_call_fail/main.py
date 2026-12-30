@@ -23,5 +23,5 @@ def f(string: str) -> int:
 assert letters("abc")
 assert root(4.0) == 2.0
 assert local_import(9.0) == 3.0
-assert not os.path.exists("no_such_dir/x")
+assert os.path.basename("a/x") == "x"
 assert f("a b") == 3

@@ -424,7 +424,6 @@ bool extract_transition_system(
   opts.set_option("no-unwinding-assertions", false);
   opts.set_option("unwind", "1");
   opts.set_option("state-hashing", false);
-  opts.set_option("schedule", false);
   opts.set_option("multi-property", false);
   opts.set_option("smt-during-symex", false);
   const bool was_disabled = opts.get_bool_option("disable-inductive-step");
