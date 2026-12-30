@@ -237,13 +237,13 @@ void instrument_loops(
       continue;
 
     auto loop = goto_loopst(f_it->first, program, f_it->second);
-    for (auto l : loop.get_loops())
+    for (const auto &l : loop.get_loops())
     {
       std::unordered_set<expr2tc, irep2_hash> symbols;
-      for (auto v : l.get_modified_loop_vars())
+      for (const auto &v : l.get_modified_loop_vars())
         symbols.insert(v);
 
-      for (auto v : l.get_unmodified_loop_vars())
+      for (const auto &v : l.get_unmodified_loop_vars())
         symbols.insert(v);
 
       // The before-loop ASSUME is handled by instrument_loop_bounds_after_kind
