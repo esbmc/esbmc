@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <python-frontend/model_path.h>
 #include <map>
 #include <set>
 
@@ -43,6 +44,22 @@ void python_dict_handler::refuse_untyped_key(
       location);
 }
 
+// The callee of the call whose result the declaration of @p dict binds, or
+// null.
+static nlohmann::json
+bound_callee(const python_converter &converter, const symbolt &dict)
+{
+  const nlohmann::json decl = json_utils::find_var_decl(
+    dict.name.as_string(),
+    converter.get_current_func_name(),
+    converter.get_ast_json());
+  const nlohmann::json value =
+    decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
+  return value.is_object() && value.value("_type", "") == "Call"
+           ? value["func"]
+           : nlohmann::json();
+}
+
 // The name of the function whose result @p dict is bound to, or "".
 static std::string
 returning_function(const python_converter &converter, const symbolt &dict)
@@ -50,24 +67,34 @@ returning_function(const python_converter &converter, const symbolt &dict)
   const auto &temps = converter.call_temp_callees();
   if (const auto it = temps.find(dict.id.as_string()); it != temps.end())
     return it->second;
-  const nlohmann::json decl = json_utils::find_var_decl(
-    dict.name.as_string(),
-    converter.get_current_func_name(),
-    converter.get_ast_json());
-  const nlohmann::json value =
-    decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
-  if (!value.is_object() || value.value("_type", "") != "Call")
-    return "";
-  const nlohmann::json &func = value["func"];
-  const std::string kind = func.value("_type", "");
+  const nlohmann::json func = bound_callee(converter, dict);
+  const std::string kind = func.is_object() ? func.value("_type", "") : "";
   return kind == "Name"        ? func["id"].get<std::string>()
          : kind == "Attribute" ? func["attr"].get<std::string>()
                                : "";
 }
 
+// Whether @p dict is bound to the result of `m.f()` or of `f()` after
+// `from m import f`, where `m` is a module of the user's, not a model.
+static bool
+returned_by_user_module(const python_converter &converter, const symbolt &dict)
+{
+  const nlohmann::json func = bound_callee(converter, dict);
+  if (!func.is_object())
+    return false;
+  const std::string callee = json_utils::resolve_import(
+    converter.get_ast_json(), json_utils::dotted_name(func));
+  const size_t dot = callee.rfind('.');
+  const std::string path =
+    dot == std::string::npos
+      ? std::string()
+      : converter.get_imported_module_path(callee.substr(0, dot));
+  return !path.empty() && !model_path::in_models(path);
+}
+
 // Whether @p dict is bound to the result of a call to a function or a method
-// this module defines, which may hold a float or bool key no recorded key type
-// shows.
+// this module or a module of the user's defines, which may hold a float or
+// bool key no recorded key type shows.
 static bool returned_by_module_function(
   const python_converter &converter,
   const symbolt &dict)
@@ -76,7 +103,8 @@ static bool returned_by_module_function(
   const nlohmann::json &body = converter.get_ast_json()["body"];
   return !function.empty() &&
          (!json_utils::try_find_function(body, function).empty() ||
-          json_utils::any_class_defines_method(body, function));
+          json_utils::any_class_defines_method(body, function) ||
+          returned_by_user_module(converter, dict));
 }
 
 bool python_dict_handler::may_hold_other_number_key(
