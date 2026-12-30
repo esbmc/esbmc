@@ -22,6 +22,9 @@ class symbol_id;
 class code_function_callt;
 class locationt;
 
+/// Whether @p node stores to an attribute that decides what repr() runs.
+bool rebinds_repr_attribute(const nlohmann::json &node);
+
 class function_call_expr
 {
 public:

@@ -16248,13 +16248,6 @@ exprt numpy_call_expr::get()
       return arg;
     };
 
-    auto make_list = [](const std::vector<nlohmann::json> &elts) {
-      nlohmann::json out;
-      out["_type"] = "List";
-      out["elts"] = elts;
-      return out;
-    };
-
     if (
       function == "greater" || function == "less" ||
       function == "greater_equal" || function == "less_equal" ||
@@ -16400,7 +16393,7 @@ exprt numpy_call_expr::get()
         std::vector<nlohmann::json> elts;
         for (std::size_t i = 0; i < dims[0]; ++i)
           elts.push_back(fill);
-        return to_array_expr(apply_constructor_dtype(make_list(elts)));
+        return to_array_expr(apply_constructor_dtype(make_list_node(elts)));
       }
       if (dims.size() == 2)
       {
@@ -16410,9 +16403,9 @@ exprt numpy_call_expr::get()
           std::vector<nlohmann::json> row;
           for (std::size_t j = 0; j < dims[1]; ++j)
             row.push_back(fill);
-          rows.push_back(make_list(row));
+          rows.push_back(make_list_node(row));
         }
-        return to_array_expr(apply_constructor_dtype(make_list(rows)));
+        return to_array_expr(apply_constructor_dtype(make_list_node(rows)));
       }
       throw std::runtime_error(
         "TypeError: numpy.full() currently supports up to 2D shapes");
