@@ -1221,6 +1221,13 @@ class ClassContextMixin:
             for name, cls in constructions_in(module.body) if counts[name] == 1 and cls in methods
         }
         self.once_bound_names = {name for name, count in counts.items() if count == 1}
+        # The value of that one binding, at module level or in a function.
+        self.once_bound_values = {}
+        for node in ast.walk(module):
+            target = (node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1
+                      else node.target if isinstance(node, ast.AnnAssign) else None)
+            if isinstance(target, ast.Name) and target.id in self.once_bound_names:
+                self.once_bound_values[target.id] = node.value
         # Holding the nodes keeps their ids from being reused.
         self.module_statements = {id(stmt): stmt for stmt in module.body}
 
