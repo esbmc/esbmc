@@ -4596,6 +4596,12 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
 bool clang_c_convertert::is_unlowered_libc_builtin(
   const std::string &name) const
 {
+  // The forms for _FORTIFY_SOURCE, which string.c models as __memcpy_chk etc.
+  static const llvm::Regex fortified(
+    "^__builtin___(mem(cpy|move|set)|strn?(cpy|cat)|stpcpy)_chk$");
+  if (fortified.match(name))
+    return true;
+
   llvm::StringRef lib_name(name);
   if (
     is_name_matched_builtin(name) || compare_unscore_builtin(name, "nan") ||

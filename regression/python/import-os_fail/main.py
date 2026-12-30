@@ -12,11 +12,17 @@ listdir(p)
 exists = os.path.exists(f)
 base = os.path.basename(f)
 if exists:
-  remove(f)
+  try:
+    remove(f)
+  except FileNotFoundError:
+    print("FileNotFoundError")
 
 exists = os.path.exists(q)
 if exists:
-  rmdir(q)
+  try:
+    rmdir(q)
+  except OSError:
+    print("OSError")
 
 try:
   rmdir(f)

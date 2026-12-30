@@ -384,14 +384,13 @@ exprt python_converter::handle_string_comparison(
     // Build a single-character access as IREP2; the comparison below composes
     // these and back-migrates once at the return boundary (V.3).
     auto char_at_index = [&](const exprt &expr, int idx) -> expr2tc {
-      exprt index = from_integer(idx, index_type());
+      const expr2tc index2 = from_integer(idx, index_type2());
 
       if (expr.type().is_array())
       {
         // exact round-trip of index_exprt(expr, index, char_type())
-        expr2tc expr2, index2;
+        expr2tc expr2;
         migrate_expr(expr, expr2);
-        migrate_expr(index, index2);
         return index2tc(char_type2(), expr2, index2);
       }
 
@@ -402,9 +401,8 @@ exprt python_converter::handle_string_comparison(
       // itself; migrate_type(char_type().subtype()) reproduces that exact
       // quirk byte-for-byte.
       const exprt ptr = char_pointer_of(expr);
-      expr2tc ptr2, index2;
+      expr2tc ptr2;
       migrate_expr(ptr, ptr2);
-      migrate_expr(index, index2);
       expr2tc ptr_plus2 = add2tc(ptr2->type, ptr2, index2);
       return dereference2tc(migrate_type(char_type().subtype()), ptr_plus2);
     };
@@ -424,11 +422,9 @@ exprt python_converter::handle_string_comparison(
       expr2tc first_char = char_at_index(first_read, 0);
       expr2tc second_char = char_at_index(reread, 1);
 
-      expr2tc lit, zero;
-      migrate_expr(
-        from_integer(static_cast<unsigned char>(literal_char), char_type()),
-        lit);
-      migrate_expr(from_integer(0, char_type()), zero);
+      const expr2tc lit =
+        from_integer(static_cast<unsigned char>(literal_char), char_type2());
+      const expr2tc zero = gen_zero(char_type2());
 
       // (str[0] == lit) and (str[1] == '\0'); negated for NotEq.
       expr2tc both_eq =
@@ -1440,9 +1436,10 @@ exprt python_converter::handle_erased_type_comparison(
     if (type_handler_.is_tagged_scalar_type(value.type()))
       return dynamic_type_handler_.build_isinstance_check(
         value, type_name, false);
-    expr2tc value2, type2;
+    expr2tc value2;
     migrate_expr(value, value2);
-    migrate_expr(gen_zero(type_handler_.get_typet(type_name, 0)), type2);
+    const expr2tc type2 =
+      gen_zero(migrate_type(type_handler_.get_typet(type_name, 0)));
     return migrate_expr_back(isinstance2tc(value2, type2));
   };
   exprt result = isinstance_of(name);

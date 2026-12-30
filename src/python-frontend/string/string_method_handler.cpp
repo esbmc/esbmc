@@ -1800,15 +1800,13 @@ exprt string_handler::handle_string_startswith(
   // string, so s.startswith("") is always True; the empty-prefix guard keeps
   // the result correct for a symbolic empty prefix and is robust to
   // strncmp(_,_,0), which the operational model evaluates to a non-zero value.
-  expr2tc strncmp2, zero2;
+  expr2tc strncmp2;
   migrate_expr(strncmp_call, strncmp2);
-  migrate_expr(gen_zero(int_type()), zero2);
-  expr2tc equal2 = equality2tc(strncmp2, zero2);
+  expr2tc equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
 
-  expr2tc len2, len_zero2;
+  expr2tc len2;
   migrate_expr(actual_len, len2);
-  migrate_expr(gen_zero(actual_len.type()), len_zero2);
-  expr2tc is_empty2 = equality2tc(len2, len_zero2);
+  expr2tc is_empty2 = equality2tc(len2, gen_zero(len2->type));
 
   return migrate_expr_back(or2tc(is_empty2, equal2));
 }
@@ -1881,10 +1879,9 @@ exprt string_handler::handle_string_endswith(
 
   // V.3: build `!(suffix_len > str_len) && (strncmp(...) == 0)` in IREP2,
   // back-migrating once. Order and operands match the legacy nodes exactly.
-  expr2tc strncmp2, zero2;
+  expr2tc strncmp2;
   migrate_expr(strncmp_call, strncmp2);
-  migrate_expr(gen_zero(int_type()), zero2);
-  expr2tc strings_equal2 = equality2tc(strncmp2, zero2);
+  expr2tc strings_equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
 
   expr2tc len_check2;
   migrate_expr(len_check, len_check2);
@@ -2046,14 +2043,14 @@ exprt string_handler::handle_char_isspace(
   // returns non-zero for whitespace), back-migrating once. Operand order
   // (call != 0) and the bool result type match the legacy node. str also
   // counts \x1c-\x1f, which C isspace() does not.
-  expr2tc call2, zero2, c2;
+  expr2tc call2, c2;
   migrate_expr(call, call2);
-  migrate_expr(from_integer(0, int_type()), zero2);
   migrate_expr(char_as_int, c2);
   const expr2tc separator = and2tc(
     greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
     lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
-  return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
+  return migrate_expr_back(
+    or2tc(notequal2tc(call2, gen_zero(int_type2())), separator));
 }
 
 // `chars`, the constant bytes of a str or bytes value, without the whitespace

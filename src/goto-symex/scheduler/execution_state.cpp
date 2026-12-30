@@ -73,7 +73,6 @@ execution_statet::execution_statet(
 
   const goto_programt *goto_program = &(it->second.body);
 
-  // Initialize initial thread state
   goto_symex_statet state(
     *state_level2, global_value_set, ns, no_propagation, art->split_structs);
   state.initialize(
@@ -141,11 +140,9 @@ execution_statet::execution_statet(const execution_statet &ex)
       std::dynamic_pointer_cast<ex_state_level2t>(ex.state_level2->clone())),
     global_value_set(ex.global_value_set)
 {
-  // The base slice is already copied by goto_symext(ex) in the
-  // initialiser list; state_level2 / global_value_set are cloned there
-  // too. copy_derived_from populates execution_statet's own fields
-  // without touching the base, state_level2, threads_state, or
-  // global_value_set.
+  // The initialiser list handled the goto_symext base, state_level2 and
+  // global_value_set; this copies execution_statet's other fields, except
+  // threads_state.
   copy_derived_from(ex);
 
   // Regenerate threads state using the cloned level2/value_set so each
@@ -160,11 +157,8 @@ execution_statet::execution_statet(const execution_statet &ex)
 
 void execution_statet::copy_derived_from(const execution_statet &ex)
 {
-  // Only execution_statet's own scheduling fields are touched here. The
-  // goto_symext base, state_level2, threads_state, and global_value_set
-  // are deliberately omitted: the copy constructor handles them via its
-  // initialiser list (base + state_level2 clone + global_value_set) and
-  // body (threads_state rebuilt against the cloned level2).
+  // Omits what the copy constructor handles itself: the goto_symext base,
+  // state_level2, global_value_set and threads_state.
 
   preserved_paths = ex.preserved_paths;
   atomic_numbers = ex.atomic_numbers;
@@ -341,7 +335,6 @@ void execution_statet::symex_end_function(
   }
   else
   {
-    // Fall through to base class
     goto_symext::symex_step(art);
   }
 }
@@ -363,15 +356,13 @@ void execution_statet::symex_step(reachability_treet &art)
   else
     interleaving_unviable = true;
 
-  // Don't convert if it's a inductive instruction and we are running the base
-  // case or forward condition
+  // The base case and forward condition skip inductive-step instructions.
   if (
     (base_case || forward_condition) && instruction.inductive_step_instruction)
   {
-    // This assertion will prevent us of having weird side-effects (issue #538)
-    // e.g. having inductive step instructions in a incremental strategy.
-    // --termination also legitimately produces inductive-step instructions
-    // (the post-main assert(false) marker inserted by goto_termination).
+    // Only k-induction and --termination (the assert(false) marker that
+    // goto_termination inserts after main) may create these instructions; in
+    // another incremental strategy they would have side effects (issue #538).
     assert(
       (k_induction || options.get_bool_option("termination")) &&
       "Inductive step instructions should be set only for k-induction "
@@ -393,7 +384,7 @@ void execution_statet::symex_step(reachability_treet &art)
     log_result("{}", oss.str());
   }
 
-  // We use this to break when we are about to run an instruction through symex
+  // --break-at: trap to the debugger before running this instruction.
   if (break_insn != 0 && break_insn == instruction.location_number)
     breakpoint();
 
@@ -640,17 +631,14 @@ bool execution_statet::check_if_ileaves_blocked()
     return true;
 
   if (art1->directed_interleavings)
-    // Don't generate interleavings automatically - instead, the user will
-    // inserts intrinsics identifying where they want interleavings to occur,
-    // and to what thread.
+    // Intrinsics in the program say where to interleave, and to what thread.
     return true;
 
-  // Don't generate further interleavings since the __ESBMC_main thread has
-  // ended. Whether it has is a property of *this* state, not of the search:
-  // the reachability tree's own flag is set once and never cleared on
-  // backtracking, so a single branch running main to completion used to
-  // disable interleaving for every branch explored afterwards -- which is
-  // where the racy schedules live (#4584).
+  // Don't interleave further once the __ESBMC_main thread has ended. Read this
+  // from *this* state: a flag on the reachability tree is not cleared on
+  // backtracking, so one branch running main to completion would disable
+  // interleaving for every branch explored afterwards, which is where the racy
+  // schedules live (#4584).
   if (
     !threads_state.empty() && threads_state[0].thread_ended &&
     !options.get_bool_option("deadlock-check") &&
@@ -676,9 +664,8 @@ bool execution_statet::all_threads_terminal() const
 void execution_statet::end_thread()
 {
   get_active_state().thread_ended = true;
-  // If ending in an atomic block, the switcher fails to switch to another
-  // live thread (because it's trying to be atomic). So, disable atomic blocks
-  // when the thread ends.
+  // An atomic section left open would keep the scheduler from switching to
+  // another live thread.
   atomic_numbers[active_thread] = 0;
 
   // A monitor that runs out of prefix bound ends mid-step, so its paired
@@ -692,18 +679,17 @@ void execution_statet::update_after_switch_point()
 {
   execute_guard();
 
-  // MPOR records the variables accessed in last transition taken; we're
-  // starting a new transition, so for the current thread, clear records.
+  // The current thread starts a new transition, so clear the MPOR record of
+  // what its last one accessed.
   thread_last_reads[active_thread].clear();
   thread_last_writes[active_thread].clear();
 
   cswitch_forced = false;
 
-  // If we've context switched, then wipe out all symbolic paths in the source
-  // thread that didn't context switch, otherwise they'll observe other thread
-  // PCs advancing with no change in state. However if we've hit a context
-  // switch point and _not_ switched, don't wipe those symbolic paths, they
-  // need to be preserved in at least one interleaving.
+  // On an actual switch, preserve the live paths of the thread we leave, and
+  // replace the paths parked in the thread we enter by those preserved when it
+  // was last left, rebased on the present state. Without a switch, discard
+  // nothing: the paths must be preserved in at least one interleaving.
   if (last_active_thread != active_thread)
   {
     preserve_last_paths(last_transition);
@@ -719,11 +705,8 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
   if (threads_state[last_active_thread].thread_ended)
     return;
 
-  // Examine the current execution state and the explicit result of the last
-  // transition, deciding which paths are going to be preserved after this
-  // context switch. The current instruction and guard are guaranteed (unless
-  // the guard is false), and any branch path generated by the transition has
-  // already been recorded by the GOTO symex step.
+  // Preserve the current path, unless its guard is false, and the path that the
+  // last transition parked, if any.
 
   auto &pp = preserved_paths[last_active_thread];
   auto &ls = threads_state[last_active_thread];
@@ -732,23 +715,14 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
     transition.thread_id == last_active_thread &&
     "Preserving paths for the wrong transition thread");
 
-  // Add the current path to the set of paths to be preserved. Don't do this
-  // if the current guard is false, though.
   if (!ls.guard.is_false() || !is_cur_state_guard_false(ls.guard.as_expr()))
     pp.push_back(std::make_pair(ls.source.pc, merge_statet(ls)));
 
   if (transition.parked)
   {
-    // The GOTO or RETURN that produced this transition pushed a merge_statet
-    // onto ls.top().merge_state_map[transition.parked->target]. We captured
-    // an iterator to it at the time, so no further scan or guard matching
-    // is needed.
-    //
-    // Sanity: the map entry for the recorded target must still exist.
-    // See parked_patht::snapshot docs for why the iterator can survive
-    // the clone but stays load-bearing: this assertion does NOT catch
-    // a dangling iterator, only the easier case where the list entry
-    // itself disappeared.
+    // The snapshot is the merge_statet that the GOTO or RETURN pushed for this
+    // target. This assertion catches a missing map entry, but NOT a dangling
+    // iterator; see parked_patht::snapshot.
     assert(
       ls.top().merge_state_map.count(transition.parked->target) &&
       "parked path target missing from merge_state_map");
@@ -756,20 +730,15 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
       transition.parked->target, merge_statet(*transition.parked->snapshot));
   }
 
-  // We must have picked up at least one path to merge
   if (pp.size() == 0)
   {
-    // Even better: if the guard is now false, and we're context switching away,
-    // then something like assume(0) occurred: no paths can continue in this
-    // thread from this point. And anything we context switch to will get a
-    // false guard too and thus expire.
-    // Ideally at this point we would bail and return our formula to the RT
-    // class, but that code is way too fragile. Instead, continue with an ended
-    // thread that infects all other threads with it's false guard until we
-    // complete.
-    // We can't tell the assume(0) case apart from an internal logic bug that
-    // also produced an empty preserved-paths list. Log so traces are
-    // greppable; the normal path is a legitimate assume(0).
+    // Something like assume(0) made the guard false: no path of this thread can
+    // continue, and any thread we switch to gets a false guard too. Ideally we
+    // would return our formula to the RT class here, but that code is too
+    // fragile. Instead, end the thread and carry on with false guards until the
+    // run completes.
+    // An internal logic bug that left no preserved path looks the same, so log
+    // it.
     log_debug(
       "symex",
       "preserve_last_paths: no paths preserved for thread {}, ending it "
@@ -795,13 +764,12 @@ void execution_statet::cull_all_paths()
     preserved_paths[active_thread].empty())
     return;
 
-  // Walk through _all_ symbolic paths in the program and wipe them out.
-  // Current path is easy: set the guard to false. phi_function will overwrite
-  // any different valuation left in the l2 map.
+  // Discard every symbolic path of the thread. For the current one, set the
+  // guard to false: phi_function will overwrite any different valuation left in
+  // the l2 map.
   cur_state->guard.make_false();
 
-  // This completely removes all symbolic paths that were going to be merged
-  // back in at some point in the future.
+  // Then the paths waiting to be merged.
   for (auto &frame : cur_state->call_stack)
   {
     frame.merge_state_map.clear();
@@ -810,12 +778,9 @@ void execution_statet::cull_all_paths()
 
 void execution_statet::restore_last_paths()
 {
-  // For each preserved path: create a fresh new merge_statet with data values
-  // created from the present values of l2-renaming and value set, as we
-  // (presumably) switch back in from a different thread. Then schedule the
-  // states to be merged in at their original locations.
-  // Given that we're discarding a lot of data here this could all be more
-  // efficient, but it's what we've got.
+  // Park each preserved path at its merge location again, with its old guard
+  // and instruction count, but with the present l2 renaming and value set,
+  // which other threads may have changed since we left this one.
 
   auto &list = preserved_paths[active_thread];
   for (auto const &p : list)
@@ -823,8 +788,8 @@ void execution_statet::restore_last_paths()
     const auto &loc = p.first;
     const auto &gs = p.second;
 
-    // This is an experimental option to stop the verification process
-    // if we have more than one state at a given location to merge.
+    // --no-goto-merge (experimental): stop if there is more than one state to
+    // merge at a location.
     if (
       options.get_bool_option("no-goto-merge") &&
       cur_state->top().merge_state_map[loc].size() != 0)
@@ -841,7 +806,6 @@ void execution_statet::restore_last_paths()
     auto &new_gs =
       cur_state->top().merge_state_map[loc].emplace_back(*cur_state);
 
-    // Proceed to fill new_gs with old data. Ideally this would be a method...
     new_gs.num_instructions = gs.num_instructions;
     new_gs.guard = gs.guard;
     assert(new_gs.thread_id == gs.thread_id);
@@ -858,7 +822,7 @@ bool execution_statet::is_cur_state_guard_false(const expr2tc &guard)
   if (is_false(guard))
     return true;
 
-  // So, can the assumption actually be true? If enabled, ask the solver.
+  // With --smt-thread-guard, ask the solver whether the guard can be true.
   if (smt_thread_guard)
   {
     expr2tc parent_guard = guard;
@@ -876,9 +840,8 @@ bool execution_statet::is_cur_state_guard_false(const expr2tc &guard)
     }
     catch (runtime_encoded_equationt::dual_unsat_exception &e)
     {
-      // Basically, this means our _assumptions_ here are false as well, so
-      // neither true or false guards are possible. Consider this as meaning
-      // that the guard is false.
+      // The assumptions are unsatisfiable themselves, so the guard can be
+      // neither true nor false. Treat it as false.
       return true;
     }
   }
@@ -892,8 +855,8 @@ void execution_statet::execute_guard()
   expr2tc guard_expr = get_guard_identifier();
   expr2tc parent_guard;
 
-  // Preserve the existing false-guard handling for context switches taken
-  // immediately after a branch, but keep the branch parent state explicit.
+  // The guard before the last step was already false: use its disjunction with
+  // the thread's present guard.
   if (last_transition.parent_guard && last_transition.parent_guard->is_false())
   {
     guard2tc tmp = *last_transition.parent_guard;
@@ -914,12 +877,12 @@ void execution_statet::execute_guard()
     parent_guard = threads_state[last_active_thread].guard.as_expr();
   }
 
-  // If we simplified the global guard expr to false, write that to thread
-  // guards, not the symbolic guard name. This is the only way to bail out of
-  // evaluating a particular interleaving early right now.
+  // If the previous thread's guard is known to be false, make the active
+  // thread's guard false. This is currently the only way to stop evaluating an
+  // interleaving early.
   if (is_false(parent_guard) || is_cur_state_guard_false(parent_guard))
   {
-    // A context switch happens, add last thread state guard to assumption.
+    // On an actual switch, assume the previous thread's guard as well.
     if (active_thread != last_active_thread)
       target->assumption(
         guard2tc().as_expr(),
@@ -930,10 +893,11 @@ void execution_statet::execute_guard()
     return;
   }
 
-  // Rename value, allows its use in other renamed exprs
+  // Give the guard symbol a new L2 name, without a value.
   state_level2->make_assignment(guard_expr, expr2tc(), expr2tc());
 
-  // Truth of this guard implies the parent is true.
+  // On an actual switch, assume the previous thread's guard at the switch
+  // point.
   state_level2->rename(parent_guard);
   do_simplify(parent_guard);
 
@@ -978,21 +942,18 @@ unsigned int execution_statet::add_thread(const goto_programt *prog)
   // Update MPOR tracking data with newly initialized thread
   thread_last_reads.emplace_back();
   thread_last_writes.emplace_back();
-  // Unfortunately as each thread has a dependency relation with every other
-  // thread we have to do a lot of work to initialize a new one. And initially
-  // all relations are '0', no transitions yet.
+  // The new thread's relation to every other thread starts at 0: not run yet.
   for (auto &it : dependency_chain)
   {
     it.push_back(0);
   }
-  // And the new threads dependencies,
   dependency_chain.emplace_back();
   for (unsigned int i = 0; i < dependency_chain.size(); i++)
     dependency_chain.back().push_back(0);
   thread_last_transition.push_back(0);
 
-  // While we've recorded the new thread as starting in the designated program,
-  // it might not run immediately, thus must have it's path preserved:
+  // The new thread might not run immediately, so its initial path must be
+  // preserved:
   preserved_paths[thread_nr].push_back(
     std::make_pair(
       prog->instructions.begin(), merge_statet(threads_state[thread_nr])));
@@ -1018,7 +979,6 @@ void execution_statet::analyze_assign(const expr2tc &code)
 
   if (global_reads.size() > 0 || global_writes.size() > 0)
   {
-    // Record read/written data
     thread_last_reads[active_thread].insert(
       global_reads.begin(), global_reads.end());
     thread_last_writes[active_thread].insert(
@@ -1036,7 +996,6 @@ void execution_statet::analyze_read(const expr2tc &code)
 
   if (global_reads.size() > 0)
   {
-    // Record read data
     thread_last_reads[active_thread].insert(
       global_reads.begin(), global_reads.end());
   }
@@ -3160,11 +3119,9 @@ void execution_statet::record_access_key(
   std::set<expr2tc> &globals_list,
   access_kindt kind)
 {
-  // Read-only-global filter: a READ of a global that is never written
-  // anywhere in the program cannot participate in a data race, so it
-  // must not trigger a cswitch. WRITE accesses are never filtered --
-  // a write on its own establishes the "may be written" fact for the
-  // other side of any future read/write conflict.
+  // A READ of a global that is never written anywhere in the program cannot
+  // race, so it must not trigger a context switch. A WRITE is never filtered:
+  // it is what makes a read of the same global conflict.
   if (art1->readonly_global_opt && kind == access_kindt::READ)
   {
     expr2tc orig = key;
@@ -3181,7 +3138,7 @@ void execution_statet::record_access_key(
   std::list<unsigned int> threadId_list;
   auto it_find = art1->vars_map.find(p);
 
-  // the expression was accessed in another interleaving
+  // Accessed before, in this or another interleaving.
   if (it_find != art1->vars_map.end())
   {
     threadId_list = it_find->second;
@@ -3196,22 +3153,21 @@ void execution_statet::record_access_key(
     for (it_list = threadId_list.begin(); it_list != threadId_list.end();
          ++it_list)
     {
-      // find if some thread access the same expression
+      // Another thread accessed it.
       if (*it_list != active_thread)
       {
         globals_list.insert(p);
         art1->is_global.insert(p);
       }
-      // expression was not accessed by other thread
+      // This entry is the active thread's own access.
       else
       {
         auto its_global = art1->is_global.find(p);
-        // expression was defined as global in another interleaving
+        // Already treated as global, in this or another interleaving.
         if (its_global != art1->is_global.end())
           globals_list.insert(p);
       }
     }
-    // first access of expression
   }
   else
   {
@@ -3343,18 +3299,14 @@ void execution_statet::get_expr_globals(
     if (is_esbmc_internal_symbol(name) && !point_to_global)
       return;
 
-    // Rename to level1 to avoid shared varible mismatch in mpor.
+    // MPOR keys are level1 names, so that accesses to one object match.
     cur_state->top().level1.rename(p);
     // Python module-level globals carry static_lifetime=false (their
     // symbol.value field doubles as a const-prop snapshot in the Python
-    // frontend), but the frontend marks them with file_local=false to
-    // signal "shared module state". Recognise them here so symex inserts
-    // interleaving points at their reads/writes, matching the
-    // race-eligible bypass added to rw_set.cpp.
-    //
-    // Necessary but not sufficient on its own: the scheduler-side DFS /
-    // MPOR limiters tracked in #4584 also need to be loosened before
-    // assertion-based race tests like increment_race flip to FAILED.
+    // frontend), but the frontend marks them with file_local=false to signal
+    // "shared module state". Recognise them here so symex inserts interleaving
+    // points at their reads/writes, matching the race-eligible bypass in
+    // rw_set.cpp.
     const bool python_global = symbol->mode == "Python" && !symbol->file_local;
     const bool shared = art1->is_shared_storage(*symbol);
     if (shared || point_to_global || python_global)
@@ -3411,33 +3363,32 @@ void execution_statet::get_expr_globals(
     });
 }
 
-// Rules given on page 13 of MPOR paper, although they don't appear to
-// distinguish which thread is which correctly. Essentially, check that the
-// write(s) of the previous transition (l) don't intersect with this
-// transitions (j) reads or writes; and that the previous transitions reads
-// don't intersect with this transitions write(s).
+// The dependency rules on page 13 of the MPOR paper, although they don't appear
+// to distinguish correctly which thread is which. The transition just taken (j)
+// conflicts with an earlier one (l) if both write one object, or if one writes
+// an object that the other reads.
 static bool mpor_transitions_conflict(
   const std::set<expr2tc> &reads_j,
   const std::set<expr2tc> &writes_j,
   const std::set<expr2tc> &reads_l,
   const std::set<expr2tc> &writes_l)
 {
-  // Double write intersection
+  // Both write it.
   for (const expr2tc &it : writes_j)
     if (mpor_set_conflicts(writes_l, it))
       return true;
 
-  // This read what that wrote intersection
+  // j reads what l wrote.
   for (const expr2tc &it : reads_j)
     if (mpor_set_conflicts(writes_l, it))
       return true;
 
-  // We wrote what that reads intersection
+  // j writes what l read.
   for (const expr2tc &it : writes_j)
     if (mpor_set_conflicts(reads_l, it))
       return true;
 
-  // No check for read-read intersection, it doesn't affect anything
+  // Two reads never conflict.
   return false;
 }
 
@@ -3488,30 +3439,24 @@ static void check_chain_points_forward(
 
 void execution_statet::calculate_mpor_constraints()
 {
-  // Primary bit of MPOR logic - to be executed at the end of a transition to
-  // update dependency tracking and such like.
-
-  // MPOR paper, page 12, create new dependency chain record for this time step.
-
-  // 2D Vector of relations, T x T, i.e. threads on each axis:
+  // Run at the end of a transition, to update the dependency chain (MPOR paper,
+  // page 12) and decide whether the transition was allowed.
+  //
+  // The chain is a T x T matrix of relations between threads:
   //    -1 signifies that no relation exists.
   //    0 that the thread hasn't run yet.
   //    1 that there is a dependency between these threads.
   //
-  //  dependency_chain contains the state from the previous transition taken;
-  //  here we update it to reflect the latest transition, and make a decision
-  //  about progress later.
+  //  dependency_chain still describes the previous transition here.
   std::vector<std::vector<int>> new_dep_chain = dependency_chain;
 
   // The transition just taken is the newest in the run.
   thread_last_transition[active_thread] = ++transition_ordinal;
 
-  // Start new dependency chain for this thread. Default to there being no
-  // relation.
+  // Reset the active thread's row: it has no relation to any thread but itself.
   for (unsigned int i = 0; i < new_dep_chain.size(); i++)
     new_dep_chain[active_thread][i] = -1;
 
-  // This thread depends on this thread.
   new_dep_chain[active_thread][active_thread] = 1;
 
   // Mark un-run threads as continuing to be un-run. Otherwise, look for a
@@ -3538,11 +3483,9 @@ void execution_statet::calculate_mpor_constraints()
     }
     else
     {
-      // This is where the beef is. If there is any other thread (including
-      // the active thread) that we depend on, that depends on the active
-      // thread, then record a dependency.
-      // A direct dependency occurs when l = j, as DCjj always = 1, and DEPji
-      // is true.
+      // If j depends on a thread l whose last transition conflicts with the one
+      // just taken, then j depends on the active thread. l = j gives a direct
+      // dependency, as DCjj is 1 here.
       int res = 0;
 
       for (unsigned int l = 0; l < new_dep_chain.size(); l++)
@@ -3550,7 +3493,6 @@ void execution_statet::calculate_mpor_constraints()
         if (dependency_chain[j][l] != 1)
           continue; // No dependency relation here
 
-        // Now check for variable dependency.
         if (!check_mpor_dependency(active_thread, l))
           continue;
 
@@ -3567,26 +3509,21 @@ void execution_statet::calculate_mpor_constraints()
       new_dep_chain, thread_last_transition, active_thread, j);
   }
 
-  // For /all other relations/, just propagate the dependency it already has.
-  // Achieved by initial duplication of dependency_chain.
+  // All other relations carry over from the copy of dependency_chain.
 
-  // Voila, new dependency chain.
-
-  // Calculate whether or not the transition we just took, in active_thread,
-  // was in fact schedulable. We can't tell whether or not a transition is
-  // allowed in advance because we don't know what it is. So instead, check
-  // whether or not a transition /would/ have been allowed, once we've taken
-  // it.
+  // Decide whether the transition just taken was schedulable. We can't tell in
+  // advance, because we don't know what a transition accesses until it is
+  // taken.
   bool can_run = true;
   for (unsigned int j = active_thread + 1; j < threads_state.size(); j++)
   {
     if (new_dep_chain[j][active_thread] != -1)
-      // Either no higher threads have been run, or a dependency relation in
-      // a higher thread justifies our out-of-order execution.
+      // Either thread j hasn't run, or it depends on this transition, which
+      // justifies our out-of-order execution.
       continue;
 
-    // Search for a dependency chain in a lower thread that links us back to
-    // a higher thread, justifying this order.
+    // A dependency of thread j on a thread below the active one also justifies
+    // this order.
     bool dep_exists = false;
     for (unsigned int l = 0; l < active_thread; l++)
     {
@@ -3608,8 +3545,6 @@ void execution_statet::calculate_mpor_constraints()
 
 bool execution_statet::has_cswitch_point_occured() const
 {
-  // Context switches can occur due to being forced, or by global state access
-
   if (cswitch_forced)
     return true;
 
@@ -3649,11 +3584,10 @@ std::size_t execution_statet::generate_hash() const
   auto l2 = std::dynamic_pointer_cast<state_hashing_level2t>(state_level2);
   assert(l2 != nullptr);
 
-  // State fingerprint for interleaving dedup: combine the L2 value hash with
-  // each thread's program-counter location. A size_t structural hash (the
-  // same family irep2 uses for hash-consing) replaces the former Boost SHA-1;
-  // a collision only over-prunes interleavings, the same risk class crc()
-  // already carries tool-wide.
+  // Fingerprint of the state, to recognise interleavings that reach the same
+  // one: the L2 value hash combined with each thread's program counter. A hash
+  // collision would wrongly prune an interleaving, a risk that crc() already
+  // carries tool-wide.
   //
   // The return continuation is part of the fingerprint because a pc does not
   // identify it: one function reached from two call sites stands at one pc with
@@ -3686,9 +3620,8 @@ std::size_t execution_statet::generate_hash() const
 
 std::size_t execution_statet::update_hash_for_assignment(const expr2tc &rhs)
 {
-  // irep2's cached structural hash (crc) — an atomic size_t on the node,
-  // populated by hash-consing — replaces the former per-assignment SHA-1
-  // walk of the whole RHS tree, which dominated the --state-hashing path.
+  // The node's cached structural hash. Walking the whole tree at every
+  // assignment would dominate --state-hashing.
   return rhs->crc();
 }
 
@@ -3755,8 +3688,8 @@ void execution_statet::switch_to_monitor()
 
 void execution_statet::switch_away_from_monitor()
 {
-  // Occurs when we rerun the automata to discover whether or not the property
-  // has been violated or not.
+  // Occurs when we rerun the automaton to discover whether the property has
+  // been violated.
   if (threads_state[monitor_tid].thread_ended)
     return;
 
@@ -3869,15 +3802,9 @@ void execution_statet::state_hashing_level2t::make_assignment(
 std::size_t
 execution_statet::state_hashing_level2t::generate_l2_state_hash() const
 {
-  // Combine each (variable, value-hash) pair into one size_t fingerprint.
-  // current_hashes is an ordered map, so iteration order is stable within a
-  // run (the order tracks irep_idt intern indices, so the fingerprint is a
-  // valid intra-run dedup key but is not reproducible across runs — same as
-  // the former SHA-1-over-this-map, so no behavioural change).
-  // Mixing the key as well as the value makes the fingerprint sensitive to
-  // *which* variable holds a value (not just the multiset of value hashes),
-  // which tightens interleaving dedup — fewer false collisions, less
-  // over-pruning.
+  // Mix in the key as well as the value, so that the hash depends on *which*
+  // variable holds a value. The map's order follows irep_idt intern indices:
+  // it is stable within a run, but hashes cannot be compared across runs.
   std::size_t h = 0;
   for (const auto &current_hashe : current_hashes)
   {

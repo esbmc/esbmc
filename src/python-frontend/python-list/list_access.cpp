@@ -1332,12 +1332,11 @@ exprt python_list::resolve_fixed_axis_index(
   exprt idx_expr = converter_.get_expr(idx_node);
   const typet signed_t = signed_size_type();
   exprt idx_signed = build_typecast(idx_expr, signed_t);
-  exprt len_signed = from_integer(axis_len, signed_t);
 
   const type2tc signed_t2 = migrate_type(signed_t);
-  expr2tc idx2, len2;
+  expr2tc idx2;
   migrate_expr(idx_signed, idx2);
-  migrate_expr(len_signed, len2);
+  const expr2tc len2 = from_integer(axis_len, signed_t2);
 
   expr2tc is_negative = lessthan2tc(idx2, gen_zero(signed_t2));
   expr2tc positive_index = add2tc(signed_t2, len2, idx2);

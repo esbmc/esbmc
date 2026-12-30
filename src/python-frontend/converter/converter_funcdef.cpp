@@ -5786,7 +5786,7 @@ python_converter::runtime_numpy_view_statics(
       symbol.lvalue = true;
       symbol.file_local = true;
       symbol.static_lifetime = true;
-      symbol.set_value(migrate_expr(gen_zero(ll_type)));
+      symbol.set_value(gen_zero(get_int64_type()));
       symbol_table_.add(symbol);
       ids->push_back(id);
     }
