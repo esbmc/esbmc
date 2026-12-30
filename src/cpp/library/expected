@@ -1,8 +1,10 @@
 #ifndef ESBMC_EXPECTED
 #define ESBMC_EXPECTED
 
+#include "functional"
 #include "type_traits"
 #include "utility"
+#include "exception"
 
 // Minimal C++23 <expected> operational model: enough for code that
 // returns std::expected<T,E>, constructs from T or from std::unexpected,
@@ -14,8 +16,7 @@
 // destructors or non-trivial member layouts to worry about).
 //
 // Per [expected] in N4861/P0323. Out-of-scope for this OM:
-// monadic and_then / or_else / transform; in_place / unexpect tags;
-// and reference-typed expected<T&,E>.
+// expected<void,E> and reference-typed expected<T&,E>.
 
 // C++23 header: libstdc++ and libc++ both expand it to nothing in an
 // older language mode rather than erroring, so a translation unit that
@@ -33,6 +34,29 @@ struct unexpect_t
 inline constexpr unexpect_t unexpect{};
 
 template <class E>
+class unexpected;
+template <class T, class E>
+class expected;
+
+template <class T>
+struct __is_unexpected : false_type
+{
+};
+template <class E>
+struct __is_unexpected<unexpected<E>> : true_type
+{
+};
+
+template <class T>
+struct __is_expected : false_type
+{
+};
+template <class T, class E>
+struct __is_expected<expected<T, E>> : true_type
+{
+};
+
+template <class E>
 class unexpected
 {
   E __err_;
@@ -40,6 +64,8 @@ class unexpected
 public:
   constexpr unexpected(const unexpected &) = default;
   constexpr unexpected(unexpected &&) = default;
+  constexpr unexpected &operator=(const unexpected &) = default;
+  constexpr unexpected &operator=(unexpected &&) = default;
 
   template <class Err = E>
   constexpr explicit unexpected(Err &&e) : __err_(std::forward<Err>(e))
@@ -68,12 +94,77 @@ public:
 template <class E>
 unexpected(E) -> unexpected<E>;
 
+template <class E>
+class bad_expected_access;
+
+template <>
+class bad_expected_access<void> : public exception
+{
+protected:
+  bad_expected_access() noexcept
+  {
+  }
+
+public:
+  const char *what() const noexcept override
+  {
+    return "bad access to std::expected without expected value";
+  }
+};
+
+template <class E>
+class bad_expected_access : public bad_expected_access<void>
+{
+  E __err_;
+
+public:
+  explicit bad_expected_access(E e) : __err_(std::move(e))
+  {
+  }
+
+  E &error() & noexcept
+  {
+    return __err_;
+  }
+  const E &error() const & noexcept
+  {
+    return __err_;
+  }
+  E &&error() && noexcept
+  {
+    return std::move(__err_);
+  }
+  const E &&error() const && noexcept
+  {
+    return std::move(__err_);
+  }
+};
+
 template <class T, class E>
 class expected
 {
   bool __has_;
   T __val_;
   E __err_;
+
+  // [expected.object.obs]: value() throws, the other observers have a
+  // precondition. The checks are ifs, as a constant expression must not call
+  // __ESBMC_assert.
+  constexpr void __need_value() const
+  {
+    if (!__has_)
+      __ESBMC_assert(false, "expected: access to the value of an error");
+  }
+  constexpr void __need_error() const
+  {
+    if (__has_)
+      __ESBMC_assert(false, "expected: error() without an error");
+  }
+  constexpr void __value_or_throw() const
+  {
+    if (!__has_)
+      throw bad_expected_access<E>(__err_);
+  }
 
 public:
   using value_type = T;
@@ -86,6 +177,77 @@ public:
 
   constexpr expected(const expected &) = default;
   constexpr expected(expected &&) = default;
+  constexpr expected &operator=(const expected &) = default;
+  constexpr expected &operator=(expected &&) = default;
+
+  template <
+    class U = T,
+    typename = typename std::enable_if<
+      !std::is_same<typename std::decay<U>::type, expected>::value &&
+      !__is_unexpected<typename std::decay<U>::type>::value>::type>
+  constexpr expected &operator=(U &&v)
+  {
+    __val_ = std::forward<U>(v);
+    __has_ = true;
+    return *this;
+  }
+
+  template <class G>
+  constexpr expected &operator=(const unexpected<G> &u)
+  {
+    __err_ = u.error();
+    __has_ = false;
+    return *this;
+  }
+
+  template <class G>
+  constexpr expected &operator=(unexpected<G> &&u)
+  {
+    __err_ = std::move(u).error();
+    __has_ = false;
+    return *this;
+  }
+
+  template <class... Args>
+  constexpr T &emplace(Args &&...args)
+  {
+    __val_ = T(std::forward<Args>(args)...);
+    __has_ = true;
+    return __val_;
+  }
+
+  constexpr void swap(expected &other)
+  {
+    expected tmp(std::move(other));
+    other = std::move(*this);
+    *this = std::move(tmp);
+  }
+
+  friend constexpr void swap(expected &a, expected &b)
+  {
+    a.swap(b);
+  }
+
+  // [expected.object.eq]
+  template <class T2, class E2>
+  friend constexpr bool operator==(const expected &a, const expected<T2, E2> &b)
+  {
+    if (a.has_value() != b.has_value())
+      return false;
+    return a.has_value() ? *a == *b : a.error() == b.error();
+  }
+  template <
+    class T2,
+    typename = typename std::enable_if<!__is_expected<T2>::value>::type>
+  friend constexpr bool operator==(const expected &a, const T2 &v)
+  {
+    return a.has_value() && static_cast<bool>(*a == v);
+  }
+  template <class E2>
+  friend constexpr bool operator==(const expected &a, const unexpected<E2> &u)
+  {
+    return !a.has_value() && static_cast<bool>(a.error() == u.error());
+  }
 
   template <
     class U = T,
@@ -134,61 +296,75 @@ public:
 
   constexpr T &value() &
   {
+    __value_or_throw();
     return __val_;
   }
   constexpr const T &value() const &
   {
+    __value_or_throw();
     return __val_;
   }
   constexpr T &&value() &&
   {
+    __value_or_throw();
     return std::move(__val_);
   }
   constexpr const T &&value() const &&
   {
+    __value_or_throw();
     return std::move(__val_);
   }
 
   constexpr E &error() & noexcept
   {
+    __need_error();
     return __err_;
   }
   constexpr const E &error() const & noexcept
   {
+    __need_error();
     return __err_;
   }
   constexpr E &&error() && noexcept
   {
+    __need_error();
     return std::move(__err_);
   }
   constexpr const E &&error() const && noexcept
   {
+    __need_error();
     return std::move(__err_);
   }
 
   constexpr T &operator*() & noexcept
   {
+    __need_value();
     return __val_;
   }
   constexpr const T &operator*() const & noexcept
   {
+    __need_value();
     return __val_;
   }
   constexpr T &&operator*() && noexcept
   {
+    __need_value();
     return std::move(__val_);
   }
   constexpr const T &&operator*() const && noexcept
   {
+    __need_value();
     return std::move(__val_);
   }
 
   constexpr T *operator->() noexcept
   {
+    __need_value();
     return &__val_;
   }
   constexpr const T *operator->() const noexcept
   {
+    __need_value();
     return &__val_;
   }
 
@@ -201,6 +377,141 @@ public:
   constexpr T value_or(U &&def) &&
   {
     return __has_ ? std::move(__val_) : static_cast<T>(std::forward<U>(def));
+  }
+
+  template <class G = E>
+  constexpr E error_or(G &&def) const &
+  {
+    return __has_ ? static_cast<E>(std::forward<G>(def)) : __err_;
+  }
+  template <class G = E>
+  constexpr E error_or(G &&def) &&
+  {
+    return __has_ ? static_cast<E>(std::forward<G>(def)) : std::move(__err_);
+  }
+
+  // [expected.object.monadic]
+  template <class F>
+  constexpr auto and_then(F &&f) &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) const &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto and_then(F &&f) const &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) &
+  {
+    return __or_else(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) const &
+  {
+    return __or_else(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) &&
+  {
+    return __or_else(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto or_else(F &&f) const &&
+  {
+    return __or_else(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) const &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform(F &&f) const &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) &
+  {
+    return __transform_error(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) const &
+  {
+    return __transform_error(*this, std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) &&
+  {
+    return __transform_error(std::move(*this), std::forward<F>(f));
+  }
+  template <class F>
+  constexpr auto transform_error(F &&f) const &&
+  {
+    return __transform_error(std::move(*this), std::forward<F>(f));
+  }
+
+private:
+  template <class Self, class F>
+  static constexpr auto __and_then(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__val_))>;
+    if (self.__has_)
+      return std::invoke(std::forward<F>(f), std::forward<Self>(self).__val_);
+    return R(unexpect, std::forward<Self>(self).__err_);
+  }
+  template <class Self, class F>
+  static constexpr auto __or_else(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__err_))>;
+    if (!self.__has_)
+      return std::invoke(std::forward<F>(f), std::forward<Self>(self).__err_);
+    return R(in_place, std::forward<Self>(self).__val_);
+  }
+  template <class Self, class F>
+  static constexpr auto __transform(Self &&self, F &&f)
+  {
+    using U = remove_cv_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__val_))>;
+    if (self.__has_)
+      return expected<U, E>(
+        in_place,
+        std::invoke(std::forward<F>(f), std::forward<Self>(self).__val_));
+    return expected<U, E>(unexpect, std::forward<Self>(self).__err_);
+  }
+  template <class Self, class F>
+  static constexpr auto __transform_error(Self &&self, F &&f)
+  {
+    using G = remove_cv_t<decltype(std::invoke(
+      std::forward<F>(f), std::forward<Self>(self).__err_))>;
+    if (!self.__has_)
+      return expected<T, G>(
+        unexpect,
+        std::invoke(std::forward<F>(f), std::forward<Self>(self).__err_));
+    return expected<T, G>(in_place, std::forward<Self>(self).__val_);
   }
 };
 

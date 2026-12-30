@@ -1,12 +1,13 @@
 //! Compares the formatting of `runtime.rs` with std's, for the options of a
 //! `format!` placeholder: every 8-bit integer, the boundaries of the wider types,
-//! `bool`, `char` and text, and `{:?}` of every `char` alone and in text. It also
-//! compares the capacity of the `String`, and that of one that `write!` appends to.
+//! `bool`, `char` and text, with and without a precision, and `{:?}` of every `char`
+//! alone and in text. It also compares the capacity of the `String`, and that of one
+//! that `write!` appends to.
 //! Link it with the runtime:
 //!
-//!     rustc --edition=2021 --crate-name esbmc --crate-type rlib \
+//!     rustc --edition=2021 -O --crate-name esbmc --crate-type rlib \
 //!       src/rust-frontend/runtime.rs --out-dir build/oracle
-//!     rustc --edition=2021 --extern esbmc=build/oracle/libesbmc.rlib \
+//!     rustc --edition=2021 -O --extern esbmc=build/oracle/libesbmc.rlib \
 //!       regression/rust-frontend/oracle/format_options.rs -o build/oracle/format_options
 //!     build/oracle/format_options
 
@@ -14,6 +15,7 @@ use esbmc::format::{size, string, text, Append, Output};
 use std::fmt::Write;
 
 const WIDTHS: [u16; 11] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 20, 140];
+const PRECISIONS: [u16; 7] = [0, 1, 2, 3, 4, 6, 140];
 
 fn style(end: &str) -> u8 {
     match end {
@@ -29,14 +31,15 @@ fn compare(
     end: &str,
     flags: u32,
     width: u16,
+    precision: u16,
     what: &str,
 ) -> usize {
     let mut size = size(4, 2);
     size.write(b"ab");
-    value.append(&mut size, style(end), flags, width);
+    value.append(&mut size, style(end), flags, width, precision);
     let mut text = text(size);
     text.write(b"ab");
-    value.append(&mut text, style(end), flags, width);
+    value.append(&mut text, style(end), flags, width, precision);
     let out = string(text);
     assert_eq!(&out, expected, "{what}");
     assert_eq!(out.capacity(), expected.capacity(), "{what}");
@@ -49,6 +52,7 @@ fn compare_write(
     end: &str,
     flags: u32,
     width: u16,
+    precision: u16,
     what: &str,
 ) -> usize {
     for room in [0, 1, 2, 3, 4, 8, 20] {
@@ -57,7 +61,7 @@ fn compare_write(
         let mut out = Vec::with_capacity(2 + room);
         out.extend_from_slice(b"ab");
         expected(&mut string);
-        value.append(&mut out, style(end), flags, width);
+        value.append(&mut out, style(end), flags, width, precision);
         assert_eq!(out, string.as_bytes(), "{what}");
         assert_eq!(out.capacity(), string.capacity(), "{what}, room {room}");
     }
@@ -74,6 +78,7 @@ macro_rules! placeholders {
         const ALTERNATE: u32 = 1 << 23;
         const ZERO: u32 = 1 << 24;
         const WIDTH: u32 = 1 << 27;
+        const PRECISION: u32 = 1 << 28;
         let mut checked = 0;
         for width in WIDTHS {
             let w = usize::from(width);
@@ -82,11 +87,11 @@ macro_rules! placeholders {
                     let flags = $fill as u32 | $align | $flags | WIDTH;
                     let expected = format!(concat!("ab{:", $format, "w$", $end, "}"), v, w = w);
                     let what = format!("{expected:?} {} {width}", $format);
-                    checked += compare(&expected, v, $end, flags, width, &what);
+                    checked += compare(&expected, v, $end, flags, width, 0, &what);
                     let write = |out: &mut String| {
                         write!(out, concat!("{:", $format, "w$", $end, "}"), v, w = w).unwrap()
                     };
-                    checked += compare_write(write, v, $end, flags, width, &what);
+                    checked += compare_write(write, v, $end, flags, width, 0, &what);
                 }};
             }
             check!("", ' ', NONE, 0);
@@ -102,6 +107,36 @@ macro_rules! placeholders {
             check!("+0", ' ', NONE, PLUS | ZERO);
             check!("#0", ' ', NONE, ALTERNATE | ZERO);
             check!("*<+#0", '*', 0, PLUS | ALTERNATE | ZERO);
+            for precision in PRECISIONS {
+                let p = usize::from(precision);
+                macro_rules! check {
+                    ($format:literal, $fill:literal, $align:expr, $flags:expr) => {{
+                        let flags = $fill as u32 | $align | $flags | WIDTH | PRECISION;
+                        let write = |out: &mut String| {
+                            write!(
+                                out,
+                                concat!("{:", $format, "w$.p$", $end, "}"),
+                                v,
+                                w = w,
+                                p = p
+                            )
+                            .unwrap()
+                        };
+                        let expected = format!(
+                            concat!("ab{:", $format, "w$.p$", $end, "}"),
+                            v,
+                            w = w,
+                            p = p
+                        );
+                        let what = format!("{expected:?} {} {width}.{precision}", $format);
+                        checked += compare(&expected, v, $end, flags, width, precision, &what);
+                        checked += compare_write(write, v, $end, flags, width, precision, &what);
+                    }};
+                }
+                check!("", ' ', NONE, 0);
+                check!("*^", '*', 2 << 29, 0);
+                check!("+#0", ' ', NONE, PLUS | ALTERNATE | ZERO);
+            }
         }
         checked
     }};
@@ -137,8 +172,8 @@ fn quoted(v: &(impl Append + std::fmt::Debug + ?Sized)) -> usize {
     const PLAIN: u32 = 3 << 29 | ' ' as u32;
     let expected = format!("ab{v:?}");
     let write = |out: &mut String| write!(out, "{v:?}").unwrap();
-    compare(&expected, v, "?", PLAIN, 0, &expected)
-        + compare_write(write, v, "?", PLAIN, 0, &expected)
+    compare(&expected, v, "?", PLAIN, 0, 0, &expected)
+        + compare_write(write, v, "?", PLAIN, 0, 0, &expected)
 }
 
 fn main() {

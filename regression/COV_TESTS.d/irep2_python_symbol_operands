@@ -1,0 +1,4 @@
+regression/python/irep2_assert_dict
+regression/python/irep2_assert_dict_fail
+regression/python/irep2_str_index_runtime
+regression/python/irep2_str_index_runtime_fail

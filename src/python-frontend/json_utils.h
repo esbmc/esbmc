@@ -1304,6 +1304,62 @@ inline std::size_t binds_by_field(
                           : field == name;
 }
 
+// Append every value of a dict literal, or `value` itself when it is not one.
+inline void
+push_dict_values(const nlohmann::json &value, std::vector<nlohmann::json> &out)
+{
+  if (value.is_object() && value.value("_type", "") == "Dict")
+    for (const auto &v : value["values"])
+      out.push_back(v);
+  else
+    out.push_back(value);
+}
+
+// The values a store statement puts into the dict `name`: `name = {...}`,
+// `name[k] = v`, `name.update({...})` and `name.setdefault(k, v)`.
+inline void collect_dict_stores(
+  const nlohmann::json &node,
+  const std::string &name,
+  std::vector<nlohmann::json> &out)
+{
+  const std::string type = node.value("_type", "");
+  if (type == "Assign" || type == "AnnAssign")
+  {
+    const nlohmann::json targets = type == "Assign"
+                                     ? node["targets"]
+                                     : nlohmann::json::array({node["target"]});
+    for (const auto &t : targets)
+      if (is_name(t, name))
+        push_dict_values(node["value"], out);
+      else if (t.value("_type", "") == "Subscript" && is_name(t["value"], name))
+        out.push_back(node["value"]);
+    return;
+  }
+  if (
+    type != "Call" || node["func"].value("_type", "") != "Attribute" ||
+    !is_name(node["func"]["value"], name) || node["args"].empty())
+    return;
+  const std::string attr = node["func"].value("attr", "");
+  if (attr == "update")
+    push_dict_values(node["args"][0], out);
+  else if (attr == "setdefault" && node["args"].size() > 1)
+    out.push_back(node["args"][1]);
+}
+
+// Every value the program may store into the dict named `name`. Scoping is
+// ignored, so a same-named dict elsewhere only adds candidates.
+inline void collect_dict_values(
+  const nlohmann::json &node,
+  const std::string &name,
+  std::vector<nlohmann::json> &out)
+{
+  if (node.is_object())
+    collect_dict_stores(node, name, out);
+  if (node.is_object() || node.is_array())
+    for (const auto &child : node)
+      collect_dict_values(child, name, out);
+}
+
 // Counts every construct under `node` that binds `name`, in any scope: a
 // Store/Del Name (assignment, walrus, loop and with targets), a
 // global/nonlocal declaration, a parameter, a def/class, an import alias.
@@ -1326,6 +1382,35 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
     if (child.is_structured())
       n += count_name_bindings(child, name);
   return n;
+}
+
+// Counts the global and nonlocal declarations of `name` under `node`.
+inline std::size_t
+count_outer_declarations(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "Global" || kind == "Nonlocal")
+    return binds_by_field(node, kind, name);
+  std::size_t n = 0;
+  for (const auto &child : node)
+    if (child.is_structured())
+      n += count_outer_declarations(child, name);
+  return n;
+}
+
+// Whether a function under `node` binds the `name` of a scope around it.
+inline bool rebinds_outer(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "FunctionDef" || kind == "AsyncFunctionDef")
+  {
+    const std::size_t declared = count_outer_declarations(node, name);
+    return declared != 0 && count_name_bindings(node, name) > declared;
+  }
+  return std::any_of(
+    node.begin(), node.end(), [&](const nlohmann::json &child) {
+      return child.is_structured() && rebinds_outer(child, name);
+    });
 }
 
 // Counts every Name node under `node` that is `name`, read or bound.
@@ -1423,9 +1508,13 @@ bool has_multiple_assignments_in_block(
       if ((is_ann || is_assign || is_aug) && ++count > 1)
         return true;
 
-      // Avoid descending into new scopes
+      // A new scope binds the name only through global or nonlocal, whenever
+      // it runs
       if (t == "FunctionDef" || t == "ClassDef" || t == "Lambda")
+      {
+        count += 2 * rebinds_outer(element, var_name);
         continue;
+      }
 
       // Recurse into nested blocks
       for (const auto &key : {"body", "orelse", "finalbody"})
@@ -1448,7 +1537,7 @@ bool has_multiple_assignments_in_block(
             c.contains("body") && c["body"].is_array() && self(c["body"], self))
             return true;
     }
-    return false;
+    return count > 1;
   };
   return block.contains("body") && block["body"].is_array() &&
          visit(block["body"], visit);

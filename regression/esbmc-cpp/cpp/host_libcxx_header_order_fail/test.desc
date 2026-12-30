@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--i386-macos --32 --no-abstracted-cpp-includes --sysroot sysroot
+REQUIRES arch32
+^VERIFICATION FAILED$

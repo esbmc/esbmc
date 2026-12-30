@@ -10,7 +10,7 @@ int main () {
 
   cout << "Enter a number or a word: ";
   c = cin.get();
-      assert((int)cin.gcount() == 1);
+      assert(cin.eof() || (int)cin.gcount() == 1);
   if ( (c >= '0') && (c <= '9') )
   {
     cin.putback (c);

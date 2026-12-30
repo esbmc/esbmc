@@ -2,11 +2,15 @@
 #include <stdlib.h>
 #include <ctype.h>
 
+int strncasecmp(const char *s1, const char *s2, size_t n);
+
 #undef strcpy
 #undef stpcpy
 #undef strlcpy
 #undef memccpy
 #undef strncpy
+#undef stpncpy
+#undef mempcpy
 #undef strcat
 #undef strncat
 #undef strlen
@@ -20,6 +24,7 @@
 #undef strpbrk
 #undef strstr
 #undef strtok
+#undef strtok_r
 #undef memchr
 #undef memcmp
 #undef memset
@@ -264,6 +269,59 @@ __ESBMC_HIDE:;
   return count;
 }
 
+char *stpncpy(char *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = strnlen(src, n);
+  strncpy(dst, src, n);
+  return dst + len;
+}
+
+void *mempcpy(void *dst, const void *src, size_t n)
+{
+__ESBMC_HIDE:;
+  return (char *)memcpy(dst, src, n) + n;
+}
+
+char *strchrnul(const char *s, int c)
+{
+__ESBMC_HIDE:;
+  while (*s && *s != (char)c)
+    s++;
+  return (char *)s;
+}
+
+void *memrchr(const void *s, int c, size_t n)
+{
+__ESBMC_HIDE:;
+  const unsigned char *p = s;
+  while (n != 0)
+    if (p[--n] == (unsigned char)c)
+      return (void *)(p + n);
+  return NULL;
+}
+
+char *strcasestr(const char *haystack, const char *needle)
+{
+__ESBMC_HIDE:;
+  size_t n = strlen(needle);
+  do
+    if (strncasecmp(haystack, needle, n) == 0)
+      return (char *)haystack;
+  while (*haystack++);
+  return NULL;
+}
+
+void *memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen)
+{
+__ESBMC_HIDE:;
+  const char *p = haystack;
+  for (; nlen <= hlen; p++, hlen--)
+    if (memcmp(p, needle, nlen) == 0)
+      return (void *)p;
+  return NULL;
+}
+
 char *strpbrk(const char *s, const char *accept)
 {
 __ESBMC_HIDE:;
@@ -303,20 +361,29 @@ __ESBMC_HIDE:;
   return NULL;
 }
 
+/* As in glibc, *saveptr is left at the end of the string after the last token.
+ */
+char *strtok_r(char *str, const char *delim, char **saveptr)
+{
+__ESBMC_HIDE:;
+  if (!str)
+    str = *saveptr;
+  str += strspn(str, delim);
+  char *end = str + strcspn(str, delim);
+  *saveptr = *end ? end + 1 : end;
+  if (end == str)
+    return NULL;
+  *end = '\0';
+  return str;
+}
+
 char *strtok(char *str, const char *delim)
 {
 __ESBMC_HIDE:;
   static char *p = 0;
-  if (str)
-    p = str;
-  else if (!p)
+  if (!str && !p)
     return 0;
-  str = p + strspn(p, delim);
-  p = str + strcspn(str, delim);
-  if (p == str)
-    return p = 0;
-  p = *p ? *p = 0, p + 1 : 0;
-  return str;
+  return strtok_r(str, delim, &p);
 }
 
 char *strsep(char **stringp, const char *delim)
@@ -489,4 +556,64 @@ __ESBMC_HIDE:;
   void *hax = &__memchr_impl;
   (void)hax;
   return __ESBMC_memchr(buf, ch, n);
+}
+
+/* The fortified forms that _FORTIFY_SOURCE and the SDK of macOS call. DSTLEN is
+ * the size of the destination, or (size_t)-1 if the compiler cannot tell. */
+void *__memcpy_chk(void *dst, const void *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memcpy");
+  return memcpy(dst, src, n);
+}
+
+void *__memmove_chk(void *dst, const void *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memmove");
+  return memmove(dst, src, n);
+}
+
+void *__memset_chk(void *s, int c, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in memset");
+  return memset(s, c, n);
+}
+
+char *__strcpy_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(strlen(src) < dstlen, "buffer overflow in strcpy");
+  return strcpy(dst, src);
+}
+
+char *__stpcpy_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(strlen(src) < dstlen, "buffer overflow in stpcpy");
+  return stpcpy(dst, src);
+}
+
+char *__strncpy_chk(char *dst, const char *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(n <= dstlen, "buffer overflow in strncpy");
+  return strncpy(dst, src, n);
+}
+
+char *__strcat_chk(char *dst, const char *src, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    strlen(dst) + strlen(src) < dstlen, "buffer overflow in strcat");
+  return strcat(dst, src);
+}
+
+char *__strncat_chk(char *dst, const char *src, size_t n, size_t dstlen)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    strlen(dst) + strnlen(src, n) < dstlen, "buffer overflow in strncat");
+  return strncat(dst, src, n);
 }
