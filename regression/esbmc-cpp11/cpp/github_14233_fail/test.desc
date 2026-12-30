@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++11
+^  assertion b\.v == 0$
+^VERIFICATION FAILED$

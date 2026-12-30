@@ -132,7 +132,8 @@ limitations.
 | transmute of a thin raw pointer to `Option<NonZero<usize>>` (core's `NonNull::addr`, reached through `with_addr` and `map_addr`) | `typecast2t` to `usize` of the pointer, then the `NonZero::new` lowering: `None` when the address is zero, `Some` otherwise | supported (PR vrs/nonzero-new-ptr-transmute) | `nonzero_ptr_addr_*`, `nonzero_ptr_with_addr_*` | every bit pattern is a valid `Option<NonZero<usize>>`, so no validity assert; the result carries the address only, as `ptr as usize` does. Native oracle agrees on all four; Kani 0.68.0 agrees except on `nonzero_ptr_with_addr_pass` (FAILED at `p.with_addr(a).addr() == a` for an address `a` outside `p`'s object: CBMC's object-and-offset pointer model, while `with_addr` is defined to set the address exactly) |
 | `ctlz` and `ctlz_nonzero` intrinsics (`leading_zeros`, `ilog2`, `checked_ilog2`) on 8- to 128-bit integers, signed ones as their bit pattern | a nested select on `x >= 2^i` giving a `u32`; `ctlz_nonzero` first asserts `x != 0` (`ctlz_nonzero or cttz_nonzero of zero`) | supported (PR vrs/core-int-log-panic) | `leading_zeros_*`, `ilog_pass`, `ilog2_bound_fail` | the select chain is exact (`w - 1 - i` for the highest set bit `i`, `w` for zero); `cttz` has its own row below |
 | `bswap`, `bitreverse`, `rotate_left` and `rotate_right` intrinsics (`swap_bytes`, `reverse_bits`, `to_be`/`from_be`/`to_le`/`from_le`, `rotate_left`, `rotate_right`) on 8- to 128-bit integers, signed ones as their bit pattern | `bswap` and `bitreverse`: the OR of each byte or bit moved to its mirrored position; rotations: `(x << (n mod w)) \| (x >> ((w - n) mod w))` with the existing masked shift, so a rotation by 0 or a multiple of `w` is the identity | supported (PR #12208) | `bit_ops_*` | pinned by constants at each width (`bit_ops_const_pass`) and by nondet identities (`bit_ops_pass`); a wrong direction or position reads SUCCESSFUL in `bit_ops_rotate_fail`, `bit_ops_rotate_right_fail`, `bit_ops_bswap_fail`, `bit_ops_bitreverse_fail` and, for `count_ones`, `bit_ops_ctpop_fail` (`ctpop` itself is lowered by `Vec`'s PR); `cttz` has its own row |
-| unstable `NonZero` APIs `nonzero_bitwise` (`swap_bytes`, `reverse_bits`, `count_ones`, `rotate_*`, `to_be`, `from_be`, ...) and `nonzero_ops` (`unchecked_add`, `unchecked_mul`) | the two feature names are the whole `-Zallow-features=` list; core's bodies lower as for any other call | supported (PR #12208) | `nonzero_bitwise_*`, `nonzero_ops_pass`, `unsupported_unstable_feature` | every other `#![feature]` is rejected by rustc (`unsupported_unstable_feature` pins `nonzero_from_mut`: core's `from_mut` casts `&mut T` to `&mut NonZero<T>` and reading through it reports an out-of-bounds access in this frontend) |
+| unstable `NonZero` APIs `nonzero_bitwise` (`swap_bytes`, `reverse_bits`, `count_ones`, `rotate_*`, `to_be`, `from_be`, ...) and `nonzero_ops` (`unchecked_add`, `unchecked_mul`) | both names are in `-Zallow-features=`; core's bodies lower as for any other call | supported (PR #12208) | `nonzero_bitwise_*`, `nonzero_ops_pass`, `unsupported_unstable_feature` | a feature the driver does not list is rejected by rustc (`unsupported_unstable_feature` pins `core_intrinsics`) |
+| `NonZero::from_mut` and `NonZero::from_mut_unchecked` (`nonzero_from_mut`) | core's bodies: `&mut T` cast to `&mut Option<NonZero<T>>`, whose tag is the niche in the integer, then `as_mut`; `from_mut_unchecked` asserts its precondition in the `None` arm | supported (PR vrs/nonzero-from-mut) | `nonzero_from_mut_*` | a zero written later through a raw pointer is reported at the next read of the `NonZero` (`read of an invalid value`), in a crate with `unsafe` code |
 | `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg` called from `unsafe` in the crate | core's body asserts its `assert_unsafe_precondition!` (`<int>::unchecked_<op> cannot overflow`), then applies the unchecked operation | supported (PR #12208; `unchecked_neg` PR vrs/ch11-numeric-harnesses) | `unsafe_unchecked_*`, `nonzero_ops_pass` | extends the `unsafe` admission above by these four names of `core`; core's `unchecked_neg` is `unchecked_sub(0, x)` behind its own precondition check, so `unsafe_unchecked_neg_fail` (`i64::MIN`) reads FAILED at that check |
 | `widening_mul`, `carrying_mul` and `carrying_mul_add` on `u8`-`u64` (`-Zallow-features` gains `widening_mul`, the unstable gate of the first two) | the `carrying_mul_add` intrinsic has a fallback body in core (`CarryingMulAdd`), plain Rust that widens to twice the width, multiplies, adds and splits; the driver lowers a call to it as a call to that body (`Instance::new_raw`) instead of rejecting the intrinsic | supported (PR vrs/ch11-numeric-harnesses) | `widening_mul_{pass,fail}`, `carrying_mul_{pass,fail}` | the two pass fixtures pin exact results (`u64::MAX.widening_mul(u64::MAX) == (1, u64::MAX - 1)`) and a symbolic `u8`/`u16` product against `u16`/`u32` arithmetic; the `_fail` fixtures read SUCCESSFUL if the pair were wrong or nondet. `u128` and `i128` need a 256-bit intermediate and are not measured; the signed forms are unstable and not measured |
 | `carrying_add` and `borrowing_sub` on unsigned integers (esbmc#14130) | both join their carries with the `disjoint_bitor` intrinsic, lowered as a call of its fallback body in core, as for `carrying_mul_add` above: `code_assert2t` and `code_assume2t` of `!(a && b)`, then `or2t` | supported (this PR) | `carrying_add_*`, `borrowing_sub_*` | the assertion is core's own `assume`, so a call with common bits would be reported, not pruned; only core can make one, as the intrinsic and `unchecked_disjoint_bitor` are unstable. Rejected by rustc: the signed forms, which are unstable |
@@ -7911,6 +7912,31 @@ C++ change and no shared code.
 - Limitations: those in the matrix row.
 - Next run: floats in `format!` (esbmc#13627), which need a model of core's digit generation, or one of those the last
   increment names.
+
+## `NonZero::from_mut` increment
+
+Challenge 12 of verify-rust-std needs it; the numbers for its crates are in `docs/roadmap/verify-rust-std-challenge-prs.md`. No irep2
+extension, no FFI change and no C++ change: the driver admits the feature name and the `unsafe` call.
+
+- Fixtures (new, 6): `nonzero_from_mut_*`. `unsupported_unstable_feature` now uses `core_intrinsics`.
+- GOTO (`nonzero_from_mut_unchecked_fail`): `ASSERT 0 // unsafe precondition(s) violated: NonZero::from_mut_unchecked requires the
+  argument to dereference as non-zero`, in the `precondition_check` that the `None` arm calls.
+- Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3406/3406, Z3 4.13.3 3386/3386; 20 are pinned to Bitwuzla.
+- Unit tests: 1021/1022. "a merge both arms agree on needs no pinning" failed in `pin_symbolic_updates`, which this increment does not touch;
+  1025/1025 after merging master `4845db6e50`.
+- Native oracle: 5/6 agree. `nonzero_from_mut_raw_zero_fail` is undefined behaviour without a panic; Miri (nightly-2026-05-01) reports
+  it at the same read, and nothing if the value written is not zero.
+- Kani 0.69.0: 4/6 agree. It fails `nonzero_from_mut_unchecked_fail` at the unreachable code after the precondition, and accepts
+  `nonzero_from_mut_raw_zero_fail`, as it does not check validity by default.
+- Mutation (both solvers): master's driver fails all 6; without the name `from_mut_unchecked` 2 fail; with a wrong niche value 3; without
+  the validity check 1.
+- After merging master `606ede5f24` (esbmc#14217): 796/796 of the fixtures on `NonZero`, niches, `unsafe` code, validity, rejections and
+  carries, under each solver.
+- With master `25659fef2` merged: all Rust fixtures, Bitwuzla 0.9.0 3472/3472, Z3 4.13.3 3452/3452; 20 are pinned to Bitwuzla.
+  `memrchr_rfind_pass` exceeded 120 s beside other jobs and passes in 84 s (Bitwuzla) and 90 s (Z3) without them. Unit tests:
+  1025/1025. The native oracle, the mutation with master's driver and the 60 `from_mut` crates give the same results as above.
+  Kani was not run again.
+- Coverage: no C++ line is added; the driver's is unmeasured. The Kani suite was not run again.
 
 ## `Arc::downgrade` and `sync::Weak::upgrade` increment
 
