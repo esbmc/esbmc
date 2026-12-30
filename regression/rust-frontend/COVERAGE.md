@@ -7827,4 +7827,6 @@ extension, no FFI change and no C++ change: the driver admits the feature name a
   `nonzero_from_mut_raw_zero_fail`, as it does not check validity by default.
 - Mutation (both solvers): master's driver fails all 6; without the name `from_mut_unchecked` 2 fail; with a wrong niche value 3; without
   the validity check 1.
+- After merging master `606ede5f24` (esbmc#14217): 796/796 of the fixtures on `NonZero`, niches, `unsafe` code, validity, rejections and
+  carries, under each solver.
 - Coverage: no C++ line is added; the driver's is unmeasured. The Kani suite was not run again.
