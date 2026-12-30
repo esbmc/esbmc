@@ -2134,6 +2134,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::utf16::",
         "::cow::",
         "::counted::",
+        "::boxed_str::",
         "::locks::",
         "::once::",
     ]
@@ -2142,7 +2143,8 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
 }
 // The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
 // MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, or the layout of the allocation of an `Rc` or `Arc`.
+// conversion to a `String`, `clone` or `default` of a `Box<str>`, or the layout of
+// the allocation of an `Rc` or `Arc`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
     match path.as_str() {
@@ -2158,6 +2160,12 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         "std::rc::rc_inner_layout_for_value_layout"
         | "alloc::sync::arcinner_layout_for_value_layout" => {
             return runtime_item(tcx, &["counted", "layout"]);
+        }
+        "<std::boxed::Box<str> as std::clone::Clone>::clone" => {
+            return runtime_item(tcx, &["boxed_str", "clone"]);
+        }
+        "<std::boxed::Box<str> as std::default::Default>::default" => {
+            return runtime_item(tcx, &["boxed_str", "default"]);
         }
         _ => {}
     }
@@ -3216,8 +3224,8 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         )
         || assume_init_owner(tcx, def).is_some()
 }
-// The conversions between `Box<[T]>` or `Box<str>` and `Vec`, `String` and
-// iterators, and `clone` and `into_iter` of a `Box<[T]>`.
+// `Box::from` a value, the conversions between `Box<[T]>` or `Box<str>` and slices, `Vec`, `String`,
+// arrays and iterators, and `clone`, `default` and `into_iter` of a `Box<[T]>`.
 fn boxed_slice_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let of_boxed_slice = tcx.impl_of_assoc(def).is_some_and(|i| {
         tcx.type_of(i)
@@ -3227,17 +3235,24 @@ fn boxed_slice_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .boxed_ty()
             .is_some_and(|inner| inner.is_slice() || inner.is_str())
     });
+    let path = tcx.def_path_str(def);
     tcx.crate_name(def.krate).as_str() == "alloc"
         && (of_boxed_slice
             && matches!(
                 tcx.item_name(def).as_str(),
-                "clone" | "clone_from" | "from" | "from_iter" | "into_iter"
+                "clone" | "clone_from" | "default" | "from" | "from_iter" | "into_iter"
             )
+            || path.starts_with("std::boxed::convert::<impl std::convert::TryFrom<")
             || matches!(
-                tcx.def_path_str(def).as_str(),
+                path.as_str(),
                 "std::slice::<impl [T]>::into_vec"
                     | "std::str::<impl str>::into_string"
                     | "std::str::<impl str>::into_boxed_bytes"
+                    | "std::boxed::convert::<impl std::convert::From<T> for std::boxed::Box<T>>::from"
+                    | "std::boxed::Box::<T>::clone_from_ref"
+                    | "std::boxed::Box::<T, A>::clone_from_ref_in"
+                    | "std::boxed::Box::<T, A>::try_clone_from_ref_in"
+                    | "std::boxed::convert::boxed_slice_as_array_unchecked"
             ))
 }
 // `downcast` of a `Box<dyn Any>` or `Box<dyn Error>` and the unchecked form it
@@ -3391,6 +3406,37 @@ fn slice_element<'tcx>(tcx: TyCtxt<'tcx>, slice: Ty<'tcx>) -> Ty<'tcx> {
         tcx.types.u8
     } else {
         slice.sequence_element_type(tcx)
+    }
+}
+// A slice, a `str`, single-field structs around one (`ManuallyDrop<[T]>`), or an
+// `RcInner` or `ArcInner` that ends in one. alloc casts a pointer to the first to one
+// to the last once it has allocated memory for it. Those are `repr(C)`: the slice
+// follows two counts, at 16 unless its elements have a larger alignment, which
+// `repr(align)` gives and the C++ side does not know.
+fn alloc_slice<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let ty::Adt(def, _) = t.kind() else {
+        return t.is_slice() || t.is_str();
+    };
+    let Some(tail) = slice_newtype(tcx, t).or_else(|| slice_tail(tcx, t)) else {
+        return false;
+    };
+    let counted = matches!(
+        tcx.def_path_str(def.did()).as_str(),
+        "std::rc::RcInner" | "alloc::sync::ArcInner"
+    );
+    let element = ty::TypingEnv::fully_monomorphized().as_query_input(slice_element(tcx, tail));
+    counted && tcx.layout_of(element).is_ok_and(|e| e.align.abi.bytes() <= 16)
+        || wrapped(tcx, t, tail, false).is_some()
+}
+// A raw pointer or `NonNull` to an `alloc_slice`.
+fn alloc_slice_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    match t.kind() {
+        ty::RawPtr(pointee, _) => alloc_slice(tcx, *pointee),
+        ty::Adt(def, args) => {
+            tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
+                && alloc_slice(tcx, args.type_at(0))
+        }
+        _ => false,
     }
 }
 // Whether a slice of `from` may be read as the struct `to` that ends in a
@@ -3602,8 +3648,8 @@ fn assume_init_slice<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRe
         .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(args.type_at(0)))
         .is_ok_and(|layout| layout.is_uninhabited())
 }
-// `assume_init` of a `Box`, `Rc` or `Arc` of a `MaybeUninit<T>`, or of a `Box` of a
-// slice of them: the way to the contents, or to the pointer to the slice.
+// `assume_init` of a `Box`, `Rc` or `Arc` of a `MaybeUninit<T>` or of a slice of
+// them: the way to the contents.
 fn assume_init_owner(tcx: TyCtxt<'_>, id: DefId) -> Option<Vec<Projection>> {
     if tcx.crate_name(id.krate).as_str() != "alloc"
         || tcx.opt_item_name(id)?.as_str() != "assume_init"
@@ -3615,20 +3661,19 @@ fn assume_init_owner(tcx: TyCtxt<'_>, id: DefId) -> Option<Vec<Projection>> {
         return None;
     };
     let contents = args.type_at(0);
-    if maybe_uninit(tcx, contents) {
-        match tcx.def_path_str(def.did()).as_str() {
-            "std::boxed::Box" => Some([&BOX_POINTER[..], &[Projection::Deref]].concat()),
-            // `RcInner` and `ArcInner` hold two counts, then the value.
-            "std::rc::Rc" | "std::sync::Arc" => Some(vec![
-                Projection::Field(0),
-                Projection::Field(0),
-                Projection::Deref,
-                Projection::Field(2),
-            ]),
-            _ => None,
-        }
-    } else {
-        (def.is_box() && contents.is_slice()).then(|| BOX_POINTER.to_vec())
+    if !maybe_uninit(tcx, contents) && !contents.is_slice() {
+        return None;
+    }
+    match tcx.def_path_str(def.did()).as_str() {
+        "std::boxed::Box" => Some([&BOX_POINTER[..], &[Projection::Deref]].concat()),
+        // `RcInner` and `ArcInner` hold two counts, then the value.
+        "std::rc::Rc" | "std::sync::Arc" => Some(vec![
+            Projection::Field(0),
+            Projection::Field(0),
+            Projection::Deref,
+            Projection::Field(2),
+        ]),
+        _ => None,
     }
 }
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
@@ -3709,6 +3754,9 @@ fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     };
     tcx.crate_name(def.krate).as_str() == "alloc"
         && (in_rc(def)
+            || tcx
+                .trait_item_of(def)
+                .is_some_and(|method| in_rc(tcx.parent(method)))
             || tcx.impl_of_assoc(def).is_some_and(|i| {
                 matches!(
                     tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
@@ -3963,24 +4011,6 @@ fn slice_to_uninit<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> boo
         if maybe_uninit(tcx, *to)
             && matches!(to.kind(), ty::Adt(_, args) if args.type_at(0) == *from))
 }
-// `*mut [MaybeUninit<T>]` to `NonNull<[T]>`, or between `[u8]` and `str`:
-// `Box::from_raw` inlined after the cast that retypes the slice.
-fn slice_to_non_null<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    let (ty::RawPtr(from, _), ty::Adt(def, args)) = (from.kind(), to.kind()) else {
-        return false;
-    };
-    if !tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()) {
-        return false;
-    }
-    match (from.kind(), args.type_at(0).kind()) {
-        (ty::Slice(from), ty::Slice(to)) => {
-            maybe_uninit(tcx, *from)
-                && matches!(from.kind(), ty::Adt(_, args) if args.type_at(0) == *to)
-        }
-        (ty::Slice(byte), ty::Str) | (ty::Str, ty::Slice(byte)) => *byte == tcx.types.u8,
-        _ => false,
-    }
-}
 // `Option<NonZero<T>>`, the result of `NonZero::new`.
 fn nonzero_option<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::Adt(option, args)
@@ -4128,8 +4158,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in
 // `copy_from_slice`, `ptr::swap`, `VecDeque`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
-// `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
-// a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
+// `<[T]>::repeat`, the drop of a `Drain`, core's sorts and the slices that an `Rc`, `Arc` or `Box`
+// is made from are modelled for every sized element: a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
@@ -4153,6 +4183,11 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::sync::Arc::<T, A>::make_mut"
             | "std::rc::Rc::<T, A>::from_box_in"
             | "std::sync::Arc::<T, A>::from_box_in"
+            | "std::rc::Rc::<[T]>::copy_from_slice"
+            | "std::sync::Arc::<[T]>::copy_from_slice"
+            | "<std::rc::Rc<[T], A> as std::convert::From<std::vec::Vec<T, A>>>::from"
+            | "<std::sync::Arc<[T], A> as std::convert::From<std::vec::Vec<T, A>>>::from"
+            | "<T as std::clone::uninit::CopySpec>::clone_slice"
     ) || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl"
         || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
@@ -7763,12 +7798,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // `NonNull::from_ref` after erasing the pointee: a thin raw
             // pointer becomes the `NonNull`'s own pointer field, cast to
-            // the field's type. So does a slice pointer in alloc's conversions
-            // to a boxed slice.
+            // the field's type.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if !self.body.source.def_id().is_local()
-                    && slice_to_non_null(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
-                    || (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
                         || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
                         ty::Ref(_, pointee, _) if pointee.is_array()))
                         && matches!(to.kind(), ty::Adt(def, args)
@@ -7815,6 +7847,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
+            }
+            // The casts of alloc and core between these pointers and `NonNull`s, which
+            // rustc's inlining turns into a `transmute`: the length is kept.
+            Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && alloc_slice_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                    && alloc_slice_pointer(self.tcx, *to) =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                if !to.is_raw_ptr() {
+                    projection.push(Projection::Field(0));
+                }
+                s.dst = self.slot(id, projection);
+                s.op = Op::Cast;
+                s.lhs = self.raw_pointer(o)?;
             }
             // `UnsafeCell::get` of a cell with a `dyn` value: the pointer to a
             // single-field struct as the pointer, or the `NonNull`, to that
@@ -7928,41 +7975,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::IntToPtr;
                 s.lhs = self.operand(o)?;
             }
-            Rvalue::Cast(
-                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
-                o,
-                to,
-            ) if matches!(
-                (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                (ty::Ref(_, from, _), ty::Ref(_, to, _)) | (ty::RawPtr(from, _), ty::RawPtr(to, _))
-                    if matches!((from.kind(), to.kind()), (ty::Array(..), ty::Slice(_)))
-            ) =>
-            {
-                s.op = Op::Unsize;
-                s.lhs = self.operand(o)?;
-            }
-            // `Box<[T; N]>` to `Box<[T]>` (`vec![..]`) converts the box's
-            // pointer as a raw array pointer is converted.
-            Rvalue::Cast(
-                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
-                Operand::Copy(p) | Operand::Move(p),
-                to,
-            ) if matches!(
-                (boxed(self.tcx, p.ty(&self.body.local_decls, self.tcx).ty), boxed(self.tcx, *to)),
-                (Some(from), Some(to)) if from.is_array() && to.is_slice()
-            ) =>
-            {
-                let pointer = |place| {
-                    let (id, mut projection) = self.place(place)?;
-                    projection.extend(BOX_POINTER);
-                    Ok::<_, String>(self.slot(id, projection))
-                };
-                s.op = Op::Unsize;
-                s.dst = pointer(dst)?;
-                s.lhs = pointer(*p)?;
-            }
-            // A coercion to `dyn Trait`, or to a struct that ends in one or in a
-            // slice, of a reference, a raw pointer, or the pointer a `Box`, `Rc`,
+            // A coercion to a slice, to `dyn Trait`, or to a struct that ends in one
+            // of them, of a reference, a raw pointer, or the pointer a `Box`, `Rc`,
             // `Arc` or `Weak` holds. The tag of the concrete type selects the
             // methods a dyn call runs; an upcast replaces it. A slice tail's
             // metadata is the length of the array it was.
@@ -7987,9 +8001,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .struct_lockstep_tails_for_codegen(source, target, env);
                 let upcast = concrete.is_trait() && object.is_trait();
                 let length = match (concrete.kind(), object.kind()) {
-                    (ty::Array(a, n), ty::Slice(b)) if a == b && !target.is_slice() => {
-                        n.try_to_target_usize(self.tcx)
-                    }
+                    (ty::Array(a, n), ty::Slice(b)) if a == b => n.try_to_target_usize(self.tcx),
                     _ => None,
                 };
                 let mut types = self.types.borrow_mut();
@@ -8027,7 +8039,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
                 s.op = if upcast {
                     Op::DynUpcast
-                } else if target.is_trait() || slice_newtype(self.tcx, target).is_some() {
+                } else if target.is_trait()
+                    || target.is_slice()
+                    || slice_newtype(self.tcx, target).is_some()
+                {
                     Op::Unsize
                 } else {
                     Op::UnsizeTailStruct
@@ -8260,9 +8275,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 match **kind {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
-                    // `intrinsics::aggregate_raw_ptr`: a raw slice pointer
-                    // from its data pointer and length.
-                    AggregateKind::RawPtr(pointee, _) if pointee.is_slice() => {}
+                    // `intrinsics::aggregate_raw_ptr`: a raw pointer to a slice, or
+                    // to an `RcInner<[T]>`, from its data pointer and length.
+                    AggregateKind::RawPtr(pointee, _) if alloc_slice(self.tcx, pointee) => {}
                     // A thin raw pointer from a data pointer and `()`
                     // (`with_metadata_of`, `byte_add`).
                     AggregateKind::RawPtr(pointee, _)
@@ -9856,8 +9871,11 @@ fn lower<'tcx>(
                     let span = term.source_info.span;
                     let element = fn_args.type_at(0);
                     let layout = element_layout(fn_args)?;
-                    let slice = boxed(tcx, owner.node.ty(&body.local_decls, tcx))
-                        .is_some_and(|contents| contents.is_slice());
+                    let owned = match owner.node.ty(&body.local_decls, tcx).kind() {
+                        ty::Adt(_, args) => args.type_at(0),
+                        _ => return ctx.fail(span, "assume_init"),
+                    };
+                    let slice = owned.is_slice();
                     let (local, mut projection) = ctx.operand_place(&owner.node)?;
                     projection.extend(contents);
                     if !slice {
@@ -9871,9 +9889,13 @@ fn lower<'tcx>(
                     } else if layout.is_uninhabited() {
                         return ctx.fail(span, "unsafe call");
                     } else if !layout.is_zst() {
+                        let pointer = Ty::new_imm_ptr(tcx, owned);
+                        let lhs = ctx
+                            .build(pointer, 0, Op::Ref, ctx.slot(local, projection))
+                            .map_or_else(|| ctx.fail(span, "assume_init"), Ok)?;
                         ctx.pending.borrow_mut().push(Statement {
                             op: Op::InitialisedSlice,
-                            lhs: ctx.slot(local, projection),
+                            lhs,
                             ..Default::default()
                         });
                     }
