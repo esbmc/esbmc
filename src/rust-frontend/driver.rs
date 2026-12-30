@@ -2080,14 +2080,15 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::tables::",
         "::utf16::",
         "::cow::",
+        "::counted::",
         "::locks::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
 }
 // The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
-// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, or its
-// conversion to a `String`.
+// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
+// conversion to a `String`, or the layout of the allocation of an `Rc` or `Arc`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
     match path.as_str() {
@@ -2099,6 +2100,10 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         }
         "<std::string::String as std::convert::From<std::borrow::Cow<'a, str>>>::from" => {
             return runtime_item(tcx, &["cow", "into_string"]);
+        }
+        "std::rc::rc_inner_layout_for_value_layout"
+        | "alloc::sync::arcinner_layout_for_value_layout" => {
+            return runtime_item(tcx, &["counted", "layout"]);
         }
         _ => {}
     }
@@ -3134,8 +3139,9 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         || pin_box_from(tcx, def)
 }
 // `Box::write`, `Box::default` and `Box::clone` of a box with the global
-// allocator: each allocates with `new_uninit` and writes the value before it
-// calls `assume_init`, so the box is initialised.
+// allocator, which write the value before they call `assume_init`, the functions
+// that allocate a box of a `MaybeUninit`, and `assume_init`, whose contract is
+// checked where the crate calls it.
 fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && matches!(
@@ -3145,7 +3151,13 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "<std::boxed::Box<T, A> as std::clone::Clone>::clone"
                 | "std::boxed::Box::<T, A>::new_uninit_in"
                 | "std::boxed::Box::<T, A>::try_new_uninit_in"
+                | "std::boxed::Box::<T>::new_zeroed"
+                | "std::boxed::Box::<T, A>::new_zeroed_in"
+                | "std::boxed::Box::<T, A>::try_new_zeroed_in"
+                | "std::boxed::Box::<[T]>::new_uninit_slice"
+                | "std::boxed::Box::<[T]>::new_zeroed_slice"
         )
+        || assume_init_owner(tcx, def).is_some()
 }
 // The conversions between `Box<[T]>` or `Box<str>` and `Vec`, `String` and
 // iterators, and `clone` and `into_iter` of a `Box<[T]>`.
@@ -3520,6 +3532,35 @@ fn assume_init_slice<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRe
     ) && !tcx
         .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(args.type_at(0)))
         .is_ok_and(|layout| layout.is_uninhabited())
+}
+// `assume_init` of a `Box`, `Rc` or `Arc` of a `MaybeUninit<T>`, or of a `Box` of a
+// slice of them: the way to the contents, or to the pointer to the slice.
+fn assume_init_owner(tcx: TyCtxt<'_>, id: DefId) -> Option<Vec<Projection>> {
+    if tcx.crate_name(id.krate).as_str() != "alloc"
+        || tcx.opt_item_name(id)?.as_str() != "assume_init"
+    {
+        return None;
+    }
+    let owner = tcx.type_of(tcx.impl_of_assoc(id)?);
+    let ty::Adt(def, args) = owner.instantiate_identity().skip_normalization().kind() else {
+        return None;
+    };
+    let contents = args.type_at(0);
+    if maybe_uninit(tcx, contents) {
+        match tcx.def_path_str(def.did()).as_str() {
+            "std::boxed::Box" => Some([&BOX_POINTER[..], &[Projection::Deref]].concat()),
+            // `RcInner` and `ArcInner` hold two counts, then the value.
+            "std::rc::Rc" | "std::sync::Arc" => Some(vec![
+                Projection::Field(0),
+                Projection::Field(0),
+                Projection::Deref,
+                Projection::Field(2),
+            ]),
+            _ => None,
+        }
+    } else {
+        (def.is_box() && contents.is_slice()).then(|| BOX_POINTER.to_vec())
+    }
 }
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
 // second, `Some(true)` from the second to the first (`array::IntoIter`).
@@ -3977,7 +4018,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
 // `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
 // `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
-// a loop if it is not an integer.
+// a loop if it is not an integer. `make_mut` of `Rc` and `Arc` copies the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
@@ -4006,6 +4047,8 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::swap_remove"
             | "std::vec::Vec::<T, A>::split_off"
             | "std::slice::<impl [T]>::repeat"
+            | "std::rc::Rc::<T, A>::make_mut"
+            | "std::sync::Arc::<T, A>::make_mut"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
@@ -7260,7 +7303,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                     != Some(false)
                 && *to.kind() != ty::Char
-                && !(thin_pointer(self.tcx, *to)
+                && !(to.is_raw_ptr()
                     && wrapped(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, false)
                         .is_some())
                 && !(*to == self.tcx.types.usize
@@ -7871,9 +7914,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 return self.fail(span, "raw pointer operation");
             }
-            // The metadata of a thin raw pointer is `()`.
+            // The metadata of a thin pointer or reference is `()`.
             Rvalue::UnaryOp(UnOp::PtrMetadata, o)
-                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)) =>
+                if o.ty(&self.body.local_decls, self.tcx)
+                    .builtin_deref(true)
+                    .is_some_and(|pointee| {
+                        pointee.is_sized(self.tcx, ty::TypingEnv::fully_monomorphized())
+                    }) =>
             {
                 s.op = Op::Use;
             }
@@ -9364,6 +9411,7 @@ fn lower<'tcx>(
                     && !box_from_raw(tcx, id, fn_args)
                     && !assume_init_method(tcx, id)
                     && !assume_init_slice(tcx, id, fn_args)
+                    && assume_init_owner(tcx, id).is_none()
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -9594,6 +9642,40 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                     }
+                }
+                // `assume_init` of a `Box`, `Rc` or `Arc` in the crate's `unsafe` code:
+                // alloc's bodies only retype the pointer. The contents must be
+                // initialised: those of a slice are asserted to be, others are read.
+                if let ([owner], true, Some(contents)) =
+                    (&args[..], ctx.user_unsafe, assume_init_owner(tcx, id))
+                {
+                    let span = term.source_info.span;
+                    let element = fn_args.type_at(0);
+                    let layout = element_layout(fn_args)?;
+                    let slice = boxed(tcx, owner.node.ty(&body.local_decls, tcx))
+                        .is_some_and(|contents| contents.is_slice());
+                    let (local, mut projection) = ctx.operand_place(&owner.node)?;
+                    projection.extend(contents);
+                    if !slice {
+                        // `MaybeUninit.value: ManuallyDrop`, `ManuallyDrop.value:
+                        // MaybeDangling`, `MaybeDangling.0`.
+                        projection.extend([Projection::Field(0); 3]);
+                        let value = ctx.slot(local, projection);
+                        ctx.push_validity(value, element, false)?;
+                        if !layout.is_zst() {
+                            ctx.build(element, 0, Op::Use, value)
+                                .map_or_else(|| ctx.fail(span, "assume_init"), Ok)?;
+                        }
+                    } else if layout.is_uninhabited() {
+                        return ctx.fail(span, "unsafe call");
+                    } else if !layout.is_zst() {
+                        ctx.pending.borrow_mut().push(Statement {
+                            op: Op::InitialisedSlice,
+                            lhs: ctx.slot(local, projection),
+                            ..Default::default()
+                        });
+                    }
+                    ctx.flush(&mut stmts, line);
                 }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,

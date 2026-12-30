@@ -5545,6 +5545,8 @@ expr2tc convertert::valid_value(
     return valid_fields(value, type, walk);
   case rust_typet::reference:
     return valid_reference(value, type, walk);
+  case rust_typet::fn_pointer:
+    return notequal2tc(value, gen_zero(value->type));
   default:
     return expr2tc();
   }
