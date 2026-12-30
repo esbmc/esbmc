@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+main.rs line 9 
+  assertion failed: same
+^VERIFICATION FAILED$

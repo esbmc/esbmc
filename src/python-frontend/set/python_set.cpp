@@ -17,6 +17,7 @@
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
 #include <algorithm>
+#include <map>
 #include <set>
 
 using namespace python_expr;
@@ -243,9 +244,11 @@ static exprt float_type_id(python_converter &converter)
 }
 
 exprt python_set::get_from_iterable(
-  const exprt &iterable,
+  const exprt &argument,
   const nlohmann::json &element)
 {
+  const exprt iterable =
+    python_list(converter_, element).split_non_ascii(argument);
   symbolt &set_symbol = create_set_list();
   const std::string &set_id = set_symbol.id.as_string();
   locationt loc = converter_.get_location_from_decl(element);
@@ -614,6 +617,46 @@ exprt python_set::build_set_difference_call(
   emit_filtered_extend(converter_, lhs, rhs, result_set, false, element);
   record_shared_number(converter_, result_set, lhs, lhs);
   return build_symbol(result_set);
+}
+
+exprt python_set::iterable_argument(const nlohmann::json &node)
+{
+  const exprt argument = converter_.get_expr(node);
+  const typet &type = argument.type();
+  if (python_list::may_be_str(argument))
+  {
+    // The model takes each byte for a character.
+    if (converter_.has_non_ascii_str_literal())
+      throw std::runtime_error(
+        "a set method over a str is only supported for ASCII characters");
+    // A set has no order, so the characters can come in reverse.
+    return python_list(converter_, set_value_)
+      .build_reversed_str_call(argument);
+  }
+  if (type_utils::is_bytes_array(type))
+    throw std::runtime_error("a set method over a bytes is not supported");
+  if (converter_.get_tuple_handler().is_tuple_type(type))
+    return python_list::build_list_from_tuple(converter_, argument, set_value_);
+  if (converter_.get_dict_handler()->is_dict_type(type))
+    return build_member(
+      argument, "keys", converter_.get_type_handler().get_list_type());
+  return argument;
+}
+
+exprt python_set::build_unique_items(
+  const exprt &items,
+  const nlohmann::json &element)
+{
+  const symbolt *symbol =
+    items.is_symbol() ? converter_.find_symbol(items.identifier().as_string())
+                      : nullptr;
+  if (symbol && symbol->is_set)
+    return items;
+  symbolt &unique = create_set_list();
+  emit_filtered_extend(
+    converter_, items, build_symbol(unique), unique, false, element);
+  record_shared_number(converter_, unique, items, items);
+  return build_symbol(unique);
 }
 
 exprt python_set::build_set_intersection_call(
@@ -1005,12 +1048,25 @@ exprt python_set::build_set_method_call(
     return nil_exprt();
   }
 
+  // The method forms of `-=`, `&=` and `^=`.
+  static const std::map<std::string, std::string> in_place = {
+    {"difference_update", "Sub"},
+    {"intersection_update", "BitAnd"},
+    {"symmetric_difference_update", "BitXor"}};
+  if (const auto it = in_place.find(method_name); it != in_place.end())
+  {
+    update_in_place(
+      self,
+      it->second,
+      build_symbol(self),
+      it->second == "BitXor" ? build_unique_items(other, element) : other);
+    return nil_exprt();
+  }
+
   if (method_name == "symmetric_difference")
     // Another iterable may repeat an element.
     return build_set_symmetric_difference_call(
-      build_symbol(self),
-      build_set_union_call(build_symbol(create_set_list()), other, element),
-      element);
+      build_symbol(self), build_unique_items(other, element), element);
 
   // The non-mutating union/intersection/difference methods reuse the same
   // builders as the |, & and - operators; each returns a fresh set and leaves
@@ -1095,6 +1151,17 @@ exprt python_set::handle_operations(
   return nil_exprt();
 }
 
+bool python_set::is_declared_frozenset(const nlohmann::json &node) const
+{
+  if (node.value("_type", "") != "Name")
+    return false;
+  const nlohmann::json decl = json_utils::find_var_decl(
+    node.value("id", ""), converter_.current_function_name(), converter_.ast());
+  return decl.is_object() &&
+         (names_frozenset(decl.value("annotation", nlohmann::json())) ||
+          names_frozenset(decl.value("value", nlohmann::json())));
+}
+
 const symbolt *
 python_set::in_place_target(const std::string &op, const exprt &lhs)
 {
@@ -1105,18 +1172,8 @@ python_set::in_place_target(const std::string &op, const exprt &lhs)
   // A frozenset has no in-place operators: `fs |= t` binds fs to a new
   // frozenset and leaves an alias of the old one unchanged.
   const nlohmann::json &target = set_value_["target"];
-  if (target.value("_type", "") == "Name")
-  {
-    const nlohmann::json decl = json_utils::find_var_decl(
-      target.value("id", ""),
-      converter_.current_function_name(),
-      converter_.ast());
-    if (
-      decl.is_object() &&
-      (names_frozenset(decl.value("annotation", nlohmann::json())) ||
-       names_frozenset(decl.value("value", nlohmann::json()))))
-      return nullptr;
-  }
+  if (is_declared_frozenset(target))
+    return nullptr;
   return python_list(converter_, set_value_).in_place_target(lhs, set_value_);
 }
 
