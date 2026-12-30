@@ -21,6 +21,7 @@ size_t strcspn(const char *s, const char *reject);
 char *strpbrk(const char *s, const char *accept);
 char *strstr(const char *str1, const char *str2);
 char *strtok(char *__ESBMC_restrict str, const char *__ESBMC_restrict delim);
+char *strtok_r(char *__ESBMC_restrict str, const char *__ESBMC_restrict delim, char **__ESBMC_restrict saveptr);
 char *strsep(char **__ESBMC_restrict stringp, const char *__ESBMC_restrict delim);
 char *strdup(const char *str);
 char *strndup(const char *str, size_t n);
