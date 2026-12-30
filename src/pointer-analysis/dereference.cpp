@@ -2262,8 +2262,9 @@ void dereferencet::construct_from_const_offset(
   if (theint.value == 0 && value->type->get_width() == type->get_width())
   {
     // Offset is zero, and we select the entire contents of the field. We may
-    // need to perform a cast though.
-    if (!base_type_eq(value->type, type, ns))
+    // need to perform a cast though. Not base_type_eq: it equates pointers to
+    // different structs of the same layout.
+    if (!dereference_type_compare(value, type))
       value = bitcast2tc(type, value);
     return;
   }
