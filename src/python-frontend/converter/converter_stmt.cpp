@@ -8583,14 +8583,10 @@ static bool ctor_arms_are_spellable(
   const std::string &then_class,
   const std::string &else_class)
 {
-  auto is_none = [](const nlohmann::json &v) {
-    return v.value("_type", "") == "Constant" && v.contains("value") &&
-           v["value"].is_null();
-  };
   if (then_class.empty())
-    return is_none(ifexp["body"]);
+    return json_utils::is_none_literal(ifexp["body"]);
   if (else_class.empty())
-    return is_none(ifexp["orelse"]);
+    return json_utils::is_none_literal(ifexp["orelse"]);
   return true;
 }
 
