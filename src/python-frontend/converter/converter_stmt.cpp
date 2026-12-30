@@ -5471,6 +5471,8 @@ bool python_converter::handle_unpacking_assignment(
   rhs = optional_tuple_payload(
     rhs, ast_node["value"], "cannot unpack non-iterable NoneType object");
 
+  rhs = python_list(*this, ast_node["value"]).split_non_ascii(rhs);
+
   // Handle different unpacking types
   if (rhs.type().id() == "struct")
   {

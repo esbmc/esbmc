@@ -2417,18 +2417,41 @@ PyListObject *__ESBMC_list_reversed(
   return reversed;
 }
 
+// The characters of a str s, each a one-character str: all bytes 0b10xxxxxx
+// belong to the character that starts before them.
+PyListObject *__ESBMC_list_of_str(const char *s, size_t str_type_id)
+{
+  __ESBMC_assert(s != NULL, "list_of_str: str is null");
+  PyListObject *chars = __ESBMC_list_create();
+  while (*s)
+  {
+    char c[5] = {0};
+    size_t n = 0;
+    do
+      c[n++] = *s++;
+    while (n < 4 && ((unsigned char)*s & 0xC0) == 0x80);
+    __ESBMC_list_push(chars, c, str_type_id, n + 1, 0, 1);
+  }
+  return chars;
+}
+
 // reversed(s) for a str s: its characters, each a one-character str, in
 // reverse order.
 PyListObject *__ESBMC_list_reversed_str(const char *s, size_t str_type_id)
 {
   __ESBMC_assert(s != NULL, "list_reversed_str: str is null");
   PyListObject *reversed = __ESBMC_list_create();
-  size_t i = strlen(s);
-  while (i > 0)
+  size_t end = strlen(s);
+  while (end > 0)
   {
-    i--;
-    const char c[2] = {s[i], '\0'};
-    __ESBMC_list_push(reversed, c, str_type_id, 2, 0, 1);
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80)
+      i--;
+    char c[5] = {0};
+    for (size_t k = i; k < end && k < i + 4; k++)
+      c[k - i] = s[k];
+    __ESBMC_list_push(reversed, c, str_type_id, end - i + 1, 0, 1);
+    end = i;
   }
   return reversed;
 }
