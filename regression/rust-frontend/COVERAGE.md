@@ -7911,3 +7911,33 @@ C++ change and no shared code.
 - Limitations: those in the matrix row.
 - Next run: floats in `format!` (esbmc#13627), which need a model of core's digit generation, or one of those the last
   increment names.
+
+## `write_copy_of_slice` and `write_clone_of_slice` increment
+
+Named next by two increments; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change and no shared
+code.
+
+- Fixtures (new, 22): those in the matrix row.
+- GOTO (`write_copy_of_slice_bool_fail`, `copy_from_slice_impl::<MaybeUninit<bool>>`): `ASSERT count <= 9223372036854775807`, `ASSERT
+  !(SAME-OBJECT(src, dst)) || ..` (`copy_nonoverlapping ranges overlap`), `3: IF const#14 >= count THEN GOTO 4`, `ASSIGN (_Bool
+  *)dst[const#14]=(_Bool *)src[const#14]`. In `write_clone_of_slice`: `ASSERT 0` (``assertion `left == right` failed: destination and source slices
+  have different lengths``).
+- Without the cast to `_Bool *`, `write_copy_of_slice_types_pass` made the solver layer throw `irep2_cast_error` in a crate without `unsafe` code,
+  whose `bool`s are IREP2 bools, and an array of `bool`s read FAILED. Other copies lower as before.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), with master `25659fef2`: Bitwuzla 0.9.0 3486/3488, Z3 4.13.3 3463/3468; 20 are
+  pinned to Bitwuzla. The others ran out of time beside other jobs: runs without the limit are pending.
+  With master `b9e5a5cb0`: the 469 fixtures nearest to the change pass under Bitwuzla; Z3 is pending. Built with LLVM 22.1.6.
+- The driver writes the same MIR as master `25659fef2`, or the same rejection, for the 3467 other fixtures.
+- Native oracle: 20/21 agree, and 11/12 of the `_fail` ones with Z3's counterexamples. `write_copy_of_slice_partial_fail` is undefined behaviour without
+  a panic; Miri (nightly-2026-05-01, `-Zmiri-recursive-validation`) reports it at the same call.
+- Kani 0.69.0: 15/20 agree, not run on `write_clone_of_slice_leak_fail`. The two `_len_fail` ones fail at the same panic, reported at its line in core.
+  It does not check initialisation (`write_copy_of_slice_partial_fail`). Its verdicts for `write_copy_of_slice_symbolic_*` are wrong: it also fails
+  `s[..n].copy_from_slice(&src[..n])` of initialised `f32`s or `u32`s for a symbolic `n`, and proves the same copy of `u8`s, or with `n = 3`.
+- Mutation (both solvers): master's driver fails all but `unsupported_transmute_slice_uninit`. Without the store in the copy loop 8 of the 18 fixtures written
+  then fail, with only the first element copied 7, without the admission of `copy_from_slice` 10, without the cast to `_Bool *` 2, without the text
+  of the `assert_eq!` 1.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none calls these methods, and the driver writes the
+  same output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- Coverage: every executable C++ line added (gcov, `rust_mir.cpp` alone instrumented). The driver's is unmeasured.
+- Limitations: those in the matrix row. `write_clone_of_slice` of `String`s gave no verdict in 60 s under Z3 (Bitwuzla verifies it).
+- Next run: `String::from_utf8_lossy`, which needs a body for core's `Utf8Chunks::next`, or floats in `format!` (esbmc#13627).
