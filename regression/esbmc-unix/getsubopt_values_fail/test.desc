@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 7
+^  file .*main\.c line 13 column \d+ function main$
+^VERIFICATION FAILED$

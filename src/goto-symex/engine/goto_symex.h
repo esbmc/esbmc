@@ -1254,6 +1254,11 @@ protected:
     const std::function<expr2tc(const expr2tc &)> &resolve);
   bool resolve_valid_object_by_value_set(expr2tc &expr, const expr2tc &obj_ref);
   bool resolve_dynamic_size_by_value_set(expr2tc &expr);
+  bool collect_named_objects(
+    const expr2tc &expr,
+    std::unordered_set<std::string> &names) const;
+  void record_rust_tracked_object(const expr2tc &lhs, const expr2tc &rhs);
+  void replace_rust_tracked_object(expr2tc &expr);
   void replace_valid_object(expr2tc &expr);
   void replace_dynamic_size(expr2tc &expr);
   void default_replace_dynamic_allocation(expr2tc &expr);
@@ -2137,6 +2142,12 @@ protected:
   bool forward_condition;
   /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
+
+  /** The objects assigned so far, on any path, to the variable that says which
+   *  object the Rust frontend's tracked byte is in. */
+  std::unordered_set<std::string> rust_tracked_objects;
+  /** Whether each of those assignments named its object. */
+  bool rust_tracked_objects_known = true;
   /** Cached from --validate-violation-witness; checked on every
    * branch/intrinsic. */
   bool validate_witness;

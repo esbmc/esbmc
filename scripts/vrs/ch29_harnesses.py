@@ -147,6 +147,12 @@ fn main() {{
     assert!(*b == x);
 }}
 ''')
+    case(f"new_uninit_unwritten_{t}_fail", f'''
+fn main() {{
+    let b = Box::<{t}>::new_uninit();
+    let _b = unsafe {{ b.assume_init() }};
+}}
+''')
     case(f"new_zeroed_{t}", f'''
 fn main() {{
     let b = Box::<{t}>::new_zeroed();
@@ -171,6 +177,14 @@ fn main() {{
     s[1].write(7);
     let s = unsafe {{ s.assume_init() }};
     assert!(s.len() == 2 && s[0] == x && s[1] == 7);
+}}
+''')
+    case(f"new_uninit_slice_partial_{t}_fail", f'''
+fn main() {{
+    let mut s = Box::<[{t}]>::new_uninit_slice(2);
+    s[0].write(esbmc::any_{t}());
+    let s = unsafe {{ s.assume_init() }};
+    assert!(s.len() == 2);
 }}
 ''')
     case(f"new_zeroed_slice_{t}", f'''

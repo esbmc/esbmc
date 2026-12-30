@@ -376,9 +376,9 @@ void python_list::handle_list_var_unpacking(
   {
     exprt idx = from_integer(i, size_type());
     exprt list_at = build_list_at_call(list_expr, idx, list_value_);
-    list_at = checked_element(list_at, list_id, loc, target_block);
-    exprt val =
-      extract_pyobject_value(list_at, unpack_elem_type(list_id, i, elem_type));
+    const typet read_type = unpack_elem_type(list_id, i, elem_type);
+    list_at = checked_element(list_at, list_id, read_type, loc, target_block);
+    exprt val = extract_pyobject_value(list_at, read_type);
     assign_unpack_target(ast_node, targets[i], list_id, i, val, target_block);
   }
 
@@ -490,8 +490,9 @@ void python_list::handle_list_var_unpacking(
         size_var, from_integer(after_star - j, size_type()), size_type());
       const size_t i = recorded_index_from_end(list_id, after_star - j);
       exprt list_at = build_list_at_call(list_expr, after_idx, list_value_);
-      exprt val = extract_pyobject_value(
-        list_at, unpack_elem_type(list_id, i, elem_type));
+      const typet read_type = unpack_elem_type(list_id, i, elem_type);
+      list_at = checked_element(list_at, list_id, read_type, loc, target_block);
+      exprt val = extract_pyobject_value(list_at, read_type);
       assign_unpack_target(
         ast_node, targets[target_idx], list_id, i, val, target_block);
     }
@@ -588,12 +589,14 @@ void python_list::record_starred_elem_types(
 exprt python_list::checked_element(
   const exprt &list_at,
   const std::string &list_id,
+  const typet &elem_type,
   const locationt &loc,
   codet &target_block)
 {
-  if (!converter_.checked_lists_.count(list_id))
+  if (
+    !converter_.checked_lists_.count(list_id) &&
+    !is_mixed_read(list_id, elem_type))
     return list_at;
-  const typet elem_type = elem_types().element_type(list_id);
   symbolt &at = converter_.create_tmp_symbol(
     list_value_, "tmp_unpack_at", list_at.type(), exprt());
   code_declt decl(build_symbol(at));
@@ -610,16 +613,26 @@ void python_list::check_element_type(
   const locationt &loc,
   codet &target_block)
 {
-  const exprt stored = build_equal(
-    build_deref_member(item, "type_id", size_type()),
-    converter_.get_type_handler().tagged_scalar_type_id(elem_type));
-  code_assertt check(stored);
+  check_stored_type(
+    build_equal(
+      build_deref_member(item, "type_id", size_type()),
+      converter_.get_type_handler().tagged_scalar_type_id(elem_type)),
+    loc,
+    target_block);
+}
+
+void python_list::check_stored_type(
+  const exprt &holds,
+  const locationt &loc,
+  codet &target_block)
+{
+  code_assertt check(holds);
   check.location() = loc;
   check.location().user_provided(true);
   check.location().comment(
     "Unsupported: a list element whose type is not the one inferred for it");
   target_block.copy_to_operands(check);
-  code_assumet assume(stored);
+  code_assumet assume(holds);
   assume.location() = loc;
   target_block.copy_to_operands(assume);
 }

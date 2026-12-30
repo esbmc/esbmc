@@ -1,7 +1,5 @@
-#![feature(nonzero_from_mut)]
-use std::num::NonZero;
+#![feature(core_intrinsics)]
 
 fn main() {
-    let mut x = esbmc::any_u8();
-    let _ = NonZero::<u8>::from_mut(&mut x);
+    let _ = std::intrinsics::size_of::<u8>();
 }

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::std::ptr::const_ptr::<impl \*const u64>::read(?:#\d+)?\n\s+read of uninitialised memory$
+^VERIFICATION FAILED$
