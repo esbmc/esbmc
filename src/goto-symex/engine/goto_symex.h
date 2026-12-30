@@ -1765,8 +1765,11 @@ protected:
     const code_printf2t &call,
     size_t fmt_idx);
   /** Assume a printf-family call's return value equals the length of its
-   *  output, when both are known. */
-  void assume_printf_length(const expr2tc &retval, const expr2tc &len);
+   *  output, when both are known, or is negative when `may_fail`. */
+  void assume_printf_length(
+    const expr2tc &retval,
+    const expr2tc &len,
+    bool may_fail);
   /** Assume a printf-family call's return value lies in [lo, hi], or is -1
    *  when `may_fail`. */
   void assume_printf_range(
