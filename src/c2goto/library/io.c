@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -542,10 +543,11 @@ __ESBMC_HIDE:;
 long ftell(FILE *stream)
 {
 __ESBMC_HIDE:;
-  long result = nondet_int();
-  if (result == -1)
+  long position = nondet_long();
+  __ESBMC_assume(position >= -1);
+  if (position == -1)
     __ESBMC_fail_errno();
-  return result;
+  return position;
 }
 
 int fgetpos(FILE *__restrict stream, fpos_t *__restrict pos)
@@ -737,6 +739,13 @@ __ESBMC_HIDE:;
     return offset; // return the requested offset for valid SEEK_SET
   }
 
+  // The position it is relative to is unknown, so it may fall before the start
+  // of the file
+  if (offset < 0 && nondet_bool())
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
   off_t new_offset = nondet_long();
   __ESBMC_assume(new_offset >= 0);
   return new_offset;
@@ -780,6 +789,34 @@ __ESBMC_HIDE:;
   return fd;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int fcntl(int fd, int command, ...)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd);
+    return -1;
+  }
+  va_list arguments;
+  va_start(arguments, command);
+  int result = nondet_int();
+  __ESBMC_assume(result >= 0);
+  if (command == F_GETLK)
+  {
+    struct flock any;
+    *va_arg(arguments, struct flock *) = any;
+  }
+  else if (command == F_DUPFD || command == F_DUPFD_CLOEXEC)
+    // The lowest descriptor not in use from the given one on.
+    __ESBMC_assume(result >= va_arg(arguments, int) && result != fd);
+  else if (command == F_SETFD || command == F_SETFL)
+    result = 0;
+  va_end(arguments);
+  return result;
+}
+#endif
+
 int remove(const char *pathname)
 {
 __ESBMC_HIDE:;
@@ -819,15 +856,16 @@ __ESBMC_HIDE:;
   return c;
 }
 
-/* POSIX.1-2017 mkstemp: replaces the six X that end NAME. */
-static _Bool __esbmc_fill_name(char *name)
+/* POSIX.1-2017 mkstemp: replaces the six X before the last SUFFIX characters of
+ * NAME. */
+static _Bool __esbmc_fill_name(char *name, int suffix)
 {
 __ESBMC_HIDE:;
   size_t len = strlen(name);
-  char *x = name + len - 6;
+  char *x = name + len - suffix - 6;
   if (
-    len < 6 || x[0] != 'X' || x[1] != 'X' || x[2] != 'X' || x[3] != 'X' ||
-    x[4] != 'X' || x[5] != 'X')
+    suffix < 0 || len < 6 || len - 6 < (size_t)suffix || x[0] != 'X' ||
+    x[1] != 'X' || x[2] != 'X' || x[3] != 'X' || x[4] != 'X' || x[5] != 'X')
   {
     __esbmc_errno = 22; // EINVAL
     return 0;
@@ -841,16 +879,43 @@ __ESBMC_HIDE:;
   return 1;
 }
 
+int mkstemps(char *name, int suffix)
+{
+__ESBMC_HIDE:;
+  return __esbmc_fill_name(name, suffix) ? open(name, 0) : -1;
+}
+
 int mkstemp(char *name)
 {
 __ESBMC_HIDE:;
-  return __esbmc_fill_name(name) ? open(name, 0) : -1;
+  return mkstemps(name, 0);
+}
+
+int mkostemp(char *name, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, 0);
+}
+
+int mkostemps(char *name, int suffix, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, suffix);
+}
+
+/* On failure, glibc returns an empty name. */
+char *mktemp(char *name)
+{
+__ESBMC_HIDE:;
+  if (!__esbmc_fill_name(name, 0) || nondet_bool())
+    name[0] = 0;
+  return name;
 }
 
 char *mkdtemp(char *name)
 {
 __ESBMC_HIDE:;
-  if (!__esbmc_fill_name(name))
+  if (!__esbmc_fill_name(name, 0))
     return NULL;
   if (nondet_bool())
   {
@@ -942,8 +1007,8 @@ __ESBMC_HIDE:;
 int pipe(int pipefd[2])
 {
 __ESBMC_HIDE:;
-  // Always succeed for valid input
-  if (pipefd != NULL)
+  // May fail even for valid input, as when no descriptor is free
+  if (pipefd != NULL && nondet_bool())
   {
     // Success - assign positive file descriptors for pipes
     pipefd[0] = nondet_int();
@@ -961,6 +1026,26 @@ __ESBMC_HIDE:;
     return -1;
   }
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int pipe2(int pipefd[2], int flags)
+{
+__ESBMC_HIDE:;
+  return pipe(pipefd);
+}
+
+int dup3(int fd, int copy, int flags)
+{
+__ESBMC_HIDE:;
+  // Unlike dup2, it does not accept two equal descriptors.
+  if (fd == copy)
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
+  return dup2(fd, copy);
+}
+#endif
 
 // Windows-specific errno functions
 #if defined(_WIN32) || defined(_MSVC)
