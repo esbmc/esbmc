@@ -103,8 +103,8 @@ read, and a total order on the writes to each object. This is the approach of
 CBMC's `partial_order_concurrency.cpp` and `memory_model_sc.cpp`, under
 sequential consistency.
 
-`--schedule` is left as it is. Whether it is removed is decided in phase 4
-(§4), once there are measurements.
+`--schedule` stayed until phase 4 (§4) had measurements; it is now removed
+(#13865).
 
 ## 2. Baseline
 
@@ -381,6 +381,10 @@ step first, so the YAML waypoints carry thread ids in clock order.
 - Integer vs bitvector clocks; Z3 vs Bitwuzla.
 - Decide whether the SV-COMP wrapper uses `--partial-order` in any category
   and whether `--schedule` is removed.
+
+`--schedule` is removed, as #13865 decided: the option, its execution state
+and formula, and the guard that tied each step to its interleaving. Its own
+tests go with it; tests that only passed it now run the default mode.
 
 Done: `scripts/dev/partial_order_compare.py` runs each pthread test of a suite
 with and without `--partial-order` and lists the disagreements. On

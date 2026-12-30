@@ -217,11 +217,30 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        self._inline_generator_iterable(node)
         prefix = self._lower_nested_comprehensions(node)
         result = self._visit_for(node)
         if not prefix:
             return result
         return prefix + (result if isinstance(result, list) else [result])
+
+    def _inline_generator_iterable(self, node):
+        """Rewrite `for x in (E for v in I if C)` to `for v in I: if C: x = E`,
+        with v renamed. A generator evaluates one item per iteration, so C and
+        E run as often there, and in the same order (#13718)."""
+        while isinstance(node.iter, ast.GeneratorExp) and len(node.iter.generators) == 1:
+            element, clause = node.iter.elt, node.iter.generators[0]
+            for old in sorted(self._bound_target_names(clause.target)):
+                new = f"ESBMC_gen_{self.listcomp_counter}_{old}"
+                self.listcomp_counter += 1
+                for scope in [clause.target, element] + clause.ifs:
+                    self._rename_free_name(scope, old, new)
+            node.body.insert(0, ast.Assign(targets=[node.target], value=element))
+            for condition in reversed(clause.ifs):
+                node.body = [ast.If(test=condition, body=node.body, orelse=[])]
+            node.target, node.iter = clause.target, clause.iter
+            node.esbmc_unread_target = False
+            ast.fix_missing_locations(node)
 
     def _lower_nested_comprehensions(self, node):
         """Lower a list comprehension nested in the loop's iterable, such as an
@@ -266,9 +285,9 @@ class LoopMixin:
         return for_else_pre + result + for_else_post
 
     def _enum_members(self, iterable):
-        """The members of the Enum class that `iterable` names, as a tuple, so
-        the loop runs once per member (#13044); the class reads as its name,
-        a str, and the loop ran once for its one character.
+        """The members of the Enum class that `iterable` names, as a tuple, so a
+        loop, len(), list() or tuple() reads each member (#13044, #13737); the
+        class reads as its name, a str of one character.
 
         A member bound to the same constant as an earlier one is an alias of
         it, and CPython leaves it out of the iteration. So is one bound to the
@@ -822,6 +841,10 @@ class LoopMixin:
             return False
         return True
 
+    # An element with one of these is an object of its own each time it is evaluated.
+    _EVALUATED_ONCE = (ast.Call, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp,
+                       ast.SetComp)
+
     @staticmethod
     def _is_constant_element(elt):
         return isinstance(elt, ast.Constant) or (isinstance(elt, ast.UnaryOp) and isinstance(
@@ -904,13 +927,14 @@ class LoopMixin:
             for idx, elt in enumerate(list_literal.elts):
                 temp_name = f"__esbmc_unrolled_item_{counter}_{idx}"
                 temp_names.append(temp_name)
-                if not any(isinstance(n, ast.Call) for n in ast.walk(elt)):
+                if not any(isinstance(n, self._EVALUATED_ONCE) for n in ast.walk(elt)):
                     snap_assign = self._bind(temp_name, copy.deepcopy(elt),
                                              self._tuple_literal_annotation(elt))
                 else:
                     # Read the bound list: re-evaluating the element would
-                    # repeat its calls (#8416). Inference types `xs[i]` as it
-                    # would a user-written read, but refuses a literal mixing
+                    # repeat its calls (#8416) and give a new object in place
+                    # of one that may have changed. Inference types `xs[i]` as
+                    # it would a user-written read, but refuses a literal mixing
                     # constants with other elements, so annotate that one Any,
                     # as the generic iteration path does.
                     mixed = any(map(self._is_constant_element, list_literal.elts))
@@ -919,7 +943,8 @@ class LoopMixin:
                         ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
                                       slice=ast.Constant(value=idx),
                                       ctx=ast.Load()),
-                        ast.Name(id="Any", ctx=ast.Load()) if mixed else None)
+                        ast.Name(id="Any", ctx=ast.Load())
+                        if mixed else self._tuple_literal_annotation(elt))
                 self.ensure_all_locations(snap_assign, node)
                 unrolled.append(snap_assign)
 

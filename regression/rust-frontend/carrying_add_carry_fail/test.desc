@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: out == a.checked_add\(b\).is_none\(\)
+^VERIFICATION FAILED$

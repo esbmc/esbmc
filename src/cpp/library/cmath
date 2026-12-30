@@ -8,7 +8,7 @@
 /* delegates to math.h in the C++ headers */
 #include <math.h>
 #include <type_traits>
-#include <stdlib.h>
+#include <cstdlib> /* std::abs */
 
 namespace std
 {
@@ -16,25 +16,10 @@ namespace std
 using ::float_t;
 using ::double_t;
 
-inline float abs(float num)
-{
-  return ::fabsf(num);
-}
-inline double abs(double num)
-{
-  return ::fabs(num);
-}
-inline long double abs(long double num)
-{
-  return ::fabsl(num);
-}
-
-using ::abs;
 using ::fabs;
 using ::fabsf;
 using ::fabsl;
 
-/* TODO: also declare these in <cstdlib> */
 inline float fabs(float num)
 {
   return ::fabsf(num);

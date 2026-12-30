@@ -379,9 +379,8 @@ exprt function_call_expr::handle_ord(nlohmann::json &arg) const
   {
     expr2tc expr2;
     migrate_expr(expr, expr2);
-    return migrate_expr_back(typecast2tc(
-      migrate_type(long_long_int_type()),
-      typecast2tc(get_uint8_type(), expr2)));
+    return migrate_expr_back(
+      typecast2tc(long_long_int_type2(), typecast2tc(get_uint8_type(), expr2)));
   }
 
   // chr() folds a code point into a constant char array of its UTF-8 bytes;
@@ -404,6 +403,21 @@ exprt function_call_expr::handle_int_to_str(nlohmann::json &arg) const
   typet t = type_handler_.get_typet("str", str_val.size() + 1);
   return converter_.make_char_array_expr(
     std::vector<uint8_t>(str_val.begin(), str_val.end()), t);
+}
+
+// Raises OverflowError where @p value does not fit in @p length bytes, unless
+// @p signed_arg, the value passed as `signed`, is not a constant.
+static exprt guard_to_bytes_range(
+  python_converter &converter,
+  const exprt &value,
+  std::size_t length,
+  const nlohmann::json *signed_arg,
+  const nlohmann::json &call)
+{
+  if (signed_arg && (*signed_arg)["_type"] != "Constant")
+    return value;
+  const bool is_signed = signed_arg && (*signed_arg)["value"] == true;
+  return converter.guard_int_fits_bytes(value, length, is_signed, call);
 }
 
 exprt function_call_expr::handle_int_to_bytes() const
@@ -477,6 +491,9 @@ exprt function_call_expr::handle_int_to_bytes() const
       throw std::runtime_error(
         "int.to_bytes() currently expects a constant byteorder");
   }
+
+  value =
+    guard_to_bytes_range(converter_, value, length, keyword("signed"), call_);
 
   const typet bytes_type = type_handler_.get_typet("bytes", length);
   exprt result = gen_zero(bytes_type);
