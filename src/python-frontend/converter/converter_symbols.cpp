@@ -695,7 +695,10 @@ bool python_converter::is_module_receiver(
   const nlohmann::json &receiver,
   const nlohmann::json &use) const
 {
-  return is_imported_module(module_name) && !name_shadows_module(receiver, use);
+  // A class may share its module's name: the result of `datetime(...)` is an
+  // instance, not the module (#13926).
+  return receiver.value("_type", "") != "Call" &&
+         is_imported_module(module_name) && !name_shadows_module(receiver, use);
 }
 
 const nlohmann::json *python_converter::sole_method_def(

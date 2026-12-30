@@ -1,4 +1,5 @@
 CORE
 main.cpp
 --std c++23
+REQUIRES boost_headers
 ^VERIFICATION SUCCESSFUL$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 7 function rust::std::cell::Cell::<bool>::swap$
+^  read of an invalid value$
+^VERIFICATION FAILED$

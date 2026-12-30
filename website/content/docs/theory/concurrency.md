@@ -155,9 +155,6 @@ State hashing records a fingerprint of each explored state and skips
 re-exploring states already seen, pruning duplicate work across interleavings.
 The fingerprint includes which thread is active, so two states that differ only
 in the scheduled thread are explored separately rather than conflated.
-`--state-hashing` cannot be combined with `--schedule`, which encodes every
-interleaving in one formula; ESBMC stops with an error instead
-([#10989](https://github.com/esbmc/esbmc/pull/10989)).
 
 By default ESBMC stops at the first interleaving that violates a property; pass
 `--all-runs` to keep checking the remaining interleavings even after a bug is
@@ -173,7 +170,7 @@ esbmc file.c --sleep-sets --no-por
 reduction on top of the DFS: once a thread's subtree at a decision node is
 exhausted, the thread is skipped at sibling nodes until something dependent on
 it has run. It only fires where the search is exhaustive, so pair it with
-`--no-por` and no context bound; it is ignored under `--schedule`,
+`--no-por` and no context bound; it is ignored under
 `--direct-interleavings`, `--interactive-ileaves` and
 `--data-races-check-only`.
 
@@ -235,7 +232,7 @@ combined with `--no-reachable-memory-leak` or `--deadlock-check`.
 [#11610](https://github.com/esbmc/esbmc/pull/11610)). As in the default mode,
 a thread creation disables the inductive step, so k-induction proves a
 concurrent program only through the forward condition. It is rejected with
-`--schedule`, `--incremental-context-bound`, `--state-hashing`,
+`--incremental-context-bound`, `--state-hashing`,
 `--termination`, `--ltl`, `--interactive-ileaves`, `--interval-symex-assert`,
 `--slice-assumes` and `--falsify-context-bound`
 (`src/esbmc/parseoptions/driver.cpp`, `bmc_strategy.cpp`). Because `--sv-comp` sets
@@ -350,6 +347,15 @@ under that lock, so races inside the callee were never reported and racy
 programs verified `SUCCESSFUL`
 ([#7768](https://github.com/esbmc/esbmc/issues/7768)). The result is now stored
 through a thread-local after the call.
+
+Every access a statement makes is checked: in `d[2] = d[0]`, both the write of
+`d[2]` and the read of `d[0]`. An access behind `?:`, `&&` or `||` is checked
+only when its condition holds, unless that condition can change without a
+reported race, as an `_Atomic` one can
+([#13837](https://github.com/esbmc/esbmc/pull/13837)). An access through a
+cast or an offset, such as `*(char *)&x`, counts as an access to `x`, and a
+thread-local object is checked once its address has escaped to another thread
+([#13835](https://github.com/esbmc/esbmc/pull/13835)).
 
 A write inside an atomic block is still visible to the race check, so
 `--data-races-check` reports a plain read of the same object in another thread.

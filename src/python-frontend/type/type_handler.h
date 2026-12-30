@@ -103,7 +103,7 @@ inline bool is_complex64_type(const typet &type)
 /// A component of the complex value @p value, as a double.
 inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
-  const type2tc wide = migrate_type(cached_double_type());
+  const type2tc wide = double_type2();
   if (is_complex64_struct(value->type))
     return typecast2tc(
       wide, member2tc(migrate_type(build_float_type(32)), value, component));
@@ -156,7 +156,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
 inline exprt
 complex_as_element(const exprt &real, const exprt &imag, const typet &type)
 {
-  const type2tc dt = migrate_type(cached_double_type());
+  const type2tc dt = double_type2();
   const type2tc element = migrate_type(type);
   const auto component = [&](const exprt &part) -> expr2tc {
     expr2tc value;
@@ -189,18 +189,15 @@ inline exprt promote_to_complex(const exprt &value)
 
 inline exprt complex_to_bool_expr(const exprt &complex_expr)
 {
-  const typet &dt = cached_double_type();
   // V.3: build `z.real != 0.0 || z.imag != 0.0` in IREP2, back-migrating once.
   // member2t over a complex source is exactly the node migrate_expr builds for
   // the legacy member access at goto-convert (util/migrate.cpp:1580), and the
   // not(equal) shape mirrors the legacy
   // or_exprt(not_exprt(equality_exprt(...))) verbatim, so the back-migrated
   // tree is byte-identical to the old one.
-  const type2tc dt2 = migrate_type(dt);
+  const expr2tc zero2 = from_double(0.0, double_type2());
   expr2tc complex2;
   migrate_expr(complex_expr, complex2);
-  expr2tc zero2;
-  migrate_expr(from_double(0.0, dt), zero2);
 
   expr2tc real_nz = not2tc(equality2tc(complex_part(complex2, "real"), zero2));
   expr2tc imag_nz = not2tc(equality2tc(complex_part(complex2, "imag"), zero2));

@@ -481,7 +481,29 @@ public:
       made = i.made;
     }
 
-    //operator adds n positions on ptr address, and returns its address value
+    const_iterator &operator--()
+    {
+      return *this -= 1;
+    }
+
+    const_iterator operator--(int)
+    {
+      const_iterator buffer(*this);
+      *this -= 1;
+      return buffer;
+    }
+
+    const_iterator &operator+=(int n)
+    {
+      ptr += n;
+      pos += n;
+      return *this;
+    }
+
+    const_iterator &operator-=(int n)
+    {
+      return *this += -n;
+    }
   };
 
 #if __cplusplus >= 201103L
@@ -559,6 +581,21 @@ public:
   char &operator[](size_t pos);
   const char &operator[](size_t pos) const;
   void push_back(char c);
+#if __cplusplus >= 201103L
+  void pop_back()
+  {
+  __ESBMC_HIDE:
+    __ESBMC_assert(
+      this->_size > 0,
+      "basic_string::pop_back() failed: basic_string is empty");
+    this->str[--this->_size] = '\0';
+    this->_erases++;
+  }
+  // A non-binding request ([string.capacity]).
+  void shrink_to_fit()
+  {
+  }
+#endif
   void reserve(size_t n = 0);
   char &at(size_t pos);
   const char &at(size_t pos) const;
@@ -572,16 +609,17 @@ public:
   int compare(const basic_string<CharT, Traits, Alloc> &s) const;
   int compare(const char *s) const;
   int compare(
-    int pos1,
+    size_t pos1,
     size_t n1,
     const basic_string<CharT, Traits, Alloc> &s) const;
-  int compare(int pos1, size_t n1, const char *s) const;
+  int compare(size_t pos1, size_t n1, const char *s) const;
+  int compare(size_t pos1, size_t n1, const char *s, size_t n2) const;
   int compare(
     size_t pos1,
     size_t n1,
     const basic_string<CharT, Traits, Alloc> &s,
     size_t pos2,
-    size_t n2) const;
+    size_t n2 = npos) const;
   size_t find_first_of(
     const basic_string<CharT, Traits, Alloc> &s,
     size_t pos = 0) const;
@@ -827,6 +865,16 @@ public:
     basic_string<CharT, Traits, Alloc>::iterator i3,
     basic_string<CharT, Traits, Alloc>::iterator i4);
 
+  // Constrained as the range insert below.
+  template <class InputIterator>
+  typename enable_if<!is_integral<InputIterator>::value, basic_string &>::type
+  replace(iterator i1, iterator i2, InputIterator first, InputIterator last)
+  {
+  __ESBMC_HIDE:
+    basic_string tmp(first, last);
+    return this->replace(i1, i2, tmp);
+  }
+
   basic_string<CharT, Traits, Alloc> &
   insert(size_t pos1, const basic_string<CharT, Traits, Alloc> &s);
   basic_string<CharT, Traits, Alloc> &insert(
@@ -925,6 +973,31 @@ public:
   {
     return reverse_iterator(begin());
   }
+
+#if __cplusplus >= 201103L
+  typedef ::std::reverse_iterator<const_iterator> const_reverse_iterator;
+
+  const_iterator cbegin() const
+  {
+    return begin();
+  }
+
+  const_iterator cend() const
+  {
+    return end();
+  }
+
+  const_reverse_iterator crbegin() const
+  {
+    return const_reverse_iterator(cend());
+  }
+
+  const_reverse_iterator crend() const
+  {
+    return const_reverse_iterator(cbegin());
+  }
+#endif
+
   template <class T>
   basic_string<CharT, Traits, Alloc> &assign(T first, T last)
   {
@@ -2481,28 +2554,52 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 int basic_string<CharT, Traits, Alloc>::compare(
-  int pos1,
+  size_t pos1,
   size_t n1,
   const char *s) const
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(
-    (pos1 < this->length()) && ((pos1 + n1) <= this->length()), "overflow");
+  /* [string.compare], here and below: as substr, out_of_range only if
+   * pos1 > size(), and the count is min(n1, size() - pos1). */
+  size_t len = this->length();
+  if (pos1 > len)
+    throw std::out_of_range();
+  size_t rlen = n1 < (len - pos1) ? n1 : (len - pos1);
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  return __esbmc_string_compare(this->str + pos1, n1, s, strlen(s));
+  return __esbmc_string_compare(this->str + pos1, rlen, s, strlen(s));
 }
 
 template <typename CharT, typename Traits, typename Alloc>
 int basic_string<CharT, Traits, Alloc>::compare(
-  int pos1,
+  size_t pos1,
+  size_t n1,
+  const char *s,
+  size_t n2) const
+{
+__ESBMC_HIDE:
+  size_t len = this->length();
+  if (pos1 > len)
+    throw std::out_of_range();
+  size_t rlen = n1 < (len - pos1) ? n1 : (len - pos1);
+  __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
+  // [s, s + n2) must be readable even where the comparison ends early.
+  if (n2 > 0)
+    char last = s[n2 - 1];
+  return __esbmc_string_compare(this->str + pos1, rlen, s, n2);
+}
+
+template <typename CharT, typename Traits, typename Alloc>
+int basic_string<CharT, Traits, Alloc>::compare(
+  size_t pos1,
   size_t n1,
   const basic_string<CharT, Traits, Alloc> &s) const
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(
-    (pos1 < this->length()) && ((pos1 + n1) <= this->length()), "overflow");
-  __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
-  return __esbmc_string_compare(this->str + pos1, n1, s.str, s.length());
+  size_t len = this->length();
+  if (pos1 > len)
+    throw std::out_of_range();
+  size_t rlen = n1 < (len - pos1) ? n1 : (len - pos1);
+  return __esbmc_string_compare(this->str + pos1, rlen, s.str, s.length());
 }
 
 template <typename CharT, typename Traits, typename Alloc>
@@ -2514,12 +2611,14 @@ int basic_string<CharT, Traits, Alloc>::compare(
   size_t n2) const
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(
-    (pos1 < this->length()) && ((pos1 + n1) <= this->length()), "overflow");
-  __ESBMC_assert(
-    (pos2 < s.length()) && ((pos2 + n2) <= s.length()) && (n2 > 0), "overflow");
-  __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
-  return __esbmc_string_compare(this->str + pos1, n1, s.str + pos2, n2);
+  size_t len = this->length();
+  size_t slen = s.length();
+  if (pos1 > len || pos2 > slen)
+    throw std::out_of_range();
+  size_t rlen = n1 < (len - pos1) ? n1 : (len - pos1);
+  size_t srlen = n2 < (slen - pos2) ? n2 : (slen - pos2);
+  return __esbmc_string_compare(
+    this->str + pos1, rlen, s.str + pos2, srlen);
 }
 
 template <typename CharT, typename Traits, typename Alloc>
