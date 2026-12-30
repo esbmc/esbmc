@@ -1,4 +1,4 @@
-CORE
+THOROUGH
 main.cpp
 --std c++23 --unwind 6
 ^VERIFICATION SUCCESSFUL$

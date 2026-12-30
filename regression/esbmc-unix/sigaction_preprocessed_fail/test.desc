@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  result of sigaction$
+^VERIFICATION FAILED$
