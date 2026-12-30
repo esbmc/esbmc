@@ -6,7 +6,9 @@ using namespace python_expr;
 
 exprt python_dict_handler::get_key_expr(const nlohmann::json &slice_node)
 {
-  return converter_.get_expr(slice_node);
+  exprt key = converter_.get_expr(slice_node);
+  converter_.raise_if_unhashable(slice_node);
+  return key;
 }
 
 void python_dict_handler::check_value_type(
@@ -460,9 +462,10 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -885,9 +888,10 @@ void python_dict_handler::handle_dict_subscript_assign(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -908,9 +912,10 @@ void python_dict_handler::handle_dict_subscript_assign(
   set_value_call.arguments().push_back(build_symbol(index_var));
 
   exprt value_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     value_arg = build_symbol(*value_info.elem_symbol);
   else
     value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
@@ -1108,9 +1113,10 @@ void python_dict_handler::handle_dict_delete(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));

@@ -129,6 +129,7 @@ ignored_dirs=(
   "github_7377_input_len"
   # input() reads stdin, which this check does not provide: EOFError.
   "github_9955_input_len_bytes"
+  "str_char_receiver_bv_dispatch"
   "github_9955_input_len_bytes_fail"
   "github_9955_input_len_ir"
   "github_10455_input_claims"

@@ -6,7 +6,7 @@
 namespace
 {
 /* The variables a scalarized struct is split into: one per member, nil for
- * padding, which nothing can read without the struct's address. */
+ * padding of a struct that is never read whole, since nothing else reads it. */
 struct fieldst
 {
   std::vector<expr2tc> vars;
@@ -46,6 +46,7 @@ private:
   contextt &context;
   std::map<irep_idt, type2tc> seen;
   std::set<irep_idt> excluded;
+  std::set<irep_idt> read_whole;
   std::map<irep_idt, fieldst> fields;
 
   void exclude_all(const expr2tc &e)
@@ -75,18 +76,35 @@ private:
     e->foreach_operand([this](const expr2tc &op) { exclude_whole(op); });
   }
 
+  void note_type(const expr2tc &sym)
+  {
+    const irep_idt &name = to_symbol2t(sym).thename;
+    const auto [it, fresh] = seen.emplace(name, sym->type);
+    if (!is_struct_type(sym->type) || it->second != sym->type)
+      excluded.insert(name);
+  }
+
   void note(const expr2tc &e)
   {
     if (is_nil_expr(e))
       return;
+    if (is_member2t(e) && is_symbol2t(to_member2t(e).source_value))
+    {
+      note_type(to_member2t(e).source_value);
+      return;
+    }
+    if (is_code_assign2t(e) && is_symbol2t(to_code_assign2t(e).target))
+    {
+      note_type(to_code_assign2t(e).target);
+      note(to_code_assign2t(e).source);
+      return;
+    }
     if (is_address_of2t(e))
       exclude_all(e);
     else if (is_symbol2t(e))
     {
-      const irep_idt &name = to_symbol2t(e).thename;
-      const auto [it, fresh] = seen.emplace(name, e->type);
-      if (!is_struct_type(e->type) || it->second != e->type)
-        excluded.insert(name);
+      note_type(e);
+      read_whole.insert(to_symbol2t(e).thename);
     }
     e->foreach_operand([this](const expr2tc &op) { note(op); });
   }
@@ -140,7 +158,9 @@ private:
     for (size_t k = 0; k < st.members.size(); k++)
     {
       f.index.emplace(st.member_names[k], k);
-      if (is_padding_name(id2string(st.member_names[k])))
+      if (
+        !read_whole.count(name) &&
+        is_padding_name(id2string(st.member_names[k])))
       {
         f.vars.emplace_back();
         continue;
@@ -168,13 +188,8 @@ private:
 
   expr2tc whole(const expr2tc &sym) const
   {
-    const fieldst &f = fields.at(to_symbol2t(sym).thename);
-    const struct_type2t &st = to_struct_type(sym->type);
-    std::vector<expr2tc> members;
-    for (size_t k = 0; k < f.vars.size(); k++)
-      members.push_back(
-        is_nil_expr(f.vars[k]) ? gen_zero(st.members[k]) : f.vars[k]);
-    return constant_struct2tc(sym->type, members);
+    return constant_struct2tc(
+      sym->type, fields.at(to_symbol2t(sym).thename).vars);
   }
 
   expr2tc replace(const expr2tc &e) const
