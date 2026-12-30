@@ -14,6 +14,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/python_types.h>
+#include <algorithm>
 
 using namespace python_expr;
 
@@ -459,6 +460,69 @@ void tuple_handler::raise_index_error(
   converter_.add_instruction(guard);
 }
 
+/// The index \p node selects. CPython raises TypeError for one that is not an
+/// int, so 0 then stands in for it on the path no execution takes.
+exprt tuple_handler::tuple_index(const nlohmann::json &node)
+{
+  const exprt index = converter_.get_expr(node);
+  const std::string kind = converter_.get_python_type_category(index.type());
+  const bool is_none = type_utils::is_none_type(index.type());
+  const bool is_float =
+    is_floatbv_type(python_expr::scalar_probe_type(index.type()));
+  // A bool is an int, but its bit is not one that the callers read.
+  if (index.is_true() || index.is_false())
+    return from_integer(index.is_true() ? 1 : 0, long_long_int_type());
+  if (index.type().is_bool())
+    return python_expr::build_typecast(index, long_long_int_type());
+  if (
+    !converter_.can_emit_operand_statement() ||
+    (!is_none && !is_float && (kind.empty() || kind == "numeric")))
+    return index;
+  converter_.emit_guarded_raise(
+    true_exprt(),
+    "TypeError",
+    "tuple indices must be integers or slices, not " +
+      (is_none
+         ? std::string("NoneType")
+         : converter_.get_type_handler().get_python_type_name(index.type())),
+    converter_.get_location_from_decl(node));
+  return from_integer(0, long_long_int_type());
+}
+
+/// A slice of tuple \p element with a bound not known at conversion has no
+/// fixed size, so it is converted as tuple(list(t)[slice]), which is a list.
+exprt tuple_handler::slice_through_list(
+  const nlohmann::json &element,
+  const struct_typet::componentst &members,
+  const std::string &symbolic_key)
+{
+  // The tuple is converted again here, so it must be a read without calls.
+  // A list slice with a step not known at conversion, and a list of members
+  // of different types, are not sound yet.
+  const bool same_types = std::all_of(
+    members.begin(), members.end(), [&](const struct_typet::componentt &m) {
+      return m.type() == members.front().type();
+    });
+  if (
+    symbolic_key == "step" || !same_types ||
+    !python_converter::is_pure_read(element["value"]))
+    throw std::runtime_error(
+      "Tuple slice with non-constant " + symbolic_key + " is not supported");
+  auto call = [&](const char *name, nlohmann::json arg) {
+    nlohmann::json node = {
+      {"_type", "Call"},
+      {"func", {{"_type", "Name"}, {"id", name}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({std::move(arg)})},
+      {"keywords", nlohmann::json::array()}};
+    json_utils::copy_location(element, node);
+    json_utils::copy_location(element, node["func"]);
+    return node;
+  };
+  nlohmann::json sub = element;
+  sub["value"] = call("list", element["value"]);
+  return converter_.get_expr(call("tuple", std::move(sub)));
+}
+
 exprt tuple_handler::handle_tuple_subscript(
   const exprt &array,
   const nlohmann::json &slice,
@@ -481,6 +545,7 @@ exprt tuple_handler::handle_tuple_subscript(
     const auto &components = tuple_type.components();
     const long long n = static_cast<long long>(components.size());
 
+    std::string symbolic_key;
     auto resolve_const =
       [&](const std::string &key, long long fallback) -> long long {
       if (!slice.contains(key) || slice[key].is_null())
@@ -496,8 +561,9 @@ exprt tuple_handler::handle_tuple_subscript(
         return -binary2integer(
                   to_constant_expr(e.operands()[0]).value().c_str(), true)
                   .to_int64();
-      throw std::runtime_error(
-        "Tuple slice with non-constant " + key + " is not supported");
+      if (symbolic_key.empty())
+        symbolic_key = key;
+      return fallback;
     };
 
     long long step = resolve_const("step", 1);
@@ -506,31 +572,19 @@ exprt tuple_handler::handle_tuple_subscript(
 
     long long lower = resolve_const("lower", step > 0 ? 0 : n - 1);
     long long upper = resolve_const("upper", step > 0 ? n : -n - 1);
+    if (!symbolic_key.empty())
+      return slice_through_list(element, components, symbolic_key);
 
-    auto clamp = [n](long long v, bool is_lower, long long step) -> long long {
+    // A bound past either end stops at it: [0, n] going forward, [-1, n-1]
+    // going backward.
+    auto clamp = [n, step](long long v) -> long long {
       if (v < 0)
         v += n;
-      if (step > 0)
-      {
-        if (v < 0)
-          v = 0;
-        if (v > n)
-          v = n;
-      }
-      else
-      {
-        // step < 0: clamp to [-1, n-1]
-        if (v < -1)
-          v = -1;
-        if (v >= n)
-          v = n - 1;
-      }
-      (void)is_lower;
-      return v;
+      return step > 0 ? std::clamp(v, 0LL, n) : std::clamp(v, -1LL, n - 1);
     };
 
-    lower = clamp(lower, true, step);
-    upper = clamp(upper, false, step);
+    lower = clamp(lower);
+    upper = clamp(upper);
 
     // Collect the indices that survive the slice.
     std::vector<size_t> kept;
@@ -566,7 +620,7 @@ exprt tuple_handler::handle_tuple_subscript(
   }
 
   // Convert subscript to member access
-  exprt index_expr = converter_.get_expr(slice);
+  const exprt index_expr = tuple_index(slice);
 
   BigInt index_val;
 

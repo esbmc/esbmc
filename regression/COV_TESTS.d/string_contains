@@ -1,0 +1,2 @@
+regression/esbmc-cpp23/cpp/string_contains
+regression/esbmc-cpp23/cpp/string_contains_fail

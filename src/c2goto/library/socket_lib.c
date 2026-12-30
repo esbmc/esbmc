@@ -10,8 +10,8 @@
  * Key design decisions:
  *   - socket()/bind()/listen()/accept()/connect() return non-deterministic
  *     success/failure values within their valid range.
- *   - recv() returns a non-deterministic byte count in [0, len]; the buffer
- *     contents are left unmodelled (untouched), matching an unmodelled stub.
+ *   - recv() returns a non-deterministic byte count in [0, len], and the
+ *     buffer then holds any bytes.
  *   - send() returns a non-deterministic count of bytes "sent" (0 to len).
  *   - select()/poll() return non-deterministic readiness, preserving the
  *     contract that at least one fd is ready when the return value > 0.
@@ -24,6 +24,7 @@
  */
 
 #include <errno.h>
+#include <netinet/in.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/socket.h>
@@ -38,6 +39,8 @@ extern unsigned long __VERIFIER_nondet_ulong(void);
 
 /* Defined in io.c */
 void __ESBMC_fail_errno(void);
+
+void __ESBMC_havoc_object(void *);
 
 /* ============================================================
  *  socket()
@@ -153,17 +156,43 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  return accept(sockfd, addr, addrlen);
+}
+
+/* Store a message of RECEIVED bytes, at least 1, in a buffer of LEN bytes. */
+static void __esbmc_receive(uint8_t *buf, size_t received, size_t len)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  /* Reports a buffer that is too small. */
+  buf[received - 1] = __VERIFIER_nondet_uchar();
+
+  /* The usual buffer is an array of LEN bytes, or of one more for a final 0. It
+   * is written without a loop, which would not converge under the default
+   * unwind bound. So the bytes after the message hold any value too, except the
+   * last one, which often is the end of a string. */
+  size_t size = __builtin_object_size(buf, 0);
+  if (__ESBMC_POINTER_OFFSET(buf) == 0 && size - len <= 1)
+  {
+    uint8_t last = buf[size - 1];
+    __ESBMC_havoc_object(buf);
+    if (received < size)
+      buf[size - 1] = last;
+    return;
+  }
+
+  for (size_t i = 0; i + 1 < received; i++)
+    buf[i] = __VERIFIER_nondet_uchar();
+}
+
 /* ============================================================
  *  recv()
- *  Returns the number of bytes "received" (0 to len), or -1 on error.
- *
- *  The model captures attacker influence through the non-deterministic
- *  return length; the buffer contents themselves are left unchanged, matching
- *  the behaviour of an unmodelled recv() stub.  We deliberately do NOT fill
- *  the buffer with a data-dependent loop (bounded by len): such a loop fails
- *  to converge under --incremental-bmc / --k-induction once len exceeds the
- *  default unwind bound (see the CWE-252 recv regression tests, which run
- *  under --incremental-bmc).
+ *  Returns a non-deterministic byte count in [1, len] on success,
+ *  0 when the peer has closed the connection, or -1 on error.
  * ============================================================ */
 ssize_t recv(int sockfd, void *buf, size_t len, int flags)
 {
@@ -189,6 +218,7 @@ __ESBMC_HIDE:;
   /* Constrain received bytes to [1, len]; result >= 1 already holds here
    * because the result < 0 and result == 0 cases returned above. */
   __ESBMC_assume((size_t)result <= len);
+  __esbmc_receive(buf, result, len);
 
   return result;
 }
@@ -247,7 +277,7 @@ __ESBMC_HIDE:;
   /* result >= 1 already holds here (the < 0 and == 0 cases returned above). */
   __ESBMC_assume((size_t)result <= len);
 
-  /* Buffer contents are left non-deterministic (see recv() above). */
+  __esbmc_receive(buf, result, len);
 
   if (src_addr != (void *)0 && addrlen != (void *)0)
   {
@@ -291,6 +321,64 @@ __ESBMC_HIDE:;
   }
 
   __ESBMC_assume((size_t)result <= len);
+  return result;
+}
+
+/* ============================================================
+ *  sendmsg() / recvmsg()
+ *  Transfer the buffers of msg_iov in turn. A later one is used only when
+ *  those before it are full.
+ * ============================================================ */
+ssize_t sendmsg(int sockfd, const struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  size_t total = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+    total += message->msg_iov[i].iov_len;
+  ssize_t result = (ssize_t)__VERIFIER_nondet_int();
+  if (result < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  __ESBMC_assume((size_t)result <= total);
+  return result;
+}
+
+ssize_t recvmsg(int sockfd, struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int() < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  ssize_t result = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+  {
+    size_t len = message->msg_iov[i].iov_len;
+    size_t received = __VERIFIER_nondet_ulong();
+    __ESBMC_assume(received <= len);
+    if (received)
+      __esbmc_receive(message->msg_iov[i].iov_base, received, len);
+    result += received;
+    if (received < len)
+      break;
+  }
+  if (message->msg_name != (void *)0)
+  {
+    socklen_t max = message->msg_namelen;
+    if (max > sizeof(struct sockaddr))
+      max = sizeof(struct sockaddr);
+    for (socklen_t i = 0; i < max; i++)
+      ((uint8_t *)message->msg_name)[i] = __VERIFIER_nondet_uchar();
+    message->msg_namelen = max;
+  }
+  /* No control data arrives. */
+  message->msg_controllen = 0;
+  message->msg_flags = __VERIFIER_nondet_int();
   return result;
 }
 
@@ -414,6 +502,26 @@ __ESBMC_HIDE:;
 }
 
 /* ============================================================
+ *  socketpair() — two connected sockets, or -1 on error
+ * ============================================================ */
+int socketpair(int domain, int type, int protocol, int sockets[2])
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int())
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  int first = __VERIFIER_nondet_int();
+  int second = __VERIFIER_nondet_int();
+  __ESBMC_assume(first >= 0 && second >= 0 && first != second);
+  sockets[0] = first;
+  sockets[1] = second;
+  return 0;
+}
+
+/* ============================================================
  *  select()
  *  Returns the number of ready fds (>= 0), or -1 on error.
  *  Havocs the ready-sets so a caller cannot assume an fd it set
@@ -450,8 +558,10 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  /* Constrain to valid range */
-  __ESBMC_assume(result <= nfds);
+  /* A descriptor counts once for each set it is ready in */
+  int sets =
+    (readfds != (void *)0) + (writefds != (void *)0) + (exceptfds != (void *)0);
+  __ESBMC_assume(result <= (long long)nfds * sets);
 
   __esbmc_fd_set_havoc(readfds);
   __esbmc_fd_set_havoc(writefds);
@@ -465,7 +575,7 @@ __ESBMC_HIDE:;
  *  Returns the number of fds with events (>= 0), or -1 on error.
  *  Fills revents fields non-deterministically.
  * ============================================================ */
-int poll(struct pollfd *fds, unsigned long nfds, int timeout)
+int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
   // cppcheck-suppress unusedLabel
 __ESBMC_HIDE:;
@@ -544,4 +654,84 @@ __ESBMC_HIDE:;
   }
 
   return result;
+}
+
+/* ============================================================
+ *  inet_ntoa() / inet_ntop() — convert a network address to text
+ * ============================================================ */
+static char *__esbmc_put_octet(char *out, uint8_t octet)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (octet >= 100)
+    *out++ = '0' + octet / 100;
+  if (octet >= 10)
+    *out++ = '0' + octet / 10 % 10;
+  *out++ = '0' + octet % 10;
+  return out;
+}
+
+static void __esbmc_put_ipv4(char *out, const uint8_t *address)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  out = __esbmc_put_octet(out, address[0]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[1]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[2]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[3]);
+  *out = '\0';
+}
+
+char *inet_ntoa(struct in_addr in)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  static char text[16];
+  __esbmc_put_ipv4(text, (const uint8_t *)&in);
+  return text;
+}
+
+const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (af == AF_INET)
+  {
+    const uint8_t *a = src;
+    socklen_t needed = 8;
+    needed += (a[0] >= 10) + (a[0] >= 100) + (a[1] >= 10) + (a[1] >= 100);
+    needed += (a[2] >= 10) + (a[2] >= 100) + (a[3] >= 10) + (a[3] >= 100);
+    if (size >= needed)
+    {
+      __esbmc_put_ipv4(dst, a);
+      return dst;
+    }
+    errno = ENOSPC;
+    return (void *)0;
+  }
+  if (af != AF_INET6)
+  {
+    errno = EAFNOSUPPORT;
+    return (void *)0;
+  }
+
+  /* The text of an IPv6 address is not modelled, only its length: from "::" to
+   * 45 characters. */
+  socklen_t length = __VERIFIER_nondet_uchar();
+  __ESBMC_assume(length >= 2 && length <= 45);
+  if (length >= size)
+  {
+    errno = ENOSPC;
+    return (void *)0;
+  }
+  for (socklen_t i = 0; i < length; i++)
+  {
+    dst[i] = (char)__VERIFIER_nondet_uchar();
+    __ESBMC_assume(dst[i] != '\0');
+  }
+  dst[length] = '\0';
+  return dst;
 }

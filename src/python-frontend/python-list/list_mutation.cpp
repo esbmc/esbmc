@@ -1,5 +1,6 @@
 #include "python_list_internal.h"
 
+#include <util/expr/string_constant.h>
 #include <util/lang/c_typecast.h>
 
 using namespace python_expr;
@@ -81,6 +82,19 @@ static exprt any_element_object(const exprt &key)
   return type_id.op0().op0();
 }
 
+exprt python_list::erased_element_object(const exprt &value)
+{
+  // The exact rebuild keeps a user conditional with a similar shape out.
+  const exprt obj = any_element_object(value);
+  return obj.is_not_nil() && value == extract_erased_element(obj) ? obj
+                                                                  : nil_exprt();
+}
+
+exprt python_list::extract_erased_element(const exprt &obj)
+{
+  return extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true);
+}
+
 list_elem_info
 python_list::get_lookup_key_info(const nlohmann::json &op, const exprt &key)
 {
@@ -94,11 +108,8 @@ python_list::get_erased_key_info(const nlohmann::json &op, const exprt &key)
 {
   // Hashing the erased void* type would match no stored key (#8913); the
   // element carries its own type_id, value and size, as a stored key does.
-  // The exact rebuild keeps a user conditional with a similar shape out.
-  const exprt obj = any_element_object(key);
-  if (
-    obj.is_not_nil() &&
-    key == extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true))
+  const exprt obj = erased_element_object(key);
+  if (obj.is_not_nil())
     return get_tagged_element_info(
       op, build_dereference(obj, obj.type().subtype()));
   return get_list_element_info(op, key);
@@ -182,9 +193,10 @@ list_elem_info python_list::get_list_element_info(
 
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
-  if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     elem_size = from_integer(BigInt(0), size_type());
   }
@@ -644,9 +656,10 @@ exprt python_list::build_push_list_call(
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
-           is_pointer_type(sym_type) &&
-           to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  else if (
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
@@ -865,7 +878,9 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  if (!store_replaces_element(lhs.type(), rhs.type()))
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);
@@ -1608,10 +1623,13 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
   bool seen = false;
   for (const auto &entry : *entries)
   {
-    const typet &elem_type = converter_.ns.follow(entry.second);
     // A tuple is stored inline, so its byte width is as static as a scalar's;
-    // a nested list or a dict is stored by pointer, where a byte width says
-    // nothing about the value and the models must keep their identity paths.
+    // a nested list, a dict or an instance is stored by pointer, where a byte
+    // width says nothing about the value and the models must keep their
+    // identity paths.
+    if (converter_.is_heap_migrated_class_type(entry.second))
+      return 0;
+    const typet &elem_type = converter_.ns.follow(entry.second);
     const type2tc elem_type2 =
       elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
     if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
@@ -1687,7 +1705,7 @@ exprt python_list::build_extend_list_call(
 {
   locationt location = converter_.get_location_from_decl(op);
 
-  exprt actual_list = other_list;
+  exprt actual_list = python_list(converter_, op).split_non_ascii(other_list);
 
   if (actual_list.is_code() && actual_list.is_function_call())
   {
@@ -1714,7 +1732,7 @@ exprt python_list::build_extend_list_call(
   }
 
   // Check if other_list is a string (array or pointer to char)
-  const type2tc other_type = migrate_type(other_list.type());
+  const type2tc other_type = migrate_type(actual_list.type());
   if (
     (is_array_type(other_type) &&
      type_utils::is_char_storage(to_array_type(other_type).subtype)) ||
@@ -2046,7 +2064,8 @@ exprt python_list::build_pop_list_call(
   }
 
   // Extract and dereference PyObject value
-  return extract_pyobject_value(pop_call, elem_type);
+  return extract_pyobject_value(
+    check_mixed_element(build_symbol(list), pop_call, elem_type), elem_type);
 }
 
 static const symbolt &
@@ -2068,14 +2087,33 @@ exprt python_list::build_tuple_copy_call(
   return copy;
 }
 
-void python_list::build_mark_tuple_call(const exprt &list)
+static void add_mark_call(
+  python_converter &converter,
+  const char *model,
+  const std::vector<exprt> &arguments,
+  const nlohmann::json &element)
 {
   code_function_callt mark;
-  mark.function() =
-    build_symbol(list_model_function(converter_, "__ESBMC_list_mark_tuple"));
-  mark.arguments().push_back(list);
-  mark.location() = converter_.get_location_from_decl(list_value_);
-  converter_.add_instruction(mark);
+  mark.function() = build_symbol(list_model_function(converter, model));
+  mark.arguments() = arguments;
+  mark.location() = converter.get_location_from_decl(element);
+  converter.add_instruction(mark);
+}
+
+void python_list::build_mark_tuple_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_tuple", {list}, list_value_);
+}
+
+void python_list::build_mark_set_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_set", {list}, list_value_);
+}
+
+void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
+{
+  add_mark_call(
+    converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
@@ -2086,43 +2124,56 @@ exprt python_list::build_is_tuple_call(const exprt &list)
     {list});
 }
 
+exprt python_list::build_is_set_call(const exprt &list)
+{
+  return build_call_expr(
+    list_model_function(converter_, "__ESBMC_list_is_set"),
+    bool_type(),
+    {list});
+}
+
 bool python_list::may_be_str(const exprt &seq)
 {
   return type_utils::is_string_type(seq.type()) ||
          (seq.id() == "if" && (may_be_str(seq.op1()) || may_be_str(seq.op2())));
 }
 
-exprt python_list::build_reversed_str_call(const exprt &value)
+exprt python_list::build_char_list_call(const exprt &value, bool reversed)
 {
   const locationt location = converter_.get_location_from_decl(list_value_);
   const type_handler &th = converter_.get_type_handler();
-  symbolt &reversed = converter_.create_tmp_symbol(
-    list_value_, "$reversed_str$", th.get_list_type(), exprt());
-  code_declt decl(build_symbol(reversed));
+  symbolt &chars = converter_.create_tmp_symbol(
+    list_value_, "$str_chars$", th.get_list_type(), exprt());
+  code_declt decl(build_symbol(chars));
   decl.location() = location;
 
-  // `xs or 's'`: reverse each arm with its own model.
+  // `xs or 's'`: each arm has its own model.
   if (value.id() == "if")
   {
     decl.copy_to_operands(if_exprt(
       value.op0(),
-      build_reversed_str_call(value.op1()),
-      build_reversed_str_call(value.op2())));
+      build_char_list_call(value.op1(), reversed),
+      build_char_list_call(value.op2(), reversed)));
     converter_.add_instruction(decl);
-    return build_symbol(reversed);
+    return build_symbol(chars);
   }
   if (!type_utils::is_string_type(value.type()))
-    return build_shallow_copy_call(value, list_value_, "__ESBMC_list_reversed");
+    return reversed ? build_shallow_copy_call(
+                        value, list_value_, "__ESBMC_list_reversed")
+                    : build_shallow_copy_call(value, list_value_);
 
   converter_.add_instruction(decl);
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_reversed_str");
+  const symbolt *func = converter_.symbol_table().find_symbol(
+    reversed ? "c:@F@__ESBMC_list_reversed_str" : "c:@F@__ESBMC_list_of_str");
   assert(func);
-  // Each item is a one-character str, stored as a literal's char[2] is.
-  const typet char_str = th.build_array(char_type(), 2);
+  // Each item is a one-character str, stored as a literal's char[2] is, unless
+  // a character can have more bytes.
+  const typet char_str = converter_.has_non_ascii_str_literal()
+                           ? gen_pointer_type(char_type())
+                           : th.build_array(char_type(), 2);
   code_function_callt call;
   call.function() = build_symbol(*func);
-  call.lhs() = build_symbol(reversed);
+  call.lhs() = build_symbol(chars);
   call.arguments() = {
     value.type().is_array()
       ? converter_.get_string_handler().get_array_base_address(value)
@@ -2131,8 +2182,19 @@ exprt python_list::build_reversed_str_call(const exprt &value)
   call.type() = th.get_list_type();
   call.location() = location;
   converter_.add_instruction(call);
-  elem_types().record(reversed.id.as_string(), "", char_str);
-  return build_symbol(reversed);
+  elem_types().record(chars.id.as_string(), "", char_str);
+  return build_symbol(chars);
+}
+
+exprt python_list::split_non_ascii(const exprt &value)
+{
+  if (!may_be_str(value) || !converter_.has_non_ascii_str_literal())
+    return value;
+  if (value.id() == "string-constant")
+    return converter_.get_expr(
+      json_utils::build_char_sequence_node(
+        "List", id2string(to_string_constant(value).mb_value()), list_value_));
+  return build_char_list_call(value);
 }
 
 exprt python_list::build_shallow_copy_call(
@@ -2263,14 +2325,11 @@ exprt python_list::build_remove_list_call(
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 
-  if (may_equal_other_number_type(elem, build_symbol(list)))
-  {
+  // Removes the element at a found index, or raises when it is absent.
+  auto remove_found = [&](const exprt &index, const locationt &loc) {
     const symbolt *remove_at =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
     assert(remove_at);
-    const locationt loc = converter_.get_location_from_decl(op);
-    const exprt index =
-      find_number(elem, build_symbol(list), "list.remove()", loc);
     code_function_callt remove_call;
     remove_call.function() = build_symbol(*remove_at);
     remove_call.arguments() = {build_symbol(list), index};
@@ -2284,11 +2343,30 @@ exprt python_list::build_remove_list_call(
     guard.location() = loc;
     guard.location().property("skipped");
     return guard;
+  };
+
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const locationt loc = converter_.get_location_from_decl(op);
+    return remove_found(
+      find_number(elem, build_symbol(list), "list.remove()", loc), loc);
   }
 
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.remove()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return remove_found(
+      call_list_model(
+        "c:@F@__ESBMC_list_find_list",
+        size_type(),
+        needle,
+        build_symbol(list),
+        op),
+      elem_info.location);
 
   const symbolt *remove_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove");

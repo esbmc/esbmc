@@ -1,0 +1,2 @@
+regression/esbmc-cpp17/cpp/std_as_const
+regression/esbmc-cpp17/cpp/std_as_const_fail

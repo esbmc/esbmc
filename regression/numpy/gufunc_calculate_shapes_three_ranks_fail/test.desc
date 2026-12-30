@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  FAILED .* line +11 +assertion
+^VERIFICATION FAILED$

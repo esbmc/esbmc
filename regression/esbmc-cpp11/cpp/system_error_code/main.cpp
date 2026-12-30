@@ -26,7 +26,7 @@ int main()
   std::error_code h(22, std::generic_category());
   assert(h == f);
 
-  std::error_code i = std::errc::io_error; // implicit errc conversion
+  std::error_code i = std::make_error_code(std::errc::io_error);
   assert(i.value() == 5);
 
   f.clear();

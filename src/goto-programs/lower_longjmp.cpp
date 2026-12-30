@@ -20,6 +20,29 @@ bool is_setjmp(const goto_programt::instructiont &insn)
          calls(insn, "c:@F@sigsetjmp") || calls(insn, "c:@F@__sigsetjmp");
 }
 
+/// On a declaration, the number of its block.
+const char block_attr[] = "#block";
+/// On a setjmp call, the numbers of the blocks around it.
+const char around_attr[] = "#blocks_around";
+
+/// The declarations in blocks a jump back to \p site leaves, which ends the
+/// lifetime of their objects (C17 6.2.4p6).
+std::vector<expr2tc>
+locals_left(const goto_programt &body, const goto_programt::instructiont &site)
+{
+  const irept &around = site.location.find(around_attr);
+  std::vector<expr2tc> left;
+  for (const auto &insn : body.instructions)
+  {
+    if (!insn.is_decl())
+      continue;
+    const irep_idt &block = insn.location.get(block_attr);
+    if (!block.empty() && !around.get_bool(block))
+      left.push_back(insn.code);
+  }
+  return left;
+}
+
 bool mentions_longjmp(const expr2tc &e)
 {
   if (is_nil_expr(e))
@@ -224,12 +247,40 @@ private:
       }
       land->make_assignment();
       land->code = code_assign2tc(pending, gen_false_expr());
+      for (const expr2tc &decl : locals_left(body, *site))
+      {
+        auto dead = insert(body, epilogue, site);
+        dead->make_dead();
+        dead->code = code_dead2tc(decl->type, to_code_decl2t(decl).value);
+        // The jump may leave several iterations of a loop.
+        dead->location.set("#unscoped", true);
+      }
       insert(body, epilogue, site)->make_goto(resume);
     }
     return check;
   }
 };
 } // namespace
+
+void mark_longjmp_block(
+  const contextt &context,
+  goto_programt &body,
+  size_t before,
+  unsigned block)
+{
+  if (
+    !context.find_symbol("c:@F@longjmp") &&
+    !context.find_symbol("c:@F@_longjmp") &&
+    !context.find_symbol("c:@F@siglongjmp"))
+    return;
+  for (auto it = std::next(body.instructions.begin(), before);
+       it != body.instructions.end();
+       ++it)
+    if (is_setjmp(*it))
+      it->location.add(around_attr).set(std::to_string(block), true);
+    else if (it->is_decl() && it->location.get(block_attr).empty())
+      it->location.set(block_attr, std::to_string(block));
+}
 
 void lower_longjmp(goto_functionst &goto_functions, contextt &context)
 {

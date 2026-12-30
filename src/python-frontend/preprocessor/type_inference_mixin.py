@@ -347,19 +347,19 @@ class TypeInferenceMixin:
         return None
 
     def _uniform_sequence_literal(self, node):
-        """node when it is a list literal or a tuple literal whose elements are
-        constants of one type, or the tuple a name bound once is bound to; else
-        None. A tuple may mix types, so only then does its first element give
-        the type of all of them."""
+        """node when it is a list literal or a tuple or set literal whose elements
+        are constants of one type, or the tuple or set a name bound once is bound
+        to; else None. Those may mix types, so only then does the first element
+        give the type of all of them."""
         if isinstance(node, ast.Name):
             bound = self._once_bound_value(node.id)
             return bound if isinstance(
-                bound, ast.Tuple) and self._uniform_sequence_literal(bound) else None
+                bound, (ast.Tuple, ast.Set)) and self._uniform_sequence_literal(bound) else None
         if isinstance(node, ast.List):
             return node
-        if isinstance(node, ast.Tuple) and len({type(getattr(e, "value", e))
-                                                for e in node.elts}) == 1 and all(
-                                                    isinstance(e, ast.Constant) for e in node.elts):
+        if isinstance(node, (ast.Tuple, ast.Set)) and len(
+            {type(getattr(e, "value", e))
+             for e in node.elts}) == 1 and all(isinstance(e, ast.Constant) for e in node.elts):
             return node
         return None
 

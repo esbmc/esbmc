@@ -1,0 +1,2 @@
+regression/esbmc-cpp17/cpp/unique_lock_move
+regression/esbmc-cpp17/cpp/unique_lock_move_fail
