@@ -4305,25 +4305,13 @@ exprt python_list::handle_range_slice(
       const typet source_numeric = source_numeric_type(elem_types(), array);
       for (size_t i = begin; i < end; ++i)
       {
-        exprt element = decay_function_to_pointer(
-          converter_.get_expr(list_node["value"]["elts"][i]));
-        if (!element.is_symbol())
-        {
-          symbolt &tmp = converter_.create_tmp_symbol(
-            list_value_, "$slice_elem$", element.type(), element);
-          code_declt decl(build_symbol(tmp));
-          decl.location() = location;
-          converter_.add_instruction(decl);
-
-          code_assignt assign(build_symbol(tmp), element);
-          assign.location() = location;
-          converter_.add_instruction(assign);
-          element = build_symbol(tmp);
-        }
-
+        // Only the type is wanted: a call in the literal must not run again.
+        const exprt element = decay_function_to_pointer(
+          converter_.probe_expr(list_node["value"]["elts"][i]));
         elem_types().record(
           sliced_list.id.as_string(),
-          element.identifier().as_string(),
+          element.is_symbol() ? element.identifier().as_string()
+                              : std::string(),
           prefer_float(source_numeric, element.type()));
       }
     }
