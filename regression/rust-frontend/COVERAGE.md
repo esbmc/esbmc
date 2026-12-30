@@ -7811,3 +7811,33 @@ change and no shared code: the driver takes one more intrinsic from its fallback
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
 - Next run: `assume_init_ref` and `assume_init_mut` on slices of `MaybeUninit` (esbmc#14129), or `Cow`, whose type is rejected.
+
+## `Cow` and associated types in enums increment
+
+Named next by several increments; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change, no C++ change
+and no shared code. The type table took an enum's field types without normalising them, so `Owned(<B as ToOwned>::Owned)` was rejected.
+
+- Fixtures (new, 28): those in the two matrix rows. Replaced: `unsupported_box_error_from_cow` and `unsupported_btree_set_union`, which now lower.
+- Two false proofs found in review, before merging: a `HashSet<Cow<View>>` whose `Borrow` impl panics, and the clone of a map that calls the crate's
+  `to_owned` in std's order. Both are rejected now (`unsupported_hash_set_cow_borrow`, `unsupported_hash_map_cow_clone`).
+- GOTO (`cow_to_mut_pass`, `Cow::<[u8]>::to_mut`): `IF _2 == 0 THEN GOTO 3`, `3: ASSIGN borrowed=self->Borrowed.0`,
+  `_5=..::to_owned(borrowed)`, `ASSIGN _4={ .discriminant=1, .., .Owned={ .0=_5 } }`, the drop of `*self`, `ASSIGN *self=_4`,
+  `4: ASSIGN owned=&self->Owned.0`, `5: ASSERT 0` (`internal error: entered unreachable code`).
+- Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3433/3433, Z3 4.13.3 3413/3413; 20 are pinned to Bitwuzla. The check of `ToOwned` in
+  hash tables came after the full run; the new fixtures ran again with it. Unit tests: pending. Built with LLVM 22.1.6 and, for esbmc#14246, the guard of
+  `struct iovec` from #14247, without which master does not build on Linux.
+- The driver writes the same MIR as master `ab7d91481`, or the same rejection, for the 3405 other fixtures.
+- Native oracle: 24/25 agree, with the counterexamples of either solver. `cow_dangling_fail` is undefined behaviour, which natively fails the assertion on the
+  same line; Miri (nightly-2026-05-01) reports the dangling reference there, and accepts the 13 `_pass` ones on 3 inputs each.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, 120 s): 19/24 agree, not run on `cow_leak_fail` (no leak check). `btree_set_union_pass` and
+  `cow_format_pass` time out, its compiler panics on `RandomState` in `hash_map_cow_key_*`, and it fails `cow_dangling_fail` on the same line
+  under another name. None contradicts ESBMC.
+- Mutation: master's driver fails all 24 fixtures written before the review, and so does a driver without the normalisation. Without the admission of `Cow`'s
+  impls 18 fail, without that of `Cow` in `Box<dyn Error>` 2. Under both solvers, `print!` looking only at the borrowed type fails
+  `cow_print_effect_fail` (it reads SUCCESSFUL), and each of 6 changes to the bodies in `runtime.rs` fails a fixture. The driver before the review fix reads
+  SUCCESSFUL on both hash table fixtures.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none uses `Cow`, and the driver writes the same output as
+  master for all: 355 (43.9%) lower and 454 (56.1%) are rejected by the frontend or rustc. Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix rows. `collect` of `Cow<str>`s into a `String` lowers, but gave no verdict in 60 s.
+- Next run: `String::from_utf8_lossy`, which needs a body for core's `Utf8Chunks::next`, or `write_copy_of_slice` of `MaybeUninit`.
