@@ -5967,11 +5967,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
             }
-            let object = self
-                .tcx
-                .type_of(def_id)
-                .instantiate_identity()
-                .skip_normalization();
+            // Without `'static`, as in the bodies that use it.
+            let object = self.tcx.erase_and_anonymize_regions(
+                self.tcx
+                    .type_of(def_id)
+                    .instantiate_identity()
+                    .skip_normalization(),
+            );
             if self.tcx.is_foreign_item(def_id) {
                 self.initialise_extern_static(def_id, object);
                 continue;
