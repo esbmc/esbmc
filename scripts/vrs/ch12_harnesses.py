@@ -140,6 +140,19 @@ esbmc::assume(x != 0);
 let orig = x;
 let n = unsafe {{ NonZero::<{t}>::from_mut_unchecked(&mut x) }};
 assert!(n.get() == orig);""")
+        c[f"from_mut_unchecked_{t}_fail"] = FROM_MUT + p + main_fn(f"""
+let mut x = esbmc::any_{t}();
+let _ = unsafe {{ NonZero::<{t}>::from_mut_unchecked(&mut x) }};""")
+        for suffix, result in (("", "if orig == 0 { 0 } else { new.get() }"),
+                               ("_fail", "orig")):
+            c[f"from_mut_write_{t}{suffix}"] = FROM_MUT + p + main_fn(f"""
+let mut x = esbmc::any_{t}();
+let orig = x;
+let new = nz();
+if let Some(n) = NonZero::<{t}>::from_mut(&mut x) {{
+    *n = new;
+}}
+assert!(x == {result});""")
 
         body, wide = mul_spec(t, "checked_mul")
         wide_check = ""

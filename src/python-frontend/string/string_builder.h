@@ -1,5 +1,6 @@
 #pragma once
 
+#include <irep2/irep2.h>
 #include <util/irep/expr.h>
 #include <util/irep/type.h>
 #include <nlohmann/json.hpp>
@@ -103,7 +104,7 @@ private:
   /// `arg_types` when the symbol table does not hold it yet.
   const symbolt &char_ptr_model_function(
     const std::string &fn_name,
-    const std::vector<typet> &arg_types);
+    const std::vector<type2tc> &arg_types);
   /// `list_expr` as the `__ESBMC_PyListObj *` a list model takes.
   exprt list_model_argument(const exprt &list_expr);
   contextt &get_symbol_table() const;

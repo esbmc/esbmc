@@ -897,7 +897,8 @@ public:
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds; nullopt otherwise.
+  /// reads, when store_replaces_element holds or the type of the element is
+  /// only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,
@@ -1204,11 +1205,12 @@ public:
     codet &target_block);
 
 private:
-  /// @p list_at, an element of list @p list_id. When @p list_id holds a
-  /// guessed element type, held in a temporary asserted to be of it.
+  /// @p list_at, an element of list @p list_id read as @p elem_type. When that
+  /// is a guess, held in a temporary asserted to be of it.
   exprt checked_element(
     const exprt &list_at,
     const std::string &list_id,
+    const typet &elem_type,
     const locationt &loc,
     codet &target_block);
 
@@ -1221,6 +1223,28 @@ private:
 
   typet noted_member_elem_type(const exprt &array, typet &elem_type);
   exprt check_noted_element(const exprt &list_at_call, const typet &noted);
+
+  /// The same for an element of @p list read as @p elem_type, when @p list has
+  /// held elements of other types (element_type_registry::is_mixed). A read
+  /// that is @p numeric takes an int or a float.
+  exprt check_mixed_element(
+    const exprt &list,
+    const exprt &list_at_call,
+    const typet &elem_type,
+    bool numeric = false);
+
+  /// Whether the subscript converted here is the operand of an isinstance()
+  /// that compares the type stored with the element, inferred as @p elem_type.
+  bool isinstance_reads_stored_type(const typet &elem_type) const;
+
+  /// Whether a read of @p list_id as @p elem_type has to check the element.
+  bool is_mixed_read(const std::string &list_id, const typet &elem_type) const;
+
+  /// Asserts that @p holds, which compares a stored element type, is true.
+  void check_stored_type(
+    const exprt &holds,
+    const locationt &loc,
+    codet &target_block);
 
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare

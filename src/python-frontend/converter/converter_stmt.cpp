@@ -1779,8 +1779,7 @@ void python_converter::handle_assignment_type_adjustments(
             !lhs_symbol->get_type().id().empty() &&
             !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
-            migrate_symbol_type(*lhs_symbol) !=
-              migrate_type(type_handler_.get_list_type());
+            migrate_symbol_type(*lhs_symbol) != type_handler_.get_list_type2();
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
@@ -8460,6 +8459,18 @@ list_arm_of_conditional(const exprt &rhs, const element_type_registry &registry)
   return rhs;
 }
 
+/// Gives list @p to the element types recorded for list @p from, which it is
+/// bound to here.
+void python_converter::take_element_types(
+  const std::string &from,
+  const std::string &to)
+{
+  if (block_nesting_ == function_body_depth_ + 1)
+    element_type_registry_.assign_from(from, to);
+  else
+    element_type_registry_.assign_on_one_path(from, to);
+}
+
 void python_converter::propagate_list_type_info(
   const exprt &lhs,
   const exprt &assigned,
@@ -8490,7 +8501,7 @@ void python_converter::propagate_list_type_info(
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
-    element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+    take_element_types(rhs_identifier, lhs_identifier);
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
@@ -11391,7 +11402,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     expr2tc dict2;
     migrate_expr(value, dict2);
     const expr2tc size_arg2 =
-      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
+      member2tc(type_handler_.get_list_type2(), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
       size_type2(), symbol_expr2tc(*size_func), {size_arg2});
     exprt cond =
@@ -12725,15 +12736,14 @@ exprt python_converter::get_block(
       if (dict_handler_->is_dict_type(test.type()))
       {
         locationt location = get_location_from_decl(element);
-        typet list_type = type_handler_.get_list_type();
 
         // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
         // member_exprt); `test` is dict-typed (is_dict_type ⇒ struct), so the
         // member2t source precondition holds.
         expr2tc dict2;
         migrate_expr(test, dict2);
-        exprt keys_member =
-          migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
+        exprt keys_member = migrate_expr_back(
+          member2tc(type_handler_.get_list_type2(), dict2, "keys"));
 
         // Find __ESBMC_list_size function
         const symbolt *size_func =
@@ -12761,8 +12771,8 @@ exprt python_converter::get_block(
         // Replace test with: size != 0 (non-empty dict is truthy)
         // V.3: build `$dict_size$ != 0` in IREP2, back-migrating once
         // (mirrors the list/string truthiness paths above).
-        exprt is_not_empty = migrate_expr_back(notequal2tc(
-          symbol_expr2tc(size_result), gen_zero(migrate_type(size_type()))));
+        exprt is_not_empty = migrate_expr_back(
+          notequal2tc(symbol_expr2tc(size_result), gen_zero(size_type2())));
         is_not_empty.location() = location;
         test = is_not_empty;
       }
