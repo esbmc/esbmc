@@ -1962,7 +1962,8 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
     // An integer is no address of its own: what it was computed from is.
     if (!moves && is_pointer_type(symbol))
       return named && root(q, symbol);
-    if (global || (moves && !q.iteration.reassigned.count(name)))
+    // Before the loop it holds none of what the body assigns.
+    if (global || (moves && (q.outside || !q.iteration.reassigned.count(name))))
       return !global && !q.outside && named &&
              keeps_object(q.function, q.address_taken, q.addressless, symbol) &&
              root(q, symbol);
