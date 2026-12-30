@@ -34,3 +34,13 @@ assert rows == 13
 held = [table, table]
 held[0][1] = 5
 assert table[1] == 5
+
+first = [1, 2]
+either = first or [3]
+either[0] = 8
+assert first[0] == 8
+
+second = [3, 4]
+chosen = first if len(queue) == 1 else second
+chosen[1] = 6
+assert second[1] == 6

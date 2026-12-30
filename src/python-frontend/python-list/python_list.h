@@ -884,7 +884,8 @@ public:
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds; nullopt otherwise.
+  /// reads, when store_replaces_element holds or the type of the element is
+  /// only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,

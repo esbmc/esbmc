@@ -865,7 +865,9 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  if (!store_replaces_element(lhs.type(), rhs.type()))
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);

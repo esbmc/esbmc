@@ -759,8 +759,8 @@ class CoreVisitorsMixin:
             else:
                 store.pop(name, None)
             # ``alias = name`` lets later mutation through the alias go unseen.
-            if isinstance(value, ast.Name):
-                store.pop(value.id, None)
+            for shared in self._names_of_result(value):
+                store.pop(shared, None)
 
     def _holds_only_constants(self, node):
         """Whether @p node is a name tracked as a list of constants, none of
@@ -775,6 +775,20 @@ class CoreVisitorsMixin:
         return (isinstance(node, ast.Assign) and self._holds_only_constants(node.value)
                 and all(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets))
 
+    def _names_of_result(self, node):
+        """The names whose object the expression @p node may evaluate to."""
+        if isinstance(node, ast.Name):
+            return [node.id]
+        if isinstance(node, ast.IfExp):
+            results = [node.body, node.orelse]
+        elif isinstance(node, ast.BoolOp):
+            results = node.values
+        elif isinstance(node, ast.NamedExpr):
+            results = [node.value]
+        else:
+            return []
+        return [name for result in results for name in self._names_of_result(result)]
+
     def _names_shared_by(self, node):
         """The names whose value @p node, apart from its children, gives another
         name or holder, through which it may change."""
@@ -788,7 +802,7 @@ class CoreVisitorsMixin:
             held = node.values
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return, ast.Yield)):
             held = [] if self._unpacks_constants(node) else [node.value]
-        return [n.id for n in held if isinstance(n, ast.Name)]
+        return [name for n in held for name in self._names_of_result(n)]
 
     def _literals_changed_by(self, node):
         """The names whose list or dict @p node, apart from its children, binds,
@@ -805,8 +819,7 @@ class CoreVisitorsMixin:
             changed = node
         while isinstance(changed, ast.Subscript):
             changed = changed.value
-        names = self._names_shared_by(node)
-        return names + [changed.id] if isinstance(changed, ast.Name) else names
+        return self._names_shared_by(node) + self._names_of_result(changed)
 
     def _forget_literals_changed_in(self, tree):
         """Drop the tracked literals that @p tree changes anywhere."""
