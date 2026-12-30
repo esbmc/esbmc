@@ -134,6 +134,7 @@ limitations.
 | `NonZero::from_mut` and `NonZero::from_mut_unchecked` (`nonzero_from_mut`) | core's bodies: `&mut T` cast to `&mut Option<NonZero<T>>`, whose tag is the niche in the integer, then `as_mut`; `from_mut_unchecked` asserts its precondition in the `None` arm | supported (PR vrs/nonzero-from-mut) | `nonzero_from_mut_*` | a zero written later through a raw pointer is reported at the next read of the `NonZero` (`read of an invalid value`), in a crate with `unsafe` code |
 | `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg` called from `unsafe` in the crate | core's body asserts its `assert_unsafe_precondition!` (`<int>::unchecked_<op> cannot overflow`), then applies the unchecked operation | supported (PR #12208; `unchecked_neg` PR vrs/ch11-numeric-harnesses) | `unsafe_unchecked_*`, `nonzero_ops_pass` | extends the `unsafe` admission above by these four names of `core`; core's `unchecked_neg` is `unchecked_sub(0, x)` behind its own precondition check, so `unsafe_unchecked_neg_fail` (`i64::MIN`) reads FAILED at that check |
 | `widening_mul`, `carrying_mul` and `carrying_mul_add` on `u8`-`u64` (`-Zallow-features` gains `widening_mul`, the unstable gate of the first two) | the `carrying_mul_add` intrinsic has a fallback body in core (`CarryingMulAdd`), plain Rust that widens to twice the width, multiplies, adds and splits; the driver lowers a call to it as a call to that body (`Instance::new_raw`) instead of rejecting the intrinsic | supported (PR vrs/ch11-numeric-harnesses) | `widening_mul_{pass,fail}`, `carrying_mul_{pass,fail}` | the two pass fixtures pin exact results (`u64::MAX.widening_mul(u64::MAX) == (1, u64::MAX - 1)`) and a symbolic `u8`/`u16` product against `u16`/`u32` arithmetic; the `_fail` fixtures read SUCCESSFUL if the pair were wrong or nondet. `u128` and `i128` need a 256-bit intermediate and are not measured; the signed forms are unstable and not measured |
+| `carrying_add` and `borrowing_sub` on unsigned integers (esbmc#14130) | both join their carries with the `disjoint_bitor` intrinsic, lowered as a call of its fallback body in core, as for `carrying_mul_add` above: `code_assert2t` and `code_assume2t` of `!(a && b)`, then `or2t` | supported (this PR) | `carrying_add_*`, `borrowing_sub_*` | the assertion is core's own `assume`, so a call with common bits would be reported, not pruned; only core can make one, as the intrinsic and `unchecked_disjoint_bitor` are unstable. Rejected by rustc: the signed forms, which are unstable |
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
 | `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*` | for other types see the row on what `format!` takes; `_print`'s panic on a failed stdout write is not modelled |
 | `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call and another transmute are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; raw pointer dereferences are lowered with their checks (row below); the native oracle accepts the abort of a failed precondition check as a panic |
@@ -7786,6 +7787,29 @@ no C++ change and no shared code: the driver now emits the existing assertion fo
 - Limitations: the false alarm in the matrix row. A read of a large array of enums that hold a reference is slower: 21 s instead of 1 s for
   4096 elements.
 - Next run: a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!` (esbmc#13627), `carrying_add` (esbmc#14130), or `Cow`.
+
+## `carrying_add` and `borrowing_sub` increment (esbmc#14130)
+
+Named next by the last increment; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change, no C++
+change and no shared code: the driver takes one more intrinsic from its fallback body in core.
+
+- Fixtures (new, 7): those in the matrix row.
+- GOTO (`carrying_add_fail`): `_11=rust::std::intrinsics::disjoint_bitor::<bool>(c1, c2)`, which calls `<bool as DisjointBitOr>`'s body:
+  `ASSIGN _4=self && other`, `ASSIGN _3=!_4`, `ASSERT _3` (`assumption of intrinsics::assume violated`), `ASSUME _3`,
+  `ASSIGN _0=self || other`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3407/3407, Z3 4.8.12 3387/3387; 20 are pinned to
+  Bitwuzla. Unit tests: all pass but `a merge both arms agree on needs no pinning`, which tests symex code this PR does not change. Built with
+  LLVM 18.1.3.
+- The driver writes the same MIR as master `d72042ef6`, or the same rejection, for the 3400 other fixtures.
+- Native oracle: 7/7 agree. Kani 0.69.0: 7/7 agree.
+- Mutation (both solvers): master's driver rejects all 7; with the first carry alone for the result 5 fail, with the second alone 4.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none uses either method, and the driver writes
+  the same output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- The rejected ones by first diagnostic: transmute in the crate 5, call 5, `unsafe` call 2, local type 2, `fn` pointer comparison 2,
+  constant 2, argument of an `extern` function 2, unsize coercion 1, expression 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `assume_init_ref` and `assume_init_mut` on slices of `MaybeUninit` (esbmc#14129), or `Cow`, whose type is rejected.
 
 ## `NonZero::from_mut` increment
 
