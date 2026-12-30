@@ -1,0 +1,4 @@
+regression/python/str_chr_positions
+regression/python/str_chr_positions_fail
+regression/python/str_fill_character
+regression/python/str_fill_character_fail

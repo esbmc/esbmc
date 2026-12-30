@@ -313,8 +313,8 @@ public:
   }
 
   /// Whether a str literal in the user's files, other than a str expression
-  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
-  /// which are its code points (#11690).
+  /// statement, has a non-ASCII byte, or a chr() may make one. Without either,
+  /// a str index counts bytes, which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   /// Whether some str of the program may hold a NUL, which a `char *` str is
