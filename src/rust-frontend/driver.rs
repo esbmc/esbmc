@@ -191,6 +191,7 @@ enum Op {
     VecRaw = 116,
     SameAddress = 117,
     LoopInvariant = 118,
+    InitialisedSlice = 119,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -3455,6 +3456,7 @@ fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
 }
 // The `assume_init` methods of a `MaybeUninit`: core's bodies read or borrow the
 // value through a pointer, which is checked for initialised and valid contents.
+// Those of a slice of them are asserted to be initialised where they are called.
 fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
     matches!(
         tcx.item_name(id).as_str(),
@@ -3466,6 +3468,19 @@ fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
     ) && tcx
         .impl_of_assoc(id)
         .is_some_and(|i| maybe_uninit(tcx, tcx.type_of(i).skip_binder()))
+}
+// Those methods of `[MaybeUninit<T>]`. No element of a `T` without values can be
+// initialised.
+fn assume_init_slice<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<'tcx>) -> bool {
+    tcx.impl_of_assoc(id).is_some_and(|i| {
+        matches!(tcx.type_of(i).skip_binder().kind(),
+            ty::Slice(element) if maybe_uninit(tcx, *element))
+    }) && matches!(
+        tcx.item_name(id).as_str(),
+        "assume_init_ref" | "assume_init_mut" | "assume_init_drop"
+    ) && !tcx
+        .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(args.type_at(0)))
+        .is_ok_and(|layout| layout.is_uninhabited())
 }
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
 // second, `Some(true)` from the second to the first (`array::IntoIter`).
@@ -9256,6 +9271,7 @@ fn lower<'tcx>(
                     && !rc_raw_method(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
                     && !assume_init_method(tcx, id)
+                    && !assume_init_slice(tcx, id, fn_args)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -9463,6 +9479,29 @@ fn lower<'tcx>(
                     tcx.layout_of(env.as_query_input(fn_args.type_at(0)))
                         .or_else(|_| ctx.fail(term.source_info.span, "layout"))
                 };
+                // `assume_init_ref` and its siblings on a slice in the crate's
+                // `unsafe` code: core's bodies only cast the pointer, so a caller
+                // that reads no element would break their contract unnoticed. A `T` of
+                // size zero has no byte to initialise.
+                if let [slice] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && assume_init_slice(tcx, id, fn_args)
+                        && !element_layout(fn_args)?.is_zst()
+                    {
+                        let lhs = ctx.operand(&slice.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::InitialisedSlice,
+                            line,
+                            lhs,
+                            ..Default::default()
+                        });
+                    }
+                }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
                 // then the value), which alloc's body does not check.
