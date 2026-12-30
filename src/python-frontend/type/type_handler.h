@@ -40,6 +40,18 @@ inline const struct_typet &get_complex_struct_type()
   return instance;
 }
 
+/// The IREP2 form of get_complex_struct_type().
+inline const type2tc &get_complex_struct_type2()
+{
+  static const std::vector<irep_idt> names{"real", "imag"};
+  static const type2tc instance = struct_type2tc(
+    std::vector<type2tc>{double_type2(), double_type2()},
+    names,
+    names,
+    "complex");
+  return instance;
+}
+
 // complex64: two float32 components. Its readers go through complex_part, which
 // widens them, so the handlers over complex stay in double.
 inline const struct_typet &get_complex64_struct_type()

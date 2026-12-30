@@ -8331,7 +8331,27 @@ one place at a time. A test changes result for eight of them, two after `irep2_s
 `_fail` half, were added. The other four are the list type of the `keys` member in the three truth tests of a dict, where a wrong pointee does not
 change a verdict, and the one in `handle_assignment_type_adjustments`, whose condition already excludes every pointer.
 
-## 275. The complex types of the converter come from the IREP2 constructors (2026-12-30)
+## 275. The complex struct of the converter comes from the IREP2 constructors (2026-12-30)
+
+`get_complex_struct_type2()` builds the struct of a Python `complex` in IREP2; the six places that migrated `get_complex_struct_type()` call it.
+Four more places migrated a fixed type: the `float` of a `complex64` component (two), and the types of `None` and `Any`. They now call
+`float_type2()` and `pointer_type2tc`. The `migrate_census.sh` total for `src/python-frontend` falls from 560 to 550. `get_complex_struct_type()`
+stays for the callers that build legacy arrays and index expressions. Two unit tests in `irep2_type_roundtrip_test.cpp` compare the new types with
+the migrated ones, and the lowered complex struct with that of the migrated one.
+
+Evidence: the `--goto-functions-only` output of 523 `regression/python` and `numpy` programs, which include every test there that mentions a complex
+number, THOROUGH ones left out, is identical to master's, apart from `__file__` and `unpack` and `compvar` names. 33 of them stop before a program
+is printed. Tests among them reach all ten places.
+
+The type was then replaced by a wrong one at one place at a time. A test changes result for eight of them. No test was found for the type symbol
+`tag-complex` in `get_typet`, or for the null value of a call to a method of an unknown class, which `github_9530{,_fail}` reach: the call itself
+is reported.
+
+Unit tests 1146/1146. 75 tests, up to 12 for each place, pass under Bitwuzla or the solver their flags name, and 72 under Z3. The others
+(`np_linalg_complex_input_order_fail`, `np_linalg_runtime_eig_3x3_success`, `harness_cmath_abs`) give no verdict in 100 s, on master either. Not
+run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 276. The complex types of the converter come from the IREP2 constructors (2026-12-30)
 
 The struct of a Python `complex` was built as a legacy type, and six places migrated it. `get_complex_struct_type2()` now builds it in IREP2, and
 `get_complex_struct_type()` lowers it. The two places that migrated the 32-bit float of a `complex64` part call `float_type2()`. The
