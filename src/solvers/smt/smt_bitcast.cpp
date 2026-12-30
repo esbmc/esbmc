@@ -824,6 +824,7 @@ static expr2tc from_object_bits(const expr2tc &bits, const type2tc &type)
   const size_t lanes = to_constant_int2t(vec.array_size).value.to_uint64();
   const size_t lane_bits = type_byte_size_bits(vec.subtype).to_uint64();
   std::vector<expr2tc> members;
+  members.reserve(lanes);
   for (size_t i = 0; i < lanes; i++)
     members.push_back(from_memory_order(
       extract2tc(
@@ -848,9 +849,10 @@ static expr2tc lanewise_bitcast(const expr2tc &from, const type2tc &to)
   }
 
   const vector_type2t &vec = to_vector_type(to);
+  const size_t lane_count = to_constant_int2t(vec.array_size).value.to_uint64();
   std::vector<expr2tc> lanes;
-  for (size_t i = 0; i < to_constant_int2t(vec.array_size).value.to_uint64();
-       i++)
+  lanes.reserve(lane_count);
+  for (size_t i = 0; i < lane_count; i++)
     lanes.push_back(bitcast2tc(
       vec.subtype,
       index2tc(

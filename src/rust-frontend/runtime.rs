@@ -1581,6 +1581,18 @@ pub mod cow {
     }
 }
 
+/// alloc's `rc_inner_layout_for_value_layout` and `arcinner_layout_for_value_layout`,
+/// for which rustc exports no MIR: two counts, then the value.
+pub mod counted {
+    use std::alloc::Layout;
+
+    #[inline]
+    pub fn layout(value: Layout) -> Layout {
+        let counts = Layout::new::<[usize; 2]>();
+        counts.extend(value).unwrap().0.pad_to_align()
+    }
+}
+
 /// core's `ptr_rotate` for elements that are not integers: the same permutation, in place.
 pub mod rotation {
     use std::ptr;
