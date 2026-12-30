@@ -1,0 +1,10 @@
+regression/numpy/irep2_conj_of_variable
+regression/numpy/irep2_conj_of_variable_fail
+regression/python/irep2_any_holding_str
+regression/python/irep2_any_holding_str_fail
+regression/python/irep2_complex_of_conditional_str
+regression/python/irep2_complex_of_conditional_str_fail
+regression/python/irep2_one_char_compare
+regression/python/irep2_one_char_compare_fail
+regression/python/irep2_startswith_variable
+regression/python/irep2_startswith_variable_fail

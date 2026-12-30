@@ -139,7 +139,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
   // rounding mode implicit), so the back-migrated struct is byte-identical to
   // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
 
   auto to_double2 = [&](const exprt &v) -> expr2tc {
     expr2tc v2;
@@ -189,18 +189,15 @@ inline exprt promote_to_complex(const exprt &value)
 
 inline exprt complex_to_bool_expr(const exprt &complex_expr)
 {
-  const typet &dt = cached_double_type();
   // V.3: build `z.real != 0.0 || z.imag != 0.0` in IREP2, back-migrating once.
   // member2t over a complex source is exactly the node migrate_expr builds for
   // the legacy member access at goto-convert (util/migrate.cpp:1580), and the
   // not(equal) shape mirrors the legacy
   // or_exprt(not_exprt(equality_exprt(...))) verbatim, so the back-migrated
   // tree is byte-identical to the old one.
-  const type2tc dt2 = migrate_type(dt);
+  const expr2tc zero2 = from_double(0.0, double_type2());
   expr2tc complex2;
   migrate_expr(complex_expr, complex2);
-  expr2tc zero2;
-  migrate_expr(from_double(0.0, dt), zero2);
 
   expr2tc real_nz = not2tc(equality2tc(complex_part(complex2, "real"), zero2));
   expr2tc imag_nz = not2tc(equality2tc(complex_part(complex2, "imag"), zero2));
@@ -307,6 +304,7 @@ public:
    * intermediate values. See issue #4642.
    */
   static typet python_int_typet();
+  static type2tc python_int_type2();
 
   /// The type a container cell of type @p t has. The list model compares sizes
   /// before values, so python_int_typet() is stored at the size of other ints;
@@ -345,6 +343,7 @@ public:
   typet get_list_type(const nlohmann::json &list_value) const;
 
   const typet get_list_type() const;
+  type2tc get_list_type2() const;
 
   /// Whether @p t is get_list_type(), the pointer to the list model.
   static bool is_list_type(const typet &t);
