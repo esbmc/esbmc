@@ -92,6 +92,29 @@ __ESBMC_HIDE:;
   __ESBMC_memory_leak_checks();
   __ESBMC_assume(0);
 }
+
+static __ESBMC_atexit_key
+  __attribute__((annotate("__ESBMC_inf_size"))) __ESBMC_at_quick_exit_key[1];
+static size_t __ESBMC_at_quick_exit_count = 0;
+
+int at_quick_exit(void (*func)(void))
+{
+__ESBMC_HIDE:;
+  __ESBMC_at_quick_exit_key[__ESBMC_at_quick_exit_count++].atexit_func = func;
+  return 0;
+}
+
+/* C11 7.22.4.7: runs the at_quick_exit handlers only, in reverse order. */
+void quick_exit(int status)
+{
+__ESBMC_HIDE:;
+  while (__ESBMC_at_quick_exit_count > 0)
+  {
+    __ESBMC_at_quick_exit_count--;
+    __ESBMC_at_quick_exit_key[__ESBMC_at_quick_exit_count].atexit_func();
+  }
+  _Exit(status);
+}
 #pragma clang diagnostic pop
 
 void *__memset_impl(void *s, int c, size_t n);
@@ -302,88 +325,160 @@ __ESBMC_HIDE:;
   return p[n];
 }
 
+/* value * 10^exp, with one factor for each bit of exp, so that only the result
+ * can overflow or underflow. */
+static double __ESBMC_scale_pow10(double value, int exp)
+{
+__ESBMC_HIDE:;
+  const double p[9] = {1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256};
+  int n = exp < 0 ? -exp : exp;
+  if (n > 511) /* out of range for any value from 1 to 2^64 */
+    n = 511;
+  for (int i = 0; i < 9; i++)
+    if (n >> i & 1)
+      value = exp < 0 ? value / p[i] : value * p[i];
+  return value;
+}
+
+/* Adds the digits at str to mant * 2^exp or mant * 10^exp, dropping those a
+ * significand of 64 bits has no room for, and returns the end of them. */
+static const char *__ESBMC_scan_digits(
+  const char *str,
+  int base,
+  int fraction,
+  unsigned long long *mant,
+  int *exp)
+{
+__ESBMC_HIDE:;
+  const int step = base == 16 ? 4 : 1;
+  for (int digit; (digit = __ESBMC_strto_digit(*str)) < base; str++)
+  {
+    if (*mant < 1000000000000000000ULL)
+    {
+      *mant = *mant * base + digit;
+      if (fraction)
+        *exp -= step;
+    }
+    else if (!fraction)
+      *exp += step;
+  }
+  return str;
+}
+
+/* Reads a decimal or hexadecimal number (C11 7.22.1.3p3) and returns its end,
+ * or NULL if there is none. */
+static const char *__ESBMC_scan_number(
+  const char *str,
+  int *base,
+  unsigned long long *mant,
+  int *exp)
+{
+__ESBMC_HIDE:;
+  *base = 10;
+  if (
+    str[0] == '0' && tolower(str[1]) == 'x' &&
+    (isxdigit(str[2]) || (str[2] == '.' && isxdigit(str[3]))))
+  {
+    *base = 16;
+    str += 2;
+  }
+
+  const char *end = __ESBMC_scan_digits(str, *base, 0, mant, exp);
+  const int whole = end != str;
+  if (*end == '.')
+  {
+    str = end + 1;
+    const char *fraction_end = __ESBMC_scan_digits(str, *base, 1, mant, exp);
+    if (!whole && fraction_end == str)
+      return NULL;
+    end = fraction_end;
+  }
+  else if (!whole)
+    return NULL;
+
+  if (tolower(*end) != (*base == 16 ? 'p' : 'e'))
+    return end;
+  str = end + 1;
+  const int negative = *str == '-';
+  if (*str == '-' || *str == '+')
+    str++;
+  if (!isdigit(*str))
+    return end;
+  int exponent = 0;
+  for (; isdigit(*str); str++)
+    if (exponent < 100000)
+      exponent = exponent * 10 + (*str - '0');
+  *exp += negative ? -exponent : exponent;
+  return str;
+}
+
+/* Reads inf, infinity, nan or nan(...) in any case and returns its end, or NULL
+ * if there is none. */
+static const char *__ESBMC_scan_inf_nan(const char *str, int *is_nan)
+{
+__ESBMC_HIDE:;
+  *is_nan =
+    tolower(str[0]) == 'n' && tolower(str[1]) == 'a' && tolower(str[2]) == 'n';
+  if (*is_nan)
+  {
+    if (str[3] != '(')
+      return str + 3;
+    const char *end = str + 4;
+    while (isalnum(*end) || *end == '_')
+      end++;
+    return *end == ')' ? end + 1 : str + 3;
+  }
+  if (
+    tolower(str[0]) != 'i' || tolower(str[1]) != 'n' || tolower(str[2]) != 'f')
+    return NULL;
+  return tolower(str[3]) == 'i' && tolower(str[4]) == 'n' &&
+             tolower(str[5]) == 'i' && tolower(str[6]) == 't' &&
+             tolower(str[7]) == 'y'
+           ? str + 8
+           : str + 3;
+}
+
 #define STRTOF_DEF(name, type, mant_dig, max_exact_pow10)                      \
-  type name(const char *str, char **endptr)                                    \
+  type name(const char *nptr, char **endptr)                                   \
   {                                                                            \
   __ESBMC_HIDE:;                                                               \
-    unsigned long long mant = 0;                                               \
-    int dexp = 0;                                                              \
-    int sign = 1;                                                              \
-                                                                               \
+    const char *str = nptr;                                                    \
     while (isspace(*str))                                                      \
       str++;                                                                   \
-                                                                               \
-    if (*str == '-')                                                           \
-    {                                                                          \
-      sign = -1;                                                               \
-      str++;                                                                   \
-    }                                                                          \
-    else if (*str == '+')                                                      \
+    const int negative = *str == '-';                                          \
+    if (*str == '-' || *str == '+')                                            \
       str++;                                                                   \
                                                                                \
-    while (isdigit(*str))                                                      \
+    type result;                                                               \
+    int is_nan;                                                                \
+    const char *end = __ESBMC_scan_inf_nan(str, &is_nan);                      \
+    if (end != NULL)                                                           \
+      result = is_nan ? NAN : INFINITY;                                        \
+    else                                                                       \
     {                                                                          \
-      if (mant < 1000000000000000000ULL)                                       \
-        mant = mant * 10 + (*str - '0');                                       \
-      else                                                                     \
-        dexp++;                                                                \
-      str++;                                                                   \
-    }                                                                          \
-                                                                               \
-    if (*str == '.')                                                           \
-    {                                                                          \
-      str++;                                                                   \
-      while (isdigit(*str))                                                    \
+      unsigned long long mant = 0;                                             \
+      int base, exp = 0;                                                       \
+      end = __ESBMC_scan_number(str, &base, &mant, &exp);                      \
+      result = mant;                                                           \
+      if (                                                                     \
+        base == 10 && mant <= (1ULL << mant_dig) &&                            \
+        exp >= -(max_exact_pow10) && exp <= (max_exact_pow10))                 \
       {                                                                        \
-        if (mant < 1000000000000000000ULL)                                     \
-        {                                                                      \
-          mant = mant * 10 + (*str - '0');                                     \
-          dexp--;                                                              \
-        }                                                                      \
-        str++;                                                                 \
+        type p = __ESBMC_exact_pow10(exp < 0 ? -exp : exp);                    \
+        result = exp < 0 ? result / p : result * p;                            \
       }                                                                        \
+      else if (mant != 0 && exp != 0)                                          \
+        result =                                                               \
+          base == 16 ? ldexp(mant, exp) : __ESBMC_scale_pow10(mant, exp);      \
+      /* C11 7.22.1.3p10: the value overflows or underflows. */                \
+      if (mant != 0 && (isinf(result) || result == 0))                         \
+        __ESBMC_set_errno(ERANGE);                                             \
     }                                                                          \
                                                                                \
-    if (*str == 'e' || *str == 'E')                                            \
-    {                                                                          \
-      str++;                                                                   \
-      int exp_sign = 1;                                                        \
-      if (*str == '-')                                                         \
-      {                                                                        \
-        exp_sign = -1;                                                         \
-        str++;                                                                 \
-      }                                                                        \
-      else if (*str == '+')                                                    \
-        str++;                                                                 \
-                                                                               \
-      int exponent = 0;                                                        \
-      while (isdigit(*str))                                                    \
-      {                                                                        \
-        if (exponent < 100000)                                                 \
-          exponent = exponent * 10 + (*str - '0');                             \
-        str++;                                                                 \
-      }                                                                        \
-                                                                               \
-      dexp += exp_sign * exponent;                                             \
-    }                                                                          \
-                                                                               \
-    type result = mant;                                                        \
-    if (                                                                       \
-      mant <= (1ULL << mant_dig) && dexp >= -(max_exact_pow10) &&              \
-      dexp <= (max_exact_pow10))                                               \
-    {                                                                          \
-      type p = __ESBMC_exact_pow10(dexp < 0 ? -dexp : dexp);                   \
-      result = dexp < 0 ? result / p : result * p;                             \
-    }                                                                          \
-    else if (mant != 0 && dexp != 0)                                           \
-      result *= pow(10, dexp);                                                 \
-                                                                               \
-    result *= sign;                                                            \
-                                                                               \
+    /* C11 7.22.1.3p7: with no number, the end is nptr. */                     \
     if (endptr != NULL)                                                        \
-      *endptr = (char *)str;                                                   \
-                                                                               \
-    return result;                                                             \
+      *endptr = (char *)(end == NULL ? nptr : end);                            \
+    return negative && end != NULL ? -result : result;                         \
   }
 
 /* 5^10 < 2^24, so 10^n is exact in float for n <= 10. long double shares the
@@ -612,10 +707,113 @@ __ESBMC_HIDE:;
   return NULL;
 }
 
+/* The multibyte functions model a locale with one byte per character, as
+ * MB_LEN_MAX says. ASCII maps to itself; any other byte or wide character is
+ * either invalid or maps to an unspecified one outside ASCII. */
+int mbtowc(wchar_t *pwc, const char *s, size_t n)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if (!n)
+    return -1;
+  wchar_t c = (unsigned char)*s;
+  if (c >= 128)
+  {
+    if (nondet_bool())
+    {
+      __ESBMC_set_errno(EILSEQ);
+      return -1;
+    }
+    c = (wchar_t)nondet_int();
+    __ESBMC_assume(c >= 128);
+  }
+  if (pwc)
+    *pwc = c;
+  return c != 0;
+}
+
+int mblen(const char *s, size_t n)
+{
+__ESBMC_HIDE:;
+  return mbtowc(NULL, s, n);
+}
+
+int wctomb(char *s, wchar_t wc)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if ((unsigned long)wc >= 128)
+  {
+    if (nondet_bool())
+    {
+      __ESBMC_set_errno(EILSEQ);
+      return -1;
+    }
+    wc = nondet_int();
+    __ESBMC_assume(wc >= 128 && wc <= 255);
+  }
+  *s = (char)wc;
+  return 1;
+}
+
+size_t mbstowcs(wchar_t *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    wchar_t c;
+    if (mbtowc(&c, src + i, 1) < 0)
+      return (size_t)-1;
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  return i;
+}
+
+size_t wcstombs(char *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    char c;
+    if (wctomb(&c, src[i]) < 0)
+      return (size_t)-1;
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  return i;
+}
+
 int rand(void)
 {
 __ESBMC_HIDE:;
   return nondet_uint() % ((unsigned)RAND_MAX + 1);
+}
+
+int rand_r(unsigned int *seedp)
+{
+__ESBMC_HIDE:;
+  *seedp = nondet_uint();
+  return rand();
+}
+
+void *reallocarray(void *ptr, size_t nmemb, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size && nmemb > SIZE_MAX / size)
+  {
+    __ESBMC_set_errno(ENOMEM);
+    return NULL;
+  }
+  return realloc(ptr, nmemb * size);
 }
 
 long random(void)
@@ -678,6 +876,46 @@ __ESBMC_HIDE:;
 
   return str;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+// Sets errno to any positive value (io.c).
+void __ESBMC_fail_errno(void);
+
+struct __esbmc_path
+{
+  char text[PATH_MAX];
+};
+
+/* Any absolute path. A buffer has PATH_MAX bytes at least (POSIX). */
+#  undef realpath
+char *realpath(const char *__restrict path, char *__restrict resolved)
+{
+__ESBMC_HIDE:;
+  if (!path || nondet_bool())
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  size_t len = nondet_ulong();
+  __ESBMC_assume(len >= 1 && len < PATH_MAX);
+  if (!resolved)
+  {
+    // A new object holds any bytes.
+    resolved = malloc(len + 1);
+    if (!resolved)
+      return NULL;
+  }
+  else
+  {
+    // In one step, as a loop would have to be unwound far.
+    struct __esbmc_path any;
+    *(struct __esbmc_path *)resolved = any;
+  }
+  resolved[0] = '/';
+  resolved[len] = '\0';
+  return resolved;
+}
+#endif
 
 void _exit(int status)
 {
