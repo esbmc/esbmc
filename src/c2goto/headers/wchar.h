@@ -82,6 +82,13 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject);
 wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr);
 wchar_t *wcsdup(const wchar_t *s);
+long wcstol(const wchar_t *s, wchar_t **end, int base);
+long long wcstoll(const wchar_t *s, wchar_t **end, int base);
+unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
+unsigned long long wcstoull(const wchar_t *s, wchar_t **end, int base);
+float wcstof(const wchar_t *s, wchar_t **end);
+double wcstod(const wchar_t *s, wchar_t **end);
+long double wcstold(const wchar_t *s, wchar_t **end);
 int mbsinit(const mbstate_t *ps);
 
 /* C11 7.29.2.3/7.29.2.7. The format is not interpreted: ESBMC's printf

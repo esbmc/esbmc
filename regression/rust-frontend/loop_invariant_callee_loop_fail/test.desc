@@ -1,0 +1,4 @@
+CORE
+main.rs
+--loop-invariant-check
+^VERIFICATION FAILED$

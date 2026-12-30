@@ -1,7 +1,7 @@
 #ifndef STL_THREAD
 #define STL_THREAD
 
-#include <functional> /* std::invoke; std::hash, specialized for thread::id */
+#include <functional> /* std::invoke, __bind_slot; std::hash for thread::id */
 #include <pthread.h>
 #include <type_traits>
 #include <utility>
@@ -25,41 +25,29 @@ namespace std
 {
 namespace __thread_detail
 {
-// A callable and its arguments, decay-copied ([thread.thread.constr]). Each
-// level holds one argument and adds it to those of the levels around it.
-template <class F, class... Args>
-struct __call
+// A callable and its arguments, decay-copied ([thread.thread.constr]). Each has
+// its own base, so that one with a deleted move constructor is copied when a
+// __call is moved, and the others are still moved.
+template <class _Slots, class F, class... Args>
+struct __call;
+
+template <int... _Is, class F, class... Args>
+struct __call<__bind_slots<_Is...>, F, Args...>
+  : __bind_slot<_Is, Args>..., __bind_slot<sizeof...(Args), F>
 {
-  F f;
-
-  template <class G>
-  explicit __call(G &&g) : f(std::forward<G>(g))
+  // The int keeps this constructor out of the copy of a __call.
+  template <class G, class... As>
+  explicit __call(int, G &&g, As &&...as)
+    : __bind_slot<_Is, Args>(std::forward<As>(as), 0)...,
+      __bind_slot<sizeof...(Args), F>(std::forward<G>(g), 0)
   {
   }
 
-  template <class... Before>
-  void run(Before &&...before)
+  void run()
   {
-    std::invoke(std::move(f), std::forward<Before>(before)...);
-  }
-};
-
-template <class F, class Arg, class... Args>
-struct __call<F, Arg, Args...>
-{
-  Arg arg;
-  __call<F, Args...> rest;
-
-  template <class G, class A, class... As>
-  explicit __call(G &&g, A &&a, As &&...as)
-    : arg(std::forward<A>(a)), rest(std::forward<G>(g), std::forward<As>(as)...)
-  {
-  }
-
-  template <class... Before>
-  void run(Before &&...before)
-  {
-    rest.run(std::forward<Before>(before)..., std::move(arg));
+    std::invoke(
+      std::move(static_cast<__bind_slot<sizeof...(Args), F> &>(*this).__v),
+      std::move(static_cast<__bind_slot<_Is, Args> &>(*this).__v)...);
   }
 };
 
@@ -134,14 +122,16 @@ public:
       !is_same<typename decay<F>::type, thread>::value>::type>
   explicit thread(F &&f, Args &&...args) : __joinable(true)
   {
-    typedef __thread_detail::
-      __call<typename decay<F>::type, typename decay<Args>::type...>
-        call;
+    typedef __thread_detail::__call<
+      typename __make_bind_slots<sizeof...(Args)>::type,
+      typename decay<F>::type,
+      typename decay<Args>::type...>
+      call;
     pthread_create(
       &__t,
       OM_NULLPTR,
       &__thread_detail::__run<call>,
-      new call(std::forward<F>(f), std::forward<Args>(args)...));
+      new call(0, std::forward<F>(f), std::forward<Args>(args)...));
   }
 
   thread(thread &&o) OM_NOEXCEPT : __t(o.__t), __joinable(o.__joinable)

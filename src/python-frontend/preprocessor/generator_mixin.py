@@ -2380,16 +2380,17 @@ class GeneratorMixin:
 
         Instead of a struct-to-struct equality (which requires identical Z3
         sorts and fails when the function-return struct type differs from the
-        literal tuple struct type), we **unpack** the tuple and compare each
-        element individually:
+        literal tuple struct type), we compare each element individually:
 
-            _u0, _u1, ... = expr
-            assert _u0 == c0 and _u1 == c1 and ...
+            _t = expr
+            assert len(_t) == n and _t[0] == c0 and _t[1] == c1 and ...
 
-        Tuple unpacking is implemented in ESBMC via struct member access
-        (``element_0``, ``element_1``, ...), so each unpacked variable carries
-        the correct element type (e.g. ``double_floatbv``).  Element-wise scalar
-        comparisons then avoid the struct-sort mismatch entirely.
+        A constant index of a tuple is a struct member access (``element_0``,
+        ``element_1``, ...), so each element carries its own type (e.g.
+        ``double_floatbv``), and element-wise scalar comparisons avoid the
+        struct-sort mismatch entirely. The length comes first: an ``expr`` of
+        another length fails the assertion, as in CPython, and its elements
+        are not read.
 
         Returns ``(prefix_stmts, new_test)`` when the pattern matches, or
         ``(None, None)`` when it does not.  Only applies when *tuple_side* is a
@@ -2403,46 +2404,41 @@ class GeneratorMixin:
         if not all(self._is_assert_literal_shape(e) for e in tuple_side.elts):
             return None, None
 
-        n = len(tuple_side.elts)
         counter = self.listcomp_counter
         self.listcomp_counter += 1
+        whole_name = f"ESBMC_assert_unpack_{counter}"
 
-        # Generate unique names for the unpacked elements.
-        unpack_names = [f"ESBMC_assert_unpack_{counter}_{i}" for i in range(n)]
-
-        # Build: ESBMC_assert_unpack_N_0, ESBMC_assert_unpack_N_1, ... = expr
-        unpack_targets = [ast.Name(id=name, ctx=ast.Store()) for name in unpack_names]
-        unpack_target_tuple = ast.Tuple(elts=unpack_targets, ctx=ast.Store())
-        ast.copy_location(unpack_target_tuple, source_node)
-
-        unpack_assign = ast.Assign(
-            targets=[unpack_target_tuple],
+        whole_assign = ast.Assign(
+            targets=[ast.Name(id=whole_name, ctx=ast.Store())],
             value=copy.deepcopy(expr_side),
             type_comment=None,
         )
-        ast.copy_location(unpack_assign, source_node)
-        ast.fix_missing_locations(unpack_assign)
+        ast.copy_location(whole_assign, source_node)
+        ast.fix_missing_locations(whole_assign)
 
-        # Build element-wise comparisons: _u0 == c0 and _u1 == c1 ...
-        comparisons = []
+        # len(_t) == n and _t[0] == c0 and _t[1] == c1 ...
+        length = ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                          args=[ast.Name(id=whole_name, ctx=ast.Load())],
+                          keywords=[])
+        checks = [
+            ast.Compare(left=length,
+                        ops=[ast.Eq()],
+                        comparators=[ast.Constant(value=len(tuple_side.elts))])
+        ]
         for i, elt in enumerate(tuple_side.elts):
-            cmp = ast.Compare(
-                left=ast.Name(id=unpack_names[i], ctx=ast.Load()),
-                ops=[ast.Eq()],
-                comparators=[copy.deepcopy(elt)],
-            )
-            ast.copy_location(cmp, source_node)
-            ast.fix_missing_locations(cmp)
-            comparisons.append(cmp)
+            checks.append(
+                ast.Compare(
+                    left=ast.Subscript(value=ast.Name(id=whole_name, ctx=ast.Load()),
+                                       slice=ast.Constant(value=i),
+                                       ctx=ast.Load()),
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(elt)],
+                ))
+        new_test = ast.BoolOp(op=ast.And(), values=checks)
+        ast.copy_location(new_test, source_node)
+        ast.fix_missing_locations(new_test)
 
-        if len(comparisons) == 1:
-            new_test = comparisons[0]
-        else:
-            new_test = ast.BoolOp(op=ast.And(), values=comparisons)
-            ast.copy_location(new_test, source_node)
-            ast.fix_missing_locations(new_test)
-
-        return [unpack_assign], new_test
+        return [whole_assign], new_test
 
     def _is_assert_literal_shape(self, node):
         if isinstance(node, ast.Constant):

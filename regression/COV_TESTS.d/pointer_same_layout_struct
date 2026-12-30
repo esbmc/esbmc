@@ -1,0 +1,2 @@
+regression/esbmc/pointer_same_layout_struct
+regression/esbmc/pointer_same_layout_struct_fail

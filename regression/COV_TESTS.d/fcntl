@@ -1,0 +1,2 @@
+regression/esbmc-unix/fcntl_result
+regression/esbmc-unix/fcntl_result_fail

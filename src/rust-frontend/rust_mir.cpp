@@ -771,6 +771,7 @@ private:
   void call(const rust_terminatort &object);
   void loop_invariant(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
+  void zero_fill(const rust_operandt &object, size_t line);
   void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
@@ -794,8 +795,8 @@ private:
     const expr2tc &len,
     const locationt &loc);
   void copy_loop(
-    const expr2tc &target,
-    const expr2tc &source,
+    expr2tc target,
+    expr2tc source,
     const expr2tc &count,
     const expr2tc &index,
     const std::string &label,
@@ -879,6 +880,7 @@ private:
     size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
+  void initialised_slice(const rust_statementt &object);
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
   void check_payload(const rust_operandt &value, const locationt &loc);
@@ -2912,6 +2914,9 @@ void convertert::lower_statement(const rust_statementt &object)
   case rust_opt::write_unaligned:
     unaligned_access(object);
     return;
+  case rust_opt::zero:
+    zero_fill(object.dst, object.line);
+    return;
   case rust_opt::union_aggregate:
   {
     const auto [union_value, union_type] = place(object.dst);
@@ -2974,6 +2979,9 @@ void convertert::lower_statement(const rust_statementt &object)
     return;
   case rust_opt::valid_range:
     valid_range(object);
+    return;
+  case rust_opt::initialised_slice:
+    initialised_slice(object);
     return;
   case rust_opt::distinct_indices:
     distinct_indices(object);
@@ -3155,6 +3163,13 @@ void convertert::storage(const rust_statementt &object)
       : code_dead2tc(local->type, name, loc));
 }
 
+void convertert::zero_fill(const rust_operandt &object, size_t line)
+{
+  const auto dst = place(object).first;
+  body.push_back(
+    code_assign2tc(dst, gen_zero(dst->type, true), location(line)));
+}
+
 // A union value holds the bytes of the one field written; the others are
 // unspecified, so the union starts as nondeterministic bytes. A `()` field
 // writes none.
@@ -3256,12 +3271,8 @@ void convertert::terminator(const rust_terminatort &object)
     break;
   }
   case rust_opt::zero:
-  {
-    const auto dst = place(object.dst).first;
-    body.push_back(
-      code_assign2tc(dst, gen_zero(dst->type, true), location(object.line)));
+    zero_fill(object.dst, object.line);
     break;
-  }
   case rust_opt::assert_:
   case rust_opt::assume:
   {
@@ -4976,15 +4987,25 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
 // overlapping copy is a memmove: backward when the destination lies above the
 // source in one object.
 void convertert::copy_loop(
-  const expr2tc &target,
-  const expr2tc &source,
+  expr2tc target,
+  expr2tc source,
   const expr2tc &count,
   const expr2tc &index,
   const std::string &label,
   bool overlapping,
   const locationt &loc)
 {
-  const type2tc element = pointee_of(target->type);
+  type2tc element = pointee_of(target->type);
+  // symex cannot read an object that holds one-bit bools through a pointer to a
+  // struct around them (`MaybeUninit<bool>`): the value inside is copied.
+  if (holds_bool(element))
+  {
+    while (is_struct_type(element) &&
+           to_struct_type(element).members.size() == 1)
+      element = type2tc(to_struct_type(element).members.front());
+    target = typecast2tc(pointer_type2tc(element), target);
+    source = typecast2tc(pointer_type2tc(element), source);
+  }
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
   // An element without bytes is not written: the target may be immutable.
   const bool empty_element = type_byte_size(element).is_zero();
@@ -5184,6 +5205,32 @@ void convertert::valid_range(const rust_statementt &object)
 expr2tc conjoin(const expr2tc &a, const expr2tc &b)
 {
   return is_nil_expr(a) ? b : is_nil_expr(b) ? a : expr2tc(and2tc(a, b));
+}
+
+// No element's data may be the tracked byte while that is uninitialised. The
+// padding of an element holds no data.
+void convertert::initialised_slice(const rust_statementt &object)
+{
+  const std::optional<size_t> target = pointee(object.lhs);
+  if (!target || kind(*target) != rust_typet::slice)
+    invalid("initialised_slice of a non-slice");
+  const auto &element = mir.types.data[mir.types.data[*target].pointee];
+  if (element.kind != rust_typet::struct_ || element.fields.size != 1)
+    invalid("initialised_slice element");
+  const size_t type = element.fields.data[0];
+  const expr2tc size = size_of(type);
+  const expr2tc slice = place(object.lhs).first;
+  const expr2tc data =
+    member2tc(to_struct_type(slice->type).members[0], slice, "data");
+  const expr2tc length = member2tc(size_type2(), slice, "len");
+  check_initialised(
+    conjoin(
+      tracked_within(data, mul2tc(size_type2(), length, size)),
+      holds_data(
+        type,
+        modulus2tc(size_type2(), tracked_distance(data), size),
+        data_uset::read)),
+    location(object.line));
 }
 
 // Whether unsigned bits lie in the range of a rustc pattern type.
@@ -5515,6 +5562,8 @@ expr2tc convertert::valid_value(
     return valid_fields(value, type, walk);
   case rust_typet::reference:
     return valid_reference(value, type, walk);
+  case rust_typet::fn_pointer:
+    return notequal2tc(value, gen_zero(value->type));
   default:
     return expr2tc();
   }
