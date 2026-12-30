@@ -2133,6 +2133,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::tables::",
         "::utf16::",
         "::cow::",
+        "::rotation::",
         "::locks::",
         "::once::",
     ]
@@ -2352,7 +2353,14 @@ fn format_instance<'tcx>(
         _ => Some(callee),
     }
 }
-// The function of `runtime.rs` to call instead of `callee`, the method of std's
+// core's `ptr_rotate`, under `rotate_left` and `rotate_right`. It moves the shorter part
+// through a buffer of `usize`s, which symex can retype for integers only.
+fn slice_rotation(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path(def).to_string_no_crate_verbose() == "::slice::rotate::ptr_rotate"
+}
+// The function of `runtime.rs` to call instead of `callee`: core's `ptr_rotate` of elements
+// that are not integers, or the method of std's
 // `HashMap` or `HashSet` or of one of their iterators or entries to which the call
 // of `id` with `args` resolves. None if there is none, or if the keys or hasher are
 // not modelled. Any other callee is returned.
@@ -2371,6 +2379,12 @@ fn model_instance<'tcx>(
             let skip = runtime_item(tcx, &[module, "skip_hash"])?;
             return Some(ty::Instance::new_raw(skip, callee.args));
         }
+    }
+    if slice_rotation(tcx, def) && !callee.args.type_at(0).is_integral() {
+        let model = runtime_item(tcx, &["rotation", "rotate"])?;
+        let bytes = ty::Const::from_bool(tcx, crate_unsafe(tcx));
+        let args = tcx.mk_args(&[callee.args[0], bytes.into()]);
+        return Some(ty::Instance::new_raw(model, args));
     }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
