@@ -1963,8 +1963,10 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
     if (!moves && is_pointer_type(symbol))
       return named && root(q, symbol);
     // Before the loop it holds none of what the body assigns.
-    if (global || (moves && (q.outside || !q.iteration.reassigned.count(name))))
-      return !global && !q.outside && named &&
+    if (global || (moves && q.outside))
+      return false;
+    if (moves && !q.iteration.reassigned.count(name))
+      return named &&
              keeps_object(q.function, q.address_taken, q.addressless, symbol) &&
              root(q, symbol);
   }
@@ -1976,20 +1978,15 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
   // What every assignment to it computes; for one the body reassigns, every
   // assignment in the body, and for one of the loop's function that no loop
   // assigns, what the function computed before the loop. A local never
-  // assigned holds no address symex resolves. A parameter read in an iteration
-  // holds what a call of that iteration passed.
+  // assigned holds no address symex resolves.
   const bool in_body = here && moves;
-  const auto other_iteration = [&](const deft &d) {
-    return (in_body ||
-            (q.iteration.closed && !q.outside && d.caller == q.function)) &&
-           !q.iteration.contains(d.location);
-  };
   const auto it = defs.find(name);
   return it == defs.end() ||
          trace_once(q, name, here && !moves, [&](queryt &sub) {
            return std::all_of(
              it->second.begin(), it->second.end(), [&](const deft &d) {
-               return other_iteration(d) || trace_def(sub, d);
+               return (in_body && !q.iteration.contains(d.location)) ||
+                      trace_def(sub, d);
              });
          });
 }
@@ -2082,6 +2079,12 @@ bool derivationst::may_hold_address(
 
 bool derivationst::trace_def(queryt &q, const deft &def) const
 {
+  // A parameter read in an iteration holds what a call of that iteration
+  // passed.
+  if (
+    q.iteration.closed && !q.outside && def.caller == q.function &&
+    !q.iteration.contains(def.location))
+    return true;
   if (!is_nil_expr(def.value))
     return trace(q, def.value);
   if (def.callee.empty())
