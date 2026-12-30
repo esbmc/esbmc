@@ -7356,8 +7356,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // The pointer inside is cast, the length kept.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if !self.body.source.def_id().is_local()
-                    && slice_to_uninit(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+                if slice_to_uninit(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
