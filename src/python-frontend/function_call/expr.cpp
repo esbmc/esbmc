@@ -3832,7 +3832,10 @@ bool function_call_expr::is_set_method_call() const
     "union",
     "intersection",
     "difference"};
-  if (!set_methods.count(function_id_.get_function()))
+  static const std::set<std::string> in_place_methods = {
+    "difference_update", "intersection_update", "symmetric_difference_update"};
+  const bool in_place = in_place_methods.count(function_id_.get_function());
+  if (!in_place && !set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3849,7 +3852,10 @@ bool function_call_expr::is_set_method_call() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->is_set;
+  // A frozenset has no method that changes it, so the call raises.
+  return sym != nullptr && sym->is_set &&
+         !(in_place &&
+           python_set(converter_, call_).is_declared_frozenset(func_value));
 }
 
 exprt function_call_expr::handle_set_method() const
@@ -3889,8 +3895,8 @@ exprt function_call_expr::handle_set_method() const
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (type_handler::is_list_type(iterable.type()))
       {
-        exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
+        exprt other = set_helper.iterable_argument(args[0]);
         return set_helper.build_set_relation_call(
           iterable, other, call_, method_name);
       }
@@ -3927,7 +3933,7 @@ exprt function_call_expr::handle_set_method() const
     exprt result;
     for (const auto &arg : args)
     {
-      exprt other = converter_.get_expr(arg);
+      exprt other = set_helper.iterable_argument(arg);
       result =
         set_helper.build_set_method_call(*cur, other, call_, method_name);
       const symbolt *next =
@@ -3941,7 +3947,7 @@ exprt function_call_expr::handle_set_method() const
 
   // issubset / issuperset / isdisjoint / update / symmetric_difference take
   // another set/iterable.
-  exprt other = converter_.get_expr(args[0]);
+  exprt other = set_helper.iterable_argument(args[0]);
   return set_helper.build_set_method_call(
     *set_symbol, other, call_, method_name);
 }
