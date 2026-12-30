@@ -5043,3 +5043,7 @@ No challenge is solved. A submission needs contracts in `alloc`, run by the ESBM
 
 Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
 keeps the Dragon functions of Ch28 from a verdict.
+
+### Native frontend: pointers in an enum assigned to an array element (esbmc#14317)
+
+Status: in progress (this PR, `vrs/fix-14317-value-set-element-member`).
