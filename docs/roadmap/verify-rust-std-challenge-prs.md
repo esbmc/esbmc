@@ -4969,5 +4969,39 @@ Next: the writes of a callee through a reference to a slice element (`mem::swap`
 
 ### Challenge 12 (`NonZero`): `from_mut` and `from_mut_unchecked` (PR vrs/nonzero-from-mut)
 
-Status: in progress (this PR). First in the ranking of rejected crates in esbmc#13828's entry: `nonzero_from_mut`, 24 crates of
-`scripts/vrs/ch12_harnesses.py`.
+Status: done in this PR (`vrs/nonzero-from-mut`, esbmc#14219). First in the ranking of rejected crates in the entry of esbmc#13828:
+`nonzero_from_mut`, 24 crates of `scripts/vrs/ch12_harnesses.py`.
+
+`from_mut` casts `&mut T` to `&mut Option<NonZero<T>>` and calls `as_mut`. The Ch12 entry above kept the feature out because reading
+through that cast was a false alarm. The niche layout of esbmc#13028 removed the cause, so the PR only admits the feature and the
+`unsafe` call of `from_mut_unchecked`, whose body in core asserts that the value is not zero.
+
+Measured 2026-12-30 on ESBMC 9.0.2, master `d72042ef6` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generator gains 36 crates:
+a zero passed to `from_mut_unchecked`, and a write through the reference with a `_fail` twin, for the twelve integer types. CBMC's
+verdict is that of Kani 0.69.0 (CBMC 6.11.0) on a mechanical copy of each crate. Plain `esbmc main.rs`, 60 s, 4 jobs:
+
+| Result (60 `from_mut*` crates) | Master, both solvers | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| CBMC's verdict (36 SUCCESSFUL, 24 FAILED) | 0 | 60 (100%), at most 0.9 s | 60 (100%), at most 0.2 s |
+| another verdict | 0 | 0 | 0 |
+| rejected by rustc | 60 (100%; run under Bitwuzla, before a solver is used) | 0 | 0 |
+
+The 12 `from_mut_<T>` crates have the body of the challenge's `nonzero_check_from_mut` harnesses, over every input of the type. The
+`from_mut_unchecked` ones assume the contract's precondition instead of using `proof_for_contract`.
+
+All 581 crates, plain, 10 s, 4 jobs, so the limit hides some verdicts of the Ch12 entry above:
+
+| Result (581 crates) | Bitwuzla | Z3 |
+|---|---|---|
+| expected verdict | 543 (93.5%) | 523 (90.0%) |
+| wrong verdict | 0 | 0 |
+| rejected | 0 | 0 |
+| no verdict | 38 (6.5%): `*_pow` 24, multiplications 11, `isqrt` 3 | 58 (10.0%): `*_pow` 24, multiplications 21, `count_ones` 8, `isqrt` 4, `checked_next_power_of_two` 1 |
+
+**What is proved.** `from_mut` and `from_mut_unchecked` of core itself, for the twelve types and every input; no loop, so no bound.
+**What is not:** the `*_pow` crates have an exponent loop without a bound that plain BMC finds. The challenge is resolved upstream, so
+these crates are evidence about the frontend, not a submission.
+
+Next: `Box`, `Rc` and `Arc` of `MaybeUninit` (Ch29, Ch26, Ch27, 16 crates), or `assume_init_ref` and `assume_init_mut` of slices
+(esbmc#14129), which all 12 functions of the open Ch28 need but no crate measures yet.
