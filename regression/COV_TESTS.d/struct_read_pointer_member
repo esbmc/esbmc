@@ -1,0 +1,4 @@
+regression/esbmc/struct_read_pointer_member
+regression/esbmc/struct_read_pointer_member_fail
+regression/python/list_tuple_nested_list
+regression/python/list_tuple_nested_list_fail
