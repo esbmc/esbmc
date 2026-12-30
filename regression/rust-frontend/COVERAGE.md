@@ -8147,6 +8147,7 @@ No irep2 extension and no shared code. The FFI's `alloc_zeroed` loses its loop i
 - GOTO (`alloc_zeroed_symbolic_length_pass`), after the call of `malloc(_3)`: `FUNCTION_CALL: memset((void *)_0, 0, _3)`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3645/3645, Z3 4.13.3 3625/3625; 20 are pinned to Bitwuzla. The
   seven ran again under both after their bound was lowered. Unit tests: 1026/1026. Built with LLVM 18.1.3.
+  With master `3b049310c` merged: Bitwuzla 3669/3669, and 497/497 of the fixtures on allocations, initialisation and loop invariants under Z3.
 - Native oracle: 6 of the 7 agree. `alloc_zeroed_symbolic_length_bounds_fail` reads out of bounds without a panic. The `flt2dec_exp_str_*` allocate more
   than the machine has. Miri (nightly-2026-05-01, `-Zmiri-recursive-validation`) reports these two `_fail` ones and accepts the `_pass` one on 4 inputs.
 - Kani 0.69.0: 8/9 agree, the read out of bounds with another message. It accepts `flt2dec_exp_str_fail`, as it cannot check initialisation of a

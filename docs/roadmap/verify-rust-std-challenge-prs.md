@@ -5146,6 +5146,8 @@ The generators, without a stub or an assumption on the digits. `format_shortest`
 \* with `--incremental-bmc`, 120 s, or 900 s where stated. No crate has a wrong verdict. CBMC was not run on these crates. Miri accepts the 30 `_const`
 crates and reports the 4 twins of them.
 
+With master `3b049310c` merged, the 20 crates of the first table (both solvers) and `grisu_exact_opt_f32` and `_f64` (Bitwuzla) have the same verdicts.
+
 **What is proved.** For the copy: the six functions of `flt2dec/mod.rs`, given a generator that keeps its contract, have no panic and no undefined
 behaviour that ESBMC checks, for every `f32` and `f64`, every argument, and digits and scratch buffers of any length. `grisu::format_exact_opt`,
 with its own digit loops and arithmetic, has none for every finite `f32` and `f64` and a buffer of 5 bytes (Bitwuzla only).
