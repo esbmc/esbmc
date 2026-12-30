@@ -424,7 +424,8 @@ public:
    *  read out of it, so a symbolic member write no longer drops the sibling
    *  members with it (#7597).
    *  @return The propagatable rebuild, or nil when nothing was pinned or the
-   *          rebuild is still refused.
+   *          rebuild is still refused. A merge whose arms agree everywhere
+   *          needs no pin and gives their value.
    */
   expr2tc pin_symbolic_updates(const expr2tc &rhs, const expr2tc &l2_lhs) const;
 

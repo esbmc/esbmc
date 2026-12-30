@@ -601,6 +601,23 @@ bool clang_cpp_convertert::get_struct_union_class_fields(
   return false;
 }
 
+/// Whether \p decl is a field or a virtual method, which are added before the
+/// other members, or the implicit class node that refers to the class itself.
+static bool is_added_already(const clang::Decl &decl)
+{
+  switch (decl.getKind())
+  {
+  case clang::Decl::Field:
+    return true;
+  case clang::Decl::CXXRecord:
+    return decl.isImplicit();
+  case clang::Decl::CXXMethod:
+    return llvm::cast<clang::CXXMethodDecl>(decl).isVirtual();
+  default:
+    return false;
+  }
+}
+
 bool clang_cpp_convertert::get_struct_union_class_methods_decls(
   const clang::RecordDecl &recordd,
   typet &type)
@@ -626,26 +643,15 @@ bool clang_cpp_convertert::get_struct_union_class_methods_decls(
     assert(type.is_struct());
     if (get_struct_class_virtual_methods(*cxxrd, to_struct_type(type)))
       return true;
+    if (is_complete_class(to_struct_type(type)))
+      return false;
   }
 
   // Iterate over the declarations stored in this context
   for (const auto &decl : cxxrd->decls())
   {
-    // Fields were already added
-    if (decl->getKind() == clang::Decl::Field)
+    if (is_added_already(*decl))
       continue;
-
-    // ignore self-referring implicit class node
-    if (decl->getKind() == clang::Decl::CXXRecord && decl->isImplicit())
-      continue;
-
-    // virtual methods were already added
-    if (decl->getKind() == clang::Decl::CXXMethod)
-    {
-      const auto md = llvm::dyn_cast<clang::CXXMethodDecl>(decl);
-      if (md->isVirtual())
-        continue;
-    }
 
     struct_typet::componentt comp;
 
