@@ -4458,21 +4458,25 @@ static void narrow_by_condition(
   bool &have_hi,
   relationst relations);
 
-/// The `?:`, or the cast of a boolean, that \p cond is, negates, or, as C does,
-/// compares with zero; null if there is none. \p holds is whether \p cond asks
-/// for it to be true.
-static const expr2tc *tested_value(const expr2tc &cond, bool &holds)
+/// The `?:`, or the cast of a boolean, that \p cond is, negates, or compares
+/// with a constant; null if there is none. \p cond asks for it to differ from
+/// \p k if \p differs, and to equal it otherwise. Being true is `!= 0`.
+static const expr2tc *
+tested_value(const expr2tc &cond, BigInt &k, bool &differs)
 {
   const expr2tc *tested = &cond;
-  holds = !is_not2t(cond) && !is_equality2t(cond);
+  k = 0;
+  differs = !is_not2t(cond) && !is_equality2t(cond);
   if (is_not2t(cond))
     tested = &to_not2t(cond).value;
   else if (is_equality2t(cond) || is_notequal2t(cond))
   {
-    const expr2tc &k = *cond->get_sub_expr(1);
-    if (!is_constant_int2t(k) || !to_constant_int2t(k).value.is_zero())
+    const bool k_left = is_constant_int2t(*cond->get_sub_expr(0));
+    const expr2tc &constant = *cond->get_sub_expr(k_left ? 0 : 1);
+    if (!is_constant_int2t(constant))
       return nullptr;
-    tested = cond->get_sub_expr(0);
+    k = to_constant_int2t(constant).value;
+    tested = cond->get_sub_expr(k_left ? 1 : 0);
   }
   const bool cast =
     is_typecast2t(*tested) && is_bool_type(to_typecast2t(*tested).from);
@@ -4501,8 +4505,9 @@ static void skip_excluded(
 /// Whether narrow_by_condition would read a `?:` in \p cond.
 static bool reads_choice(const expr2tc &cond)
 {
-  bool holds;
-  if (const expr2tc *tested = tested_value(cond, holds))
+  BigInt k;
+  bool differs;
+  if (const expr2tc *tested = tested_value(cond, k, differs))
     return is_if2t(*tested) || reads_choice(to_typecast2t(*tested).from);
   if (is_not2t(cond))
     return reads_choice(to_not2t(cond).value);
@@ -4511,14 +4516,29 @@ static bool reads_choice(const expr2tc &cond)
           reads_choice(*cond->get_sub_expr(1)));
 }
 
+/// The conjuncts of \p cond in which reads_choice finds no `?:`; nil if none.
+static expr2tc without_choices(const expr2tc &cond)
+{
+  if (is_nil_expr(cond))
+    return cond;
+  if (!is_and2t(cond))
+    return reads_choice(cond) ? expr2tc() : cond;
+  const expr2tc a = without_choices(to_and2t(cond).side_1);
+  const expr2tc b = without_choices(to_and2t(cond).side_2);
+  if (is_nil_expr(a) || is_nil_expr(b))
+    return is_nil_expr(a) ? b : a;
+  return and2tc(a, b);
+}
+
 /// narrow_by_condition for one \p arm of a disjunction or a `?:`, and for
-/// \p given, the test that selects it, nil for a disjunction. A relation in it
-/// may use what the arm and the test say of the other side. Only a conjunction
-/// says more than the relation, and assuming the rest of a long disjunction in
-/// each of its arms would make the scans quadratic. A test that holds a `?:` is
-/// not used: both arms read their test, so nested ones would take 2^depth.
+/// \p test, which selects it, nil for a disjunction. A relation in it may use
+/// what the arm and the test say of the other side. Only a conjunction says
+/// more than the relation, and assuming the rest of a long disjunction in each
+/// of its arms would make the scans quadratic. A conjunct of the test that
+/// holds a `?:` is not used: both arms read their test, so nested ones would
+/// take 2^depth.
 static void narrow_by_arm(
-  const expr2tc &given,
+  const expr2tc &test,
   const expr2tc &arm,
   const expr2tc &e,
   BigInt &lo,
@@ -4529,7 +4549,8 @@ static void narrow_by_arm(
 {
   std::optional<simplify_assumptions> selected, holds;
   std::set<BigInt> excluded;
-  if (!is_nil_expr(given) && !reads_choice(given))
+  const expr2tc given = without_choices(test);
+  if (!is_nil_expr(given))
   {
     collect_excluded(given, e, excluded);
     if (relations != relationst::none)
@@ -4585,25 +4606,33 @@ static void narrow_by_either(
     raise_lower(std::min(alo, blo), lo, have_lo);
 }
 
-/// The condition that \p value, an arm of a `?:`, is true, or that it is false
-/// unless \p holds. An integer is true when it is not zero.
-static expr2tc arm_condition(const expr2tc &value, bool holds)
+/// The condition that \p value, an arm of a `?:`, differs from \p k, or that it
+/// equals \p k unless \p differs. \p k is zero for a boolean.
+static expr2tc
+arm_condition(const expr2tc &value, const BigInt &k, bool differs)
 {
+  // from_integer gives a true signed 1-bit value as -1.
+  const expr2tc other =
+    k.is_zero() ? gen_zero(value->type) : from_integer(k, value->type);
   if (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from))
-    return arm_condition(to_typecast2t(value).from, holds);
+  {
+    if (!k.is_zero() && other != from_integer(1, value->type))
+      return constant_bool2tc(differs);
+    return arm_condition(
+      to_typecast2t(value).from, 0, k.is_zero() ? differs : !differs);
+  }
   if (is_constant_int2t(value))
-    return constant_bool2tc(!to_constant_int2t(value).value.is_zero() == holds);
+    return constant_bool2tc((value != other) == differs);
   if (is_bool_type(value))
   {
-    if (holds)
+    if (differs)
       return value;
     // One level only, see narrow_by_condition; narrow_by_arm assumes an `&&`.
     const expr2tc negated = not2tc(value);
     const expr2tc pushed = negated->do_simplify();
     return pushed ? pushed : negated;
   }
-  const expr2tc zero = gen_zero(value->type);
-  return holds ? notequal2tc(value, zero) : equality2tc(value, zero);
+  return differs ? notequal2tc(value, other) : equality2tc(value, other);
 }
 
 /// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
@@ -4618,17 +4647,24 @@ static void narrow_by_condition(
   bool &have_hi,
   relationst relations)
 {
-  bool holds;
-  const expr2tc *tested = tested_value(cond, holds);
+  BigInt compared;
+  bool differs;
+  const expr2tc *tested = tested_value(cond, compared, differs);
   if (tested && is_typecast2t(*tested))
     narrow_by_condition(
-      arm_condition(*tested, holds), e, lo, hi, have_lo, have_hi, relations);
+      arm_condition(*tested, compared, differs),
+      e,
+      lo,
+      hi,
+      have_lo,
+      have_hi,
+      relations);
   else if (tested)
     narrow_by_either(
       to_if2t(*tested).cond,
-      arm_condition(to_if2t(*tested).true_value, holds),
+      arm_condition(to_if2t(*tested).true_value, compared, differs),
       not2tc(to_if2t(*tested).cond),
-      arm_condition(to_if2t(*tested).false_value, holds),
+      arm_condition(to_if2t(*tested).false_value, compared, differs),
       e,
       lo,
       hi,
@@ -4806,10 +4842,11 @@ static void collect_excluded(
     collect_excluded(to_and2t(cond).side_1, e, excluded);
     collect_excluded(to_and2t(cond).side_2, e, excluded);
   }
-  bool holds;
-  const expr2tc *tested = tested_value(cond, holds);
+  BigInt compared;
+  bool differs;
+  const expr2tc *tested = tested_value(cond, compared, differs);
   if (tested && is_typecast2t(*tested))
-    collect_excluded(arm_condition(*tested, holds), e, excluded);
+    collect_excluded(arm_condition(*tested, compared, differs), e, excluded);
   else if (is_not2t(cond))
   {
     // One level only, see narrow_by_condition.
