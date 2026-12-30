@@ -76,6 +76,7 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
   forall_goto_functions (it, goto_functions)
     initialize(it->second);
   build_pointer_call(goto_functions);
+  pointer_call_reached = false;
   find_call_cycles(goto_functions);
   taken.emplace();
   forall_goto_functions (f_it, goto_functions)
@@ -624,6 +625,7 @@ bool ai_baset::do_function_call_rec(
      affect global state. However, I do not think its a good idea to optimize
      for a hacky behavior. Let's first fix the AI. */
   tmp_state->make_entry();
+  pointer_call_reached = true;
   return merge(*tmp_state, l_call, l_return);
 }
 
@@ -637,10 +639,8 @@ void ai_baset::sequential_fixedpoint(
   if (f_it != goto_functions.function_map.end())
     fixedpoint(f_it->second.body, goto_functions, ns);
 
-  // A call inside a call cycle may have read the exit state of its callee
-  // before it settled, and visit() only repeats the calls of one body. Repeat
-  // every reached edge until no state changes.
-  bool changed = !call_cycle.empty();
+  bool targets_entered = false;
+  bool changed;
   const auto repeat = [&](const goto_programt &body) {
     forall_goto_program_instructions (l, body)
       if (!get_state(l).is_bottom())
@@ -649,11 +649,36 @@ void ai_baset::sequential_fixedpoint(
         changed |= visit(l, successors, body, goto_functions, ns);
       }
   };
-  while (changed)
+  do
   {
     changed = false;
-    forall_goto_functions (it, goto_functions)
-      repeat(it->second.body);
-    repeat(pointer_call.body);
-  }
+    // Any function whose address is taken may be the callee, in any state.
+    // Enter them only now: during the fixedpoint of another function, a target
+    // that calls it would read its unfinished exit state.
+    if (pointer_call_reached && !targets_entered)
+    {
+      targets_entered = true;
+      for (const irep_idt &id : *taken)
+      {
+        const auto target = goto_functions.function_map.find(id);
+        if (
+          target == goto_functions.function_map.end() ||
+          !target->second.body_available)
+          continue;
+        entry_state(target->second.body);
+        fixedpoint(target->second.body, goto_functions, ns);
+      }
+    }
+
+    // A call inside a call cycle may have read the exit state of its callee
+    // before it settled, and visit() only repeats the calls of one body. Repeat
+    // every reached edge until no state changes, which may be what reaches the
+    // first call through a pointer.
+    if (!call_cycle.empty())
+    {
+      forall_goto_functions (it, goto_functions)
+        repeat(it->second.body);
+      repeat(pointer_call.body);
+    }
+  } while (changed || pointer_call_reached != targets_entered);
 }

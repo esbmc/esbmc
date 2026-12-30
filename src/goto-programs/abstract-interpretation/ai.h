@@ -94,7 +94,8 @@ public:
   bool continue_past_failed_assertions = false;
 
   /// Lets a call through a function pointer enter every function whose address
-  /// is taken, instead of only losing the state where the call returns. A
+  /// is taken from the state of the call. Otherwise the call loses the state
+  /// where it returns, and those functions are entered from an unknown one. A
   /// target without a body is assumed to have no effect, so a client must rule
   /// out those that symex models.
   bool enter_pointer_calls = false;
@@ -168,6 +169,7 @@ protected:
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash>
     private_locals;
   std::optional<std::unordered_set<irep_idt, irep_id_hash>> taken;
+  bool pointer_call_reached = false;
 
   // overload to add a factory
   virtual void initialize(const goto_programt &);
