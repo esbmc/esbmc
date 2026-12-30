@@ -1,0 +1,4 @@
+regression/python/irep2_ir_big_int_is
+regression/python/irep2_ir_big_int_is_fail
+regression/python/irep2_setdefault_str_variable
+regression/python/irep2_setdefault_str_variable_fail

@@ -531,18 +531,16 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   if (!item_type_id)
     return std::nullopt;
   const typet &list_type = type_handler_.get_list_type();
-  const exprt list_id = from_integer(
+  const expr2tc list_id2 = from_integer(
     std::hash<std::string>{}(type_handler_.type_to_string(list_type)),
-    size_type());
+    size_type2());
   // A value pushed with no type of its own, such as a `void *` one, carries
   // the id of every pointer that is not a str or a list.
-  const exprt untyped_id =
-    from_integer(std::hash<std::string>{}(""), size_type());
+  const expr2tc untyped2 =
+    from_integer(std::hash<std::string>{}(""), size_type2());
   const expr2tc type_id2 = symbol_expr2tc(*item_type_id);
   if (converter_.can_emit_runtime_guard())
   {
-    expr2tc untyped2;
-    migrate_expr(untyped_id, untyped2);
     const exprt typed = migrate_expr_back(notequal2tc(type_id2, untyped2));
     code_assertt refusal(typed);
     refusal.location() = converter_.get_location_from_decl(call_);
@@ -553,8 +551,7 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
   const exprt list = typecast_exprt(obj, list_type);
   const exprt is_tuple =
     python_list(converter_, call_).build_is_tuple_call(list);
-  expr2tc list_id2, list2, tuple2;
-  migrate_expr(list_id, list_id2);
+  expr2tc list2, tuple2;
   migrate_expr(list, list2);
   migrate_expr(is_tuple, tuple2);
   return migrate_expr_back(and2tc(
@@ -2766,16 +2763,12 @@ exprt function_call_expr::handle_complex() const
               // V.3: build the per-part conditional selects in IREP2 (both
               // branches are double constants, so the if2t types agree).
               const type2tc dbl2 = double_type2();
-              expr2tc cond2, tr2, fr2, ti2, fi2;
+              expr2tc cond2;
               migrate_expr(cond, cond2);
-              migrate_expr(
-                from_double(true_complex->first, double_type()), tr2);
-              migrate_expr(
-                from_double(false_complex->first, double_type()), fr2);
-              migrate_expr(
-                from_double(true_complex->second, double_type()), ti2);
-              migrate_expr(
-                from_double(false_complex->second, double_type()), fi2);
+              const expr2tc tr2 = from_double(true_complex->first, dbl2);
+              const expr2tc fr2 = from_double(false_complex->first, dbl2);
+              const expr2tc ti2 = from_double(true_complex->second, dbl2);
+              const expr2tc fi2 = from_double(false_complex->second, dbl2);
               exprt real_part = migrate_expr_back(if2tc(dbl2, cond2, tr2, fr2));
               exprt imag_part = migrate_expr_back(if2tc(dbl2, cond2, ti2, fi2));
               return make_complex(real_part, imag_part);

@@ -1,0 +1,3 @@
+regression/esbmc/github_13745_fprintf
+regression/esbmc/github_13745_fprintf_fail
+regression/esbmc/github_8564

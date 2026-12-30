@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--data-races-check --std c++17
+^  [RW]/W data race on 
+^VERIFICATION FAILED$

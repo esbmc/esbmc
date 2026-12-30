@@ -4052,10 +4052,10 @@ exprt python_converter::checked_erased_int(
 
   // Symex answers from what the value points to, and refuses, as #8315 does,
   // when it cannot tell.
-  expr2tc value2, int2;
+  expr2tc value2;
   migrate_expr(operand, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("int", 0)), int2);
-  code_assertt check(migrate_expr_back(isinstance2tc(value2, int2)));
+  code_assertt check(
+    migrate_expr_back(isinstance2tc(value2, gen_zero(long_long_int_type2()))));
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
@@ -4099,9 +4099,10 @@ void python_converter::guard_untyped_str_concat(
   const exprt &other = lhs_untyped ? rhs : lhs;
   if (!value.is_symbol() || get_python_type_category(other.type()) != "string")
     return;
-  expr2tc value2, str2;
+  expr2tc value2;
   migrate_expr(value, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const expr2tc str2 =
+    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
   emit_guarded_raise(
     migrate_expr_back(not2tc(isinstance2tc(value2, str2))),
     "TypeError",
@@ -4210,6 +4211,12 @@ void python_converter::coerce_erased_arith_operands(
     rhs = refused_erased_float(rhs, lhs.type(), element);
 }
 
+static bool is_value_int_array(const typet &type)
+{
+  return type.is_array() &&
+         type_utils::scalar_kind(type.subtype()) == long_long_int_type2();
+}
+
 /// Content equality for value arrays of long_long_int. bytes are modelled as
 /// arrays of long_long_int and are value sequences, so `==`/`!=` compare
 /// element-by-element like CPython, not by identity. Two such array operands
@@ -4230,10 +4237,6 @@ static expr2tc value_int_array_equality(const exprt &lhs, const exprt &rhs)
   // cannot build a huge equality chain; such lengths do not arise for real
   // byte literals and fall through to the existing path.
   constexpr long long kMaxUnrolledEqElems = 4096;
-  auto is_value_int_array = [](const typet &t) {
-    return t.is_array() &&
-           type_utils::scalar_kind(t.subtype()) == long_long_int_type2();
-  };
   if (!is_value_int_array(lhs.type()) || !is_value_int_array(rhs.type()))
     return expr2tc();
   const exprt &ls = to_array_type(lhs.type()).size();
@@ -4259,6 +4262,25 @@ static expr2tc value_int_array_equality(const exprt &lhs, const exprt &rhs)
     acc = i == 0 ? eq : and2tc(acc, eq);
   }
   return acc;
+}
+
+/// The `==` or `!=` of two value arrays by content; nil for another operator or
+/// operands that value_int_array_equality does not compare.
+static exprt compare_value_int_arrays(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  if (op != "Eq" && op != "NotEq")
+    return nil_exprt();
+
+  const expr2tc eq = value_int_array_equality(lhs, rhs);
+  if (is_nil_expr(eq))
+    return nil_exprt();
+  if (is_true(eq) || is_false(eq))
+    return migrate_expr_back(
+      is_true(eq) == (op == "Eq") ? gen_true_expr() : gen_false_expr());
+  return migrate_expr_back(op == "Eq" ? eq : not2tc(eq));
 }
 
 exprt python_converter::get_binary_operator_expr(
@@ -4332,17 +4354,21 @@ exprt python_converter::get_binary_operator_expr(
   if (const auto result = cross_type_result(op, lhs, rhs, left, right, element))
     return *result;
 
-  if (op == "Eq" || op == "NotEq")
+  // The comparison reads each element, so a call that returns an array is made
+  // first (#13867), unless the call itself may be skipped.
+  if (
+    (op == "Eq" || op == "NotEq") && is_value_int_array(lhs.type()) &&
+    is_value_int_array(rhs.type()) && can_emit_runtime_guard() &&
+    conditional_expr_depth_ == 0)
   {
-    const expr2tc eq = value_int_array_equality(lhs, rhs);
-    if (!is_nil_expr(eq))
-    {
-      if (is_true(eq) || is_false(eq))
-        return migrate_expr_back(
-          is_true(eq) == (op == "Eq") ? gen_true_expr() : gen_false_expr());
-      return migrate_expr_back(op == "Eq" ? eq : not2tc(eq));
-    }
+    const locationt location = get_location_from_decl(element);
+    lhs = store_call_result(lhs, location, "cmp_lhs");
+    rhs = store_call_result(rhs, location, "cmp_rhs");
   }
+  if (
+    const exprt compared = compare_value_int_arrays(op, lhs, rhs);
+    compared.is_not_nil())
+    return compared;
 
   // Handle set operations (difference, intersection, union, symmetric diff)
   if (
@@ -4835,8 +4861,7 @@ exprt python_converter::refuse_rounded_int_power(
     element,
     "int_pow",
     [this, largest](const expr2tc &value, const locationt &loc) {
-      expr2tc limit;
-      migrate_expr(from_double(largest, double_type()), limit);
+      const expr2tc limit = from_double(largest, double_type2());
       const exprt exact =
         migrate_expr_back(lessthanequal2tc(abs2tc(value->type, value), limit));
       code_assertt check(exact);
