@@ -20,7 +20,6 @@
 class reachability_treet;
 
 /**
-/**
  *  Thread-aware symex state explored by reachability_treet.
  *
  *  Holds the global SSA renaming state (level 2) and value set, plus a

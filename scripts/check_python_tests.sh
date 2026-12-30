@@ -227,6 +227,8 @@ ignored_dirs=(
   # Under CPython the score's sign depends on the BLAS kernel's summation
   # order, so the _fail half fails only on some libraries and CPUs.
   "sklearn_logistic_order_fail"
+  # CPython runs it to the end; ESBMC refuses the arithmetic on a lost type.
+  "irep2_erased_int_operand_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
