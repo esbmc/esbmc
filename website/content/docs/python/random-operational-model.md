@@ -17,6 +17,8 @@ x: int = random.randint(1, 10)
 assert x >= 1 and x <= 10  # always holds
 ```
 
+Raises `ValueError` if `b < a` ([#13821](https://github.com/esbmc/esbmc/pull/13821)).
+
 ### `random.random()`
 
 Returns a nondeterministic `float` in the half-open interval `[0.0, 1.0)`.

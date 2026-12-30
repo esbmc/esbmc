@@ -149,7 +149,9 @@ then produce ambiguity errors at parse time.
 - Virtual bases are initialised only in the most-derived constructor
 - Destructor chains for members and bases, including virtual base destructors
 - Destructors run on return paths, for discarded results, and for temporaries
-  destroyed mid-expression
+  destroyed mid-expression. A by-value parameter is destroyed by the called
+  function, so one that moves a `std::unique_ptr` out of its parameter verifies
+  ([#14083](https://github.com/esbmc/esbmc/pull/14083))
 - Objects with static storage duration are destroyed after `main` returns or
   `exit` is called, once the `atexit` handlers have run: constructed
   function-local statics first, then globals in reverse definition order. A
@@ -240,6 +242,9 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
   `new (pool) T` and `new (pool) T[n]` call a program-defined placement
   `operator new(size_t, Pool &)` with their arguments, rather than building the
   object in fresh memory
+- Direct calls of `operator new`, `operator new[]` and `operator delete`,
+  including the `std::nothrow` forms, allocate and free memory
+  ([#14044](https://github.com/esbmc/esbmc/pull/14044))
 - Detection of dangling pointers, double `delete` and mismatched operators
 - Placement `new`, including the form without an initialiser; the address is
   evaluated once, before the initialiser, so `new (std::addressof(buf)) T(...)`
@@ -308,16 +313,16 @@ by regression tests under `regression/esbmc-cpp*`.
 | Header | Notes |
 | --- | --- |
 | `<vector>` | Including `data()`, `emplace_back`, `shrink_to_fit`, `cbegin`/`cend`; the destructor frees its buffer. Elements are constructed into the raw buffer, so a vector of a non-trivial element type works. `reserve()` grows the buffer in place, which keeps `size()` and `capacity()` decidable, so a `push_back` after it costs the same at any `--unwind`. `back()` returns `reference`, as [sequence.reqmts] requires, so `v.back() = x` is a write through the container |
-| `<list>`, `<forward_list>` | Const `front`/`back`/`rbegin`/`rend`, `cbegin`/`cend`; `emplace`, `emplace_back`, `emplace_front`; `reverse_iterator::base()`; the iterator carries its `iterator_traits` typedefs. Both may hold an incomplete element type, so a node that points back at its own container compiles. `list`'s iterator lives at namespace scope, as libc++ spells it, so [basic.lookup.argdep] associates the element type and a user-declared `operator<` over a `list<T>::iterator` is found |
+| `<list>`, `<forward_list>` | `forward_list` has `sort`, `merge`, `splice_after`, `unique`, `remove` and the rest of its members; `merge` and `splice_after` copy the elements, so iterators to them stay with the old list ([#14020](https://github.com/esbmc/esbmc/pull/14020)). Const `front`/`back`/`rbegin`/`rend`, `cbegin`/`cend`; `emplace`, `emplace_back`, `emplace_front`; `reverse_iterator::base()`; the iterator carries its `iterator_traits` typedefs. Both may hold an incomplete element type, so a node that points back at its own container compiles. `list`'s iterator lives at namespace scope, as libc++ spells it, so [basic.lookup.argdep] associates the element type and a user-declared `operator<` over a `list<T>::iterator` is found |
 | `<deque>` | Const iteration; lexicographic `<`/`<=`/`>`/`>=` with const-qualified comparators; `back()` returns `reference`, so `d.back() = x` is a write through the container, and `const_iterator` converts from `iterator` |
 | `<map>` | Const `at`, `emplace`, `try_emplace`, `insert_or_assign`, C++20 `contains`; const `find`/`count`/`lower_bound`/`upper_bound`/`equal_range`. Const iterators compare by position rather than by a cached pair, so two iterators into equal-keyed entries stay distinct. `mapped_type` may be incomplete |
 | `<set>` | Const-correct const iterators, `emplace`, C++20 `contains` |
 | `<unordered_map>`, `<unordered_set>` | All four containers take an `initializer_list`, so `std::unordered_set<int> s{5}` holds one element. `<unordered_map>` provides `std::unordered_multimap` and `<unordered_set>` `std::unordered_multiset`. Per [unord.multimap] the multimap's `insert` never rejects an equivalent key, `erase(k)` removes every match and returns how many, and there is no `operator[]`/`at` |
 | `<array>` | `iterator` / `const_iterator` typedefs; usable in C++11 |
-| `<queue>`, `<stack>`, `<bitset>` | Includes `std::priority_queue` |
+| `<queue>`, `<stack>`, `<bitset>` | Includes `std::priority_queue` of any element type ([#14017](https://github.com/esbmc/esbmc/pull/14017)); `bitset` has `to_string` and `to_ullong` ([#13962](https://github.com/esbmc/esbmc/pull/13962)) |
 | `<flat_map>`, `<flat_set>` | C++23. Keys are held sorted in a vector; `<flat_map>` keeps keys and mapped values in two containers sorted in step, so its iterator dereferences to a pair of references as [flat.map.overview] specifies. `flat_set::operator==` compares elements rather than comparator equivalence ([tab:container.req]) |
 | `<iterator>` | `std::reverse_iterator` has [reverse.iter]'s semantics over a stored base iterator, rather than members that were declared and never defined; `iterator_traits` and the iterator tags; `advance`, `distance`, `next`, `prev` — stepped one element at a time for an iterator that is not random-access, instead of requiring `+=`; the range accessors including the reverse forms `rbegin` / `rend` / `crbegin` / `crend` and the free `size` / `empty` / `data` |
-| `<valarray>` | |
+| `<valarray>` | The operators, the math functions, `resize`, iteration, and reads and writes through `slice`, `gslice`, mask and index subsets ([#13976](https://github.com/esbmc/esbmc/pull/13976), [#13977](https://github.com/esbmc/esbmc/pull/13977), [#13978](https://github.com/esbmc/esbmc/pull/13978)) |
 
 `std::multimap` and `std::multiset` track `std::map` and `std::set`, including
 `contains` and `cbegin`/`cend`. The `unordered_*` containers have `rehash` and
@@ -339,20 +344,37 @@ report a violation otherwise:
 `deque::front` and `back` on an empty deque, and `string_view::front`, `back`
 and `operator[]` out of range, fail their own claims.
 
-These checks are not complete. For the ordered associative containers, `deque`
-and `basic_string`, the check compares the iterator's position with the
-container's current size. It catches `*end()` and an iterator left past the
-end by `erase` or `clear`, but not an erased iterator whose position is still
-in range: after `s.insert(1); s.insert(2); auto it = s.find(1); s.erase(1);`,
-`*it` is not reported. `list` and `forward_list` do report a dereference of an
-erased element. `vector` iterators get only the bounds check on the heap
+Incrementing an invalid iterator of an `unordered_*` container is reported too
+([#13848](https://github.com/esbmc/esbmc/pull/13848)).
+
+These checks are not complete. For `map` and `multimap`, the check compares the
+iterator's position with the current size. It catches `*end()` and an iterator
+left past the end by `erase` or `clear`, but not an erased iterator whose
+position is still in range. `set`, `multiset`, `deque` and `basic_string` also
+record what their last edit erased, so after
+`s.insert(1); s.insert(2); auto it = s.find(1); s.erase(1);`, `*it` is reported;
+in `set` and `multiset`, a later edit can hide it
+([#13678](https://github.com/esbmc/esbmc/pull/13678)). `list` and
+`forward_list` report a dereference of an erased element. `vector` iterators get only the bounds check on the heap
 buffer, so `*v.end()` is reported as an out-of-bounds access, and an iterator
 kept across `clear()` is not reported.
 
-`list`, `set`, `multiset`, `map` and `multimap` gained the
-[container.requirements] relational operators, comparing lexicographically over
-any element type as `vector` and `deque` already did, so `{2} < {1, 3}` is
-false. `forward_list` still has none.
+The sequence containers and `set`, `multiset`, `map` and `multimap` have the
+[container.requirements] relational operators, which compare lexicographically
+over any element type, so `{2} < {1, 3}` is false.
+
+The containers accept `insert({1, 2, 3})`, `map` and `set` accept a range from
+any container, and `erase` returns the next iterator
+([#14119](https://github.com/esbmc/esbmc/pull/14119),
+[#14121](https://github.com/esbmc/esbmc/pull/14121),
+[#14118](https://github.com/esbmc/esbmc/pull/14118),
+[#14006](https://github.com/esbmc/esbmc/pull/14006)). A write through a
+`map` iterator, such as `m.find(k)->second = 7`, reaches the map
+([#13968](https://github.com/esbmc/esbmc/pull/13968)). Moving a
+`vector` takes over its storage and leaves the source empty
+([#13999](https://github.com/esbmc/esbmc/pull/13999)). C++20 `std::erase`
+and `std::erase_if` are modelled
+([#14040](https://github.com/esbmc/esbmc/pull/14040)).
 
 The containers take their `Allocator` template parameter — the ordered and
 unordered ones, and `list` and `deque` alongside `vector` and `basic_string` —
@@ -368,10 +390,10 @@ constructor is constrained so it does not hijack `vector<int>(3, 0)`.
 
 | Header | Notes |
 | --- | --- |
-| `<string>` | `(const char*, size_t)` range and fill constructors; length-aware `operator<`/`operator>`/`operator<=`/`operator>=` including free overloads against `const char*`; `const` `substr(pos, n)`; C++20 `starts_with`/`ends_with`; the `u16string` and `u32string` typedefs; `at` throws `std::out_of_range`; `clear`, `find_last_not_of`; the full `sto*` family (`stoi`, `stol`, `stoll`, `stoul`, `stoull`, `stof`, `stod`, `stold`). The iterators carry their `iterator_traits` typedefs, `compare` takes its argument by const reference, and `operator+` accepts a `const CharT*`. `size`, `resize`, `max_size` and `rfind` agree with the standard, and the constructor and comparison loops run to a concrete trip count so they converge under a bound. [string.access] pairs `charT&` with `const charT&` for `at`, `front` and `back`, and C++17's non-const `data()` returns `charT*`, so writing through any of them parses |
+| `<string>` | `(const char*, size_t)` range and fill constructors; length-aware `operator<`/`operator>`/`operator<=`/`operator>=` including free overloads against `const char*`; `const` `substr(pos, n)`; C++20 `starts_with`/`ends_with`; the `u16string` and `u32string` typedefs; `at` throws `std::out_of_range`; `clear`, `find_last_not_of`; the full `sto*` family (`stoi`, `stol`, `stoll`, `stoul`, `stoull`, `stof`, `stod`, `stold`), which throws `std::invalid_argument` and `std::out_of_range` ([#14037](https://github.com/esbmc/esbmc/pull/14037)). The members accept a `string_view` ([#14039](https://github.com/esbmc/esbmc/pull/14039)), `contains` is modelled ([#14041](https://github.com/esbmc/esbmc/pull/14041)), and so is the `s` literal ([#14054](https://github.com/esbmc/esbmc/pull/14054)). The iterators carry their `iterator_traits` typedefs, `compare` takes its argument by const reference, and `operator+` accepts a `const CharT*`. `size`, `resize`, `max_size` and `rfind` agree with the standard, and the constructor and comparison loops run to a concrete trip count so they converge under a bound. [string.access] pairs `charT&` with `const charT&` for `at`, `front` and `back`, and C++17's non-const `data()` returns `charT*`, so writing through any of them parses |
 | `<string_view>` | An instantiation of `basic_string_view`, so `wstring_view` and friends name the same template. Search members, `string` → `string_view` conversion, `hash<string_view>` |
 | `<iostream>`, `<istream>`, `<ostream>`, `<ios>`, `<iosfwd>` | Standard stream objects, `ios::widen`/`narrow`, `ios::exceptions`, `ios::copyfmt`, the `std::ws` manipulator (`is >> std::ws`), and [ios.overview]'s member types so `std::ios::pos_type` names something. `<iosfwd>` declares the `basic_*` stream aliases and `basic_string` where [iosfwd.syn] puts them, so a translation unit including only `<iosfwd>` can name `std::basic_istream<char>`. `<iostream>` reaches `<exception>`, `<cstdlib>`, `<cctype>`, `<new>` and the two-value `std::min`/`std::max`, as libstdc++ and libc++ do |
-| `<sstream>`, `<fstream>`, `<streambuf>`, `<iomanip>` | `ostringstream` accumulates into the buffer its `str()` reports; the string streams are templated on their character type and `streambuf` is an instantiation of `basic_streambuf`; `operator<<` is modelled for the built-in types; `<iomanip>` has `std::put_time`. `basic_streambuf` holds real get and put areas, so [streambuf.get.area]'s postconditions hold after `setg` and a derived buffer's `underflow`/`overflow` arithmetic runs over its own area rather than over nondeterministic pointers. `<fstream>` and `<istream>` declare the class templates [fstream.syn] and [istream.syn] specify, not only the `char` instantiations |
+| `<sstream>`, `<fstream>`, `<streambuf>`, `<iomanip>` | An extraction or a read can fail or reach the end of the input, so test the stream before using the value ([#13974](https://github.com/esbmc/esbmc/pull/13974)). Text read from any stream is arbitrary, even from a string stream: after `std::istringstream in("42"); in >> x;`, `x == 42` cannot be proved. Numbers are written as `printf` would with the flags set ([#14036](https://github.com/esbmc/esbmc/pull/14036)). `ostringstream` accumulates into the buffer its `str()` reports; the string streams are templated on their character type and `streambuf` is an instantiation of `basic_streambuf`; `operator<<` is modelled for the built-in types; `<iomanip>` has `std::put_time`. `basic_streambuf` holds real get and put areas, so [streambuf.get.area]'s postconditions hold after `setg` and a derived buffer's `underflow`/`overflow` arithmetic runs over its own area rather than over nondeterministic pointers. `<fstream>` and `<istream>` declare the class templates [fstream.syn] and [istream.syn] specify, not only the `char` instantiations |
 | `<syncstream>` | C++23. The wrapper API only: `basic_syncbuf` and `basic_osyncstream` transfer no characters, since `basic_streambuf`'s `sputc`/`sputn`/`pubsync` are declared and not defined |
 | `<locale>` | |
 
@@ -390,13 +412,13 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 | --- | --- |
 | `<type_traits>` | Classification traits and the `_t` / `_v` forms, including `is_trivial`, `is_standard_layout`, `is_aggregate`, `is_assignable` and the copy/move/destructible variants, `remove_cvref`, `aligned_storage`, `invoke_result`, and the logical traits `conjunction` / `disjunction` / `negation`. Also `is_object`, `is_scalar`, `is_compound`, `is_fundamental`, `rank`, `add_cv`, `add_volatile`, `has_virtual_destructor`, `is_member_object_pointer`, `is_member_function_pointer`, `is_default_constructible`, `is_move_constructible` / `is_move_assignable`, and the `is_nothrow_*` and `is_trivially_*_constructible` families. `is_convertible` is defined by copy-initialization rather than `static_cast`, so an explicit constructor no longer makes it `true` ([meta.rel]). The `_t` aliases that were missing from [meta.trans] are there — `add_volatile_t`, `add_cv_t` and `add_rvalue_reference_t` alongside the traits themselves — and `remove_all_extents` is modelled, with `type_identity` gated on C++20 as P0887R1 specifies |
 | `<utility>` | Including `index_sequence_for`, the C++17 in-place tags `in_place_t`, `in_place_type_t` and `in_place_index_t`, and C++23 `std::unreachable` |
-| `<functional>`, `<memory>`, `<initializer_list>` | `<functional>` has the transparent operation functors (`plus<>`, `less<>`, …), `std::reference_wrapper` with `ref`/`cref` and its call operator, `std::placeholders`, and a `std::function` whose call target is templated on its signature; `<memory>` has `std::allocate_shared`, a correct default-constructed `unique_ptr`, `shared_ptr<void>` and `unique_ptr<void, D>`, the `uninitialized_copy` / `uninitialized_fill` family, and an `allocator_traits` that works with a minimal allocator — `rebind_alloc`, the nothrow copy traits, and `construct`/`destroy` templated on the pointee |
-| `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v`; `tuple_size` and `tuple_element` of a cv-qualified tuple, `pair` or `array`, so `const auto [a, b] = t` binds ([#11181](https://github.com/esbmc/esbmc/pull/11181)) |
-| `<optional>` | `emplace`, `swap`, `std::make_optional`; comparison and ordering against a bare value as well as another `optional` |
-| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies; an alternative need not be default-constructible or copy-assignable, so move-only alternatives work ([#11346](https://github.com/esbmc/esbmc/pull/11346)) |
-| `<expected>` | C++23 |
+| `<functional>`, `<memory>`, `<initializer_list>` | `<functional>` has the transparent operation functors (`plus<>`, `less<>`, …), `std::reference_wrapper` with `ref`/`cref` and its call operator, `std::placeholders`, a `std::function` whose call target is templated on its signature, and `std::bind` (not `std::bind<R>`), `mem_fn` and `not_fn` ([#14021](https://github.com/esbmc/esbmc/pull/14021)); `<memory>` has `std::allocate_shared`, a correct default-constructed `unique_ptr`, deleters, arrays and aliasing for `shared_ptr` (`enable_shared_from_this` and the pointer casts are missing) ([#14004](https://github.com/esbmc/esbmc/pull/14004)), the ownership transfer of `auto_ptr` ([#13980](https://github.com/esbmc/esbmc/pull/13980)), `shared_ptr<void>` and `unique_ptr<void, D>`, the `uninitialized_copy` / `uninitialized_fill` family, and an `allocator_traits` that works with a minimal allocator — `rebind_alloc`, the nothrow copy traits, and `construct`/`destroy` templated on the pointee |
+| `<tuple>` | `std::tuple_cat` and `std::get<T>` ([#14025](https://github.com/esbmc/esbmc/pull/14025)), `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v`; `tuple_size` and `tuple_element` of a cv-qualified tuple, `pair` or `array`, so `const auto [a, b] = t` binds ([#11181](https://github.com/esbmc/esbmc/pull/11181)) |
+| `<optional>` | `emplace`, `swap`, `std::make_optional`; comparison and ordering against a bare value as well as another `optional`; move-only and converted values; `value()` of an empty `optional` throws `std::bad_optional_access` ([#14032](https://github.com/esbmc/esbmc/pull/14032)) |
+| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies; an alternative need not be default-constructible or copy-assignable, so move-only alternatives work ([#11346](https://github.com/esbmc/esbmc/pull/11346)); a value converts to the alternative overload resolution chooses ([#14027](https://github.com/esbmc/esbmc/pull/14027)); a wrong `std::any_cast` throws `std::bad_any_cast` ([#14028](https://github.com/esbmc/esbmc/pull/14028)) |
+| `<expected>` | C++23. `value()` of an error throws `std::bad_expected_access`, and `*e` of an error is reported ([#14064](https://github.com/esbmc/esbmc/pull/14064)); assignment, comparison, `and_then`, `transform` and `or_else` ([#14065](https://github.com/esbmc/esbmc/pull/14065), [#14066](https://github.com/esbmc/esbmc/pull/14066)) |
 | `<compare>` | Includable before C++20 |
-| `<source_location>`, `<span>`, `<bit>` | C++20 |
+| `<source_location>`, `<span>`, `<bit>` | C++20. A `span` can be built from a container ([#14034](https://github.com/esbmc/esbmc/pull/14034)) |
 | `<typeinfo>`, `<exception>`, `<stdexcept>`, `<system_error>`, `<new>` | `std::errc` carries all 73 [syserr] enumerators, each equal to this target's `<errno.h>` value, including the two required aliases |
 | `<typeindex>` | `std::type_index` over the `<typeinfo>` model: equality and `before` compare the type-name pointer, so the ordering is consistent within a run and not stable across runs ([type.index]) |
 | `<charconv>` | C++17, integral overloads only. `to_chars`/`from_chars` for bases 2–36, with the insufficient-space, out-of-range and partial-parse results the standard specifies. The floating-point overloads are deliberately absent — an approximate shortest-round-trip formatter would return wrong digits silently, where an absent overload stays a compile error |
@@ -417,10 +439,10 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 
 | Header | Notes |
 | --- | --- |
-| `<algorithm>` | Including the C++11 algorithms and `move_backward`. `std::min` and `std::max` are `constexpr` from C++11 on, so they work in a `static_assert` ([#12378](https://github.com/esbmc/esbmc/pull/12378)) |
-| `<numeric>` | `iota`, `gcd`, `lcm`, `reduce` |
+| `<algorithm>` | Including the C++11 algorithms, `move_backward`, and `min`, `max` and `minmax` with a predicate or an initializer list ([#13995](https://github.com/esbmc/esbmc/pull/13995)). `random_shuffle` and `shuffle` can give any order ([#13991](https://github.com/esbmc/esbmc/pull/13991)). `std::min` and `std::max` are `constexpr` from C++11 on, so they work in a `static_assert` ([#12378](https://github.com/esbmc/esbmc/pull/12378)) |
+| `<numeric>` | `iota`, `gcd`, `lcm`, `reduce`, `transform_reduce`, `inclusive_scan`, `exclusive_scan` and C++20 `midpoint`. The `transform_*_scan` functions and the overloads with an execution policy are missing ([#13998](https://github.com/esbmc/esbmc/pull/13998)) |
 | `<cmath>` | The C99 `<cmath>` functions resolve in namespace `std`, as [cmath.syn] requires: the classifiers `std::isnan`, `std::isinf`, `std::isfinite`, `std::isnormal` and `std::signbit` are re-declared as `std::` overloads lowered to ESBMC's native FP intrinsics, and `std::ilogb`, `logb`, `scalbn`, `scalbln`, `fma`, `remquo`, `lround`, `llround`, `lrint`, `llrint`, `nexttoward` and `nan` resolve as well. `fmod`, `remainder` and `remquo` lower to the solver's exact FP remainder rather than being computed as `x - y*(int)(x/y)`, which double-rounded and overflowed the cast for a large quotient |
-| `<complex>`, `<random>` | |
+| `<complex>`, `<random>` | An engine can return any value in its range, whatever the seed. The distributions are `uniform_int`, `uniform_real`, `bernoulli` and `normal`; `uniform_int_distribution<int> d(6, 1)` is reported ([#14026](https://github.com/esbmc/esbmc/pull/14026)) |
 
 `std::min(double, double)` returns `double`. It was declared to return `int`, so
 its result was truncated: `std::min(0.5, 2.0) == 0.5` was reported as a
@@ -433,7 +455,10 @@ violation and `std::min(0.5, 2.0) == 0` verified successfully.
 Mixed-period arithmetic and comparison go through `common_type`, so
 `seconds(1) + milliseconds(500)` is `milliseconds(1500)`, and the converting
 `duration` constructor is implicit only where the conversion cannot truncate
-([time.duration.cons] p2). `duration::zero` / `min` / `max`, `time_point::min` /
+([time.duration.cons] p2). The literals (`10ms`) and the C++17 `floor`, `ceil`,
+`round` and `abs` are modelled
+([#14055](https://github.com/esbmc/esbmc/pull/14055),
+[#14056](https://github.com/esbmc/esbmc/pull/14056)). `duration::zero` / `min` / `max`, `time_point::min` /
 `max`, `treat_as_floating_point` and `duration_values` are there as well.
 `std::ratio` now lives in its own `<ratio>` header, which `<chrono>` includes;
 `<chrono>` also pulls in `<ctime>` for `system_clock::to_time_t` and
@@ -452,7 +477,14 @@ saturates is observable in verification.
 
 `<thread>`, `<mutex>`, `<shared_mutex>` and `<condition_variable>` are lowered
 onto ESBMC's pthread model, so interleaving exploration, deadlock detection and
-data-race detection apply to `std::thread` programs. `<shared_mutex>` sits on the
+data-race detection apply to `std::thread` programs. A `std::thread` can start
+any callable with arguments, and can be moved
+([#14046](https://github.com/esbmc/esbmc/pull/14046),
+[#14048](https://github.com/esbmc/esbmc/pull/14048)). `std::lock`,
+`std::scoped_lock` and `std::call_once` are modelled
+([#14047](https://github.com/esbmc/esbmc/pull/14047)). A timed wait on a
+`condition_variable` ends with either result, since ESBMC has no clock
+([#14052](https://github.com/esbmc/esbmc/pull/14052)). `<shared_mutex>` sits on the
 pthread rwlock model, giving `shared_mutex`, `shared_timed_mutex`, `shared_lock`
 and the shared/exclusive locking split. `std::this_thread` and
 `std::hash<std::thread::id>` are available. `std::promise` and `std::future` are

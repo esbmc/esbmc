@@ -3,10 +3,9 @@ title: ESBMC
 toc: false
 ---
 
-{{< callout type="important" icon="sparkles" >}} **NEW:** 515 commits landed on
-`master` between 13 and 27 October, about three in five in the Python frontend.
-Read the [development update](/news/development-update-late-october-2026).
-{{< /callout >}}
+{{< callout type="important" icon="sparkles" >}} **NEW:** see
+[What's New](/docs/whats-new) for the changes since ESBMC v9.0.1 and the
+highlights of the latest releases. {{< /callout >}}
 
 {{< cards >}}
 {{< card link="https://dblp.org/pid/42/4311" title="Publications" icon="book-open" >}}
@@ -27,9 +26,8 @@ Python, Solidity and IEC 61131-3 Ladder Diagram programs, with an experimental
 frontend for Rust. It automatically detects runtime errors (e.g., bounds
 checks, pointer safety, overflow) and violations of user-defined assertions, or
 proves their absence, without requiring pre- or postconditions. For
-multi-threaded programs, ESBMC supports lazy and schedule-recording approaches,
-encoding verification conditions into SMT formulas solved directly by an SMT
-solver.
+multi-threaded programs, ESBMC explores the thread interleavings one by one,
+encoding the verification conditions of each into an SMT formula.
 
 ## Download
 
@@ -147,9 +145,10 @@ with mainline CBMC.
 **Concurrency verification.**
 
 - ESBMC explores thread interleavings explicitly under context-bounded
-  verification, with both **lazy** and **schedule-recording** exploration
-  strategies and a partial-order reduction (POR) pass that prunes independent
-  interleavings.
+  verification, with a partial-order reduction (POR) pass that prunes
+  independent interleavings. A prototype,
+  [`--partial-order`](/docs/theory/concurrency#partial-order-encoding), encodes
+  them in one formula instead.
 - ESBMC ships models for POSIX threads, C11 atomics and a subset of
   `std::thread` / `std::atomic`, and can verify safety, deadlock and data-race
   properties.
