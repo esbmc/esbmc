@@ -2,6 +2,6 @@ CORE
 main.rs
 
 ^Violated property:$
-  file .*main\.rs line 22 function .*
+  file .*main\.rs line 34 function .*
 ^  assertion failed: s\[0\]\.value != 77
 ^VERIFICATION FAILED$

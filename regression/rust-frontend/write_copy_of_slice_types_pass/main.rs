@@ -25,6 +25,9 @@ fn main() {
     let mut bools = [const { MaybeUninit::<bool>::uninit() }; 2];
     let s = bools.write_copy_of_slice(&[x > 5, true]);
     assert!(s[0] == (x > 5) && s[1]);
+    let mut pairs = [const { MaybeUninit::<[bool; 2]>::uninit() }; 1];
+    let s = pairs.write_copy_of_slice(&[[x > 5, false]]);
+    assert!(s[0][0] == (x > 5) && !s[0][1]);
     let mut chars = [const { MaybeUninit::<char>::uninit() }; 1];
     assert!(chars.write_copy_of_slice(&['z'])[0] == 'z');
     let mut refs = [const { MaybeUninit::<&u32>::uninit() }; 1];
