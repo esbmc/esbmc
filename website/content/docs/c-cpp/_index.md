@@ -64,6 +64,19 @@ pass information to the linker.
 See [Arguments of `main`](/docs/usage#arguments-of-main) for how `argv` and
 `envp` are modelled.
 
+Functions marked `__attribute__((constructor))` run before `main`, by priority,
+and those marked `destructor` run in reverse order at exit, after the `atexit`
+handlers. The function named by `__attribute__((cleanup(f)))` runs whenever the
+variable goes out of scope
+([#13822](https://github.com/esbmc/esbmc/pull/13822)).
+
+ESBMC does not interpret inline assembly. Each output operand of a GCC-style
+`asm` statement takes a nondeterministic value. If the template is empty, a
+`"+"` operand keeps its value and an output tied to an input takes that input's
+value. Writes to memory are not modelled, and a non-empty template with a
+`"memory"` clobber prints a warning, so a proof about such memory is not
+reliable ([#13831](https://github.com/esbmc/esbmc/pull/13831)).
+
 On the library side, C11 concurrency is modelled as well as POSIX threads:
 `<threads.h>` (`thrd_*`, `mtx_*`, `cnd_*`, `tss_*`) has an operational model
 lowered onto the same pthread model, and the `__c11_atomic_*` builtins behind
@@ -96,8 +109,18 @@ the `__builtin_rotateleft*`/`rotateright*` and `__builtin_bitreverse*` families
 are computed exactly. The `__atomic_<op>_fetch`, `__sync_<op>_and_fetch`,
 `__sync_bool_compare_and_swap`, `__sync_val_compare_and_swap`,
 `__sync_lock_test_and_set`, `__sync_lock_release` and `__atomic_exchange`
-builtins update the object atomically and return the value C11 and GCC specify,
-where they previously left it unchanged.
+builtins update the object atomically and return the value C11 and GCC specify.
+A weak compare-and-exchange may fail although the values match, as C11
+7.17.7.4 allows, so it belongs in a loop
+([#13832](https://github.com/esbmc/esbmc/pull/13832)).
+
+`free`, `malloc` and `realloc` behave the same when called through a function
+pointer ([#13873](https://github.com/esbmc/esbmc/pull/13873)). The
+`__builtin___*_chk` forms that `_FORTIFY_SOURCE` puts in place of `memcpy`,
+`memmove`, `memset`, `strcpy`, `stpcpy`, `strncpy`, `strcat` and `strncat`
+assert that the destination is large enough and then act as the plain function.
+The fortified `sprintf` family is not covered
+([#14170](https://github.com/esbmc/esbmc/pull/14170)).
 
 These `<arm_neon.h>` intrinsics are modelled, with their `q` forms:
 
@@ -166,7 +189,9 @@ nondeterministic one:
 
 Several existing models were corrected: `strtol` and its siblings parse digits
 by base and set `endptr` and `errno` as C11 7.22.1.4 requires; `strtod` rounds
-correctly when the digits and decimal exponent are exact; `atan2`, `hypot`,
+correctly when the digits and decimal exponent are exact, and it reads
+hexadecimal numbers, `inf` and `nan` and sets `ERANGE` on overflow
+([#13889](https://github.com/esbmc/esbmc/pull/13889)); `atan2`, `hypot`,
 `ldexp`/`scalbn`, `nextafter` and `fesetround` follow C11 for signed zeros,
 infinities, NaNs, subnormals, overflow and unrecognised modes; and `frexpl`,
 `ldexpl` and their relatives read `long double` in the binary128 layout ESBMC
@@ -201,7 +226,26 @@ memory they touch:
   C17 7.27.3.1 layout
 - `fwrite` and `fputs` read their buffer, and `memcmp` checks that all `n`
   bytes of both objects can be read, so an over-read or a use-after-free
-  through them is reported
+  through them is reported. `write` makes the same check
+  ([#13840](https://github.com/esbmc/esbmc/pull/13840))
+- `open`, `read` and `write` may return -1 with valid arguments, and `write` may
+  write fewer bytes than asked
+  ([#13890](https://github.com/esbmc/esbmc/pull/13890)). `fputs` and `fputc` may
+  succeed or fail, and each stream has its own error indicator
+  ([#13858](https://github.com/esbmc/esbmc/pull/13858))
+- a failed file or socket call sets `errno` to any positive value, or to `EBADF`
+  for a negative descriptor, and each thread has its own `errno`
+  ([#13869](https://github.com/esbmc/esbmc/pull/13869))
+- `getopt_long` writes `*flag` and `*longindex`, and `optarg` may point inside an
+  argument such as `--out=file`. The model reads at most 64 table entries and 16
+  characters of an argument
+  ([#13856](https://github.com/esbmc/esbmc/pull/13856))
+- `strftime` stores nondeterministic text and `strptime` may stop at any position
+  ([#13862](https://github.com/esbmc/esbmc/pull/13862)); `mktime` normalises
+  every field and assumes an unknown time zone, which can make a program that
+  calls it slow to verify
+  ([#13824](https://github.com/esbmc/esbmc/pull/13824)); `strerror` returns
+  arbitrary text ([#14010](https://github.com/esbmc/esbmc/pull/14010))
 
 ESBMC interprets the `printf` family itself. The value a call returns and the
 characters `sprintf` and `snprintf` store follow C11 7.21.6.1: `%n` writes the
@@ -209,7 +253,11 @@ count so far through its pointer, a `*` width or precision reads its `int`
 argument, `%e` and `%g` of a constant `double` use a two-digit exponent and the
 `%g` style rule, `%ls` of an ASCII wide string literal prints one byte per
 character, and integer and `%s` conversions store their exact characters even
-for a nondeterministic argument (up to 64 output characters). `vsprintf` and
+for a nondeterministic argument (up to 64 output characters). `snprintf` of an
+infinity or a NaN with `%f` counts the three characters of `inf` or `nan`
+([#13891](https://github.com/esbmc/esbmc/pull/13891)). In the `scanf` family,
+the POSIX conversions `%ms`, `%m[` and `%mc` allocate the string, so the leak
+check sees it ([#13893](https://github.com/esbmc/esbmc/pull/13893)). `vsprintf` and
 `vsnprintf` format their `va_list` arguments, on targets whose `va_list` is a
 `char *` (such as macOS on Apple silicon) and with x86_64's array-of-struct
 `va_list`, when the call sits in the variadic function that started the

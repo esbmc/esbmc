@@ -1345,23 +1345,28 @@ struct is_bind_expression : false_type
 {
 };
 
-// The J-th argument of a call, counted from 1.
-template <int J>
-struct __nth_arg
+template <class...>
+struct __arg_types
 {
-  template <class A, class... Rest>
-  static auto get(A &&, Rest &&...rest)
-    -> decltype(__nth_arg<J - 1>::get(::std::forward<Rest>(rest)...))
-  {
-    return __nth_arg<J - 1>::get(::std::forward<Rest>(rest)...);
-  }
 };
 
-template <>
-struct __nth_arg<1>
+// The J-th argument of a call, counted from 1. Before holds the types of the
+// arguments already skipped. Without a J-th argument there is no get.
+template <int J, class Before, class... Args>
+struct __nth_arg
 {
-  template <class A, class... Rest>
-  static A &&get(A &&a, Rest &&...)
+};
+
+template <int J, class... Before, class A, class... Rest>
+struct __nth_arg<J, __arg_types<Before...>, A, Rest...>
+  : __nth_arg<J - 1, __arg_types<Before..., A>, Rest...>
+{
+};
+
+template <class... Before, class A, class... Rest>
+struct __nth_arg<1, __arg_types<Before...>, A, Rest...>
+{
+  static A &&get(Before &&..., A &&a, Rest &&...)
   {
     return ::std::forward<A>(a);
   }
@@ -1377,9 +1382,11 @@ struct __bound_arg
 {
   template <class... Args>
   static auto get(const T &, Args &&...args)
-    -> decltype(__nth_arg<J>::get(::std::forward<Args>(args)...))
+    -> decltype(__nth_arg<J, __arg_types<>, Args...>::get(
+      ::std::forward<Args>(args)...))
   {
-    return __nth_arg<J>::get(::std::forward<Args>(args)...);
+    return __nth_arg<J, __arg_types<>, Args...>::get(
+      ::std::forward<Args>(args)...);
   }
 };
 

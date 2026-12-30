@@ -1,0 +1,6 @@
+CORE
+main.cpp
+--std c++17
+^Violated property:$
+^  assertion copies != 0$
+^VERIFICATION FAILED$

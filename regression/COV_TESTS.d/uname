@@ -1,0 +1,2 @@
+regression/esbmc-unix/uname_strings
+regression/esbmc-unix/uname_strings_fail
