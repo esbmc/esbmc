@@ -2739,12 +2739,10 @@ exprt function_call_expr::handle_complex() const
 
             symbolt true_sym;
             true_sym.set_value(migrate_expr(sym_val.operands()[1]));
-            true_sym.set_type(migrate_type(true_sym.get_value().type()));
             auto true_text = extract_string_from_symbol(&true_sym);
 
             symbolt false_sym;
             false_sym.set_value(migrate_expr(sym_val.operands()[2]));
-            false_sym.set_type(migrate_type(false_sym.get_value().type()));
             auto false_text = extract_string_from_symbol(&false_sym);
 
             auto parse_complex_text =
