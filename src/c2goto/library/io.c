@@ -819,15 +819,16 @@ __ESBMC_HIDE:;
   return c;
 }
 
-/* POSIX.1-2017 mkstemp: replaces the six X that end NAME. */
-static _Bool __esbmc_fill_name(char *name)
+/* POSIX.1-2017 mkstemp: replaces the six X before the last SUFFIX characters of
+ * NAME. */
+static _Bool __esbmc_fill_name(char *name, int suffix)
 {
 __ESBMC_HIDE:;
   size_t len = strlen(name);
-  char *x = name + len - 6;
+  char *x = name + len - suffix - 6;
   if (
-    len < 6 || x[0] != 'X' || x[1] != 'X' || x[2] != 'X' || x[3] != 'X' ||
-    x[4] != 'X' || x[5] != 'X')
+    suffix < 0 || len < 6 || len - 6 < (size_t)suffix || x[0] != 'X' ||
+    x[1] != 'X' || x[2] != 'X' || x[3] != 'X' || x[4] != 'X' || x[5] != 'X')
   {
     __esbmc_errno = 22; // EINVAL
     return 0;
@@ -841,16 +842,43 @@ __ESBMC_HIDE:;
   return 1;
 }
 
+int mkstemps(char *name, int suffix)
+{
+__ESBMC_HIDE:;
+  return __esbmc_fill_name(name, suffix) ? open(name, 0) : -1;
+}
+
 int mkstemp(char *name)
 {
 __ESBMC_HIDE:;
-  return __esbmc_fill_name(name) ? open(name, 0) : -1;
+  return mkstemps(name, 0);
+}
+
+int mkostemp(char *name, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, 0);
+}
+
+int mkostemps(char *name, int suffix, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, suffix);
+}
+
+/* On failure, glibc returns an empty name. */
+char *mktemp(char *name)
+{
+__ESBMC_HIDE:;
+  if (!__esbmc_fill_name(name, 0) || nondet_bool())
+    name[0] = 0;
+  return name;
 }
 
 char *mkdtemp(char *name)
 {
 __ESBMC_HIDE:;
-  if (!__esbmc_fill_name(name))
+  if (!__esbmc_fill_name(name, 0))
     return NULL;
   if (nondet_bool())
   {
