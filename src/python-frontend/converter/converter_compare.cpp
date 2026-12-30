@@ -1234,9 +1234,8 @@ void python_converter::refuse_uncached_int_identity(
   const nlohmann::json &left,
   const nlohmann::json &right)
 {
-  const bool python_int =
-    lhs->type == long_long_int_type2() ||
-    lhs->type == migrate_type(type_handler::python_int_typet());
+  const bool python_int = lhs->type == long_long_int_type2() ||
+                          lhs->type == type_handler::python_int_type2();
   const bool same_name = left.value("_type", "") == "Name" &&
                          right.value("_type", "") == "Name" &&
                          left["id"] == right["id"];
@@ -1436,9 +1435,10 @@ exprt python_converter::handle_erased_type_comparison(
     if (type_handler_.is_tagged_scalar_type(value.type()))
       return dynamic_type_handler_.build_isinstance_check(
         value, type_name, false);
-    expr2tc value2, type2;
+    expr2tc value2;
     migrate_expr(value, value2);
-    migrate_expr(gen_zero(type_handler_.get_typet(type_name, 0)), type2);
+    const expr2tc type2 =
+      gen_zero(migrate_type(type_handler_.get_typet(type_name, 0)));
     return migrate_expr_back(isinstance2tc(value2, type2));
   };
   exprt result = isinstance_of(name);
