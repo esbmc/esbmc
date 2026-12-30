@@ -2061,7 +2061,8 @@ exprt python_list::build_pop_list_call(
   }
 
   // Extract and dereference PyObject value
-  return extract_pyobject_value(pop_call, elem_type);
+  return extract_pyobject_value(
+    check_mixed_element(build_symbol(list), pop_call, elem_type), elem_type);
 }
 
 static const symbolt &
