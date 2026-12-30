@@ -7796,7 +7796,9 @@ change and no shared code: the driver takes one more intrinsic from its fallback
 - GOTO (`carrying_add_fail`): `_11=rust::std::intrinsics::disjoint_bitor::<bool>(c1, c2)`, which calls `<bool as DisjointBitOr>`'s body:
   `ASSIGN _4=self && other`, `ASSIGN _3=!_4`, `ASSERT _3` (`assumption of intrinsics::assume violated`), `ASSUME _3`,
   `ASSIGN _0=self || other`.
-- Rust fixtures: the 7 new ones pass under Bitwuzla and Z3; the full run is in progress.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3407/3407, Z3 4.8.12 3387/3387; 20 are pinned to
+  Bitwuzla. Unit tests: all pass but `a merge both arms agree on needs no pinning`, which tests symex code this PR does not change. Built with
+  LLVM 18.1.3.
 - The driver writes the same MIR as master `d72042ef6`, or the same rejection, for the 3400 other fixtures.
 - Native oracle: 7/7 agree. Kani 0.69.0: 7/7 agree.
 - Mutation (both solvers): master's driver rejects all 7; with the first carry alone for the result 5 fail, with the second alone 4.
