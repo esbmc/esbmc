@@ -2489,7 +2489,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         // call statement.
         obj_expr = store_call_result(
           obj_expr, get_location_from_decl(element), "dict_view_of");
-        typet list_type = type_handler_.get_list_type();
+        const type2tc list_type = type_handler_.get_list_type2();
         // V.3: IREP2 member access (exact round-trip of member_exprt);
         // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
         // source precondition holds.
@@ -2503,13 +2503,13 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
           // return the keys member as a placeholder — same size as the dict,
           // so size/emptiness comparisons (e.g. list(d.items()) == []) work.
           // Full (key, value) tuple semantics are not modelled.
-          exprt items_view = migrate_expr_back(
-            member2tc(migrate_type(list_type), dict2, "keys"));
+          exprt items_view =
+            migrate_expr_back(member2tc(list_type, dict2, "keys"));
           items_view.set(PYTHON_ITEMS_VIEW_ATTR, true);
           return items_view;
         }
-        exprt view = migrate_expr_back(
-          member2tc(migrate_type(list_type), dict2, method_name));
+        exprt view =
+          migrate_expr_back(member2tc(list_type, dict2, method_name));
         if (method_name == "keys")
           view.set(PYTHON_KEYS_VIEW_ATTR, true);
         return view;
