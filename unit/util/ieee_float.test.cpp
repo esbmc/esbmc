@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 #include <util/arith/ieee_float.h>
@@ -273,4 +274,76 @@ TEST_CASE("ieee float packs NaN as a quiet NaN", "[core][util][ieee_floatt]")
   ieee_floatt round_trip(single);
   round_trip.unpack(BigInt(0x7fc00000));
   REQUIRE(round_trip.is_NaN());
+}
+
+TEST_CASE(
+  "ieee float keeps an infinity across formats",
+  "[core][util][ieee_floatt]")
+{
+  // #13881: arithmetic leaves the finite operand's fraction behind the flag.
+  const auto mode = GENERATE(
+    ieee_floatt::ROUND_TO_EVEN,
+    ieee_floatt::ROUND_TO_AWAY,
+    ieee_floatt::ROUND_TO_ZERO,
+    ieee_floatt::ROUND_TO_PLUS_INF,
+    ieee_floatt::ROUND_TO_MINUS_INF);
+  const double x = GENERATE(1e300, -1e300);
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto single = ieee_float_spect::single_precision();
+  CAPTURE(mode, x);
+
+  ieee_floatt value, operand;
+  value.from_double(x);
+
+  SECTION("division by zero")
+  {
+    operand.from_double(0.0);
+    value /= operand;
+  }
+
+  SECTION("multiplication by infinity")
+  {
+    operand.from_double(inf);
+    value *= operand;
+  }
+
+  SECTION("addition of an infinity")
+  {
+    operand.from_double(std::copysign(inf, x));
+    value += operand;
+  }
+
+  SECTION("subtraction of an infinity")
+  {
+    operand.from_double(-std::copysign(inf, x));
+    value -= operand;
+  }
+
+  SECTION("overflow under round-to-nearest")
+  {
+    operand.from_double(1e300);
+    value.rounding_mode = ieee_floatt::ROUND_TO_EVEN;
+    value *= operand;
+  }
+
+  REQUIRE(value.is_infinity());
+  value.rounding_mode = mode;
+  value.change_spec(single);
+
+  REQUIRE(value.is_infinity());
+  REQUIRE(value.get_sign() == (x < 0));
+  REQUIRE(value.spec == single);
+}
+
+TEST_CASE(
+  "ieee float narrowing saturates a finite overflow",
+  "[core][util][ieee_floatt]")
+{
+  ieee_floatt value;
+  value.from_double(1e300);
+  value.rounding_mode = ieee_floatt::ROUND_TO_ZERO;
+  value.change_spec(ieee_float_spect::single_precision());
+
+  REQUIRE(value.is_finite());
+  REQUIRE(value.to_float() == std::numeric_limits<float>::max());
 }

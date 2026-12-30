@@ -1234,9 +1234,8 @@ void python_converter::refuse_uncached_int_identity(
   const nlohmann::json &left,
   const nlohmann::json &right)
 {
-  const bool python_int =
-    lhs->type == long_long_int_type2() ||
-    lhs->type == migrate_type(type_handler::python_int_typet());
+  const bool python_int = lhs->type == long_long_int_type2() ||
+                          lhs->type == type_handler::python_int_type2();
   const bool same_name = left.value("_type", "") == "Name" &&
                          right.value("_type", "") == "Name" &&
                          left["id"] == right["id"];
