@@ -483,6 +483,10 @@ public:
             insert(*it);
         }
     }
+
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
+    }
     
     // Insert or assign
     std::pair<iterator, bool> insert_or_assign(const Key& key, const Value& value) {
@@ -869,6 +873,10 @@ public:
         for (InputIterator it = first; it != last; ++it) {
             insert(*it);
         }
+    }
+
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
     }
 
     template<typename... Args>

@@ -191,6 +191,7 @@ enum Op {
     VecRaw = 116,
     SameAddress = 117,
     LoopInvariant = 118,
+    InitialisedSlice = 119,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -790,7 +791,10 @@ impl<'tcx> Types<'tcx> {
                 ..Default::default()
             };
             for f in &variant.fields {
-                payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
+                let env = ty::TypingEnv::fully_monomorphized();
+                let field = ty::Unnormalized::new(f.ty(tcx, args));
+                let field = tcx.try_normalize_erasing_regions(env, field).ok()?;
+                payload.fields.push(self.entry(tcx, field)?);
                 payload.field_names.push(f.name.to_string());
             }
             // One of several payloads that overlap in Rust but not here.
@@ -1999,7 +2003,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_retain_guard_drop(tcx, def)
         || box_error_from_text(tcx, def)
         || str_searcher_new(tcx, def)
-        || utf16_model(tcx, def).is_some()
+        || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
@@ -2031,6 +2035,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || slice_sort_item(tcx, def)
                         || slice_join_item(tcx, def)
                         || str_builder_item(tcx, def)
+                        || cow_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -2074,15 +2079,29 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::moving_hashed_collections::",
         "::tables::",
         "::utf16::",
+        "::cow::",
         "::locks::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a method of `String` that decodes UTF-16
-// and for which rustc exports no MIR.
-fn utf16_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+// The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
+// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, or its
+// conversion to a `String`.
+fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
+    match path.as_str() {
+        "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
+            return runtime_item(tcx, &["cow", "add_text"]);
+        }
+        "<std::borrow::Cow<'a, str> as std::ops::AddAssign>::add_assign" => {
+            return runtime_item(tcx, &["cow", "add_cow"]);
+        }
+        "<std::string::String as std::convert::From<std::borrow::Cow<'a, str>>>::from" => {
+            return runtime_item(tcx, &["cow", "into_string"]);
+        }
+        _ => {}
+    }
     let name = path.strip_prefix("std::string::String::")?;
     if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
@@ -2330,8 +2349,12 @@ fn model_instance<'tcx>(
         "eq" | "ne" => equal,
         _ => None,
     };
-    if implements(tcx, key, &[equal, hash, observed])
-        || generic("V").is_some_and(|v| observed.is_some() && implements(tcx, v, &[observed]))
+    // `Cow` calls the `ToOwned` impl when cloned, and otherwise the `Borrow` impl of
+    // its owned type, which is the crate's only if the former is.
+    let to_owned = tcx.get_diagnostic_item(rustc_span::Symbol::intern("ToOwned"));
+    let observes = |v| observed.is_some() && implements(tcx, v, &[observed, to_owned]);
+    if implements(tcx, key, &[equal, hash, observed, to_owned])
+        || generic("V").is_some_and(observes)
         || !generic("Q").is_none_or(|q| borrows(key, q) == Some(true))
         || !generic("S").is_none_or(|s| models_hasher(tcx, s, &[key, generic("Q").unwrap_or(key)]))
     {
@@ -2359,10 +2382,14 @@ fn model_instance<'tcx>(
 }
 // An intrinsic whose fallback body in core is plain Rust over the integer
 // types, which a backend may replace: `carrying_mul_add` (the body behind
-// `widening_mul` and `carrying_mul`).
+// `widening_mul` and `carrying_mul`) and `disjoint_bitor` (behind
+// `carrying_add` and `borrowing_sub`).
 fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
-        && tcx.item_name(def).as_str() == "carrying_mul_add"
+        && matches!(
+            tcx.item_name(def).as_str(),
+            "carrying_mul_add" | "disjoint_bitor"
+        )
         && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
 }
 // `core::hint::select_unpredictable`, whose body drops the unselected value
@@ -2439,7 +2466,7 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
-        ty::InstanceKind::Item(id) if let Some(model) = utf16_model(tcx, id) => {
+        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
             tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
         }
         _ => tcx.instance_mir(def).clone(),
@@ -2798,8 +2825,9 @@ fn string_retain_guard_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     );
     body.finish()
 }
-// The body alloc gives `From<&str>` and `From<String>` for `Box<dyn Error>`: the first converts
-// `String::from(text)`, the second unsizes the `Box<dyn Error + Send + Sync>` made from the string.
+// The body alloc gives `From<&str>`, `From<Cow<str>>` and `From<String>` for `Box<dyn Error>`: the
+// first two convert `String::from(text)`, the last unsizes the `Box<dyn Error + Send + Sync>` made
+// from the string.
 fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     let mut body = BodyBuilder::new(tcx, def);
     let from = tcx.trait_item_of(def).unwrap();
@@ -2809,7 +2837,7 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     let error = body.sig.output();
     let parameter = Place::from(rustc_middle::mir::Local::from_usize(1));
     let result = Place::from(RETURN_PLACE);
-    if text.is_ref() {
+    if text != string {
         let owned = body.local(string);
         body.call(from, [string.into(), text.into()], vec![parameter], owned);
         body.call(from, [error.into(), string.into()], vec![owned], result);
@@ -3039,6 +3067,22 @@ fn str_builder_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::slice::<impl [u8]>::to_ascii_lowercase"
         )
 }
+fn is_cow(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if tcx.is_diagnostic_item(rustc_span::sym::Cow, def.did()))
+}
+// A method of `Cow`, or of an impl for or with one (`From<Cow<str>> for String`).
+fn cow_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            let owner = tcx.type_of(i).instantiate_identity().skip_normalization();
+            is_cow(tcx, owner)
+                || tcx.impl_opt_trait_ref(i).is_some_and(|of| {
+                    let of = of.instantiate_identity().skip_normalization();
+                    of.args.types().any(|t| is_cow(tcx, t))
+                })
+        })
+}
 // An item of core's `slice::sort`, the sorts themselves.
 fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -3163,7 +3207,7 @@ fn box_error_from_text(tcx: TyCtxt<'_>, def: DefId) -> bool {
     box_error_from(tcx, def) && !tcx.is_mir_available(def) && {
         let sig = tcx.fn_sig(def).instantiate_identity().skip_normalization();
         let text = sig.skip_binder().inputs()[0].peel_refs();
-        text.is_str() || is_string(tcx, text)
+        text.is_str() || is_string(tcx, text) || is_cow(tcx, text)
     }
 }
 // `Deref::deref` and `DerefMut::deref_mut` of a box, which `Pin<Box<T>>`
@@ -3451,6 +3495,7 @@ fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
 }
 // The `assume_init` methods of a `MaybeUninit`: core's bodies read or borrow the
 // value through a pointer, which is checked for initialised and valid contents.
+// Those of a slice of them are asserted to be initialised where they are called.
 fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
     matches!(
         tcx.item_name(id).as_str(),
@@ -3462,6 +3507,19 @@ fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
     ) && tcx
         .impl_of_assoc(id)
         .is_some_and(|i| maybe_uninit(tcx, tcx.type_of(i).skip_binder()))
+}
+// Those methods of `[MaybeUninit<T>]`. No element of a `T` without values can be
+// initialised.
+fn assume_init_slice<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<'tcx>) -> bool {
+    tcx.impl_of_assoc(id).is_some_and(|i| {
+        matches!(tcx.type_of(i).skip_binder().kind(),
+            ty::Slice(element) if maybe_uninit(tcx, *element))
+    }) && matches!(
+        tcx.item_name(id).as_str(),
+        "assume_init_ref" | "assume_init_mut" | "assume_init_drop"
+    ) && !tcx
+        .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(args.type_at(0)))
+        .is_ok_and(|layout| layout.is_uninhabited())
 }
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
 // second, `Some(true)` from the second to the first (`array::IntoIter`).
@@ -4172,7 +4230,9 @@ fn formats_silently<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool 
         }
         match t.kind() {
             _ if seen.len() > COMPONENT_LEVELS => return false,
+            // The owned type of a `Cow` is not one of its arguments.
             ty::Ref(..) => left.extend(components(tcx, t)),
+            ty::Adt(..) if is_cow(tcx, t) => left.extend(components(tcx, t)),
             ty::Adt(def, args) if library_format(tcx, format, def.did()) => {
                 let generics = tcx.generics_of(def.did());
                 let shown = args.iter().enumerate().filter(|(i, _)| {
@@ -5357,16 +5417,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can write one through a pointer. A type that is not laid out
-    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
+    // `unsafe` code can write one through a pointer to the value or, whatever
+    // the layout of the value's type, to a field of it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        let t = p.ty(self.body, self.tcx).ty;
-        let checked = if p.is_indirect() {
-            rust_layout(self.tcx, t, 0)
-        } else {
-            self.borrowed[p.local.as_usize()]
-        };
-        if checked {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+            let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -6177,6 +6232,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let name = self.tcx.opt_item_name(self.body.source.def_id());
         self.entry.is_none()
             || name.is_some_and(|n| matches!(n.as_str(), "eq" | "ptr_eq" | "addr_eq"))
+    }
+    // `Cell::swap` compares references to two live cells: into different objects
+    // they differ, unless the cells are zero-sized and the swap does nothing.
+    fn cell_swap(&self) -> bool {
+        let def = self.body.source.def_id();
+        !def.is_local() && self.tcx.def_path_str(def) == "std::cell::Cell::<T>::swap"
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
@@ -7808,7 +7869,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // `!=` in the crate, that their addresses differ in any
                 // layout.
                 let pointer = pair.0.ty(&self.body.local_decls, self.tcx);
-                if pointer.is_raw_ptr() {
+                if pointer.is_raw_ptr() && *op == BinOp::Eq && self.cell_swap() {
+                    s.op = Op::SameAddress;
+                } else if pointer.is_raw_ptr() {
                     let usize = self.tcx.types.usize;
                     let variant = match op {
                         BinOp::Eq | BinOp::Ne if btree_node_pointer(self.tcx, pointer) => 3,
@@ -9249,6 +9312,7 @@ fn lower<'tcx>(
                     && !rc_raw_method(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
                     && !assume_init_method(tcx, id)
+                    && !assume_init_slice(tcx, id, fn_args)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -9456,6 +9520,29 @@ fn lower<'tcx>(
                     tcx.layout_of(env.as_query_input(fn_args.type_at(0)))
                         .or_else(|_| ctx.fail(term.source_info.span, "layout"))
                 };
+                // `assume_init_ref` and its siblings on a slice in the crate's
+                // `unsafe` code: core's bodies only cast the pointer, so a caller
+                // that reads no element would break their contract unnoticed. A `T` of
+                // size zero has no byte to initialise.
+                if let [slice] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && assume_init_slice(tcx, id, fn_args)
+                        && !element_layout(fn_args)?.is_zst()
+                    {
+                        let lhs = ctx.operand(&slice.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::InitialisedSlice,
+                            line,
+                            lhs,
+                            ..Default::default()
+                        });
+                    }
+                }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
                 // then the value), which alloc's body does not check.
@@ -9914,7 +10001,7 @@ fn lower<'tcx>(
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
                         let read = destination.ty(&body.local_decls, tcx).ty;
-                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                        if rest.is_empty() {
                             ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
@@ -10329,6 +10416,15 @@ fn lower<'tcx>(
                                     .ty(&body.local_decls, tcx)
                                     .builtin_deref(true)
                                     .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                                // A typed copy, unlike that of `ptr::swap`: both values
+                                // must be valid.
+                                for pointer in [x, y] {
+                                    let (local, mut projection) =
+                                        ctx.operand_place(&pointer.node)?;
+                                    projection.push(Projection::Deref);
+                                    let value = ctx.slot(local, projection);
+                                    ctx.push_validity(value, pointee, false)?;
+                                }
                                 let scratch = ctx
                                     .temp(pointee, 0)
                                     .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;

@@ -1,0 +1,6 @@
+regression/python/counter_set_loop
+regression/python/counter_set_loop_fail
+regression/python/counter_named_set_loop
+regression/python/counter_named_set_loop_fail
+regression/python/counter_str_set_loop
+regression/python/counter_str_set_loop_fail
