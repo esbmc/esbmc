@@ -679,13 +679,13 @@ impl<'tcx> Types<'tcx> {
             ty::Adt(..) if is_type_id(tcx, t) => {
                 (Type::Struct, vec![("data".to_string(), type_id_data(tcx))])
             }
-            ty::Adt(def, args) if def.is_union() => {
+            ty::Adt(def, args) if def.is_union() && !lazy_data(tcx, t) => {
                 (Type::Union, union_fields(tcx, t, *def, args)?)
             }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
             ty::Adt(def, _) if def.is_struct() && unsupported_packed(tcx, t, *def) => return None,
-            ty::Adt(def, args) if def.is_struct() => {
+            ty::Adt(def, args) if def.is_struct() || lazy_data(tcx, t) => {
                 let fields: Vec<(String, Ty<'tcx>)> = def
                     .non_enum_variant()
                     .fields
@@ -894,7 +894,7 @@ fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::RawPtr(pointee, _) => pointee.is_trait() || dyn_tail(tcx, *pointee).is_some(),
         ty::Array(element, _) => restricted(tcx, *element, depth + 1),
         ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
-        ty::Adt(..) if maybe_uninit(tcx, t) => false,
+        ty::Adt(..) if maybe_uninit(tcx, t) || lazy_data(tcx, t) => false,
         ty::Adt(def, args) if def.is_struct() && depth < 32 => def
             .all_fields()
             .any(|f| restricted(tcx, f.ty(tcx, args), depth + 1)),
@@ -931,6 +931,9 @@ fn field_validity<'tcx>(
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
     }
+    if lazy_data(tcx, t) {
+        return vec![Validity::new(ValidityKind::Any, 0, 0); 2];
+    }
     if matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeDangling)) {
         return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
@@ -959,7 +962,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
         ty::Never | ty::Coroutine(..) => false,
-        ty::Adt(..) if has_model(tcx, t) => false,
+        ty::Adt(..) if has_model(tcx, t) || lazy_data(tcx, t) => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => ts.iter().all(inner),
@@ -2054,6 +2057,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || str_searcher_new(tcx, def)
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
+        || once_model(tcx, def).is_some()
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -2131,6 +2135,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::cow::",
         "::counted::",
         "::locks::",
+        "::once::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -2520,6 +2525,9 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
+        ty::InstanceKind::Item(id) if let Some(model) = once_model(tcx, id) => {
+            once_body(tcx, id, model)
+        }
         ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
             tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
         }
@@ -3551,6 +3559,18 @@ fn zero_valid<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         _ => false,
     }
 }
+// The field `f` of the union below.
+const LAZY_FUNCTION: rustc_abi::FieldIdx = rustc_abi::FieldIdx::from_u32(1);
+// The union in a `LazyLock`: its value, or the function that computes it. std
+// reads only the field it wrote last, so it is represented by a struct of both.
+fn lazy_data(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if def.is_union() && is_std_item(tcx, def.did(), "std::sync::lazy_lock::Data"))
+}
+// The crate may have a module `std` of its own, whose items have the same paths.
+fn is_std_item(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
+    tcx.crate_name(def.krate).as_str() == "std" && tcx.def_path_str(def) == path
+}
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
 }
@@ -3696,8 +3716,8 @@ fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 )
             }))
 }
-// An item of std's `Mutex` or `RwLock`: the lock, its poison flag and the futex word, or a
-// method of a trait impl for `Mutex` or `MutexGuard`.
+// An item of std's `Mutex`, `RwLock`, `Once`, `OnceLock` or `LazyLock`: the lock, its
+// poison flag and the futex word, or a method of a trait impl for one of their types.
 fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let in_mutex = |def: DefId| {
         let path = tcx.def_path_str(def);
@@ -3706,6 +3726,10 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             || path.starts_with("std::sys::sync::rwlock::")
             || path.starts_with("std::sync::Mutex")
             || path.starts_with("std::sync::RwLock")
+            || path.starts_with("std::sys::sync::once::futex::")
+            || path.starts_with("std::sync::Once")
+            || path.starts_with("std::sync::LazyLock")
+            || path.starts_with("std::sync::lazy_lock::")
     };
     in_mutex(def)
         || tcx.impl_of_assoc(def).is_some_and(|i| {
@@ -3714,6 +3738,40 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 ty::Adt(adt, _) if in_mutex(adt.did())
             )
         })
+}
+// The model of a function of Linux's `Once` for which rustc exports no MIR, and the
+// path from the function's `self` to the futex word.
+fn once_model(tcx: TyCtxt<'_>, def: DefId) -> Option<(DefId, &'static [&'static str])> {
+    if !cfg!(target_os = "linux") || tcx.crate_name(def.krate).as_str() != "std" {
+        return None;
+    }
+    let (model, path): (_, &[_]) = match tcx.def_path_str(def).as_str() {
+        "std::sys::sync::once::futex::Once::call" => ("call", &["state_and_queued"]),
+        "std::sync::Once::wait" | "std::sync::Once::wait_force" => {
+            ("wait", &["inner", "state_and_queued"])
+        }
+        _ => return None,
+    };
+    Some((runtime_item(tcx, &["once", model])?, path))
+}
+// Calls the model on the futex word of the `Once`, and on the closure that `call` runs.
+fn once_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, (model, path): (DefId, &[&str])) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let [this, closure] = [1, 3].map(rustc_middle::mir::Local::from_usize);
+    let once = (
+        tcx.mk_place_deref(this.into()),
+        body.sig.inputs()[0].peel_refs(),
+    );
+    let (word, t) = path.iter().fold(once, |(place, t), name| {
+        let (field, t) = field_named(tcx, t, name);
+        (place.project_deeper(&[field], tcx), t)
+    });
+    let mut args = vec![body.borrow(t, Mutability::Not, word)];
+    if body.sig.inputs().len() == 3 {
+        args.push(closure.into());
+    }
+    body.call(model, [], args, RETURN_PLACE.into());
+    body.finish()
 }
 // macOS's `pthread_mutex_t`, whose destructor frees nothing.
 fn is_pthread_mutex<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -5944,6 +6002,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if maybe_uninit(self.tcx, t) {
             return self.maybe_uninit_constant(value, t);
         }
+        // `LazyLock::new` is the only `const fn` that makes one.
+        if lazy_data(self.tcx, t) {
+            let ty::Adt(def, args) = t.kind() else {
+                return None;
+            };
+            let field = &def.non_enum_variant().fields[LAZY_FUNCTION];
+            let f = self.materialize(value, field.ty(self.tcx, args))?;
+            let temp = self.temp(t, 0)?;
+            self.push_unwritten(temp, vec![Projection::Field(0)]);
+            self.pending.borrow_mut().push(Statement {
+                dst: self.slot(temp, vec![Projection::Field(LAZY_FUNCTION.as_u32())]),
+                lhs: f,
+                ..Default::default()
+            });
+            return Some(self.slot(temp, vec![]));
+        }
         // Its bytes do not say which field was written.
         if t.is_union() {
             return None;
@@ -5958,6 +6032,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .collect::<Option<Vec<_>>>()?;
         let temp = self.build_aggregate(t, operands.into())?;
         self.pending.borrow_mut().last_mut()?.variant = parts.variant.map_or(0, |v| v.as_usize());
+        // `OnceLock::new` is the only `const fn` that makes one.
+        if t.ty_adt_def()
+            .is_some_and(|def| is_std_item(self.tcx, def.did(), "std::sync::OnceLock"))
+        {
+            let (PlaceElem::Field(value, _), _) = field_named(self.tcx, t, "value") else {
+                return None;
+            };
+            let value = Projection::Field(value.as_u32());
+            self.push_unwritten(temp.value as usize, vec![value, Projection::Field(0)]);
+        }
         Some(temp)
     }
     // A `TypeId` constant: each pointer it holds has the offset that is half
@@ -5986,6 +6070,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let halves = [half(offset)?, half(offset + size)?];
         let data = self.build_aggregate(type_id_data(self.tcx), halves.into())?;
         self.build_aggregate(t, [data].into())
+    }
+    // The value of a `OnceLock` or `LazyLock` before std writes it, which only `unsafe`
+    // code of the crate could read. Zeros keep a lock that is a constant one, so that
+    // symex folds its state.
+    fn push_unwritten(&self, local: usize, projection: Vec<Projection>) {
+        if !self.crate_unsafe {
+            self.pending.borrow_mut().push(Statement {
+                op: Op::Zero,
+                dst: self.slot(local, projection),
+                ..Default::default()
+            });
+        }
     }
     // `MaybeUninit::uninit()` holds no initialised byte. Another constant may
     // hold bytes that are no value of `T` or lie in its padding, which reading
@@ -6057,11 +6153,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
             }
-            let object = self
-                .tcx
-                .type_of(def_id)
-                .instantiate_identity()
-                .skip_normalization();
+            // Without `'static`, as in the bodies that use it.
+            let object = self.tcx.erase_and_anonymize_regions(
+                self.tcx
+                    .type_of(def_id)
+                    .instantiate_identity()
+                    .skip_normalization(),
+            );
             if self.tcx.is_foreign_item(def_id) {
                 self.initialise_extern_static(def_id, object);
                 continue;
@@ -8131,6 +8229,30 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
                 s.dst = self.coroutine_state(dst)?;
                 s.lhs = FfiOperand::bits(Type::U32, 0);
+            }
+            Rvalue::Aggregate(kind, fields)
+                if matches!(**kind, AggregateKind::Adt(..))
+                    && lazy_data(self.tcx, dst.ty(self.body, self.tcx).ty) =>
+            {
+                let AggregateKind::Adt(_, _, _, _, Some(written)) = **kind else {
+                    return self.fail(span, "aggregate");
+                };
+                let (id, projection) = self.place(dst)?;
+                let field = |i| [projection.clone(), vec![Projection::Field(i)]].concat();
+                self.push_unwritten(id, field(1 - written.as_u32()));
+                s.dst = self.slot(id, field(written.as_u32()));
+                s.lhs = self.operand(&fields[rustc_abi::FieldIdx::ZERO])?;
+            }
+            Rvalue::Aggregate(..)
+                if !self.crate_unsafe
+                    && maybe_uninit(self.tcx, dst.ty(self.body, self.tcx).ty)
+                    && is_std_item(
+                        self.tcx,
+                        self.body.source.def_id(),
+                        "std::sync::OnceLock::<T>::new",
+                    ) =>
+            {
+                s.op = Op::Zero;
             }
             Rvalue::Aggregate(kind, fields) => {
                 s.op = Op::Aggregate;
@@ -10897,6 +11019,13 @@ fn lower<'tcx>(
                     ("core", "std::intrinsics::abort", [], None) => {
                         t.op = Op::Panic;
                         message = "abort".into();
+                    }
+                    // `OnceLock::get_or_try_init`, which is unstable, calls it for an `Err`.
+                    // The model of `Once` does not read what it sets.
+                    ("std", "std::sync::OnceState::poison", [_], _) => t.op = Op::Unreachable,
+                    ("std", "std::sync::lazy_lock::panic_poisoned", [], None) => {
+                        t.op = Op::Panic;
+                        message = "LazyLock instance has previously been poisoned".into();
                     }
                     // A single-threaded `Mutex` is contended only when the thread
                     // already holds it, and then `lock` never returns.

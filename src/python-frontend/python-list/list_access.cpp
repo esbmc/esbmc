@@ -13,9 +13,8 @@ using namespace python_list_detail;
 static expr2tc normalize_negative_index(const exprt &index, const exprt &len)
 {
   const type2tc signed_t2 = signed_size_type2();
-  expr2tc index2, len2;
-  migrate_expr(build_typecast(index, signed_size_type()), index2);
-  migrate_expr(build_typecast(len, signed_size_type()), len2);
+  const expr2tc index2 = build_typecast2(index, signed_t2);
+  const expr2tc len2 = build_typecast2(len, signed_t2);
   return if2tc(
     signed_t2,
     lessthan2tc(index2, gen_zero(signed_t2)),
@@ -25,8 +24,7 @@ static expr2tc normalize_negative_index(const exprt &index, const exprt &len)
 
 static expr2tc index_out_of_range(const expr2tc &position, const exprt &len)
 {
-  expr2tc len2;
-  migrate_expr(build_typecast(len, signed_size_type()), len2);
+  const expr2tc len2 = build_typecast2(len, signed_size_type2());
   return or2tc(
     lessthan2tc(position, gen_zero(position->type)),
     greaterthanequal2tc(position, len2));
@@ -38,23 +36,16 @@ list_position(const exprt &index, const exprt &len, bool may_be_negative)
 {
   if (may_be_negative)
     return normalize_negative_index(index, len);
-  expr2tc position;
-  migrate_expr(build_typecast(index, signed_size_type()), position);
-  return position;
+  return build_typecast2(index, signed_size_type2());
 }
 
 static exprt normalize_positive_slice_bound_expr(
   const exprt &bound,
   const exprt &logical_len)
 {
-  const typet signed_t = signed_size_type();
   const type2tc signed_t2 = signed_size_type2();
-  const exprt bound_signed = build_typecast(bound, signed_t);
-  const exprt len_signed = build_typecast(logical_len, signed_t);
-
-  expr2tc bound2, len2;
-  migrate_expr(bound_signed, bound2);
-  migrate_expr(len_signed, len2);
+  const expr2tc bound2 = build_typecast2(bound, signed_t2);
+  const expr2tc len2 = build_typecast2(logical_len, signed_t2);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc shifted = add2tc(signed_t2, len2, bound2);
   expr2tc normalized =
@@ -72,11 +63,9 @@ static exprt normalize_positive_slice_bound_expr(
 static exprt
 normalize_reverse_slice_bound_expr(const exprt &bound, const exprt &logical_len)
 {
-  const typet signed_t = signed_size_type();
   const type2tc signed_t2 = signed_size_type2();
-  expr2tc bound2, len2;
-  migrate_expr(build_typecast(bound, signed_t), bound2);
-  migrate_expr(build_typecast(logical_len, signed_t), len2);
+  const expr2tc bound2 = build_typecast2(bound, signed_t2);
+  const expr2tc len2 = build_typecast2(logical_len, signed_t2);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc minus_one = constant_int2tc(signed_t2, BigInt(-1));
   expr2tc last = sub2tc(signed_t2, len2, gen_one(signed_t2));
@@ -96,11 +85,9 @@ static exprt build_reverse_slice_length(
   const exprt &stop,
   long long abs_step)
 {
-  const typet signed_t = signed_size_type();
   const type2tc signed_t2 = signed_size_type2();
-  expr2tc start2, stop2;
-  migrate_expr(build_typecast(start, signed_t), start2);
-  migrate_expr(build_typecast(stop, signed_t), stop2);
+  const expr2tc start2 = build_typecast2(start, signed_t2);
+  const expr2tc stop2 = build_typecast2(stop, signed_t2);
   expr2tc gap =
     sub2tc(signed_t2, sub2tc(signed_t2, start2, stop2), gen_one(signed_t2));
   expr2tc count = add2tc(
@@ -116,14 +103,9 @@ static exprt build_reverse_slice_length(
 static exprt
 build_nonnegative_slice_span(const exprt &lower, const exprt &upper)
 {
-  const typet signed_t = signed_size_type();
   const type2tc signed_t2 = signed_size_type2();
-  const exprt lower_signed = build_typecast(lower, signed_t);
-  const exprt upper_signed = build_typecast(upper, signed_t);
-
-  expr2tc lower2, upper2;
-  migrate_expr(lower_signed, lower2);
-  migrate_expr(upper_signed, upper2);
+  const expr2tc lower2 = build_typecast2(lower, signed_t2);
+  const expr2tc upper2 = build_typecast2(upper, signed_t2);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc diff = sub2tc(signed_t2, upper2, lower2);
   expr2tc span = if2tc(signed_t2, lessthan2tc(upper2, lower2), zero, diff);
@@ -1330,12 +1312,8 @@ exprt python_list::resolve_fixed_axis_index(
   // compile-time-known axis length and guard with an in-model IndexError,
   // mirroring build_list_at_call's negative-index normalization.
   exprt idx_expr = converter_.get_expr(idx_node);
-  const typet signed_t = signed_size_type();
-  exprt idx_signed = build_typecast(idx_expr, signed_t);
-
   const type2tc signed_t2 = signed_size_type2();
-  expr2tc idx2;
-  migrate_expr(idx_signed, idx2);
+  const expr2tc idx2 = build_typecast2(idx_expr, signed_t2);
   const expr2tc len2 = from_integer(axis_len, signed_t2);
 
   expr2tc is_negative = lessthan2tc(idx2, gen_zero(signed_t2));
@@ -2080,11 +2058,7 @@ python_list::symbolic_slice_params python_list::emit_symbolic_slice_params(
   auto lit = [&](long long v) -> expr2tc {
     return constant_int2tc(t, BigInt(v));
   };
-  auto to_ll = [&](const exprt &e) -> expr2tc {
-    expr2tc result;
-    migrate_expr(build_typecast(e, ll_type), result);
-    return result;
-  };
+  auto to_ll = [&](const exprt &e) -> expr2tc { return build_typecast2(e, t); };
   // Every temporary is assigned once, so later reads see this slice's values
   // even if the bound or step variables change afterwards.
   auto emit_temp = [&](const char *name, const expr2tc &value) -> exprt {
@@ -6110,8 +6084,7 @@ exprt python_list::handle_index_access(
     // V.3: built in IREP2, back-migrated for the legacy code_ifthenelset.
     const type2tc oob_llt = get_int64_type();
     const expr2tc oob_idx = symbol_expr2tc(idx_sym);
-    expr2tc oob_len;
-    migrate_expr(build_typecast(build_symbol(len_sym), ll_type), oob_len);
+    const expr2tc oob_len = build_typecast2(build_symbol(len_sym), oob_llt);
     expr2tc still_neg = lessthan2tc(oob_idx, gen_zero(oob_llt));
     expr2tc idx_ge_len = greaterthanequal2tc(oob_idx, oob_len);
 
@@ -6389,16 +6362,15 @@ exprt python_list::extract_pyobject_value(
     exprt as_int_ptr =
       build_typecast(value_member, pointer_typet(long_long_int_type()));
     exprt int_val = build_dereference(as_int_ptr, long_long_int_type());
-    exprt int_as_float = build_typecast(int_val, elem_type);
 
     // item->type_id == float_type_id ? float_buf[float_idx] : (double)int
     // V.3: built in IREP2 (both branches are elem_type, so the if2t types
     // agree), back-migrated at the return.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, fv2, iaf2;
+    expr2tc tid2, fv2;
     migrate_expr(member_of("type_id", size_type()), tid2);
     migrate_expr(float_val, fv2);
-    migrate_expr(int_as_float, iaf2);
+    const expr2tc iaf2 = build_typecast2(int_val, et2);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
