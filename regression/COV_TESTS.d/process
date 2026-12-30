@@ -11,3 +11,4 @@ regression/esbmc-unix/fork_shared_earlier_bug_fail
 regression/esbmc-unix/fork_shared_all_runs_unsupported
 regression/esbmc-unix/fork_shared_multi_property_unsupported
 regression/esbmc-unix/mmap_shared_without_fork
+regression/esbmc-unix/unsupported_unnamed_construct
