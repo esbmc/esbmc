@@ -1004,20 +1004,20 @@ static bool union_has_field_at(
   const type2tc &t,
   const BigInt &offs_bits,
   const type2tc &target,
-  const namespacet &ns,
-  bool any_pointer)
+  const namespacet &ns)
 {
   for (const type2tc &m : to_union_type(t).members)
     if (
       offs_bits < type_byte_size_bits(m, &ns) &&
-      has_field_at(m, offs_bits, target, ns, any_pointer))
+      has_field_at(m, offs_bits, target, ns))
       return true;
   return false;
 }
 
 // Whether an object of type t holds a field of exactly type target at
 // offs_bits, through any nesting of structs, unions and constant-size arrays.
-// With any_pointer, one pointer type matches another.
+// With any_pointer, one pointer type matches another, except in a union, where
+// the read could go through a member that is not the pointer.
 static bool has_field_at(
   const type2tc &t,
   const BigInt &offs_bits,
@@ -1033,7 +1033,7 @@ static bool has_field_at(
   if (has_struct_layout(t))
     return struct_has_field_at(t, offs_bits, target, ns, any_pointer);
   if (is_union_type(t))
-    return union_has_field_at(t, offs_bits, target, ns, any_pointer);
+    return union_has_field_at(t, offs_bits, target, ns);
   if (!is_array_type(t) || !is_constant_int2t(to_array_type(t).array_size))
     return false;
   const type2tc &sub = to_array_type(t).subtype;
