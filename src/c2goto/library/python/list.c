@@ -219,7 +219,7 @@ _Bool __ESBMC_list_truthy(const PyListObject *l)
 // element still names its object; an 8-byte integer copy would rebuild it
 // from bytes and every later read through it would range over all objects.
 // ptr_free=3: a struct whose every field is a pointer, copied pointer-wise.
-// ptr_free=4, 5 (--ir only): a 16-byte struct of a pointer and an integer word,
+// ptr_free=4, 5: a 16-byte struct of a pointer and an integer word,
 // in that order (4) or the reverse (5), copied as a typed cell.
 // The storage of a pointer payload. A struct, not a bare `void *`, so the cell
 // is an object of its own kind and a SAME-OBJECT test between two cells folds.
@@ -1720,9 +1720,28 @@ bool __ESBMC_list_contains_opt_str(
   return false;
 }
 
-// `item in l` for a list-valued item: an element matches when it is a list
-// equal to item, not when its stored pointer bytes match (#9960).
-bool __ESBMC_list_contains_list(
+// A list-valued item matches an element that is a list equal to it, not one
+// whose stored pointer bytes match (#9960).
+static inline bool __ESBMC_list_elem_eq_list(
+  const PyObject *elem,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  return elem->type_id == list_type_id &&
+         elem->size == sizeof(PyListObject *) &&
+         __ESBMC_list_eq(
+           *(const PyListObject **)elem->value,
+           item,
+           list_type_id,
+           max_depth,
+           float_type_id,
+           0);
+}
+
+// l.index(item) for a list-valued item, or SIZE_MAX when absent.
+size_t __ESBMC_list_find_list(
   const PyListObject *l,
   const PyListObject *item,
   size_t list_type_id,
@@ -1730,25 +1749,52 @@ bool __ESBMC_list_contains_list(
   size_t float_type_id)
 {
   if (!l || !item)
-    return false;
+    return SIZE_MAX;
 
   size_t i = 0;
   while (i < l->size)
   {
-    const PyObject *elem = &l->items[i];
     if (
-      elem->type_id == list_type_id && elem->size == sizeof(PyListObject *) &&
-      __ESBMC_list_eq(
-        *(const PyListObject **)elem->value,
-        item,
-        list_type_id,
-        max_depth,
-        float_type_id,
-        0))
-      return true;
+      __ESBMC_list_elem_eq_list(
+        &l->items[i], item, list_type_id, max_depth, float_type_id))
+      return i;
     ++i;
   }
-  return false;
+  return SIZE_MAX;
+}
+
+bool __ESBMC_list_contains_list(
+  const PyListObject *l,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  return __ESBMC_list_find_list(
+           l, item, list_type_id, max_depth, float_type_id) != SIZE_MAX;
+}
+
+size_t __ESBMC_list_count_list(
+  const PyListObject *l,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  if (!l || !item)
+    return 0;
+
+  size_t cnt = 0;
+  size_t i = 0;
+  while (i < l->size)
+  {
+    if (
+      __ESBMC_list_elem_eq_list(
+        &l->items[i], item, list_type_id, max_depth, float_type_id))
+      ++cnt;
+    ++i;
+  }
+  return cnt;
 }
 
 size_t __ESBMC_list_count(
@@ -2059,6 +2105,50 @@ static inline bool __ESBMC_key_equal(const void *a, const void *b, size_t size)
   return memcmp(a, b, size) == 0;
 }
 
+// Distinct tuples used as dict keys while stored as marked lists, as
+// tuple(...) gives. A key is replaced by the pooled tuple equal to it, so the
+// dict compares keys by pointer as it does any other.
+#define __ESBMC_TUPLE_KEY_POOL 64
+static const PyListObject *__ESBMC_tuple_key_pool[__ESBMC_TUPLE_KEY_POOL];
+static size_t __ESBMC_tuple_key_count = 0;
+
+// A key is hashable, so its items hold no list; a nested tuple compares by
+// identity.
+static inline bool
+__ESBMC_tuple_key_equal(const PyListObject *a, const PyListObject *b)
+{
+  if (a->size != b->size)
+    return false;
+  size_t k = 0;
+  while (k < a->size)
+  {
+    const PyObject *x = &a->items[k];
+    const PyObject *y = &b->items[k];
+    if (
+      x->type_id != y->type_id || x->size != y->size ||
+      !__ESBMC_key_equal(x->value, y->value, x->size))
+      return false;
+    ++k;
+  }
+  return true;
+}
+
+const PyListObject *__ESBMC_tuple_key_intern(const PyListObject *key)
+{
+  size_t i = 0;
+  while (i < __ESBMC_tuple_key_count)
+  {
+    if (__ESBMC_tuple_key_equal(__ESBMC_tuple_key_pool[i], key))
+      return __ESBMC_tuple_key_pool[i];
+    ++i;
+  }
+  __ESBMC_assert(
+    __ESBMC_tuple_key_count < __ESBMC_TUPLE_KEY_POOL,
+    "too many distinct tuple() dict keys");
+  __ESBMC_tuple_key_pool[__ESBMC_tuple_key_count++] = key;
+  return key;
+}
+
 size_t __ESBMC_list_try_find_index(
   PyListObject *l,
   const void *item,
@@ -2327,18 +2417,41 @@ PyListObject *__ESBMC_list_reversed(
   return reversed;
 }
 
+// The characters of a str s, each a one-character str: all bytes 0b10xxxxxx
+// belong to the character that starts before them.
+PyListObject *__ESBMC_list_of_str(const char *s, size_t str_type_id)
+{
+  __ESBMC_assert(s != NULL, "list_of_str: str is null");
+  PyListObject *chars = __ESBMC_list_create();
+  while (*s)
+  {
+    char c[5] = {0};
+    size_t n = 0;
+    do
+      c[n++] = *s++;
+    while (n < 4 && ((unsigned char)*s & 0xC0) == 0x80);
+    __ESBMC_list_push(chars, c, str_type_id, n + 1, 0, 1);
+  }
+  return chars;
+}
+
 // reversed(s) for a str s: its characters, each a one-character str, in
 // reverse order.
 PyListObject *__ESBMC_list_reversed_str(const char *s, size_t str_type_id)
 {
   __ESBMC_assert(s != NULL, "list_reversed_str: str is null");
   PyListObject *reversed = __ESBMC_list_create();
-  size_t i = strlen(s);
-  while (i > 0)
+  size_t end = strlen(s);
+  while (end > 0)
   {
-    i--;
-    const char c[2] = {s[i], '\0'};
-    __ESBMC_list_push(reversed, c, str_type_id, 2, 0, 1);
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80)
+      i--;
+    char c[5] = {0};
+    for (size_t k = i; k < end && k < i + 4; k++)
+      c[k - i] = s[k];
+    __ESBMC_list_push(reversed, c, str_type_id, end - i + 1, 0, 1);
+    end = i;
   }
   return reversed;
 }
@@ -2612,6 +2725,14 @@ bool __ESBMC_set_discard(
   return __ESBMC_list_remove_first(s, item, item_type_id, item_size);
 }
 
+bool __ESBMC_list_lt(
+  const PyListObject *l1,
+  const PyListObject *l2,
+  int type_flag,
+  size_t float_type_id);
+
+// type_flag is that of __ESBMC_list_lt, or 4 plus the flag of the inner
+// lists for a list of lists, which compare as __ESBMC_list_lt does.
 void __ESBMC_list_sort(PyListObject *l, int type_flag, uint64_t float_type_id)
 {
   if (!l || l->size <= 1)
@@ -2643,7 +2764,13 @@ void __ESBMC_list_sort(PyListObject *l, int type_flag, uint64_t float_type_id)
       // does not fold, so leading with it made every numeric comparison also
       // symex the memcmp below and unwind its byte loop to --unwind (#7361's
       // defect class, docs/roadmap/symex-dead-work-cost-plan.md §3).
-      if (type_flag != 2)
+      if (type_flag >= 4)
+        prev_greater = __ESBMC_list_lt(
+          *(const PyListObject **)tmp.value,
+          *(const PyListObject **)prev->value,
+          type_flag - 4,
+          float_type_id);
+      else if (type_flag != 2)
       {
         // Numeric list: no lexicographic arm. The frontend widens every
         // numeric element to 8 bytes (bools arrive as bool_as_long), so the
