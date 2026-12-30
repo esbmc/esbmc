@@ -280,11 +280,13 @@ inline int __try_lock_from(int)
 template <class L, class... Ls>
 int __try_lock_from(int index, L &l, Ls &...ls)
 {
-  if (!l.try_lock())
+  // Unlocks L if a later lock is taken or throws.
+  std::unique_lock<L> held(l, std::try_to_lock);
+  if (!held.owns_lock())
     return index;
   int taken = std::__try_lock_from(index + 1, ls...);
-  if (taken != -1)
-    l.unlock();
+  if (taken == -1)
+    held.release();
   return taken;
 }
 
@@ -301,15 +303,26 @@ void __wait_until_free(int index, L &l, Ls &...ls)
   l.unlock();
 }
 
+// Ends the atomic section when try_lock() throws, too.
+struct __atomic_step
+{
+  __atomic_step()
+  {
+    __ESBMC_atomic_begin();
+  }
+  ~__atomic_step()
+  {
+    __ESBMC_atomic_end();
+  }
+};
+
 // [thread.lock.algorithm]. One step for the other threads: a lock that is taken
 // and released again could only make their try_lock fail, which it may anyway.
 template <class L1, class L2, class... Ls>
 int try_lock(L1 &l1, L2 &l2, Ls &...ls)
 {
-  __ESBMC_atomic_begin();
-  int taken = std::__try_lock_from(0, l1, l2, ls...);
-  __ESBMC_atomic_end();
-  return taken;
+  __atomic_step step;
+  return std::__try_lock_from(0, l1, l2, ls...);
 }
 
 // Holds no lock while it waits, so it takes no part in a deadlock. A second
