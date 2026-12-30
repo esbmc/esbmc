@@ -8180,7 +8180,9 @@ extension, no FFI change and no shared code.
   (`copy_nonoverlapping ranges overlap`), the first and last element of both ranges, `memcpy(dst, src, count * 4)`.
 - GOTO (`rc_assume_init_slice_fail`): `ASSERT !(rust_uninit && rust_tracked_object == POINTER_OBJECT(const#23.data) && rust_tracked_offset -
   POINTER_OFFSET(const#23.data) < const#23.len * 1)` (`read of uninitialised memory`) before the call.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): @SUITE@ Unit tests: 1026/1026. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3734/3734, Z3 4.8.12 3713/3713; 20 are pinned to
+  Bitwuzla, and one was removed by the merge below while Z3 ran. With master `176cbd4a3` merged, 235 fixtures of `Rc`, `Arc`, boxed slices and
+  rotation pass under both, and the driver differs from that master only on the new fixtures and the same 7. Unit tests: 1026/1026. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `67f8aac21`, or the same rejection, for all but 13 of its 3660 fixtures: the 6 removed and the 7 on `assume_init`
   of a boxed slice, which now borrows the slice before its check.
 - Native oracle: 69 of the 78 with a verdict agree. The other 9 are undefined behaviour without a matching panic (`*_assume_init_slice_fail`,
@@ -8192,4 +8194,4 @@ extension, no FFI change and no shared code.
   elements 1, of a wrapper 2, no copy of the elements 36, only `*[T]` built from its parts 22, no unsize to a slice 54, no trait of `alloc::rc` 4, `clone`
   of a `Box<str>` that drops text 1, a `default` that is not empty 1.
 - Coverage: the C++ line changed runs in `rc_str_from_pass`; gcov was not run. The driver's is unmeasured. The Kani suite was not run again.
-- Limitations: those in the matrix row.
+- Limitations: those in the matrix row. An invalid value in a slice, such as a `bool` of 2, is reported when it is read, not at `assume_init`.

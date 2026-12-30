@@ -5121,7 +5121,8 @@ and Ch27: a `Box<[T]>`, elements with drop glue, an array, a `str`, `collect`, `
 | Ch27, 84 crates | 67 (79.8%) | 84 (100%) | 84 (100%) |
 | Ch29, 79 crates | 61 (77.2%) | 72 (91.1%) | 72 (91.1%) |
 
-None has a wrong verdict or runs out of time. The frontend rejects none, against 45 on master. The other 7 of Ch29 do not compile (entry above).
+None has a wrong verdict or runs out of time. The frontend rejects none, against 45 on master. With master `176cbd4a3` merged the
+numbers of this PR are the same. The other 7 of Ch29 do not compile (entry above).
 
 CBMC (Kani 0.69.0, CBMC 6.11.0, unwind 20) gives the same verdict for 43 of the 45 crates that change. The other 2 are
 `*_new_uninit_slice_partial_fail`, as it does not check initialisation by default; Miri reports the fixtures of that shape. With `-Z uninit-checks`
