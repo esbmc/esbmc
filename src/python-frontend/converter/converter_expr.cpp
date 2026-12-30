@@ -1901,18 +1901,36 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
 }
 
 /// The value type of the dicts in the list that @p dict was read from, by a
-/// subscript of a name or by a name bound to one. Empty when it is not known.
-typet python_converter::list_dict_value_type(nlohmann::json dict)
+/// subscript of a name, or by a name if every value assigned to it was read
+/// from such a list. Empty when it is not known. @p followed holds the names
+/// looked at so far.
+typet python_converter::list_dict_value_type(
+  const nlohmann::json &dict,
+  std::set<std::string> followed)
 {
-  std::set<std::string> followed;
-  while (dict.is_object() && dict.value("_type", "") == "Name" &&
-         followed.insert(dict["id"].get<std::string>()).second)
-    dict = json_utils::find_var_decl(
-             dict["id"].get<std::string>(), current_func_name_, *ast_json)
-             .value("value", nlohmann::json());
-  if (
-    !dict.is_object() || dict.value("_type", "") != "Subscript" ||
-    dict["value"].value("_type", "") != "Name")
+  const std::string kind = dict.is_object() ? dict.value("_type", "") : "";
+  if (kind == "Name")
+  {
+    const std::string variable = dict["id"].get<std::string>();
+    const nlohmann::json function = json_utils::find_function_by_path(
+      *ast_json, json_utils::split_function_path(current_func_name_));
+    const bool local = function.is_object() &&
+                       json_utils::count_name_bindings(function, variable);
+    std::vector<const nlohmann::json *> values;
+    if (followed.insert(variable).second)
+      json_utils::collect_plain_assigned_values(
+        local ? function["body"] : (*ast_json)["body"], variable, values, true);
+    typet agreed = empty_typet();
+    for (const nlohmann::json *value : values)
+    {
+      const typet type = list_dict_value_type(*value, followed);
+      if (type.is_empty() || (!agreed.is_empty() && type != agreed))
+        return empty_typet();
+      agreed = type;
+    }
+    return agreed;
+  }
+  if (kind != "Subscript" || dict["value"].value("_type", "") != "Name")
     return empty_typet();
 
   const std::string name = dict["value"]["id"].get<std::string>();
