@@ -991,6 +991,26 @@ __ESBMC_HIDE:;
   }
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int pipe2(int pipefd[2], int flags)
+{
+__ESBMC_HIDE:;
+  return pipe(pipefd);
+}
+
+int dup3(int fd, int copy, int flags)
+{
+__ESBMC_HIDE:;
+  // Unlike dup2, it does not accept two equal descriptors.
+  if (fd == copy)
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
+  return dup2(fd, copy);
+}
+#endif
+
 // Windows-specific errno functions
 #if defined(_WIN32) || defined(_MSVC)
 int *_errno(void)
