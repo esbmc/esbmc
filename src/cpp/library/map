@@ -420,12 +420,12 @@ public:
 
   // Raw storage, no element construction: the by-value member arrays this
   // replaces were not element-constructed either, and a construction loop
-  // here would cost every map program MAP_SIZE unwindings.
+  // here would cost every map program MAP_SIZE unwindings. Not malloc: it may
+  // return null, and symex folds no element read through such a pointer.
   void __om_allocate()
   {
     this->_elem =
-      static_cast<value_type *>(malloc(sizeof(value_type) * MAP_SIZE));
-    __ESBMC_assume(this->_elem);
+      static_cast<value_type *>(::operator new(sizeof(value_type) * MAP_SIZE));
   }
 
   map()
@@ -700,7 +700,7 @@ public:
   ~map()
   {
     this->clear();
-    free(this->_elem);
+    ::operator delete(this->_elem);
   }
 
   void swap(map &x)
