@@ -156,6 +156,13 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  return accept(sockfd, addr, addrlen);
+}
+
 /* Store a message of RECEIVED bytes, at least 1, in a buffer of LEN bytes. */
 static void __esbmc_receive(uint8_t *buf, size_t received, size_t len)
 {
@@ -318,6 +325,64 @@ __ESBMC_HIDE:;
 }
 
 /* ============================================================
+ *  sendmsg() / recvmsg()
+ *  Transfer the buffers of msg_iov in turn. A later one is used only when
+ *  those before it are full.
+ * ============================================================ */
+ssize_t sendmsg(int sockfd, const struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  size_t total = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+    total += message->msg_iov[i].iov_len;
+  ssize_t result = (ssize_t)__VERIFIER_nondet_int();
+  if (result < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  __ESBMC_assume((size_t)result <= total);
+  return result;
+}
+
+ssize_t recvmsg(int sockfd, struct msghdr *message, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int() < 0)
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  ssize_t result = 0;
+  for (size_t i = 0; i < message->msg_iovlen; i++)
+  {
+    size_t len = message->msg_iov[i].iov_len;
+    size_t received = __VERIFIER_nondet_ulong();
+    __ESBMC_assume(received <= len);
+    if (received)
+      __esbmc_receive(message->msg_iov[i].iov_base, received, len);
+    result += received;
+    if (received < len)
+      break;
+  }
+  if (message->msg_name != (void *)0)
+  {
+    socklen_t max = message->msg_namelen;
+    if (max > sizeof(struct sockaddr))
+      max = sizeof(struct sockaddr);
+    for (socklen_t i = 0; i < max; i++)
+      ((uint8_t *)message->msg_name)[i] = __VERIFIER_nondet_uchar();
+    message->msg_namelen = max;
+  }
+  /* No control data arrives. */
+  message->msg_controllen = 0;
+  message->msg_flags = __VERIFIER_nondet_int();
+  return result;
+}
+
+/* ============================================================
  *  setsockopt() / getsockopt()
  *  Non-deterministic success/failure. On success getsockopt() stores a
  *  non-deterministic value in the option buffer.
@@ -437,6 +502,26 @@ __ESBMC_HIDE:;
 }
 
 /* ============================================================
+ *  socketpair() — two connected sockets, or -1 on error
+ * ============================================================ */
+int socketpair(int domain, int type, int protocol, int sockets[2])
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int())
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  int first = __VERIFIER_nondet_int();
+  int second = __VERIFIER_nondet_int();
+  __ESBMC_assume(first >= 0 && second >= 0 && first != second);
+  sockets[0] = first;
+  sockets[1] = second;
+  return 0;
+}
+
+/* ============================================================
  *  select()
  *  Returns the number of ready fds (>= 0), or -1 on error.
  *  Havocs the ready-sets so a caller cannot assume an fd it set
@@ -473,8 +558,10 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  /* Constrain to valid range */
-  __ESBMC_assume(result <= nfds);
+  /* A descriptor counts once for each set it is ready in */
+  int sets =
+    (readfds != (void *)0) + (writefds != (void *)0) + (exceptfds != (void *)0);
+  __ESBMC_assume(result <= (long long)nfds * sets);
 
   __esbmc_fd_set_havoc(readfds);
   __esbmc_fd_set_havoc(writefds);
@@ -488,7 +575,7 @@ __ESBMC_HIDE:;
  *  Returns the number of fds with events (>= 0), or -1 on error.
  *  Fills revents fields non-deterministically.
  * ============================================================ */
-int poll(struct pollfd *fds, unsigned long nfds, int timeout)
+int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
   // cppcheck-suppress unusedLabel
 __ESBMC_HIDE:;

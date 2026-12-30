@@ -882,14 +882,12 @@ code_blockt python_exception_handler::save_caught_exception(
   // the exception in flight is an instance of.
   contextt &context = converter_.symbol_table();
   create_exception_state_symbols(context);
-  expr2tc thrown;
-  migrate_expr(
-    build_symbol(*context.find_symbol(exception_globals::value_id)), thrown);
+  const expr2tc thrown =
+    symbol_expr2tc(*context.find_symbol(exception_globals::value_id));
   exprt class_id = converter_.class_value(cls).op0();
   for (const std::string &derived : caught.derived)
   {
-    expr2tc type;
-    migrate_expr(build_symbol(*context.find_symbol("tag-" + derived)), type);
+    const expr2tc type = symbol_expr2tc(*context.find_symbol("tag-" + derived));
     class_id = if_exprt(
       migrate_expr_back(isinstance2tc(thrown, type)),
       converter_.class_value(derived).op0(),
