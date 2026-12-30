@@ -1555,10 +1555,17 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool is_literal_of(
+    const nlohmann::json &value,
+    const typet &type,
+    const nlohmann::json *scope);
+  /// The names is_literal_of() is looking at.
+  std::set<std::string> literal_names_;
   bool binds_only_literals(
     const nlohmann::json &node,
     const std::string &name,
-    const typet &type);
+    const typet &type,
+    const nlohmann::json *scope = nullptr);
   const nlohmann::json &scope_statements(const symbolt &symbol) const;
   bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);

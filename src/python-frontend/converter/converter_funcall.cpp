@@ -1243,37 +1243,57 @@ bool python_converter::rebound_across_scopes(const symbolt &symbol)
   return it->second;
 }
 
+/// Whether \p value is a literal of \p type, a choice between two, or a name
+/// that \p scope, if given, only binds to such values.
+bool python_converter::is_literal_of(
+  const nlohmann::json &value,
+  const typet &type,
+  const nlohmann::json *scope)
+{
+  const std::string kind = value["_type"];
+  if (kind == "IfExp")
+    return is_literal_of(value["body"], type, scope) &&
+           is_literal_of(value["orelse"], type, scope);
+  if (kind != "Name" || !scope)
+    return kind == "Constant" && get_expr(value).type() == type;
+
+  const std::string name = value["id"];
+  // In `s = t; t = s`, the other bindings of the two decide.
+  if (!literal_names_.insert(name).second)
+    return true;
+  const bool literals = bindings_from(*scope, name, 0) &&
+                        binds_only_literals(*scope, name, type, scope);
+  literal_names_.erase(name);
+  return literals;
+}
+
 /// Whether each binding of \p name in the scope of \p node, or in a function
-/// that declares it global or nonlocal, assigns a literal of \p type, or a
-/// choice between two. Another value may retype the variable, and a copy of
-/// \p type would then read the wrong length.
+/// that declares it global or nonlocal, assigns what is_literal_of() accepts
+/// for \p scope. Another value may retype the variable, and a copy of \p type
+/// would then read the wrong length.
 bool python_converter::binds_only_literals(
   const nlohmann::json &node,
   const std::string &name,
-  const typet &type)
+  const typet &type,
+  const nlohmann::json *scope)
 {
   const auto in_children = [&](const nlohmann::json &parent) {
     return std::all_of(parent.begin(), parent.end(), [&](const auto &child) {
-      return !child.is_structured() || binds_only_literals(child, name, type);
+      return !child.is_structured() ||
+             binds_only_literals(child, name, type, scope);
     });
   };
   if (!node.is_object())
     return in_children(node);
   if (node.contains("name") && node.contains("body"))
+    // A name the function reads may be a variable of its own.
     return !json_utils::count_outer_declarations(node["body"], name) ||
-           in_children(node["body"]);
+           binds_only_literals(node["body"], name, type);
   const std::string kind = node.value("_type", "");
   if (kind == "Global" || kind == "Nonlocal")
     return true;
   if (const auto *value = json_utils::plain_assigned_value(node, name))
-  {
-    const auto is_literal = [&](const nlohmann::json &e) {
-      return e["_type"] == "Constant" && get_expr(e).type() == type;
-    };
-    return (*value)["_type"] == "IfExp"
-             ? is_literal((*value)["body"]) && is_literal((*value)["orelse"])
-             : is_literal(*value);
-  }
+    return is_literal_of(*value, type, scope);
   if (kind == "Name" || kind == "alias" || kind == "ExceptHandler")
     return json_utils::count_name_bindings(node, name) == 0;
   return in_children(node);
@@ -1300,7 +1320,7 @@ bool python_converter::may_be_rebound(
   const bool any_order = !local && enclosing_function_node_;
   return (json_utils::count_outer_declarations(body, name) ||
           bindings_from(body, name, any_order ? 0 : line) > any_order) &&
-         binds_only_literals(body, name, arg.type());
+         binds_only_literals(body, name, arg.type(), &body);
 }
 
 /// \p arg, or a copy of it if it is a str or bytes variable that may be bound
