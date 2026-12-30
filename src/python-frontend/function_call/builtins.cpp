@@ -3448,13 +3448,12 @@ void function_call_expr::refuse_int_lambda_min_max(
 
   // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
-                   python_expr::scalar_probe_type(exprs[0].type())));
-  migrate_expr(build_typecast(exprs[0], result_type), best2);
+  expr2tc best2 = build_typecast2(exprs[0], rt2);
+  expr2tc returns_float2 = constant_bool2tc(
+    is_floatbv_type(python_expr::scalar_probe_type(exprs[0].type())));
   for (size_t i = 1; i < exprs.size(); ++i)
   {
-    expr2tc e2;
-    migrate_expr(build_typecast(exprs[i], result_type), e2);
+    const expr2tc e2 = build_typecast2(exprs[i], rt2);
     const expr2tc cond = comparison_op == exprt::i_lt
                            ? lessthan2tc(e2, best2)
                            : greaterthan2tc(e2, best2);
