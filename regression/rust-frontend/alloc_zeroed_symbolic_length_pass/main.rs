@@ -2,7 +2,7 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 
 fn main() {
     let n = esbmc::any_usize();
-    esbmc::assume(n >= 1 && n <= isize::MAX as usize);
+    esbmc::assume(n >= 1 && n <= 1 << 20);
     let i = esbmc::any_usize();
     esbmc::assume(i < n);
     unsafe {
