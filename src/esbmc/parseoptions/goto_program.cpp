@@ -606,6 +606,12 @@ bool esbmc_parseoptionst::create_goto_program(
     return true;
   }
 
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
+    return true;
+  }
+
   return false;
 }
 

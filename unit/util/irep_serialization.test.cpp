@@ -127,7 +127,7 @@ TEST_CASE("GOTO words require four bytes", "[core][utils][irep_serialization]")
   for (size_t size = 0; size < sizeof(bytes); ++size)
   {
     irep_inputt in({bytes, size});
-    REQUIRE_THROWS_AS(irep_serializationt::read_long(in), std::string);
+    REQUIRE_THROWS_AS(irep_serializationt::read_long(in), std::runtime_error);
   }
 
   irep_inputt in(bytes);

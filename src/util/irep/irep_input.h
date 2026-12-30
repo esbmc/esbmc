@@ -2,7 +2,7 @@
 #define ESBMC_IREP_INPUT_H
 
 #include <span>
-#include <string>
+#include <stdexcept>
 
 class irep_inputt
 {
@@ -24,14 +24,14 @@ public:
   unsigned char peek() const
   {
     if (empty())
-      throw std::string("goto binary: truncated input");
+      throw std::runtime_error("goto binary: truncated input");
     return static_cast<unsigned char>(bytes.front());
   }
 
   std::span<const char> read(std::size_t count)
   {
     if (count > bytes.size())
-      throw std::string("goto binary: truncated input");
+      throw std::runtime_error("goto binary: truncated input");
     const auto result = bytes.first(count);
     bytes = bytes.subspan(count);
     return result;

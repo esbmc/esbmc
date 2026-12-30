@@ -16,8 +16,8 @@ TEST_CASE(
   REQUIRE(in.peek() == 'x');
   REQUIRE(in.get() == 'x');
   REQUIRE(in.empty());
-  REQUIRE_THROWS_AS(in.peek(), std::string);
-  REQUIRE_THROWS_AS(in.get(), std::string);
+  REQUIRE_THROWS_AS(in.peek(), std::runtime_error);
+  REQUIRE_THROWS_AS(in.get(), std::runtime_error);
 }
 
 TEST_CASE(
@@ -27,12 +27,12 @@ TEST_CASE(
   const char data[] = {'a', 'b', 'c'};
   irep_inputt in(data);
   REQUIRE(in.read(0).empty());
-  REQUIRE_THROWS_AS(in.read(4), std::string);
+  REQUIRE_THROWS_AS(in.read(4), std::runtime_error);
   const auto prefix = in.read(2);
   REQUIRE(prefix.size() == 2);
   REQUIRE(prefix[0] == 'a');
   REQUIRE(prefix[1] == 'b');
   REQUIRE(in.get() == 'c');
   REQUIRE(in.read(0).empty());
-  REQUIRE_THROWS_AS(in.read(1), std::string);
+  REQUIRE_THROWS_AS(in.read(1), std::runtime_error);
 }
