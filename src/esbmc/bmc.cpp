@@ -2640,7 +2640,11 @@ void bmct::report_result(smt_resultt &res)
     return;
 
   default:
-    log_error("SMT solver failed");
+    if (!options.get_bool_option("unsupported-construct"))
+      log_error("SMT solver failed");
+    // A k-step strategy prints the verdict where it ends.
+    else if ((!bs || mul) && !fc && !is)
+      report_unknown();
     break;
   }
 
@@ -2923,7 +2927,13 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   }
 
   restore_failed_interleaving(eq);
-  return interleaving_failed > 0 ? P_SATISFIABLE : res;
+  if (interleaving_failed > 0)
+    return P_SATISFIABLE;
+  // Paths that symex cut at an unsupported construct were not verified.
+  if (
+    res == P_UNSATISFIABLE && options.get_bool_option("unsupported-construct"))
+    return P_ERROR;
+  return res;
 }
 
 void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)

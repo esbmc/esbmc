@@ -8,6 +8,12 @@
 void __ESBMC_fail_errno(void);
 void __VERIFIER_nondet_memory(void *mem, size_t size);
 
+void __ESBMC_unsupported(const char *construct);
+
+// Shared with fork (process.c).
+extern _Bool __esbmc_has_shared_mapping;
+extern _Bool __esbmc_has_forked;
+
 /* Whether LENGTH bytes at ADDR are a part of one mapping. */
 static _Bool __esbmc_is_mapped(void *addr, size_t length)
 {
@@ -18,9 +24,9 @@ __ESBMC_HIDE:;
 }
 
 /* A mapping is a new object: zero without a file, and of any contents with one.
- * Sharing it with a file or another process is not modelled. With MAP_FIXED, it
- * replaces a part of the mapping at ADDR; an address outside of all mappings is
- * not kept. */
+ * Sharing it with a file is not modelled, and sharing it with another process
+ * is unsupported. With MAP_FIXED, it replaces a part of the mapping at ADDR; an
+ * address outside of all mappings is not kept. */
 void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
 __ESBMC_HIDE:;
@@ -28,6 +34,14 @@ __ESBMC_HIDE:;
   {
     errno = EINVAL;
     return MAP_FAILED;
+  }
+  if (flags & MAP_SHARED)
+  {
+    __ESBMC_atomic_begin();
+    if (__esbmc_has_forked && !(flags & MAP_ANONYMOUS))
+      __ESBMC_unsupported("mmap of a file with MAP_SHARED after fork");
+    __esbmc_has_shared_mapping = 1;
+    __ESBMC_atomic_end();
   }
   if (flags & MAP_FIXED && __esbmc_is_mapped(addr, length))
   {
