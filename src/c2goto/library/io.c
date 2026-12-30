@@ -224,7 +224,7 @@ __ESBMC_HIDE:;
   return str;
 }
 
-ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
@@ -273,8 +273,16 @@ __ESBMC_HIDE:;
   *lineptr = buf;
   *n = cap;
 
+  /* Only the last byte may be the delimiter. That it is none of the others is
+   * not modelled. */
   buf[len] = '\0';
   return (ssize_t)len;
+}
+
+ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return getdelim(lineptr, n, '\n', stream);
 }
 
 size_t fread(void *ptr, size_t size, size_t nitems, FILE *stream)

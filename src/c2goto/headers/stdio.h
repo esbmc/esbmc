@@ -137,7 +137,7 @@ int puts(const char *str);
 int getw(FILE *stream);
 int ungetc(int c, FILE *stream);
 
-/* getline is POSIX.1-2008, which also has <stdio.h> expose ssize_t. Guards
+/* getline and getdelim are POSIX.1-2008, which also has <stdio.h> expose ssize_t. Guards
  * and spelling as in <sys/socket.h>, so including both is not a redefinition. */
 #if !defined(_SSIZE_T_DEFINED) && !defined(__ssize_t_defined) &&               \
   !defined(_SSIZE_T)
@@ -154,6 +154,11 @@ typedef __PTRDIFF_TYPE__ ssize_t;
 ssize_t getline(
   char **__ESBMC_restrict lineptr,
   size_t *__ESBMC_restrict n,
+  FILE *__ESBMC_restrict stream);
+ssize_t getdelim(
+  char **__ESBMC_restrict lineptr,
+  size_t *__ESBMC_restrict n,
+  int delim,
   FILE *__ESBMC_restrict stream);
 
 /* Misc */
