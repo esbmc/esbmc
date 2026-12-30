@@ -280,7 +280,10 @@ enum class rust_opt : uint32_t
   same_address = 117,
   // A call, like `call`, of a closure that states an invariant of the loop that
   // follows: dst, a bool local that nothing else uses, holds its result.
-  loop_invariant = 118
+  loop_invariant = 118,
+  // lhs, a reference to a slice of MaybeUninit<T>, where T is not zero-sized:
+  // every element must hold an initialised T. Asserted.
+  initialised_slice = 119
 };
 
 template <typename T>

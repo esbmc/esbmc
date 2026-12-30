@@ -20,19 +20,23 @@ inline const typet &cached_double_type()
   return instance;
 }
 
+/// The struct of a Python complex: two doubles.
+inline const type2tc &get_complex_struct_type2()
+{
+  static const type2tc instance = []() {
+    const std::vector<irep_idt> names{"real", "imag"};
+    return struct_type2tc(
+      std::vector<type2tc>(2, double_type2()), names, names, "complex");
+  }();
+  return instance;
+}
+
 // P4: Static-local struct type — eliminates repeated heap allocations.
 // Returns a const reference to the single global instance.
 inline const struct_typet &get_complex_struct_type()
 {
-  static const struct_typet instance = []() {
-    struct_typet t;
-    t.tag("complex");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", double_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", double_type()));
-    return t;
-  }();
+  static const struct_typet instance =
+    to_struct_type(migrate_type_back(get_complex_struct_type2()));
   return instance;
 }
 

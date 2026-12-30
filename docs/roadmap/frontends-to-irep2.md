@@ -8350,3 +8350,22 @@ is reported.
 Unit tests 1146/1146. 75 tests, up to 12 for each place, pass under Bitwuzla or the solver their flags name, and 72 under Z3. The others
 (`np_linalg_complex_input_order_fail`, `np_linalg_runtime_eig_3x3_success`, `harness_cmath_abs`) give no verdict in 100 s, on master either. Not
 run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 276. The complex types of the converter come from the IREP2 constructors (2026-12-30)
+
+The struct of a Python `complex` was built as a legacy type, and six places migrated it. `get_complex_struct_type2()` now builds it in IREP2, and
+`get_complex_struct_type()` lowers it. The two places that migrated the 32-bit float of a `complex64` part call `float_type2()`. The
+`migrate_census.sh` total for `src/python-frontend` falls from 560 to 552. `complex_type_test.cpp` compares the new type and its lowered form with
+the legacy struct, and checks the type a `complex64` part is read with.
+
+Evidence, measured on `ab7d914816`, before sections 273 and 274 were merged: the `--goto-functions-only` output of 520 programs from the Python
+suites, all 268 that mention `complex`, an imaginary literal or `cmath` and 252 others, is identical to master's, apart from `__file__`, and
+`unpack` and `compvar` names. 32 of the 520 stop with a conversion error, the same one on both.
+
+A build that reports each place found that 236 of the 268 reach one, and that they reach all eight. The type was then replaced by a wrong one at one
+place at a time. A regression test changes result for seven of them. For the eighth, the `tag-complex` symbol, none was found; a unit test in
+`complex_type_test.cpp` checks its tag.
+
+Of the 268 tests, 258 pass under Bitwuzla or the solver their flags name, and 252 under Z3. The others give no verdict in 100 s, or run out of
+16 GB of memory (six under Z3), on master too. After the merge, unit tests 1145/1145, and the 216 of those tests outside `python-intensive` that
+gave a verdict before pass under both solvers. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
