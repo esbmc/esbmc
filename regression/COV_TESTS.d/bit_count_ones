@@ -1,0 +1,3 @@
+regression/esbmc-cpp20/cpp/bit_count_ones
+regression/esbmc-cpp20/cpp/bit_count_ones_fail
+regression/esbmc-cpp20/cpp/bit_byteswap

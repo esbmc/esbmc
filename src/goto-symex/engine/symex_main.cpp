@@ -41,29 +41,22 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   expr2tc question = equality2tc(gen_true_expr(), expr);
   try
   {
-    // check whether the assertion holds
     tvt res = rte->ask_solver_question(question);
-    // we don't add this assertion to the resulting logical formula
-    // However, we add it as an assumption to reduce the solver time
+    // Holds: no assertion is encoded, and assuming it helps the solver.
     if (res.is_true())
     {
       record_property_verdict(msg, property_verdictt::Passed, "smt");
-      // convert assertion into an assumption
       assume(expr);
-      // incremental verification succeeded
       return true;
     }
-    // this assertion evaluates to false via incremental SMT solving
     if (res.is_false())
     {
-      // check assertion to produce a counterexample
+      // Encode the violation, so that the solver gives a counterexample.
       assertion(gen_false_expr(), msg);
 
-      // incremental solving resolved the claim (counterexample will follow)
       return true;
     }
     log_status("Incremental verification returned unknown");
-    // incremental verification returned unknown
     return false;
   }
   catch (runtime_encoded_equationt::dual_unsat_exception &e)
@@ -101,7 +94,7 @@ void goto_symext::claim(
   const std::string &msg,
   bool user_assertion)
 {
-  // Can happen when evaluating certain special intrinsics. Gulp.
+  // Can happen when evaluating some intrinsics.
   if (cur_state->guard.is_false() || diagnosed_unproved(msg))
     return;
 
@@ -113,7 +106,6 @@ void goto_symext::claim(
   expr2tc new_expr = claim_expr;
   cur_state->rename(new_expr);
 
-  // simplify the renamed expression to potentially optimize the claim
   do_simplify(new_expr);
 
   if (is_true(new_expr))
@@ -125,21 +117,18 @@ void goto_symext::claim(
     if (!claim_probes_vacuity)
     {
       if (options.get_bool_option("multi-property"))
-        // Track trivially verified claims
         ++simplified_claims;
 
-      // Strengthen the claim by assuming it when trivially true
       assume(claim_expr);
       return;
     }
   }
 
-  // Interval-based assertion pruning (--interval-symex-assert). Evaluate the
-  // pre-rename expression (the domain keys on original names). Skip when the
-  // domain is bottom — empty intervals vacuously don't contain 0, which would
-  // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
-  // the solver to produce a counterexample. A claim still true here is one
-  // --check-vacuity probes, so it must reach the solver.
+  // --interval-symex-assert. The domain keys on original names, so evaluate the
+  // expression before renaming. A bottom domain would prove everything, so skip
+  // it. Prune only on TRUE: a FALSE verdict needs the solver's counterexample.
+  // A claim already true here is one --check-vacuity probes, so it must reach
+  // the solver.
   if (
     options.get_bool_option("interval-symex-assert") && !is_true(new_expr) &&
     interval_domain_state && !interval_domain_state->is_bottom() &&
@@ -166,13 +155,11 @@ void goto_symext::claim(
     return;
   }
 
-  // Perform incremental SMT-based verification if enabled
   if (check_incremental(new_expr, msg))
-    return; // claim fully resolved by incremental solving
+    return;
 
   symex_witness_assert(new_expr, msg, user_assertion);
 
-  // add assertion to the target equation
   assertion(new_expr, msg);
 
   if (claim_strengthens_inductive_step())
@@ -209,7 +196,6 @@ void goto_symext::assertion(
   expr2tc expr = the_assertion;
   cur_state->guard.guard_expr(expr);
   cur_state->global_guard.guard_expr(expr);
-  guard_by_interleaving(expr);
   // Negate after the path guard but before the execution guard: the probe
   // must leave the path free to be untaken, yet keep the execution guard (a
   // free symbol) forced (issue #10642).
@@ -217,7 +203,6 @@ void goto_symext::assertion(
   cur_state->guard.guard_expr(expr_neg);
   expr_neg = not2tc(expr_neg);
   cur_state->global_guard.guard_expr(expr_neg);
-  guard_by_interleaving(expr_neg);
   remaining_claims++;
   target->assertion(
     cur_state->guard.as_expr(),
@@ -239,7 +224,6 @@ bool goto_symext::is_assume_false(const expr2tc &assumption)
   // none of their claims (#12430).
   if (options.get_bool_option("smt-symex-assume") && !check_vacuity)
   {
-    // Do nothing if the assumption is already true
     if (is_true(assumption))
       return false;
 
@@ -316,14 +300,13 @@ void goto_symext::propagate_assume_equality(const expr2tc &the_assumption)
   lift_narrow_widening(lhs, rhs);
   lift_narrow_widening(rhs, lhs);
 
-  // Only propagate when the other side is a constant: a symbol == symbol
-  // assumption must NOT be turned into an assignment, as that perturbs the
-  // symbolic state and aliasing (e.g. a[i]=7; assume(i==j); read a[j]).
-  // assignment() emits no SSA step: lift only a value level2 records (#7974).
-  // IEEE-754 +0.0 and -0.0 compare equal but have distinct bit patterns;
-  // propagating either would mask signbit-sensitive bugs.
-  // `p == &obj` pins p as a constant does: a requires() naming one object
-  // then reaches the dereferences of p (#8517).
+  // Propagate constants only: turning symbol == symbol into an assignment
+  // perturbs the symbolic state and aliasing (e.g. a[i]=7; assume(i==j); read
+  // a[j]). assignment() emits no SSA step, so lift only a value level2 records
+  // (#7974). +0.0 and -0.0 compare equal but differ in their bits, so
+  // propagating either would mask signbit-sensitive bugs. `p == &obj` pins p as
+  // a constant does, so a requires() naming one object reaches the dereferences
+  // of p (#8517).
   auto is_liftable = [this](const expr2tc &e) {
     const bool pinned_address =
       is_address_of2t(e) && is_symbol2t(to_address_of2t(e).ptr_obj);
@@ -363,8 +346,7 @@ void goto_symext::assume(const expr2tc &the_assumption)
   cur_state->rename(assumption);
   do_simplify(assumption);
 
-  // Check for assume-false against the renamed+simplified expression
-  // BEFORE guard_expr mutates it
+  // Test this before guard_expr changes the assumption.
   bool assume_is_false = is_assume_false(assumption);
 
   if (is_true(assumption))
@@ -383,12 +365,10 @@ void goto_symext::assume(const expr2tc &the_assumption)
 
   record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
-  guard_by_interleaving(assumption);
 
   expr2tc tmp_guard = cur_state->guard.as_expr();
   target->assumption(tmp_guard, assumption, cur_state->source, first_loop);
 
-  // If we're assuming false, make the guard for the following statement false
   if (assume_is_false)
     cur_state->guard.make_false();
 }
@@ -410,7 +390,6 @@ void goto_symext::defer_assumption(const expr2tc &the_assumption)
   }
 
   cur_state->guard.guard_expr(assumption);
-  guard_by_interleaving(assumption);
   deferred_assumptions.push_back(
     {cur_state->guard.as_expr(), assumption, cur_state->source, first_loop});
 }
@@ -474,30 +453,25 @@ void goto_symext::symex_step(reachability_treet &art)
   if (!cur_state->guard.is_false())
     cur_state->guard_assumed_false = false;
 
-  // depth exceeded?
   {
     if (depth_limit != 0 && cur_state->num_instructions > depth_limit)
       cur_state->guard.add(gen_false_expr());
     cur_state->num_instructions++;
   }
 
-  // Remember the first loop we're entering
   if (inductive_step && instruction.loop_number && !first_loop)
     first_loop = instruction.loop_number;
 
-  // actually do instruction
   switch (instruction.type)
   {
   case SKIP:
   case LOCATION:
-    // really ignore
     cur_state->source.pc++;
     break;
 
   case END_FUNCTION:
     symex_end_of_function();
-    // Potentially skip to run another function ptr target; if not,
-    // continue
+    // Another target of a function-pointer call may still have to run.
     if (!run_next_function_ptr_target(false))
       cur_state->source.pc++;
     break;
@@ -508,13 +482,11 @@ void goto_symext::symex_step(reachability_treet &art)
     replace_nondet(tmp);
     volatile_check(tmp);
 
-    // Lower Python predicates (isnone/isinstance/hasattr) *before* dereference:
-    // a short-circuited `a is None or a.b is None` dereferences `a.b` under the
-    // guard `not isnone(a)`, and dereference records the NULL-pointer safety
-    // assertion immediately. If the isnone is still live it leaks into that
-    // assertion's condition and reaches the SMT backend unlowered (no convert
-    // rule for isnone), aborting. dereference never introduces any of these
-    // predicates, so lowering first is strictly safe.
+    // Lower the Python predicates (isnone/isinstance/hasattr) before
+    // dereferencing. In `a is None or a.b is None`, `a.b` is dereferenced under
+    // the guard `not isnone(a)`, and that guard goes into the NULL-pointer
+    // claim recorded there. No SMT rule converts an isnone. dereference()
+    // introduces no such predicate, so lowering first loses none.
     simplify_python_builtins(tmp);
     dereference(tmp, dereferencet::READ);
     replace_dynamic_allocation(tmp);
@@ -601,10 +573,9 @@ void goto_symext::symex_step(reachability_treet &art)
     havoc_modelled_writes(
       interval_domain_state, !cur_state->guard.is_false(), call);
 
-    // Always run intrinsics, whether guard is false or not. This is due to the
-    // unfortunate circumstance where a thread starts with false guard due to
-    // decision taken in another thread in this trace. In that case the
-    // terminate intrinsic _has_ to run, or we explode.
+    // Run intrinsics even under a false guard: a thread can start with one
+    // because of a decision in another thread, and its terminate intrinsic must
+    // still run.
     if (is_symbol2t(call.function))
     {
       const irep_idt &id = to_symbol2t(call.function).thename;
@@ -678,11 +649,9 @@ void goto_symext::symex_step(reachability_treet &art)
     cur_state->source.pc++;
     break;
 
-  // THROW / CATCH / THROW_DECL / THROW_DECL_END are rewritten into ordinary
-  // guarded control flow by remove_exceptions before symex (issue #5075), so
-  // they never reach here; an exception-using program the pass cannot lower is
-  // reported as unsupported. Any such instruction surviving to symex is a bug,
-  // caught by the default abort below.
+  // remove_exceptions rewrites THROW, CATCH, THROW_DECL and THROW_DECL_END into
+  // guarded control flow before symex, or reports them as unsupported (#5075).
+  // One that gets here is a bug.
   default:
     log_error(
       "GOTO instruction type {} not handled in goto_symext::symex_step",
@@ -690,10 +659,9 @@ void goto_symext::symex_step(reachability_treet &art)
     abort();
   }
 
-  // Feed the instruction into the online interval domain shared by
-  // guard pruning (default; disable with --no-interval-symex-guard) and
-  // --interval-symex-assert. Skip unreachable paths so stale state from
-  // contradicted branches does not leak into the shared domain.
+  // The domain serves --interval-symex-guard (on by default) and
+  // --interval-symex-assert. Skip unreachable paths, whose state would leak
+  // into it.
   if (interval_domain_state && !cur_state->guard.is_false())
     interval_domain_state->process_instruction(pre_step_pc);
 }
@@ -739,12 +707,9 @@ std::string goto_symext::assertion_message(
 
 void goto_symext::symex_assert()
 {
-  // Don't convert if it's a user-provided assertion and we're running in
-  // no assertion mode. Exception: coverage instrumentation asserts inherit
-  // user_provided(true) so they show up in counterexample traces — they
-  // are NOT user safety properties and must survive --no-assertions
-  // (otherwise the Solidity coverage auto-enable in esbmc_parseoptions
-  // would silently disable branch/condition coverage instrumentation).
+  // --no-assertions drops the user's assertions. Coverage instrumentation
+  // inherits user_provided(true), to show up in counterexample traces, but is
+  // no safety property of the user, so it stays.
   if (
     cur_state->source.pc->location.user_provided() && no_assertions &&
     cur_state->source.pc->location.property().as_string() !=
@@ -800,12 +765,10 @@ void goto_symext::symex_assert()
   claim_probes_vacuity = false;
 }
 
-/* The frontend must bind __ESBMC_new_object's result to a pointer; a
- * non-pointer lvalue is a frontend bug, not a property of the program. Report
- * it rather than letting to_pointer_type() surface it as an irep2 cast error
- * with no source location (esbmc/esbmc#7083). Checked unconditionally: an
- * assert is compiled out of release builds, which is exactly where the
- * unintelligible failure was observed. */
+/* The frontend must bind __ESBMC_new_object's result to a pointer. Report a
+ * violation here, as to_pointer_type() would fail with a cast error that has no
+ * source location (#7083). This is not an assert, because the failure was seen
+ * in release builds. */
 static void
 require_new_object_pointer_lvalue(const code_function_call2t &func_call)
 {
@@ -859,12 +822,10 @@ void goto_symext::run_intrinsic(
   reachability_treet &art,
   const std::string &symname)
 {
-  // "__ESBMC_uninterpreted_*" is the native spelling of an uninterpreted
-  // function (the "__CPROVER_uninterpreted_*" alias is handled later, in
-  // symex_function_call_code, since it is not __ESBMC-prefixed). All __ESBMC_*
-  // calls are routed here before body inlining, so the native prefix must be
-  // intercepted in run_intrinsic. The caller has already advanced the program
-  // counter, so symex_uninterpreted_function must not (and does not) touch it.
+  // All __ESBMC_* calls come here before a body is inlined, so the native
+  // prefix of uninterpreted functions is handled here, and its
+  // "__CPROVER_uninterpreted_*" alias in symex_function_call_code. The caller
+  // has already advanced the program counter.
   if (has_prefix(symname, "c:@F@__ESBMC_uninterpreted_"))
   {
     symex_uninterpreted_function(func_call, symname);
@@ -989,7 +950,6 @@ void goto_symext::run_intrinsic(
     assert(t->type_id == type2t::type_ids::vector_id);
     auto subtype = to_vector_type(t).subtype;
 
-    // v should be a vector
     expr2tc v = func_call.operands[0];
     ex_state.get_active_state().level2.rename(v);
     assert(v->expr_id == expr2t::expr_ids::constant_vector_id);
@@ -1022,7 +982,6 @@ void goto_symext::run_intrinsic(
     ex_state.get_active_state().level2.rename(v1);
     ex_state.get_active_state().level2.rename(v2);
 
-    // V1 and V2 should have the same type
     assert(v1->type == v2->type);
     const vector_type2t &vec_type = to_vector_type(v1->type);
     auto v1_size = to_constant_int2t(vec_type.array_size).value.to_int64();
@@ -1103,25 +1062,11 @@ void goto_symext::run_intrinsic(
     if (ex_state.cur_state->guard.is_false())
       return;
 
-    // __ESBMC_is_fresh runtime handler
-    //
-    // Design rationale:
-    // When contract enforcement is enabled, memory allocation for is_fresh
-    // calls happens in the contract wrapper (see contracts.cpp
-    // generate_checking_wrapper). The wrapper allocates memory BEFORE calling
-    // the original function, avoiding the C call-by-value problem where
-    // parameter modifications don't affect the caller.
-    //
-    // In the original function body, we simply return true to satisfy the
-    // requires clause check. The actual memory has already been allocated in
-    // the wrapper, so no allocation is performed here.
-    //
-    // When contract enforcement is NOT enabled (e.g., in normal execution or
-    // when verifying callers), this intrinsic would typically not be called, as
-    // is_fresh should only appear in requires clauses of functions with
-    // enforced contracts.
-
-    // Return true to indicate the memory allocation succeeded
+    // The contract wrapper allocates the memory before it calls the function
+    // (see generate_checking_wrapper in contracts.cpp), as an allocation made
+    // here could not reach the caller's pointer, which is passed by value. So
+    // is_fresh only returns true, to satisfy the requires clause. It should
+    // appear only in the clauses of functions whose contract is enforced.
     if (!is_nil_expr(func_call.ret))
       symex_assign(code_assign2tc(func_call.ret, gen_true_expr()));
 
@@ -1194,8 +1139,7 @@ void goto_symext::run_intrinsic(
 
     for (const auto &item : internal_deref_items)
     {
-      // Get the length of the type. This will propagate an exception for
-      // dynamic/infinite sized arrays (as expected)
+      // type_byte_size throws for an array of dynamic or infinite size.
       try
       {
         type_byte_size(item.object->type).to_int64();
@@ -1288,12 +1232,10 @@ void goto_symext::run_intrinsic(
       }
       else if (is_struct_type(base_obj->type))
       {
-        // Total size of the entire struct
         base_size = constant_int2tc(size_type, type_byte_size(base_obj->type));
       }
       else if (is_symbol2t(base_obj))
       {
-        // Try getting size from type directly
         BigInt sz = type_byte_size(base_obj->type);
         if (sz > 0)
           base_size = constant_int2tc(size_type, sz);
@@ -1331,7 +1273,7 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  // We simply call these functions
+  // These have a body, which is executed as an ordinary call.
   if (
     has_prefix(symname, "c:@F@__ESBMC_pthread_start_main_hook") ||
     has_prefix(symname, "c:@F@__ESBMC_pthread_end_main_hook") ||
@@ -1349,7 +1291,6 @@ void goto_symext::run_intrinsic(
     expr2tc ptr = func_call.operands[0];
     expr2tc sz = func_call.operands[1];
 
-    // Rename the size symbol with last known value
     cur_state->rename(sz);
 
     expr2tc addr = typecast2tc(ptraddr_type2(), ptr);
@@ -1357,21 +1298,15 @@ void goto_symext::run_intrinsic(
 
     expr2tc cap_base = capability_base2tc(ptr);
     expr2tc cap_top = capability_top2tc(ptr);
-    /*
-     * Compiler flag: -cheri-bounds=subobject-safe
-     * For sub objects, CHERI clang should generate
-     * independent capabilities for it instead of sharing.
-     *
-     * cheri_base = address
-     * cheri_top = address + size
-     */
+    /* With -cheri-bounds=subobject-safe, CHERI clang should generate a separate
+     * capability for a subobject instead of sharing its parent's: base =
+     * address, top = address + size. */
     symex_assign(code_assign2tc(cap_base, addr), true);
     symex_assign(code_assign2tc(cap_top, addr_end), true);
     return;
   }
 
-  // PythonList / dict / set methods — model functions with real bodies that
-  // must be executed, not treated as built-in intrinsics.
+  // Python list, dict and set models have bodies, which must be executed.
   if (
     has_prefix(symname, "c:@F@__ESBMC_list") ||
     has_prefix(symname, "c:@F@__ESBMC_dict") ||
@@ -1382,15 +1317,12 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  // Python object allocator (Stage 1 object-model migration, #3067/#4773).
-  // `o = ClassName(...)` lowers to `o = __ESBMC_new_object()` where `o` is a
-  // pointer to the class struct. Allocate a single, typed, non-expiring dynamic
-  // object of that struct and bind `o` to it. Sized symbolically by the struct
-  // type (robust to fields added to the struct after this construction site),
-  // guaranteed valid (CPython construction never fails — no malloc-NULL model),
-  // and finite (a single value, not an infinite array, which would blow up
-  // pointer-identity reasoning). Mirrors symex_mem_inf's binding but with a
-  // size-1 dynamic object.
+  // `o = ClassName(...)` lowers to `o = __ESBMC_new_object()`, where `o` points
+  // to the class struct (#3067, #4773). Allocate one dynamic object of that
+  // struct. Its size comes from the type, so fields added after this
+  // construction site are included. It is always valid, since construction does
+  // not fail in this model, and it is one value rather than an infinite array,
+  // which would make reasoning about pointer identity expensive.
   if (has_prefix(symname, "c:@F@__ESBMC_new_object"))
   {
     require_new_object_pointer_lvalue(func_call);
@@ -1400,10 +1332,8 @@ void goto_symext::run_intrinsic(
     // passing the path guard made the binding `guard ? new : old` in a branch.
     const guard2tc guard;
 
-    // Build a single dynamic struct value (mirrors symex_mem's size_is_one
-    // path) — typed (sized symbolically by the struct), guaranteed valid (no
-    // malloc-NULL model) and not auto-deallocated, so it survives the
-    // constructing function's return.
+    // Not deallocated automatically, so it survives the return of the function
+    // that constructs it.
     unsigned int &dynamic_counter = get_dynamic_counter();
     dynamic_counter++;
     symbolt symbol;
@@ -1423,8 +1353,7 @@ void goto_symext::run_intrinsic(
 
     const type2tc new_type = migrate_symbol_type(symbol);
     expr2tc obj = symbol2tc(new_type, symbol.id);
-    // address_of2tc(new_type, e): first argument is the *pointee* type, so the
-    // result is `new_type *` — reconcile with the LHS pointer type.
+    // address_of2tc takes the pointee type, so this is a `new_type *`.
     expr2tc rhs = address_of2tc(new_type, obj);
     do_simplify(rhs);
     expr2tc ptr_rhs = rhs;
@@ -1470,8 +1399,7 @@ void goto_symext::run_intrinsic(
     if (seg_idx >= cur_state->witness_segs.size())
       return;
 
-    // pc has already been incremented past this intrinsic call; step back one
-    // to get the location of the __ESBMC_witness_assume instruction itself.
+    // The pc has stepped past this call, which has the location.
     const irep_idt cur_line =
       std::prev(cur_state->source.pc)->location.get_line();
     const waypoint *matched = nullptr;
@@ -1503,9 +1431,8 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  // Not a recognised intrinsic. If the operational-model library provides a
-  // real body for this __ESBMC-prefixed symbol (e.g. __ESBMC_run_unexpected),
-  // execute it as an ordinary call rather than treating it as an intrinsic.
+  // Not an intrinsic. If the operational models have a body for the symbol
+  // (e.g. __ESBMC_run_unexpected), execute it as an ordinary call.
   auto func_it = goto_functions.function_map.find(symname);
   if (
     func_it != goto_functions.function_map.end() &&
@@ -1527,9 +1454,8 @@ void goto_symext::run_intrinsic(
 
 namespace
 {
-/* A value-set target is a usable reachability root only if it denotes a
- * concrete object: drop unknown/invalid descriptors and null/string/code
- * objects. Returns the root object symbol, or nil to skip. */
+/* The root object symbol of a value-set entry, or nil if it is no concrete
+ * object: an unknown or invalid entry, or a null, string or code object. */
 expr2tc usable_root(const expr2tc &descriptor)
 {
   if (is_unknown2t(descriptor) || is_invalid2t(descriptor))
@@ -1547,85 +1473,145 @@ expr2tc usable_root(const expr2tc &descriptor)
  * under which the source currently holds its address. */
 using edge_listt = std::vector<std::pair<std::string, expr2tc>>;
 
-/* Add the content-based out-edges of one object: the pointers actually
- * stored in it, read slot by slot. Needed because get_entries_rec() derives
- * an object's out-edges from its *type*, and a heap object ESBMC could not
- * type -- every allocation whose result is not immediately cast, e.g. one
- * returned by a `void *`-valued wrapper -- is a flat byte array with no
- * pointer sub-component to derive them from. */
-/* The pointer-slot view of a constant-size array object. */
+/* The pointer-slot view of an array object. */
 struct buffer_layoutt
 {
   type2tc subtype;
   BigInt elem_bytes;
-  BigInt total_bytes;
+  std::optional<BigInt> total_bytes; // nullopt if symbolic
 };
 
-/* The slot view of `obj`, or nullopt when it does not have one.
- *
- * Only constant-size objects can be soundly, fully expanded; a symbolic size
- * hits the array-index reachability TODO further down and is left as a (sound)
- * residual false positive. Only scalar elements are read: a byte (stitched) or
- * a pointer-width number/pointer (indexed directly). Restricting to these keeps
- * type_byte_size() off incomplete/unsized types and keeps the direct-index path
- * off aggregates (bitcast would be ill-formed); arrays of structs/arrays are
- * left unexpanded -- another sound residual. */
+/* The indices at which some assignment in `eq` stores into the array `object`,
+ * each once, without those off a multiple of `stride` by a constant: a pointer
+ * stored bytewise at i also writes i+1, i+2, ... None if there are more than
+ * `max_written_slots`, as each costs the solver a disjunct per target. */
+std::vector<expr2tc> written_indices(
+  const symex_target_equationt &eq,
+  const symbol2t &object,
+  const BigInt &stride)
+{
+  constexpr size_t max_written_slots = 8;
+  std::vector<expr2tc> indices;
+  std::unordered_set<expr2tc, irep2_hash> seen;
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (
+      !step.is_assignment() || !is_symbol2t(step.lhs) ||
+      !same_l1_object(to_symbol2t(step.lhs), object))
+      continue;
+    std::vector<expr2tc> values = {step.rhs};
+    while (!values.empty())
+    {
+      const expr2tc value = std::move(values.back());
+      values.pop_back();
+      if (is_if2t(value)) /* a store through a pointer to one of many objects */
+        values.insert(
+          values.end(),
+          {to_if2t(value).false_value, to_if2t(value).true_value});
+      else if (is_with2t(value))
+      {
+        const with2t &store = to_with2t(value);
+        const expr2tc &index = store.update_field;
+        const expr2tc &offset =
+          is_add2t(index) ? to_add2t(index).side_2 : index;
+        const bool aligned = !is_constant_int2t(offset) ||
+                             to_constant_int2t(offset).value % stride == 0;
+        if (aligned && seen.insert(index).second)
+        {
+          if (indices.size() == max_written_slots)
+            return {};
+          indices.push_back(index);
+        }
+        values.push_back(store.source_value);
+      }
+    }
+  }
+  return indices;
+}
+
+/* The slot view of `obj`, or nullopt if it has none. An object of constant size
+ * is expanded in full; one of symbolic size is read at the slots the program
+ * stored to, see slot_indices(). The elements must be bytes, which are
+ * stitched, or numbers or pointers as wide as a pointer. Other arrays, such as
+ * those of structs, are left out: type_byte_size() may fail on them and the
+ * bitcast would be ill-formed. Leaving one out can only report a block that is
+ * still reachable. */
 std::optional<buffer_layoutt>
 buffer_layout(const expr2tc &obj, const BigInt &ptr_bytes, uint64_t max_slots)
 {
   if (!is_array_type(obj->type))
     return {};
   const array_type2t &arr_t = to_array_type(obj->type);
-  if (is_nil_expr(arr_t.array_size) || !is_constant_int2t(arr_t.array_size))
+  if (is_nil_expr(arr_t.array_size))
     return {};
   if (!is_number_type(arr_t.subtype) && !is_pointer_type(arr_t.subtype))
     return {};
 
   const BigInt elem_bytes = type_byte_size(arr_t.subtype);
-  const BigInt total_bytes =
-    to_constant_int2t(arr_t.array_size).value * elem_bytes;
-  if (
-    ptr_bytes == 0 || elem_bytes == 0 ||
-    total_bytes / ptr_bytes > BigInt(max_slots))
+  if (ptr_bytes == 0 || elem_bytes == 0)
     return {};
+  std::optional<BigInt> total_bytes;
+  if (is_constant_int2t(arr_t.array_size))
+  {
+    total_bytes = to_constant_int2t(arr_t.array_size).value * elem_bytes;
+    if (*total_bytes / ptr_bytes > BigInt(max_slots))
+      return {};
+  }
 
-  /* Each pointer occupies a whole number of elements, or each element is a
-   * single byte we stitch together; other element sizes are skipped (a sound
-   * residual). */
+  /* An element is a whole pointer or one byte of it; skip other sizes. */
   if (elem_bytes != 1 && elem_bytes != ptr_bytes)
     return {};
 
   return buffer_layoutt{arr_t.subtype, elem_bytes, total_bytes};
 }
 
-/* The pointer `buf_val` holds at byte offset `off`. The SMT backend rejects
- * byte_extract on an array, so read element-by-element via index() and
- * combine. */
+/* The element indices at which a pointer in `obj` may start: every aligned slot
+ * of an object of constant size, else those that `eq` stores to. */
+std::vector<expr2tc> slot_indices(
+  const symex_target_equationt &eq,
+  const expr2tc &obj,
+  const buffer_layoutt &lay,
+  const BigInt &ptr_bytes)
+{
+  const BigInt step = ptr_bytes / lay.elem_bytes;
+  if (lay.total_bytes)
+  {
+    std::vector<expr2tc> indices;
+    for (BigInt off(0); off + ptr_bytes <= *lay.total_bytes; off += ptr_bytes)
+      indices.push_back(gen_ulong((off / lay.elem_bytes).to_uint64()));
+    return indices;
+  }
+
+  return written_indices(eq, to_symbol2t(obj), step);
+}
+
+/* The pointer `buf_val` holds from element `index` on. It is read element by
+ * element, as the SMT backend rejects byte_extract on an array. */
 expr2tc read_pointer_slot(
   const expr2tc &buf_val,
   const buffer_layoutt &lay,
   const BigInt &ptr_bytes,
   bool is_big_endian,
-  const BigInt &off)
+  const expr2tc &index)
 {
   const type2tc void_ptr_type = pointer_type2tc(get_empty_type());
   if (lay.elem_bytes == ptr_bytes)
   {
-    expr2tc el = index2tc(
-      lay.subtype, buf_val, gen_ulong((off / lay.elem_bytes).to_uint64()));
+    expr2tc el = index2tc(lay.subtype, buf_val, index);
     return is_pointer_type(el) ? typecast2tc(void_ptr_type, el)
                                : bitcast2tc(void_ptr_type, el);
   }
 
-  /* elem_bytes == 1: stitch `pb` consecutive bytes into a pointer. */
   const uint64_t pb = ptr_bytes.to_uint64();
   std::vector<expr2tc> bytes;
   bytes.reserve(pb);
   for (uint64_t b = 0; b < pb; b++)
-    bytes.push_back(typecast2tc(
-      get_uint8_type(),
-      index2tc(
-        lay.subtype, buf_val, gen_ulong((off + BigInt(b)).to_uint64()))));
+  {
+    expr2tc at = add2tc(index->type, index, gen_long(index->type, b));
+    simplify(at);
+    bytes.push_back(
+      typecast2tc(get_uint8_type(), index2tc(lay.subtype, buf_val, at)));
+  }
 
   expr2tc accuml = is_big_endian ? bytes.front() : bytes.back();
   if (is_big_endian)
@@ -1639,12 +1625,17 @@ expr2tc read_pointer_slot(
   return bitcast2tc(void_ptr_type, accuml);
 }
 
+/* Add the edges to the objects whose addresses are stored in `obj`, read slot
+ * by slot. get_entries_rec() derives edges from an object's type, and a heap
+ * object ESBMC could not type, such as one a `void *` wrapper returns, is a
+ * byte array that names no pointer. */
 void add_content_edges(
   goto_symex_statet &state,
   const expr2tc &obj,
   const BigInt &ptr_bytes,
   bool is_big_endian,
   uint64_t max_slots,
+  const symex_target_equationt &eq,
   const std::function<void(const expr2tc &)> &discover,
   std::map<std::string, edge_listt> &out_edges)
 {
@@ -1653,29 +1644,29 @@ void add_content_edges(
   if (!lay)
     return;
 
-  /* The buffer's current content: L2-rename the object symbol. */
   expr2tc buf_val = obj;
   state.rename(buf_val);
 
-  /* Candidate objects the buffer's elements may point at. */
   value_sett::object_mapt contents;
   state.value_set.get_value_set_rec_cached(obj, contents, "[]", obj->type);
 
   const std::string src = to_symbol2t(obj).get_symbol_name();
+  const std::vector<expr2tc> slots = contents.empty()
+                                       ? std::vector<expr2tc>()
+                                       : slot_indices(eq, obj, *lay, ptr_bytes);
   for (auto c_it = contents.begin(); c_it != contents.end(); ++c_it)
   {
     expr2tc cobj = usable_root(state.value_set.to_expr(c_it));
     if (is_nil_expr(cobj))
       continue;
 
-    /* Reach `cobj` iff some pointer-aligned slot of the buffer currently
-     * holds its address: OR over slots of same_object(slot, &cobj). */
+    /* `cobj` is reached iff some slot holds its address. */
     expr2tc cadr = address_of2tc(cobj->type, cobj);
     expr2tc slot_reach;
-    for (BigInt off(0); off + ptr_bytes <= lay->total_bytes; off += ptr_bytes)
+    for (const expr2tc &slot : slots)
     {
       expr2tc so = same_object2tc(
-        read_pointer_slot(buf_val, *lay, ptr_bytes, is_big_endian, off), cadr);
+        read_pointer_slot(buf_val, *lay, ptr_bytes, is_big_endian, slot), cadr);
       slot_reach = slot_reach ? or2tc(slot_reach, so) : so;
     }
     if (slot_reach)
@@ -1687,13 +1678,15 @@ void add_content_edges(
   }
 }
 
-/* The parts of the global `root` that a value-set entry's suffix names, as
- * pointers, or none when they cannot be enumerated or `points_to`, the targets
- * of them all, is empty. */
+/* The parts of the global `root`, the current value of `object`, that a
+ * value-set entry's suffix names, as pointers, or none when they cannot be
+ * enumerated or `points_to`, the targets of them all, is empty. */
 std::vector<expr2tc> leak_root_pointers(
   const expr2tc &root,
+  const symbol2t &object,
   const std::string &suffix,
-  const value_sett::object_mapt &points_to)
+  const value_sett::object_mapt &points_to,
+  const symex_target_equationt &eq)
 {
   /* An array of integers may be huge, and seldom holds an address. */
   if (points_to.empty())
@@ -1704,8 +1697,7 @@ std::vector<expr2tc> leak_root_pointers(
   /* A zero-size array, such as a flexible array member, expands to none. */
   while (!rest.empty() && !sub_exprs.empty())
   {
-    /* The suffix consists of a sequence of components, which are either
-     * "[]" or ".name" where name is the name of some member of a
+    /* The suffix is a sequence of "[]" and ".name", where name is a member of a
      * structure type. */
     if (rest[0] == '.')
     {
@@ -1715,11 +1707,10 @@ std::vector<expr2tc> leak_root_pointers(
       const auto comp = match_leading_component(names, rest.substr(1));
       if (!comp)
       {
-        /* The suffix names a member of a different definition of this
-         * struct: linking a program's own `struct tm` against the libc
-         * model's leaves the model's buffers typed by one and their
-         * value-set entries by the other. Ignore the root, as for an
-         * array of no size below. */
+        /* The suffix names a member of another definition of this struct: when
+         * a program's own `struct tm` is linked against the libc model's, one
+         * types the model's buffers and the other their value-set entries.
+         * Ignore the root. */
         return {};
       }
       const auto [n, len] = *comp;
@@ -1738,9 +1729,8 @@ std::vector<expr2tc> leak_root_pointers(
     const expr2tc &size = array_type.array_size;
     if (!size)
     {
-      /* The user is doing evil things like pointing to infinite-size
-       * arrays. Bad user. Those arrays are not "global symbols" in the
-       * sense of --no-reachable-memory-leak; ignore those. */
+      /* An array of infinite size is not a "global symbol" in the sense of
+       * --no-reachable-memory-leak, so ignore it. */
       return {};
     }
 
@@ -1758,29 +1748,17 @@ std::vector<expr2tc> leak_root_pointers(
       continue;
     }
 
-    /* TODO: Missing implementation.
-     *
-     * We cannot just use a new symbol for the index since this
-     * expression is used in a negated context. I.e. we will need to
-     * encode a condition whose negation is true if and only if the
-     * target 'adr' is *not* reachable from this array.
-     * Exists index, s.t. "array[index] is the same object as 'adr'"
-     * does not satisfy this requirement: solvers are free to choose an
-     * 'index' where the same-object condition is false. Instead, the
-     * counter-example needs to include a witness that 'adr' is *not*
-     * reachable from the array.
-     *
-     * XXX fbrausse: Can we use the inductive counting construction from
-     *   Immerman and Szelepcsényi proving co-NL = NL here?
-     *   Alternatively, we might be able to use Savitch's theorem to
-     *   construct a deterministic expression for reachability and
-     *   negate that. Might even be faster since the expression
-     *   constructed in DSPACE(log^2(n)) should be handled faster than
-     *   the time it takes to solve a formula constructed in DTIME(n^2).
-     */
-
-    // this is a workaround because there is no implementation, yet
-    return {};
+    /* "Some index holds the address" cannot be a fresh symbol: the leak claim
+     * negates the condition, so the solver would pick an index that does not.
+     * Use the slots the program stored to, each of which is a witness by
+     * itself. Leaving one out, as for a store that is not an indexed one, can
+     * only report a block that is still reachable, never hide a leak. */
+    if (rest.size() + 2 != suffix.size())
+      return {};
+    std::vector<expr2tc> slots = written_indices(eq, object, 1);
+    for (expr2tc &slot : slots)
+      slot = index2tc(array_type.subtype, root, slot);
+    sub_exprs = std::move(slots);
   }
   for (expr2tc &p : sub_exprs)
     if (!is_pointer_type(p))
@@ -1812,86 +1790,48 @@ void goto_symext::add_memory_leak_checks()
   std::function<expr2tc(expr2tc)> maybe_global_target;
   if (no_reachable_memleak)
   {
-    /* We've been instructed to exclude any allocated dynamic object from the
-     * memory-leak check that is still reachable via global symbols.
-     *
-     * So the idea is to go through all global symbols in the context and to
-     * check where they point to via the value-set of the respective symbol.
-     * This forms the set of targets reachable from global symbols. However,
-     * reachable is a transitive relation, so we'll build a fixpoint by then
-     * adding those symbols that are reachable in one step from the already
-     * known globally-reachable ones. It's basically a breadth-first search.
-     *
-     * The targets (actually, their addresses) are collected in
-     * 'globals_point_to'.
-     *
-     * The list 'globals' contains the new "frontier" of symbols left to check
-     * for where they point to. Once it's empty, the fixpoint is reached.
-     */
+    /* Exclude the dynamic objects that global symbols still reach. A
+     * breadth-first search follows the value sets: `globals` is the frontier,
+     * and `globals_point_to` collects the addresses reached with the condition
+     * under which each is. */
     fine_timet start_time = current_time();
     std::unordered_map<expr2tc, expr2tc, irep2_hash> globals_point_to;
 
     value_set_analysist va(ns);
 
-    /* The value-set entries of all global symbols; these are the roots of the
-     * "points-to" graph explored below.
-     *
-     * Every symbol S in that graph gets a condition encoding whether S is
-     * globally reachable, i.e. whether the graph has a path from a globally
-     * defined symbol to S. Throughout, an empty expression stands for 'true'.
-     *
-     * Crucially, this condition is later used in negated form as a constraint
-     * for the solver, that is, "there is no path starting from global symbols
-     * to the dynamic object and it is still allocated". For structures and
-     * constant-size arrays this is not a big deal since the possible neighbours
-     * can statically be encoded, but it poses problems for arrays with dynamic
-     * size, see the comments about it when handling the split suffix below. */
+    /* The value-set entries of all global symbols: the roots of the points-to
+     * graph. Each symbol of the graph gets a condition for being globally
+     * reachable; an empty expression stands for true. The leak claim negates
+     * this condition, so it must not contain a free choice, such as an unknown
+     * index into an array of symbolic size; see leak_root_pointers(). */
     std::list<value_sett::entryt> globals;
     value_set_analysist(ns, true).get_globals(globals);
 
-    /* A dynamic object reachable only through an in-scope automatic variable of
-     * an active call frame is NOT a leak: when __ESBMC_memory_leak_checks() is
-     * invoked from exit()/abort() (or a __noreturn assert) the call stack is
-     * still live, so SV-COMP valid-memtrack counts stack-reachable memory as
-     * tracked. The static-globals roots above miss these; without them an
-     * `argv` buffer that the entry harness allocates and keeps in main's own
-     * local is wrongly reported as "forgotten memory" (issue #5138).
-     *
-     * We root reachability from the pointer-typed locals of every active frame
-     * and then chase the pointer graph through heap objects, recording each
-     * reachable object (and the condition under which it is reachable) into
-     * globals_point_to alongside the global roots above.
-     *
-     * Heap buffers need a content-based chase in addition to the type-based
-     * get_entries_rec(): the SV-COMP entry harness stores an array of `char *`
-     * arguments into a single `malloc((argc+1)*8)` block, which ESBMC types as
-     * a flat byte array. get_entries_rec() sees no pointer sub-component there
-     * and would stop, leaking the argument strings. Instead, for each
-     * constant-size object we read a pointer at every pointer-aligned offset
-     * and OR same_object() over them: this reads the actual stored bytes
-     * (sound -- a pointer the buffer no longer holds does not match) and, being
-     * fully expanded for a constant size, is negatable in the leak claim's
-     * `not(reachable)` context (the array-index reachability TODO below only
-     * blocks the *symbolic*-size case). */
+    /* Pointers in the automatic variables of active frames are roots too. When
+     * exit(), abort() or a failed assert calls __ESBMC_memory_leak_checks(),
+     * the call stack is still live, and SV-COMP's valid-memtrack counts what it
+     * reaches as tracked (#5138). An allocation that is not cast at once has
+     * the type of a byte array, in which get_entries_rec() finds no pointer.
+     * The SV-COMP entry harness, for example, stores the `char *` arguments in
+     * one `malloc((argc+1)*8)` block. The contents of such an object are read
+     * at each pointer-aligned offset if its size is constant, else where the
+     * program stored to it. A pointer it no longer holds does not match, and
+     * the expanded condition can be negated in the leak claim. */
     const bool is_big_endian =
       (config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN);
     const BigInt ptr_bytes(config.ansi_c.pointer_width() / 8);
     const uint64_t max_slots = 1024;
 
-    /* The points-to graph solved by the two phases below. An edge S -> T
-     * carries only the *local* condition "some pointer sub-component of S
-     * currently holds T's address"; how S itself was reached is phase 2's
-     * business. Ordered so that the shape of the conditions built below does
-     * not depend on the standard library's hashing. */
+    /* The points-to graph. An edge S -> T has the local condition "some pointer
+     * in S holds T's address"; phase 2 adds how S is reached. The map is
+     * ordered so that the conditions do not depend on the standard library's
+     * hashing. */
     std::map<std::string, edge_listt> out_edges;
     std::map<std::string, expr2tc> node_adr;
 
-    /* The graph's roots, which carry the nil (unconditionally reachable)
-     * condition. Only the globals as `get_globals` returned them qualify:
-     * `globals` doubles as the frontier below, and an entry appended to it
-     * later denotes an object reached *through* a root. Initialised in place so
-     * that no later edit can quietly turn a heap object into a root, which
-     * would mask a real leak. */
+    /* The roots, which are reachable unconditionally. They are copied here
+     * because `globals` later receives objects reached through a root, and
+     * taking a heap object for a root would mask a leak. */
     const std::unordered_set<std::string> roots = [&globals] {
       std::unordered_set<std::string> r;
       for (const value_sett::entryt &e : globals)
@@ -1899,18 +1839,17 @@ void goto_symext::add_memory_leak_checks()
       return r;
     }();
 
-    /* Objects whose contents are still to be read slot by slot, and those
-     * already expanded (which also keeps this terminating on a cyclic heap). */
+    /* Objects whose contents are still to be read, and those already expanded.
+     * The latter also ends the walk on a cyclic heap. */
     std::vector<expr2tc> obj_work;
     std::unordered_set<std::string> expanded;
     size_t content_budget = 4096;
 
-    /* Locals of the active frames are roots too (see below), but synthetic
-     * ones, so they are kept apart from the globals taken above. */
+    /* Synthetic roots for the locals of the active frames. */
     std::unordered_set<std::string> local_roots;
 
-    /* Record `obj` as a graph node and expand it: by type here, and by content
-     * via the worklist. */
+    /* Record `obj` as a graph node, expand it by type, and queue it for an
+     * expansion by content. */
     auto discover = [&](const expr2tc &obj) {
       const std::string name = to_symbol2t(obj).get_symbol_name();
       node_adr.emplace(name, address_of2tc(obj->type, obj));
@@ -1920,12 +1859,9 @@ void goto_symext::add_memory_leak_checks()
       const size_t entries_before = globals.size();
       va.get_entries_rec(name, "", obj->type, globals);
 
-      /* Read the contents only of an object whose type named no pointer
-       * sub-component: where it did, the entries just appended already yield
-       * every edge a slot read would, and duplicating them only grows the
-       * formula. Slot reads are also the part worth budgeting -- each costs a
-       * disjunct per slot -- whereas the type-based walk above is left uncapped
-       * as it was before the two shared a graph. */
+      /* If the type names a pointer, the entries just added already give every
+       * edge a slot read would. Slot reads have a budget because each costs a
+       * disjunct per slot; the walk by type has none. */
       if (globals.size() == entries_before && content_budget > 0)
       {
         content_budget--;
@@ -1941,16 +1877,12 @@ void goto_symext::add_memory_leak_checks()
         if (lsym == nullptr || has_prefix(lsym->name, "__ESBMC_"))
           continue;
 
-        /* Skip compiler-generated temporaries. A function-return temporary
-         * such as `return_value$_malloc$N` keeps holding the pointer it
-         * produced even after the source program has dropped its last
-         * reference (e.g. `p = malloc(); p = NULL;`), so rooting reachability
-         * from it would mask genuine leaks (unsound). Only source-level
-         * automatic variables denote program-visible references; the frontend
-         * names those `<file>@<line>@F@<func>@<var>` (no `$`) and reserves `$`
-         * for synthetic symbols, so a `$` anywhere marks a temporary. Dropping
-         * a real root we fail to recognise only costs precision (a residual
-         * false positive), never soundness. */
+        /* Skip compiler-generated temporaries: `return_value$_malloc$N` holds
+         * the pointer even after `p = malloc(); p = NULL;`, so as a root it
+         * would mask the leak. The frontend names source variables
+         * `<file>@<line>@F@<func>@<var>` and reserves `$` for synthetic
+         * symbols. Skipping a real root can only report a block that is still
+         * reachable. */
         const std::string &lname = lv.base_name.as_string();
         if (lname.find('$') != std::string::npos)
           continue;
@@ -1966,13 +1898,9 @@ void goto_symext::add_memory_leak_checks()
         cur_state->value_set.get_value_set_rec_cached(
           lptr, lpoints_to, "", lptr->type);
 
-        /* The value set is flow-insensitive: lptr's entry still lists every
-         * object it ever pointed at, even ones it no longer holds (e.g. after
-         * `p = NULL`). To keep the leak check sound we must test the pointer's
-         * *current* value, so L2-rename a copy of lptr to its SSA value here.
-         * level1 was already applied via the owning frame above; level2 is
-         * frame-independent, so renaming through the current state is correct.
-         */
+        /* After a merge, the value set lists what the pointer held on either
+         * path, so test its current value. The owning frame has applied level1,
+         * and level2 does not depend on the frame. */
         expr2tc lptr_val = lptr;
         cur_state->level2.rename(lptr_val);
 
@@ -1982,14 +1910,11 @@ void goto_symext::add_memory_leak_checks()
           if (is_nil_expr(root_object))
             continue;
 
-          /* The local is unconditionally live; it points at root_object
-           * exactly when same_object holds. Model the local itself as an
-           * unconditionally reachable graph root so that phase 2 merges this
-           * route with every other one into the object. */
+          /* The local is a root, and points at root_object exactly when
+           * same_object holds. */
           expr2tc adr = address_of2tc(root_object->type, root_object);
-          /* The space keeps this synthetic key out of the symbol-name space
-           * `out_edges` otherwise holds: a collision with a real object would
-           * make that object an unconditional root, masking a leak. */
+          /* The space keeps this key apart from symbol names: a clash with a
+           * real object would make it a root and mask a leak. */
           const std::string lroot =
             "local root " + to_symbol2t(lptr).get_symbol_name();
           local_roots.insert(lroot);
@@ -2001,29 +1926,19 @@ void goto_symext::add_memory_leak_checks()
       }
     }
 
-    /* Reachability is computed in two phases.
-     *
-     * Phase 1 expands every (symbol, value-set suffix) entry exactly once and
-     * records the points-to graph. An edge S -> T carries only the *local*
-     * condition "some pointer sub-component of S currently holds T's address",
-     * which is independent of how S itself was reached.
-     *
-     * Phase 2 then solves the reachability conditions on that graph as a least
-     * fixpoint. Deriving a symbol's condition in place, from the single path
-     * that happened to discover it first, gives its outgoing edges a condition
-     * that is false on the executions reaching it by a longer route; a list
-     * node behind a concurrently inserted predecessor was then reported as
-     * forgotten memory (#6594). Merging the incoming paths of one frontier
-     * level, as the previous fix for #2335 did, only covers routes of equal
-     * length. */
-    /* Visiting each entry only once also keeps phase 1 terminating on circular
-     * data structures. */
+    /* Phase 1 expands each (symbol, suffix) entry once, which also ends it on
+     * circular data, and records the graph's edges. Phase 2 solves the
+     * reachability conditions as a least fixpoint. Taking the condition from
+     * the first path that finds a symbol would be false on executions that
+     * reach it by a longer route, and reported a list node behind a
+     * concurrently inserted predecessor as forgotten (#6594). Merging the paths
+     * of one frontier level covers only routes of equal length (#2335). */
     std::unordered_set<std::string> visited;
+    const auto &eq = static_cast<const symex_target_equationt &>(*target);
     while (!globals.empty() || !obj_work.empty())
     {
-      /* Objects discovered so far still need their contents expanded; a byte
-       * buffer never yields a value-set entry, so this worklist is the only
-       * thing that carries the walk past one. */
+      /* A byte buffer yields no value-set entry, so only this worklist carries
+       * the walk past one. */
       while (!obj_work.empty())
       {
         const expr2tc obj = std::move(obj_work.back());
@@ -2034,6 +1949,7 @@ void goto_symext::add_memory_leak_checks()
           ptr_bytes,
           is_big_endian,
           max_slots,
+          eq,
           discover,
           out_edges);
       }
@@ -2045,19 +1961,15 @@ void goto_symext::add_memory_leak_checks()
       if (!visited.emplace(e.identifier + e.suffix).second)
         continue;
 
-      /* Unfortunately, we just have the symbol id and a suffix that's only
-       * meaningful to the value-set analysis, but no type. However, we
-       * need a type. So reconstruct the current state's version of a
-       * symbol-expr referring to this symbol. */
+      /* An entry has a symbol id and a suffix but no type, so rebuild the
+       * symbol expression and look its type up. */
       symbol_exprt sym_expr(e.identifier);
       expr2tc sym_expr2;
       migrate_expr(sym_expr, sym_expr2);
 
-      /* Now obtain the type. */
       const symbolt *sym = ns.lookup(to_symbol2t(sym_expr2).thename);
 
-      /* By "global" only user-defined symbols are meant. Internally used ones
-       * we can ignore. */
+      /* Ignore internal symbols. */
       if (e.identifier == "argv'" || has_prefix(sym->name, "__ESBMC_"))
         continue;
       log_debug(
@@ -2066,23 +1978,15 @@ void goto_symext::add_memory_leak_checks()
         e.identifier,
         e.suffix);
       sym_expr2 = sym_expr2->with_type(migrate_symbol_type(*sym));
+      const expr2tc object = sym_expr2;
 
-      /* Rename so that it reflects the current state. */
       assert(cur_state->call_stack.size() >= 1);
       cur_state->rename(sym_expr2);
 
-      /* Further below we'll look at the value-set of (the L1 version of)
-       * sym_expr2 and compare the root-objects in it (via same_object2t) to
-       * something in this symbol that is of pointer type. The symbol could
-       * well be an array or a structure.
-       *
-       * The suffix from the value-set entry says to which sub-component(s)
-       * (if any) of the object referred to by sym_expr2 this entry belongs.
-       * Those sub-components are of pointer type and could point to objects
-       * reachable further out. Construct expressions that refer into the
-       * symbol based on the suffix so that we catch all the pointers. If
-       * the suffix is empty, sym_expr2 already has pointer type. Otherwise
-       * the symbol has a compound type. */
+      /* The suffix says which pointers of the object the entry stands for; it
+       * is empty if the object is itself a pointer. leak_root_pointers() builds
+       * an expression for each of them, to compare with the objects in the
+       * value set. */
       const expr2tc root = sym_expr2;
       if (is_symbol2t(sym_expr2))
       {
@@ -2094,41 +1998,27 @@ void goto_symext::add_memory_leak_checks()
         }
       }
 
-      /* Collect all objects reachable from 'globals' in 'points_to'. */
       value_sett::object_mapt points_to;
-      /* Collect its value-set into 'points_to'. Since that's a map, this
-       * will only add targets that are not already in there. */
       cur_state->value_set.get_value_set_rec_cached(
         sym_expr2, points_to, e.suffix, sym_expr2->type);
 
       const std::vector<expr2tc> sub_exprs =
-        leak_root_pointers(root, e.suffix, points_to);
+        leak_root_pointers(root, to_symbol2t(object), e.suffix, points_to, eq);
       if (sub_exprs.empty()) /* this target is not to be handled */
         continue;
 
-      /* Now add the new found symbols to 'globals_point_to' and also record
-       * them in 'globals'. If they were known already, we don't need to handle
-       * them again. */
       for (auto it = points_to.begin(); it != points_to.end(); ++it)
       {
         expr2tc target = cur_state->value_set.to_expr(it);
-        /* A value-set entry can be unknown, invalid or a descriptor of an
-         * object. */
         if (is_unknown2t(target))
         {
           log_debug("memcleanup-skip", "memcleanup: skipping target unknown2t");
-          /* Treating 'unknown' as "could potentially point anywhere" generates
-           * too many false positives. It will basically make the memory-leak
-           * check useless since all dynamic objects could potentially still
-           * be referenced. We ignore it for now and pretend that's OK because
-           * dereference() with INTERNAL mode would also do that.
-          has_unknown = true;
-          globals.clear();
-          break;
-           */
+          /* An unknown target could be any object, so following it would make
+           * every block reachable and the leak check useless. Ignoring it, as
+           * dereference() in INTERNAL mode does, can report a block that is
+           * still reachable. */
           continue;
         }
-        /* invalid targets are not objects, ignore those */
         if (is_invalid2t(target))
         {
           log_debug("memcleanup-skip", "memcleanup: skipping target invalid2t");
@@ -2138,9 +2028,8 @@ void goto_symext::add_memory_leak_checks()
         assert(is_object_descriptor2t(target));
         expr2tc root_object = to_object_descriptor2t(target).get_root_object();
 
-        /* null-objects, constant strings and functions are interesting for
-         * neither the memory-leak check nor for finding more pointers to
-         * enlarge the set of reachable objects */
+        /* Null objects, constant strings and functions can neither leak nor
+         * lead to other objects. */
         if (is_null_object2t(root_object))
         {
           log_debug(
@@ -2166,10 +2055,6 @@ void goto_symext::add_memory_leak_checks()
           to_symbol2t(root_object).get_symbol_name(),
           get_type_id(root_object->type));
 
-        /* Record the edge and, if new, obtain all the "entries" interesting
-         * for the value-set analysis. An entry is interesting basically if
-         * its type contains a pointer type. Those are also exactly the ones
-         * interesting for the building the set of reachable objects. */
         expr2tc adr = address_of2tc(root_object->type, root_object);
 
         expr2tc same_as_e;
@@ -2188,19 +2073,14 @@ void goto_symext::add_memory_leak_checks()
       }
     }
 
-    /* Phase 2: least fixpoint of the reachability conditions. Global symbols
-     * are unconditionally reachable; every other symbol is reachable under the
-     * disjunction, over its incoming edges, of (source reachable), (edge
-     * condition) and, for a heap source, (source allocated). Propagating only
-     * the disjuncts added by the previous round keeps each round's formula
-     * linear in the number of edges.
-     *
-     * A symbol reachable in some execution is reachable there along a simple
-     * path, and a simple path leaves its root once and thereafter only visits
-     * pointed-at symbols, so `node_adr.size()` rounds cover every one of them.
-     * On an acyclic heap the rounds run dry well before that; on a cyclic one
-     * they do not, and the later rounds only re-derive disjuncts that the
-     * simple-path ones already imply. */
+    /* Phase 2: a symbol is reachable if, for some incoming edge, the source is
+     * reachable and, if on the heap, allocated, and the edge's condition holds.
+     * Each round propagates only the disjuncts the last one added, which keeps
+     * its formula linear in the number of edges. What is reachable is so along
+     * a simple path, which after its root visits each of the pointed-at symbols
+     * at most once, so `node_adr.size()` rounds suffice. On an acyclic heap the
+     * rounds run dry earlier; on a cyclic one, the later rounds only derive
+     * disjuncts already implied. */
     std::map<std::string, expr2tc> reach, delta;
     for (const std::string &r : roots)
       reach.emplace(r, expr2tc());
@@ -2233,7 +2113,7 @@ void goto_symext::add_memory_leak_checks()
         {
           if (!rit->second)
           {
-            /* Already unconditionally reachable, nothing left to propagate. */
+            /* Already unconditionally reachable. */
             it = contrib.erase(it);
             continue;
           }
@@ -2244,10 +2124,8 @@ void goto_symext::add_memory_leak_checks()
       delta = std::move(contrib);
     }
 
-    /* The fixpoint above ran enough rounds to reach every recorded target, so
-     * each of them has a condition. A global symbol reachable from another
-     * global carries the nil condition; 'maybe_global_target' below requires a
-     * non-null one. */
+    /* Every recorded target was reached above, so it has a condition; a nil one
+     * stands for true. */
     for (const auto &[k, adr] : node_adr)
     {
       const expr2tc &r = reach.at(k);
@@ -2271,24 +2149,10 @@ void goto_symext::add_memory_leak_checks()
       expr2tc is_any;
       for (const auto &[e, g] : tgts)
       {
-        /* 'obj' is the address of a statically known dynamic object; 'e' is
-         * the address of an object found reachable from a global, and 'g' is
-         * the condition under which 'e' is actually reachable. The object is
-         * globally reachable here iff some reachable 'e' is the same object as
-         * 'obj', i.e. the contribution of this target is g ∧
-         * same_object(obj,e).
-         *
-         * The guard 'g' must ALWAYS be conjoined. Dropping it (as was done for
-         * guards that are neither an and2t nor a bare same_object2t, e.g. the
-         * or2t built when an object is reachable via more than one path) makes
-         * same_object(obj,e) unconditional. Since 'obj' itself appears among
-         * the targets, same_object(obj,obj) is trivially true, so 'targeted'
-         * collapses to true and the object's leak claim becomes vacuous — a
-         * missed leak (false VERIFICATION SUCCESSFUL) for memory that is in
-         * fact orphaned on some path. See issue #5400.
-         *
-         * 'g' is non-null by construction: every entry recorded in 'tgts' above
-         * carries the non-null reachability condition 'is_e'. */
+        /* `obj` is reachable through this target iff `g`, the condition for
+         * reaching `e`, holds and `e` is the same object. Never drop `g`: `obj`
+         * is itself among the targets, so same_object(obj, obj) would make
+         * every leak claim of it hold vacuously (#5400). */
         expr2tc same = and2tc(g, same_object2tc(obj, e));
         is_any = is_any ? or2tc(is_any, same) : same;
       }
@@ -2298,7 +2162,6 @@ void goto_symext::add_memory_leak_checks()
 
   for (auto const &it : dynamic_memory)
   {
-    // Don't check memory leak if the object is automatically deallocated
     if (it.auto_deallocd)
     {
       log_debug(
@@ -2306,11 +2169,8 @@ void goto_symext::add_memory_leak_checks()
       continue;
     }
 
-    // Assert that the allocated object was freed.
     expr2tc deallocd = deallocated_obj2tc(it.obj);
 
-    // For each dynamic object we generate a condition checking
-    // whether it has been deallocated.
     expr2tc eq = equality2tc(deallocd, gen_true_expr());
 
     expr2tc when = it.alloc_guard.as_expr();
@@ -2325,13 +2185,9 @@ void goto_symext::add_memory_leak_checks()
       when = and2tc(when, not2tc(targeted));
     }
 
-    // Additionally, we need to make sure that we check the above condition
-    // only for dynamic objects that were created from successful
-    // memory allocations. This is because we always create a dynamic object for
-    // each dynamic allocation, and the allocation success status
-    // is described by a separate "allocation_guard".
-    // (see "symex_mem" in
-    // "goto-symex/engine/builtin_functions/memory_alloc.cpp").
+    // A dynamic object exists even where its allocation fails, so check it only
+    // under its allocation guard (see symex_mem in
+    // builtin_functions/memory_alloc.cpp).
     expr2tc cond = implies2tc(when, eq);
 
     replace_dynamic_allocation(cond);

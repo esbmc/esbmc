@@ -1,34 +1,88 @@
 #ifndef STL_THREAD
 #define STL_THREAD
 
-#include <functional> /* std::hash, specialized for thread::id below */
+#include <functional> /* std::invoke; std::hash, specialized for thread::id */
 #include <pthread.h>
+#include <type_traits>
+#include <utility>
 #include "OM_compiler_defs.h"
 
 // Model of <thread> (github #6319) over ESBMC's pthread model: a std::thread is
 // a pthread_t, so the spawned function becomes a real interleaved thread and
 // the existing race/deadlock checks apply to it unchanged.
 //
-// The callable is passed straight to pthread_create through a cast rather than
-// through a trampoline: a trampoline would have to be a function template, and
-// the frontend does not convert instantiated bodies of function templates
-// defined in OM headers -- the call would silently return nondet and the thread
-// would never run. ESBMC's symex tolerates the arity/return-type mismatch the
-// cast introduces, and a single argument rides in pthread_create's void* slot.
+// A `void()` rides in pthread_create's void* argument. Any other callable is
+// copied to the heap with its arguments. Both start in a function named in the
+// call of pthread_create, which exception lowering needs to find the entry of a
+// thread.
 //
-// So the constructors take function pointers: `void()`, or `void *(void *)`
-// with pthread_create's argument. A functor, a capturing lambda, or a
-// multi-argument callable is rejected at conversion rather than mismodelled.
-// A *captureless* lambda ought to work via its conversion to a function
-// pointer, but that conversion operator is currently bodyless in the frontend
-// (independently of this header: `void (*f)() = []{ g = 5; }; f();` already
-// loses the write), so it yields a nondet pointer. std::this_thread::sleep_*
-// remain absent: ESBMC has no clock, and it interleaves at every step anyway.
+// std::this_thread::sleep_* are absent: ESBMC has no clock, and it interleaves
+// at every step anyway.
 
 #if __cplusplus >= 201103L
 
 namespace std
 {
+namespace __thread_detail
+{
+// A callable and its arguments, decay-copied ([thread.thread.constr]). Each
+// level holds one argument and adds it to those of the levels around it.
+template <class F, class... Args>
+struct __call
+{
+  F f;
+
+  template <class G>
+  explicit __call(G &&g) : f(std::forward<G>(g))
+  {
+  }
+
+  template <class... Before>
+  void run(Before &&...before)
+  {
+    std::invoke(std::move(f), std::forward<Before>(before)...);
+  }
+};
+
+template <class F, class Arg, class... Args>
+struct __call<F, Arg, Args...>
+{
+  Arg arg;
+  __call<F, Args...> rest;
+
+  template <class G, class A, class... As>
+  explicit __call(G &&g, A &&a, As &&...as)
+    : arg(std::forward<A>(a)), rest(std::forward<G>(g), std::forward<As>(as)...)
+  {
+  }
+
+  template <class... Before>
+  void run(Before &&...before)
+  {
+    rest.run(std::forward<Before>(before)..., std::move(arg));
+  }
+};
+
+inline void *__run_function(void *f)
+{
+  ((void (*)())f)();
+  return OM_NULLPTR;
+}
+
+// Taking the call off the heap is one step, as no other thread knows of it.
+template <class Call>
+void *__run(void *p)
+{
+  __ESBMC_atomic_begin();
+  Call *heap = (Call *)p;
+  Call call(std::move(*heap));
+  delete heap;
+  __ESBMC_atomic_end();
+  call.run();
+  return OM_NULLPTR;
+}
+} // namespace __thread_detail
+
 class thread
 {
   pthread_t __t;
@@ -69,12 +123,25 @@ public:
 
   explicit thread(void (*f)()) : __joinable(true)
   {
-    pthread_create(&__t, OM_NULLPTR, (void *(*)(void *))f, OM_NULLPTR);
+    pthread_create(
+      &__t, OM_NULLPTR, &__thread_detail::__run_function, (void *)f);
   }
 
-  thread(void *(*f)(void *), void *arg) : __joinable(true)
+  template <
+    class F,
+    class... Args,
+    class = typename enable_if<
+      !is_same<typename decay<F>::type, thread>::value>::type>
+  explicit thread(F &&f, Args &&...args) : __joinable(true)
   {
-    pthread_create(&__t, OM_NULLPTR, f, arg);
+    typedef __thread_detail::
+      __call<typename decay<F>::type, typename decay<Args>::type...>
+        call;
+    pthread_create(
+      &__t,
+      OM_NULLPTR,
+      &__thread_detail::__run<call>,
+      new call(std::forward<F>(f), std::forward<Args>(args)...));
   }
 
   thread(thread &&o) OM_NOEXCEPT : __t(o.__t), __joinable(o.__joinable)

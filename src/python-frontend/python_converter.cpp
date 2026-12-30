@@ -1025,7 +1025,7 @@ void python_converter::convert()
         symbolt len_sym;
         len_sym.id = "__ESBMC_harness_arg_len_" + idx;
         len_sym.name = len_sym.id;
-        len_sym.set_type(migrate_type(size_type()));
+        len_sym.set_type(size_type2());
         len_sym.static_lifetime = true;
         len_sym.lvalue = true;
         symbolt *len_ptr = symbol_table_.move_symbol_to_context(len_sym);

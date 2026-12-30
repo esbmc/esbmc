@@ -3,9 +3,10 @@
 // Post-C++03 header: inert in older modes, matching libstdc++/libc++ (#3387).
 #if __cplusplus >= 201103L
 
-#include "new"
-#include "utility"
-#include "type_traits"
+#  include "exception"
+#  include "new"
+#  include "utility"
+#  include "type_traits"
 
 namespace std
 {
@@ -16,6 +17,62 @@ struct nullopt_t
 };
 
 inline constexpr nullopt_t nullopt{0};
+
+class bad_optional_access : public exception
+{
+public:
+  const char *what() const noexcept override
+  {
+    return "bad optional access";
+  }
+};
+
+template <class T>
+class optional;
+
+namespace __optional_detail
+{
+template <class U>
+struct is_optional : false_type
+{
+};
+template <class U>
+struct is_optional<optional<U>> : true_type
+{
+};
+
+// The template constructors and assignments that take a value leave these to
+// the others.
+template <class T, class U>
+struct is_reserved : integral_constant<
+                       bool,
+                       is_same<U, optional<T>>::value ||
+#  if __cplusplus >= 201703L
+                         is_same<U, in_place_t>::value ||
+#  endif
+                         is_same<U, nullopt_t>::value>
+{
+};
+
+template <class T, class U>
+struct takes_value : integral_constant<
+                       bool,
+                       !is_reserved<T, typename decay<U>::type>::value &&
+                         is_constructible<T, U>::value>
+{
+};
+
+// [optional.ctor]: optional<U> converts to optional<T> unless T can be built
+// from the optional<U> itself.
+template <class T, class U>
+struct takes_optional
+  : integral_constant<
+      bool,
+      !is_same<T, U>::value && is_constructible<T, const U &>::value &&
+        !is_constructible<T, const optional<U> &>::value>
+{
+};
+} // namespace __optional_detail
 
 template <class T>
 class optional
@@ -34,12 +91,55 @@ public:
 
   constexpr optional() noexcept : empty_(), engaged_(false) {}
   constexpr optional(nullopt_t) noexcept : empty_(), engaged_(false) {}
-  constexpr optional(const T &v) : value_(v), engaged_(true) {}
+
+  template <
+    class U = T,
+    typename enable_if<
+      __optional_detail::takes_value<T, U &&>::value &&
+        is_convertible<U &&, T>::value,
+      int>::type = 0>
+  constexpr optional(U &&v) : value_(std::forward<U>(v)), engaged_(true)
+  {
+  }
+  template <
+    class U = T,
+    typename enable_if<
+      __optional_detail::takes_value<T, U &&>::value &&
+        !is_convertible<U &&, T>::value,
+      int>::type = 0>
+  constexpr explicit optional(U &&v)
+    : value_(std::forward<U>(v)), engaged_(true)
+  {
+  }
+
+#  if __cplusplus >= 201703L
+  template <class... Args>
+  constexpr explicit optional(in_place_t, Args &&...args)
+    : value_(std::forward<Args>(args)...), engaged_(true)
+  {
+  }
+#  endif
+
+  template <
+    class U,
+    typename enable_if<__optional_detail::takes_optional<T, U>::value, int>::
+      type = 0>
+  optional(const optional<U> &o) : empty_(), engaged_(false)
+  {
+    if (o.has_value())
+      emplace(*o);
+  }
 
   optional(const optional &o) : empty_(), engaged_(false)
   {
     if (o.engaged_)
       emplace(o.value_);
+  }
+
+  optional(optional &&o) : empty_(), engaged_(false)
+  {
+    if (o.engaged_)
+      emplace(std::move(o.value_));
   }
 
   ~optional()
@@ -53,21 +153,42 @@ public:
     return *this;
   }
 
-  optional &operator=(const T &v)
+  // [optional.assign]: for a scalar T, `o = {}` has to mean an empty optional,
+  // so a T is left to the assignment from an optional.
+  template <
+    class U = T,
+    typename enable_if<
+      __optional_detail::takes_value<T, U &&>::value &&
+        !(is_scalar<T>::value && is_same<T, typename decay<U>::type>::value),
+      int>::type = 0>
+  optional &operator=(U &&v)
   {
     if (engaged_)
-      value_ = v;
+      value_ = std::forward<U>(v);
     else
-      emplace(v);
+      emplace(std::forward<U>(v));
     return *this;
   }
 
   optional &operator=(const optional &o)
   {
-    if (o.engaged_)
-      *this = o.value_;
-    else
+    if (!o.engaged_)
       reset();
+    else if (engaged_)
+      value_ = o.value_;
+    else
+      emplace(o.value_);
+    return *this;
+  }
+
+  optional &operator=(optional &&o)
+  {
+    if (!o.engaged_)
+      reset();
+    else if (engaged_)
+      value_ = std::move(o.value_);
+    else
+      emplace(std::move(o.value_));
     return *this;
   }
 
@@ -80,12 +201,17 @@ public:
     return engaged_;
   }
 
-  T &operator*()
+  T &operator*() &
   {
     __ESBMC_assert(engaged_, "optional: dereference on disengaged value");
     return value_;
   }
-  const T &operator*() const
+  T &&operator*() &&
+  {
+    __ESBMC_assert(engaged_, "optional: dereference on disengaged value");
+    return std::move(value_);
+  }
+  const T &operator*() const &
   {
     __ESBMC_assert(engaged_, "optional: dereference on disengaged value");
     return value_;
@@ -102,22 +228,104 @@ public:
     return &value_;
   }
 
-  T &value()
+  T &value() &
   {
-    __ESBMC_assert(engaged_, "optional: value() on disengaged value");
+    if (!engaged_)
+      throw bad_optional_access();
     return value_;
   }
-  const T &value() const
+  T &&value() &&
   {
-    __ESBMC_assert(engaged_, "optional: value() on disengaged value");
+    if (!engaged_)
+      throw bad_optional_access();
+    return std::move(value_);
+  }
+  const T &value() const &
+  {
+    if (!engaged_)
+      throw bad_optional_access();
     return value_;
   }
 
   template <class U>
-  T value_or(U &&def) const
+  T value_or(U &&def) const &
   {
     return engaged_ ? value_ : static_cast<T>(std::forward<U>(def));
   }
+  template <class U>
+  T value_or(U &&def) &&
+  {
+    return engaged_ ? std::move(value_) : static_cast<T>(std::forward<U>(def));
+  }
+
+#  if __cplusplus > 202002L
+  // [optional.monadic]
+  template <class F>
+  auto and_then(F &&f) &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto and_then(F &&f) const &
+  {
+    return __and_then(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto and_then(F &&f) &&
+  {
+    return __and_then(std::move(*this), std::forward<F>(f));
+  }
+
+  template <class F>
+  auto transform(F &&f) &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto transform(F &&f) const &
+  {
+    return __transform(*this, std::forward<F>(f));
+  }
+  template <class F>
+  auto transform(F &&f) &&
+  {
+    return __transform(std::move(*this), std::forward<F>(f));
+  }
+
+  template <class F>
+  optional or_else(F &&f) const &
+  {
+    return engaged_ ? *this : std::forward<F>(f)();
+  }
+  template <class F>
+  optional or_else(F &&f) &&
+  {
+    return engaged_ ? std::move(*this) : std::forward<F>(f)();
+  }
+
+private:
+  template <class Self, class F>
+  static auto __and_then(Self &&self, F &&f)
+  {
+    using R = remove_cvref_t<decltype(std::forward<F>(f)(
+      std::forward<Self>(self).value_))>;
+    if (self.engaged_)
+      return R(std::forward<F>(f)(std::forward<Self>(self).value_));
+    return R();
+  }
+
+  template <class Self, class F>
+  static auto __transform(Self &&self, F &&f)
+  {
+    using R = remove_cv_t<decltype(std::forward<F>(f)(
+      std::forward<Self>(self).value_))>;
+    if (self.engaged_)
+      return optional<R>(std::forward<F>(f)(std::forward<Self>(self).value_));
+    return optional<R>();
+  }
+
+public:
+#  endif
 
   void reset() noexcept
   {
@@ -139,16 +347,35 @@ public:
 
   void swap(optional &other)
   {
-    optional tmp(other);
-    other = *this;
-    *this = tmp;
+    optional tmp(std::move(other));
+    other = std::move(*this);
+    *this = std::move(tmp);
   }
 };
+
+#  if __cplusplus >= 201703L
+template <class T>
+optional(T) -> optional<T>;
+#  endif
 
 template <class T>
 constexpr optional<typename std::decay<T>::type> make_optional(T &&v)
 {
   return optional<typename std::decay<T>::type>(std::forward<T>(v));
+}
+
+#  if __cplusplus >= 201703L
+template <class T, class... Args>
+constexpr optional<T> make_optional(Args &&...args)
+{
+  return optional<T>(in_place, std::forward<Args>(args)...);
+}
+#  endif
+
+template <class T>
+void swap(optional<T> &a, optional<T> &b)
+{
+  a.swap(b);
 }
 
 template <class T>
@@ -191,15 +418,6 @@ constexpr bool operator!=(const optional<T> &a, const optional<T> &b)
  * overloads above and is ambiguous. */
 namespace __optional_detail
 {
-template <class U>
-struct is_optional : false_type
-{
-};
-template <class U>
-struct is_optional<optional<U>> : true_type
-{
-};
-
 template <class U>
 struct is_value
   : integral_constant<
