@@ -4003,16 +4003,9 @@ class LoopMixin:
         return None
 
     def _once_bound_value(self, name):
-        """The value of the one binding of `name`, when it is a top-level
-        assignment, else None."""
-        if name not in self.once_bound_names:
-            return None
-        for stmt in self.module_statements.values():
-            target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                      else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id == name:
-                return stmt.value
-        return None
+        """The value of the one binding of `name`, when it is an assignment,
+        else None."""
+        return self.once_bound_values.get(name)
 
     def _once_bound_literal_type(self, name):
         """Type of the number or str that the module binds `name` to, else None."""

@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^WARNING: a construct is not supported: paths that reach it are not verified$
+^VERIFICATION UNKNOWN$

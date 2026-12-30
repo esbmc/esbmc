@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 9
+\[filled\.assertion\.1\]\s+line\s+6\s+assertion
+^VERIFICATION FAILED$

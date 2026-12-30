@@ -669,7 +669,20 @@ public:
     const exprt &item,
     const symbolt &item_copy,
     const exprt &list) const;
-  exprt contains_list(const exprt &item, const exprt &list);
+  /// Calls @p model (list, item, list type id, compare depth, float type id),
+  /// which compares @p item with the list-valued elements of @p list by value.
+  exprt call_list_model(
+    const std::string &model,
+    const typet &type,
+    const exprt &item,
+    const exprt &list,
+    const nlohmann::json &node);
+  /// The list @p item is compared with by value in @p list: the item itself
+  /// when it is a list, a tuple struct built as a marked list among marked
+  /// lists, nil otherwise.
+  exprt
+  list_needle(const exprt &item, const symbolt &item_copy, const exprt &list);
+  exprt tuple_as_marked_list(const exprt &item, const exprt &list);
 
   /// The index in list[start:end] of the first element equal by value to the
   /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
@@ -1001,10 +1014,18 @@ public:
   /// Whether @p seq is a str, or a conditional with a str arm.
   static bool may_be_str(const exprt &seq);
 
-  /// reversed(@p value) for a str: a new list of its one-character strs, last
-  /// first. An arm of a conditional @p value that is a list is reversed as
-  /// one.
-  exprt build_reversed_str_call(const exprt &value);
+  /// list(@p value), or reversed(@p value) with @p reversed, for a str: a new
+  /// list of its one-character strs. An arm of a conditional @p value that is a
+  /// list is copied as one.
+  exprt build_char_list_call(const exprt &value, bool reversed = false);
+  exprt build_reversed_str_call(const exprt &value)
+  {
+    return build_char_list_call(value, true);
+  }
+
+  /// The list of the characters of @p value when it is a str that may not be
+  /// ASCII, whose elements would be bytes; otherwise @p value itself.
+  exprt split_non_ascii(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1486,6 +1507,10 @@ private:
     const nlohmann::json &slice_node,
     bool literal_zero_step);
 
+  exprt symbolic_step_list_slice(
+    const exprt &array,
+    const nlohmann::json &slice_node);
+  exprt record_slice_elem_types(const exprt &array, const exprt &sliced);
   exprt str_slice_step(
     const nlohmann::json &slice_node,
     long long step_val,

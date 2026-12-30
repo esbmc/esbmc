@@ -248,7 +248,8 @@ static nlohmann::json binding_scope(
 }
 
 /// The annotation that types the value `rhs` in the scope `func`: that of a
-/// variable bound once, or the return annotation of a module-level function.
+/// variable bound once, the return annotation of a module-level function, or
+/// `int` for a call to `len`.
 /// Null for any other value (#10432).
 static nlohmann::json stored_value_annotation(
   const nlohmann::json &ast,
@@ -275,9 +276,11 @@ static nlohmann::json stored_value_annotation(
   // stores is typed as its name annotates (#13413).
   static const std::set<std::string> builtins = {
     "bool", "complex", "float", "int", "str"};
-  return builtins.count(callee) && !json_utils::is_class(callee, ast)
-           ? rhs["func"]
-           : nlohmann::json();
+  if (json_utils::is_class(callee, ast))
+    return nlohmann::json();
+  if (callee == "len")
+    return {{"_type", "Name"}, {"id", "int"}};
+  return builtins.count(callee) ? rhs["func"] : nlohmann::json();
 }
 
 /// The scalar type the annotation `node` names: `int`, `float`, `bool`,
@@ -643,6 +646,65 @@ typet python_dict_handler::key_type_or_default(
   return key;
 }
 
+/// The value type of the dict that @p operand of an and/or is: that of a
+/// literal's values, or the one a name is annotated with or was built with.
+/// Empty when it is not known.
+typet python_dict_handler::operand_value_type(const nlohmann::json &operand)
+{
+  const std::string kind = operand.value("_type", "");
+  if (kind == "Dict")
+  {
+    typet result = empty_typet();
+    for (const nlohmann::json &value : operand["values"])
+    {
+      const typet type = value.value("_type", "") == "Dict"
+                           ? typet(get_dict_struct_type())
+                           : stored_literal_type(value, type_handler_);
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+    return result;
+  }
+  const symbolt *named = kind == "Name"
+                           ? symbol_table_.find_symbol(
+                               converter_.resolve_name_symbol_id(operand["id"]))
+                           : nullptr;
+  // `e = e or {...}` types e by the other operand.
+  if (!named || !operand_names_.insert(named->id.as_string()).second)
+    return empty_typet();
+  const exprt dict = symbol_expr(*named);
+  const typet expected = resolve_expected_type_for_dict_subscript(dict);
+  operand_names_.erase(named->id.as_string());
+  if (!expected.is_nil() && !expected.is_empty())
+    return expected;
+  const typet recorded = recorded_value_type(dict);
+  if (recorded.is_nil() || recorded == typet())
+    return empty_typet();
+  return type_utils::is_string_type(recorded) ? gen_pointer_type(char_type())
+                                              : recorded;
+}
+
+/// The value type of the dict that the and/or @p value yields: the one that
+/// all its operands have, None and `{}` aside. Empty if they differ or one is
+/// not known.
+typet python_dict_handler::boolop_value_type(const nlohmann::json &value)
+{
+  typet agreed = empty_typet();
+  for (const nlohmann::json &operand : value["values"])
+  {
+    const std::string kind = operand.value("_type", "");
+    if (kind == "Constant" || (kind == "Dict" && operand["values"].empty()))
+      continue;
+    const typet type = kind == "BoolOp" ? boolop_value_type(operand)
+                                        : operand_value_type(operand);
+    if (type.is_empty() || (!agreed.is_empty() && type != agreed))
+      return empty_typet();
+    agreed = type;
+  }
+  return agreed;
+}
+
 typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   const exprt &dict_expr)
 {
@@ -728,17 +790,21 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     !var_decl["annotation"].contains("slice");
   if (no_annotation || bare_dict_annotation)
   {
+    const nlohmann::json bound = var_decl.value("value", nlohmann::json());
+    const std::string bound_kind =
+      bound.is_object() ? bound.value("_type", "") : "";
+    if (bound_kind == "BoolOp")
+      return boolop_value_type(bound);
+
     typet recorded = recorded_tuple_value_type(dict_expr);
     if (!recorded.is_nil() && !recorded.is_empty())
       return recorded;
 
     // An alias `p = q` reads the tuples recorded for `q` (#13268).
-    if (
-      var_decl.contains("value") && var_decl["value"].is_object() &&
-      var_decl["value"].value("_type", std::string()) == "Name")
+    if (bound_kind == "Name")
     {
       const symbolt *aliased = symbol_table_.find_symbol(
-        converter_.resolve_name_symbol_id(var_decl["value"]["id"]));
+        converter_.resolve_name_symbol_id(bound["id"]));
       if (aliased)
       {
         recorded = recorded_tuple_value_type(symbol_expr(*aliased));
