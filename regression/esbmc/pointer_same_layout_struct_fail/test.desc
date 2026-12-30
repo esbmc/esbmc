@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion b->x == 6$
+^VERIFICATION FAILED$

@@ -855,6 +855,27 @@ void function_call_expr::plant_untyped_isinstance_refusal(
   converter_.current_block->copy_to_operands(refusal, code_assumet(traced));
 }
 
+exprt function_call_expr::isinstance_operand(
+  const nlohmann::json &arg,
+  const std::vector<nlohmann::json> &types) const
+{
+  const nlohmann::json *const saved = converter_.scalar_isinstance_operand_;
+  converter_.scalar_isinstance_operand_ =
+    std::all_of(
+      types.begin(),
+      types.end(),
+      [](const nlohmann::json &type) {
+        const std::string name = type.value("id", "");
+        return name == "int" || name == "float" || name == "bool" ||
+               name == "str";
+      })
+      ? &arg
+      : nullptr;
+  const exprt operand = converter_.get_expr(arg);
+  converter_.scalar_isinstance_operand_ = saved;
+  return operand;
+}
+
 exprt function_call_expr::handle_isinstance() const
 {
   const auto &args = call_["args"];
@@ -863,11 +884,11 @@ exprt function_call_expr::handle_isinstance() const
   if (args.size() != 2)
     throw std::runtime_error("isinstance() expects 2 arguments");
 
-  exprt obj_expr = converter_.get_expr(args[0]);
-  const exprt binding = bind_isinstance_call(obj_expr);
-  const auto &obj_arg = args[0];
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
+  exprt obj_expr = isinstance_operand(args[0], types);
+  const exprt binding = bind_isinstance_call(obj_expr);
+  const auto &obj_arg = args[0];
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
   refuse_int_check_with_sklearn(
     "isinstance",
@@ -2718,12 +2739,10 @@ exprt function_call_expr::handle_complex() const
 
             symbolt true_sym;
             true_sym.set_value(migrate_expr(sym_val.operands()[1]));
-            true_sym.set_type(migrate_type(true_sym.get_value().type()));
             auto true_text = extract_string_from_symbol(&true_sym);
 
             symbolt false_sym;
             false_sym.set_value(migrate_expr(sym_val.operands()[2]));
-            false_sym.set_type(migrate_type(false_sym.get_value().type()));
             auto false_text = extract_string_from_symbol(&false_sym);
 
             auto parse_complex_text =
