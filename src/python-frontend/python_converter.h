@@ -4673,6 +4673,14 @@ private:
   // The test of the assert statement being converted; see
   // lower_short_circuit_boolop.
   const nlohmann::json *asserted_test_ = nullptr;
+  // The and/or nodes whose value is only tested; see take_dict_operand_truth.
+  std::set<const nlohmann::json *> tested_boolops_;
+  static std::set<const nlohmann::json *>
+  boolops_tested_by(const nlohmann::json &test);
+  /// tested_boolops_ for the operand of the UnaryOp @p unary: `not` only needs
+  /// its truth.
+  std::set<const nlohmann::json *>
+  boolops_tested_under(const nlohmann::json &unary);
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;
