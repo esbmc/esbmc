@@ -406,23 +406,12 @@ void get_symbols(
     [&symbols](const expr2tc &e) -> void { get_symbols(e, symbols); });
 }
 
-// Field-overload catalogue for the generic switch dispatchers in
-// irep2_dispatch.h: pretty-printing, cmp/lt, crc/hash ingestion,
-// sub-expression iteration, and delegate calling, specialised for each
-// field type that needs non-default behaviour. Primary templates live in
-// irep2_dispatch.h alongside the dispatchers themselves.
+// Overloads of the per-field operations in irep2_dispatch.h for field types
+// that need non-default behaviour. The primary templates live there.
 
 std::string indent_str_irep2(unsigned int indent)
 {
   return std::string(indent, ' ');
-}
-
-template <>
-void call_type_delegate<const type2tc, type2t::const_subtype_delegate>(
-  const type2tc &ref,
-  type2t::const_subtype_delegate &f)
-{
-  f(ref);
 }
 
 template <>
@@ -431,17 +420,6 @@ void call_type_delegate<type2tc, type2t::subtype_delegate>(
   type2t::subtype_delegate &f)
 {
   f(ref);
-}
-
-template <>
-void call_type_delegate<
-  const std::vector<type2tc>,
-  type2t::const_subtype_delegate>(
-  const std::vector<type2tc> &ref,
-  type2t::const_subtype_delegate &f)
-{
-  for (const type2tc &r : ref)
-    f(r);
 }
 
 template <>

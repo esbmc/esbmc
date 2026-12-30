@@ -251,6 +251,8 @@ protected:
   // conversion
   //
   void convert_block(const codet &code, goto_programt &dest);
+  /// The blocks converted so far, to number them for mark_longjmp_block.
+  unsigned block_count = 0;
   void convert_controlled(const codet &code, goto_programt &dest);
   void convert_decl(const codet &code, goto_programt &dest);
   /// Schedules the 'dead' of a declared symbol for the end of the enclosing
@@ -408,6 +410,7 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void record_exception_unwind(goto_programt::instructiont &call);
+  void transfer_arguments(const expr2tc &code);
 
   //
   // Try-catch conversion

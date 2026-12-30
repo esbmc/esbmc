@@ -86,9 +86,7 @@ static void add_byte_order_macros(std::vector<std::string> &compiler_args)
     big ? "-D__BIG_ENDIAN__=1" : "-D__LITTLE_ENDIAN__=1");
 }
 
-/// The SDK found at build time. A released macOS binary runs on machines that
-/// keep it elsewhere, so there ask xcrun, whose own error names the remedy.
-static const std::string &default_sysroot()
+const std::string &clang_c_languaget::default_sysroot()
 {
   static const std::string sysroot = [] {
     std::string path = ESBMC_C2GOTO_SYSROOT;

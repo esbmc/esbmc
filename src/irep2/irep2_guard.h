@@ -7,27 +7,20 @@
 
 /** Path-condition guard container.
  *
- *  `guard2tc` extends `expr2tc` with a flat list of conjuncts
- *  (`guard_list`) accumulated along an execution path. Wherever an
- *  `expr2tc` is expected, a `guard2tc` works directly because it *is*
- *  an `expr2tc`.
+ *  `guard2tc` is an `expr2tc` plus the flat list of conjuncts (`guard_list`)
+ *  accumulated along an execution path, so it can be used wherever an
+ *  `expr2tc` is expected.
  *
- *  Mutators maintain the expr2tc base incrementally as the and-chain
- *  of the current conjuncts (matching the historic
- *  guardt::g_expr/build_guard_expr split), so as_expr() and implicit
- *  conversions are pure reads. goto_symext::prefix_index keys a cache on
- *  this chain's nodes and relies on it being left-leaning. A
- * default-constructed guard has an empty list and a nil base; as_expr() then
- * short-circuits to `gen_true_expr()` without touching the base.
+ *  Mutators keep the expr2tc base equal to the and-chain of the current
+ *  conjuncts, so as_expr() and implicit conversions are pure reads.
+ *  goto_symext::prefix_index keys a cache on this chain's nodes and relies on
+ *  it being left-leaning. A default-constructed guard has an empty list and a
+ *  nil base; as_expr() then returns `gen_true_expr()`.
  *
- *  Invariant: `guard_list` is treated as a set of conjuncts — no
- *  duplicates are expected since `x && x ≡ x`. operator-= and
- *  operator|= use hash-set membership probes which give set rather
- *  than multiset semantics; symex's natural pattern of adding fresh
- *  branch symbols preserves uniqueness. Injecting the same conjunct
- *  twice leaves a logically-redundant duplicate in the list and
- *  weakens the set-op equality guarantees but does not produce
- *  unsound path conditions. */
+ *  Invariant: `guard_list` is treated as a set, since `x && x ≡ x`. operator-=
+ *  and operator|= use set, not multiset, semantics. Adding the same conjunct
+ *  twice leaves a redundant duplicate, which weakens the equality guarantees
+ *  of the set operations but does not make path conditions unsound. */
 class guard2tc : public expr2tc
 {
 public:
@@ -52,11 +45,9 @@ public:
   void make_true();
   void make_false();
 
-  /** Deleted. The inherited `irep_container::swap` would silently
-   *  swap only the expr2tc base and leave `guard_list` desynced —
-   *  use `g = std::move(other)` instead, which moves both members
-   *  atomically and is one-way (cheaper than swap when the source
-   *  goes out of scope immediately after). */
+  /** Deleted. The inherited `irep_container::swap` would swap only the expr2tc
+   *  base and leave `guard_list` out of sync. Use `g = std::move(other)`,
+   *  which moves both members. */
   void swap(guard2tc &) = delete;
 
   void dump() const;
