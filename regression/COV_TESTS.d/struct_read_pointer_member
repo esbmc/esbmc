@@ -1,0 +1,8 @@
+regression/esbmc/struct_read_pointer_member
+regression/esbmc/struct_read_pointer_member_fail
+regression/python/list_tuple_nested_list
+regression/python/list_tuple_nested_list_fail
+regression/esbmc/struct_write_pointer_in_union
+regression/esbmc/struct_write_pointer_in_union_fail
+regression/esbmc/struct_write_pointer_array
+regression/esbmc/struct_write_pointer_array_fail
