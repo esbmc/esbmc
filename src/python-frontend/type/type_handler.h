@@ -20,6 +20,14 @@ inline const typet &cached_double_type()
   return instance;
 }
 
+/// The type of a C model function: unnamed arguments, no ellipsis.
+inline type2tc
+function_type2(const type2tc &ret, const std::vector<type2tc> &args = {})
+{
+  const std::vector<irep_idt> names(args.size());
+  return code_type2tc(args, ret, names, /*ellipsis=*/false, names);
+}
+
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {
