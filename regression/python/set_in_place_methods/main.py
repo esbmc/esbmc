@@ -23,3 +23,18 @@ assert alias == {2}
 
 a.difference_update(a)
 assert len(alias) == 0
+
+# The items of a str are its characters.
+letters = {"x", "w"}
+letters.difference_update("xy")
+assert letters == {"w"}
+word = "abb"
+letters.symmetric_difference_update(word)
+assert letters == {"w", "a", "b"}
+assert letters.difference("bw") == {"a"}
+
+# The items of a dict are its keys.
+prices = {2: 30, 4: 50}
+numbers = {1, 2}
+numbers.symmetric_difference_update(prices)
+assert numbers == {1, 4}

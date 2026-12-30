@@ -155,8 +155,8 @@ public:
   /// has no method or operator that changes it.
   bool is_declared_frozenset(const nlohmann::json &node) const;
 
-  /// The argument @p node of a set method. A tuple, which is a struct, becomes
-  /// the list that the methods read.
+  /// The argument @p node of a set method, as the list that the methods read:
+  /// the items of a tuple, the characters of a str or the keys of a dict.
   exprt iterable_argument(const nlohmann::json &node);
 
 private:

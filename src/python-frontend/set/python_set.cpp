@@ -620,10 +620,25 @@ exprt python_set::build_set_difference_call(
 exprt python_set::iterable_argument(const nlohmann::json &node)
 {
   const exprt argument = converter_.get_expr(node);
-  return converter_.get_tuple_handler().is_tuple_type(argument.type())
-           ? python_list::build_list_from_tuple(
-               converter_, argument, set_value_)
-           : argument;
+  const typet &type = argument.type();
+  if (python_list::may_be_str(argument))
+  {
+    // The model takes each byte for a character.
+    if (converter_.has_non_ascii_str_literal())
+      throw std::runtime_error(
+        "a set method over a str is only supported for ASCII characters");
+    // A set has no order, so the characters can come in reverse.
+    return python_list(converter_, set_value_)
+      .build_reversed_str_call(argument);
+  }
+  if (type_utils::is_bytes_array(type))
+    throw std::runtime_error("a set method over a bytes is not supported");
+  if (converter_.get_tuple_handler().is_tuple_type(type))
+    return python_list::build_list_from_tuple(converter_, argument, set_value_);
+  if (converter_.get_dict_handler()->is_dict_type(type))
+    return build_member(
+      argument, "keys", converter_.get_type_handler().get_list_type());
+  return argument;
 }
 
 exprt python_set::build_unique_items(
