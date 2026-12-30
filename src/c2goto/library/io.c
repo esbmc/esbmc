@@ -592,6 +592,33 @@ __ESBMC_HIDE:;
   return new_offset;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int dup(int fd)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd);
+    return -1;
+  }
+  int copy = nondet_int();
+  // The lowest descriptor that is not in use, and FD is.
+  __ESBMC_assume(copy >= 0 && copy != fd);
+  return copy;
+}
+
+int dup2(int fd, int copy)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || copy < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd < 0 ? fd : copy);
+    return -1;
+  }
+  return copy;
+}
+#endif
+
 int open(const char *pathname, int flags, ...)
 {
 __ESBMC_HIDE:;
