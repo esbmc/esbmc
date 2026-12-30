@@ -28,6 +28,7 @@ public:
     return static_cast<unsigned char>(bytes.front());
   }
 
+  // Flawfinder: ignore
   std::span<const char> read(std::size_t count)
   {
     if (count > bytes.size())
