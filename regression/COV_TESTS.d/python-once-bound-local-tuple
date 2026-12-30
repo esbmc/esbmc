@@ -1,2 +1,3 @@
 regression/python/counter_local_tuple_loop
 regression/python/counter_local_set_loop
+regression/python/counter_local_tuple_loop_branch
