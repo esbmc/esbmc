@@ -2562,15 +2562,10 @@ void bmct::report_result(smt_resultt &res)
   // report_dead_code(); a completed analysis is a successful run, so never
   // flip the verdict (SV-COMP compatibility, issue #4495). A solver error
   // still surfaces so we don't claim success over an incomplete analysis.
-  if (options.get_bool_option("dead-code-check"))
+  if (options.get_bool_option("dead-code-check") && res != P_ERROR)
   {
     if (res == P_SMTLIB)
       return; // only a formula/VCC was emitted; no verdict to report
-    if (res == P_ERROR)
-    {
-      log_error("SMT solver failed");
-      return;
-    }
     report_success();
     return;
   }
@@ -2642,8 +2637,11 @@ void bmct::report_result(smt_resultt &res)
   default:
     if (!options.get_bool_option("unsupported-construct"))
       log_error("SMT solver failed");
-    // A k-step strategy prints the verdict where it ends.
-    else if ((!bs || mul) && !fc && !is)
+    // Otherwise a strategy, or the run after a pre-pass, prints the verdict.
+    else if (
+      mul || (!has_larger_k(options) && !term &&
+              (!options.get_bool_option("suppress-bounded-success") ||
+               options.get_bool_option("incremental-context-bound"))))
       report_unknown();
     break;
   }
@@ -2759,7 +2757,8 @@ smt_resultt bmct::start_bmc()
   // unknown value. Every other path that prints UNKNOWN -- vacuity here, the
   // k-induction strategy elsewhere -- exits 0, because an unknown verdict does
   // not witness a bug. Map it here rather than rewrite the solver's own answer
-  // where the verdict is decided (issue #7480).
+  // where the verdict is decided (issue #7480). An unsupported construct keeps
+  // P_ERROR, which stops a strategy from taking the phase as a proof.
   return verdict_is_unknown ? P_UNSATISFIABLE : res;
 }
 
@@ -2796,6 +2795,10 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 {
   symex->options.set_option("unwind", options.get_option("unwind"));
   symex->setup_for_new_explore();
+  // The inductive step may cut a path that no run takes, so its cut must not
+  // outlive it. It keeps the base case's cut, which it relies on.
+  if (!options.get_bool_option("inductive-step"))
+    options.set_option("unsupported-construct", false);
 
   const bool multi_property = options.get_bool_option("multi-property");
   prepare_property_verdicts(options);
@@ -2871,7 +2874,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 
     // Only run for one run
     if (options.get_bool_option("interactive-ileaves"))
-      return res;
+      break;
 
     if (violation_seen)
     {
@@ -3761,6 +3764,10 @@ smt_resultt bmct::multi_property_check(
         "the unwinding bound cut off {} loop iteration(s) with unwinding "
         "assertions disabled, so goals past the bound were never explored",
         truncated_loops));
+  if (
+    options.get_bool_option("coverage-measurement") &&
+    options.get_bool_option("unsupported-construct"))
+    note_cov_incomplete("paths that reach an unsupported construct were cut");
 
   // "Assertion Cov"
   bool is_assert_cov = options.get_bool_option("assertion-coverage") ||

@@ -1266,16 +1266,16 @@ void goto_symext::run_intrinsic(
   {
     if (cur_state->guard.is_false())
       return;
-    if (!options.get_bool_option("unsupported-construct"))
-    {
-      const expr2tc &construct = get_base_object(func_call.operands[0]);
+    const expr2tc &construct = get_base_object(func_call.operands[0]);
+    const std::string name =
+      is_constant_string2t(construct)
+        ? to_constant_string2t(construct).value.as_string()
+        : "a construct";
+    static std::set<std::string> warned;
+    if (warned.insert(name).second)
       log_warning(
-        "{} is not supported: paths that reach it are not verified",
-        is_constant_string2t(construct)
-          ? to_constant_string2t(construct).value.as_string()
-          : "a construct");
-      options.set_option("unsupported-construct", true);
-    }
+        "{} is not supported: paths that reach it are not verified", name);
+    options.set_option("unsupported-construct", true);
     assume(gen_false_expr());
     return;
   }

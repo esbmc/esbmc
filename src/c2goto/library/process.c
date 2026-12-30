@@ -5,7 +5,8 @@
 // Sets errno to any positive value (io.c).
 void __ESBMC_fail_errno(void);
 
-// Cuts the path. The run can then find a violation, but not a proof.
+// Cuts the path. The run can then find a violation, but not a proof. Not for
+// use in an atomic section: the cut would hide other paths' interleavings.
 void __ESBMC_unsupported(const char *construct);
 
 /* Whether mmap (mman.c) made a mapping that a child of this process shares. */
@@ -45,10 +46,11 @@ pid_t fork(void)
 {
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
-  if (__esbmc_has_shared_mapping)
-    __ESBMC_unsupported("fork after mmap with MAP_SHARED");
+  _Bool shares_memory = __esbmc_has_shared_mapping;
   __esbmc_has_forked = 1;
   __ESBMC_atomic_end();
+  if (shares_memory)
+    __ESBMC_unsupported("fork after mmap with MAP_SHARED");
   pid_t self = getpid();
   pid_t child = nondet_int();
   __ESBMC_assume(child >= -1 && child != self);

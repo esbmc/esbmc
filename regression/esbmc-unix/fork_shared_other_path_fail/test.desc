@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^WARNING: fork after mmap with MAP_SHARED is not supported: paths that reach it are not verified$
+^  assertion c != 5$
+^VERIFICATION FAILED$

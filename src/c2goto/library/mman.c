@@ -38,10 +38,11 @@ __ESBMC_HIDE:;
   if (flags & MAP_SHARED)
   {
     __ESBMC_atomic_begin();
-    if (__esbmc_has_forked && !(flags & MAP_ANONYMOUS))
-      __ESBMC_unsupported("mmap of a file with MAP_SHARED after fork");
+    _Bool has_forked = __esbmc_has_forked;
     __esbmc_has_shared_mapping = 1;
     __ESBMC_atomic_end();
+    if (has_forked && !(flags & MAP_ANONYMOUS))
+      __ESBMC_unsupported("mmap of a file with MAP_SHARED after fork");
   }
   if (flags & MAP_FIXED && __esbmc_is_mapped(addr, length))
   {
