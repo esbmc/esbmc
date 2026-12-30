@@ -28,6 +28,13 @@ function_type2(const type2tc &ret, const std::vector<type2tc> &args = {})
   return code_type2tc(args, ret, names, /*ellipsis=*/false, names);
 }
 
+/// The type of a str of unknown length, an array of no characters, as
+/// get_typet("str", 0) gives it.
+inline type2tc untyped_str_type2()
+{
+  return array_type2tc(char_type2(), gen_zero(size_type2()), false);
+}
+
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {

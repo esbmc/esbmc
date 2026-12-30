@@ -937,8 +937,7 @@ exprt string_handler::untyped_to_string(
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  const expr2tc str2 =
-    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
+  const expr2tc str2 = gen_zero(untyped_str_type2());
   const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
   const exprt none_str = bind_string_to_tmp(
     converter_.get_string_builder().build_string_literal("None"),
@@ -2061,6 +2060,7 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if ((has_spec || conversion != -1) && converter_.can_emit_runtime_guard())
     expr = converter_.store_call_result(expr, expr.location(), "fstring_arg");
   converter_.convert_function_call_to_side_effect(expr);
+  converter_.run_element_reprs(expr, value["value"]);
 
   if (conversion != -1 && conversion != 's')
     return has_spec ? build_nondet_string_fallback(expr.location())

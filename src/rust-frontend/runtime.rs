@@ -1440,6 +1440,38 @@ pub mod locks {
     }
 }
 
+/// `call` and `wait` of the futex `Once`, for which rustc exports no MIR. Without
+/// threads only the closure that is running can find the `Once` running, and then
+/// neither returns. A panic does not unwind, so no `Once` is ever poisoned.
+pub mod once {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceState;
+
+    const RUNNING: u32 = 1;
+    const COMPLETE: u32 = 0;
+
+    #[allow(unsafe_code)]
+    #[inline]
+    pub fn call(state: &AtomicU32, f: &mut dyn FnMut(&OnceState)) {
+        match state.load(Ordering::Acquire) {
+            COMPLETE => {}
+            RUNNING => panic!("deadlock: Once initialized again by its own closure"),
+            _ => {
+                state.store(RUNNING, Ordering::Relaxed);
+                // SAFETY: all zeros is `poisoned: false` and the state `COMPLETE`.
+                f(&unsafe { std::mem::zeroed() });
+                state.store(COMPLETE, Ordering::Release);
+            }
+        }
+    }
+    #[inline]
+    pub fn wait(state: &AtomicU32) {
+        if state.load(Ordering::Acquire) != COMPLETE {
+            panic!("deadlock: waiting for a Once that no other thread completes");
+        }
+    }
+}
+
 /// alloc's bodies of `String::from_utf16` and its byte-order forms, for which
 /// rustc exports no MIR. Only `error` differs: alloc builds it from a private
 /// field.
@@ -1546,5 +1578,71 @@ pub mod cow {
     #[inline]
     pub fn into_string(cow: Cow<'_, str>) -> String {
         cow.into_owned()
+    }
+}
+
+/// alloc's `rc_inner_layout_for_value_layout` and `arcinner_layout_for_value_layout`,
+/// for which rustc exports no MIR: two counts, then the value.
+pub mod counted {
+    use std::alloc::Layout;
+
+    #[inline]
+    pub fn layout(value: Layout) -> Layout {
+        let counts = Layout::new::<[usize; 2]>();
+        counts.extend(value).unwrap().0.pad_to_align()
+    }
+}
+
+/// core's `ptr_rotate` for elements that are not integers: the same permutation, in place.
+pub mod rotation {
+    use std::ptr;
+
+    /// Reverses the `n` elements at `first`. For a symbolic distance `n` is symbolic too, so
+    /// the loop is bounded by the length of the whole slice, which symex can often fold.
+    ///
+    /// `BYTES` also moves the padding of an element, which only `unsafe` code can observe.
+    /// Those copies through a `MaybeUninit` cost the solver much more.
+    ///
+    /// # Safety
+    /// The `n` elements must be valid for reads and writes, and `n <= len`.
+    #[allow(unsafe_code)]
+    #[inline]
+    unsafe fn reverse<T, const BYTES: bool>(first: *mut T, n: usize, len: usize) {
+        let mut i = 0;
+        while i < len / 2 {
+            if i < n / 2 {
+                // SAFETY: both offsets are below `n`, and each element is written once
+                // for each time it is read.
+                unsafe {
+                    let (a, b) = (first.add(i), first.add(n - 1 - i));
+                    if BYTES {
+                        ptr::swap(a, b);
+                    } else {
+                        let element = ptr::read(a);
+                        ptr::write(a, ptr::read(b));
+                        ptr::write(b, element);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    /// # Safety
+    /// As for `ptr_rotate`: the `left` elements before `mid` and the `right` ones from it
+    /// must be valid for reads and writes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn rotate<T, const BYTES: bool>(left: usize, mid: *mut T, right: usize) {
+        if size_of::<T>() == 0 || left == 0 || right == 0 {
+            return;
+        }
+        let len = left + right;
+        // SAFETY: the parts are the caller's.
+        unsafe {
+            let first = mid.sub(left);
+            reverse::<T, BYTES>(first, left, len);
+            reverse::<T, BYTES>(mid, right, len);
+            reverse::<T, BYTES>(first, len, len);
+        }
     }
 }

@@ -1996,7 +1996,8 @@ __ESBMC_HIDE:;
   size_t i = 0;
   while (s[i])
   {
-    if (i > 0)
+    // A byte 0b10xxxxxx continues a character.
+    if (i > 0 && ((unsigned char)s[i] & 0xC0) != 0x80)
     {
       size_t j = 0;
       while (pos < 511 && sep[j])
