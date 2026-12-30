@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^  assertion n == 1$
+^VERIFICATION FAILED$

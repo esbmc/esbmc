@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/reference/reference_to_decayed_pointer
+regression/esbmc-cpp11/reference/reference_to_decayed_pointer_fail

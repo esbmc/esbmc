@@ -94,8 +94,8 @@ exprt python_converter::build_emptiness_check(
     // build the returned comparison in IREP2 and lower once at the return. The
     // size_decl/size_call statements above stay legacy — their operands feed
     // legacy code_*t shells, so moving them in isolation buys nothing (P1).
-    expr2tc is_empty2 = equality2tc(
-      symbol_expr2tc(size_result), gen_zero(migrate_type(size_type())));
+    expr2tc is_empty2 =
+      equality2tc(symbol_expr2tc(size_result), gen_zero(size_type2()));
     exprt is_empty = migrate_expr_back(is_empty2);
     is_empty.location() = location;
     return is_empty;

@@ -25,7 +25,16 @@ void __ESBMC_set_thread_internal_data(
 #define __ESBMC_mutex_owner_field(a) ((a).__owner)
 #define __ESBMC_mutex_kind_field(a) ((a).__kind)
 #define __ESBMC_mutex_depth_field(a) ((a).__depth)
-#define __ESBMC_mutexattr_kind(a) ((a).__align)
+/* The attributes of a mutex attribute object, each in its own bits. */
+#define __ESBMC_MUTEXATTR_KIND 0x3
+#define __ESBMC_MUTEXATTR_PSHARED 0x4
+#define __ESBMC_MUTEXATTR_ROBUST 0x8
+#define __ESBMC_MUTEXATTR_PROTOCOL 0x30
+#define __ESBMC_MUTEXATTR_CEILING 0x7f00
+#define __ESBMC_mutexattr_get(a, bits)                                         \
+  (((a).__align & (bits)) / ((bits) & -(bits)))
+#define __ESBMC_mutexattr_set(a, bits, value)                                  \
+  ((a).__align = ((a).__align & ~(bits)) | (value) * ((bits) & -(bits)))
 #define __ESBMC_cond_lock_field(a) ((a).__lock)
 #define __ESBMC_cond_futex_field(a) ((a).__futex)
 #define __ESBMC_cond_nwaiters_field(a) ((a).__nwaiters)
@@ -423,6 +432,229 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/***************************** Thread attributes ******************************/
+
+/* What a pthread_attr_t holds. A program preprocessed elsewhere brings its own
+ * pthread_attr_t, so nothing but its size is assumed: 56 bytes, or 36 where a
+ * long has 32 bits. The members are stored one by one, since 36 bytes are not a
+ * multiple of the size of this struct. */
+struct __ESBMC_thread_attr
+{
+  void *stack_end;
+  size_t stack_size;
+  size_t guard_size;
+  int priority;
+  unsigned char detach_state;
+  unsigned char inherit_sched;
+  unsigned char scope;
+  unsigned char policy;
+};
+
+#define __ESBMC_attr(a) ((struct __ESBMC_thread_attr *)(a))
+
+/* The values of Linux, for the checks below. */
+enum
+{
+  __ESBMC_STACK_MIN = 16384, // PTHREAD_STACK_MIN
+  __ESBMC_SCHED_OTHER = 0,
+  __ESBMC_SCHED_FIFO = 1,
+  __ESBMC_SCHED_RR = 2,
+  __ESBMC_PRIORITY_MIN = 1, // of SCHED_FIFO and SCHED_RR
+  __ESBMC_PRIORITY_MAX = 99
+};
+
+int pthread_attr_init(pthread_attr_t *attr)
+{
+__ESBMC_HIDE:;
+  struct __ESBMC_thread_attr *a = __ESBMC_attr(attr);
+  a->stack_end = NULL;
+  // The default sizes depend on the system.
+  size_t stack_size = nondet_ulong();
+  __ESBMC_assume(stack_size >= __ESBMC_STACK_MIN);
+  a->stack_size = stack_size;
+  a->guard_size = nondet_ulong();
+  a->priority = 0;
+  a->detach_state = PTHREAD_CREATE_JOINABLE;
+  a->inherit_sched = PTHREAD_INHERIT_SCHED;
+  a->scope = PTHREAD_SCOPE_SYSTEM;
+  a->policy = __ESBMC_SCHED_OTHER;
+  return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_attr_setdetachstate(pthread_attr_t *attr, int state)
+{
+__ESBMC_HIDE:;
+  if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED)
+    return EINVAL;
+  __ESBMC_attr(attr)->detach_state = state;
+  return 0;
+}
+
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *state)
+{
+__ESBMC_HIDE:;
+  *state = __ESBMC_attr(attr)->detach_state;
+  return 0;
+}
+
+int pthread_attr_setguardsize(pthread_attr_t *attr, size_t size)
+{
+__ESBMC_HIDE:;
+  __ESBMC_attr(attr)->guard_size = size;
+  return 0;
+}
+
+int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
+{
+__ESBMC_HIDE:;
+  *size = __ESBMC_attr(attr)->guard_size;
+  return 0;
+}
+
+int pthread_attr_setinheritsched(pthread_attr_t *attr, int inherit)
+{
+__ESBMC_HIDE:;
+  if (inherit != PTHREAD_INHERIT_SCHED && inherit != PTHREAD_EXPLICIT_SCHED)
+    return EINVAL;
+  __ESBMC_attr(attr)->inherit_sched = inherit;
+  return 0;
+}
+
+int pthread_attr_getinheritsched(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict inherit)
+{
+__ESBMC_HIDE:;
+  *inherit = __ESBMC_attr(attr)->inherit_sched;
+  return 0;
+}
+
+int pthread_attr_setschedpolicy(pthread_attr_t *attr, int policy)
+{
+__ESBMC_HIDE:;
+  if (
+    policy != __ESBMC_SCHED_OTHER && policy != __ESBMC_SCHED_FIFO &&
+    policy != __ESBMC_SCHED_RR)
+    return EINVAL;
+  __ESBMC_attr(attr)->policy = policy;
+  return 0;
+}
+
+int pthread_attr_getschedpolicy(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict policy)
+{
+__ESBMC_HIDE:;
+  *policy = __ESBMC_attr(attr)->policy;
+  return 0;
+}
+
+/* The priority is the only member of a sched_param, but its name differs
+ * between versions of glibc. */
+int pthread_attr_setschedparam(
+  pthread_attr_t *__restrict attr,
+  const struct sched_param *__restrict param)
+{
+__ESBMC_HIDE:;
+  int priority = *(const int *)param;
+  _Bool other = __ESBMC_attr(attr)->policy == __ESBMC_SCHED_OTHER;
+  if (
+    priority < (other ? 0 : __ESBMC_PRIORITY_MIN) ||
+    priority > (other ? 0 : __ESBMC_PRIORITY_MAX))
+    return EINVAL;
+  __ESBMC_attr(attr)->priority = priority;
+  return 0;
+}
+
+int pthread_attr_getschedparam(
+  const pthread_attr_t *__restrict attr,
+  struct sched_param *__restrict param)
+{
+__ESBMC_HIDE:;
+  *(int *)param = __ESBMC_attr(attr)->priority;
+  return 0;
+}
+
+int pthread_attr_setscope(pthread_attr_t *attr, int scope)
+{
+__ESBMC_HIDE:;
+  // Linux knows no other scope.
+  if (scope == PTHREAD_SCOPE_PROCESS)
+    return ENOTSUP;
+  return scope == PTHREAD_SCOPE_SYSTEM ? 0 : EINVAL;
+}
+
+int pthread_attr_getscope(
+  const pthread_attr_t *__restrict attr,
+  int *__restrict scope)
+{
+__ESBMC_HIDE:;
+  *scope = __ESBMC_attr(attr)->scope;
+  return 0;
+}
+
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size < __ESBMC_STACK_MIN)
+    return EINVAL;
+  __ESBMC_attr(attr)->stack_size = size;
+  return 0;
+}
+
+int pthread_attr_getstacksize(
+  const pthread_attr_t *__restrict attr,
+  size_t *__restrict size)
+{
+__ESBMC_HIDE:;
+  *size = __ESBMC_attr(attr)->stack_size;
+  return 0;
+}
+
+int pthread_attr_setstackaddr(pthread_attr_t *attr, void *end)
+{
+__ESBMC_HIDE:;
+  __ESBMC_attr(attr)->stack_end = end;
+  return 0;
+}
+
+int pthread_attr_getstackaddr(
+  const pthread_attr_t *__restrict attr,
+  void **__restrict end)
+{
+__ESBMC_HIDE:;
+  *end = __ESBMC_attr(attr)->stack_end;
+  return 0;
+}
+
+int pthread_attr_setstack(pthread_attr_t *attr, void *start, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size < __ESBMC_STACK_MIN)
+    return EINVAL;
+  __ESBMC_attr(attr)->stack_size = size;
+  __ESBMC_attr(attr)->stack_end = (char *)start + size;
+  return 0;
+}
+
+int pthread_attr_getstack(
+  const pthread_attr_t *__restrict attr,
+  void **__restrict start,
+  size_t *__restrict size)
+{
+__ESBMC_HIDE:;
+  char *end = __ESBMC_attr(attr)->stack_end;
+  *size = __ESBMC_attr(attr)->stack_size;
+  *start = end ? end - *size : NULL;
+  return 0;
+}
+
 /************************* Mutex manipulation routines ************************/
 
 /* Set once a program asks for a mutex kind that has to know who the owner is.
@@ -438,7 +670,9 @@ static _Bool __ESBMC_mutex_owner_tracking = 0;
 int pthread_mutexattr_init(pthread_mutexattr_t *attr)
 {
 __ESBMC_HIDE:;
-  __ESBMC_mutexattr_kind(*attr) = PTHREAD_MUTEX_DEFAULT;
+  // PTHREAD_MUTEX_DEFAULT, PTHREAD_PROCESS_PRIVATE, PTHREAD_MUTEX_STALLED and
+  // PTHREAD_PRIO_NONE
+  attr->__align = 0;
   return 0;
 }
 
@@ -457,14 +691,91 @@ __ESBMC_HIDE:;
     return EINVAL;
   if (kind == PTHREAD_MUTEX_RECURSIVE || kind == PTHREAD_MUTEX_ERRORCHECK)
     __ESBMC_mutex_owner_tracking = 1;
-  __ESBMC_mutexattr_kind(*attr) = kind;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_KIND, kind);
   return 0;
 }
 
 int pthread_mutexattr_gettype(const pthread_mutexattr_t *attr, int *kind)
 {
 __ESBMC_HIDE:;
-  *kind = __ESBMC_mutexattr_kind(*attr);
+  *kind = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_KIND);
+  return 0;
+}
+
+int pthread_mutexattr_getpshared(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_PSHARED);
+  return 0;
+}
+
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_PSHARED, pshared);
+  return 0;
+}
+
+/* What the model of a mutex does not depend on is still kept, so that a program
+ * reads what it set. The numbers are those of Linux. */
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *attr, int *robust)
+{
+__ESBMC_HIDE:;
+  *robust = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_ROBUST);
+  return 0;
+}
+
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *attr, int robust)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_MUTEX_STALLED or PTHREAD_MUTEX_ROBUST
+  if (robust != 0 && robust != 1)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_ROBUST, robust);
+  return 0;
+}
+
+int pthread_mutexattr_getprotocol(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict protocol)
+{
+__ESBMC_HIDE:;
+  *protocol = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_PROTOCOL);
+  return 0;
+}
+
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PRIO_NONE, PTHREAD_PRIO_INHERIT or PTHREAD_PRIO_PROTECT
+  if (protocol < 0 || protocol > 2)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_PROTOCOL, protocol);
+  return 0;
+}
+
+int pthread_mutexattr_getprioceiling(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict ceiling)
+{
+__ESBMC_HIDE:;
+  int priority = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_CEILING);
+  // Unless set, the lowest priority of SCHED_FIFO.
+  *ceiling = priority ? priority : 1;
+  return 0;
+}
+
+int pthread_mutexattr_setprioceiling(pthread_mutexattr_t *attr, int ceiling)
+{
+__ESBMC_HIDE:;
+  // The priorities of SCHED_FIFO.
+  if (ceiling < 1 || ceiling > 99)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_CEILING, ceiling);
   return 0;
 }
 
@@ -493,7 +804,7 @@ __ESBMC_HIDE:;
   __ESBMC_mutex_clear(mutex);
   int kind = PTHREAD_MUTEX_DEFAULT;
   if (__ESBMC_mutex_owner_tracking && mutexattr)
-    kind = __ESBMC_mutexattr_kind(*mutexattr);
+    kind = __ESBMC_mutexattr_get(*mutexattr, __ESBMC_MUTEXATTR_KIND);
   __ESBMC_mutex_kind_field(*mutex) = kind;
   __ESBMC_atomic_end();
   return 0;
@@ -920,6 +1231,63 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/* An attribute object of a read-write lock or a condition variable keeps
+ * whether it is shared between processes in the lowest bit of __align, and the
+ * preferred side or the clock above it. */
+#define __ESBMC_attr_pshared(a) ((a)->__align & 1)
+#define __ESBMC_attr_other(a) ((a)->__align >> 1)
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t *attr)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PROCESS_PRIVATE and PTHREAD_RWLOCK_PREFER_READER_NP
+  attr->__align = 0;
+  return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_rwlockattr_getpshared(
+  const pthread_rwlockattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = __ESBMC_attr_other(attr) * 2 + pshared;
+  return 0;
+}
+
+int pthread_rwlockattr_getkind_np(
+  const pthread_rwlockattr_t *__restrict attr,
+  int *__restrict kind)
+{
+__ESBMC_HIDE:;
+  *kind = __ESBMC_attr_other(attr);
+  return 0;
+}
+
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *attr, int kind)
+{
+__ESBMC_HIDE:;
+  // glibc: the reader, the writer, or the writer without recursion
+  if (kind < 0 || kind > 2)
+    return EINVAL;
+  attr->__align = kind * 2 + __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
 // POSIX timed locks: a lock that can be taken at once is taken; otherwise the
 // wait either succeeds before the timeout or fails with ETIMEDOUT.
 int pthread_mutex_timedlock(
@@ -962,6 +1330,8 @@ __ESBMC_HIDE:;
 
 int pthread_barrierattr_init(pthread_barrierattr_t *attr)
 {
+__ESBMC_HIDE:;
+  attr->__align = PTHREAD_PROCESS_PRIVATE;
   return 0;
 }
 
@@ -975,12 +1345,16 @@ int pthread_barrierattr_getpshared(
   int *pshared)
 {
 __ESBMC_HIDE:;
-  *pshared = PTHREAD_PROCESS_PRIVATE;
+  *pshared = attr->__align;
   return 0;
 }
 
 int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared)
 {
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = pshared;
   return 0;
 }
 
@@ -1171,6 +1545,57 @@ __ESBMC_HIDE:;
   __ESBMC_cond_lock_field(*cond) = 0;
   __ESBMC_atomic_end();
 
+  return 0;
+}
+
+int pthread_condattr_init(pthread_condattr_t *attr)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PROCESS_PRIVATE and CLOCK_REALTIME
+  attr->__align = 0;
+  return 0;
+}
+
+int pthread_condattr_destroy(pthread_condattr_t *attr)
+{
+__ESBMC_HIDE:;
+  return 0;
+}
+
+int pthread_condattr_getpshared(
+  const pthread_condattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_attr_pshared(attr);
+  return 0;
+}
+
+int pthread_condattr_setpshared(pthread_condattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  attr->__align = __ESBMC_attr_other(attr) * 2 + pshared;
+  return 0;
+}
+
+int pthread_condattr_getclock(
+  const pthread_condattr_t *__restrict attr,
+  __clockid_t *__restrict clock)
+{
+__ESBMC_HIDE:;
+  *clock = __ESBMC_attr_other(attr);
+  return 0;
+}
+
+int pthread_condattr_setclock(pthread_condattr_t *attr, __clockid_t clock)
+{
+__ESBMC_HIDE:;
+  // glibc: no other clock, and none that measures CPU time
+  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
+    return EINVAL;
+  attr->__align = clock * 2 + __ESBMC_attr_pshared(attr);
   return 0;
 }
 

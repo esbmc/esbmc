@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <wchar.h>
 
 // Wide-character models. Each mirrors the narrow-character model in string.c:
@@ -110,6 +111,31 @@ __ESBMC_HIDE:;
   return (wchar_t *)found;
 }
 
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept)
+{
+__ESBMC_HIDE:;
+  for (size_t i = 0; s[i] != 0; i++)
+    for (size_t j = 0; accept[j] != 0; j++)
+      if (s[i] == accept[j])
+        return (wchar_t *)&s[i];
+  return (wchar_t *)0;
+}
+
+wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  do
+  {
+    size_t j = 0;
+    while (needle[j] != 0 && haystack[i + j] == needle[j])
+      j++;
+    if (needle[j] == 0)
+      return (wchar_t *)&haystack[i];
+  } while (haystack[i++] != 0);
+  return (wchar_t *)0;
+}
+
 int wmemcmp(const wchar_t *s1, const wchar_t *s2, size_t n)
 {
 __ESBMC_HIDE:;
@@ -159,6 +185,67 @@ __ESBMC_HIDE:;
     if (s[i] == c)
       return (wchar_t *)&s[i];
   return (wchar_t *)0;
+}
+
+size_t wcsnlen(const wchar_t *s, size_t maxlen)
+{
+__ESBMC_HIDE:;
+  size_t len = 0;
+  while (len < maxlen && s[len] != 0)
+    len++;
+  return len;
+}
+
+size_t wcsspn(const wchar_t *s, const wchar_t *accept)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (s[i] != 0 && wcschr(accept, s[i]) != 0)
+    i++;
+  return i;
+}
+
+size_t wcscspn(const wchar_t *s, const wchar_t *reject)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (s[i] != 0 && wcschr(reject, s[i]) == 0)
+    i++;
+  return i;
+}
+
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = wcsnlen(src, n);
+  wchar_t *end = dst + wcslen(dst);
+  wmemcpy(end, src, len);
+  end[len] = 0;
+  return dst;
+}
+
+/* As in glibc, *saveptr is left at the end of the string after the last token.
+ */
+wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr)
+{
+__ESBMC_HIDE:;
+  if (str == 0)
+    str = *saveptr;
+  str += wcsspn(str, delim);
+  wchar_t *end = str + wcscspn(str, delim);
+  *saveptr = *end != 0 ? end + 1 : end;
+  if (end == str)
+    return (wchar_t *)0;
+  *end = 0;
+  return str;
+}
+
+wchar_t *wcsdup(const wchar_t *s)
+{
+__ESBMC_HIDE:;
+  size_t n = wcslen(s) + 1;
+  wchar_t *copy = malloc(n * sizeof(wchar_t));
+  return copy == 0 ? copy : wmemcpy(copy, s, n);
 }
 
 int mbsinit(const mbstate_t *ps)

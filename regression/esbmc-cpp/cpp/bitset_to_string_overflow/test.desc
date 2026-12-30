@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--unwind 20 --force-malloc-success
+^VERIFICATION SUCCESSFUL$

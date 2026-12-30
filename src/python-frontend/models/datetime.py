@@ -5,6 +5,13 @@
 from typing import Optional
 
 
+def _days_in_month(year: int, month: int) -> int:
+    if month == 2:
+        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        return 29 if leap else 28
+    return 30 if month in (4, 6, 9, 11) else 31
+
+
 class datetime:
     """Represent a date and time."""
 
@@ -17,6 +24,20 @@ class datetime:
                  second: int = 0,
                  microsecond: int = 0):
         """Initialize a naive datetime; time fields default to 0."""
+        if not 1 <= year <= 9999:
+            raise ValueError("year is out of range")
+        if not 1 <= month <= 12:
+            raise ValueError("month must be in 1..12")
+        if not 1 <= day <= _days_in_month(year, month):
+            raise ValueError("day is out of range for month")
+        if not 0 <= hour <= 23:
+            raise ValueError("hour must be in 0..23")
+        if not 0 <= minute <= 59:
+            raise ValueError("minute must be in 0..59")
+        if not 0 <= second <= 59:
+            raise ValueError("second must be in 0..59")
+        if not 0 <= microsecond <= 999999:
+            raise ValueError("microsecond must be in 0..999999")
         self.year: int = year
         self.month: int = month
         self.day: int = day
