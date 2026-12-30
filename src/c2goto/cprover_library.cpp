@@ -368,11 +368,6 @@ static void generate_symbol_deps(
   const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
-static void generate_symbol_deps(
-  const irep_idt &name,
-  const irept &irep,
-  std::multimap<irep_idt, irep_idt> &deps)
-{
   if (irep.id() == exprt::argument)
     deps.emplace(name, irep.cmt_identifier());
   else if (irep.is_symbol())
