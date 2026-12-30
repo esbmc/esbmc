@@ -11156,11 +11156,6 @@ fn lower<'tcx>(
                         t.op = Op::AllocZeroed;
                         t.dst = ctx.local(*destination)?;
                         t.arg = ctx.operand(&size.node)?;
-                        // The loop index that zeroes the allocation.
-                        let index = ctx
-                            .temp(tcx.types.usize, 0)
-                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
-                        call_args.push(ctx.slot(index, vec![]));
                         call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }

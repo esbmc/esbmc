@@ -3827,18 +3827,16 @@ void convertert::allocation(const rust_terminatort &object)
   }
   if (object.op != rust_opt::alloc_zeroed)
     return;
-  const type2tc byte = pointee_of(pointer->type);
-  if (
-    object.args.size != 2 || !is_unsignedbv_type(byte) ||
-    byte->get_width() != 8)
-    invalid("zeroed allocation takes a size and an index, and yields bytes");
-  fill(
-    pointer,
-    gen_zero(byte),
-    heap_size(size),
-    place(object.args.data[0]).first,
-    object.args.data[0].value,
-    object.line);
+  // The size given to `malloc`, by which symex knows that the fill covers the
+  // object and needs no loop.
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    memset_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer),
+      gen_zero(int_type2()),
+      arguments.back()},
+    loc));
 }
 
 // The driver frees only the pointer a box holds; a box of a slice holds the
