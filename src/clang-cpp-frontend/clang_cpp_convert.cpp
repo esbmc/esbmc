@@ -149,6 +149,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   case clang::Decl::VarTemplatePartialSpecialization:
   case clang::Decl::Using:
   case clang::Decl::UsingEnum:
+  case clang::Decl::UsingPack:
   case clang::Decl::UsingShadow:
   case clang::Decl::ConstructorUsingShadow:
   case clang::Decl::UsingDirective:
@@ -2143,15 +2144,16 @@ void clang_cpp_convertert::build_member_from_component(
 
 // A non-primary base subobject sits away from the start of the derived object
 // (multiple inheritance); `this` must be adjusted to that subobject before the
-// base destructor runs, otherwise ~Base reads the derived's leading storage
-// (github #6021). Prefer the structural address `&this->@base@B`; a hierarchy
-// that kept the legacy flattened layout has no such component, so mark the
-// pointer for clang_c_adjust::adjust_derived_to_base instead. Both derive the
-// displacement from ESBMC's own layout, which is what the base ctor `this` and
-// the derived->base cast use -- clang's ABI offset disagrees with it once a
-// virtual base is involved, and mixing the two put ~Base and Base on different
-// bytes (#1866, #3894, #7025).
-exprt clang_cpp_convertert::base_dtor_this(
+// base is assigned or its destructor runs, otherwise ~Base reads the derived's
+// leading storage (github #6021). Prefer the structural address
+// `&this->@base@B`; a hierarchy that kept the legacy flattened layout has no
+// such component, so mark the pointer for
+// clang_c_adjust::adjust_derived_to_base instead. Both derive the displacement
+// from ESBMC's own layout, which is what the base ctor `this` and the
+// derived->base cast use -- clang's ABI offset disagrees with it once a virtual
+// base is involved, and mixing the two put ~Base and Base on different bytes
+// (#1866, #3894, #7025).
+exprt clang_cpp_convertert::base_this(
   const clang::CXXRecordDecl &base,
   const exprt &deref,
   const irep_idt &this_id,
@@ -2343,7 +2345,7 @@ code_function_callt clang_cpp_convertert::base_destructor(
   const auto &[this_id, this_ptr_type] = method_this(md);
   exprt deref =
     dereference_exprt(symbol_exprt(this_id, this_ptr_type), this_ptr_type);
-  exprt this_expr = base_dtor_this(base, deref, this_id, this_ptr_type);
+  exprt this_expr = base_this(base, deref, this_id, this_ptr_type);
   gen_typecast(
     ns, this_expr, to_code_type(sym.get_type()).arguments().front().type());
   return destructor_call(sym, std::move(this_expr));
@@ -2866,6 +2868,63 @@ bool clang_cpp_convertert::get_member_initializer(
   return get_expr(init, rhs);
 }
 
+/// Whether \p init gives an object its value without a constructor that has a
+/// body: `A{x}` or `A(x)` for an aggregate A, or `A()` when the default
+/// constructor of A is trivial.
+static bool initialises_by_value(const clang::Expr &init)
+{
+  const clang::Expr &value = member_result_object(init);
+  if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructExpr>(&value))
+    return zero_initialises(value) && ctor->getConstructor()->isTrivial();
+  return llvm::isa<clang::InitListExpr>(value) ||
+         llvm::isa<clang::CXXParenListInitExpr>(value);
+}
+
+/// Convert the initializer of a base subobject to a call of its constructor or,
+/// for a base that is initialised by value, to an assignment. \p this_id is the
+/// `this` parameter of the derived class's constructor.
+bool clang_cpp_convertert::get_base_initializer(
+  const clang::CXXCtorInitializer &init,
+  const irep_idt &this_id,
+  exprt &initializer)
+{
+  const clang::CXXRecordDecl *base = init.getBaseClass()->getAsCXXRecordDecl();
+  std::string base_name, base_id;
+  if (base)
+    get_decl_name(*base, base_name, base_id);
+
+  if (base && initialises_by_value(*init.getInit()))
+  {
+    const symbol_typet base_type(base_id);
+    exprt value;
+    if (get_member_initializer(*init.getInit(), base_type, value))
+      return true;
+    const exprt self = symbol_expr(*context.find_symbol(this_id));
+    exprt target = base_this(
+      *base, dereference_exprt(self, self.type()), this_id, self.type());
+    gen_typecast(ns, target, gen_pointer_type(base_type));
+    initializer = side_effect_exprt("assign", base_type);
+    initializer.copy_to_operands(
+      dereference_exprt(target, target.type()), value);
+    // The vptr assignments follow the construction of all bases.
+    initializer.set("#is_base_ctor_call", true);
+    return false;
+  }
+
+  // Add additional annotation for `this` parameter
+  initializer.derived_this_arg(this_id);
+  initializer.base_ctor_derived(true);
+  // Route the base ctor `this` structurally through the nested "@base@<id>"
+  // subobject, or through the "@vbase@<id>" storage of a virtual base. See
+  // #1866, #3894.
+  if (base)
+    initializer.set(
+      "#base_subobject",
+      init.isBaseVirtual() ? vbase_storage_name(base_id)
+                           : base_subobject_name(base_id));
+  return get_expr(*init.getInit(), initializer);
+}
+
 bool clang_cpp_convertert::get_function_body(
   const clang::FunctionDecl &fd,
   exprt &new_expr,
@@ -3014,25 +3073,9 @@ bool clang_cpp_convertert::get_function_body(
       }
       else if (init->isBaseInitializer())
       {
-        // Add additional annotation for `this` parameter
-        initializer.derived_this_arg(
-          ftype.arguments().at(0).get("#identifier"));
-        initializer.base_ctor_derived(true);
-        // Route the base ctor `this` structurally through the nested
-        // "@base@<id>" subobject, or through the "@vbase@<id>" storage of a
-        // virtual base. See #1866, #3894.
-        const clang::CXXRecordDecl *base_rd =
-          init->getBaseClass()->getAsCXXRecordDecl();
-        if (base_rd)
-        {
-          std::string bn, bid;
-          get_decl_name(*base_rd, bn, bid);
-          initializer.set(
-            "#base_subobject",
-            init->isBaseVirtual() ? vbase_storage_name(bid)
-                                  : base_subobject_name(bid));
-        }
-        if (get_expr(*init->getInit(), initializer))
+        if (
+          get_base_initializer(
+            *init, ftype.arguments().at(0).get("#identifier"), initializer))
           return true;
 
         // A virtual base subobject is initialised only by the most-derived

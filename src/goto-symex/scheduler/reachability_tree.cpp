@@ -397,11 +397,6 @@ const execution_statet &reachability_treet::get_cur_state() const
   return *cur_frame_it->state;
 }
 
-bool reachability_treet::has_more_states()
-{
-  return !exploration_frames.empty();
-}
-
 void reachability_treet::scheduler_framet::ensure_thread_count(
   unsigned int count)
 {
