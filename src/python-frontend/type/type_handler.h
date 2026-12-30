@@ -139,7 +139,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
   // rounding mode implicit), so the back-migrated struct is byte-identical to
   // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
 
   auto to_double2 = [&](const exprt &v) -> expr2tc {
     expr2tc v2;
@@ -304,6 +304,7 @@ public:
    * intermediate values. See issue #4642.
    */
   static typet python_int_typet();
+  static type2tc python_int_type2();
 
   /// The type a container cell of type @p t has. The list model compares sizes
   /// before values, so python_int_typet() is stored at the size of other ints;
@@ -342,6 +343,7 @@ public:
   typet get_list_type(const nlohmann::json &list_value) const;
 
   const typet get_list_type() const;
+  type2tc get_list_type2() const;
 
   /// Whether @p t is get_list_type(), the pointer to the list model.
   static bool is_list_type(const typet &t);

@@ -373,10 +373,11 @@ class scoped_lock<M1, M2, Ms...>
   scoped_lock<M1> __first;
 
 public:
+  // Locks before a member owns a mutex, so an exception unlocks none of them.
   explicit scoped_lock(M1 &m1, M2 &m2, Ms &...ms)
-    : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)
+    : __rest((std::lock(m1, m2, ms...), adopt_lock), m2, ms...),
+      __first(adopt_lock, m1)
   {
-    std::lock(m1, m2, ms...);
   }
   explicit scoped_lock(adopt_lock_t, M1 &m1, M2 &m2, Ms &...ms)
     : __rest(adopt_lock, m2, ms...), __first(adopt_lock, m1)

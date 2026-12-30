@@ -5513,8 +5513,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
   if (!is_floatbv_type(fp_operand))
-    fp_operand = typecast2tc(
-      migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
+    fp_operand = typecast2tc(double_type2(), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
     "ValueError", "math domain error");
   const locationt loc = converter_.get_location_from_decl(call_);
@@ -5726,8 +5725,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
       if (!is_floatbv_type(double_operand))
-        double_operand = typecast2tc(
-          migrate_type(type_handler_.get_typet("float", 0)), double_operand);
+        double_operand = typecast2tc(double_type2(), double_operand);
 
       domain_check = migrate_expr_back(
         lessthan2tc(double_operand, gen_zero(double_operand->type)));
@@ -5773,8 +5771,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
-    const type2tc float_type2 =
-      migrate_type(type_handler_.get_typet("float", 0));
+    const type2tc float_type2 = double_type2();
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
     if (!is_floatbv_type(double_operand))
@@ -7628,8 +7625,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
   if (!tuple_members_are_numeric(members, converter_.ns, any_float))
     return std::nullopt;
 
-  const type2tc sum_type =
-    migrate_type(any_float ? double_type() : long_long_int_type());
+  const type2tc sum_type = any_float ? double_type2() : long_long_int_type2();
 
   expr2tc acc;
   if (n_args == 2)
