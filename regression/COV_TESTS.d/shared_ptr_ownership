@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/cpp/shared_ptr_ownership
+regression/esbmc-cpp11/cpp/shared_ptr_ownership_fail

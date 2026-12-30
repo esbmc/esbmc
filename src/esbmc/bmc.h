@@ -72,9 +72,9 @@ public:
   /// The comment of the claim the last counterexample violated.
   std::string violated_claim;
 
-  /// Whether a formula was solved with nonlinear operations abstracted, which
-  /// leaves a satisfiable answer inconclusive (#13763).
-  mutable std::atomic<bool> abstracted_nonlinear{false};
+  /// Whether a formula was solved with a quotient or a remainder abstracted
+  /// (#13763).
+  mutable std::atomic<bool> abstracted_division{false};
 
   /// Whether the run stopped on std::bad_alloc.
   bool ran_out_of_memory = false;
@@ -199,8 +199,7 @@ protected:
   int ltl_run_thread(symex_target_equationt &equation);
 
   /// \param truncated_loops how many loops exploration cut off at the
-  ///   unwinding bound, carried in from the symex result rather than read back
-  ///   from live state, which --schedule has already invalidated (#6423).
+  ///   unwinding bound, carried in from the symex result.
   smt_resultt multi_property_check(
     const symex_target_equationt &eq,
     size_t remaining_claims,

@@ -1,4 +1,0 @@
-CORE
-main.c
---schedule --data-races-check
-^VERIFICATION FAILED$

@@ -749,6 +749,12 @@ public:
     const locationt &location,
     bool keepends = false);
 
+  exprt unfolded_format_field(
+    const nlohmann::json &value,
+    const std::string &spec,
+    const std::string &reason,
+    const locationt &location);
+
   /**
    * @brief Handle str.format() method (minimal support, constant-only)
    */
@@ -756,6 +762,11 @@ public:
     const nlohmann::json &call,
     const exprt &string_obj,
     const locationt &location);
+
+  /// Runs the arguments of str.format() for their effects: the text of the
+  /// result is folded or arbitrary, which drops an exception they raise
+  /// (#13732).
+  void evaluate_format_arguments(const nlohmann::json &call);
 
   /**
    * @brief Handle str.partition() method (constant-only support)
@@ -1037,6 +1048,7 @@ private:
 
   exprt constant_to_string(const exprt &expr);
 
+  exprt list_to_string(const exprt &expr);
   exprt pointer_to_string(const exprt &expr);
 
   exprt build_string_index_result(

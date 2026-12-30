@@ -3049,15 +3049,11 @@ std::string python_annotation<Json>::get_function_return_type(
   // Add function to set before analysis
   functions_in_analysis_.insert(func_name);
 
-  // Get type from nondet_<type> functions
-  if (func_name.find("nondet_") == 0)
+  const std::string nondet_type = type_utils::nondet_call_type(func_name);
+  if (!nondet_type.empty())
   {
-    size_t last_underscore_pos = func_name.find_last_of('_');
-    if (last_underscore_pos != std::string::npos)
-    {
-      functions_in_analysis_.erase(func_name);
-      return func_name.substr(last_underscore_pos + 1);
-    }
+    functions_in_analysis_.erase(func_name);
+    return nondet_type;
   }
 
   // Check override flag
@@ -7161,6 +7157,7 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
 {
   std::map<std::pair<Json *, size_t>, std::set<std::string>> seen;
   std::map<Json *, std::pair<std::string, std::string>> owner;
+  call_sitest sites;
   std::function<void(Json &)> walk = [&](Json &node) {
     if (node.is_array())
     {
@@ -7219,6 +7216,7 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
                 ? get_argument_type(args[a])
                 : std::string();
             seen[{method, i}].insert(is_unresolved_arg_type(type) ? "" : type);
+            sites[{method, i}].emplace_back(&node, type);
           }
           break;
         }
@@ -7243,7 +7241,69 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
     else if (retype_from_calls(param, "receiver", types))
       typed.push_back(owner[key.first]);
   }
+  for (auto &copy : split_static_method_calls(seen, owner, sites))
+    typed.push_back(std::move(copy));
   return typed;
+}
+
+/// Copies a static method once per type its parameter is passed, as a module
+/// function is copied (#8627), and points each call in @p sites at the copy
+/// for its argument's type. Only a method with one such parameter, called
+/// only as `recv.m(args)`, is copied; a call this pass did not see keeps the
+/// original. Returns the (class, copy) pairs it added.
+template <class Json>
+std::vector<std::pair<std::string, std::string>>
+python_annotation<Json>::split_static_method_calls(
+  const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+  const std::map<Json *, std::pair<std::string, std::string>> &owner,
+  const call_sitest &sites)
+{
+  std::map<Json *, std::vector<size_t>> mixed;
+  for (const auto &[key, types] : seen)
+    if (types.size() > 1)
+      mixed[key.first].push_back(
+        !types.count("") &&
+            are_specializable_types({types.begin(), types.end()})
+          ? key.second
+          : SIZE_MAX);
+  const auto plain_call = [](const auto &site) {
+    const Json &call = *site.first;
+    return call.value("_type", "") == "Call" &&
+           call["func"].value("_type", "") == "Attribute" &&
+           call.value("keywords", Json::array()).empty();
+  };
+  std::vector<std::tuple<std::string, Json, size_t, std::vector<site_typet>>>
+    splits;
+  for (const auto &[method, params] : mixed)
+  {
+    if (
+      params.size() != 1 || params[0] == SIZE_MAX ||
+      !json_utils::is_staticmethod_def(*method))
+      continue;
+    const auto &calls = sites.at({method, params[0]});
+    if (std::all_of(calls.begin(), calls.end(), plain_call))
+      splits.emplace_back(owner.at(method).first, *method, params[0], calls);
+  }
+  // Copies are added once every pointer into the class bodies is read.
+  std::vector<std::pair<std::string, std::string>> added;
+  for (auto &[cls, def, param, calls] : splits)
+    for (auto &[call, type] : calls)
+    {
+      const std::string name = build_specialized_function_name(
+        def["name"].template get<std::string>(), type);
+      if (!class_method(cls, name))
+      {
+        Json copy = def;
+        copy["name"] = name;
+        add_parameter_annotation(copy["args"]["args"][param], type);
+        for (Json &class_node : ast_["body"])
+          if (class_node["_type"] == "ClassDef" && class_node["name"] == cls)
+            class_node["body"].push_back(copy);
+        added.emplace_back(cls, name);
+      }
+      (*call)["func"]["attr"] = name;
+    }
+  return added;
 }
 
 /// Runs preprocess_self_method_calls until it types no further parameter.

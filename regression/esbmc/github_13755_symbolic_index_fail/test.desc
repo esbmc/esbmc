@@ -1,0 +1,6 @@
+CORE
+main.c
+--memory-leak-check --no-reachable-memory-leak --multi-property
+forgotten memory: dynamic_3_array$
+^\*\* 1 of \d+ properties failed
+^VERIFICATION FAILED$

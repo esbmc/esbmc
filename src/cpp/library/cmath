@@ -8,7 +8,7 @@
 /* delegates to math.h in the C++ headers */
 #include <math.h>
 #include <type_traits>
-#include <stdlib.h>
+#include <cstdlib> /* std::abs */
 
 namespace std
 {
@@ -16,25 +16,10 @@ namespace std
 using ::float_t;
 using ::double_t;
 
-inline float abs(float num)
-{
-  return ::fabsf(num);
-}
-inline double abs(double num)
-{
-  return ::fabs(num);
-}
-inline long double abs(long double num)
-{
-  return ::fabsl(num);
-}
-
-using ::abs;
 using ::fabs;
 using ::fabsf;
 using ::fabsl;
 
-/* TODO: also declare these in <cstdlib> */
 inline float fabs(float num)
 {
   return ::fabsf(num);
@@ -44,10 +29,12 @@ inline long double fabs(long double num)
   return ::fabsl(num);
 }
 
-/* TODO:
 template <typename Integer>
-double fabs(Integer num);
- */
+inline typename enable_if<is_integral<Integer>::value, double>::type
+fabs(Integer num)
+{
+  return ::fabs(static_cast<double>(num));
+}
 
 #define CIMPORT1(name)                                                         \
   using ::name##f;                                                             \
@@ -61,10 +48,34 @@ double fabs(Integer num);
   {                                                                            \
     return ::name##l(num);                                                     \
   }                                                                            \
-  /* TODO: \
-	template <typename Integer> \
-	double name(Integer num); \
-	 */
+  template <typename Integer>                                                  \
+  inline typename enable_if<is_integral<Integer>::value, double>::type name(   \
+    Integer num)                                                               \
+  {                                                                            \
+    return ::name(static_cast<double>(num));                                   \
+  }
+
+/* [cmath.syn]: two arguments of different types, or of integer type, are
+ * converted to long double if either has that type, and to double otherwise. */
+template <typename T, typename U>
+struct __cmath_promote
+  : enable_if<
+      is_arithmetic<T>::value && is_arithmetic<U>::value &&
+        !(is_same<T, U>::value && is_floating_point<T>::value),
+      typename conditional<
+        is_same<T, long double>::value || is_same<U, long double>::value,
+        long double,
+        double>::type>
+{
+};
+
+#define CIMPORT2_PROMOTE(name)                                                 \
+  template <typename T, typename U>                                            \
+  inline typename __cmath_promote<T, U>::type name(T a, U b)                   \
+  {                                                                            \
+    typedef typename __cmath_promote<T, U>::type promoted;                     \
+    return name(static_cast<promoted>(a), static_cast<promoted>(b));           \
+  }
 
 #define CIMPORT2(name)                                                         \
   using ::name##f;                                                             \
@@ -78,10 +89,7 @@ double fabs(Integer num);
   {                                                                            \
     return ::name##l(a, b);                                                    \
   }                                                                            \
-  /* TODO: \
-	template <typename Integer> \
-	double name(Integer num); \
-	 */
+  CIMPORT2_PROMOTE(name)
 
 CIMPORT1(acos)
 CIMPORT1(asin)
@@ -139,6 +147,12 @@ CIMPORT2(nextafter)
   inline ret name(long double num)                                             \
   {                                                                            \
     return ::name##l(num);                                                     \
+  }                                                                            \
+  template <typename Integer>                                                  \
+  inline typename enable_if<is_integral<Integer>::value, ret>::type name(      \
+    Integer num)                                                               \
+  {                                                                            \
+    return ::name(static_cast<double>(num));                                   \
   }
 
 CIMPORT1R(ilogb, int)
@@ -162,6 +176,12 @@ CIMPORT1(logb)
   inline long double name(long double a, second b)                             \
   {                                                                            \
     return ::name##l(a, b);                                                    \
+  }                                                                            \
+  template <typename Integer>                                                  \
+  inline typename enable_if<is_integral<Integer>::value, double>::type name(   \
+    Integer a, second b)                                                       \
+  {                                                                            \
+    return ::name(static_cast<double>(a), b);                                  \
   }
 
 CIMPORT2X(scalbn, int)
@@ -211,6 +231,7 @@ inline long double pow(long double a, long double b)
   return ::powl(a, b);
 }
 #endif
+CIMPORT2_PROMOTE(pow)
 
 using ::frexp;
 using ::frexpf;
@@ -223,10 +244,12 @@ inline long double frexp(long double num, int *exp)
 {
   return ::frexpl(num, exp);
 }
-/* TODO:
 template <typename Integer>
-double frexp(Integer num, int *exp);
- */
+inline typename enable_if<is_integral<Integer>::value, double>::type
+frexp(Integer num, int *exp)
+{
+  return ::frexp(static_cast<double>(num), exp);
+}
 
 using ::ldexp;
 using ::ldexpf;
@@ -359,6 +382,7 @@ typename std::enable_if<std::is_integral<T>::value, double>::type trunc(T x)
 
 #undef CIMPORT1
 #undef CIMPORT2
+#undef CIMPORT2_PROMOTE
 #undef CIMPORT3
 
 } // namespace std

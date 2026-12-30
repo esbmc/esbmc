@@ -65,36 +65,6 @@ void symex_dereference_statet::dereference_assume(const guard2tc &guard)
   goto_symex.assume(not2tc(g));
 }
 
-bool symex_dereference_statet::has_failed_symbol(
-  const expr2tc &expr,
-  const symbolt *&symbol)
-{
-  if (is_symbol2t(expr))
-  {
-    // Null and invalid name lookups will fail.
-    if (
-      to_symbol2t(expr).thename == "NULL" ||
-      to_symbol2t(expr).thename == "INVALID")
-      return false;
-
-    const symbolt &ptr_symbol =
-      *goto_symex.ns.lookup(to_symbol2t(expr).thename);
-
-    const irep_idt &failed_symbol = ptr_symbol.get_type().failed_symbol();
-
-    if (failed_symbol == "")
-      return false;
-
-    const symbolt *s = goto_symex.ns.lookup(failed_symbol);
-    if (!s)
-      return false;
-    symbol = s;
-    return true;
-  }
-
-  return false;
-}
-
 static bool is_pure_integer(const expr2tc &e)
 {
   if (!is_bv_type(e) || is_dereference2t(e))
