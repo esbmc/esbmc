@@ -14,6 +14,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/base/prefix.h>
+#include <util/config/config.h>
 #include <string_view>
 
 void ai_baset::output(const goto_functionst &goto_functions, std::ostream &out)
@@ -127,6 +128,12 @@ bool contains_printf(const goto_programt::instructiont &instruction)
          contains_printf(instruction.guard);
 }
 
+/// Whether symex lets a call to a function with no body write memory (#12005).
+static bool bodyless_call_writes()
+{
+  return config.options.get_bool_option("havoc-undefined-functions");
+}
+
 /// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
@@ -197,8 +204,11 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         // A body-less callee may write what its pointer arguments reach.
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
+        {
+          w.anything |= bodyless_call_writes();
           for (const expr2tc &arg : call.operands)
             w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
+        }
         break;
       }
       case GOTO:
@@ -483,7 +493,10 @@ bool ai_baset::do_function_call(
   {
     // if we don't have a body, we just do an edge call -> return
     std::unique_ptr<statet> tmp_state(make_temporary_state(get_state(l_call)));
-    tmp_state->transform(l_call, l_return, *this, ns);
+    if (bodyless_call_writes())
+      tmp_state->make_entry();
+    else
+      tmp_state->transform(l_call, l_return, *this, ns);
 
     return merge(*tmp_state, l_call, l_return);
   }

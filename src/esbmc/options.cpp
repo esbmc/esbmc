@@ -594,7 +594,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"havoc-undefined-functions",
      NULL,
      "Write a nondeterministic value to each non-const object a call to a "
-     "function with no body may reach through its pointer arguments; by "
+     "function with no body may reach through its pointer arguments, and to "
+     "each C or C++ global with external linkage and what a pointer global "
+     "points to; by "
      "default such a call writes no memory"},
     {"no-slice", NULL, "Do not remove unused equations"},
     {"multi-fail-fast",
