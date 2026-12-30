@@ -58,14 +58,16 @@ def _always_calls_an_init(body):
 def _ancestors(cls, classes):
     """The module's classes `cls` derives from, or None when one is defined
     elsewhere."""
+    # In `class X(X)` the base is an earlier X, such as an imported one.
+    others = {name: c for name, c in classes.items() if c is not cls}
     found = []
     for base in cls.bases:
         if isinstance(base, ast.Name) and base.id == "object":
             continue
-        if not isinstance(base, ast.Name) or base.id not in classes:
+        if not isinstance(base, ast.Name) or base.id not in others:
             return None
-        parent = classes[base.id]
-        above = _ancestors(parent, classes)
+        parent = others[base.id]
+        above = _ancestors(parent, others)
         if above is None:
             return None
         found += [parent] + above

@@ -478,6 +478,11 @@ public:
     vector(std::move(x)).swap(*this);
     return *this;
   }
+
+  void assign(std::initializer_list<T> init)
+  {
+    vector(init).swap(*this);
+  }
 #endif
 
   void assign(size_type n, const T &u)
@@ -850,6 +855,14 @@ public:
   {
     return insert(buf + (position - buf), T(std::forward<Args>(args)...));
   }
+
+  iterator insert(const_iterator position, std::initializer_list<T> init)
+  {
+    size_type at = position - buf;
+    for (size_type i = 0; i < init.size(); i++)
+      insert(buf + at + i, *(init.begin() + i));
+    return buf + at;
+  }
 #endif
 
   // Non-binding request to reduce capacity; leaving the buffer as-is is a
@@ -858,7 +871,7 @@ public:
   {
   }
 
-  iterator insert(iterator position, const T &x)
+  iterator insert(const_iterator position, const T &x)
   {
     // x may be an element of this vector, which the growth and shift below
     // would move or free before it is read ([vector.modifiers]).

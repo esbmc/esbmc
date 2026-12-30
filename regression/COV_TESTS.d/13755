@@ -1,2 +1,5 @@
 regression/esbmc/github_13755
 regression/esbmc/github_13755_fail
+regression/esbmc/github_13755_symbolic_index
+regression/esbmc/github_13755_symbolic_index_fail
+regression/esbmc/github_13755_symbolic_index_typed_fail

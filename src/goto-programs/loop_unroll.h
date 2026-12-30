@@ -3,6 +3,7 @@
 
 #include <goto-programs/goto_functions_algorithm.h>
 #include <util/message/message.h>
+#include <unordered_map>
 #include <unordered_set>
 
 /**
@@ -83,9 +84,14 @@ protected:
   // Sets an upper limit for the quantity of loops
   const size_t unroll_limit;
   int get_loop_bounds(loopst &loop, const goto_programt &goto_program) override;
+  bool runOnProgram(goto_functionst &goto_functions) override;
 
 private:
   unsigned number_of_bounded_loops = 0;
+
+  /// The parameters that hold the same constant on every run of their function
+  /// (#13295).
+  std::unordered_map<irep_idt, BigInt, irep_id_hash> constant_params;
 };
 
 /**
