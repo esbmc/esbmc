@@ -1475,6 +1475,61 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "build_member2 gives the member that build_member migrates to",
+  "[python-frontend][irep2][member]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  struct_typet pair;
+  pair.tag("pair");
+  pair.components().emplace_back("element_0", long_long_int_type());
+  pair.components().emplace_back(
+    "element_1", array_typet(char_type(), from_integer(3, size_type())));
+  pair.components().emplace_back("type_id", size_type());
+
+  symbolt pair_sym, ref_sym;
+  pair_sym.id = pair_sym.name = "p";
+  pair_sym.set_type(pair);
+  ref_sym.id = ref_sym.name = "r";
+  ref_sym.set_type(pointer_typet(pair));
+  context.add(pair_sym);
+  context.add(ref_sym);
+  const exprt base = python_expr::build_symbol(*context.find_symbol("p"));
+  const exprt ref = python_expr::build_symbol(*context.find_symbol("r"));
+
+  REQUIRE(is_nil_expr(python_expr::build_member2(ref, "type_id", size_type())));
+  REQUIRE(
+    python_expr::build_member(ref, "type_id", size_type()) ==
+    member_exprt(ref, "type_id", size_type()));
+
+  for (const auto &c : pair.components())
+  {
+    const irep_idt &name = c.get_name();
+    expr2tc member, deref_member;
+    migrate_expr(python_expr::build_member(base, name, c.type()), member);
+    migrate_expr(
+      python_expr::build_deref_member(ref, name, c.type()), deref_member);
+
+    const expr2tc member2 = python_expr::build_member2(base, name, c.type());
+    REQUIRE(to_member2t(member2).member == name);
+    REQUIRE(member2 == member);
+
+    const expr2tc deref_member2 =
+      python_expr::build_deref_member2(ref, name, migrate_type(c.type()));
+    REQUIRE(is_dereference2t(to_member2t(deref_member2).source_value));
+    REQUIRE(deref_member2 == deref_member);
+  }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
   "untyped_str_type2 gives the type of a str of unknown length",
   "[python-frontend][irep2][str-type]")
 {

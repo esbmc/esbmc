@@ -1664,10 +1664,8 @@ std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
     to_array_type(ns.follow(rows_type.subtype())).size().value().c_str(),
     false);
 
-  exprt count_member = python_expr::build_member(
+  const expr2tc count2 = python_expr::build_member2(
     base_expr, "count", result_type.components()[1].type());
-  expr2tc count2;
-  migrate_expr(count_member, count2);
   exprt count_as_int = migrate_expr_back(typecast2tc(int_type2(), count2));
 
   if (attr_name == "shape")
@@ -3992,10 +3990,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           to_array_type(ns.follow(rows_type.subtype())).size().value().c_str(),
           false);
 
-        exprt count_member = python_expr::build_member(
+        const expr2tc count2 = python_expr::build_member2(
           expr, "count", result_type.components()[1].type());
-        expr2tc count2;
-        migrate_expr(count_member, count2);
         exprt count_as_int =
           migrate_expr_back(typecast2tc(int_type2(), count2));
 
