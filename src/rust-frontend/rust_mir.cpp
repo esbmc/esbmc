@@ -771,6 +771,7 @@ private:
   void call(const rust_terminatort &object);
   void loop_invariant(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
+  void zero_fill(const rust_operandt &object, size_t line);
   void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
@@ -2914,12 +2915,8 @@ void convertert::lower_statement(const rust_statementt &object)
     unaligned_access(object);
     return;
   case rust_opt::zero:
-  {
-    const auto dst = place(object.dst).first;
-    body.push_back(
-      code_assign2tc(dst, gen_zero(dst->type, true), location(object.line)));
+    zero_fill(object.dst, object.line);
     return;
-  }
   case rust_opt::union_aggregate:
   {
     const auto [union_value, union_type] = place(object.dst);
@@ -3166,6 +3163,13 @@ void convertert::storage(const rust_statementt &object)
       : code_dead2tc(local->type, name, loc));
 }
 
+void convertert::zero_fill(const rust_operandt &object, size_t line)
+{
+  const auto dst = place(object).first;
+  body.push_back(
+    code_assign2tc(dst, gen_zero(dst->type, true), location(line)));
+}
+
 // A union value holds the bytes of the one field written; the others are
 // unspecified, so the union starts as nondeterministic bytes. A `()` field
 // writes none.
@@ -3267,12 +3271,8 @@ void convertert::terminator(const rust_terminatort &object)
     break;
   }
   case rust_opt::zero:
-  {
-    const auto dst = place(object.dst).first;
-    body.push_back(
-      code_assign2tc(dst, gen_zero(dst->type, true), location(object.line)));
+    zero_fill(object.dst, object.line);
     break;
-  }
   case rust_opt::assert_:
   case rust_opt::assume:
   {

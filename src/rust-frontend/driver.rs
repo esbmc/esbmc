@@ -962,7 +962,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
         ty::Never | ty::Coroutine(..) => false,
-        ty::Adt(..) if has_model(tcx, t) => false,
+        ty::Adt(..) if has_model(tcx, t) || lazy_data(tcx, t) => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => ts.iter().all(inner),
@@ -3504,7 +3504,11 @@ const LAZY_FUNCTION: rustc_abi::FieldIdx = rustc_abi::FieldIdx::from_u32(1);
 // reads only the field it wrote last, so it is represented by a struct of both.
 fn lazy_data(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _)
-        if def.is_union() && tcx.def_path_str(def.did()) == "std::sync::lazy_lock::Data")
+        if def.is_union() && is_std_item(tcx, def.did(), "std::sync::lazy_lock::Data"))
+}
+// The crate may have a module `std` of its own, whose items have the same paths.
+fn is_std_item(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
+    tcx.crate_name(def.krate).as_str() == "std" && tcx.def_path_str(def) == path
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
@@ -3655,7 +3659,7 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // The model of a function of Linux's `Once` for which rustc exports no MIR, and the
 // path from the function's `self` to the futex word.
 fn once_model(tcx: TyCtxt<'_>, def: DefId) -> Option<(DefId, &'static [&'static str])> {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(target_os = "linux") || tcx.crate_name(def.krate).as_str() != "std" {
         return None;
     }
     let (model, path): (_, &[_]) = match tcx.def_path_str(def).as_str() {
@@ -5940,7 +5944,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.pending.borrow_mut().last_mut()?.variant = parts.variant.map_or(0, |v| v.as_usize());
         // `OnceLock::new` is the only `const fn` that makes one.
         if t.ty_adt_def()
-            .is_some_and(|def| self.tcx.def_path_str(def.did()) == "std::sync::OnceLock")
+            .is_some_and(|def| is_std_item(self.tcx, def.did(), "std::sync::OnceLock"))
         {
             let (PlaceElem::Field(value, _), _) = field_named(self.tcx, t, "value") else {
                 return None;
@@ -8114,8 +8118,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Aggregate(..)
                 if !self.crate_unsafe
                     && maybe_uninit(self.tcx, dst.ty(self.body, self.tcx).ty)
-                    && self.tcx.def_path_str(self.body.source.def_id())
-                        == "std::sync::OnceLock::<T>::new" =>
+                    && is_std_item(
+                        self.tcx,
+                        self.body.source.def_id(),
+                        "std::sync::OnceLock::<T>::new",
+                    ) =>
             {
                 s.op = Op::Zero;
             }
