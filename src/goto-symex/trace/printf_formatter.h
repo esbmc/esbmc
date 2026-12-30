@@ -2,6 +2,7 @@
 #define CPROVER_PRINTF_FORMATTER
 
 #include <irep2/irep2_expr.h>
+#include <exception>
 #include <optional>
 #include <vector>
 
@@ -73,7 +74,7 @@ protected:
     return format_pos >= format.size();
   }
 
-  class eol_exception
+  class eol_exception : public std::exception
   {
   };
 

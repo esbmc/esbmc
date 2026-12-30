@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cassert>
 #include <goto-programs/goto_convert_class.h>
 #include <goto-programs/goto_functions.h>
@@ -92,15 +93,17 @@ void goto_convertt::do_function_call(
     }
     else
     {
-      throw "do_function_call: typecast callee is not a pointer-to-code "
-            "value (type id: " +
-        new_function.type().id_string() + ")";
+      throw std::runtime_error(
+        "do_function_call: typecast callee is not a pointer-to-code "
+        "value (type id: " +
+        new_function.type().id_string() + ")");
     }
   }
   else
   {
-    throw "do_function_call: unexpected callee expression (id: " +
-      new_function.id_string() + ")";
+    throw std::runtime_error(
+      "do_function_call: unexpected callee expression (id: " +
+      new_function.id_string() + ")");
   }
 
   if (

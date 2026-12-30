@@ -1,6 +1,7 @@
 #ifndef CPROVER_GOTO_PROGRAMS_STATIC_ANALYSIS_H
 #define CPROVER_GOTO_PROGRAMS_STATIC_ANALYSIS_H
 
+#include <stdexcept>
 #include <goto-programs/goto_functions.h>
 
 #include <map>
@@ -221,7 +222,7 @@ public:
   {
     typename state_mapt::iterator it = state_map.find(l);
     if (it == state_map.end())
-      throw "failed to find state";
+      throw std::runtime_error("failed to find state");
     return it->second;
   }
 
@@ -229,7 +230,7 @@ public:
   {
     typename state_mapt::const_iterator it = state_map.find(l);
     if (it == state_map.end())
-      throw "failed to find state";
+      throw std::runtime_error("failed to find state");
     return it->second;
   }
 

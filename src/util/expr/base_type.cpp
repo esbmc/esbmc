@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <util/expr/base_type.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/std_types.h>
@@ -104,9 +105,8 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
   if (is_symbol_type(type1) && is_symbol_type(type2))
   {
     // already in same set?
-    if (
-      identifiers.make_union(
-        to_symbol_type(type1).symbol_name, to_symbol_type(type2).symbol_name))
+    if (identifiers.make_union(
+          to_symbol_type(type1).symbol_name, to_symbol_type(type2).symbol_name))
       return true;
   }
 
@@ -116,7 +116,8 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     assert(symbol);
 
     if (!symbol->is_type)
-      throw "symbol " + id2string(symbol->name) + " is not a type";
+      throw std::runtime_error(
+        "symbol " + id2string(symbol->name) + " is not a type");
 
     type2tc tmp = migrate_symbol_type(*symbol);
     return base_type_eq_rec(tmp, type2);
@@ -128,7 +129,8 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     assert(symbol);
 
     if (!symbol->is_type)
-      throw "symbol " + id2string(symbol->name) + " is not a type";
+      throw std::runtime_error(
+        "symbol " + id2string(symbol->name) + " is not a type");
 
     type2tc tmp = migrate_symbol_type(*symbol);
     return base_type_eq_rec(type1, tmp);
@@ -230,7 +232,8 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     assert(symbol);
 
     if (!symbol->is_type)
-      throw "symbol " + id2string(symbol->name) + " is not a type";
+      throw std::runtime_error(
+        "symbol " + id2string(symbol->name) + " is not a type");
 
     return base_type_eq_rec(symbol->get_type(), type2);
   }
@@ -241,7 +244,8 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     assert(symbol);
 
     if (!symbol->is_type)
-      throw "symbol " + id2string(symbol->name) + " is not a type";
+      throw std::runtime_error(
+        "symbol " + id2string(symbol->name) + " is not a type");
 
     return base_type_eq_rec(type1, symbol->get_type());
   }

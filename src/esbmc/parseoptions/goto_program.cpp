@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <ac_config.h>
 
 #include <algorithm>
@@ -113,20 +114,9 @@ bool esbmc_parseoptionst::set_claims(goto_functionst &goto_functions)
       ::set_claims(goto_functions, cmdline.get_values("claim"));
   }
 
-  catch (const char *e)
+  catch (const std::exception &e)
   {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (int)
-  {
+    log_error("{}", e.what());
     return true;
   }
 
@@ -198,21 +188,15 @@ bool esbmc_parseoptionst::get_goto_program(
       return true;
   }
 
-  catch (const char *e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
   catch (std::bad_alloc &)
   {
     log_error("Out of memory");
+    return true;
+  }
+
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
     return true;
   }
 
@@ -558,14 +542,13 @@ bool esbmc_parseoptionst::create_goto_program(
       if (cbmc_binary)
         assign_vla_sizes(context, preexisting, goto_functions);
 
-      if (
-        bridge_binary_entry_point(
-          cmdline,
-          context,
-          options,
-          goto_functions,
-          cbmc_additions,
-          preexisting))
+      if (bridge_binary_entry_point(
+            cmdline,
+            context,
+            options,
+            goto_functions,
+            cbmc_additions,
+            preexisting))
         return true;
 
       // CBMC serialises some intrinsics (object_size) as expressions that
@@ -587,21 +570,15 @@ bool esbmc_parseoptionst::create_goto_program(
     }
   }
 
-  catch (const char *e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
   catch (std::bad_alloc &)
   {
     log_error("Out of memory");
+    return true;
+  }
+
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
     return true;
   }
 
@@ -1106,7 +1083,8 @@ expand_python_check_exceptions(const contextt &context, optionst &options)
   const exception_typeidt types{namespacet(context)};
   for (const irep_idt &name : checked)
     if (!types.is_registered(name))
-      throw "--python-check-exceptions: no type named " + name.as_string();
+      throw std::runtime_error(
+        "--python-check-exceptions: no type named " + name.as_string());
   if (!checks_exception(types, "AssertionError", checked))
     options.set_option("python-ignore-assertions", true);
 }
@@ -1161,18 +1139,6 @@ bool esbmc_parseoptionst::parse_goto_program(
     goto_convert(context, options, goto_functions);
     link_python_model_bodies(goto_functions);
     assert_no_pruned_calls(goto_functions);
-  }
-
-  catch (const char *e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-    return true;
   }
 
   catch (std::bad_alloc &)
@@ -1409,15 +1375,9 @@ bool esbmc_parseoptionst::output_goto_program(
     translate_to_lean_if_requested(cmdline, options, ns, goto_functions);
   }
 
-  catch (const char *e)
+  catch (const std::exception &e)
   {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
+    log_error("{}", e.what());
     return true;
   }
 
@@ -1452,18 +1412,13 @@ void esbmc_parseoptionst::preprocessing()
     log_status("{}", oss.str());
 #endif
   }
-  catch (const char *e)
-  {
-    log_error("{}", e);
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-  }
-
   catch (std::bad_alloc &)
   {
     log_error("Out of memory");
+  }
+
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
   }
 }

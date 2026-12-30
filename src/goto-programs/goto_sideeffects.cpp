@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <algorithm>
 #include <goto-programs/destructor.h>
 #include <goto-programs/goto_convert_class.h>
@@ -1670,7 +1671,8 @@ void goto_convertt::remove_sideeffects(
     if_exprt if_expr = to_if_expr(expr);
 
     if (!if_expr.cond().is_boolean())
-      throw "first argument of `if' must be boolean, but got ";
+      throw std::runtime_error(
+        "first argument of `if' must be boolean, but got ");
 
     const locationt location = expr.location();
 
@@ -1764,7 +1766,7 @@ void goto_convertt::remove_sideeffects(
   if (expr.id() == "typecast")
   {
     if (expr.operands().size() != 1)
-      throw "typecast takes one argument";
+      throw std::runtime_error("typecast takes one argument");
 
     // preserve 'result_is_used'
     remove_sideeffects(expr.op0(), dest, result_is_used);
@@ -2464,10 +2466,10 @@ void goto_convertt::remove_function_call(
   // get name of function, if available
 
   if (expr.id() != "sideeffect" || expr.statement() != "function_call")
-    throw "expected function call";
+    throw std::runtime_error("expected function call");
 
   if (expr.operands().empty())
-    throw "function_call expects at least one operand";
+    throw std::runtime_error("function_call expects at least one operand");
 
   if (expr.op0().is_symbol())
   {
@@ -2659,7 +2661,7 @@ void goto_convertt::drop_destructor(
 void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
 {
   if (expr.operands().size() != 1 && expr.operands().size() != 0)
-    throw "temporary_object takes 0 or 1 operands";
+    throw std::runtime_error("temporary_object takes 0 or 1 operands");
 
   // A temporary whose value is already materialized in a symbol (e.g. the
   // return_value$ of a call lowered by remove_function_call) needs no second
@@ -2719,10 +2721,10 @@ void goto_convertt::remove_statement_expression(
   bool result_is_used)
 {
   if (expr.operands().size() != 1)
-    throw "statement_expression takes 1 operand";
+    throw std::runtime_error("statement_expression takes 1 operand");
 
   if (!expr.op0().is_code())
-    throw "statement_expression takes code as operand";
+    throw std::runtime_error("statement_expression takes code as operand");
 
   codet &code = to_code(expr.op0());
 
@@ -2735,10 +2737,10 @@ void goto_convertt::remove_statement_expression(
 
   // get last statement from block
   if (code.get_statement() != "block")
-    throw "statement_expression expects block";
+    throw std::runtime_error("statement_expression expects block");
 
   if (code.operands().empty())
-    throw "statement_expression expects non-empty block";
+    throw std::runtime_error("statement_expression expects non-empty block");
 
   exprt &last = code.operands().back();
   locationt location = last.location();
@@ -2768,7 +2770,8 @@ void goto_convertt::remove_statement_expression(
     code.operands().push_back(assignment);
   }
   else
-    throw "statement_expression expects expression or assignment";
+    throw std::runtime_error(
+      "statement_expression expects expression or assignment");
 
   {
     goto_programt tmp;
@@ -2784,7 +2787,7 @@ void goto_convertt::remove_gcc_conditional_expression(
   goto_programt &dest)
 {
   if (expr.operands().size() != 2)
-    throw "conditional_expression takes two operands";
+    throw std::runtime_error("conditional_expression takes two operands");
 
   // first remove side-effects from condition
   remove_sideeffects(expr.op0(), dest);

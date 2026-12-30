@@ -50,7 +50,8 @@ void irep_serializationt::reference_convert(std::istream &in, irept &irep)
     // read_goto_binary's caller turns a throw into a graceful error exit. A
     // truncated file reaches here routinely.
     log_error("goto binary: irep {} referenced before it is defined", id);
-    throw std::string("goto binary: irep referenced before it is defined");
+    throw std::runtime_error(
+      "goto binary: irep referenced before it is defined");
   }
 
   ireps_on_read.emplace_back(); // claim the slot before the nested ids are read
@@ -84,7 +85,7 @@ void irep_serializationt::read_irep(std::istream &in, irept &irep)
   }
 
   if (in.get() != 0)
-    throw std::string("goto binary: irep not terminated");
+    throw std::runtime_error("goto binary: irep not terminated");
 }
 
 void irep_serializationt::reference_convert(
@@ -219,7 +220,7 @@ irep_idt irep_serializationt::read_string_ref(std::istream &in)
     if (entries > max_table_bytes / sizeof(entryt))
     {
       log_error("goto binary: string id {} needs an unservable table", id);
-      throw std::string("goto binary: implausible string id");
+      throw std::runtime_error("goto binary: implausible string id");
     }
     try
     {
@@ -228,12 +229,12 @@ irep_idt irep_serializationt::read_string_ref(std::istream &in)
     catch (const std::bad_alloc &)
     {
       log_error("goto binary: string id {} needs an unservable table", id);
-      throw std::string("goto binary: implausible string id");
+      throw std::runtime_error("goto binary: implausible string id");
     }
     catch (const std::length_error &)
     {
       log_error("goto binary: string id {} needs an unservable table", id);
-      throw std::string("goto binary: implausible string id");
+      throw std::runtime_error("goto binary: implausible string id");
     }
   }
   if (ireps_container.string_rev_map[id].first)

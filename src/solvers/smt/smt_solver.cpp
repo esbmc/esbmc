@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "irep2/irep2_expr.h"
 #include <cfloat>
 #include <iomanip>
@@ -65,7 +66,7 @@ unsigned int smt_solver_baset::get_member_name_field(
     name,
     struct_union_name(lookup_type),
     fmt::join(names, ", "));
-  throw std::string("member name not found in struct type");
+  throw std::runtime_error("member name not found in struct type");
 }
 
 unsigned int smt_solver_baset::get_member_name_field(

@@ -1,5 +1,6 @@
 #include <util/lang/typecheck.h>
 #include <util/message/message.h>
+#include <exception>
 
 bool typecheckt::typecheck_main()
 {
@@ -8,21 +9,9 @@ bool typecheckt::typecheck_main()
     typecheck();
   }
 
-  catch (int e)
+  catch (const std::exception &e)
   {
-    log_error("{}", e);
-    abort();
-  }
-
-  catch (const char *e)
-  {
-    log_error("{}", e);
-    abort();
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
+    log_error("{}", e.what());
     abort();
   }
 

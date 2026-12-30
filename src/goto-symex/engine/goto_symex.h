@@ -16,6 +16,7 @@
 #include <util/config/options.h>
 #include <util/expr/simplify_assumptions.h>
 #include <util/irep/std_types.h>
+#include <stdexcept>
 
 class reachability_treet; // Forward dec
 class execution_statet;   // Forward dec
@@ -25,11 +26,11 @@ class printf_formattert;
 // soundly encode (recursion, threads, function-pointer calls). The thrower
 // also sets `disable-inductive-step` so the strategy layer downgrades the
 // result to UNKNOWN; the throw short-circuits the rest of symex.
-class inductive_step_disabled_exceptiont
+class inductive_step_disabled_exceptiont : public std::runtime_error
 {
 public:
   explicit inductive_step_disabled_exceptiont(std::string r)
-    : reason(std::move(r))
+    : std::runtime_error(r), reason(std::move(r))
   {
   }
   std::string reason;

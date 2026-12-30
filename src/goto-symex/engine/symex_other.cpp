@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cassert>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/scheduler/reachability_tree.h>
@@ -43,7 +44,8 @@ void goto_symext::symex_other(const expr2tc &code)
     return;
   }
   else
-    throw "goto_symext: unexpected statement: " + get_expr_id(code2);
+    throw std::runtime_error(
+      "goto_symext: unexpected statement: " + get_expr_id(code2));
 }
 
 /// Numbers, or fixed-size aggregates of them. A pointer is left out: a

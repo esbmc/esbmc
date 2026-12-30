@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/config/config.h>
@@ -107,7 +108,7 @@ struct switch_locale
   {
     const char *n = setlocale(cat, loc);
     if (!n)
-      throw fmt::format("locale '{}' not found", loc);
+      throw std::runtime_error(fmt::format("locale '{}' not found", loc));
     log_debug(
       "convert_mb", "switching from locale '{}' to '{}' -> '{}'", orig, loc, n);
   }
@@ -182,6 +183,12 @@ struct convert_mb
     {
       throw string_constantt::mb_conversion_error(
         fmt::format("error interpreting {} string literal: {}", desc(), ex));
+    }
+    catch (const std::exception &ex)
+    {
+      throw string_constantt::mb_conversion_error(
+        fmt::format(
+          "error interpreting {} string literal: {}", desc(), ex.what()));
     }
 
     if (!mbsinit(&ps))

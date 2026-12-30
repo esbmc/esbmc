@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <solvers/smt/smt_solver.h>
 #include <solvers/smt/tuple/smt_tuple.h>
 #include <irep2/irep2_type.h>
@@ -18,7 +19,7 @@ void check_tuple_field(
     idx,
     struct_union_name(tuple_type),
     size);
-  throw std::string("tuple field out of range");
+  throw std::runtime_error("tuple field out of range");
 }
 
 smt_sortt

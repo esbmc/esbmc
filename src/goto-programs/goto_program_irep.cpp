@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <util/message/message.h>
 #include <goto-programs/goto_program_irep.h>
 #include <util/base/i2string.h>
@@ -57,7 +58,7 @@ void convert(const irept &irep, goto_programt::instructiont &instruction)
   if (instruction.type == NO_INSTRUCTION_TYPE)
   {
     log_error("goto binary: instruction with no type; input is truncated");
-    throw std::string("goto binary: malformed instruction");
+    throw std::runtime_error("goto binary: malformed instruction");
   }
 
   // don't touch the targets, the goto_programt conversion does that

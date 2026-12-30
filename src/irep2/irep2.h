@@ -572,10 +572,10 @@ public:
    *  To be thrown when attempting to fetch the width of a symbolic type, such
    *  as empty or code. Caller will have to worry about what to do about that.
    */
-  class symbolic_type_excp
+  class symbolic_type_excp : public std::exception
   {
   public:
-    const char *what() const noexcept
+    const char *what() const noexcept override
     {
       return "symbolic type encountered";
     }

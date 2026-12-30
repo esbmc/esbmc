@@ -6,6 +6,7 @@
 #include <sys/types.h>
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
@@ -1160,9 +1161,9 @@ void run_job_guarded(
   {
     job(i);
   }
-  catch (const std::string &error_str)
+  catch (const std::exception &error)
   {
-    log_error("{}", error_str);
+    log_error("{}", error.what());
     report_incomplete = true;
     std::lock_guard lock(result_mutex);
     if (final_result != P_SATISFIABLE)
@@ -3280,22 +3281,15 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     return result;
   }
 
-  catch (std::string &error_str)
-  {
-    log_error("{}", error_str);
-    return P_ERROR;
-  }
-
-  catch (const char *error_str)
-  {
-    log_error("{}", error_str);
-    return P_ERROR;
-  }
-
   catch (std::bad_alloc &)
   {
     log_error("Out of memory\n");
     ran_out_of_memory = true;
+    return P_ERROR;
+  }
+  catch (const std::exception &error)
+  {
+    log_error("{}", error.what());
     return P_ERROR;
   }
 }
@@ -3679,16 +3673,6 @@ static void run_with_partial_coverage_report(Work work, Report emit_partial)
     emit_partial(
       "std::bad_alloc — the process ran out of memory during the "
       "per-claim solve");
-    throw;
-  }
-  catch (const std::string &e)
-  {
-    emit_partial("error: " + e);
-    throw;
-  }
-  catch (const char *e)
-  {
-    emit_partial(std::string("error: ") + e);
     throw;
   }
   catch (const std::exception &e)

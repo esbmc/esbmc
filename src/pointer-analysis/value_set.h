@@ -3,6 +3,7 @@
 
 #include <tuple>
 #include <map>
+#include <exception>
 #include <pointer-analysis/value_sets.h>
 #include <optional>
 #include <set>
@@ -971,7 +972,7 @@ public:
 
 // Exceptions
 
-class vsa_not_implemented_exception
+class vsa_not_implemented_exception : public std::exception
 {
 };
 
