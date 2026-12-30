@@ -7953,7 +7953,8 @@ code.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), with master `25659fef2`: Bitwuzla 0.9.0 3486/3488, Z3 4.13.3 3463/3468; 20 are
   pinned to Bitwuzla. The others ran out of time beside other jobs, and give the
   expected verdict alone: `memrchr_rfind_pass` in 123 s (Bitwuzla) and 127 s (Z3), `btree_map_remove_pass` in 77 s and 69 s, and under Z3
-  `chars_count_nondet_fail` in 102 s, `cow_leak_pass` in 97 s and `slice_join_str_pass` in 96 s. @HEAD@ Built with LLVM 22.1.6.
+  `chars_count_nondet_fail` in 102 s, `cow_leak_pass` in 97 s and `slice_join_str_pass` in 96 s. With master
+  `a5cc740dc`, the 493 fixtures of copies, slices, `Vec`, `Cow`, `MaybeUninit` and `NonZero` pass under both. Unit tests: 1025/1025. Built with LLVM 22.1.6.
 - The driver writes the same MIR as master `25659fef2`, or the same rejection, for the 3467 other fixtures.
 - Native oracle: 20/21 agree, and 11/12 of the `_fail` ones with Z3's counterexamples. `write_copy_of_slice_partial_fail` is undefined behaviour without
   a panic; Miri (nightly-2026-05-01, `-Zmiri-recursive-validation`) reports it at the same call.
