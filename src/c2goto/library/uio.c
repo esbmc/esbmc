@@ -5,11 +5,14 @@
 #  include <sys/types.h>
 
 // Not taken from <sys/uio.h> and <unistd.h>, which clash on macOS.
+#  ifndef __iovec_defined
+#    define __iovec_defined 1
 struct iovec
 {
   void *iov_base;
   size_t iov_len;
 };
+#  endif
 ssize_t read(int fd, void *buf, size_t count);
 ssize_t write(int fd, const void *buf, size_t count);
 
