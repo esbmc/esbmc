@@ -94,6 +94,13 @@ unsigned long long int strtoull(const char *__ESBMC_restrict str, char **__ESBMC
 
 char * getenv(const char * name);
 
+#ifndef _WIN32
+/* POSIX.1-2008 */
+char *realpath(
+  const char *__ESBMC_restrict path,
+  char *__ESBMC_restrict resolved);
+#endif
+
 void exit(int status);
 
 void abort(void);

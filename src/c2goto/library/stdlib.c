@@ -774,6 +774,46 @@ __ESBMC_HIDE:;
   return str;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+// Sets errno to any positive value (io.c).
+void __ESBMC_fail_errno(void);
+
+struct __esbmc_path
+{
+  char text[PATH_MAX];
+};
+
+/* Any absolute path. A buffer has PATH_MAX bytes at least (POSIX). */
+#  undef realpath
+char *realpath(const char *__restrict path, char *__restrict resolved)
+{
+__ESBMC_HIDE:;
+  if (!path || nondet_bool())
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  size_t len = nondet_ulong();
+  __ESBMC_assume(len >= 1 && len < PATH_MAX);
+  if (!resolved)
+  {
+    // A new object holds any bytes.
+    resolved = malloc(len + 1);
+    if (!resolved)
+      return NULL;
+  }
+  else
+  {
+    // In one step, as a loop would have to be unwound far.
+    struct __esbmc_path any;
+    *(struct __esbmc_path *)resolved = any;
+  }
+  resolved[0] = '/';
+  resolved[len] = '\0';
+  return resolved;
+}
+#endif
+
 void _exit(int status)
 {
 __ESBMC_HIDE:;
