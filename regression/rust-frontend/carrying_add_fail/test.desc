@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: v as u128 \+ \(\(carry as u128\) << 64\) == a as u128 \+ b as u128
+^VERIFICATION FAILED$

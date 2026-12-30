@@ -78,8 +78,14 @@ returns a definite verdict:
    to hold [3], and discharges two SMT obligations per candidate: *bounded below*
    (the measure cannot drop under its floor while the guard holds) and *strict
    decrease* (every path through the body lowers it). When no single measure
-   works, a lexicographic pair of measures is tried. This pass only ever reports
-   `TRUE` (terminating) or abstains.
+   works, a lexicographic pair of measures is tried. If the guard yields no
+   measure that works, as with `while (x > 0 || y > 0)`, ESBMC guesses the
+   weights of a linear or lexicographic measure from sample transitions, checks
+   the measure at the variables' bit widths, and refines the weights with each
+   counterexample. A variable whose signed update can overflow is left out
+   ([#13789](https://github.com/esbmc/esbmc/pull/13789)). This pass only ever
+   reports `TRUE` (terminating) or abstains, and it abstains on a program that
+   starts threads.
 
 3. **k-induction on the markers.** If neither structural pass settles the loop,
    ESBMC falls back to the marker-and-havoc reduction of the previous section and
@@ -114,7 +120,10 @@ non-terminating program terminates. Two places need care.
   from the guard only proves termination relative to facts the synthesiser can
   establish about the reachable loop-head states; ranking and reachability are
   proved together, not separately [3]. If the supporting invariant cannot be
-  established, the candidate is rejected rather than trusted.
+  established, the candidate is rejected rather than trusted. Releases up to
+  v9.0.1 could still report a loop that runs forever as terminating, for example
+  when an unsigned counter wraps past its exit value; this is fixed after v9.0.1
+  ([#13780](https://github.com/esbmc/esbmc/pull/13780)).
 - **The havoc must cover the variables termination depends on.** The inductive
   step is only a valid non-termination witness if the loop-head havoc actually
   freed every variable the loop's exit condition reads. A loop that exits on the

@@ -24,15 +24,14 @@ exprt python_list::build_split_list(
         "rsplit() with maxsplit and no separator is not supported");
 
     // Whitespace split: split on any whitespace and collapse runs.
-    auto is_space = [bytes](char c) {
-      return python_char_utils::is_space(static_cast<unsigned char>(c), !bytes);
+    auto skip_ws = [&input, bytes](size_t &idx) {
+      idx = python_char_utils::skip_spaces(input, idx, !bytes);
     };
 
     if (count == 0)
     {
       size_t first = 0;
-      while (first < input.size() && is_space(input[first]))
-        ++first;
+      skip_ws(first);
 
       if (first == input.size())
       {
@@ -66,13 +65,9 @@ exprt python_list::build_split_list(
     size_t i = 0;
     const size_t n = input.size();
 
-    auto skip_ws = [&](size_t &idx) {
-      while (idx < n && is_space(input[idx]))
-        ++idx;
-    };
-
     auto scan_token = [&](size_t &idx) {
-      while (idx < n && !is_space(input[idx]))
+      while (idx < n &&
+             python_char_utils::space_length_at(input, idx, !bytes) == 0)
         ++idx;
     };
 
