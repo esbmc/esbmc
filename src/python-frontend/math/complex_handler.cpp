@@ -167,7 +167,7 @@ exprt complex_handler::complex_log(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node,
   // so the back-migrated node matches the legacy ieee_* tree (goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc zr_2, zi_2;
   migrate_expr(zr, zr_2);
@@ -215,7 +215,7 @@ exprt complex_handler::complex_exp(
   // V.3: e^zr * cos(zi) and e^zr * sin(zi) built in IREP2, back-migrated for
   // the legacy make_complex consumer (default __ESBMC_rounding_mode; goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc er, ci, si;
   migrate_expr(exp_real, er);
