@@ -1,0 +1,2 @@
+regression/esbmc-unix/dup_dup2
+regression/esbmc-unix/dup_dup2_fail

@@ -40,8 +40,10 @@ typedef int32_t __clockid_t;
 
 typedef unsigned long int pthread_t;
 
+/* The size of glibc's, which library/pthread_lib.c relies on. */
 typedef union pthread_attr_t
 {
+  char __size[sizeof(long int) == 8 ? 56 : 36];
   long int __align;
 } pthread_attr_t;
 
@@ -68,7 +70,8 @@ typedef pthread_mutex_t __darwin_pthread_mutex_t;
    mutex gets the default kind. */
 #define PTHREAD_MUTEX_INITIALIZER { 0, 0, 0, 0, 0, }
 
-/* __align holds the mutex kind; see __ESBMC_mutexattr_kind. */
+/* __align holds the mutex kind and the other attributes; see
+   __ESBMC_mutexattr_get. */
 typedef union
 {
   int __align;
@@ -405,7 +408,6 @@ extern int pthread_attr_getstacksize (__const pthread_attr_t *__restrict
 extern int pthread_attr_setstacksize (pthread_attr_t *__attr,
 				      size_t __stacksize);
 
-#ifdef __USE_XOPEN2K
 /* Return the previously set address for the stack.  */
 extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
 				  void **__restrict __stackaddr,
@@ -416,7 +418,6 @@ extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
    address will make the implementation on some architectures impossible.  */
 extern int pthread_attr_setstack (pthread_attr_t *__attr, void *__stackaddr,
 				  size_t __stacksize);
-#endif
 
 /* Functions for scheduling control.  */
 
@@ -574,7 +575,6 @@ extern int pthread_mutexattr_getprioceiling (__const pthread_mutexattr_t *
 extern int pthread_mutexattr_setprioceiling (pthread_mutexattr_t *__attr,
 					     int __prioceiling);
 
-#ifdef __USE_XOPEN2K
 /* Get the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 					int *__robustness);
@@ -582,7 +582,6 @@ extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 /* Set the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_setrobust (pthread_mutexattr_t *__attr,
 					int __robustness);
-#endif
 
 
 /* Functions for handling read-write locks. Unguarded because ESBMC defines
@@ -709,7 +708,6 @@ extern int pthread_condattr_getpshared (__const pthread_condattr_t *
 extern int pthread_condattr_setpshared (pthread_condattr_t *__attr,
 					int __pshared);
 
-#ifdef __USE_XOPEN2K
 /* Get the clock selected for the conditon variable attribute ATTR.  */
 extern int pthread_condattr_getclock (__const pthread_condattr_t *
 				      __restrict __attr,
@@ -718,7 +716,6 @@ extern int pthread_condattr_getclock (__const pthread_condattr_t *
 /* Set the clock selected for the conditon variable attribute ATTR.  */
 extern int pthread_condattr_setclock (pthread_condattr_t *__attr,
 				      __clockid_t __clock_id);
-#endif
 
 
 /* Always exposed; see the type definitions above. */
