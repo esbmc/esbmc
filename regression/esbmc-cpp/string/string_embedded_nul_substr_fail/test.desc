@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 12
+^  assertion t\.substr\(0, 3\)\.size\(\) != 3$
+^VERIFICATION FAILED$
