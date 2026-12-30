@@ -1,0 +1,3 @@
+regression/esbmc-unix/github_13745_scanf
+regression/esbmc-unix/github_13745_scanf_fail
+regression/esbmc-unix/github_13745_scanf_leak_fail

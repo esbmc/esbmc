@@ -64,15 +64,15 @@ pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.
-/// `flags` and `width` are those of core's `FormattingOptions`; the driver rejects a
-/// fill that is not ASCII, and a precision.
+/// `flags`, `width` and `precision` are those of core's `FormattingOptions`; the driver
+/// rejects a fill that is not ASCII.
 pub mod format {
     use std::fmt;
 
     /// Appends each piece that core writes for the argument. `style` is the letter of
     /// the radix, `?` for `Debug` or `d`.
     pub trait Append {
-        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16);
+        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16, precision: u16);
     }
     pub trait Output {
         /// Announces an argument of at most `most` bytes, a constant unless it is text of
@@ -98,6 +98,9 @@ pub mod format {
         }
         /// Writes the last `count` of `digits`, one piece.
         fn write_digits(&mut self, digits: &[u8], count: usize);
+        /// Writes the first `count` bytes of `text`, one piece. The length of `text`
+        /// bounds the loop, except in the fields of `{:#?}`.
+        fn write_prefix(&mut self, text: &[u8], count: usize);
     }
     /// The buffer of a user's `String`, for `write!`. It has to grow when and as much as
     /// in std: a pointer into it, or its capacity, tells.
@@ -140,6 +143,23 @@ pub mod format {
             // SAFETY: they are written.
             unsafe { self.set_len(len + count) };
         }
+        #[inline]
+        #[allow(unsafe_code)]
+        fn write_prefix(&mut self, text: &[u8], count: usize) {
+            self.reserve(count);
+            let len = self.len();
+            let start = self.as_mut_ptr();
+            let mut i = 0;
+            while i < text.len() {
+                if i < count {
+                    // SAFETY: there is room for `count` more bytes.
+                    unsafe { start.add(len + i).write(text[i]) };
+                }
+                i += 1;
+            }
+            // SAFETY: they are written.
+            unsafe { self.set_len(len + count) };
+        }
     }
     /// The length and capacity that a `Vec<u8>` would have.
     pub struct Size {
@@ -173,6 +193,10 @@ pub mod format {
         }
         #[inline]
         fn write_digits(&mut self, _: &[u8], count: usize) {
+            self.grow(count);
+        }
+        #[inline]
+        fn write_prefix(&mut self, _: &[u8], count: usize) {
             self.grow(count);
         }
     }
@@ -212,6 +236,17 @@ pub mod format {
             while i < digits.len() {
                 if i >= skipped {
                     self.room[self.len + (i - skipped)] = digits[i];
+                }
+                i += 1;
+            }
+            self.len += count;
+        }
+        #[inline]
+        fn write_prefix(&mut self, text: &[u8], count: usize) {
+            let mut i = 0;
+            while i < text.len() {
+                if i < count {
+                    self.room[self.len + i] = text[i];
                 }
                 i += 1;
             }
@@ -266,6 +301,7 @@ pub mod format {
     const ALTERNATE: u32 = 1 << 23;
     const ZERO_PAD: u32 = 1 << 24;
     const HAS_WIDTH: u32 = 1 << 27;
+    const HAS_PRECISION: u32 = 1 << 28;
     const LEFT: u32 = 0;
     const RIGHT: u32 = 1;
     const CENTER: u32 = 2;
@@ -285,18 +321,30 @@ pub mod format {
     }
     // core's `Formatter::pad`.
     #[inline]
-    fn append_text(text: &[u8], out: &mut impl Output, flags: u32, width: u16) {
+    fn append_text(text: &[u8], out: &mut impl Output, flags: u32, width: u16, precision: u16) {
         let width = usize::from(width);
+        let truncated = flags & HAS_PRECISION != 0;
+        let most = usize::from(precision);
         let mut chars = 0;
-        if width > 0 {
+        // The length of the first `most` characters.
+        let mut kept = 0;
+        if width > 0 || truncated {
             for byte in text {
                 chars += usize::from(byte & 0xC0 != 0x80);
+                kept += usize::from(chars <= most);
             }
+        }
+        if truncated {
+            chars = chars.min(most);
         }
         let padding = width.saturating_sub(chars);
         let left = before(padding, flags, LEFT);
         out.fill(flags as u8, left, width);
-        out.write(text);
+        if truncated {
+            out.write_prefix(text, kept);
+        } else {
+            out.write(text);
+        }
         out.fill(flags as u8, padding - left, width);
     }
     // core's `Formatter::pad_integral`.
@@ -379,7 +427,14 @@ pub mod format {
         ($($t:ty => $unsigned:ty, $magnitude:ident;)*) => {$(
             impl Append for $t {
                 #[inline]
-                fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+                fn append<O: Output>(
+                    &self,
+                    out: &mut O,
+                    style: u8,
+                    flags: u32,
+                    width: u16,
+                    _: u16,
+                ) {
                     let (prefix, bits, ten): (&[u8], u32, u8) = match style {
                         b'x' => (b"0x", 4, b'a'),
                         b'X' => (b"0x", 4, b'A'),
@@ -556,40 +611,52 @@ pub mod format {
 
     impl Append for bool {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16) {
+        fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16, precision: u16) {
             // One call for each, so that the length of the text is not symbolic.
             out.expect(5 + usize::from(width));
             if *self {
-                append_text(b"true", out, flags, width);
+                append_text(b"true", out, flags, width, precision);
             } else {
-                append_text(b"false", out, flags, width);
+                append_text(b"false", out, flags, width, precision);
             }
         }
     }
     #[inline]
-    fn append_char(c: char, out: &mut impl Output, flags: u32, width: u16) {
+    fn append_char(c: char, out: &mut impl Output, flags: u32, width: u16, precision: u16) {
+        if flags & HAS_PRECISION != 0 && precision == 0 {
+            append_text(b"", out, flags, width, 0);
+            return;
+        }
+        let flags = flags & !HAS_PRECISION;
         let mut buffer = [0; 4];
         // A constant length for each call, as for `bool`.
         match c.encode_utf8(&mut buffer).len() {
-            1 => append_text(&buffer[..1], out, flags, width),
-            2 => append_text(&buffer[..2], out, flags, width),
-            3 => append_text(&buffer[..3], out, flags, width),
-            _ => append_text(&buffer, out, flags, width),
+            1 => append_text(&buffer[..1], out, flags, width, 0),
+            2 => append_text(&buffer[..2], out, flags, width, 0),
+            3 => append_text(&buffer[..3], out, flags, width, 0),
+            _ => append_text(&buffer, out, flags, width, 0),
         }
     }
     impl Append for char {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+        fn append<O: Output>(
+            &self,
+            out: &mut O,
+            style: u8,
+            flags: u32,
+            width: u16,
+            precision: u16,
+        ) {
             if style != b'?' {
                 out.expect(4 + usize::from(width));
-                append_char(*self, out, flags, width);
+                append_char(*self, out, flags, width, precision);
                 return;
             }
             out.expect(2 + LONGEST_ESCAPE);
             out.write_byte(b'\'');
             let mut buffer = [0; LONGEST_ESCAPE];
             match escape(*self, '\'', &mut buffer) {
-                0 => append_char(*self, out, PLAIN, 0),
+                0 => append_char(*self, out, PLAIN, 0, 0),
                 count => out.write_digits(&buffer, count),
             }
             out.write_byte(b'\'');
@@ -597,26 +664,47 @@ pub mod format {
     }
     impl Append for str {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
+        fn append<O: Output>(
+            &self,
+            out: &mut O,
+            style: u8,
+            flags: u32,
+            width: u16,
+            precision: u16,
+        ) {
             if style == b'?' {
                 append_quoted(self.as_bytes(), out);
                 return;
             }
             out.expect(self.len() + usize::from(width));
-            append_text(self.as_bytes(), out, flags, width);
+            append_text(self.as_bytes(), out, flags, width, precision);
         }
     }
     impl Append for String {
         #[inline]
-        fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
-            self.as_str().append(out, style, flags, width);
+        fn append<O: Output>(
+            &self,
+            out: &mut O,
+            style: u8,
+            flags: u32,
+            width: u16,
+            precision: u16,
+        ) {
+            self.as_str().append(out, style, flags, width, precision);
         }
     }
     macro_rules! references {
         ($($r:ty)*) => {$(
             impl<T: Append + ?Sized> Append for $r {
-                fn append<O: Output>(&self, out: &mut O, style: u8, flags: u32, width: u16) {
-                    (**self).append(out, style, flags, width);
+                fn append<O: Output>(
+                    &self,
+                    out: &mut O,
+                    style: u8,
+                    flags: u32,
+                    width: u16,
+                    precision: u16,
+                ) {
+                    (**self).append(out, style, flags, width, precision);
                 }
             }
         )*};
@@ -630,6 +718,7 @@ pub mod format {
         out: &'a mut Vec<u8>,
         flags: u32,
         width: u16,
+        precision: u16,
         // How many of core's `PadAdapter`s surround the output: the fields of `{:#?}`.
         depth: usize,
         // The length of the output when the innermost of them was made.
@@ -662,6 +751,7 @@ pub mod format {
                 out: self.out,
                 flags: self.flags,
                 width: self.width,
+                precision: self.precision,
                 depth: self.depth + 1,
             }
         }
@@ -672,13 +762,13 @@ pub mod format {
         }
         #[inline]
         pub fn write_char(&mut self, c: char) -> fmt::Result {
-            c.append(self, b'd', PLAIN, 0);
+            c.append(self, b'd', PLAIN, 0, 0);
             Ok(())
         }
         #[inline]
         pub fn pad(&mut self, text: &str) -> fmt::Result {
-            let (flags, width) = (self.flags, self.width);
-            append_text(text.as_bytes(), self, flags, width);
+            let (flags, width, precision) = (self.flags, self.width, self.precision);
+            append_text(text.as_bytes(), self, flags, width, precision);
             Ok(())
         }
         #[inline]
@@ -702,10 +792,13 @@ pub mod format {
                 None
             }
         }
-        /// The driver rejects placeholders with a precision.
         #[inline]
         pub fn precision(&self) -> Option<usize> {
-            None
+            if self.flags & HAS_PRECISION != 0 {
+                Some(usize::from(self.precision))
+            } else {
+                None
+            }
         }
         #[inline]
         pub fn sign_plus(&self) -> bool {
@@ -760,18 +853,27 @@ pub mod format {
             self.indent();
             self.out.write_digits(digits, count);
         }
+        #[inline]
+        fn write_prefix(&mut self, text: &[u8], count: usize) {
+            if self.depth == 0 {
+                self.out.write_prefix(text, count);
+            } else {
+                self.write_literal(&text[..count]);
+            }
+        }
     }
     /// An output that an impl of a formatting trait can write to.
     pub trait Sink: Output {
-        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_>;
+        fn formatter(&mut self, flags: u32, width: u16, precision: u16) -> Formatter<'_>;
     }
     impl Sink for Vec<u8> {
         #[inline]
-        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_> {
+        fn formatter(&mut self, flags: u32, width: u16, precision: u16) -> Formatter<'_> {
             Formatter {
                 out: self,
                 flags,
                 width,
+                precision,
                 depth: 0,
                 start: 0,
             }
@@ -779,11 +881,12 @@ pub mod format {
     }
     impl Sink for Formatter<'_> {
         #[inline]
-        fn formatter(&mut self, flags: u32, width: u16) -> Formatter<'_> {
+        fn formatter(&mut self, flags: u32, width: u16, precision: u16) -> Formatter<'_> {
             Formatter {
                 out: self.out,
                 flags,
                 width,
+                precision,
                 depth: self.depth,
                 start: self.start,
             }
@@ -1157,8 +1260,8 @@ pub mod format {
         value: &T,
         f: &mut Formatter<'_>,
     ) -> fmt::Result {
-        let (flags, width) = (f.flags, f.width);
-        value.append(f, STYLE, flags, width);
+        let (flags, width, precision) = (f.flags, f.width, f.precision);
+        value.append(f, STYLE, flags, width, precision);
         Ok(())
     }
     // SAFETY: never run. In the lowered program both are the same type.
@@ -1177,8 +1280,9 @@ pub mod format {
                 out: &mut O,
                 flags: u32,
                 width: u16,
+                precision: u16,
             ) -> fmt::Result {
-                let mut f = out.formatter(flags, width);
+                let mut f = out.formatter(flags, width, precision);
                 value.fmt(unsafe { standard(&mut f) })
             }
         )*};
@@ -1204,12 +1308,30 @@ pub mod format {
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
     }
+    /// The check in core's `Argument::from_usize`, for a width or precision that a `print!`
+    /// takes from an argument.
+    #[inline]
+    pub fn check_count(count: &usize) {
+        if *count > usize::from(u16::MAX) {
+            panic!("Formatting argument out of range");
+        }
+    }
+    /// The end of a `print!`, whose output is not modelled.
+    #[inline]
+    pub fn printed(_: Vec<u8>, result: fmt::Result) {
+        if result.is_err() {
+            panic!(
+                "a formatting trait implementation returned an error when the underlying \
+                 stream did not"
+            );
+        }
+    }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
     #[allow(unsafe_code)]
     pub fn to_string<T: fmt::Display + ?Sized>(value: &T) -> String {
         let mut bytes = Vec::new();
-        if display(value, &mut bytes, PLAIN, 0).is_err() {
+        if display(value, &mut bytes, PLAIN, 0, 0).is_err() {
             panic!("a Display implementation returned an error unexpectedly: Error");
         }
         // SAFETY: the pieces are UTF-8.
@@ -1219,28 +1341,81 @@ pub mod format {
 
 /// `std::collections::HashMap`, to which the driver redirects std's types and
 /// methods by name. Type parameters are matched by name too. Entries are found
-/// by `==` alone, so the driver admits only keys whose `Hash` agrees with it.
-///
-/// If the crate has `unsafe` code or raw pointers, it could observe that the table
-/// moves its entries when it grows, or stores one where another was removed. The
-/// driver then takes `moving_collections`, where each entry has a box of its own.
-/// Its nodes do not move, so that symex knows their number. That box makes Z3 much
-/// slower, so the other crates do not have it.
+/// by `==` alone, so the driver admits only keys whose `Hash` agrees with it, and
+/// only hashers that give equal keys the same hash.
 pub mod collections {
-    type Place<K, V> = Slot<K, V>;
-    fn place<K, V>(slot: Slot<K, V>) -> Place<K, V> {
-        slot
-    }
-    const ENTRIES_MOVE: bool = false;
+    use crate::tables::{fixed::*, random::*};
     include!("collections.rs");
 }
 pub mod moving_collections {
-    type Place<K, V> = Box<Slot<K, V>>;
-    fn place<K, V>(slot: Slot<K, V>) -> Place<K, V> {
-        Box::new(slot)
-    }
-    const ENTRIES_MOVE: bool = true;
+    use crate::tables::{moving::*, random::*};
     include!("collections.rs");
+}
+pub mod hashed_collections {
+    use crate::tables::{fixed::*, hashed::*};
+    include!("collections.rs");
+}
+pub mod moving_hashed_collections {
+    use crate::tables::{hashed::*, moving::*};
+    include!("collections.rs");
+}
+/// How the modules above differ.
+mod tables {
+    pub mod fixed {
+        pub type Place<T> = T;
+        pub fn place<T>(slot: T) -> Place<T> {
+            slot
+        }
+        pub const ENTRIES_MOVE: bool = false;
+    }
+    /// If the crate has `unsafe` code or raw pointers, it could observe that the table
+    /// moves its entries when it grows, or stores one where another was removed. Here
+    /// each entry has a box of its own. Its nodes do not move, so that symex knows
+    /// their number. That box makes Z3 much slower, so the other crates do not have it.
+    pub mod moving {
+        pub type Place<T> = Box<T>;
+        pub fn place<T>(slot: T) -> Place<T> {
+            Box::new(slot)
+        }
+        pub const ENTRIES_MOVE: bool = true;
+    }
+    /// For crates whose maps all have std's `RandomState`.
+    pub mod random {
+        pub type Order = Vec<usize>;
+        pub type State<S> = std::marker::PhantomData<S>;
+        // Not functions, as each call makes Z3 slower.
+        macro_rules! stored {
+            ($order:expr) => {
+                $order
+            };
+        }
+        macro_rules! state {
+            () => {
+                PhantomData
+            };
+        }
+        pub(crate) use {state, stored};
+        pub const HASHES: bool = false;
+    }
+    /// For crates that name another hasher, which runs wherever std's map runs it, as
+    /// it may panic. A map is as large as std's for each hasher, which leaves only a
+    /// pointer for its order.
+    pub mod hashed {
+        pub type Order = Box<Vec<usize>>;
+        pub type State<S> = std::mem::MaybeUninit<S>;
+        macro_rules! stored {
+            ($order:expr) => {
+                Box::new($order)
+            };
+        }
+        macro_rules! state {
+            () => {
+                State::uninit()
+            };
+        }
+        pub(crate) use {state, stored};
+        pub const HASHES: bool = true;
+    }
 }
 
 #[allow(unsafe_code)]

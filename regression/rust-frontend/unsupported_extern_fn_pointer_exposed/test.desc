@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust address exposed in a crate that calls an extern function at .*main\.rs:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

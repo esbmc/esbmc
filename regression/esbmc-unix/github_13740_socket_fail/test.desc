@@ -1,0 +1,19 @@
+CORE
+main.c
+--multi-property
+FAILED .*assertion errno != EMFILE
+FAILED .*assertion errno != EACCES
+FAILED .*assertion errno != EOPNOTSUPP
+FAILED .*assertion errno != EINTR
+FAILED .*assertion errno != EINPROGRESS
+FAILED .*assertion errno != EAGAIN
+FAILED .*assertion errno != ENOBUFS
+FAILED .*assertion errno != ETIMEDOUT
+FAILED .*assertion errno != EMSGSIZE
+FAILED .*assertion errno != EDOM
+FAILED .*assertion errno != ENOTSOCK
+FAILED .*assertion errno != ENOMEM
+FAILED .*assertion errno != EBADF
+FAILED .*assertion errno != EINVAL
+FAILED .*assertion errno != EPERM
+^VERIFICATION FAILED$

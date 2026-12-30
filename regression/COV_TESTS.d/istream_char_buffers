@@ -1,0 +1,3 @@
+regression/esbmc-cpp/stream/istream_char_buffers
+regression/esbmc-cpp/stream/istream_char_buffers_fail
+regression/esbmc-cpp/stream/istream_char_buffers_overflow_fail

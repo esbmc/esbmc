@@ -103,6 +103,11 @@ assertion condition at the GOTO level (using interval contractors), tightening
 the values that could violate a property. It targets the assertions directly,
 whereas `--interval-analysis` strengthens the whole program.
 
+`--goto-contractor-condition` instead contracts against the conditions of `if`
+statements and loops, starting from the ranges interval analysis finds. Both
+need a build with IBEX (`-DENABLE_GOTO_CONTRACTOR=ON`); any other build stops
+with an error.
+
 ## References
 
 [1] Rafael Sá Menezes, Mohannad Aldughaim, Bruno Farias, Xianzhiyu Li, Edoardo

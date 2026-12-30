@@ -1,0 +1,9 @@
+#[derive(Debug)]
+struct Flag(u8, bool);
+fn main() {
+    let mut flag = Flag(1, true);
+    let byte = &raw mut flag.1 as *mut u8;
+    // SAFETY: a `bool` is 0 or 1.
+    unsafe { *byte = 2 };
+    println!("{} {}", flag.0, flag.1);
+}

@@ -8,17 +8,10 @@
 #include <util/irep/location.h>
 #include <irep2/irep2_type.h>
 
-// So - make some type definitions for the different types we're going to be
-// working with. This is to avoid the repeated use of template names in later
-// definitions. If you'd like to add another type - don't. Vast tracts of code
-// only expect the types below, it's be extremely difficult to hack new ones in.
+// Shorthands for the types used in expressions. Don't add another: much of the
+// code expects only the types below.
 
-// Start of definitions for expressions. Forward decls
-//
-// Forward-declare a concrete <kind>2t class for every entry in the
-// expr_kinds.inc manifest. The same manifest drives the expr_ids
-// enum (in irep2.h) and the is_/to_/try_to_ predicate generators
-// further down this file.
+// Forward-declare a <kind>2t class for every entry in expr_kinds.inc.
 #define IREP2_EXPR(kind, pretty) class kind##2t;
 #include <irep2/expr_kinds.inc>
 #undef IREP2_EXPR
@@ -33,20 +26,16 @@ enum class constant_string_kindt
 /** Symex renaming level for symbol2t.
  *
  * Symbolic execution rewrites a symbol into successively more specific
- * variants as it threads constraints through the SSA program:
+ * variants:
  *
- *   - level0          — the raw symbol straight from the frontend, no
- *                       activation/SSA decoration applied yet.
- *   - level1          — annotated with the function activation record
- *                       (level1_num) and owning thread (thread_num); the
- *                       symbol refers to a particular per-thread, per-call
- *                       instance of a local.
- *   - level2          — additionally annotated with an SSA assignment
- *                       counter (level2_num, node_num); the symbol refers
- *                       to a specific value version of that local.
- *   - level1_global   — like level1, but for a globally-scoped symbol
- *                       (no activation record applies; it is shared
- *                       across functions).
+ *   - level0          — the raw symbol from the frontend.
+ *   - level1          — a per-thread, per-call instance of a local: adds the
+ *                       function activation record (level1_num) and the owning
+ *                       thread (thread_num).
+ *   - level2          — a specific value of that instance: adds the SSA
+ *                       assignment counter (level2_num, node_num).
+ *   - level1_global   — like level1, but for a globally-scoped symbol, which
+ *                       has no activation record.
  *   - level2_global   — like level2, but for a globally-scoped symbol.
  *
  * See src/goto-symex/state/renaming.cpp for the exact transitions. */
@@ -339,9 +328,8 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Constant fixedbv class. Records a fixed-width number in what I assume
- *  to be mantissa/exponent form, but which is described throughout CBMC code
- *  as fraction/integer parts. Stored in a fixedbvt.
+/** Constant fixedbv class. Records a fixed-width number, as integer and
+ *  fraction parts, in a fixedbvt.
  */
 class constant_fixedbv2t : public expr2t
 {
@@ -485,20 +473,15 @@ public:
   constant_struct2t(const type2tc &type, const std::vector<expr2tc> &members)
     : expr2t(type, constant_struct_id), datatype_members(members)
   {
-    // complex_type2t is a primitive subtype but lowers to a 2-element
-    // struct view at the SMT boundary (see struct_union_members), and
-    // the clang frontend builds complex literals as struct-id exprt
-    // with a complex type — accept that shape here.
+    // complex_type2t is accepted because it lowers to a 2-element struct view
+    // at the SMT boundary (see struct_union_members), and the clang frontend
+    // builds complex literals as struct-id exprt with a complex type.
     //
     // A symbol_id type is permitted ONLY as a transient pre-resolution state,
-    // the same V.1k "two-phase source invariant" the member2t/index2t asserts
-    // carry: the Python frontend stores class instances with a by-name
-    // symbol_type and resolves it lazily, so migrating a constant aggregate
-    // before the IREP2-native adjuster has followed the type would otherwise
-    // abort here. The adjuster re-establishes the strong invariant before
-    // symex; no frontend builds a constant_struct2t pre-adjust today, so this
-    // disjunct is staged enabling infra exercised by the --python-irep2-adjust
-    // path.
+    // the V.1k "two-phase source invariant" that member2t/index2t also allow:
+    // the Python frontend stores class instances with a by-name symbol_type,
+    // and a constant aggregate may be migrated before the IREP2-native
+    // adjuster has resolved it. The adjuster must do so before symex.
     assert(
       type->type_id == type2t::struct_id ||
       type->type_id == type2t::complex_id ||
@@ -543,19 +526,14 @@ public:
       datatype_members(members),
       init_field(std::move(if_))
   {
-    // A symbol_id type is permitted on the same terms constant_struct2t
-    // permits it above: a transient pre-resolution state. migrate_expr builds
-    // a union literal from `constant_union2tc(migrate_type(expr.type()), ...)`
-    // (migrate.cpp:923), and a frontend whose union tag is still by-name at
-    // that point yields symbol_type2t rather than union_type2t -- which aborted
-    // here for 12 of regression/esbmc's tests under --clang-c-irep2-adjust,
-    // while the identical shape passed for structs. The asymmetry was an
-    // oversight, not a rule: NDEBUG builds already construct these nodes.
+    // A symbol_id type is permitted on the same terms as in constant_struct2t:
+    // a transient pre-resolution state. migrate_expr builds union literals from
+    // the migrated type, which is still a symbol_type2t if the frontend's union
+    // tag is by-name at that point (e.g. under --clang-c-irep2-adjust).
     assert(is_union_type(type) || type->type_id == type2t::symbol_id);
-    // smt_conv.cpp's counterexample reconstruction intentionally builds unions
-    //  with multiple members (see TODO in get_by_ast), so we can't check if the
-    // union has at most 1 member initializer, with
-    // assert(this->datatype_members.size() <= 1);
+    // Don't assert that a union has at most one initializer: smt_solver.cpp's
+    // counterexample reconstruction builds unions with several members (see
+    // TODO in get_by_ast_uncached).
   }
   constant_union2t(const constant_union2t &ref) = default;
 
@@ -567,9 +545,8 @@ public:
 };
 
 /** Constant array.
- *  Contains a vector of array elements, pretty self explanatory. Only valid if
- *  its type has a constant sized array, can't have constant arrays of dynamic
- *  or infinitely sized arrays.
+ *  Contains a vector of array elements. Only valid if its type has a constant
+ *  size, not a dynamic or infinite one.
  */
 class constant_array2t : public expr2t
 {
@@ -677,10 +654,8 @@ public:
       thread_num(trd),
       node_num(node)
   {
-    /* At some point in the past, symbols named "NULL" and "0" were equivalent.
-     * The symbol called "0" should no longer be created for uniformity reasons.
-     * Confirm that here, since support for it has been removed from
-     * smt_solver_baset. No other reason to disallow "0" as a symbol. */
+    /* A symbol "0" used to be equivalent to "NULL". smt_solver_baset no longer
+     * supports it, so make sure that none is created. */
     assert(init != "0");
   }
 
@@ -700,8 +675,7 @@ public:
 };
 
 /** Nearbyint expression.
- *  Represents a rounding operation on a floatbv, we extend typecast as
- *  it already have a field for the rounding mode
+ *  Rounds a floatbv to an integral value, using the given rounding mode.
  */
 class nearbyint2t : public expr2t
 {
@@ -817,16 +791,11 @@ public:
 };
 
 /** Bitcast expression.
- *  Represents cast from contained expression 'from' to the type of this
- *  typecast... but where the cast is performed at a 'bit representation' level.
- *  That is: the 'from' field is not interpreted by its logical value, but
- *  instead by the corresponding bit representation. The prime example of this
- *  is bitcasting floats: if one typecasted them to integers, they would be
- *  rounded; bitcasting them produces the bit-representation of the float, as
- *  an integer value.
+ *  Reinterprets the bit representation of 'from' as another type. Unlike a
+ *  typecast it does not convert the value: a float typecast to an integer is
+ *  rounded, while a bitcast yields the float's bits.
  *
  *  Bitcasts are only allowed between types of equal width.
- *
  */
 class bitcast2t : public expr2t
 {
@@ -934,10 +903,9 @@ ESBMC_DEFINE_RELATION2T(lessthanequal);
 ESBMC_DEFINE_RELATION2T(greaterthanequal);
 #undef ESBMC_DEFINE_RELATION2T
 
-/* The macros below fold sets of `*2t` classes that share a constructor
- * shape and behaviour. Each generated class still inherits directly
- * from expr2t and owns its own fields; the macro just spares the
- * repetition of writing six near-identical class bodies. */
+/* The macros below define sets of `*2t` classes that share a constructor shape
+ * and behaviour. Each generated class inherits directly from expr2t and owns
+ * its fields. */
 
 /** Arithmetic two-operand node (`add`/`sub`/`mul`/`div`/`modulus`). */
 #define ESBMC_DEFINE_ARITH_2OP(name)                                           \
@@ -1227,11 +1195,9 @@ ESBMC_DEFINE_CODE_DECL(code_dead);
 
 /** `code_decl2t` — variable declaration, with optional initializer.
  *
- *  The `init` field carries the initializer expression when the source form
- *  is a 2-operand `code_decl(symbol, init)`.  It is nil when there is no
- *  initializer (1-operand form).  Keeping the initializer here (rather than
- *  splitting into a separate `code_block`) ensures that `goto_convert` places
- *  the DEAD instruction at the correct scope boundary instead of immediately
+ *  `init` is nil for the 1-operand form `code_decl(symbol)`. The initializer is
+ *  kept here, not split into a separate `code_block`, so that `goto_convert`
+ *  places the DEAD instruction at the end of the scope instead of immediately
  *  after the assignment. */
 class code_decl2t : public expr2t
 {
@@ -1255,18 +1221,17 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** C++20 three-way comparison `a <=> b`. Result type is the
- * comparison-category struct (`std::strong_ordering` /
- * `std::weak_ordering` / `std::partial_ordering`); the discriminating
- * signed-char member sits at the start of the struct. The expansion to
+/** C++20 three-way comparison `a <=> b` ([expr.spaceship] in N4861). The
+ * result type is the comparison-category struct (`std::strong_ordering` /
+ * `std::weak_ordering` / `std::partial_ordering`), whose first member is the
+ * discriminating signed char. The expansion to
  *
  *   side_1 <  side_2  ->  T{-1}    (less)
  *   side_1 == side_2  ->  T{ 0}    (equivalent / equal)
  *   else              ->  T{ 1}    (greater)
  *
- * is performed at the SMT layer rather than the AST level so the
- * semantic node survives through symex / value_set / interval analysis,
- * and operands are captured once.  Per [expr.spaceship] in N4861.
+ * is left to the SMT layer, so that the node survives through symex /
+ * value_set / interval analysis and operands are captured once.
  **/
 class cmp_three_way2t : public expr2t
 {
@@ -1473,11 +1438,6 @@ class address_of2t : public expr2t
 public:
   expr2tc ptr_obj;
 
-  /** Primary constructor.
-   *  @param subtype Subtype of pointer to generate. Crucially, the type of the
-   *         expr is a pointer to this subtype. This is slightly unintuitive,
-   *         might be changed in the future.
-   *  @param ptrobj Item to take pointer to. */
   /// Set when the frontend synthesised this address-of rather than the program
   /// spelling it: the `&f` sugar clang_c_adjust inserts for a function
   /// designator. clang_c_adjust reads it back to tell `f(x)` (strip the sugar)
@@ -1486,6 +1446,9 @@ public:
   /// (docs/roadmap/scope-clang-c-irep2.md §35).
   bool implicit;
 
+  /** Primary constructor.
+   *  @param subtype The *pointee* type: the expr's type is a pointer to it.
+   *  @param ptrobj Item to take pointer to. */
   address_of2t(
     const type2tc &subtype,
     const expr2tc &ptrobj,
@@ -1509,9 +1472,8 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Extract byte from data. From a particular data structure, extracts a single
- *  byte from its byte representation, at a particular offset into the data
- *  structure. Must only evaluate to byte types.
+/** Extract the byte at a particular offset of an object's byte representation.
+ *  Must only evaluate to byte types.
  * */
 class byte_extract2t : public expr2t
 {
@@ -1549,10 +1511,8 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Update byte. Takes a data object and updates the value of a particular
- *  byte in its byte representation, at a particular offset into the data
- * object. Output of expression is a new copy of the source object, with the
- * updated value. */
+/** Update the byte at a particular offset of an object's byte representation.
+ *  Evaluates to a copy of the source object with the byte updated. */
 class byte_update2t : public expr2t
 {
 public:
@@ -1592,10 +1552,9 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** With operation. Updates either an array or a struct/union with a new element
- *  or member. Expression value is the array or struct/union with the updated
- *  value. Ideally in the future this will become two operations, one for arrays
- *  and one for structs/unions. */
+/** With operation. Evaluates to a copy of an array or struct/union with one
+ *  element or member updated. Ideally this will become two operations, one for
+ *  arrays and one for structs/unions. */
 class with2t : public expr2t
 {
   void assert_consistency() const;
@@ -1652,24 +1611,15 @@ public:
     : expr2t(type, member_id), source_value(source), member(memb)
   {
 #ifndef NDEBUG /* only check consistency in non-Release builds */
-    /* The source is normally a resolved struct/union/complex. A `symbol_id`
-       source is permitted ONLY as a transient pre-resolution state: the
-       IREP2-migration V.1k "two-phase source invariant" lets a frontend build a
-       member2t before type resolution (the Python converter, ahead of the
-       IREP2-native adjuster) hand a by-name `symbol_type2t` here; the adjuster
-       MUST follow it to a struct before symex. The strong invariant is
-       re-enforced post-adjust by that pass, not dropped. No existing frontend
-       builds member2t pre-adjust (all go through migrate at goto-convert, which
-       is post-adjust), so this disjunct is staged enabling infra, exercised
-       once the V.1k converter/adjuster pilot lands. */
-    /* A `pointer_id` source is the same transient state index2t already
-       permits, and for the same reason: a legacy `member` over a pointer base
-       is what the C adjuster's adjust_member rewrites to
-       `member(dereference(base))`, so migrating a symbol value before that arm
-       has run hands one here. index2t's sibling comment names this pairing; the
-       relaxation had been applied there and not here. An `array_id` source is
-       the same thing for adjust_member other branch, which rewrites an array
-       base to `member(index(base, 0))`. */
+    /* The source is normally a resolved struct/union/complex. Three others are
+       permitted ONLY as transient pre-resolution states (the V.1k "two-phase
+       source invariant"); the adjuster MUST resolve them before symex:
+        - `symbol_id`: a by-name `symbol_type2t`, not yet followed to its
+          struct (the Python frontend, ahead of the IREP2-native adjuster);
+        - `pointer_id`: a legacy `member` over a pointer base, which the C
+          adjuster's adjust_member rewrites to `member(dereference(base))`;
+        - `array_id`: a legacy `member` over an array base, which adjust_member
+          rewrites to `member(index(base, 0))`. */
     assert(
       source->type->type_id == type2t::struct_id ||
       source->type->type_id == type2t::union_id ||
@@ -1677,17 +1627,16 @@ public:
       source->type->type_id == type2t::symbol_id ||
       source->type->type_id == type2t::pointer_id ||
       source->type->type_id == type2t::array_id);
-    /* member must exist exactly once in the parent struct/union — only
-       checkable once the source type is resolved (skipped for the transient
-       cases above; the lookup throws on an unresolved source -- without that
-       guard `python2goto` cannot build the Python OM library, §162.2).
+    /* member must exist exactly once in the parent struct/union. This is only
+       checkable once the source type is resolved: the lookup throws on an
+       unresolved source, which would stop `python2goto` from building the
+       Python OM library (§162.2).
 
-       A code-typed member is the exception, and it is checked the other way
-       round: it names a method, methods are no part of a struct_type2t, so it
-       must NOT resolve to a component. What verifies such a member exists at
-       all is upstream, where a namespace is in hand --
-       clang_cpp_adjust_irep2::adjust_cpp_member looks it up by name and asserts
-       the symbol is code (docs/roadmap/frontends-to-irep2.md §76). */
+       A code-typed member names a method. Methods are no part of a
+       struct_type2t, so it must NOT resolve to a component.
+       clang_cpp_adjust_irep2::adjust_cpp_member, which has a namespace, checks
+       that such a member exists and is code
+       (docs/roadmap/frontends-to-irep2.md §76). */
     if (
       source->type->type_id != type2t::symbol_id &&
       source->type->type_id != type2t::pointer_id &&
@@ -1766,14 +1715,15 @@ public:
   index2t(const type2tc &type, const expr2tc &source, const expr2tc &idx)
     : expr2t(type, index_id), source_value(source), index(idx)
   {
-    /* A `symbol_id` or `pointer_id` source is permitted only as a transient
-       pre-resolution state (V.1k two-phase source invariant, see member2t
-       above); the IREP2-native adjuster resolves a symbol source to an
-       array/vector and rewrites a pointer source `p[i]` to `*(p+i)` before
-       symex. A pointer source arises when a legacy `index` over a decayed
-       array (a Python string, char*) is migrated via get_value2(). An
-       `empty_id` source (an untyped Python parameter indexed) is rewritten to
-       `*((T *)&base + i)` by the same adjuster. */
+    /* Three source types are permitted only as transient pre-resolution states
+       (V.1k two-phase source invariant, see member2t above). Before symex the
+       IREP2-native adjuster
+        - resolves a `symbol_id` source to an array/vector;
+        - rewrites `p[i]` on a `pointer_id` source to `*(p+i)`. These come from
+          a legacy `index` over a decayed array (a Python string, char*)
+          migrated via get_value2();
+        - rewrites an `empty_id` source (an untyped Python parameter) to
+          `*((T *)&base + i)`. */
     assert(
       is_array_type(source) || is_vector_type(source) ||
       source->type->type_id == type2t::symbol_id ||
@@ -1789,20 +1739,18 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Check whether operand overflows. Operand must be either add, subtract,
- *  or multiply, and have integer operands themselves. If the result of the
- *  operation doesn't fit in the bitwidth of the operands, this expr evaluates
- *  to true. XXXjmorse - in the future we should ensure the type of the
- *  operand is the expected type result of the operation. That way we can tell
- *  whether to do a signed or unsigned over/underflow test. */
+/** Check whether operand overflows. Operand must be an integer add, sub, mul,
+ *  div, modulus or shl. Evaluates to true if its result does not fit in the
+ *  bitwidth of the operands. XXXjmorse - in the future we should ensure the
+ *  type of the operand is the expected type result of the operation. That way
+ *  we can tell whether to do a signed or unsigned over/underflow test. */
 class overflow2t : public expr2t
 {
 public:
   expr2tc operand;
 
   /** Primary constructor.
-   *  @param operand Operation to test overflow on; either an add, subtract, or
-   *         multiply. */
+   *  @param operand Operation to test overflow on; see above for the kinds. */
   overflow2t(const expr2tc &operand_)
     : expr2t(get_bool_type(), overflow_id), operand(operand_)
   {
@@ -1894,10 +1842,9 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Dereference operation. Expanded by symbolic execution into an if-then-else
- *  set of cases that take the value set of what this pointer might point at,
- *  examines the pointer's pointer object, and constructs a huge if-then-else
- *  case to evaluate to the appropriate data object for this pointer.
+/** Dereference operation. Symbolic execution expands it into an if-then-else
+ *  over the value set of the pointer, which selects the data object according
+ *  to the pointer object it points at.
  * */
 class dereference2t : public expr2t
 {
@@ -1918,16 +1865,10 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Irep for various side effects. Stores data about various things that can
- *  cause side effects, such as memory allocations, nondeterministic value
- *  allocations (nondet_* funcs,).
- *
- *  Also allows for function-calls to be represented. This side-effect
- *  expression is how function calls inside expressions are represented during
- *  parsing, and are all flattened out prior to GOTO program creation. However,
- *  under certain circumstances irep2 needs to represent such function calls,
- *  so this facility is preserved in irep2.
- *
+/** Side effects, such as memory allocations, nondeterministic values
+ *  (nondet_* funcs) and function calls inside expressions. Most function calls
+ *  are flattened out before GOTO program creation, but irep2 still needs to
+ *  represent them in some circumstances.
  * */
 class sideeffect2t : public expr2t
 {
@@ -1940,20 +1881,18 @@ public:
   type2tc alloctype;
   sideeffect_allockind kind;
 
-  /// This call constructs an object. The converter's `#constructor` marker,
-  /// which has nowhere else to live in IREP2 -- the callee's `constructor`
-  /// return type migrates to empty (migrate.cpp) and cannot be restored from
-  /// it. clang_cpp_maint::adjust_init reads the marker *after* this pass, so a
-  /// body written back without it loses a global's construction
-  /// (docs/roadmap/scope-clang-cpp-irep2.md §3.17).
+  /// This call constructs an object: the converter's `#constructor` marker. The
+  /// callee's `constructor` return type migrates to empty (migrate.cpp), so the
+  /// marker cannot be restored from it, and clang_cpp_maint::adjust_init reads
+  /// it *after* this pass: a body written back without it loses a global's
+  /// construction (docs/roadmap/scope-clang-cpp-irep2.md §3.17).
   ///
-  /// Declared next to `kind`, where it packs into existing padding, and *not*
-  /// reflected: listing it in `fields` makes the primary constructor's
-  /// parameter order stop matching the field order (`location` sits between),
-  /// which is what supports_with_type_v tests -- with_type then rejects every
-  /// side effect at run time. Like `location`, it is therefore carried but not
-  /// compared, and dropped by a with_type rebuild, which reconstructs from
-  /// `fields` alone.
+  /// Placed next to `kind` to pack into existing padding, and *not* reflected:
+  /// listing it in `fields` would make the field order differ from the primary
+  /// constructor's parameter order (`location` sits between), so
+  /// supports_with_type_v would fail and with_type would reject every side
+  /// effect at run time. Like `location`, it is not compared; a specialized
+  /// rebuild_with_type (irep2_expr.cpp) carries it through with_type.
   bool constructor;
 
   locationt location; // not reflected: source loc travels with the stmt
@@ -2117,13 +2056,11 @@ public:
 
 /** Uninterpreted-function application.
  *  Models a call to a "__ESBMC_uninterpreted_*" / "__CPROVER_uninterpreted_*"
- *  function as a genuine uninterpreted function: its value is an arbitrary but
- *  *fixed* function of its arguments. Created during symbolic execution (the
- *  concrete body, if any, is discarded) and consumed only at SMT conversion
- *  time. The backend declares one solver function symbol per @ref
- *  function_name and applies it to the converted arguments, so functional
- *  congruence (equal arguments imply an equal result) is enforced natively by
- *  the solver rather than by hand-rolled Ackermannisation in symex.
+ *  function: its value is an arbitrary but *fixed* function of its arguments.
+ *  Created during symbolic execution, which discards the concrete body, if any.
+ *  At SMT conversion the backend declares one solver function per @ref
+ *  function_name, so the solver itself enforces functional congruence (equal
+ *  arguments imply an equal result).
  */
 class uninterpreted_func2t : public expr2t
 {
@@ -2229,24 +2166,15 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-// V.4 (esbmc/esbmc#4715): structured control-flow code kinds. IREP2 had only
-// the flat goto-level code kinds; these mirror the legacy structured codet
-// statements (ifthenelse/while/for/switch/break/continue/label) so the
-// frontend can build IREP2 bodies and goto_convert can consume them, removing
-// the per-instruction back-migration at the body seam (wall W1). Shipped
-// dead-but-tested first: nothing builds them until the goto_convert wiring
-// phase, so they are behaviour-inert and only the round-trip unit tests
-// exercise them (the V-track pattern).
+// Structured control-flow code kinds (esbmc/esbmc#4715), mirroring the legacy
+// codet statements (ifthenelse/while/for/switch/break/continue/label).
 //
-// V.4.1: each kind carries a `locationt location` so a future IREP2-native
-// goto_convert can stamp each instruction's source location -- the legacy
-// codet carries it on the node, but expr2t/migrate do not, so an IREP2 body
-// would otherwise lose all counterexample line numbers. The field is
-// deliberately NOT part of the `fields` tuple, so it does not enter the IREP2
-// hash/equality (matching how a goto instructiont stores its locationt
-// separately); it is preserved through clone() by the defaulted copy ctor and
-// threaded by hand in migrate (forward copies code.location(), back restores
-// it).
+// Each kind carries a `locationt location`, so that goto_convert can stamp each
+// instruction's source location; without it an IREP2 body would lose all
+// counterexample line numbers. The field is deliberately NOT part of the
+// `fields` tuple, so it does not enter the IREP2 hash/equality. clone() keeps
+// it through the defaulted copy ctor, and migrate threads it by hand in both
+// directions.
 class code_ifthenelse2t : public expr2t
 {
 public:
@@ -2284,10 +2212,8 @@ public:
   expr2tc cond;
   expr2tc body;
   locationt location; // not reflected (see note above)
-  // `#pragma unroll N` count: travels with the loop statement so the
-  // --irep2-bodies round-trip preserves the per-loop unwind bound that
-  // goto_convert later stamps onto the loop's GOTO instruction. Not
-  // reflected, so it stays out of value identity (like `location`).
+  // `#pragma unroll N` count, which goto_convert stamps onto the loop's GOTO
+  // instruction as a per-loop unwind bound. Not reflected, like `location`.
   unsigned pragma_unroll_count;
   static constexpr std::size_t excluded_field_bytes =
     sizeof(locationt) + sizeof(unsigned);
@@ -2547,22 +2473,19 @@ class sideeffect_assign2t : public expr2t
 public:
   irep_idt op; // "assign", "assign+", "assign-", "assign*", etc.
 
-  /// This assignment is a constructor's member initialiser. The C++ adjust
-  /// pass leaves such an lhs alone: a reference member is being *bound* here,
-  /// and reading it through would copy the referent instead
-  /// (docs/roadmap/scope-clang-cpp-irep2.md §3.16). The converter marks the lhs
-  /// with `#member_init`, which has nowhere else to live in IREP2.
+  /// This assignment is a constructor's member initialiser (the converter's
+  /// `#member_init` on the lhs). The C++ adjust pass leaves such an lhs alone:
+  /// a reference member is being *bound* here, and reading it through would
+  /// copy the referent instead
+  /// (docs/roadmap/scope-clang-cpp-irep2.md §3.16).
   ///
-  /// Declared next to `op` deliberately: it packs into that field's padding, so
-  /// the class does not grow and fields_cover_class's slack is unaffected.
-  /// Placed after `location` the compiler packs it into the location's padding
-  /// and the invariant underflows instead.
+  /// Placed next to `op` to pack into that field's padding, so that
+  /// fields_cover_class's slack is unaffected. After `location` it would pack
+  /// into the location's padding and the invariant would underflow.
   ///
-  /// Not reflected, for the reason `sideeffect2t::constructor` is not: listing
-  /// it makes the field order stop matching the primary constructor's parameter
-  /// order (`location` sits between), which is what supports_with_type_v tests,
-  /// and every with_type on an assignment then aborts (§7.2). A with_type
-  /// rebuild carries it through the specialization in irep2_expr.cpp.
+  /// Not reflected, for the same reason as `sideeffect2t::constructor`: every
+  /// with_type on an assignment would then abort (§7.2). A specialized
+  /// rebuild_with_type (irep2_expr.cpp) carries it through with_type.
   bool member_init;
 
   expr2tc lhs;
@@ -2766,19 +2689,16 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** sizeof(T) expression.
- *  Replaces the legacy sizeof-type irep attribute side channel
- *  (esbmc/esbmc#5337) with two first-class reflected fields:
- *    - `value`: the byte size, computed eagerly by the frontend so it matches
+/** sizeof(T) expression (esbmc/esbmc#5337).
+ *    - `value`: the byte size, computed eagerly by the frontend to match
  *      clang's authoritative `sizeof` (constants via Expr::EvaluateAsInt, VLAs
- *      via c_sizeof with a namespace). Keeping clang's value — rather than
- *      recomputing it from `sizeof_type` via type_byte_size — is what makes
- *      flexible-array-members, bitfields and VLAs agree with the source.
+ *      via c_sizeof with a namespace). Recomputing it from `sizeof_type` via
+ *      type_byte_size would disagree with the source for flexible array
+ *      members, bitfields and VLAs.
  *    - `sizeof_type`: the measured type T, read by allocation typing
  *      (`get_alloc_type`), the scanf overflow check and the pretty-printer.
- *  `do_simplify()` unwraps to `value`; the SMT backend lowers the node to
- *  `value` directly so it is sound even under --no-simplify. Both fields ride
- *  in `fields`, so the node migrates / copies / hashes with no side channel.
+ *  `do_simplify()` unwraps to `value`, and so does the SMT backend, which keeps
+ *  the node sound under --no-simplify.
  */
 class sizeof2t : public expr2t
 {
