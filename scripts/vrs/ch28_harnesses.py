@@ -32,7 +32,7 @@ def load(name):
     s = (imp / name).read_text(encoding="utf-8")
     s = re.sub(r"^#!\[(?:[^\[\]]|\[[^\]]*\])*\]\n", "", s, flags=re.M)
     s = re.sub(r"/\*!.*?\*/", "", s, flags=re.S)
-    s = "\n".join(l for l in s.split("\n") if not re.match(r"\s*//", l))
+    s = "\n".join(line for line in s.split("\n") if not re.match(r"\s*//", line))
     s = re.sub(r"#\[cfg\(target_has_reliable_f16\)\]\nimpl.*?\n}\n", "", s, flags=re.S)
     s = s.replace("        impl crate::clone::UseCloned for $name {}\n", "")
     s = re.sub(r"#\[doc\(hidden\)\]\npub mod tests \{.*?\n}\n", "", s, flags=re.S)
