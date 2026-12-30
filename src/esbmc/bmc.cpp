@@ -34,6 +34,7 @@
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/goto_loops.h>
 #include <goto-symex/trace/build_goto_trace.h>
+#include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/symex_invariant.h>
 #include <goto-symex/trace/goto_trace.h>
 #include <goto-symex/equation/features.h>
@@ -46,6 +47,7 @@
 #include <langapi/mode.h>
 #include <pointer-analysis/dereference.h>
 #include <solvers/smt/smt_conv.h>
+#include <solvers/smtlib/smtlib_conv.h>
 #include <sstream>
 #include <util/base/filesystem.h>
 #include <util/base/i2string.h>
@@ -3286,6 +3288,14 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     log_error("Out of memory\n");
     ran_out_of_memory = true;
     return P_ERROR;
+  }
+  catch (const inductive_step_disabled_exceptiont &)
+  {
+    throw;
+  }
+  catch (const smtlib_convt::external_process_died &)
+  {
+    throw;
   }
   catch (const std::exception &error)
   {

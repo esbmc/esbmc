@@ -1,0 +1,6 @@
+CORE
+main.c
+--smtlib --smtlib-solver-prog ./fail-once.sh --all-runs --context-bound 2 --unwind 2 --no-unwinding-assertions
+REQUIRES posix_host
+^ERROR: SMT solver process failed:
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z
