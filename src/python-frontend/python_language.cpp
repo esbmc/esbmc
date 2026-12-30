@@ -54,7 +54,7 @@ languaget *new_python_language()
 // Options the forked parser needs to know about. ``--deadlock-check`` makes it
 // load the deadlock-aware threading model (models/threading_deadlock.py); the
 // C frontend handles the analogous swap via preprocessor #defines
-// (clang-c-frontend/c_preprocess.cpp).
+// (clang-c-frontend/clang_c_language.cpp).
 static void append_parser_flags(std::vector<std::string> &args)
 {
   static const std::pair<const char *, const char *> flags[] = {

@@ -1779,8 +1779,7 @@ void python_converter::handle_assignment_type_adjustments(
             !lhs_symbol->get_type().id().empty() &&
             !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
-            migrate_symbol_type(*lhs_symbol) !=
-              migrate_type(type_handler_.get_list_type());
+            migrate_symbol_type(*lhs_symbol) != type_handler_.get_list_type2();
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
@@ -1994,12 +1993,10 @@ void python_converter::handle_array_unpacking(
     // index_exprt); this path runs only when rhs is array-typed (see the
     // is_array() guard at the call site), so the index2t source precondition
     // holds.
-    exprt index_expr = from_integer(i, size_type());
-    expr2tc rhs2, idx2;
+    expr2tc rhs2;
     migrate_expr(rhs, rhs2);
-    migrate_expr(index_expr, idx2);
-    exprt subscript = migrate_expr_back(
-      index2tc(migrate_type(rhs.type().subtype()), rhs2, idx2));
+    exprt subscript = migrate_expr_back(index2tc(
+      migrate_type(rhs.type().subtype()), rhs2, from_integer(i, size_type2())));
 
     code_assignt assign(symbol_expr(*var_symbol), subscript);
     assign.location() = get_location_from_decl(ast_node);
@@ -7691,9 +7688,12 @@ static bool is_read_in_other_scope(
     nested || (scope && node.value("name", "") != current));
 }
 
-// The block holding \p stmt, reached from \p body through if/else arms only.
-static const nlohmann::json *
-if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
+// The block holding \p stmt, reached from \p body through if/else arms and
+// the try bodies of \p spine only.
+static const nlohmann::json *if_arm_holding(
+  const nlohmann::json &body,
+  const nlohmann::json &stmt,
+  const std::unordered_set<const nlohmann::json *> &spine)
 {
   for (const auto &s : body)
   {
@@ -7701,8 +7701,11 @@ if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
       return &body;
     if (s.value("_type", "") == "If")
       for (const char *arm : {"body", "orelse"})
-        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt))
+        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt, spine))
           return block;
+    if (s.value("_type", "") == "Try" && spine.count(&s["body"]))
+      if (const nlohmann::json *block = if_arm_holding(s["body"], stmt, spine))
+        return block;
   }
   return nullptr;
 }
@@ -7727,10 +7730,58 @@ bool python_converter::is_local_number_to_list_rebind(
     !type_handler::is_list_type(rhs.type()))
     return false;
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
-  const nlohmann::json *block = if_arm_holding(body, stmt);
+  const nlohmann::json *block = if_arm_holding(body, stmt, spine_arms_);
   return block &&
-         (block == &body || python_annotation_utils::never_falls_off(*block)) &&
+         (block == &body || spine_arms_.count(block) ||
+          python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
+}
+
+bool python_converter::always_runs_on_spine(
+  const nlohmann::json &if_node,
+  const exprt &test)
+{
+  expr2tc decided;
+  migrate_expr(test, decided);
+  simplify(decided);
+  if (
+    if_node.value("_type", "") != "If" || !is_true(decided) ||
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1)
+    return false;
+  spine_arms_.insert(&if_node["body"]);
+  return true;
+}
+
+bool python_converter::try_body_on_spine(const nlohmann::json &try_node)
+{
+  if (
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1 ||
+    !try_node.value("orelse", nlohmann::json::array()).empty() ||
+    !try_node.value("finalbody", nlohmann::json::array()).empty())
+    return false;
+  const nlohmann::json &body = try_node["body"];
+  const bool rebinds =
+    std::any_of(body.begin(), body.end(), [&](const nlohmann::json &s) {
+      const std::string kind = s.value("_type", "");
+      const nlohmann::json *target =
+        kind == "AnnAssign"                            ? &s["target"]
+        : kind == "Assign" && s["targets"].size() == 1 ? &s["targets"][0]
+                                                       : nullptr;
+      if (
+        !target || target->value("_type", "") != "Name" ||
+        s["value"].is_null() || s["value"].value("_type", "") != "List")
+        return false;
+      symbol_id sid = create_symbol_id();
+      sid.set_object((*target)["id"].get<std::string>());
+      const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
+      return symbol && symbol->is_parameter &&
+             type_handler_.is_numeric_scalar_type(symbol->get_type());
+    });
+  if (rebinds)
+    spine_arms_.insert(&body);
+  return rebinds;
 }
 
 // A list rebound to a str: retyping its one symbol in place would retype the
@@ -8048,6 +8099,8 @@ symbolt *python_converter::mint_retyped_symbol(
     target_block.copy_to_operands(decl);
   }
 
+  if (spine_arm_depth_ > 0)
+    spine_slots_.insert(new_id);
   retype_aliases_[alias_key] = new_id;
   return new_symbol_ptr;
 }
@@ -8406,6 +8459,18 @@ list_arm_of_conditional(const exprt &rhs, const element_type_registry &registry)
   return rhs;
 }
 
+/// Gives list @p to the element types recorded for list @p from, which it is
+/// bound to here.
+void python_converter::take_element_types(
+  const std::string &from,
+  const std::string &to)
+{
+  if (block_nesting_ == function_body_depth_ + 1)
+    element_type_registry_.assign_from(from, to);
+  else
+    element_type_registry_.assign_on_one_path(from, to);
+}
+
 void python_converter::propagate_list_type_info(
   const exprt &lhs,
   const exprt &assigned,
@@ -8436,7 +8501,7 @@ void python_converter::propagate_list_type_info(
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
-    element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+    take_element_types(rhs_identifier, lhs_identifier);
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
@@ -9032,6 +9097,21 @@ static void refuse_dropped_attribute_store(const exprt &lhs)
       "unsupported: attribute '" + lhs.component_name().as_string() +
       "' holds a number and is assigned a str; an attribute whose type "
       "changes is not modelled");
+}
+
+// Indexing a str gives a char here, but in Python it is a one-character str.
+// A name whose str has a length already takes the char as it is.
+static exprt indexed_char_to_string(
+  string_handler &strings,
+  const std::string &lhs_type,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  if (
+    lhs_type != "str" || !strings.is_zero_length_array(lhs) ||
+    !type_utils::is_char_storage(rhs.type()))
+    return rhs;
+  return strings.char_to_string(rhs);
 }
 
 void python_converter::get_var_assign(
@@ -9694,6 +9774,7 @@ void python_converter::get_var_assign(
 
     // Handle string literal conversion
     rhs = handle_string_literal_rhs(effective_ast_node, lhs_type, rhs);
+    rhs = indexed_char_to_string(string_handler_, lhs_type, lhs, rhs);
     fit_numpy_string_store(lhs, rhs);
     reject_numpy_scalar_in_attribute(lhs, rhs);
     rhs = fit_numpy_integer_store(lhs, rhs, effective_ast_node["value"]);
@@ -11321,7 +11402,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     expr2tc dict2;
     migrate_expr(value, dict2);
     const expr2tc size_arg2 =
-      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
+      member2tc(type_handler_.get_list_type2(), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
       size_type2(), symbol_expr2tc(*size_func), {size_arg2});
     exprt cond =
@@ -11585,10 +11666,15 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   }
   else
   {
+    // A body that always runs is on the spine, so a rebind in it is seen
+    // after the if as one on the function's own body is.
+    const bool always = always_runs_on_spine(ast_node, cond);
+    const restore_on_exit<unsigned> spine_depth(
+      spine_arm_depth_, spine_arm_depth_ + always);
     if (ast_node["body"].is_array())
       then = get_block(
         ast_node["body"],
-        /*is_function_body=*/false,
+        /*is_function_body=*/always,
         /*is_loop_body=*/type == "While");
     else if (type == "IfExp")
       then = get_ifexp_arm(ast_node, "body", then_side_effects);
@@ -12650,15 +12736,14 @@ exprt python_converter::get_block(
       if (dict_handler_->is_dict_type(test.type()))
       {
         locationt location = get_location_from_decl(element);
-        typet list_type = type_handler_.get_list_type();
 
         // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
         // member_exprt); `test` is dict-typed (is_dict_type ⇒ struct), so the
         // member2t source precondition holds.
         expr2tc dict2;
         migrate_expr(test, dict2);
-        exprt keys_member =
-          migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
+        exprt keys_member = migrate_expr_back(
+          member2tc(type_handler_.get_list_type2(), dict2, "keys"));
 
         // Find __ESBMC_list_size function
         const symbolt *size_func =
@@ -12686,8 +12771,8 @@ exprt python_converter::get_block(
         // Replace test with: size != 0 (non-empty dict is truthy)
         // V.3: build `$dict_size$ != 0` in IREP2, back-migrating once
         // (mirrors the list/string truthiness paths above).
-        exprt is_not_empty = migrate_expr_back(notequal2tc(
-          symbol_expr2tc(size_result), gen_zero(migrate_type(size_type()))));
+        exprt is_not_empty = migrate_expr_back(
+          notequal2tc(symbol_expr2tc(size_result), gen_zero(size_type2())));
         is_not_empty.location() = location;
         test = is_not_empty;
       }

@@ -248,7 +248,8 @@ static nlohmann::json binding_scope(
 }
 
 /// The annotation that types the value `rhs` in the scope `func`: that of a
-/// variable bound once, or the return annotation of a module-level function.
+/// variable bound once, the return annotation of a module-level function, or
+/// `int` for a call to `len`.
 /// Null for any other value (#10432).
 static nlohmann::json stored_value_annotation(
   const nlohmann::json &ast,
@@ -275,9 +276,11 @@ static nlohmann::json stored_value_annotation(
   // stores is typed as its name annotates (#13413).
   static const std::set<std::string> builtins = {
     "bool", "complex", "float", "int", "str"};
-  return builtins.count(callee) && !json_utils::is_class(callee, ast)
-           ? rhs["func"]
-           : nlohmann::json();
+  if (json_utils::is_class(callee, ast))
+    return nlohmann::json();
+  if (callee == "len")
+    return {{"_type", "Name"}, {"id", "int"}};
+  return builtins.count(callee) ? rhs["func"] : nlohmann::json();
 }
 
 /// The scalar type the annotation `node` names: `int`, `float`, `bool`,
@@ -586,6 +589,23 @@ typet python_dict_handler::nested_literal_value_type(
     result = type;
   }
   return result;
+}
+
+/// The list type if every value the program stores into a dict called @p name,
+/// by setdefault() or update() too, is a list literal, else empty.
+static typet only_lists_type(
+  const nlohmann::json &ast,
+  const std::string &name,
+  type_handler &handler)
+{
+  std::vector<nlohmann::json> values;
+  json_utils::collect_dict_values(ast, name, values);
+  const auto is_list = [](const nlohmann::json &value) {
+    return value.value("_type", "") == "List";
+  };
+  return !values.empty() && std::all_of(values.begin(), values.end(), is_list)
+           ? handler.get_list_type()
+           : static_cast<typet>(empty_typet());
 }
 
 typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
@@ -1017,6 +1037,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
           visit_body(func_node["body"]);
           if (have_candidate)
             return candidate;
+          return only_lists_type(
+            converter_.get_ast_json(), var_name, type_handler_);
         }
       }
     }

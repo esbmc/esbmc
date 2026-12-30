@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 8 function rust::std::mem::swap::<&u32>$
+^  read of an invalid value$
+^VERIFICATION FAILED$

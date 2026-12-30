@@ -71,6 +71,27 @@ static bool get_constant_int(const exprt &expr, long long &out)
   return true;
 }
 
+// Whether \p byte starts a character in UTF-8, rather than continuing one.
+static bool starts_character(char byte)
+{
+  return (byte & 0xC0) != 0x80;
+}
+
+// The number of characters of a str, which is stored in UTF-8.
+static long long character_count(const std::string &utf8)
+{
+  return std::count_if(utf8.begin(), utf8.end(), starts_character);
+}
+
+// Where the character at \p index starts in \p utf8, or the end of it.
+static std::size_t character_offset(const std::string &utf8, long long index)
+{
+  std::size_t offset = 0;
+  while (offset < utf8.size() && (index > 0 || !starts_character(utf8[offset])))
+    index -= starts_character(utf8[offset++]);
+  return offset;
+}
+
 // Padding with an unresolved width is exact when it cannot extend the
 // receiver. Otherwise report the unmodelled case as an assertion at the call
 // site, rather than aborting conversion or returning an arbitrary string.
@@ -1156,7 +1177,7 @@ static std::optional<exprt> fold_constant_search(
     return from_integer(-1, int_type());
   }
 
-  return from_integer(static_cast<long long>(hit), int_type());
+  return from_integer(character_count(haystack.substr(0, hit)), int_type());
 }
 
 std::optional<exprt> dispatch_search_string_methods(
@@ -1800,15 +1821,13 @@ exprt string_handler::handle_string_startswith(
   // string, so s.startswith("") is always True; the empty-prefix guard keeps
   // the result correct for a symbolic empty prefix and is robust to
   // strncmp(_,_,0), which the operational model evaluates to a non-zero value.
-  expr2tc strncmp2, zero2;
+  expr2tc strncmp2;
   migrate_expr(strncmp_call, strncmp2);
-  migrate_expr(gen_zero(int_type()), zero2);
-  expr2tc equal2 = equality2tc(strncmp2, zero2);
+  expr2tc equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
 
-  expr2tc len2, len_zero2;
+  expr2tc len2;
   migrate_expr(actual_len, len2);
-  migrate_expr(gen_zero(actual_len.type()), len_zero2);
-  expr2tc is_empty2 = equality2tc(len2, len_zero2);
+  expr2tc is_empty2 = equality2tc(len2, gen_zero(len2->type));
 
   return migrate_expr_back(or2tc(is_empty2, equal2));
 }
@@ -1881,10 +1900,9 @@ exprt string_handler::handle_string_endswith(
 
   // V.3: build `!(suffix_len > str_len) && (strncmp(...) == 0)` in IREP2,
   // back-migrating once. Order and operands match the legacy nodes exactly.
-  expr2tc strncmp2, zero2;
+  expr2tc strncmp2;
   migrate_expr(strncmp_call, strncmp2);
-  migrate_expr(gen_zero(int_type()), zero2);
-  expr2tc strings_equal2 = equality2tc(strncmp2, zero2);
+  expr2tc strings_equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
 
   expr2tc len_check2;
   migrate_expr(len_check, len_check2);
@@ -2046,14 +2064,35 @@ exprt string_handler::handle_char_isspace(
   // returns non-zero for whitespace), back-migrating once. Operand order
   // (call != 0) and the bool result type match the legacy node. str also
   // counts \x1c-\x1f, which C isspace() does not.
-  expr2tc call2, zero2, c2;
+  expr2tc call2, c2;
   migrate_expr(call, call2);
-  migrate_expr(from_integer(0, int_type()), zero2);
   migrate_expr(char_as_int, c2);
   const expr2tc separator = and2tc(
     greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
     lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
-  return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
+  return migrate_expr_back(
+    or2tc(notequal2tc(call2, gen_zero(int_type2())), separator));
+}
+
+// `chars`, the constant bytes of a str or bytes value, without the whitespace
+// at its front and at its back.
+static std::vector<exprt> strip_spaces(
+  const std::vector<exprt> &chars,
+  bool str_ws,
+  bool front,
+  bool back)
+{
+  std::string text;
+  for (const exprt &ch : chars)
+    text += static_cast<char>(constant_int_value(ch).to_int64());
+  size_t begin = 0;
+  size_t end = text.size();
+  if (front)
+    begin = python_char_utils::skip_spaces(text, begin, str_ws);
+  if (back)
+    end =
+      std::max(begin, python_char_utils::skip_spaces_back(text, end, str_ws));
+  return {chars.begin() + begin, chars.begin() + end};
 }
 
 exprt string_handler::handle_string_lstrip(
@@ -2096,16 +2135,8 @@ exprt string_handler::handle_string_lstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, false));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2269,19 +2300,8 @@ exprt string_handler::handle_string_strip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.front()))
-          chars.erase(chars.begin());
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, true, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2424,16 +2444,8 @@ exprt string_handler::handle_string_rstrip(
       if (chars_arg.is_nil())
       {
         const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
-        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
-          BigInt char_val = constant_int_value(ch);
-          return python_char_utils::is_space(
-            static_cast<unsigned char>(char_val.to_int64()), str_ws);
-        };
-
-        while (!chars.empty() && is_whitespace(chars.back()))
-          chars.pop_back();
-
-        return string_builder_->build_null_terminated_string(chars);
+        return string_builder_->build_null_terminated_string(
+          strip_spaces(chars, str_ws, false, true));
       }
 
       // With chars argument: fold if chars_arg is also constant
@@ -2649,6 +2661,14 @@ exprt string_handler::handle_string_upper(
   return upper_call;
 }
 
+/// The search model \p name, or its variant that counts characters rather than
+/// bytes when a str of the program may not be ASCII.
+symbolt *string_handler::find_search_model(const std::string &name)
+{
+  return find_cached_c_function_symbol(
+    "c:@F@" + name + (converter_.has_non_ascii_str_literal() ? "_cp" : ""));
+}
+
 exprt string_handler::handle_string_find(
   const exprt &string_obj,
   const exprt &find_arg,
@@ -2662,8 +2682,7 @@ exprt string_handler::handle_string_find(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  symbolt *find_str_symbol =
-    find_cached_c_function_symbol("c:@F@__python_str_find");
+  symbolt *find_str_symbol = find_search_model("__python_str_find");
   if (!find_str_symbol)
     throw std::runtime_error("str_find function not found in symbol table");
 
@@ -2710,8 +2729,7 @@ exprt string_handler::handle_string_find_range(
   const exprt start_expr = search_bound(start_arg);
   const exprt end_expr = search_bound(end_arg);
 
-  symbolt *find_range_symbol =
-    find_cached_c_function_symbol("c:@F@__python_str_find_range");
+  symbolt *find_range_symbol = find_search_model("__python_str_find_range");
   if (!find_range_symbol)
     throw std::runtime_error(
       "str_find_range function not found in symbol table");
@@ -2763,8 +2781,7 @@ exprt string_handler::build_string_index_result(
 
   // V.3: build the `find_result == -1` not-found check in IREP2.
   exprt not_found = migrate_expr_back(equality2tc(
-    symbol_expr2tc(find_result),
-    from_integer(BigInt(-1), migrate_type(int_type()))));
+    symbol_expr2tc(find_result), from_integer(BigInt(-1), int_type2())));
   exprt raise = python_exception_utils::make_exception_raise(
     type_handler_, "ValueError", "substring not found", &location);
 
@@ -2794,8 +2811,7 @@ exprt string_handler::handle_string_rfind(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  symbolt *rfind_str_symbol =
-    find_cached_c_function_symbol("c:@F@__python_str_rfind");
+  symbolt *rfind_str_symbol = find_search_model("__python_str_rfind");
   if (!rfind_str_symbol)
     throw std::runtime_error("str_rfind function not found in symbol table");
 
@@ -2824,8 +2840,7 @@ exprt string_handler::handle_string_rfind_range(
   const exprt start_expr = search_bound(start_arg);
   const exprt end_expr = search_bound(end_arg);
 
-  symbolt *rfind_range_symbol =
-    find_cached_c_function_symbol("c:@F@__python_str_rfind_range");
+  symbolt *rfind_range_symbol = find_search_model("__python_str_rfind_range");
   if (!rfind_range_symbol)
     throw std::runtime_error(
       "str_rfind_range function not found in symbol table");
@@ -3222,22 +3237,23 @@ exprt string_handler::handle_string_count(
 
   // A bound that is not a constant cannot be folded: counting over the whole
   // string would ignore it.
+  const long long length = character_count(input);
   long long start = 0;
-  long long end = static_cast<long long>(input.size());
+  long long end = length;
   if (!read_count_bound(start_arg, start) || !read_count_bound(end_arg, end))
     return nondet_count(location);
 
   if (start < 0)
-    start = static_cast<long long>(input.size()) + start;
+    start = length + start;
   if (end < 0)
-    end = static_cast<long long>(input.size()) + end;
+    end = length + end;
 
   if (start < 0)
     start = 0;
   if (end < 0)
     end = 0;
-  if (end > static_cast<long long>(input.size()))
-    end = static_cast<long long>(input.size());
+  if (end > length)
+    end = length;
 
   // As in CPython, start is not clamped to the length, and a range that ends
   // before it holds no match, not even ''.
@@ -3248,8 +3264,8 @@ exprt string_handler::handle_string_count(
   }
   else
   {
-    size_t pos = static_cast<size_t>(start);
-    size_t limit = static_cast<size_t>(end);
+    size_t pos = character_offset(input, start);
+    size_t limit = character_offset(input, end);
     while (pos <= limit && pos + sub.size() <= limit)
     {
       size_t found = input.find(sub, pos);
@@ -4020,15 +4036,12 @@ exprt string_handler::handle_string_center(
 {
   std::string input;
   const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  const long long length = character_count(input);
   long long width = 0;
   if (!get_constant_int(width_arg, width))
   {
     guard_symbolic_padding_width(
-      converter_,
-      width_arg,
-      input_constant ? static_cast<long long>(input.size()) : 0,
-      "center",
-      location);
+      converter_, width_arg, length, "center", location);
     return string_obj;
   }
   if (!input_constant)
@@ -4055,13 +4068,13 @@ exprt string_handler::handle_string_center(
     fill = fill_str[0];
   }
 
-  if (width <= static_cast<long long>(input.size()))
+  if (width <= length)
     return string_builder_->build_string_literal(input);
 
   // CPython puts the extra fill char on the LEFT when both the margin and
   // the width are odd (Objects/unicodeobject.c unicode_center_impl:
   // left = marg/2 + (marg & width & 1)), e.g. "ab".center(7) == "---ab--".
-  long long pad = width - static_cast<long long>(input.size());
+  long long pad = width - length;
   long long left = pad / 2 + (pad & width & 1);
   long long right = pad - left;
   std::string result(static_cast<size_t>(left), fill);
@@ -4081,15 +4094,12 @@ exprt string_handler::handle_string_ljust(
 {
   std::string input;
   const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  const long long length = character_count(input);
   long long width = 0;
   if (!get_constant_int(width_arg, width))
   {
     guard_symbolic_padding_width(
-      converter_,
-      width_arg,
-      input_constant ? static_cast<long long>(input.size()) : 0,
-      "ljust",
-      location);
+      converter_, width_arg, length, "ljust", location);
     return string_obj;
   }
   if (!input_constant)
@@ -4116,11 +4126,11 @@ exprt string_handler::handle_string_ljust(
     fill = fill_str[0];
   }
 
-  if (width <= static_cast<long long>(input.size()))
+  if (width <= length)
     return string_builder_->build_string_literal(input);
 
   std::string result = input;
-  result.append(static_cast<size_t>(width - input.size()), fill);
+  result.append(static_cast<size_t>(width - length), fill);
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
   return out;
@@ -4134,15 +4144,12 @@ exprt string_handler::handle_string_rjust(
 {
   std::string input;
   const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  const long long length = character_count(input);
   long long width = 0;
   if (!get_constant_int(width_arg, width))
   {
     guard_symbolic_padding_width(
-      converter_,
-      width_arg,
-      input_constant ? static_cast<long long>(input.size()) : 0,
-      "rjust",
-      location);
+      converter_, width_arg, length, "rjust", location);
     return string_obj;
   }
   if (!input_constant)
@@ -4169,10 +4176,10 @@ exprt string_handler::handle_string_rjust(
     fill = fill_str[0];
   }
 
-  if (width <= static_cast<long long>(input.size()))
+  if (width <= length)
     return string_builder_->build_string_literal(input);
 
-  std::string result(static_cast<size_t>(width - input.size()), fill);
+  std::string result(static_cast<size_t>(width - length), fill);
   result += input;
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
@@ -4186,15 +4193,12 @@ exprt string_handler::handle_string_zfill(
 {
   std::string input;
   const bool input_constant = try_extract_const_string_expr(string_obj, input);
+  const long long length = character_count(input);
   long long width = 0;
   if (!get_constant_int(width_arg, width))
   {
     guard_symbolic_padding_width(
-      converter_,
-      width_arg,
-      input_constant ? static_cast<long long>(input.size()) : 0,
-      "zfill",
-      location);
+      converter_, width_arg, length, "zfill", location);
     return string_obj;
   }
   if (!input_constant)
@@ -4208,10 +4212,10 @@ exprt string_handler::handle_string_zfill(
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for zfill()");
 
-  if (width <= static_cast<long long>(input.size()))
+  if (width <= length)
     return string_builder_->build_string_literal(input);
 
-  size_t pad = static_cast<size_t>(width - input.size());
+  size_t pad = static_cast<size_t>(width - length);
   std::string result;
   if (!input.empty() && (input[0] == '+' || input[0] == '-'))
   {

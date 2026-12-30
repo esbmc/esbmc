@@ -1,0 +1,3 @@
+regression/esbmc/wide_string_search
+regression/esbmc/wide_string_search_fail
+regression/esbmc-unix/wide_string_dup

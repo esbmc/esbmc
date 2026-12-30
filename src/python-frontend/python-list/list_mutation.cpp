@@ -81,6 +81,19 @@ static exprt any_element_object(const exprt &key)
   return type_id.op0().op0();
 }
 
+exprt python_list::erased_element_object(const exprt &value)
+{
+  // The exact rebuild keeps a user conditional with a similar shape out.
+  const exprt obj = any_element_object(value);
+  return obj.is_not_nil() && value == extract_erased_element(obj) ? obj
+                                                                  : nil_exprt();
+}
+
+exprt python_list::extract_erased_element(const exprt &obj)
+{
+  return extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true);
+}
+
 list_elem_info
 python_list::get_lookup_key_info(const nlohmann::json &op, const exprt &key)
 {
@@ -94,11 +107,8 @@ python_list::get_erased_key_info(const nlohmann::json &op, const exprt &key)
 {
   // Hashing the erased void* type would match no stored key (#8913); the
   // element carries its own type_id, value and size, as a stored key does.
-  // The exact rebuild keeps a user conditional with a similar shape out.
-  const exprt obj = any_element_object(key);
-  if (
-    obj.is_not_nil() &&
-    key == extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true))
+  const exprt obj = erased_element_object(key);
+  if (obj.is_not_nil())
     return get_tagged_element_info(
       op, build_dereference(obj, obj.type().subtype()));
   return get_list_element_info(op, key);
@@ -867,7 +877,9 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  if (!store_replaces_element(lhs.type(), rhs.type()))
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);
@@ -1610,10 +1622,13 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
   bool seen = false;
   for (const auto &entry : *entries)
   {
-    const typet &elem_type = converter_.ns.follow(entry.second);
     // A tuple is stored inline, so its byte width is as static as a scalar's;
-    // a nested list or a dict is stored by pointer, where a byte width says
-    // nothing about the value and the models must keep their identity paths.
+    // a nested list, a dict or an instance is stored by pointer, where a byte
+    // width says nothing about the value and the models must keep their
+    // identity paths.
+    if (converter_.is_heap_migrated_class_type(entry.second))
+      return 0;
+    const typet &elem_type = converter_.ns.follow(entry.second);
     const type2tc elem_type2 =
       elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
     if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
@@ -2048,7 +2063,8 @@ exprt python_list::build_pop_list_call(
   }
 
   // Extract and dereference PyObject value
-  return extract_pyobject_value(pop_call, elem_type);
+  return extract_pyobject_value(
+    check_mixed_element(build_symbol(list), pop_call, elem_type), elem_type);
 }
 
 static const symbolt &
@@ -2292,14 +2308,11 @@ exprt python_list::build_remove_list_call(
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 
-  if (may_equal_other_number_type(elem, build_symbol(list)))
-  {
+  // Removes the element at a found index, or raises when it is absent.
+  auto remove_found = [&](const exprt &index, const locationt &loc) {
     const symbolt *remove_at =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
     assert(remove_at);
-    const locationt loc = converter_.get_location_from_decl(op);
-    const exprt index =
-      find_number(elem, build_symbol(list), "list.remove()", loc);
     code_function_callt remove_call;
     remove_call.function() = build_symbol(*remove_at);
     remove_call.arguments() = {build_symbol(list), index};
@@ -2313,11 +2326,30 @@ exprt python_list::build_remove_list_call(
     guard.location() = loc;
     guard.location().property("skipped");
     return guard;
+  };
+
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const locationt loc = converter_.get_location_from_decl(op);
+    return remove_found(
+      find_number(elem, build_symbol(list), "list.remove()", loc), loc);
   }
 
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.remove()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return remove_found(
+      call_list_model(
+        "c:@F@__ESBMC_list_find_list",
+        size_type(),
+        needle,
+        build_symbol(list),
+        op),
+      elem_info.location);
 
   const symbolt *remove_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove");

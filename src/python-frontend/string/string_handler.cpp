@@ -935,9 +935,9 @@ exprt string_handler::untyped_to_string(
   const locationt &location,
   bool repr)
 {
-  expr2tc value2, str2;
+  expr2tc value2;
   migrate_expr(value, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const expr2tc str2 = gen_zero(untyped_str_type2());
   const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
   const exprt none_str = bind_string_to_tmp(
     converter_.get_string_builder().build_string_literal("None"),
@@ -2430,12 +2430,8 @@ exprt string_handler::handle_string_membership(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet strchr_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      strchr_type.return_type() = char_ptr;
-      strchr_type.arguments().push_back(code_typet::argumentt(char_ptr));
-      strchr_type.arguments().push_back(code_typet::argumentt(int_type()));
-      new_symbol.set_type(migrate_type(strchr_type));
+      const type2tc char_ptr = pointer_type2tc(char_type2());
+      new_symbol.set_type(function_type2(char_ptr, {char_ptr, int_type2()}));
 
       symbol_table_.add(new_symbol);
       strchr_symbol = find_cached_c_function_symbol("c:@F@strchr");
@@ -4548,21 +4544,15 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         {
           const bool str_ws = !type_utils::is_bytes_value(
             converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
-          auto is_space = [str_ws](char c) {
-            return python_char_utils::is_space(
-              static_cast<unsigned char>(c), str_ws);
-          };
-          size_t i = 0;
+          size_t i = python_char_utils::skip_spaces(input, 0, str_ws);
           while (i < input.size())
           {
-            while (i < input.size() && is_space(input[i]))
-              i++;
-            if (i >= input.size())
-              break;
             size_t start = i;
-            while (i < input.size() && !is_space(input[i]))
+            while (i < input.size() &&
+                   !python_char_utils::space_length_at(input, i, str_ws))
               i++;
             parts.push_back(input.substr(start, i - start));
+            i = python_char_utils::skip_spaces(input, i, str_ws);
           }
         }
         else

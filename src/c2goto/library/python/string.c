@@ -250,6 +250,32 @@ __ESBMC_HIDE:;
          (str_ws && c >= 0x1c && c <= 0x1f);
 }
 
+// Whether the character at u, three bytes of UTF-8, is whitespace to a str.
+static _Bool __python_is_wide_ws(const unsigned char *u)
+{
+__ESBMC_HIDE:;
+  if ((u[0] & 0xf0) != 0xe0 || !u[1] || !u[2])
+    return 0;
+  unsigned c = (u[0] & 0xfu) << 12 | (u[1] & 0x3fu) << 6 | (u[2] & 0x3fu);
+  return (c >= 0x2000 && c <= 0x200a) || c == 0x1680 || c == 0x2028 ||
+         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+// The length in bytes of the whitespace character that starts at s, or 0 when
+// none does. A str method (str_ws) also takes the non-ASCII ones.
+static size_t __python_ws_len(const char *s, _Bool str_ws)
+{
+__ESBMC_HIDE:;
+  const unsigned char *u = (const unsigned char *)s;
+  if (__python_is_ws(u[0], str_ws))
+    return 1;
+  if (!str_ws || u[0] < 0x80)
+    return 0;
+  if (u[0] == 0xc2 && (u[1] == 0x85 || u[1] == 0xa0))
+    return 2;
+  return __python_is_wide_ws(u) ? 3 : 0;
+}
+
 static _Bool __python_isspace_impl(const char *s, _Bool str_ws)
 {
 __ESBMC_HIDE:;
@@ -258,9 +284,10 @@ __ESBMC_HIDE:;
 
   while (*s)
   {
-    if (!__python_is_ws((unsigned char)*s, str_ws))
+    size_t length = __python_ws_len(s, str_ws);
+    if (!length)
       return 0;
-    s++;
+    s += length;
   }
 
   return 1;
@@ -285,8 +312,13 @@ __ESBMC_HIDE:;
   if (!s)
     return s;
 
-  while (*s && __python_is_ws((unsigned char)*s, str_ws))
-    s++;
+  while (*s)
+  {
+    size_t length = __python_ws_len(s, str_ws);
+    if (!length)
+      break;
+    s += length;
+  }
 
   return s;
 }
@@ -305,9 +337,15 @@ __ESBMC_HIDE:;
     end++;
   }
 
-  while (end > start && __python_is_ws((unsigned char)*(end - 1), str_ws))
+  while (end > start)
   {
-    end--;
+    // A continuation byte belongs to the character that starts before it.
+    const char *last = end - 1;
+    while (last > start && ((unsigned char)*last & 0xc0) == 0x80)
+      last--;
+    if (last + __python_ws_len(last, str_ws) != end)
+      break;
+    end = last;
   }
 
   size_t len = (size_t)(end - start);
@@ -900,7 +938,7 @@ __ESBMC_HIDE:;
   size_t sub_len = __python_strnlen_bounded(sub, 256);
 
   if (sub_len == 0)
-    return s_len + 1;
+    return __python_str_codepoint_len(s) + 1;
 
   if (sub_len > s_len)
     return 0;
@@ -1034,6 +1072,75 @@ __ESBMC_HIDE:;
   }
 
   return -1;
+}
+
+// The search models above count bytes. Their _cp variants take and return
+// character positions: a byte 0b10xxxxxx continues a character.
+static int __python_str_char_index(const char *s, int offset)
+{
+__ESBMC_HIDE:;
+  if (offset < 0)
+    return offset;
+  int index = 0;
+  for (int i = 0; i < offset; i++)
+    if (((unsigned char)s[i] & 0xC0) != 0x80)
+      index++;
+  return index;
+}
+
+// Where the character at `index` starts, or as far past the end as it is.
+static int __python_str_char_offset(const char *s, int index)
+{
+__ESBMC_HIDE:;
+  int offset = 0;
+  while (index > 0 && s[offset])
+  {
+    index--;
+    offset++;
+    while (((unsigned char)s[offset] & 0xC0) == 0x80)
+      offset++;
+  }
+  return offset + index;
+}
+
+int __python_str_find_cp(const char *s1, const char *s2)
+{
+__ESBMC_HIDE:;
+  return __python_str_char_index(s1, __python_str_find(s1, s2));
+}
+
+int __python_str_rfind_cp(const char *s1, const char *s2)
+{
+__ESBMC_HIDE:;
+  return __python_str_char_index(s1, __python_str_rfind(s1, s2));
+}
+
+int __python_str_find_range_cp(
+  const char *s1,
+  const char *s2,
+  int start,
+  int end)
+{
+__ESBMC_HIDE:;
+  __python_str_normalize_range(&start, &end, __python_str_codepoint_len(s1));
+  start = __python_str_char_offset(s1, start);
+  end = __python_str_char_offset(s1, end);
+  return __python_str_char_index(
+    s1, __python_str_find_range(s1, s2, start, end));
+}
+
+int __python_str_rfind_range_cp(
+  const char *s1,
+  const char *s2,
+  int start,
+  int end)
+{
+__ESBMC_HIDE:;
+  __python_str_normalize_range(&start, &end, __python_str_codepoint_len(s1));
+  start = __python_str_char_offset(s1, start);
+  end = __python_str_char_offset(s1, end);
+  return __python_str_char_index(
+    s1, __python_str_rfind_range(s1, s2, start, end));
 }
 
 char *__python_str_replace(
@@ -1238,8 +1345,13 @@ __ESBMC_HIDE:;
     size_t i = 0;
     while (i < len_str)
     {
-      while (i < len_str && __python_is_ws((unsigned char)str[i], str_ws))
-        i++;
+      while (i < len_str)
+      {
+        size_t length = __python_ws_len(str + i, str_ws);
+        if (!length)
+          break;
+        i += length;
+      }
       if (i == len_str)
         break;
 
@@ -1253,7 +1365,7 @@ __ESBMC_HIDE:;
         break;
       }
 
-      while (i < len_str && !__python_is_ws((unsigned char)str[i], str_ws))
+      while (i < len_str && !__python_ws_len(str + i, str_ws))
         i++;
       __python_str_split_emit(items, &count, str, start, i);
       splits++;
