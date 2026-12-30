@@ -7824,8 +7824,8 @@ and no shared code. The type table took an enum's field types without normalisin
   `_5=..::to_owned(borrowed)`, `ASSIGN _4={ .discriminant=1, .., .Owned={ .0=_5 } }`, the drop of `*self`, `ASSIGN *self=_4`,
   `4: ASSIGN owned=&self->Owned.0`, `5: ASSERT 0` (`internal error: entered unreachable code`).
 - Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3433/3433, Z3 4.13.3 3413/3413; 20 are pinned to Bitwuzla. The check of `ToOwned` in
-  hash tables came after the full run; the new fixtures ran again with it. Unit tests: pending. Built with LLVM 22.1.6 and, for esbmc#14246, the guard of
-  `struct iovec` from #14247, without which master does not build on Linux.
+  hash tables came after the full run; the new fixtures ran again with it. Unit tests: 1024/1024. Built with LLVM 22.1.6 and the guard of
+  `struct iovec` from #14247, which master `ab7d91481` needs to build on Linux.
 - The driver writes the same MIR as master `ab7d91481`, or the same rejection, for the 3405 other fixtures.
 - Native oracle: 24/25 agree, with the counterexamples of either solver. `cow_dangling_fail` is undefined behaviour, which natively fails the assertion on the
   same line; Miri (nightly-2026-05-01) reports the dangling reference there, and accepts the 13 `_pass` ones on 3 inputs each.
