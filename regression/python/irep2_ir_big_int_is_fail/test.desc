@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir
+Unsupported: 'is' between two equal ints outside -5..256
+^VERIFICATION FAILED$
