@@ -53,7 +53,7 @@ Checks: >-
   -readability-use-anyofallof
 WarningsAsErrors: '*'
 HeaderFilterRegex: '/(src|unit)/'
-ExcludeHeaderFilterRegex: '/build/|/_deps/|/src/lib/toml\.hpp$|/src/(c2goto/(library|headers)|cpp/library)/'
+ExcludeHeaderFilterRegex: '/build/|/_deps/|/src/(lib/toml\.hpp|util/base/picosha2\.h)$|/src/(c2goto/(library|headers)|cpp/library)/'
 CheckOptions:
   # Names of ESBMC's verifier API and of the libc feature-test macros.
   bugprone-reserved-identifier.AllowedIdentifiers: '__ESBMC_.*;__VERIFIER_.*;__STDC_.*_MACROS'
