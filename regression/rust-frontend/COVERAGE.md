@@ -8114,7 +8114,8 @@ No irep2 extension, no driver, FFI or `rust_mir.cpp` change. Shared code: `value
 - GOTO (`github_14317_fail`), unchanged: `ASSIGN _3={ .None = {} }`, `ASSIGN parts={ _3, _3 }`, `ASSIGN _4={ .None={}, .Some={ .0=_5 } }`,
   `ASSIGN parts[_7]=_4`.
 - Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 3628/3628, Z3 4.13.3 3608/3608; 20 are pinned to Bitwuzla.
-- Unit tests 1026/1026. Bitwuzla only: `esbmc` 4903 pass, 46 skipped, 19 fail; `esbmc-cpp/cpp` 1650 pass, 1 skipped, 8 fail; `cbmc`,
+  With master `2a2c93fa40` merged: 3641/3641, 3621/3621.
+- Unit tests 1026/1026, also after the merge. Bitwuzla only, before it: `esbmc` 4903 pass, 46 skipped, 19 fail; `esbmc-cpp/cpp` 1650 pass, 1 skipped, 8 fail; `cbmc`,
   `extensions`, `field-sensitivity` and `loop-invariants` 778/778. The 27 failures are the same on master in this build (LLVM 18.1.3, no Boolector).
 - Native oracle: 5/5 agree under both solvers. Kani 0.69.0: 5/5 agree.
 - Mutation: without the change 6 of the 7 fixtures fail under each solver; both `github_14317_fail` read SUCCESSFUL.

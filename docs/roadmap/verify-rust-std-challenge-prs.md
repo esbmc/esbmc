@@ -5116,11 +5116,11 @@ module is copied from `library/core/src/num/imp` of verify-rust-std `583ec8f9c77
 functions that build strings take any float and a digit generator that returns any digits, as in verify-rust-std#760.
 
 Measured 2026-12-30 on ESBMC 9.0.2, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, plain
-`esbmc main.rs`, 4 jobs, 3.5 GB. "This PR" is on master `edc086e40d`, 20 s. "Two PRs" is master `753edd468` with esbmc#14167 and
-esbmc#14291 (both open) and without this fix, 60 s. Crates with the expected verdict; no crate has a wrong one, the others run out of
-time or memory:
+`esbmc main.rs`, 4 jobs, 3.5 GB. "Before" is this PR on master `edc086e40d`, 20 s. "After" is this PR with master `2a2c93fa40` merged,
+which brings esbmc#14167 and esbmc#14291, 60 s. Crates with the expected verdict; no crate has a wrong one, the others run out of time or
+memory:
 
-| Crates | This PR, Bitwuzla | This PR, Z3 | Two PRs, Bitwuzla | Two PRs, Z3 |
+| Crates | Before, Bitwuzla | Before, Z3 | After, Bitwuzla | After, Z3 |
 |---|---|---|---|---|
 | string functions, any float (12) | 12 | 8 | 12 | 11 |
 | their `_fail` twins (10) | 10 | 8 | 10 | 9 |
@@ -5135,14 +5135,13 @@ Natively, the 42 constant crates agree with the expected verdict. CBMC was not r
 
 **What is proved,** for the copy: `digits_to_dec_str`, `digits_to_exp_str`, `to_shortest_str`, `to_shortest_exp_str`, `to_exact_exp_str`
 and `to_exact_fixed_str` read no part that nobody wrote and do not panic, for every `f32` or `f64`, sign and precision within the bound.
-**Bounds:** at most 17 digits; `to_exact_exp_str` with a precision below 17 (below 134 in one crate); `to_exact_fixed_str` with at most 40
-digits (134, which covers every `f32`, in one crate). **Not proved:** the six grisu and dragon functions for any input but the constants, `f16`,
+**Bounds:** at most 17 digits; `to_exact_exp_str` with a precision below 17 (below 134 in one crate); `to_exact_fixed_str` only for
+floats whose buffer needs at most 40 digits (134, which covers every `f32`, in one crate, Bitwuzla only). **Not proved:** the six grisu and dragon functions for any input but the constants, `f16`,
 core's own functions, and digits of any number. The challenge is not solved.
 
-**What stops the rest,** by crates: the bits of a constant float do not fold, so a loop has no end (esbmc#14128, fixed by esbmc#14167), and
-an uninitialised buffer keeps other reads from folding (esbmc#14255, esbmc#14291): 42 together. A read of an enum through a
-`MaybeUninit` slice costs symex 3 to 5 s (esbmc#14328): 10. `round_up` and the digit loops on a symbolic length have no bound that plain
-BMC finds: 6.
+**What stops the rest** under Bitwuzla (16): a read of an enum through a `MaybeUninit` slice costs symex 3 to 5 s (esbmc#14328), 8; the
+digit loops, on a symbolic length or value, have no bound that plain BMC finds, 6; `dragon::format_shortest` on `f64::MAX` and `1/3` as `f32`,
+memory and time, 2. The 42 constant crates had no verdict before esbmc#14167 (esbmc#14128) and esbmc#14291 (esbmc#14255).
 
 **Limitation.** A pointer written to one member of a union and read through another, nested one is not followed to its object, before and after this PR.
 A review found no program whose verdict this PR makes worse.
