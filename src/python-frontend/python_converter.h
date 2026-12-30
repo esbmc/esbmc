@@ -2730,6 +2730,7 @@ private:
     bool is_ctor_call);
 
   std::string element_kind(const std::string &id) const;
+  void take_element_types(const std::string &from, const std::string &to);
   bool element_kinds_differ(const std::string &a, const std::string &b) const;
   /// Carries the list element-type map from @p rhs to @p lhs on a
   /// container-level list assignment, resolving dict `.keys`/`.values`
@@ -4632,6 +4633,10 @@ private:
   {
     return is_converting_lhs && lhs_store_target_ == &node;
   }
+
+  /// The operand of an isinstance() that asks only for int, float, bool or str.
+  const nlohmann::json *scalar_isinstance_operand_ = nullptr;
+
   // The ZeroDivisionError guard (and its divisor hoist) must be emitted only
   // where the division is really code-generated in its execution context.
   // Keep it inside a lambda body converted at its definition (the enclosing

@@ -369,6 +369,11 @@ private:
     const nlohmann::json &arg,
     const exprt &value) const;
   exprt handle_isinstance() const;
+
+  /// The operand @p arg of an isinstance() that asks for @p types.
+  exprt isinstance_operand(
+    const nlohmann::json &arg,
+    const std::vector<nlohmann::json> &types) const;
   void plant_untyped_isinstance_refusal(
     const exprt &operand,
     const exprt &answer,
