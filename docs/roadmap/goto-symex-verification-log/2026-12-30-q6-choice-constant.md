@@ -52,6 +52,12 @@ newly fold and none loses its fold.
 `ctest -R 'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|switch|path_guard|ternary|conditional|choice'`
 less the Python, Solidity, Jimple, Rust and `ir-ra` suites and
 `github_9785_int_base_stores{,_fail}`: no failure in 852, 7 skipped.
+
+The 1,024 unit tests pass (the Python frontend was not built), and the 311
+`esbmc/` tests named `q5_`, `q6_` or `path_guard` pass with `--z3` appended.
+`ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap, cut after 420
+s: 2,175 pass and eight fail, all eight on master too. Six need Boolector (not
+built here); `github_302` and `all_witnesses_vla_unsat_fail` exceed the cap.
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
 building the chain: a nested choice whose other arms all differ from the constant,
 `i < 9 ? 5 : c ? 2 : -1` compared with 5, because only a constant arm counts as
