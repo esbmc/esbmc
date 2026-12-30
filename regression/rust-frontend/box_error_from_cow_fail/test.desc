@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+main.rs line 11 
+  assertion failed: check\(esbmc::any_u8\(\)\)\.is_ok\(\)
+^VERIFICATION FAILED$

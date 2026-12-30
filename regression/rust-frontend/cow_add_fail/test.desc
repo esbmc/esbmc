@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+main.rs line 6 
+  assertion failed: matches!\(c, Cow::Owned\(_\)\)
+^VERIFICATION FAILED$

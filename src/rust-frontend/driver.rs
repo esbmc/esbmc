@@ -790,7 +790,10 @@ impl<'tcx> Types<'tcx> {
                 ..Default::default()
             };
             for f in &variant.fields {
-                payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
+                let env = ty::TypingEnv::fully_monomorphized();
+                let field = ty::Unnormalized::new(f.ty(tcx, args));
+                let field = tcx.try_normalize_erasing_regions(env, field).ok()?;
+                payload.fields.push(self.entry(tcx, field)?);
                 payload.field_names.push(f.name.to_string());
             }
             // One of several payloads that overlap in Rust but not here.
@@ -1999,7 +2002,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_retain_guard_drop(tcx, def)
         || box_error_from_text(tcx, def)
         || str_searcher_new(tcx, def)
-        || utf16_model(tcx, def).is_some()
+        || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
@@ -2031,6 +2034,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || slice_sort_item(tcx, def)
                         || slice_join_item(tcx, def)
                         || str_builder_item(tcx, def)
+                        || cow_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -2074,15 +2078,29 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::moving_hashed_collections::",
         "::tables::",
         "::utf16::",
+        "::cow::",
         "::locks::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a method of `String` that decodes UTF-16
-// and for which rustc exports no MIR.
-fn utf16_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+// The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
+// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, or its
+// conversion to a `String`.
+fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
+    match path.as_str() {
+        "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
+            return runtime_item(tcx, &["cow", "add_text"]);
+        }
+        "<std::borrow::Cow<'a, str> as std::ops::AddAssign>::add_assign" => {
+            return runtime_item(tcx, &["cow", "add_cow"]);
+        }
+        "<std::string::String as std::convert::From<std::borrow::Cow<'a, str>>>::from" => {
+            return runtime_item(tcx, &["cow", "into_string"]);
+        }
+        _ => {}
+    }
     let name = path.strip_prefix("std::string::String::")?;
     if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
@@ -2443,7 +2461,7 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
-        ty::InstanceKind::Item(id) if let Some(model) = utf16_model(tcx, id) => {
+        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
             tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
         }
         _ => tcx.instance_mir(def).clone(),
@@ -2802,8 +2820,9 @@ fn string_retain_guard_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     );
     body.finish()
 }
-// The body alloc gives `From<&str>` and `From<String>` for `Box<dyn Error>`: the first converts
-// `String::from(text)`, the second unsizes the `Box<dyn Error + Send + Sync>` made from the string.
+// The body alloc gives `From<&str>`, `From<Cow<str>>` and `From<String>` for `Box<dyn Error>`: the
+// first two convert `String::from(text)`, the last unsizes the `Box<dyn Error + Send + Sync>` made
+// from the string.
 fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     let mut body = BodyBuilder::new(tcx, def);
     let from = tcx.trait_item_of(def).unwrap();
@@ -2813,7 +2832,7 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     let error = body.sig.output();
     let parameter = Place::from(rustc_middle::mir::Local::from_usize(1));
     let result = Place::from(RETURN_PLACE);
-    if text.is_ref() {
+    if text != string {
         let owned = body.local(string);
         body.call(from, [string.into(), text.into()], vec![parameter], owned);
         body.call(from, [error.into(), string.into()], vec![owned], result);
@@ -3043,6 +3062,22 @@ fn str_builder_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::slice::<impl [u8]>::to_ascii_lowercase"
         )
 }
+fn is_cow(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if tcx.is_diagnostic_item(rustc_span::sym::Cow, def.did()))
+}
+// A method of `Cow`, or of an impl for or with one (`From<Cow<str>> for String`).
+fn cow_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            let owner = tcx.type_of(i).instantiate_identity().skip_normalization();
+            is_cow(tcx, owner)
+                || tcx.impl_opt_trait_ref(i).is_some_and(|of| {
+                    let of = of.instantiate_identity().skip_normalization();
+                    of.args.types().any(|t| is_cow(tcx, t))
+                })
+        })
+}
 // An item of core's `slice::sort`, the sorts themselves.
 fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -3167,7 +3202,7 @@ fn box_error_from_text(tcx: TyCtxt<'_>, def: DefId) -> bool {
     box_error_from(tcx, def) && !tcx.is_mir_available(def) && {
         let sig = tcx.fn_sig(def).instantiate_identity().skip_normalization();
         let text = sig.skip_binder().inputs()[0].peel_refs();
-        text.is_str() || is_string(tcx, text)
+        text.is_str() || is_string(tcx, text) || is_cow(tcx, text)
     }
 }
 // `Deref::deref` and `DerefMut::deref_mut` of a box, which `Pin<Box<T>>`
@@ -4176,7 +4211,9 @@ fn formats_silently<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool 
         }
         match t.kind() {
             _ if seen.len() > COMPONENT_LEVELS => return false,
+            // The owned type of a `Cow` is not one of its arguments.
             ty::Ref(..) => left.extend(components(tcx, t)),
+            ty::Adt(..) if is_cow(tcx, t) => left.extend(components(tcx, t)),
             ty::Adt(def, args) if library_format(tcx, format, def.did()) => {
                 let generics = tcx.generics_of(def.did());
                 let shown = args.iter().enumerate().filter(|(i, _)| {
