@@ -1,0 +1,2 @@
+regression/esbmc-unix/tcgetattr_settings
+regression/esbmc-unix/tcgetattr_settings_fail

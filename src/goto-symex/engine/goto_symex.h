@@ -36,25 +36,21 @@ public:
 };
 
 /**
- *  Primay symbolic execution class.
- *  Contains very little state data, instead implements a large number of
- *  methods that actually perform the symbolic execution and keep data
- *  elsewhere. Interprets actual GOTO functions. Fixes up assignments and
- *  formats operations into something suitable for being fed to the symex
- *  target object. Also maintains renaming hierarchies, call stacks, pointer
- *  tracking goo.
+ *  Primary symbolic execution class.
+ *  Interprets GOTO functions: it rewrites assignments and operations into the
+ *  form the symex target accepts, and maintains the renaming, call stacks and
+ *  pointer tracking, whose state lives mostly in other objects.
  */
 
 class goto_symext
 {
 public:
   /**
-   *  Default constructor. Performs base initialization, storing namespace
-   *  and the symex target we'll be assigning at.
-   *  @param _ns Namespace we'll be working in.
-   *  @param _new_context Context we'll be working in.
-   *  @param _target Symex target that actions will be recorded into.
-   *  @param opts Options we'll be running with.
+   *  @param _ns Namespace to look symbols up in.
+   *  @param _new_context Context that receives the symbols symex creates.
+   *  @param goto_functions GOTO functions to execute.
+   *  @param _target Symex target that steps are recorded into.
+   *  @param opts Options to run with.
    */
   goto_symext(
     const namespacet &_ns,
@@ -68,7 +64,7 @@ public:
   // Types
 
 public:
-  /** Records for dynamically allocated blobs of memory. */
+  /** Record of a dynamically allocated object. */
   class allocated_obj
   {
   public:
@@ -80,12 +76,11 @@ public:
       : obj(s), alloc_guard(g), auto_deallocd(a), name(n)
     {
     }
-    /** Symbol identifying the pointer that was allocated. Must have ptr type */
+    /** The pointer that was allocated. Must have pointer type. */
     expr2tc obj;
-    /** Guard when allocation occured. */
+    /** Guard when the allocation occurred. */
     guard2tc alloc_guard;
-    /** Record if the object is automatically desallocated (allocated with
-     * alloca). */
+    /** Whether the object is deallocated automatically, as alloca's are. */
     bool auto_deallocd;
     /** The object name */
     std::string name;
@@ -98,11 +93,9 @@ public:
   typedef goto_symex_statet statet;
 
   /**
-   *  Class recording the outcome of symbolic execution.
-   *  Contains the things that are of interest to the BMC class: The object
-   *  containing the symex equation (or otherwise, the symex target), as well
-   *  as the list of claims that have been recorded (and how many are already
-   *  satisfied).
+   *  Outcome of symbolic execution, as the BMC class needs it: the symex
+   *  target, which holds the equation, the number of claims, and how many of
+   *  them remain to be solved.
    */
   class symex_resultt
   {
@@ -126,10 +119,9 @@ public:
   };
 
   /**
-   *  Return identifier for goto guards.
-   *  These guards are symbolic names for the truth of a guard on a GOTO jump.
-   *  Assertions and other activity during the course of symbolic execution
-   *  encode these execution guard in them.
+   *  Return the symbol for goto guards.
+   *  It names the truth of the guard on a GOTO jump; assertions and other steps
+   *  refer to the guard through it.
    *  @return Symbol expression naming the guard
    */
   expr2tc guard_identifier()
@@ -238,34 +230,25 @@ public:
    */
   void record_copy_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
 
-  /**
-   *  Create a symex result for this run.
-   */
+  /** Create a symex result for this run. */
   goto_symext::symex_resultt get_symex_result();
 
   /**
    *  Symbolically execute one instruction.
-   *  Essentially a despatcher. Performs some renaming and dereferencing, then
-   *  hands off an expression to be claimed, or assigned, or possibly for some
-   *  control flow beating to occur (goto, func call, return). Threading
-   *  specific operations are handled by execution_statet, which overrides
-   *  this.
+   *  Performs some renaming and dereferencing, then dispatches on the kind of
+   *  instruction. execution_statet overrides this to handle threading.
    *  @param art Reachability tree we're working with.
    */
   virtual void symex_step(reachability_treet &art);
 
   /**
-   *  Perform accounting checks / assertions at end of a program run.
-   *  This should contain anything that must happen at the end of a program run,
-   *  for example assertions about dynamic memory being freed.
+   *  Assert, at the end of a program run, that dynamic memory was freed.
    */
   virtual void add_memory_leak_checks();
 
 protected:
   /**
-   *  Perform simplification on an expression.
-   *  Essentially is just a call to simplify, but is guarded by the
-   *  --no-simplify option being turned off.
+   *  Simplify an expression, unless --no-simplify is set.
    *  @param expr Expression to simplify, in place.
    */
   virtual void do_simplify(expr2tc &expr);
@@ -282,9 +265,8 @@ protected:
 
   /**
    *  Dereference an expression.
-   *  Finds dereference expressions within expr, takes the set of things that
-   *  it might point at, according to value set tracking, and builds an
-   *  if-then-else list of concrete references that it might point at.
+   *  Replaces each dereference within expr with an if-then-else chain over the
+   *  objects that value set tracking says it may point at.
    *  @param expr Expression to eliminate dereferences from.
    *  @param mode The dereference mode.
    *  @param block_assertions Suppress the pointer-safety claims this
@@ -298,11 +280,9 @@ protected:
   // symex
 
   /**
-   *  Perform GOTO jump using current instruction.
-   *  Handle a GOTO jump between locations. This isn't just the factor of there
-   *  being jumps where the guards are nondeterministic, it's that we have to
-   *  handle editing the unwind bound when these things occur, and set up state
-   *  merges in the future to handle each path thats taken.
+   *  Perform the current GOTO instruction.
+   *  Besides choosing the path to follow, this updates the unwinding count of a
+   *  loop and records the merge state of each path taken later.
    *  @param old_guard Branch guard, dereferenced but not yet L2-renamed
    *                   (symex_goto renames it itself).
    */
@@ -310,11 +290,10 @@ protected:
 
   /**
    *  Hook called when a step parks a merge_statet snapshot for a deferred
-   *  merge — a GOTO forking off its sibling arm, or a RETURN parking the
-   *  continuation at end_of_function. Used by execution_statet to record an
-   *  explicit reference to that path on the active transition result, so it
-   *  can be preserved across context switches without re-discovering it by
-   *  scanning merge_state_map. No-op for non-concurrent symex.
+   *  merge: a GOTO parks its sibling arm, a RETURN its continuation at
+   *  end_of_function. execution_statet records a reference to that path in
+   *  last_transition, so that it can preserve the path across a context switch
+   *  without scanning merge_state_map. No-op for non-concurrent symex.
    */
   virtual void record_parked_path(
     goto_programt::const_targett /*target*/,
@@ -323,8 +302,8 @@ protected:
   }
 
   /**
-   *  Perform interpretation of RETURN instruction.
-   *  @param code return statement.
+   *  Interpret a RETURN instruction.
+   *  @param code The return statement.
    */
   void symex_return(const expr2tc &code);
   void
@@ -357,27 +336,23 @@ protected:
   void advance_witness_position(size_t segment, const expr2tc &position);
 
   /**
-   *  Interpret an OTHER instruction.
-   *  These can take many forms; memory management functions are OTHERs for
-   *  example (ideally they should be intrinsics...), but also printf and
-   *  inline asm are handled here.
+   *  Interpret an OTHER instruction, e.g. free, C++ delete, printf or inline
+   *  asm.
    */
   void symex_other(const expr2tc &code);
 
   /**
-   *  Interpret an DECL instruction.
-   *  It creates renamed symbols. These names are all the names of local
-   *  variables, renamed to level 1. We also bump up the level 1 renaming
-   *  number, effectively making all the local variables new instances of those
-   *  variables (which is what entering a function and declaring variables
-   *  does).
+   *  Interpret a DECL instruction.
+   *  Makes the variable live in the current frame. A re-declaration gets a new
+   *  level 1 instance, unless no pointer can tell it from the previous one
+   *  (#9150).
    */
   virtual void symex_decl(const expr2tc &code);
 
   /**
-   *  Interpret an DEAD instruction.
-   *  It calls free on alloca'd symbols and erase the symbols from the
-   *  propagation map.
+   *  Interpret a DEAD instruction.
+   *  Ends the variable's lifetime: drops it from the frame's live locals and
+   *  from value set tracking.
    */
   void symex_dead(const expr2tc &code);
 
@@ -396,14 +371,10 @@ protected:
    */
   void check_stack_size(const expr2tc &expr, const std::string &subject = "");
 
-  /**
-   *  Interpret an ASSUME instruction.
-   */
+  /** Interpret an ASSUME instruction. */
   void symex_assume();
 
-  /**
-   *  Interpret an ASSERT instruction.
-   */
+  /** Interpret an ASSERT instruction. */
   void symex_assert();
 
 public:
@@ -422,21 +393,23 @@ public:
 
 protected:
   /**
-   *  Perform incremental SMT solving for assert and assume statements.
+   *  Under --smt-symex-assert, ask the solver whether a claim holds. A claim
+   *  that holds becomes an assumption; a refuted one is recorded as a false
+   *  assertion, so that the final formula yields a counterexample.
    *  @param expr Expression that must be checked.
    *  @param msg Textual message explaining assertion.
-   *  @return True if incremental solving conclusively resolved the claim
-   *          (held, or refuted with a counterexample recorded); false if
-   *          the result was unknown.
+   *  @return True if the solver resolved the claim either way; false if it must
+   *          still be asserted.
    */
   bool check_incremental(const expr2tc &expr, const std::string &msg);
 
   /**
-   *  Perform an assertion.
-   *  Encodes an assertion that the expression claimed is always true. This
-   *  adds the requirement that the current state guard is true as well.
+   *  Claim that an expression holds wherever the current state guard does.
+   *  Renames and simplifies the claim, and passes it to assertion() unless it
+   *  is discharged here.
    *  @param expr Expression that must always be true.
    *  @param msg Textual message explaining assertion.
+   *  @param user_assertion Whether the claim is an assertion in the program.
    */
   virtual void claim(
     const expr2tc &expr,
@@ -447,7 +420,7 @@ protected:
    *  Whether an earlier base case of this k-step run already violated the claim
    *  \p msg of the current instruction. The closing phases then neither assert
    *  it, which would keep them from ever holding, nor assume it, as it is
-   * false.
+   *  false.
    */
   bool is_settled_violation(const std::string &msg) const;
 
@@ -466,9 +439,8 @@ protected:
     const std::string &note = "");
 
   /**
-   *  Perform an assertion.
-   *  Adds to target an assertion that must be checked.
-   *  @param assertion Assertion that must be checked.
+   *  Record an assertion in the target, under the current state guard.
+   *  @param assertion Renamed assertion that must be checked.
    *  @param msg Textual message explaining assertion.
    */
   virtual void assertion(const expr2tc &assertion, const std::string &msg);
@@ -491,9 +463,8 @@ protected:
   void propagate_assume_equality(const expr2tc &the_assumption);
 
   /**
-   *  Perform an assumption.
-   *  Adds to target an assumption that must always be true.
-   *  @param assumption Assumption that must always be true.
+   *  Record an assumption in the target, under the current state guard.
+   *  @param assumption Expression assumed to be true.
    */
   virtual void assume(const expr2tc &assumption);
 
@@ -513,18 +484,16 @@ protected:
 
   // gotos
   /**
-   *  Merge converging states into current state.
-   *  Jumps forwards are handled by recording a merge of the current state in
-   *  the future; then when we hit that future state, a phi function is
-   *  performed that joins the states converging at this point, according to
-   *  the truth of their guards.
+   *  Merge converging states into the current state.
+   *  A forward jump parks a snapshot of the state at its target. On reaching
+   *  that target, phi_function joins the snapshots according to the truth of
+   *  their guards.
    */
   void merge_gotos();
 
   /**
-   *  Merge pointer tracking value sets in a phi function.
-   *  See merge_gotos - when we're merging states together due to previous
-   *  jumps, this function implements the merging of pointer tracking data.
+   *  Merge the value sets of a parked path into the current state's.
+   *  @see merge_gotos
    *  @param merge_state Previously recorded merge snapshot to be merged in.
    */
   void merge_value_sets(const statet::merge_statet &merge_state);
@@ -549,23 +518,18 @@ protected:
   void merge_interval_domain(const statet::merge_statet &merge_state);
 
   /**
-   *  Join a previous jump's merge snapshot into the active thread state.
-   *  This combines together two thread states by using if-then-elses to decide
-   *  the new value of a variable, according to the truth of the guards of the
-   *  states being joined.
-   *  @param merge_state Previous jump snapshot to be merged into the current
-   *  state.
+   *  Join a parked path's snapshot into the active thread state.
+   *  Each variable whose value differs between the two is assigned an
+   *  if-then-else over the guards of the states being joined.
+   *  @param merge_state Snapshot to be merged into the current state.
    */
   void phi_function(const statet::merge_statet &merge_state);
 
   /**
-   *  Test whether unwinding bound has been exceeded.
-   *  This looks up a look number, checks the limit on unwindings against the
-   *  given number of unwinds already performed, and returns whether that limit
-   *  has been exceeded.
-   *  @param source Program location to check for loops against.
-   *  @param unwind Number of unwinds that have already occured.
-   *  @return True if we've unwound past the unwinding limit.
+   *  Test whether a loop has reached its unwinding bound.
+   *  @param source Program location of the loop's GOTO.
+   *  @param unwind Number of unwinds that have already occurred.
+   *  @return True if there is a bound and \p unwind has reached it.
    */
   bool get_unwind(const symex_targett::sourcet &source, const BigInt &unwind);
 
@@ -590,11 +554,11 @@ protected:
   void record_base_case_inside_loop(const expr2tc &guard);
 
   /**
-   *  Encode unwinding assertions and assumption.
-   *  If unwinding assertions are on, assert that the unwinding bound is not
-   *  exceeded. If partial loops are off, assume that the unwinding bound was
-   *  not exceeded. Otherwise, just continue execution.
-   *  @param guard Current state guard.
+   *  Handle a loop that has reached its unwinding bound.
+   *  Under --partial-loops execution continues, except with --termination or
+   *  for a loop marked exits_at_bound. Otherwise the path is cut; with
+   *  unwinding assertions on, first claim that the loop exits here.
+   *  @param guard Condition under which the loop would iterate again.
    */
   void loop_bound_exceeded(const expr2tc &guard);
 
@@ -609,55 +573,48 @@ protected:
 
   /**
    *  Pop a stack frame.
-   *  This frees/removes the top stack frame, and removes any relevant local
-   *  variables from the l2 renaming, and value set tracking.
+   *  Restores the caller's location and removes the frame's local variables
+   *  from L2 renaming and value set tracking.
    */
   void pop_frame();
 
   /**
-   *  Whether `base` is a user-defined Python class instance that follows
-   *  garbage-collected lifetime semantics (issue #4773). Such objects are kept
-   *  alive past their defining frame so references captured into a returned or
-   *  otherwise escaping aggregate stay valid, matching CPython (which heap-
-   *  allocates objects and frees them only when unreachable). Internal Python
-   *  model aggregates (tuples, dicts, and the list/slice/object/type
-   *  operational-model structs) are excluded: they manage their own
-   *  representation and must not have frame teardown skipped.
+   *  Whether `base` is a user-defined Python class instance or string, which
+   *  follows garbage-collected lifetime semantics (issues #4773, #5571). Such
+   *  an object is kept alive past its defining frame, so that a reference
+   *  captured into a returned or otherwise escaping aggregate stays valid, as
+   *  in CPython. Internal model aggregates (tuples, dicts, and the
+   *  list/slice/object/type operational-model structs) are excluded: they
+   *  manage their own representation and must not have frame teardown skipped.
    */
   bool is_python_gc_object(const symbolt *base) const;
 
   /**
-   *  Create assignment for return statement.
-   *  Generate an assignment to the return variable from this return statement.
-   *  @param assign Assignment expression. Output.
-   *  @param code The return statement we're interpreting.
+   *  Create the assignment for a return statement.
+   *  @param assign Output: assignment to the frame's return variable.
+   *  @param code_return The return statement we're interpreting.
    *  @return True if a return assignment was generated.
    */
   bool make_return_assignment(expr2tc &assign, const expr2tc &code_return);
 
   /**
-   *  Perform function call.
-   *  Handles all kinds of function call instructions, symbols or function
-   *  pointers.
+   *  Perform a function call, to a symbol or through a function pointer.
    *  @param call Function call we're working on.
    */
   void symex_function_call(const expr2tc &call);
 
   /**
-   *  End a functions interpretation.
-   *  This routine pops a stack frame, and returns control to the caller;
-   *  except in the case of function pointer interpretation, where we instead
-   *  switch to interpreting the next pointed to function.
+   *  End a function's interpretation: pop its frame and return control to the
+   *  caller. Any further targets of a function pointer call are started
+   *  separately, by run_next_function_ptr_target.
    */
   void symex_end_of_function();
 
   /**
-   *  Handle an indirect function call, to a pointer.
-   *  Finds all potential targets, and sets up calls to them with the
-   *  appropriate guards and targets. They are then put in a list, the first
-   *  one run, then at the end of each of these function calls we switch to
-   *  the next in the list. Finally, when the insn after the func ptr call is
-   *  run, all func ptr call states are merged in.
+   *  Handle a call through a function pointer.
+   *  Collects the potential targets, each with its guard, and runs the first;
+   *  as each call ends, the next target runs. Their states are merged at the
+   *  instruction after the call.
    *  @param call Function call to interpret.
    */
   virtual void symex_function_call_deref(const expr2tc &call);
@@ -694,26 +651,26 @@ protected:
 
   /**
    *  Model a call to a "__ESBMC_uninterpreted_*" or "__CPROVER_uninterpreted_*"
-   *  function as a genuine uninterpreted function: assign the return an
-   *  uninterpreted_func2t application of the (mangled) callee to its renamed
-   *  arguments. Functional congruence (equal arguments imply an equal result)
-   *  is enforced downstream by the SMT backend's native uninterpreted-function
-   *  support, not here. The concrete body, if present, is deliberately ignored
-   *  (CBMC semantics). Returns true when the call was handled here (caller must
-   *  then advance the program counter).
+   *  function as an uninterpreted function: assign the return an
+   *  uninterpreted_func2t application of the callee to its renamed arguments.
+   *  The SMT backend's native uninterpreted functions enforce congruence (equal
+   *  arguments imply an equal result), except where it cannot encode the
+   *  signature; see uf_applications. A concrete body is deliberately ignored,
+   *  as in CBMC.
    *  @param call The function-call code being executed.
    *  @param identifier The (mangled) callee symbol name.
+   *  @return True if handled; the caller must then advance the program counter.
    */
   bool symex_uninterpreted_function(
     const code_function_call2t &call,
     const irep_idt &identifier);
 
   /**
-   *  Discover whether recursion bound has been exceeded.
+   *  Test whether a function has reached its recursion bound.
    *  @see get_unwind
    *  @param identifier Name of function to consider recursion of.
-   *  @param unwind Number of times its been unwound already.
-   *  @return True if unwind recursion has been exceeded.
+   *  @param unwind Number of times it has been unwound already.
+   *  @return True if the recursion bound has been reached.
    */
   bool get_unwind_recursion(const irep_idt &identifier, BigInt unwind);
 
@@ -731,11 +688,9 @@ protected:
     const irep_idt &identifier);
 
   /**
-   *  Join up function arguments.
-   *  Assigns the value of arguments to a function to the actual argument
-   *  variables of the function being called.
-   *  @param function_type type containing argument types of func call.
-   *  @param arguments The arguments to assign to function arg variables.
+   *  Assign a call's arguments to the parameters of the function being called.
+   *  @param function_type Type containing the parameter types.
+   *  @param arguments The arguments to assign to the parameters.
    *  @return the va_index for this function, if any, otherwise UINT_MAX
    */
   unsigned int argument_assignments(
@@ -744,18 +699,16 @@ protected:
     const std::vector<expr2tc> &arguments);
 
   /**
-   *  Setup next function in a chain of func ptr calls.
+   *  Set up the next call in a chain of function pointer targets.
    *  @see symex_function_call_deref
-   *  @param first Whether this is the first func ptr invocation.
+   *  @param first Whether this is the chain's first target.
    *  @return True if a function pointer invocation was set up.
    */
   bool run_next_function_ptr_target(bool first);
 
   /**
-   *  Run an intrinsic, something prefixed with __ESBMC.
-   *  This looks through a set of intrinsic functions that are implemented in
-   *  ESBMC, and calls the appropriate one. Examples include starting a thread,
-   *  ending a thread, switching to another thread.
+   *  Run an intrinsic, a function prefixed with __ESBMC.
+   *  Examples include starting, ending or switching to a thread.
    *  @param call Function call being performed.
    *  @param art Reachability tree we're operating on.
    *  @param symname Name of intrinsic we're calling.
@@ -791,7 +744,7 @@ protected:
   /** Perform switch_to; switches control to explicit thread ID. */
   void
   intrinsic_switch_to(const code_function_call2t &c, reachability_treet &art);
-  /** Yield, always switching away from this thread */
+  /** Yield, excluding the active thread from the switch. */
   void intrinsic_switch_from(reachability_treet &arg);
   /** Perform get_thread_id; return the current thread identifier. */
   void intrinsic_get_thread_id(
@@ -861,9 +814,9 @@ protected:
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);
-  /** Really atomic start/end - atomic blocks that just disable ileaves. */
+  /** Start an atomic block that only disables interleavings. */
   void intrinsic_really_atomic_begin(reachability_treet &art);
-  /** Really atomic start/end - atomic blocks that just disable ileaves. */
+  /** End an atomic block that only disables interleavings. */
   void intrinsic_really_atomic_end(reachability_treet &art);
   /** Context switch to the monitor thread. */
   void intrinsic_switch_to_monitor(reachability_treet &art);
@@ -875,15 +828,8 @@ protected:
     reachability_treet &art);
   /** Terminate the monitor thread */
   void intrinsic_kill_monitor(reachability_treet &art);
-  /**
-   * @brief Intrinsic call for C memset function call
-   *
-   * This will either invoke our operational model (at string.c)
-   * or try to compute the resulting value directly
-   *
-   * @param art
-   * @param func_call memset function call
-   */
+  /** Model a memset call: compute the resulting value directly where possible,
+   *  otherwise call the operational model, __memset_impl in string.c. */
   void intrinsic_memset(
     reachability_treet &art,
     const code_function_call2t &func_call);
@@ -919,30 +865,16 @@ protected:
     const expr2tc &ptr,
     const expr2tc &n);
 
-  /**
-   * @brief Intrinsic call for C memcpy function call
-   *
-   * This will either invoke our operational model (at string.c)
-   * or try to compute the resulting value directly
-   *
-   * @param art
-   * @param func_call memcpy function call
-   */
+  /** Model a memcpy call: compute the resulting value directly where possible,
+   *  otherwise call the operational model, __memcpy_impl in string.c. */
   void intrinsic_memcpy(
     reachability_treet &art,
     const code_function_call2t &func_call);
 
-  /**
-   * @brief Intrinsic call for C memchr function call
-   *
-   * This will either invoke our operational model (at string.c)
-   * or build the result pointer directly: it scans the first n bytes of the
-   * object pointed to by buf and returns a pointer to the first byte equal to
-   * the (unsigned char) value ch, or NULL if no such byte is found.
-   *
-   * @param art
-   * @param func_call memchr function call
-   */
+  /** Model memchr(buf, ch, n): build directly a pointer to the first of the n
+   *  bytes at buf that equals (unsigned char)ch, or NULL if none does. Where
+   *  that isn't possible, call the operational model, __memchr_impl in
+   *  string.c. */
   void intrinsic_memchr(
     reachability_treet &art,
     const code_function_call2t &func_call);
@@ -1048,36 +980,30 @@ protected:
     const code_function_call2t &func_call,
     const std::string &bump_name);
 
-  // Function to call a symname function, in case where were not able to
-  // optimize it
+  /** Call the function @p symname, the operational model of an intrinsic we
+   *  could not evaluate directly. */
   void
   bump_call(const code_function_call2t &func_call, const std::string &symname);
 
-  /** Returns the size of the object
-   *
-   * If the object is invalid, then this function will return 0
-   */
+  /** Model __ESBMC_get_object_size: the element count of the array the pointer
+   *  addresses, or a nondet value when that cannot be determined. */
   void intrinsic_get_object_size(
     const code_function_call2t &func_call,
     reachability_treet &art);
 
-  /** Implements GCC's __builtin_object_size intrinsic for object size
-   * determination
+  /** Implements GCC's __builtin_object_size.
    *
-   * @param func_call Function call with 2 operands: pointer and type parameter
-   * @param art Reachability tree (unused)
+   *  Returns the number of bytes from the pointer to the end of the object it
+   *  points to, as the type parameter (0-3) selects:
+   *   - type 0: the whole object, or 2^(word_size-1)-1 if unknown
+   *   - type 1: the addressed (sub)object, or 2^(word_size-1)-1 if unknown
+   *   - type 2: like type 0, but 0 if unknown
+   *   - type 3: like type 1, but 0 if unknown
    *
-   * Returns the size in bytes of the object pointed to by the first argument.
+   *  GCC itself returns (size_t)-1 for types 0 and 1 if unknown.
    *
-   * The type parameter (0–3) controls the result:
-   *   - type 0: maximum accessible size of the whole object
-   *   - type 1: remaining size after the current pointer offset
-   *   - type 2: like type 0, but returns 0 instead of (size_t)-1 if unknown
-   *   - type 3: like type 1, but returns 0 instead of (size_t)-1 if unknown
-   *
-   * Fallback behavior when the object cannot be determined:
-   *   - For type 0/1 → returns (size_t)-1
-   *   - For type 2/3 → returns 0
+   *  @param func_call Function call with 2 operands: pointer and type parameter
+   *  @param art Reachability tree (unused)
    */
   void intrinsic_builtin_object_size(
     const code_function_call2t &func_call,
@@ -1089,8 +1015,8 @@ protected:
   expr2tc
   object_size_of_type(const expr2tc &ptr, const expr2tc &deref, int type_value);
 
-  /* Handles dereferencing between threads and is used only in data race checks.
-   * **/
+  /** Under --data-races-check, replace each RACE_CHECK(&x) in \p expr with x's
+   *  entry in __ESBMC_races_flag. */
   void replace_races_check(expr2tc &expr);
 
   void simplify_python_builtins(expr2tc &expr);
@@ -1103,11 +1029,8 @@ protected:
   void volatile_check(expr2tc &expr);
 
   /**
-   *  Finalize the result of a realloc operation.
-   *  Creates the final assignment of the realloc result pointer to the lhs,
-   *  handling both successful allocation and failure cases. Updates pointer
-   *  tracking and validity information for the newly allocated memory.
-   *  @param lhs Left-hand side expression to receive the realloc result.
+   *  Assign the result of a realloc to the lhs, and track the new allocation.
+   *  @param lhs Expression to receive the realloc result.
    *  @param result The result pointer expression from realloc.
    *  @param new_array The newly allocated array symbol.
    *  @param guard Guard condition for this assignment.
@@ -1124,11 +1047,10 @@ protected:
     const expr2tc &alloc_fail);
 
   /**
-   *  Update pointer validity information after realloc.
-   *  Marks the old pointer as invalid when realloc succeeds, and handles
-   *  the validity state transitions in the pointer tracking arrays.
+   *  Invalidate the old pointer where realloc succeeds; it stays valid where
+   *  realloc fails.
    *  @param old_ptr The original pointer being reallocated.
-   *  @param alloc_fail Expression indicating allocation failure condition.
+   *  @param alloc_fail Condition under which the allocation fails.
    *  @param guard Guard condition for this update.
    */
   void update_pointer_validity(
@@ -1137,16 +1059,17 @@ protected:
     const guard2tc &guard);
 
   /**
-   *  Model allocation failure behavior for realloc.
-   *  Creates conditional logic to handle the case where realloc fails to
-   *  allocate memory, returning NULL while preserving the original pointer's
-   *  validity according to C standard semantics.
+   *  Model allocation failure of realloc, unless --force-realloc-success is
+   *  set: the result may be NULL, in which case the original pointer stays
+   *  valid.
    *  @param result The result pointer from realloc attempt.
    *  @param old_ptr The original pointer being reallocated.
    *  @param guard Guard condition for this modeling.
+   *  @param over_cap Condition under which the request exceeds the maximum
+   *  object size, which makes it fail; nil if it cannot.
    *  @param alloc_fail Set to the failure condition, or nil when realloc
    *  cannot fail.
-   *  @return Expression representing the final result considering failure.
+   *  @return The final result, taking failure into account.
    */
   expr2tc model_allocation_failure(
     const expr2tc &result,
@@ -1166,11 +1089,9 @@ protected:
   void bound_dynamic_object_size(const code_assign2t &code);
 
   /**
-   *  Create result pointer from newly allocated array.
-   *  Constructs the appropriate pointer expression that points to the base
-   *  of the newly allocated dynamic memory array, with proper type casting.
+   *  Create a pointer to the first element of a newly allocated array.
    *  @param new_array The newly allocated array symbol.
-   *  @param lhs_type The expected type of the result pointer.
+   *  @param lhs_type Type to cast the pointer to.
    *  @return Pointer expression to the new array.
    */
   expr2tc
@@ -1178,12 +1099,11 @@ protected:
 
   /**
    *  Calculate the number of elements in the old memory object.
-   *  Determines how many elements of the specified type exist in the old
-   *  allocated memory, accounting for whether it's an array type or raw bytes.
    *  @param old_base_array The base array of the old memory object.
    *  @param elem_type The type of elements being counted.
-   *  @param old_is_array Whether the old object is a typed array.
-   *  @return Expression representing the number of old elements.
+   *  @param old_is_array Whether the old object is an array; if not, it counts
+   *  as one element.
+   *  @return The number of old elements, or nil if it is not known.
    */
   expr2tc calculate_old_element_count(
     const expr2tc &old_base_array,
@@ -1191,23 +1111,21 @@ protected:
     bool old_is_array);
 
   /**
-   *  Calculate number of elements from byte size.
-   *  Converts a size in bytes to a number of elements by dividing by the
-   *  element size, handling potential rounding and alignment issues.
+   *  Convert a size in bytes to a number of elements, rounding down.
    *  @param size_bytes Total size in bytes.
    *  @param elem_size Size of each element in bytes.
-   *  @return Expression representing the number of elements.
+   *  @return The number of elements, or nil unless \p elem_size is a positive
+   *  constant.
    */
   expr2tc
   calculate_element_count(const expr2tc &size_bytes, const expr2tc &elem_size);
 
   /**
-   *  Determine fallback element type for realloc.
-   *  When the old object's type cannot be determined, selects an appropriate
-   *  fallback element type based on the realloc context and target type.
+   *  Choose realloc's element type when the old object is unknown: the
+   *  allocation type, else what \p lhs points to, else uint8.
    *  @param code The realloc side effect being processed.
    *  @param lhs The left-hand side target of the realloc.
-   *  @return Appropriate element type to use as fallback.
+   *  @return Element type to use as fallback.
    */
   type2tc
   determine_fallback_element_type(const sideeffect2t &code, const expr2tc &lhs);
@@ -1242,15 +1160,14 @@ protected:
     const guard2tc &guard);
 
   /**
-   *  Handle realloc with zero size parameter.
-   *  Implements the special case where realloc is called with size 0, which
-   *  according to C standard may free the memory and return NULL or a unique
-   *  pointer that should not be dereferenced.
-   *  @param lhs Left-hand side expression to receive the result.
+   *  Handle a realloc whose size is known to be zero: free the operand and
+   *  return NULL, except that realloc(NULL, 0) behaves as malloc(0) (C17
+   *  7.22.3.5p3).
+   *  @param lhs Expression to receive the result.
    *  @param code The realloc side effect being processed.
    *  @param guard Guard condition for this operation.
-   *  @param realloc_size The size parameter (should be zero).
-   *  @return True if zero size case was handled, false otherwise.
+   *  @param realloc_size The renamed size parameter.
+   *  @return True if the size is zero and the call was handled.
    */
   bool handle_realloc_zero_size(
     const expr2tc &lhs,
@@ -1259,15 +1176,15 @@ protected:
     const expr2tc &realloc_size);
 
   /**
-   *  Copy a single element between old and new arrays.
-   *  Performs the copying of one element from the old memory location to the
-   *  new one, handling type conversions and array vs non-array access patterns.
-   *  @param old_base_array The source array to copy from.
+   *  Copy one element from the old array to the new one, casting it if the
+   *  element types differ.
+   *  @param old_base_array The source object.
    *  @param new_array The destination array to copy to.
    *  @param idx Index of the element to copy.
    *  @param elem_type Type of elements in the old array.
    *  @param new_elem_type Type of elements in the new array.
-   *  @param old_is_array Whether old object is accessed as typed array.
+   *  @param old_is_array Whether the old object is an array; if not, it is
+   *  copied as a whole.
    *  @param guard Guard condition for this copy operation.
    */
   void copy_single_element(
@@ -1280,16 +1197,17 @@ protected:
     const guard2tc &guard);
 
   /**
-   *  Copy memory content from old to new allocation.
-   *  Implements the bulk copying of preserved data during realloc, copying
-   *  the minimum of old and new element counts to preserve existing data
-   *  while respecting the new allocation size.
-   *  @param old_base_array The source array containing existing data.
+   *  Copy the contents of the old allocation to the new one, up to the smaller
+   *  of the two element counts. If that is not constant, at most
+   *  --max-symbolic-realloc-copy elements (128 by default) are copied, and the
+   *  rest stay nondet.
+   *  @param old_base_array The source object; nothing is copied if it, or
+   *  either count, is nil.
    *  @param new_array The destination array for copied data.
    *  @param old_elem_count Number of elements in the old allocation.
    *  @param new_elem_count Number of elements in the new allocation.
    *  @param elem_type Type of elements being copied.
-   *  @param old_is_array Whether old object is accessed as typed array.
+   *  @param old_is_array Whether the old object is an array.
    *  @param guard Guard condition for the copy operations.
    */
   void copy_memory_content(
@@ -1302,12 +1220,9 @@ protected:
     const guard2tc &guard);
 
   /**
-   *  Create a new dynamic memory symbol.
-   *  Generates a fresh symbol representing dynamically allocated memory,
-   *  with appropriate array type and symbolic size for use in realloc
-   *  and other dynamic memory operations.
+   *  Create a fresh symbol for a dynamically allocated array.
    *  @param elem_type Type of elements in the dynamic array.
-   *  @param size_expr Expression representing the array size.
+   *  @param size_expr The array type's size; realloc passes a byte count.
    *  @param name_prefix Prefix for generating the symbol name.
    *  @return Symbol expression representing the new dynamic memory.
    */
@@ -1327,12 +1242,8 @@ protected:
   bool unexpected_handler();
 
   /**
-   *  Replace ireps regarding dynamic allocations with code.
-   *  Things like "invalid-object" and suchlike are replaced here with
-   *  references to array members, or more elaborate expressions, representing
-   *  how that information is actually stored in the resulting SMT. In the past
-   *  this has been done in the solver backend, but that seems slightly
-   *  the wrong place.
+   *  Replace predicates about dynamic allocations, such as "invalid-object",
+   *  with expressions over the arrays that model that information.
    *  @param expr Expression we're replacing the contents of.
    */
   void replace_dynamic_allocation(expr2tc &expr);
@@ -1353,21 +1264,16 @@ protected:
   bool resolve_ptr_mem(expr2tc &expr);
 
   /**
-   *  Decide if symbol is valid or not.
-   *  i.e., whether it's live or not.
-   *  @return True if symbol is valid.
+   *  Whether \p symbol is always live, i.e. has static lifetime. False for any
+   *  other object, whether or not it is live now.
    */
   bool is_valid_object(const symbolt &symbol);
 
   /**
-   * Handle side effects in the symbolic execution.
-   *
-   * @param lhs The left-hand side expression (target of the assignment).
-   * @param effect The side effect expression to be handled, typically one of
-   *        the `sideeffect2t` kinds like `malloc`, `realloc`, etc.
-   *
-   * This function does not return any value; it modifies the symbolic execution
-   * state based on the side effect encountered.
+   *  Execute a side effect that is the source of an assignment.
+   *  @param lhs Target of the assignment.
+   *  @param effect The side effect, e.g. a malloc or realloc.
+   *  @param guard Guard of the assignment.
    */
   void handle_sideeffect(
     const expr2tc &lhs,
@@ -1375,13 +1281,12 @@ protected:
     const guard2tc &guard);
 
   /**
-   * Handle conditional expressions (if2t) in the symbolic execution.
-   *
-   * @param lhs The left-hand side expression (target of the assignment).
-   * @param if_effect The conditional expression (`if2t`) to be handled,
-   * containing the condition, true branch, and false branch.
-   *
-   * This function returns true if there is a sideeffect.
+   *  Execute the side effects that are arms of an "if" being assigned, each
+   *  under its arm's condition.
+   *  @param lhs Target of the assignment.
+   *  @param if_effect The conditional expression.
+   *  @param guard Guard of the assignment.
+   *  @return True if an arm is a side effect.
    */
   bool handle_conditional(
     const expr2tc &lhs,
@@ -1389,12 +1294,11 @@ protected:
     const guard2tc &guard);
 
   /**
-   *  Make symbolic assignment.
-   *  Renames things; records assignment in symex target, and all the relevant
-   *  renaming and value set tracking objects. The primary task of this routine
-   *  is to rewrite assignments to arrays, structs, and byte_selects into the
-   *  equivalent uses of WITH, or byte_update, and so forth. The end result is
-   *  a single new value to be bound to a new symbol.
+   *  Make a symbolic assignment.
+   *  Rewrites an assignment to part of an object (an array element, struct
+   *  member or byte) into one of a whole new value to a symbol, using WITH,
+   *  byte_update and so forth. Then records it in the symex target, L2 renaming
+   *  and value set tracking.
    *  @param code Code to assign; with lhs and rhs.
    *  @param hidden Whether the resulting SSA steps are marked hidden
    *                (default visible)
@@ -1414,7 +1318,19 @@ protected:
    */
   expr2tc materialise_old_snapshot(const expr2tc &value, const guard2tc &guard);
 
-  /** Recursively perform symex assign. @see symex_assign */
+  /**
+   *  Assign to @p lhs, dispatching on its kind to one of the symex_assign_*
+   *  methods below, which recurse until @p lhs is a symbol. These methods share
+   *  the following parameters.
+   *  @see symex_assign
+   *  @param lhs Expression to assign to.
+   *  @param full_lhs The original assignment target, for the trace.
+   *  @param rhs Value to assign.
+   *  @param full_rhs The original value, for the trace; may be nil.
+   *  @param guard Condition under which @p lhs is assigned; elsewhere it keeps
+   *         its value.
+   *  @param hidden Whether the resulting SSA steps are marked hidden.
+   */
   void symex_assign_rec(
     const expr2tc &lhs,
     const expr2tc &full_lhs,
@@ -1424,13 +1340,10 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to a symbol.
-   *  Renames further, performs goto_symex_statet::assignment and symex target
-   *  assignments.
-   *  @param lhs Symbol to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to symbol
-   *  @param guard Guard; intent unknown
+   *  Assign to a symbol: rename the value, then perform the
+   *  goto_symex_statet::assignment and symex target assignments.
+   *  @param full_rhs_after_write Rename \p full_rhs in the state after the
+   *         write instead of the one before it.
    */
   void symex_assign_symbol(
     const expr2tc &lhs,
@@ -1442,22 +1355,11 @@ protected:
     const bool full_rhs_after_write = false);
 
   /**
-   *  Perform assignment to a structure.
-   *  Performed when a constant structure appears on the left hand side.
-   *  These kinds of assignments are permitted by C99, and some C++ fudge.
-   *  Decomposes structure into each particular field, and encodes an assignment
-   *  for each pair of fields.
-   *
-   *  (It's not intuitive that one may assign to a /constant/ structure, however
-   *  a number of pieces of code need to be able to create structures out of
-   *  thin air, or more often an array of bytes. In lieu of better distinction
-   *  between a struct literal and a group of values arranged as a structure,
-   *  the constant_struct irep is used).
-   *
-   *  @param lhs Symbol to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to symbol
-   *  @param guard Guard; intent unknown
+   *  Assign to a constant structure, one field at a time.
+   *  Besides struct literals, constant_struct also represents a struct put
+   *  together from separate values, usually an array of bytes, by
+   *  dereferencing. Only the latter can be assigned to: recursion aborts on a
+   *  literal's constant fields.
    */
   void symex_assign_structure(
     const expr2tc &lhs,
@@ -1525,17 +1427,9 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to an array literal.
-   *
-   *  Mirrors symex_assign_structure for a constant_array lhs: project each
-   *  element out and recurse, so a reconstituted array (e.g. an array-typed
-   *  struct member surfaced by symex_assign_structure) is assigned
-   *  element-wise instead of hitting the unhandled-lhs abort.
-   *
-   *  @param lhs Array literal to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to the array
-   *  @param guard Guard of the current assignment
+   *  Assign to an array literal, one element at a time.
+   *  Mirrors symex_assign_structure, e.g. for an array-typed struct member
+   *  surfaced by it, which would otherwise hit the unhandled-lhs abort.
    */
   void symex_assign_array_structure(
     const expr2tc &lhs,
@@ -1545,14 +1439,7 @@ protected:
     guard2tc &guard,
     const bool hidden);
 
-  /**
-   *  Perform assignment to a union.
-   *
-   *  @param lhs Symbol to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to symbol
-   *  @param guard Guard; intent unknown
-   */
+  /** Assign to a constant union, through its active member. */
   void symex_assign_union(
     const expr2tc &lhs,
     const expr2tc &full_lhs,
@@ -1562,17 +1449,10 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to an extract irep.
-   *
-   *  Currently these extract assignments can crop up when we're assigning into
-   *  a bitfield. We can't rewrite the assignment in the front end, because
-   *  there isn't enough context there to know whether an expression is on the
-   *  lhs or rhs of an expression. Thus we have to take the operand of the
-   *  extract irep, and read/modify/write it.
-   *
-   *  @param lhs Extract irep to assign into
-   *  @param rhs Value to assign to bitfield
-   *  @param guard Guard of the current assignment
+   *  Assign to an extract expression, by reading, modifying and writing back
+   *  its operand. These arise from assignments to bitfields. The front end
+   *  can't rewrite them, as it doesn't know there whether an expression is on
+   *  the lhs or the rhs.
    */
   void symex_assign_extract(
     const expr2tc &lhs,
@@ -1582,14 +1462,8 @@ protected:
     guard2tc &guard,
     const bool hidden);
 
-  /**
-   *  Perform assignment to a typecast irep.
-   *  This just ends up moving the typecast from the lhs to the rhs.
-   *  @param lhs Typecast to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to lhs
-   *  @param guard Guard; intent unknown
-   */
+  /** Assign to a typecast or bitcast, by moving the cast from the lhs to the
+   *  rhs. */
   void symex_assign_typecast(
     const expr2tc &lhs,
     const expr2tc &full_lhs,
@@ -1599,14 +1473,7 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to an array.
-   *  lhs transformed to the container of the array, or the symbol for its
-   *  destination. rhs converted to a WITH statement, updating the contents of
-   *  the original array with the value of the original rhs.
-   *  @param lhs Array to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to symbol
-   *  @param guard Guard; intent unknown
+   *  Assign to an array element: a[i] = e becomes a = a WITH [i := e].
    */
   void symex_assign_array(
     const expr2tc &lhs,
@@ -1617,13 +1484,7 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to a struct.
-   *  Exactly like with arrays, but with structs and members.
-   *  @see symex_assign_array
-   *  @param lhs Struct to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to lhs
-   *  @param guard Guard; intent unknown
+   *  Assign to a struct member: s.m = e becomes s = s WITH [m := e].
    */
   void symex_assign_member(
     const expr2tc &lhs,
@@ -1634,13 +1495,8 @@ protected:
     const bool hidden);
 
   /**
-   *  Perform assignment to an "if".
-   *  This ends up being two assignments, one to one branch of the if, the
-   *  other to the other. The appropriate guard is executed in either case.
-   *  @param lhs "If" to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to lhs
-   *  @param guard Guard; intent unknown
+   *  Assign to an "if", as one assignment to each arm, guarded by the condition
+   *  or its negation.
    */
   void symex_assign_if(
     const expr2tc &lhs,
@@ -1746,14 +1602,9 @@ protected:
     bool guarded) const;
 
   /**
-   *  Perform assignment to a byte extract.
-   *  Results in a byte update of the relevant part of the lhs with the
-   *  right hand side at the appropriate position. Currently a problem , as
-   *  assignments of something that's bigger than a byte fails.
-   *  @param lhs Byte extract to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to lhs
-   *  @param guard Guard; intent unknown
+   *  Assign to a byte extract, as a byte update of the object it reads.
+   *  Limitation: @p rhs must be a single byte, as a byte update replaces only
+   *  one.
    */
   void symex_assign_byte_extract(
     const expr2tc &lhs,
@@ -1783,14 +1634,8 @@ protected:
     const bool hidden);
 
   /**
-   *  This method is used when we need to assign a value
-   *  to a struct bitfield which is obtained via
-   *  applying a bit-mask and bit-shifting. Such "masking"
-   *  is typically applied to 'index', 'byte_extract' or 'concat'.
-   *  @param lhs Bitfield to assign to
-   *  @param full_lhs The original assignment symbol
-   *  @param rhs Value to assign to lhs
-   *  @param guard Assignment guard.
+   *  Assign to a struct bitfield that is read by shifting and masking an
+   *  'index', 'byte_extract' or 'concat'.
    */
   void symex_assign_bitfield(
     const expr2tc &lhs,
@@ -1815,7 +1660,7 @@ protected:
     const expr2tc &lhs,
     const sideeffect2t &code,
     const guard2tc &guard);
-  /** Wrapper around for alloca and malloc. */
+  /** Shared implementation of alloca and malloc. */
   expr2tc symex_mem(
     const bool is_malloc,
     const expr2tc &lhs,
@@ -1827,13 +1672,13 @@ protected:
     const expr2tc &size,
     expr2tc &rhs,
     guard2tc &alloc_guard);
-  /** Wrapper around for infinite array allocation. */
+  /** Allocate an array of infinite size. */
   expr2tc symex_mem_inf(
     const expr2tc &lhs,
     const type2tc &base_type,
     const guard2tc &guard);
 
-  /** Pointer modelling update function */
+  /** Record a newly allocated object in the arrays that model pointers. */
   void track_new_pointer(
     const expr2tc &ptr_obj,
     const type2tc &new_type,
@@ -1920,8 +1765,11 @@ protected:
     const code_printf2t &call,
     size_t fmt_idx);
   /** Assume a printf-family call's return value equals the length of its
-   *  output, when both are known. */
-  void assume_printf_length(const expr2tc &retval, const expr2tc &len);
+   *  output, when both are known, or is negative when `may_fail`. */
+  void assume_printf_length(
+    const expr2tc &retval,
+    const expr2tc &len,
+    bool may_fail);
   /** Assume a printf-family call's return value lies in [lo, hi], or is -1
    *  when `may_fail`. */
   void assume_printf_range(
@@ -1968,7 +1816,7 @@ protected:
     const code_printf2t &call,
     size_t fmt_idx,
     std::list<expr2tc> &out);
-  /** Symbolic implementation of scanf and fscanf */
+  /** Symbolic implementation of scanf, fscanf and sscanf */
   void symex_input(const code_function_call2t &expr);
   /** Havoc the bytes one scanf conversion writes through `operand`;
    *  `store_bytes` is 0 for %s and %[. */
@@ -2038,25 +1886,19 @@ protected:
   goto_symex_statet::framet &va_list_frame(const expr2tc &va_list_expr);
 
   /**
-   *  Replace nondet func calls with nondeterminism.
-   *  Creates a new nondeterministic symbol, with a globally unique counter
-   *  encoded into its name. Is left as a free variable.
-   *  @param expr Expr to search for nondet symbols.
+   *  Replace each nondet side effect in an expression with a fresh symbol,
+   *  which is left as a free variable.
+   *  @param expr Expr to search for nondet side effects.
    */
   void replace_nondet(expr2tc &expr);
 
-  /**
-   *  Fetch reference to global dynamic object counter.
-   *  @return Reference to global dynamic object counter.
-   */
+  /** Fetch a reference to the global dynamic object counter. */
   virtual unsigned int &get_dynamic_counter() = 0;
-  /**
-   *  Fetch reference to global nondet object counter.
-   *  @return Reference to global nondet object counter.
-   */
+  /** Fetch a reference to the global nondet symbol counter. */
   virtual unsigned int &get_nondet_counter() = 0;
   /**
-   *  Incrementally check the assumption.
+   *  Whether \p assumption is false; under --smt-symex-assume this asks the
+   *  solver, except with --check-vacuity.
    */
   bool is_assume_false(const expr2tc &assumption);
 
@@ -2088,9 +1930,7 @@ protected:
   /** Options we're working with */
   optionst &options;
   /**
-   *  Symbol prefix for guards.
-   *  These guards are the symbolic names for the truth of whether a particular
-   *  branch has been taken during symbolic execution.
+   *  Name of the goto guard symbols.
    *  @see guard_identifier
    */
   irep_idt guard_identifier_s;
@@ -2101,17 +1941,14 @@ protected:
    */
   static constexpr size_t max_copy_definition_nodes = 64;
   /**
-   *  Defining condition of each L2 guard symbol generation, i.e. the
-   *  (renamed, simplified) rhs it was assigned in symex_goto. Guard
-   *  symbols are SSA: each generation is assigned exactly once, so a
-   *  single map for the whole symex object is sound. symex_goto uses
-   *  it to resolve path-guard conjuncts back to branch conditions —
-   *  level2 renaming cannot do that, as it never substitutes into
-   *  symbols that are already level2. Keyed by the L2-qualified symbol
-   *  name (an interned irep_idt with a cached hash) rather than the
-   *  expression, so a lookup never deep-compares expression trees.
-   *  Persistent, like the maps below: a forked execution state copies it in
-   *  O(1).
+   *  Defining condition of each L2 guard symbol generation: the renamed,
+   *  simplified rhs symex_goto assigned it. symex_goto uses it to resolve
+   *  path-guard conjuncts back to branch conditions, which level2 renaming
+   *  cannot do, as it never substitutes into symbols that are already level2.
+   *  Each generation is assigned exactly once, so one map serves the whole
+   *  symex object. Keyed by the L2-qualified symbol name, so that a lookup
+   *  never deep-compares expression trees. Persistent, like the maps below: a
+   *  forked execution state copies it in O(1).
    */
   persistent_map<irep_idt, expr2tc, irep_id_hash> guard_definitions;
   /**
@@ -2120,12 +1957,11 @@ protected:
    *  typecast) L2 symbol, or a pure bitvector computation over such
    *  leaves (the operand-split idiom). Values are canonicalized at
    *  insertion, so one substitution pass reaches the root of a chain.
-   *  Path-guard subsumption uses this to rewrite branch conditions
-   *  onto a common basis before structural comparison — a value handed
-   *  across a call boundary gets a fresh symbol at every hop, and
-   *  without the rewrite a callee's re-check of a caller-established
-   *  condition never matches. Deliberately NOT
-   *  fed into constant propagation: substituting copies globally slices
+   *  Path-guard subsumption uses this to rewrite branch conditions onto a
+   *  common basis before comparing them structurally: a value handed across a
+   *  call boundary gets a fresh symbol at every hop, so a callee's re-check of
+   *  a caller-established condition would otherwise never match. Deliberately
+   *  NOT fed into constant propagation: substituting copies globally slices
    *  away the originals' assignments and degrades counterexamples.
    */
   persistent_map<irep_idt, expr2tc, irep_id_hash> copy_definitions;
@@ -2218,9 +2054,8 @@ protected:
    *  modelling what pointers are active, which are freed, and so forth. They
    *  can change between C and C++, unfortunately. */
   irep_idt valid_ptr_arr_name, alloc_size_arr_name, dyn_info_arr_name;
-  /** List of all allocated objects.
-   *  Used to track what we should level memory-leak-assertions against when the
-   *  program execution has finished */
+  /** All allocated objects, for the memory leak checks at the end of the
+   *  program. */
   std::list<allocated_obj> dynamic_memory;
 
   /** Per-callee history of uninterpreted-function applications the SMT backend
@@ -2264,7 +2099,7 @@ protected:
     renaming::level2t::name_rec_hash>
     va_copied_from;
 
-  /** Disable return value optimization */
+  /** --no-return-value-opt: disable the return value optimization. */
   bool no_return_value_opt;
   /** Limit size, in bits, for a single stack frame */
   unsigned long stack_limit;
@@ -2274,54 +2109,43 @@ protected:
   unsigned long total_stack_limit;
   /** Depth limit, as given by the --depth option */
   unsigned long depth_limit;
-  /** Instruction number we are to break at -- that is, trap, to the debugger.
-   *  Zero means no trap; there is a zero instruction, but there are better
-   *  ways of trapping at the start of symbolic execution to get at that. */
+  /** --break-at: number of the instruction to trap to the debugger at. Zero
+   *  means no trap, so instruction zero cannot be trapped at. */
   unsigned long break_insn;
-  /** Flag as to whether we're performing memory leak checks. Corresponds to
-   *  the option --memory-leak-check */
+  /** --memory-leak-check: check for memory leaks. */
   bool memory_leak_check;
-  /** Flag as to whether we're pruning the objects from the memory leak check
-   *  that are still reachable via global pointers. Corresponds to the option
-   *  --no-reachable-memory-leak */
+  /** --no-reachable-memory-leak: exclude objects that are still reachable via
+   *  global pointers from the memory leak check. */
   bool no_reachable_memleak;
-  /** Flag as to whether we're checking user assertions. Corresponds to
-   *  the option --no-assertions */
+  /** --no-assertions: do not check user assertions. */
   bool no_assertions;
   /** Corresponds to the option --check-vacuity */
   bool check_vacuity;
-  /** Flag as to whether we're not simplifying exprs. Corresponds to
-   *  the option --no-simplify */
+  /** --no-simplify: do not simplify expressions. */
   bool no_simplify;
-  /** Flag as to whether we're inserting unwinding assertions. Corresponds to
-   *  the option --no-unwinding-assertions */
+  /** --no-unwinding-assertions: do not insert unwinding assertions. */
   bool no_unwinding_assertions;
-  /** Flag as to whether we're not enabling partial loops. Corresponds to
-   *  the option --partial-loops */
+  /** --partial-loops: continue past a loop's unwinding bound. */
   bool partial_loops;
-  /** Flag as to whether we're doing a k-induction. Corresponds to
-   *  the options --k-induction and --k-induction-parallel */
+  /** Whether we're doing k-induction: --k-induction or
+   *  --k-induction-parallel. */
   bool k_induction;
   /** Whether a strategy runs k steps: k-induction, incremental BMC,
    *  falsification or termination. */
   bool k_step;
-  /** Flag as to whether we're doing a k-induction base case. Corresponds to
-   *  the option --base-case */
+  /** --base-case: this is a k-induction base case. */
   bool base_case;
-  /** Flag as to whether we're doing a k-induction forward condition.
-   *  Corresponds to the option --forward-condition */
+  /** --forward-condition: this is a k-induction forward condition. */
   bool forward_condition;
-  /** Flag as to whether we're doing a k-induction inductive step.
-   *  Corresponds to the option --inductive-step */
+  /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
   /** Cached from --validate-violation-witness; checked on every
    * branch/intrinsic. */
   bool validate_witness;
   expr2tc witness_cursor;
 
-  /** Set of dereference state records; this field is used as a mailbox between
-   *  the dereference code and the caller, who will inspect the contents after
-   *  a call to dereference (in INTERNAL mode) completes. */
+  /** The objects found by the last INTERNAL mode dereference. The dereference
+   *  code fills this list for its caller to inspect; callers clear it first. */
   std::list<dereference_callbackt::internal_item> internal_deref_items;
 
   /** The free values that stand for unresolvable locations read since the last
@@ -2359,9 +2183,9 @@ protected:
    *  check_read_only_write and left unchanged. */
   void write_nondet_targets(const std::vector<write_targett> &targets);
 
-  /** Analyze the shared varables in a function call, this is because an
-   * argumemt may be renamed to constant bool in symex_function_call_code(),
-   * while we need to get the information for context switch.*/
+  /** Analyze a call's arguments for shared reads. This must precede
+   *  symex_function_call_code(), which may rename an argument to a constant and
+   *  so hide the read from context-switch decisions. */
   virtual void analyze_args(const expr2tc &expr) = 0;
   /** Key the reads the memcpy/memmove/memcmp/memchr intrinsics perform, which
    * symex carries out internally rather than through a dereference (#7826). */
@@ -2421,8 +2245,7 @@ protected:
 namespace goto_symex_utils
 {
 /**
- * Computes the equivalent object value when considering a memcpy operation on
- * it.
+ * Computes the value of an object after a memcpy into it.
  *
  * @param src The source expression from which bytes are copied.
  * @param dst The destination expression to which bytes are copied.
@@ -2430,20 +2253,16 @@ namespace goto_symex_utils
  * @param src_offset The offset in src from which the bytes start.
  * @param dst_offset The offset in dst at which the bytes are written.
  *
- * @returns A new expr2tc representing the result of the memcpy operation, or an
- * empty expr2tc if unable construct the object
+ * @returns The value of dst after the memcpy, or nil if it cannot be
+ * constructed.
  *
- * Usage Examples:
+ * Example (little endian):
  * @code
  * expr2tc src = constant_int2tc(get_uint_type(32), BigInt(0xdeadbeef));
  * expr2tc dst = constant_int2tc(get_uint_type(32), BigInt(0x12345678));
- * size_t num_of_bytes = 1;
- * size_t src_offset = 1;
- * size_t dst_offset = 2;
  *
- * expr2tc result = gen_byte_memcpy(src, dst, num_of_bytes, src_offset,
- * dst_offset);
- * // result should be constant_int2tc(bitvec_type(32)), BigInt(0x12de345678));
+ * // Copies the byte 0xbe; the result has the value 0x12be5678.
+ * expr2tc result = gen_byte_memcpy(src, dst, 1, 1, 2);
  * @endcode
  */
 expr2tc gen_byte_memcpy(
@@ -2454,15 +2273,14 @@ expr2tc gen_byte_memcpy(
   const size_t dst_offset);
 
 /**
- * Returns true iff `name` is the goto-program return-value temp for an
- * `alloca` / `__builtin_alloca` call, i.e. exactly matches
+ * Whether `name` is the goto-program return-value temp for an `alloca` /
+ * `__builtin_alloca` call, i.e. exactly matches
  * `<L1-prefix?>return_value$_alloca$<digits>` or
  * `<L1-prefix?>return_value$___builtin_alloca$<digits>`.  Only these
  * allocations die with their frame; the models' `__ESBMC_alloca` outlives it.
  *
- * A previous substring-only check fired on any user identifier containing
- * `_alloca$` (e.g. a method literally named `alloca$te`), causing symex to
- * free a non-alloca'd dynamic object.  See #2095.
+ * A substring check for `_alloca$` would also match user identifiers, such as a
+ * method named `alloca$te`, and free objects not from alloca (#2095).
  */
 bool is_alloca_return_value_name(const std::string &name);
 } // namespace goto_symex_utils
