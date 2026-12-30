@@ -219,7 +219,7 @@ _Bool __ESBMC_list_truthy(const PyListObject *l)
 // element still names its object; an 8-byte integer copy would rebuild it
 // from bytes and every later read through it would range over all objects.
 // ptr_free=3: a struct whose every field is a pointer, copied pointer-wise.
-// ptr_free=4, 5 (--ir only): a 16-byte struct of a pointer and an integer word,
+// ptr_free=4, 5: a 16-byte struct of a pointer and an integer word,
 // in that order (4) or the reverse (5), copied as a typed cell.
 // The storage of a pointer payload. A struct, not a bare `void *`, so the cell
 // is an object of its own kind and a SAME-OBJECT test between two cells folds.
