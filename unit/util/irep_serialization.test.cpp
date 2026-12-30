@@ -134,3 +134,48 @@ TEST_CASE("GOTO words require four bytes", "[core][utils][irep_serialization]")
   REQUIRE(irep_serializationt::read_long(in) == 0xff001234u);
   REQUIRE(in.empty());
 }
+
+TEST_CASE(
+  "IRep input preserves byte values and cursor position",
+  "[irep_input]")
+{
+  const char data[] = {'\xff', '\0', 'x'};
+  irep_inputt in(data);
+  REQUIRE_FALSE(in.empty());
+  REQUIRE(in.peek() == 255);
+  REQUIRE(in.peek() == 255);
+  REQUIRE(in.get() == 255);
+  REQUIRE(in.get() == 0);
+  REQUIRE(in.peek() == 'x');
+  REQUIRE(in.get() == 'x');
+  REQUIRE(in.empty());
+  REQUIRE_THROWS_AS(in.peek(), std::string);
+  REQUIRE_THROWS_AS(in.get(), std::string);
+}
+
+TEST_CASE(
+  "IRep input rejects incomplete reads without advancing",
+  "[irep_input]")
+{
+  const char data[] = {'a', 'b', 'c'};
+  irep_inputt in(data);
+  REQUIRE(in.read(0).empty());
+  REQUIRE_THROWS_AS(in.read(4), std::string);
+  const auto prefix = in.read(2);
+  REQUIRE(prefix.size() == 2);
+  REQUIRE(prefix[0] == 'a');
+  REQUIRE(prefix[1] == 'b');
+  REQUIRE(in.get() == 'c');
+  REQUIRE(in.read(0).empty());
+  REQUIRE_THROWS_AS(in.read(1), std::string);
+}
+
+TEST_CASE("GOTO words can start at an unaligned offset", "[irep_serialization]")
+{
+  alignas(4) const char data[] = {'a', '\x01', '\x02', '\x03', '\x04', 'b'};
+  irep_inputt in(data);
+  REQUIRE(in.get() == 'a');
+  REQUIRE(irep_serializationt::read_long(in) == 0x01020304u);
+  REQUIRE(in.get() == 'b');
+  REQUIRE(in.empty());
+}

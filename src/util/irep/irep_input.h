@@ -23,6 +23,15 @@ public:
     return static_cast<unsigned char>(bytes.front());
   }
 
+  std::span<const char> read(std::size_t count)
+  {
+    if (count > bytes.size())
+      throw std::string("goto binary: truncated input");
+    const auto result = bytes.first(count);
+    bytes = bytes.subspan(count);
+    return result;
+  }
+
   unsigned char get()
   {
     const auto byte = peek();

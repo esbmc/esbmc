@@ -1,3 +1,4 @@
+#include <boost/endian/conversion.hpp>
 #include <util/irep/irep_input.h>
 #include <new>
 #include <stdexcept>
@@ -110,12 +111,9 @@ void write_long(std::ostream &out, unsigned u)
 
 unsigned irep_serializationt::read_long(irep_inputt &in)
 {
-  unsigned res = 0;
-
-  for (unsigned i = 0; i < 4; i++)
-    res = (res << 8) | in.get();
-
-  return res;
+  const auto word = in.read(4);
+  return boost::endian::load_big_u32(
+    reinterpret_cast<const unsigned char *>(word.data()));
 }
 
 void write_string(std::ostream &out, const std::string &s)

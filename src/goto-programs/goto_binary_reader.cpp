@@ -35,6 +35,8 @@ bool goto_binary_reader::read_goto_binary(
     return true;
   }
 
+  // CBMC binaries start with 0x7f 'G' 'B' 'F'. ESBMC binaries start
+  // directly with 'G' 'B' 'F'.
   const std::span bytes(file.data(), file.size());
   if (
     bytes.size() >= 4 &&
