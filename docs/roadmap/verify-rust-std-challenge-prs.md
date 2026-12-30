@@ -4966,3 +4966,8 @@ alarm. core's own loops cannot be annotated.
 
 Next: the writes of a callee through a reference to a slice element (`mem::swap`), which `partition_dedup_by`, `reverse`,
 `rotate_*` and Ch8's sorts need; then an invariant for `slice::Iter`, for the loops of Ch18, 20 and 22.
+
+### Challenge 12 (`NonZero`): `from_mut` and `from_mut_unchecked` (PR vrs/nonzero-from-mut)
+
+Status: in progress (this PR). First in the ranking of rejected crates in esbmc#13828's entry: `nonzero_from_mut`, 24 crates of
+`scripts/vrs/ch12_harnesses.py`.
