@@ -29,6 +29,8 @@ void *__ESBMC_new_object()
 // TODO: There is no such a thing as a generic type in python.
 static PyType __ESBMC_generic_type;
 static PyType __ESBMC_list_type;
+/* The type of a set, which the model keeps as a list. */
+static PyType __ESBMC_set_type;
 
 // In --ir (integer/real arithmetic) mode, __ESBMC_alloca returns byte-sorted
 // storage; storing a float there truncates the real value. To avoid this, we
@@ -2174,7 +2176,8 @@ bool __ESBMC_dict_eq(
   const PyListObject *rhs_values,
   size_t int_type_id,
   size_t float_type_id,
-  size_t bool_type_id)
+  size_t bool_type_id,
+  size_t list_type_id)
 {
   if (!lhs_keys || !lhs_values || !rhs_keys || !rhs_values)
     return false;
@@ -2205,8 +2208,6 @@ bool __ESBMC_dict_eq(
     const PyObject *rhs_value = &rhs_values->items[rhs_idx];
 
     // None values are stored as (value=NULL, size=0).
-    // Treat them separately from the size==0 list-pointer path below,
-    // which would otherwise dereference NULL.
     const bool lhs_is_none = (lhs_value->value == NULL && lhs_value->size == 0);
     const bool rhs_is_none = (rhs_value->value == NULL && rhs_value->size == 0);
     if (lhs_is_none || rhs_is_none)
@@ -2214,19 +2215,17 @@ bool __ESBMC_dict_eq(
       if (lhs_is_none != rhs_is_none)
         return false;
     }
-    // setdefault list (size==0, raw PyListObject*) vs literal list (size>0,
-    // pointer-to-PyListObject*): normalise both sides and use list_eq.
-    // Restricted to asymmetric size to leave symmetric size==0 payloads
-    // (e.g. nested dict pointers) on the byte-compare path.
-    else if ((lhs_value->size == 0) != (rhs_value->size == 0))
+    // A list value is a pointer to its list, which differs between equal lists.
+    else if (
+      lhs_value->type_id == list_type_id && rhs_value->type_id == list_type_id)
     {
-      const PyListObject *lhs_list =
-        (lhs_value->size == 0) ? (const PyListObject *)lhs_value->value
-                               : *(const PyListObject **)lhs_value->value;
-      const PyListObject *rhs_list =
-        (rhs_value->size == 0) ? (const PyListObject *)rhs_value->value
-                               : *(const PyListObject **)rhs_value->value;
-      if (!__ESBMC_list_eq(lhs_list, rhs_list, 0, 0, 0, 0))
+      if (!__ESBMC_list_eq(
+            *(const PyListObject **)lhs_value->value,
+            *(const PyListObject **)rhs_value->value,
+            list_type_id,
+            0,
+            float_type_id,
+            0))
         return false;
     }
     else if (
@@ -2374,6 +2373,25 @@ bool __ESBMC_list_is_tuple(const PyListObject *l)
 {
 __ESBMC_HIDE:;
   return l != NULL && l->is_tuple;
+}
+
+void __ESBMC_list_mark_set(PyListObject *l)
+{
+__ESBMC_HIDE:;
+  l->type = &__ESBMC_set_type;
+}
+
+/* l is a copy of `from`, so it is a set if that one is. */
+void __ESBMC_list_mark_like(PyListObject *l, const PyListObject *from)
+{
+__ESBMC_HIDE:;
+  l->type = from->type;
+}
+
+bool __ESBMC_list_is_set(const PyListObject *l)
+{
+__ESBMC_HIDE:;
+  return l != NULL && l->type == &__ESBMC_set_type;
 }
 
 // Store `o` into an existing slot, with __ESBMC_list_push_shallow's sharing
@@ -2576,7 +2594,9 @@ bool __ESBMC_set_add(
   if (__ESBMC_list_contains(s, item, item_type_id, item_size))
     return false;
 
-  return __ESBMC_list_push(s, item, item_type_id, item_size, 0, 0);
+  // A float gets its own __ESBMC_float_buf entry, which a read goes through.
+  return __ESBMC_list_push(
+    s, item, item_type_id, item_size, __ESBMC_float_type_id, 0);
 }
 
 /* set.discard(elem) — like list.remove but silent when the element is

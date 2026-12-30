@@ -588,6 +588,23 @@ typet python_dict_handler::nested_literal_value_type(
   return result;
 }
 
+/// The list type if every value the program stores into a dict called @p name,
+/// by setdefault() or update() too, is a list literal, else empty.
+static typet only_lists_type(
+  const nlohmann::json &ast,
+  const std::string &name,
+  type_handler &handler)
+{
+  std::vector<nlohmann::json> values;
+  json_utils::collect_dict_values(ast, name, values);
+  const auto is_list = [](const nlohmann::json &value) {
+    return value.value("_type", "") == "List";
+  };
+  return !values.empty() && std::all_of(values.begin(), values.end(), is_list)
+           ? handler.get_list_type()
+           : static_cast<typet>(empty_typet());
+}
+
 typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
 {
   const symbolt *sym = dict_expr.is_symbol()
@@ -1017,6 +1034,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
           visit_body(func_node["body"]);
           if (have_candidate)
             return candidate;
+          return only_lists_type(
+            converter_.get_ast_json(), var_name, type_handler_);
         }
       }
     }
