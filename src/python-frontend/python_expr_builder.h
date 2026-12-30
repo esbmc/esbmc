@@ -56,6 +56,9 @@ void set_symbol_type_if_carried(symbolt &sym, const typet &t);
 // Symbol reference `sym`.
 exprt build_symbol(const symbolt &sym);
 
+// Typecast `from` to type `t`, in IREP2.
+expr2tc build_typecast2(const exprt &from, const type2tc &t);
+
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
 
