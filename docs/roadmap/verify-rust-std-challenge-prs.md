@@ -5005,3 +5005,7 @@ these crates are evidence about the frontend, not a submission.
 
 Next: `Box`, `Rc` and `Arc` of `MaybeUninit` (Ch29, Ch26, Ch27, 16 crates), or `assume_init_ref` and `assume_init_mut` of slices
 (esbmc#14129), which all 12 functions of the open Ch28 need but no crate measures yet.
+
+### Challenges 26, 27 and 29: `assume_init` of `Box`, `Rc` and `Arc` (PR vrs/box-rc-assume-init)
+
+Status: in progress (this PR). First by the ranking of the entry above: the crates of `new_uninit`, `new_zeroed` and their slice forms.
