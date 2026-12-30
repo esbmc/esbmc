@@ -5786,7 +5786,7 @@ python_converter::runtime_numpy_view_statics(
       symbol.lvalue = true;
       symbol.file_local = true;
       symbol.static_lifetime = true;
-      symbol.set_value(migrate_expr(gen_zero(ll_type)));
+      symbol.set_value(gen_zero(get_int64_type()));
       symbol_table_.add(symbol);
       ids->push_back(id);
     }
@@ -7257,7 +7257,8 @@ static void collect_nested_local_decls(
   exprt &code,
   bool nested,
   std::vector<codet> &hoisted,
-  std::set<irep_idt> &seen)
+  std::set<irep_idt> &seen,
+  const std::unordered_set<std::string> &kept)
 {
   for (exprt &op : code.operands())
   {
@@ -7268,18 +7269,19 @@ static void collect_nested_local_decls(
     // which exception lowering reads, so only the try body is entered.
     if (stmt.get_statement() == "cpp-catch")
     {
-      collect_nested_local_decls(stmt.op0(), true, hoisted, seen);
+      collect_nested_local_decls(stmt.op0(), true, hoisted, seen, kept);
       continue;
     }
     if (stmt.get_statement() != "decl")
     {
-      collect_nested_local_decls(stmt, true, hoisted, seen);
+      collect_nested_local_decls(stmt, true, hoisted, seen, kept);
       continue;
     }
     const exprt &var = stmt.op0();
     if (
       !nested || !var.is_symbol() ||
-      id2string(var.identifier()).find('$') != std::string::npos)
+      (id2string(var.identifier()).find('$') != std::string::npos &&
+       !kept.count(id2string(var.identifier()))))
       continue;
     if (seen.insert(var.identifier()).second)
     {
@@ -7298,7 +7300,7 @@ static void collect_nested_local_decls(
   }
 }
 
-exprt python_converter::hoist_local_declarations(exprt body)
+exprt python_converter::hoist_local_declarations(exprt body) const
 {
   if (body.id() != "code" || to_code(body).get_statement() != "block")
     return body;
@@ -7309,7 +7311,7 @@ exprt python_converter::hoist_local_declarations(exprt body)
       op.id() == "code" && to_code(op).get_statement() == "decl" &&
       op.op0().is_symbol())
       seen.insert(op.op0().identifier());
-  collect_nested_local_decls(body, false, hoisted, seen);
+  collect_nested_local_decls(body, false, hoisted, seen, spine_slots_);
   exprt::operandst &ops = body.operands();
   ops.insert(ops.begin(), hoisted.begin(), hoisted.end());
   return body;
