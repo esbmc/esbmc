@@ -3981,9 +3981,9 @@ static std::optional<expr2tc> fold_constant_bool_source(
   const expr2tc &simp,
   const expr2tc &rounding_mode)
 {
-  // bool to int
+  // bool to int. A signed 1-bit type holds true as -1.
   if (is_bv_type(type))
-    return constant_int2tc(type, BigInt(to_constant_bool2t(simp).value));
+    return from_integer(BigInt(to_constant_bool2t(simp).value), type);
 
   if (is_fixedbv_type(type))
   {
