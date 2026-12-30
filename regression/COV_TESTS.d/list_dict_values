@@ -1,0 +1,7 @@
+regression/python/list_dict_values
+regression/python/list_dict_values_fail
+regression/python/list_dict_values_float_fail
+regression/python/list_dict_values_max_fail
+regression/python/list_dict_values_name_fail
+regression/python/list_dict_values_two_lists
+regression/python/list_dict_values_two_lists_fail

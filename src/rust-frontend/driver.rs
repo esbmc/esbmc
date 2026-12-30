@@ -3811,6 +3811,17 @@ fn wrapped<'tcx>(
     }
     (depth > 0).then_some(depth)
 }
+// `&[T]` to `&[MaybeUninit<T>]`, as core's `write_copy_of_slice` reads its source.
+fn slice_to_uninit<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let (ty::Ref(_, from, ty::Mutability::Not), ty::Ref(_, to, ty::Mutability::Not)) =
+        (from.kind(), to.kind())
+    else {
+        return false;
+    };
+    matches!((from.kind(), to.kind()), (ty::Slice(from), ty::Slice(to))
+        if maybe_uninit(tcx, *to)
+            && matches!(to.kind(), ty::Adt(_, args) if args.type_at(0) == *from))
+}
 // `*mut [MaybeUninit<T>]` to `NonNull<[T]>`, or between `[u8]` and `str`:
 // `Box::from_raw` inlined after the cast that retypes the slice.
 fn slice_to_non_null<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
@@ -3974,23 +3985,14 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
-// `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// or `memmove`, so it is modelled without a loop. The copies that move elements in
+// `copy_from_slice`, `ptr::swap`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
+// `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
-    let copy_from_slice =
-        || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl";
-    let integer = |t: &Ty<'tcx>| {
-        matches!(t.kind(), ty::RawPtr(p, _) if match p.kind() {
-            ty::Adt(_, args) if maybe_uninit(tcx, *p) => {
-                copy_from_slice() && args.type_at(0).is_integral()
-            }
-            _ => p.is_integral(),
-        })
-    };
+    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let in_vec_deque = || {
         tcx.def_path(owner).data.iter().any(|d| {
             d.data
@@ -4006,7 +4008,8 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::swap_remove"
             | "std::vec::Vec::<T, A>::split_off"
             | "std::slice::<impl [T]>::repeat"
-    ) || core_sort_item(tcx, owner)
+    ) || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl"
+        || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
     {
@@ -7402,6 +7405,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
+            // The pointer inside is cast, the length kept.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if slice_to_uninit(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
             // `Context::from_waker` keeps a `&Waker` as a `&LocalWaker` as well: a
             // struct of the same fields, which only unstable methods read.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -9341,7 +9351,7 @@ fn lower<'tcx>(
                     }
                 }
                 // `unsafe` in the crate may call only what is lowered with its
-                // safety condition checked: `NonZero::new_unchecked`,
+                // safety condition checked: `NonZero::new_unchecked`, `from_mut_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
                 // `unchecked_mul`, `unchecked_neg`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
@@ -9369,6 +9379,7 @@ fn lower<'tcx>(
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
+                            | "from_mut_unchecked"
                             | "assert_unchecked"
                             | "unchecked_add"
                             | "unchecked_sub"
@@ -9814,26 +9825,28 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     ("core", "core::panicking::assert_failed", [kind, _, _, arguments], None) => {
-                        let (operator, text) = match (&kind.node, &arguments.node) {
-                            (Operand::Move(p), Operand::Move(q))
-                                if p.projection.is_empty() && q.projection.is_empty() =>
-                            {
-                                let operator = match metadata[p.local.as_usize()].as_deref() {
-                                    Some("Eq") => "==",
-                                    Some("Ne") => "!=",
-                                    _ => return ctx.fail(term.source_info.span, "panic message"),
-                                };
-                                (operator, metadata[q.local.as_usize()].clone())
-                            }
-                            // core's optimised MIR keeps `AssertKind::Eq` and
-                            // `None` as constants.
-                            (Operand::Constant(k), Operand::Constant(a)) => {
-                                match (ctx.assert_kind(k), ctx.none_constant(a)) {
-                                    (Some(operator), true) => (operator, None),
-                                    _ => return ctx.fail(term.source_info.span, "panic message"),
+                        // core's optimised MIR keeps `AssertKind::Eq` and `None`
+                        // as constants.
+                        let operator = match &kind.node {
+                            Operand::Move(p) if p.projection.is_empty() => {
+                                match metadata[p.local.as_usize()].as_deref() {
+                                    Some("Eq") => Some("=="),
+                                    Some("Ne") => Some("!="),
+                                    _ => None,
                                 }
                             }
-                            _ => return ctx.fail(term.source_info.span, "panic message"),
+                            Operand::Constant(k) => ctx.assert_kind(k),
+                            _ => None,
+                        };
+                        let text = match &arguments.node {
+                            Operand::Move(p) if p.projection.is_empty() => {
+                                Some(metadata[p.local.as_usize()].clone())
+                            }
+                            Operand::Constant(a) if ctx.none_constant(a) => Some(None),
+                            _ => None,
+                        };
+                        let (Some(operator), Some(text)) = (operator, text) else {
+                            return ctx.fail(term.source_info.span, "panic message");
                         };
                         t.op = Op::Panic;
                         message = format!("assertion `left {operator} right` failed");
@@ -11363,7 +11376,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_from_mut,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
