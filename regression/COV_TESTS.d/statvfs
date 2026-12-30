@@ -1,0 +1,2 @@
+regression/esbmc-unix/statvfs_result
+regression/esbmc-unix/statvfs_result_fail
