@@ -5100,3 +5100,8 @@ No challenge is solved. A submission needs contracts in `alloc`, run by the ESBM
 
 Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
 keeps the Dragon functions of Ch28 from a verdict.
+
+### Challenges 26 and 27: `Rc<[T]>` and `Arc<[T]>` from slices (PR vrs/rc-arc-from-slice)
+
+Status: in progress (this PR). First by the ranking of the entry above: the cast to an `RcInner<[T]>` or `ArcInner<[T]>` stops
+`Rc::from` and `Arc::from` of a slice, a `Vec` and a `&str`, and `new_uninit_slice`.
