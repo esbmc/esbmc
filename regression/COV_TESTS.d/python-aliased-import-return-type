@@ -1,3 +1,4 @@
 regression/python/import_alias_dict_return
 regression/python/import_alias_dict_shadowed
 regression/python/import_alias_dict_return_fail
+regression/python/import_alias_dict_shadowed_fail
