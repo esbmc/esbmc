@@ -392,7 +392,9 @@ public:
   static std::vector<wrapped_interval>
   intersection(const wrapped_interval &s, const wrapped_interval &t)
   {
-    assert(s.t == t.t);
+    // C compares a T * with a void * (C17 6.5.9p2); both are addresses.
+    assert(s.t->type_id == t.t->type_id);
+    assert(s.t->get_width() == t.t->get_width());
 
     std::vector<wrapped_interval> result;
 
