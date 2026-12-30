@@ -2359,10 +2359,14 @@ fn model_instance<'tcx>(
 }
 // An intrinsic whose fallback body in core is plain Rust over the integer
 // types, which a backend may replace: `carrying_mul_add` (the body behind
-// `widening_mul` and `carrying_mul`).
+// `widening_mul` and `carrying_mul`) and `disjoint_bitor` (behind
+// `carrying_add` and `borrowing_sub`).
 fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
-        && tcx.item_name(def).as_str() == "carrying_mul_add"
+        && matches!(
+            tcx.item_name(def).as_str(),
+            "carrying_mul_add" | "disjoint_bitor"
+        )
         && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
 }
 // `core::hint::select_unpredictable`, whose body drops the unselected value
@@ -5357,16 +5361,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can write one through a pointer. A type that is not laid out
-    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
+    // `unsafe` code can write one through a pointer to the value or, whatever
+    // the layout of the value's type, to a field of it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        let t = p.ty(self.body, self.tcx).ty;
-        let checked = if p.is_indirect() {
-            rust_layout(self.tcx, t, 0)
-        } else {
-            self.borrowed[p.local.as_usize()]
-        };
-        if checked {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+            let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -9922,7 +9921,7 @@ fn lower<'tcx>(
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
                         let read = destination.ty(&body.local_decls, tcx).ty;
-                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                        if rest.is_empty() {
                             ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
@@ -10337,6 +10336,15 @@ fn lower<'tcx>(
                                     .ty(&body.local_decls, tcx)
                                     .builtin_deref(true)
                                     .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                                // A typed copy, unlike that of `ptr::swap`: both values
+                                // must be valid.
+                                for pointer in [x, y] {
+                                    let (local, mut projection) =
+                                        ctx.operand_place(&pointer.node)?;
+                                    projection.push(Projection::Deref);
+                                    let value = ctx.slot(local, projection);
+                                    ctx.push_validity(value, pointee, false)?;
+                                }
                                 let scratch = ctx
                                     .temp(pointee, 0)
                                     .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;

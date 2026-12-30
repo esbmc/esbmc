@@ -555,6 +555,74 @@ bool python_converter::refuse_skipped_hash(
   return refuse_skipped_dunder(t, {"__hash__", "__eq__"}, operation, loc);
 }
 
+// The unhashable built-in type @p node is sure to have, or "". A frozenset and
+// some tuples are converted to the type a list is, so the source decides. A
+// name tells by its annotation, given or inferred, if it is bound only once.
+static std::string unhashable_type(
+  const nlohmann::json &node,
+  const std::string &function,
+  const nlohmann::json &ast)
+{
+  static const std::map<std::string, std::string> types = {
+    {"List", "list"},
+    {"ListComp", "list"},
+    {"list", "list"},
+    {"Set", "set"},
+    {"SetComp", "set"},
+    {"set", "set"},
+    {"Dict", "dict"},
+    {"DictComp", "dict"},
+    {"dict", "dict"}};
+  const auto type_of = [](const std::string &name) {
+    const auto it = types.find(name);
+    return it == types.end() ? std::string() : it->second;
+  };
+
+  const std::string kind = node.value("_type", "");
+  if (kind == "Tuple")
+  {
+    for (const auto &element : node["elts"])
+      if (
+        std::string type = unhashable_type(element, function, ast);
+        !type.empty())
+        return type;
+    return {};
+  }
+  if (kind != "Name")
+    return type_of(kind);
+
+  const std::string name = node.value("id", "");
+  if (json_utils::count_name_bindings(ast, name) != 1)
+    return {};
+  const nlohmann::json decl = json_utils::find_var_decl(name, function, ast);
+  if (!decl.is_object() || !decl.contains("annotation"))
+    return {};
+  // The annotation inferred for a frozenset may be that of a set.
+  const nlohmann::json value = decl.value("value", nlohmann::json());
+  if (value.is_object() && value.value("_type", "") == "Call")
+    return {};
+  const nlohmann::json &annotation = decl["annotation"];
+  const bool subscripted =
+    annotation.is_object() && annotation.value("_type", "") == "Subscript";
+  const nlohmann::json &base = subscripted ? annotation["value"] : annotation;
+  return base.is_object() && !json_utils::is_class(base.value("id", ""), ast)
+           ? type_of(base.value("id", ""))
+           : std::string();
+}
+
+void python_converter::raise_if_unhashable(const nlohmann::json &key)
+{
+  const std::string type = unhashable_type(key, current_func_name_, *ast_json);
+  if (type.empty())
+    return;
+  codet raise("expression");
+  raise.copy_to_operands(
+    get_exception_handler().gen_exception_raise(
+      "TypeError", "unhashable type: '" + type + "'"));
+  raise.location() = get_location_from_decl(key);
+  add_instruction(raise);
+}
+
 bool python_converter::refuse_skipped_element_dunder(
   const std::string &container_id,
   const std::vector<std::string> &dunders,
