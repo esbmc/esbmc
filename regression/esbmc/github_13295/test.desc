@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --unlimited-k-steps --goto-unwind --unlimited-goto-unwind --summarize-array-loops --no-bounds-check --no-pointer-check
+^VERIFICATION SUCCESSFUL$
