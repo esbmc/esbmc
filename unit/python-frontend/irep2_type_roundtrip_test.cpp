@@ -143,6 +143,78 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "python_int_type2 is the IREP2 form of the Python int type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const bool int_encoding = GENERATE(false, true);
+  CAPTURE(int_encoding);
+  config.options.set_option("int-encoding", int_encoding);
+  const typet expected =
+    int_encoding ? typet(signedbv_typet(512)) : long_long_int_type();
+
+  CHECK(type_handler::python_int_type2() == migrate_type(expected));
+  CHECK(full_eq(type_handler::python_int_typet(), expected));
+
+  config.options.set_option("int-encoding", false);
+}
+
+TEST_CASE(
+  "get_list_type2 is the IREP2 form of the pointer to the list model",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const irep_idt list_model = "tag-struct __ESBMC_PyListObj";
+  contextt context;
+  symbolt model;
+  model.id = list_model;
+  model.name = list_model;
+  model.is_type = true;
+  REQUIRE_FALSE(context.add(model));
+
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"filename", "test.py"}, {"body", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const type_handler &th = converter.get_type_handler();
+  const typet expected = pointer_typet(symbol_typet(list_model));
+
+  CHECK(th.get_list_type2() == migrate_type(expected));
+  CHECK(full_eq(th.get_list_type(), expected));
+}
+
+TEST_CASE(
+  "get_complex_struct_type2 is the IREP2 form of the complex struct",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet &legacy = get_complex_struct_type();
+
+  CHECK(get_complex_struct_type2() == migrate_type(legacy));
+  // Type equality ignores some fields; the lowered struct shows them.
+  CHECK(full_eq(
+    migrate_type_back(get_complex_struct_type2()),
+    migrate_type_back(migrate_type(legacy))));
+}
+
+TEST_CASE(
+  "None and Any are pointers to bool and to the empty type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  CHECK(pointer_type2tc(get_bool_type()) == migrate_type(none_type()));
+  CHECK(pointer_type2tc(get_empty_type()) == migrate_type(any_type()));
+}
+
+TEST_CASE(
   "complex struct components survive the boundary (Q-P5)",
   "[python-frontend][irep2][migrate]")
 {
@@ -313,7 +385,7 @@ TEST_CASE(
   REQUIRE(th.get_typet(std::string("NoneType")) == pointer_type());
   REQUIRE(th.get_typet(std::string("Optional")) == pointer_type());
 
-  // The list/annotation pointer sites (get_list_type) build pointer_type2tc and
+  // The annotation pointer sites build pointer_type2tc and
   // lower at the seam, but require a populated symbol table to reach directly;
   // the full regression suite exercises them. Here we pin the *pattern* those
   // sites use is byte-identical to the pointer_typet constructor it replaced:
@@ -427,8 +499,9 @@ TEST_CASE(
 
   REQUIRE(type_utils::is_string_type(migrate_type(char_array)));
   REQUIRE(type_utils::is_string_type(migrate_type(pointer_typet(char_array))));
-  REQUIRE_FALSE(type_utils::is_string_type(
-    migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
+  REQUIRE_FALSE(
+    type_utils::is_string_type(
+      migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
   REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
 }
 
@@ -1357,4 +1430,75 @@ TEST_CASE(
     INFO(t.pretty());
     REQUIRE(struct_name_of(t).empty());
   }
+}
+
+TEST_CASE(
+  "function_type2 gives the type of a migrated code_typet",
+  "[python-frontend][irep2][function-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto same = [](const type2tc &built, const code_typet &legacy) {
+    const type2tc migrated = migrate_type(legacy);
+    REQUIRE(built == migrated);
+    REQUIRE(full_eq(migrate_type_back(built), migrate_type_back(migrated)));
+  };
+
+  code_typet no_arguments;
+  no_arguments.return_type() = empty_typet();
+  same(function_type2(get_empty_type()), no_arguments);
+
+  code_typet scalars;
+  scalars.return_type() = gen_pointer_type(char_type());
+  for (const typet &t : std::vector<typet>{
+         gen_pointer_type(char_type()),
+         int_type(),
+         long_long_int_type(),
+         signedbv_typet(64),
+         size_type()})
+    scalars.arguments().push_back(code_typet::argumentt(t));
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  same(
+    function_type2(
+      char_ptr,
+      {char_ptr,
+       int_type2(),
+       long_long_int_type2(),
+       get_int64_type(),
+       size_type2()}),
+    scalars);
+
+  code_typet returns_bool;
+  returns_bool.return_type() = bool_type();
+  same(function_type2(get_bool_type()), returns_bool);
+}
+
+TEST_CASE(
+  "untyped_str_type2 gives the type of a str of unknown length",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+
+  const type2tc migrated =
+    migrate_type(converter.get_type_handler().get_typet("str", 0));
+  REQUIRE(untyped_str_type2() == migrated);
+  REQUIRE(full_eq(
+    migrate_type_back(untyped_str_type2()), migrate_type_back(migrated)));
+}
+
+TEST_CASE(
+  "the subtype of a char migrates to the empty type",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  REQUIRE(migrate_type(char_type().subtype()) == get_empty_type());
 }

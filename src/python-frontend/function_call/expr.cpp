@@ -3476,7 +3476,15 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
       .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
   const typet tuple_type = converter_.ns.follow(elem_type);
-  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+  int inner_flag = 0;
+  size_t float_type_id = 0;
+  const bool lists = list_arg.is_symbol() &&
+                     converter_.get_element_type_registry().nested_type_flags(
+                       list_arg.identifier().as_string(),
+                       converter_.get_type_handler(),
+                       inner_flag,
+                       float_type_id);
+  if (ordering_refused || (!lists && !tuple_handler::is_tuple_type(tuple_type)))
     return std::nullopt;
 
   exprt reverse = false_exprt();
@@ -3490,7 +3498,11 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
-  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  if (lists)
+    converter_.add_instruction(
+      list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
+  else
+    converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
   return copy;
 }
 
@@ -3546,14 +3558,32 @@ exprt function_call_expr::handle_list_sort() const
 
   int type_flag = 0;
   size_t float_type_id = 0;
-  converter_.get_element_type_registry().type_flags(
-    list_id, converter_.get_type_handler(), type_flag, float_type_id);
-  // Element reads are typed by position, and the positions of the int and
-  // float elements after the sort depend on their values.
-  if (type_flag == 3)
-    throw std::runtime_error(
-      "Unsupported: sort() over a list mixing int and float");
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  if (
+    registry.nested_type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id))
+    type_flag += 4;
+  else
+  {
+    registry.type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id);
+    // Element reads are typed by position, and the positions of the int and
+    // float elements after the sort depend on their values.
+    if (type_flag == 3)
+      throw std::runtime_error(
+        "Unsupported: sort() over a list mixing int and float");
+  }
+  return list_sort_code(
+    build_symbol(*list_symbol), type_flag, float_type_id, reverse);
+}
 
+codet function_call_expr::list_sort_code(
+  const exprt &list,
+  int type_flag,
+  size_t float_type_id,
+  const exprt &reverse) const
+{
   // ── Locate the C model function ────────────────────────────────────────────
   const symbolt *sort_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort");
@@ -3564,7 +3594,7 @@ exprt function_call_expr::handle_list_sort() const
   // ── Emit the call: __ESBMC_list_sort(list, type_flag, float_type_id) ──────
   code_function_callt sort_call;
   sort_call.function() = build_symbol(*sort_func);
-  sort_call.arguments().push_back(build_symbol(*list_symbol));
+  sort_call.arguments().push_back(list);
   sort_call.arguments().push_back(from_integer(type_flag, int_type()));
   sort_call.arguments().push_back(
     from_integer(float_type_id, unsignedbv_typet(config.ansi_c.address_width)));
@@ -3584,7 +3614,7 @@ exprt function_call_expr::handle_list_sort() const
 
   code_function_callt reverse_call;
   reverse_call.function() = build_symbol(*reverse_func);
-  reverse_call.arguments().push_back(build_symbol(*list_symbol));
+  reverse_call.arguments().push_back(list);
   reverse_call.type() = empty_typet();
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
@@ -5513,8 +5543,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
   if (!is_floatbv_type(fp_operand))
-    fp_operand = typecast2tc(
-      migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
+    fp_operand = typecast2tc(double_type2(), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
     "ValueError", "math domain error");
   const locationt loc = converter_.get_location_from_decl(call_);
@@ -5726,8 +5755,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
       if (!is_floatbv_type(double_operand))
-        double_operand = typecast2tc(
-          migrate_type(type_handler_.get_typet("float", 0)), double_operand);
+        double_operand = typecast2tc(double_type2(), double_operand);
 
       domain_check = migrate_expr_back(
         lessthan2tc(double_operand, gen_zero(double_operand->type)));
@@ -5773,8 +5801,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
-    const type2tc float_type2 =
-      migrate_type(type_handler_.get_typet("float", 0));
+    const type2tc float_type2 = double_type2();
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
     if (!is_floatbv_type(double_operand))
@@ -7628,8 +7655,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
   if (!tuple_members_are_numeric(members, converter_.ns, any_float))
     return std::nullopt;
 
-  const type2tc sum_type =
-    migrate_type(any_float ? double_type() : long_long_int_type());
+  const type2tc sum_type = any_float ? double_type2() : long_long_int_type2();
 
   expr2tc acc;
   if (n_args == 2)
@@ -8533,7 +8559,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             locationt location = converter_.get_location_from_decl(call_);
             flag_unresolved_method_call(method_name, location);
             exprt zero_fallback =
-              migrate_expr_back(gen_zero(migrate_type(any_type())));
+              migrate_expr_back(gen_zero(pointer_type2tc(get_empty_type())));
             zero_fallback.set(PYTHON_UNRESOLVED_CALL_ATTR, true);
             zero_fallback.location() = location;
             zero_fallback.location().user_provided(true);

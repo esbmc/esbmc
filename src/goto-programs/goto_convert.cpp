@@ -5,6 +5,7 @@
 #include <goto-programs/exception_globals.h>
 #include <goto-programs/rw_set.h>
 #include <goto-programs/goto_convert_class.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
 #include <util/config/config.h>
@@ -416,11 +417,17 @@ value_sources(const exprt &value, const goto_programt &sideeffects)
   return sources;
 }
 
-/// The object a constructor call builds: the symbol its `this` argument points
-/// to. Empty for any other call.
+/// The object a call creates: the temporary that takes the result, or the
+/// symbol the `this` argument of a constructor points to. Empty if none.
 static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
 {
   const code_function_call2t &call = to_code_function_call2t(code);
+  if (!is_nil_expr(call.ret) && is_symbol2t(call.ret))
+  {
+    const symbolt *result = ns.lookup(to_symbol2t(call.ret).thename);
+    if (result && has_prefix(result->name, "return_value$"))
+      return result->id;
+  }
   if (
     !is_symbol2t(call.function) || call.operands.empty() ||
     is_nil_expr(call.operands[0]) || !is_address_of2t(call.operands[0]))
@@ -468,8 +475,8 @@ void goto_convertt::transfer_arguments(const expr2tc &code)
 /// Attach to \p call the cleanup an exception leaving it runs: the automatic
 /// objects constructed since the nearest enclosing try, newest first
 /// ([except.ctor]/1), as convert_throw unwinds for a throw in this function.
-/// remove_exceptions emits it on the call's exceptional edge. The object a
-/// constructor call builds is left out: it was never constructed.
+/// remove_exceptions emits it on the call's exceptional edge. The object the
+/// call creates is left out: it was never constructed.
 void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
 {
   transfer_arguments(call.code);
@@ -533,31 +540,35 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
   // The thrown object itself must NOT be unwound: its lifetime is owned by the
   // exception machinery and it has to survive the throw. It is the
   // most-recently constructed full-expression temporary, so its destructor
-  // entries sit on top of the stack (above the enclosing try's locals). Detach
-  // them, run the (non-destructive) unwind of the try-block locals, then
-  // restore them so the normal fall-through cleanup after the throw is
-  // unchanged.
+  // entries sit above the enclosing try's locals. Detach them, run the
+  // (non-destructive) unwind of the try-block locals, then restore them so the
+  // normal fall-through cleanup after the throw is unchanged.
   destructor_stackt &stack = targets.destructor_stack;
   const irep_idt thrown_id =
     expr.operands().empty() || expr.op0().id() != "symbol"
       ? irep_idt()
       : expr.op0().identifier();
 
-  // One object contributes up to two adjacent top entries (a `dead` and a
-  // destructor call), both naming the thrown symbol; the loop drains them all.
-  destructor_stackt detached;
-  while (!thrown_id.empty() && stack.size() > targets.throw_stack_size &&
-         destructor_entry_symbol(stack.back()) == thrown_id)
-  {
-    detached.push_back(stack.back());
-    stack.pop_back();
-  }
+  // The entries of the temporaries in its initializer can sit between its own.
+  const destructor_stackt old_stack = stack;
+  if (
+    !thrown_id.empty() && stack.size() > targets.throw_stack_size &&
+    destructor_entry_symbol(stack.back()) == thrown_id)
+    stack.erase(
+      std::remove_if(
+        stack.begin() + targets.throw_stack_size,
+        stack.end(),
+        [&](const codet &entry) {
+          return destructor_entry_symbol(entry) == thrown_id;
+        }),
+      stack.end());
+  const bool owns_operand = stack.size() != old_stack.size();
 
   // The exception object is initialised from the operand before any local is
   // destroyed ([except.throw]p3), so `throw t.v` must not read t after ~T,
   // nor a Python `raise e` read `*e` after `DEAD e` (#9185).
   if (
-    detached.empty() && !expr.operands().empty() &&
+    !owns_operand && !expr.operands().empty() &&
     (std::any_of(
        stack.begin() + targets.throw_stack_size,
        stack.end(),
@@ -584,8 +595,7 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
       instruction.location.set("#during_unwind", true);
   dest.destructive_append(unwind);
 
-  for (auto it = detached.rbegin(); it != detached.rend(); ++it)
-    stack.push_back(*it);
+  stack = old_stack;
 
   // add the THROW instruction to 'dest'
   goto_programt::targett throw_instruction = dest.add_instruction();
@@ -594,7 +604,7 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
   throw_instruction->location = expr.location();
   // Only a detached operand ends its life at the throw, so the exception
   // object, a bitwise copy of it, is the one to destroy after the handler.
-  throw_instruction->location.set("#owns_operand", !detached.empty());
+  throw_instruction->location.set("#owns_operand", owns_operand);
   migrate_expr(expr, throw_instruction->code);
 }
 
@@ -722,6 +732,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // this saves the size of the destructor stack
   destructor_stackt old_stack = targets.destructor_stack;
+  const size_t before = dest.instructions.size();
 
   // Convert each expression
   for (auto const &it : code.operands())
@@ -749,6 +760,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // remove those destructors
   targets.destructor_stack = old_stack;
+  mark_longjmp_block(context, dest, before, ++block_count);
 }
 
 void goto_convertt::convert_controlled(const codet &code, goto_programt &dest)
@@ -2477,11 +2489,11 @@ void goto_convertt::remove_return_value_sideeffects(
   exprt &value,
   goto_programt &dest)
 {
-  // A temporary under `?:`, `&&` or `||` exists on one path only, so every
-  // entry is dropped; a conditional inside a temporary's initializer escapes
-  // has_conditional_sideeffect, so a class-type value that branches drops them
-  // too. Otherwise a class-type value drops the entries of its sources, the
-  // temporaries it is copied bitwise from (`return A(n);`, `return H{q};`).
+  // A class-type value drops the entries of its sources, the temporaries it is
+  // copied bitwise from (`return A(n);`, `return H{q};`), and every entry if it
+  // branches: value_sources misses the source of an elidable copy in an arm of
+  // `?:`. A conditional inside a temporary's initializer escapes
+  // has_conditional_sideeffect, so look for branches too.
   const typet &type = ns.follow(value.type());
   const bool is_class = type.id() == "struct" || type.id() == "union";
   const bool conditional = has_conditional_sideeffect(value);
@@ -2493,7 +2505,7 @@ void goto_convertt::remove_return_value_sideeffects(
     sideeffects.instructions.begin(),
     sideeffects.instructions.end(),
     [](const goto_programt::instructiont &i) { return i.is_goto(); });
-  if (conditional || (is_class && branches))
+  if (is_class && (conditional || branches))
     stack.resize(stack_size);
   else if (is_class)
   {

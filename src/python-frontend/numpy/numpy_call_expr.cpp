@@ -5033,18 +5033,6 @@ static auto create_list(int size, const nlohmann::json &default_value)
   return list;
 }
 
-template <typename T>
-static auto create_list(const std::vector<T> &vector)
-{
-  nlohmann::json list;
-  list["_type"] = "List";
-  for (const auto &v : vector)
-  {
-    list["elts"].push_back({{"_type", "Constant"}, {"value", v}});
-  }
-  return list;
-}
-
 static typet build_ndarray_type(
   const type_handler &type_handler,
   const typet &elem_type,
@@ -11970,39 +11958,6 @@ exprt numpy_call_expr::create_expr_from_call()
     return converter_.get_expr(out);
   };
 
-  auto extract_shape_dims = [](const nlohmann::json &shape_node) {
-    std::vector<std::size_t> dims;
-    if (
-      shape_node.is_object() && shape_node.contains("_type") &&
-      shape_node["_type"] == "Constant" && shape_node.contains("value") &&
-      shape_node["value"].is_number_integer())
-    {
-      dims.push_back(shape_node["value"].get<std::size_t>());
-      return dims;
-    }
-
-    if (
-      shape_node.is_object() && shape_node.contains("_type") &&
-      (shape_node["_type"] == "Tuple" || shape_node["_type"] == "List") &&
-      shape_node.contains("elts") && shape_node["elts"].is_array())
-    {
-      for (const auto &elem : shape_node["elts"])
-      {
-        if (
-          !elem.is_object() || !elem.contains("_type") ||
-          elem["_type"] != "Constant" || !elem.contains("value") ||
-          !elem["value"].is_number_integer())
-        {
-          dims.clear();
-          return dims;
-        }
-        dims.push_back(elem["value"].get<std::size_t>());
-      }
-    }
-
-    return dims;
-  };
-
   const std::string &function = function_id_.get_function();
 
   if (
@@ -12179,129 +12134,6 @@ exprt numpy_call_expr::create_expr_from_call()
     return converter_.get_expr(out);
   }
 
-  if (
-    function == "full" || function == "eye" || function == "identity" ||
-    function == "linspace")
-  {
-    if (function == "full")
-    {
-      if (call_["args"].size() != 2)
-        throw std::runtime_error("TypeError: numpy.full() expects 2 arguments");
-
-      nlohmann::json shape = call_["args"][0];
-      nlohmann::json fill_value = call_["args"][1];
-      resolve_var(shape);
-      resolve_var(fill_value);
-      reject_array_full_fill(fill_value);
-
-      const auto dims = extract_shape_dims(shape);
-      if (dims.empty())
-      {
-        if (
-          shape.is_object() && shape.contains("_type") &&
-          shape["_type"] == "Constant" && shape.contains("value") &&
-          shape["value"].is_number_integer())
-        {
-          return converter_.get_expr(
-            create_list(shape["value"].get<int>(), fill_value));
-        }
-        throw std::runtime_error(
-          "TypeError: numpy.full() shape must be an int or tuple/list of ints");
-      }
-      if (dims.size() == 1)
-        return converter_.get_expr(create_list(dims[0], fill_value));
-      if (dims.size() == 2)
-      {
-        nlohmann::json outer;
-        outer["_type"] = "List";
-        outer["elts"] = nlohmann::json::array();
-        for (std::size_t i = 0; i < dims[0]; ++i)
-          outer["elts"].push_back(create_list(dims[1], fill_value));
-        return converter_.get_expr(outer);
-      }
-      throw std::runtime_error(
-        "TypeError: numpy.full() currently supports up to 2D shapes");
-    }
-
-    if (function == "eye" || function == "identity")
-    {
-      reject_invalid_eye_identity_args(function);
-
-      nlohmann::json n_node = call_["args"][0];
-      resolve_var(n_node);
-      nlohmann::json m_node = eye_column_arg_or_default(function, n_node);
-      resolve_var(m_node);
-
-      numeric_value n_value;
-      if (!try_extract_numeric_constant(n_node, n_value))
-        throw std::runtime_error(
-          "TypeError: numpy.eye()/identity() requires constant integer sizes");
-
-      numeric_value m_value;
-      if (!try_extract_numeric_constant(m_node, m_value))
-        throw std::runtime_error(
-          "TypeError: numpy.eye() requires constant integer sizes");
-
-      std::size_t n = static_cast<std::size_t>(n_value.int_value);
-      std::size_t m = static_cast<std::size_t>(m_value.int_value);
-
-      nlohmann::json out;
-      out["_type"] = "List";
-      out["elts"] = nlohmann::json::array();
-      for (std::size_t i = 0; i < n; ++i)
-      {
-        nlohmann::json row;
-        row["_type"] = "List";
-        row["elts"] = nlohmann::json::array();
-        for (std::size_t j = 0; j < m; ++j)
-          row["elts"].push_back(
-            {{"_type", "Constant"}, {"value", i == j ? 1 : 0}});
-        out["elts"].push_back(row);
-      }
-      const bool old_build_static_lists = converter_.build_static_lists;
-      converter_.build_static_lists = false;
-      exprt expr = converter_.get_expr(out);
-      converter_.build_static_lists = old_build_static_lists;
-      return expr;
-    }
-
-    if (function == "linspace")
-    {
-      if (call_["args"].size() < 2 || call_["args"].size() > 3)
-        throw std::runtime_error(
-          "TypeError: numpy.linspace() expects 2 or 3 arguments");
-
-      std::vector<numeric_value> values;
-      values.reserve(call_["args"].size());
-      for (auto arg : call_["args"])
-      {
-        resolve_var(arg);
-        numeric_value value;
-        if (!try_extract_numeric_constant(arg, value))
-          throw std::runtime_error(
-            "TypeError: numpy.linspace() currently supports constant numeric "
-            "inputs only");
-        values.push_back(value);
-      }
-
-      const double start = to_double(values[0]);
-      const double stop = to_double(values[1]);
-      const std::size_t num =
-        values.size() == 3 ? static_cast<std::size_t>(values[2].int_value) : 50;
-      if (num == 0)
-        return converter_.get_expr(create_list(std::vector<double>{}));
-      if (num == 1)
-        return converter_.get_expr(create_list(std::vector<double>{start}));
-
-      const double step = (stop - start) / static_cast<double>(num - 1);
-      std::vector<double> samples;
-      samples.reserve(num);
-      for (std::size_t i = 0; i < num; ++i)
-        samples.push_back(start + (step * static_cast<double>(i)));
-      return converter_.get_expr(create_list(samples));
-    }
-  }
-
   // Unary operations
   if (call_["args"].size() == 1 || function_id_.get_function() == "norm")
   {
@@ -12373,11 +12205,11 @@ exprt numpy_call_expr::create_expr_from_call()
           // lowers a legacy `minus` (id "-") to sub2t unconditionally (no
           // rounding mode, even for floatbv), so this sub2tc is the exact
           // round-trip of the legacy minus_exprt.
-          expr2tc zero2, imag2;
-          migrate_expr(from_double(0.0, dt), zero2);
+          const type2tc dt2 = double_type2();
+          expr2tc imag2;
           migrate_expr(imag, imag2);
           return make_complex(
-            real, migrate_expr_back(sub2tc(migrate_type(dt), zero2, imag2)));
+            real, migrate_expr_back(sub2tc(dt2, from_double(0.0, dt2), imag2)));
         }
         if (function == "abs")
           return converter_.get_complex_handler().handle_abs(arg_expr);

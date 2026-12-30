@@ -1039,7 +1039,7 @@ void python_converter::track_unbound_global(
     bool_type());
   flag.lvalue = true;
   flag.static_lifetime = true;
-  flag.set_value(migrate_expr(false_exprt()));
+  flag.set_value(gen_false_expr());
   symbol_table_.add(flag);
   unbound_global_flags_.emplace(id, unbound_globalt{flag_id, type, bindings});
 }
@@ -1863,26 +1863,16 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   if (expected_type.is_nil() || expected_type.is_empty())
     expected_type = dict_handler_->nested_literal_value_type(element);
 
-  // A dict read out of a list, as in rows[0]["k"], has no symbol to type its
-  // value by, and the handler's default reads it as a str. Take the type the
-  // list's dicts were built with; a later store may change it, so check it.
+  // A dict read out of a list, as in rows[0]["k"] or by a `for`, has nothing
+  // to type its value by, and the handler's default reads it as a str. Take the
+  // type the list's dicts were built with; a later store may change it, so
+  // check it.
   const nlohmann::json &base = element["value"];
   bool check_type = false;
-  if (
-    expected_type.is_empty() && base.value("_type", "") == "Subscript" &&
-    base["value"].value("_type", "") == "Name")
+  if (expected_type.is_empty())
   {
-    symbol_id list_id = create_symbol_id();
-    list_id.set_object(base["value"]["id"].get<std::string>());
-    if (const symbolt *list = find_symbol(list_id.to_string()))
-      expected_type =
-        dict_handler_->uniform_list_dict_value_type(list->id.as_string());
+    expected_type = list_dict_value_type(base);
     check_type = !expected_type.is_empty();
-    if (!check_type)
-    {
-      expected_type = param_list_dict_value_type(base["value"]["id"]);
-      check_type = !expected_type.is_empty();
-    }
   }
 
   // A dict returned by a user function's call, as in f()[k], has no name to
@@ -1908,6 +1898,49 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   // If empty, the handler will use its default heuristics
   return dict_handler_->handle_dict_subscript(
     array, element["slice"], expected_type, check_type);
+}
+
+/// The value type of the dicts in the list that @p dict was read from, by a
+/// subscript of a name, or by a name if every value assigned to it was read
+/// from such a list. Empty when it is not known. @p followed holds the names
+/// looked at so far.
+typet python_converter::list_dict_value_type(
+  const nlohmann::json &dict,
+  std::set<std::string> followed)
+{
+  const std::string kind = dict.is_object() ? dict.value("_type", "") : "";
+  if (kind == "Name")
+  {
+    const std::string variable = dict["id"].get<std::string>();
+    const nlohmann::json function = json_utils::find_function_by_path(
+      *ast_json, json_utils::split_function_path(current_func_name_));
+    const bool local = function.is_object() &&
+                       json_utils::count_name_bindings(function, variable);
+    std::vector<const nlohmann::json *> values;
+    if (followed.insert(variable).second)
+      json_utils::collect_plain_assigned_values(
+        local ? function["body"] : (*ast_json)["body"], variable, values, true);
+    typet agreed = empty_typet();
+    for (const nlohmann::json *value : values)
+    {
+      const typet type = list_dict_value_type(*value, followed);
+      if (type.is_empty() || (!agreed.is_empty() && type != agreed))
+        return empty_typet();
+      agreed = type;
+    }
+    return agreed;
+  }
+  if (kind != "Subscript" || dict["value"].value("_type", "") != "Name")
+    return empty_typet();
+
+  const std::string name = dict["value"]["id"].get<std::string>();
+  symbol_id list_id = create_symbol_id();
+  list_id.set_object(name);
+  const symbolt *list = find_symbol(list_id.to_string());
+  const typet recorded =
+    list ? dict_handler_->uniform_list_dict_value_type(list->id.as_string())
+         : static_cast<typet>(empty_typet());
+  return recorded.is_empty() ? param_list_dict_value_type(name) : recorded;
 }
 
 /// The int, float or bool value type of the dicts in @p list, a parameter of

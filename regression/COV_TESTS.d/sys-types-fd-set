@@ -1,0 +1,2 @@
+regression/esbmc-unix/sys_types_fd_set
+regression/esbmc-unix/sys_types_fd_set_fail
