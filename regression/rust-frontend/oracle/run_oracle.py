@@ -102,6 +102,9 @@ KANI_PRINT_UNWIND = 20
 KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
             "($v:expr) => { match $v { v => { eprintln!(\"{:#?}\", &&v); v } } }; "
             "($($v:expr),+) => { ($(dbg!($v)),+,) }; } ")
+# std's `Once` retries a weak compare-exchange, which Kani does not let fail.
+ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
+KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
     "arc_weak_count_fail": 3,
@@ -138,6 +141,14 @@ KANI_UNWIND = {
     "write_clone_of_slice_impl_fail": 5,
     "write_clone_of_slice_panic_fail": 5,
     "write_clone_of_slice_len_fail": 5,
+    "once_call_pass": 4,
+    "lazy_lock_static_pass": 4,
+    "lazy_lock_static_fail": 4,
+    "lazy_lock_map_pass": 20,
+    "lazy_lock_map_fail": 20,
+    "once_lock_vec_loop_pass": 5,
+    "once_lock_vec_loop_fail": 5,
+    "lazy_lock_mutex_string_pass": 4,
     "assume_init_slice_symbolic_fail": 5,
     "assume_init_slice_symbolic_pass": 5,
     "assume_init_slice_drop_pass": 4,
@@ -884,6 +895,8 @@ class Fixture:
         text = LOOP_INVARIANT.sub(
             r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else None)
+        if unwind is None and ONCE.search(text):
+            unwind = KANI_ONCE_UNWIND
         attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
