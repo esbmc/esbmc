@@ -5101,7 +5101,35 @@ No challenge is solved. A submission needs contracts in `alloc`, run by the ESBM
 Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
 keeps the Dragon functions of Ch28 from a verdict.
 
-### Challenges 26 and 27: `Rc<[T]>` and `Arc<[T]>` from slices (PR vrs/rc-arc-from-slice)
+### Challenges 26, 27 and 29: `Rc<[T]>`, `Arc<[T]>` and `Box<[T]>` from slices (PR vrs/rc-arc-from-slice)
 
-Status: in progress (this PR). First by the ranking of the entry above: the cast to an `RcInner<[T]>` or `ArcInner<[T]>` stops
-`Rc::from` and `Arc::from` of a slice, a `Vec` and a `&str`, and `new_uninit_slice`.
+Status: done in this PR (`vrs/rc-arc-from-slice`, esbmc#14342). First by the ranking of the entry above: all 15 crates that were left
+and compile stopped at a slice, a string or `Box::from`.
+
+alloc allocates bytes and casts the pointer to an `RcInner<[T]>` or `ArcInner<[T]>`, which keeps the address and the length. That cast, the
+copies of the elements and `Box::clone_from_ref` lower now, and `assume_init` of an `Rc` or `Arc` slice asserts that every element is
+initialised. The slice must be at offset 16, so elements that `repr(align)` aligns to more are rejected.
+
+Measured 2026-12-30 on ESBMC 9.0.2, master `67f8aac21` with and without this PR's driver, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 34 crates, 17 each for Ch26
+and Ch27: a `Box<[T]>`, elements with drop glue, an array, a `str`, `collect`, `make_mut`, `new_uninit_slice` and `new_zeroed_slice`, each with a
+`_fail` twin, and a slice that is partly written. Plain `esbmc main.rs`, 60 s, 7 GB:
+
+| Expected verdict | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch26, 84 crates | 67 (79.8%) | 84 (100%) | 84 (100%) |
+| Ch27, 84 crates | 67 (79.8%) | 84 (100%) | 84 (100%) |
+| Ch29, 79 crates | 61 (77.2%) | 72 (91.1%) | 72 (91.1%) |
+
+None has a wrong verdict or runs out of time. The frontend rejects none, against 45 on master. The other 7 of Ch29 do not compile (entry above).
+
+CBMC (Kani 0.69.0, CBMC 6.11.0, unwind 20) gives the same verdict for 43 of the 45 crates that change. The other 2 are
+`*_new_uninit_slice_partial_fail`, as it does not check initialisation by default; Miri reports the fixtures of that shape. With `-Z uninit-checks`
+Kani fails the `Rc` and `Arc` crates because it does not support an `RcInner<[T]>`.
+
+**What is proved.** For one allocation and every value of the elements that are nondeterministic: the functions of alloc itself keep the
+elements and have no undefined behaviour that ESBMC checks. **Bounded evidence:** the slices have 2 or 3 elements, and the challenges ask for any
+length and a generic `T`. No challenge is solved. A submission needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
+length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
