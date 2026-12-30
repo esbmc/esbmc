@@ -305,15 +305,19 @@ def isqrt(n: int) -> int:
     return x
 
 
-def perm(n: int, k: int = -1) -> int:
+# The default k stands for a call without one or with None. No other negative k
+# is accepted.
+def perm(n: int, k: int = -9223372036854775807) -> int:
     if not isinstance(n, int):
         raise TypeError("n must be an integer")
     if n < 0:
         raise ValueError("n must be >= 0")
+    if k is None or k == -9223372036854775807:
+        return factorial(n)
     if not isinstance(k, int):
         raise TypeError("k must be an integer")
     if k < 0:
-        return factorial(n)
+        raise ValueError("k must be a non-negative integer")
     if k > n:
         return 0
     result: int = 1
@@ -630,36 +634,74 @@ def frexp(x: float) -> tuple[float, int]:
 
 def fsum(values: list[float]) -> float:
     """
-    Return an accurate floating point sum of values
+    Return the exact sum of values, rounded once (Shewchuk's algorithm, as in
+    CPython). Partial sums that CPython drops stay as zeros, so that every
+    index and loop bound depends only on the length of values.
     """
-    total: float = 0.0
-    c: float = 0.0
+    partials: list[float] = []
     infinities: float = 0.0
     specials: float = 0.0
+    x: float = 0.0
+    y: float = 0.0
+    hi: float = 0.0
+    lo: float = 0.0
+    special: bool = False
     i: int = 0
+    j: int = 0
     n: int = len(values)
     while i < n:
-        v: float = values[i]
-        if __ESBMC_isinf(v) or __ESBMC_isnan(v):
-            if __ESBMC_isinf(v):
-                infinities = infinities + v
-            specials = specials + v
-            # CPython drops the partial sums here.
-            total = 0.0
-            c = 0.0
-        else:
-            y: float = v - c
-            t: float = total + y
-            c = (t - total) - y
-            total = t
-            if __ESBMC_isinf(total):
-                raise OverflowError("intermediate overflow in fsum")
+        x = values[i]
+        special = __ESBMC_isinf(x) or __ESBMC_isnan(x)
+        if special:
+            if __ESBMC_isinf(x):
+                infinities = infinities + x
+            specials = specials + x
+            x = 0.0
+        j = 0
+        while j < i:
+            y = 0.0 if special else partials[j]
+            hi = x + y
+            if __ESBMC_fabs(x) < __ESBMC_fabs(y):
+                lo = x - (hi - y)
+            else:
+                lo = y - (hi - x)
+            partials[j] = lo
+            x = hi
+            j = j + 1
+        if __ESBMC_isinf(x):
+            raise OverflowError("intermediate overflow in fsum")
+        partials.append(x)
         i = i + 1
     if __ESBMC_isnan(infinities):
         raise ValueError("-inf + inf in fsum")
     if specials != 0.0:
         return specials
-    return total
+    if n <= 2:
+        # One addition is already rounded correctly; 0.0 turns -0.0 into 0.0.
+        return x + 0.0
+
+    # Add the partial sums from the largest down until a rounding error is left.
+    hi = x
+    lo = 0.0
+    rest: float = 0.0
+    j = n - 1
+    while j > 0:
+        j = j - 1
+        y = partials[j]
+        if lo == 0.0:
+            x = hi
+            hi = x + y
+            lo = y - (hi - x)
+        elif rest == 0.0:
+            rest = y
+
+    # hi rounded a tie to even; a smaller partial sum may break the tie.
+    if (lo < 0.0 and rest < 0.0) or (lo > 0.0 and rest > 0.0):
+        y = lo * 2.0
+        x = hi + y
+        if y == x - hi:
+            hi = x
+    return hi + 0.0
 
 
 def _lanczos_sum(z: float) -> float:

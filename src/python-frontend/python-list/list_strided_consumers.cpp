@@ -284,10 +284,9 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
   if (function == "sum")
     return acc;
 
-  expr2tc total2, count2;
-  migrate_expr(build_typecast(acc, double_type()), total2);
-  migrate_expr(build_typecast(count, double_type()), count2);
-  return migrate_expr_back(div2tc(migrate_type(double_type()), total2, count2));
+  const expr2tc total2 = build_typecast2(acc, double_type2());
+  const expr2tc count2 = build_typecast2(count, double_type2());
+  return migrate_expr_back(div2tc(double_type2(), total2, count2));
 }
 
 std::optional<exprt> python_list::try_build_symbolic_view_list(

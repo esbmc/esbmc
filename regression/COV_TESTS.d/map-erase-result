@@ -1,0 +1,4 @@
+regression/esbmc-cpp/map/map_erase_result
+regression/esbmc-cpp/map/map_erase_result_fail
+regression/esbmc-cpp/multimap/multimap_erase_result
+regression/esbmc-cpp/multimap/multimap_erase_result_fail
