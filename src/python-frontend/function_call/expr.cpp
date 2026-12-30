@@ -10237,6 +10237,9 @@ exprt function_call_expr::finalize_call(
 
       call.arguments().front() = gen_address_of(build_symbol(temp_self));
 
+      converter_.coerce_dict_arguments(
+        call_, to_code_type(func_symbol->get_type()), call.arguments());
+
       // Emit the constructor call directly as a FUNCTION_CALL instruction so
       // ESBMC inlines it (codet("expression") would produce OTHER and be
       // skipped).  Return the initialised temp_self symbol so callers such as
