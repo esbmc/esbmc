@@ -4896,25 +4896,37 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   if (converter_.is_store_target(list_value_) || converter_.in_rhs_type_probe_)
     return inner_ptr;
 
+  return hold_inner_list(
+    inner_ptr,
+    array.is_symbol() ? array.identifier().as_string() : "",
+    elem_id,
+    annotated_inner);
+}
+
+exprt python_list::hold_inner_list(
+  const exprt &inner,
+  const std::string &outer_id,
+  const std::string &elem_id,
+  const typet &annotated)
+{
   const locationt loc = converter_.get_location_from_decl(list_value_);
 
   symbolt &inner_sym = converter_.create_tmp_symbol(
-    list_value_, "$nested_list$", elem_type, exprt());
+    list_value_, "$nested_list$", inner.type(), exprt());
   code_declt inner_decl(build_symbol(inner_sym));
   inner_decl.location() = loc;
   converter_.add_instruction(inner_decl);
 
-  code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
+  code_assignt inner_assign(build_symbol(inner_sym), inner);
   inner_assign.location() = loc;
   converter_.add_instruction(inner_assign);
 
-  if (annotated_inner != typet())
-    elem_types().assign(inner_sym.id.as_string(), annotated_inner);
+  if (annotated != typet())
+    elem_types().assign(inner_sym.id.as_string(), annotated);
   else
     elem_types().assign_from(elem_id, inner_sym.id.as_string());
   // The inner list may be the one recorded for another index.
-  if (
-    array.is_symbol() && elem_types().is_mixed(array.identifier().as_string()))
+  if (elem_types().is_mixed(outer_id))
     elem_types().mark_mixed(inner_sym.id.as_string());
   return build_symbol(inner_sym);
 }
@@ -4963,7 +4975,27 @@ typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
 
 typet python_list::nested_attribute_elem_type(const exprt &array) const
 {
-  const nlohmann::json annotation = attribute_annotation(array);
+  return inner_annotation_elem_type(attribute_annotation(array));
+}
+
+typet python_list::declared_inner_elem_type(const symbolt &list) const
+{
+  // The list of an attribute is a temporary that holds the member.
+  const typet attribute = nested_attribute_elem_type(list.get_value());
+  if (attribute != typet())
+    return attribute;
+  const nlohmann::json decl = json_utils::find_var_decl(
+    list.name.as_string(),
+    converter_.current_function_name(),
+    converter_.ast());
+  return decl.is_object() && decl.contains("annotation")
+           ? inner_annotation_elem_type(decl["annotation"])
+           : typet();
+}
+
+typet python_list::inner_annotation_elem_type(
+  const nlohmann::json &annotation) const
+{
   const std::string base =
     annotation.is_object() && annotation.value("_type", "") == "Subscript"
       ? annotation["value"].value("id", "")

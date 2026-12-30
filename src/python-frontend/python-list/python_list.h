@@ -877,6 +877,21 @@ public:
    */
   exprt handle_comprehension(const nlohmann::json &element);
 
+  /// The recorded entry of the list @p list_id that the pop at @p location
+  /// takes, dropped from the record.
+  element_type_registry::entry take_popped_entry(
+    const std::string &list_id,
+    const exprt &index,
+    const locationt &location);
+
+  /// The value popped from the list @p list_id: stored first if it is a list,
+  /// which an index or a slice reads more than once.
+  exprt hold_popped_list(
+    const exprt &value,
+    const std::string &list_id,
+    const std::string &elem_id,
+    const typet &inner_type);
+
   /**
    * @brief Build a list pop operation
    * @param list The list symbol to pop from
@@ -1145,6 +1160,22 @@ public:
   /// The inner element type T of an instance-attribute list @p array that a
   /// program class annotates list[list[T]]; empty otherwise.
   typet nested_attribute_elem_type(const exprt &array) const;
+
+  /// T of the @p annotation list[list[T]]; empty for any other.
+  typet inner_annotation_elem_type(const nlohmann::json &annotation) const;
+
+  /// The inner element type T of @p list, a variable or an attribute that is
+  /// annotated list[list[T]]; empty otherwise.
+  typet declared_inner_elem_type(const symbolt &list) const;
+
+  /// @p inner, a list read out of the list @p outer_id, stored so that it is
+  /// read once. Its element types are @p annotated, if given, or else those
+  /// recorded for @p elem_id.
+  exprt hold_inner_list(
+    const exprt &inner,
+    const std::string &outer_id,
+    const std::string &elem_id,
+    const typet &annotated);
 
   /// The annotation that a program class in the object's MRO gives the
   /// instance attribute @p array; null when it has none.

@@ -553,17 +553,18 @@ typet element_type_registry::homogeneous_element_type(
   return elem_type;
 }
 
-typet element_type_registry::memoized_pop_type(const std::string &site) const
+element_type_registry::entry
+element_type_registry::memoized_pop(const std::string &site) const
 {
   auto it = pop_memo_.find(site);
-  return it != pop_memo_.end() ? it->second : typet();
+  return it != pop_memo_.end() ? it->second : entry();
 }
 
-void element_type_registry::memoize_pop_type(
+void element_type_registry::memoize_pop(
   const std::string &site,
-  const typet &elem_type)
+  const entry &popped)
 {
-  pop_memo_[site] = elem_type;
+  pop_memo_[site] = popped;
 }
 
 // The type_flag and float_type_id of the elements of every list in @p lists;
