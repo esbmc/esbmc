@@ -248,6 +248,56 @@ __ESBMC_HIDE:;
   return copy == 0 ? copy : wmemcpy(copy, s, n);
 }
 
+/* The narrow form of SRC. No wide character beyond ASCII is part of a number.
+ */
+static void __esbmc_narrow(char *dst, const wchar_t *src)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  do
+    dst[i] = src[i] >= 0 && src[i] <= 127 ? (char)src[i] : '?';
+  while (src[i++] != 0);
+}
+
+/* C11 7.29.4.1: as strtod and strtol, but for a wide string. */
+#define WCSTO_DEF(type, signature, conversion)                                 \
+  type signature                                                               \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    char copy[wcslen(s) + 1];                                                  \
+    __esbmc_narrow(copy, s);                                                   \
+    char *stop = copy;                                                         \
+    type value = conversion;                                                   \
+    if (end)                                                                   \
+      *end = (wchar_t *)s + (stop - copy);                                     \
+    return value;                                                              \
+  }
+
+WCSTO_DEF(
+  long,
+  wcstol(const wchar_t *s, wchar_t **end, int base),
+  strtol(copy, &stop, base))
+WCSTO_DEF(
+  long long,
+  wcstoll(const wchar_t *s, wchar_t **end, int base),
+  strtoll(copy, &stop, base))
+WCSTO_DEF(
+  unsigned long,
+  wcstoul(const wchar_t *s, wchar_t **end, int base),
+  strtoul(copy, &stop, base))
+WCSTO_DEF(
+  unsigned long long,
+  wcstoull(const wchar_t *s, wchar_t **end, int base),
+  strtoull(copy, &stop, base))
+WCSTO_DEF(float, wcstof(const wchar_t *s, wchar_t **end), strtof(copy, &stop))
+WCSTO_DEF(double, wcstod(const wchar_t *s, wchar_t **end), strtod(copy, &stop))
+WCSTO_DEF(
+  long double,
+  wcstold(const wchar_t *s, wchar_t **end),
+  strtold(copy, &stop))
+
+#undef WCSTO_DEF
+
 int mbsinit(const mbstate_t *ps)
 {
 __ESBMC_HIDE:;

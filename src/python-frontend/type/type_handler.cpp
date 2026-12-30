@@ -163,9 +163,7 @@ exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
   const bool payload_is_a_pointer =
     payload.id() == "address_of" &&
     ns.follow(payload.op0().type()).is_pointer();
-  const unsigned mask = config.options.get_bool_option("int-encoding")
-                          ? pointer_word_mask(elem_type)
-                          : 0;
+  const unsigned mask = pointer_word_mask(elem_type);
   return from_integer(
     payload_is_a_pointer           ? 2
     : is_pointer_free(elem_type)   ? 1
@@ -697,7 +695,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
       symbolt type_symbol;
       type_symbol.id = complex_type_id;
       type_symbol.name = "complex";
-      type_symbol.set_type(migrate_type(get_complex_struct_type()));
+      type_symbol.set_type(get_complex_struct_type2());
       type_symbol.mode = "Python";
       type_symbol.is_type = true;
       symbol_table.move_symbol_to_context(type_symbol);
