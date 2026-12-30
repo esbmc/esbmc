@@ -855,6 +855,27 @@ void function_call_expr::plant_untyped_isinstance_refusal(
   converter_.current_block->copy_to_operands(refusal, code_assumet(traced));
 }
 
+exprt function_call_expr::isinstance_operand(
+  const nlohmann::json &arg,
+  const std::vector<nlohmann::json> &types) const
+{
+  const nlohmann::json *const saved = converter_.scalar_isinstance_operand_;
+  converter_.scalar_isinstance_operand_ =
+    std::all_of(
+      types.begin(),
+      types.end(),
+      [](const nlohmann::json &type) {
+        const std::string name = type.value("id", "");
+        return name == "int" || name == "float" || name == "bool" ||
+               name == "str";
+      })
+      ? &arg
+      : nullptr;
+  const exprt operand = converter_.get_expr(arg);
+  converter_.scalar_isinstance_operand_ = saved;
+  return operand;
+}
+
 exprt function_call_expr::handle_isinstance() const
 {
   const auto &args = call_["args"];
@@ -863,11 +884,11 @@ exprt function_call_expr::handle_isinstance() const
   if (args.size() != 2)
     throw std::runtime_error("isinstance() expects 2 arguments");
 
-  exprt obj_expr = converter_.get_expr(args[0]);
-  const exprt binding = bind_isinstance_call(obj_expr);
-  const auto &obj_arg = args[0];
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
+  exprt obj_expr = isinstance_operand(args[0], types);
+  const exprt binding = bind_isinstance_call(obj_expr);
+  const auto &obj_arg = args[0];
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
   refuse_int_check_with_sklearn(
     "isinstance",
@@ -2718,12 +2739,10 @@ exprt function_call_expr::handle_complex() const
 
             symbolt true_sym;
             true_sym.set_value(migrate_expr(sym_val.operands()[1]));
-            true_sym.set_type(migrate_type(true_sym.get_value().type()));
             auto true_text = extract_string_from_symbol(&true_sym);
 
             symbolt false_sym;
             false_sym.set_value(migrate_expr(sym_val.operands()[2]));
-            false_sym.set_type(migrate_type(false_sym.get_value().type()));
             auto false_text = extract_string_from_symbol(&false_sym);
 
             auto parse_complex_text =
@@ -3429,13 +3448,12 @@ void function_call_expr::refuse_int_lambda_min_max(
 
   // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
-                   python_expr::scalar_probe_type(exprs[0].type())));
-  migrate_expr(build_typecast(exprs[0], result_type), best2);
+  expr2tc best2 = build_typecast2(exprs[0], rt2);
+  expr2tc returns_float2 = constant_bool2tc(
+    is_floatbv_type(python_expr::scalar_probe_type(exprs[0].type())));
   for (size_t i = 1; i < exprs.size(); ++i)
   {
-    expr2tc e2;
-    migrate_expr(build_typecast(exprs[i], result_type), e2);
+    const expr2tc e2 = build_typecast2(exprs[i], rt2);
     const expr2tc cond = comparison_op == exprt::i_lt
                            ? lessthan2tc(e2, best2)
                            : greaterthan2tc(e2, best2);
@@ -3490,6 +3508,8 @@ exprt function_call_expr::handle_print() const
         instance, converter_.get_location_from_decl(arg_node));
       str_call.is_not_nil())
       arg_expr = str_call;
+    else
+      converter_.run_element_reprs(arg_expr, arg_node);
 
     // get_expr() on a Call node returns a code_function_callt (statement-form
     // expression), not the call's return value. Emit it directly so the

@@ -106,6 +106,10 @@ protected:
     const clang::Expr &init,
     const typet &member_type,
     exprt &rhs);
+  bool get_base_initializer(
+    const clang::CXXCtorInitializer &init,
+    const irep_idt &this_id,
+    exprt &initializer);
 
   /** Body for a lambda's static invoker: forward to the closure's
    *  operator(). Clang synthesises this in CodeGen, so the AST has none. */
@@ -268,7 +272,7 @@ protected:
    * The `this` a base destructor is called with: the address of the derived
    * object's base subobject, not the derived object itself.
    */
-  exprt base_dtor_this(
+  exprt base_this(
     const clang::CXXRecordDecl &base,
     const exprt &deref,
     const irep_idt &this_id,
@@ -538,6 +542,8 @@ protected:
   bool annotate_virtual_overriding_methods(
     const clang::CXXMethodDecl &md,
     struct_typet::componentt &comp);
+  /* Whether the conversion of the class with this type has finished. */
+  bool is_complete_class(const struct_typet &type) const;
   /*
    * Check the existence of virtual table type symbol.
    * If it exists, return its pointer. Otherwise, return nullptr.

@@ -56,6 +56,9 @@ void set_symbol_type_if_carried(symbolt &sym, const typet &t);
 // Symbol reference `sym`.
 exprt build_symbol(const symbolt &sym);
 
+// Typecast `from` to type `t`, in IREP2.
+expr2tc build_typecast2(const exprt &from, const type2tc &t);
+
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
 
@@ -82,7 +85,15 @@ exprt build_dereference(const exprt &ptr, const typet &t);
 // when the source is not a struct/union/symbol value.
 exprt build_member(const exprt &base, const irep_idt &name, const typet &t);
 
+// `base.name : t` in IREP2, nil when the source is not a struct/union/symbol
+// value.
+expr2tc build_member2(const exprt &base, const irep_idt &name, const typet &t);
+
 // `(*obj).field : field_type`, where `obj` is a pointer to a struct.
+expr2tc build_deref_member2(
+  const exprt &obj,
+  const irep_idt &field,
+  const type2tc &field_type);
 exprt build_deref_member(
   const exprt &obj,
   const irep_idt &field,

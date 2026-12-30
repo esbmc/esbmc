@@ -596,14 +596,38 @@ void function_call_builder::check_clause_planted_nothing(
         call_.value("lineno", 0)));
 }
 
+// Whether @p node takes the text of a list display, which plants a call of the
+// __repr__ of its elements.
+static bool renders_list_display(const nlohmann::json &node)
+{
+  if (node.is_object())
+  {
+    const nlohmann::json none;
+    const bool text =
+      json_utils::is_named_call(node) &&
+      (node["func"]["id"] == "repr" || node["func"]["id"] == "str") &&
+      !node["args"].empty();
+    const nlohmann::json &shown =
+      text
+        ? node["args"][0]
+        : (node.value("_type", "") == "FormattedValue" ? node["value"] : none);
+    if (shown.is_object() && shown.value("_type", "") == "List")
+      return true;
+  }
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), renders_list_display);
+}
+
 // The call built after the len() fast paths converts the argument again, so
 // what converting it for them planted would run twice: a walrus in it, and the
-// operands read ahead of the walrus (#13228).
+// operands read ahead of the walrus (#13228), or the __repr__ of the elements
+// of a list whose text it takes (#13733).
 void function_call_builder::drop_len_argument_statements(size_t planted) const
 {
+  const nlohmann::json &arg = call_["args"][0];
   if (
     converter_.current_block &&
-    converter_.contains_named_expr(call_["args"][0]))
+    (renders_list_display(arg) || converter_.contains_named_expr(arg)))
     converter_.current_block->operands().resize(planted);
 }
 
@@ -1644,9 +1668,7 @@ symbol_id function_call_builder::build_function_id() const
       // annotation map. Detect the struct type on the symbol so len() routes
       // to the dict-size handler rather than falling through to strlen, which
       // would read the struct's bytes as a C string and yield a wrong size.
-      const bool var_symbol_is_dict =
-        var_symbol && converter_.get_dict_handler()->is_dict_type(
-                        converter_.ns.follow(var_symbol->get_type()));
+      const bool var_symbol_is_dict = converter_.holds_dict(var_symbol);
 
       auto is_list_slice_assignment = [&]() -> bool {
         nlohmann::json var_value = json_utils::get_var_value(

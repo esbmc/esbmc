@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-reachability-check
+^Static reachability check: unknown, the pointer checks need --no-pointer-check$
