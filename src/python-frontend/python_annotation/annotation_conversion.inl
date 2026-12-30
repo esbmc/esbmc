@@ -3272,10 +3272,12 @@ std::string python_annotation<Json>::get_function_return_type(
       if (!module)
         throw std::runtime_error("module not found");
 
+      // `from m import f as h` names f in m.
+      const std::string name = json_utils::get_object_alias(ast_, func_name);
       // Try to get it as a function first
       try
       {
-        auto func_info = module->get_function(func_name);
+        auto func_info = module->get_function(name);
 
         // If return_type is empty or "NoneType", check if it's actually a class
         if (
@@ -3285,9 +3287,9 @@ std::string python_annotation<Json>::get_function_return_type(
           // A class constructor (__init__ returns None) gives the class; a
           // function of unknown return type is no type at all (#8980).
           functions_in_analysis_.erase(func_name);
-          return module->get_class(func_name).name_.empty()
+          return module->get_class(name).name_.empty()
                    ? func_info.return_type_
-                   : func_name;
+                   : name;
         }
 
         functions_in_analysis_.erase(func_name);
@@ -3297,7 +3299,7 @@ std::string python_annotation<Json>::get_function_return_type(
       {
         // If get_function fails, it might be a class
         functions_in_analysis_.erase(func_name);
-        return func_name;
+        return name;
       }
     }
   }

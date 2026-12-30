@@ -5471,6 +5471,8 @@ bool python_converter::handle_unpacking_assignment(
   rhs = optional_tuple_payload(
     rhs, ast_node["value"], "cannot unpack non-iterable NoneType object");
 
+  rhs = python_list(*this, ast_node["value"]).split_non_ascii(rhs);
+
   // Handle different unpacking types
   if (rhs.type().id() == "struct")
   {
@@ -10920,8 +10922,8 @@ exprt python_converter::optional_or_instance_truth(
   const locationt &location)
 {
   if (
-    type_utils::is_optional_struct(value.type()) ||
-    is_always_true_instance(value))
+    type_utils::is_optional_struct(value.type()) || is_dict(value.type()) ||
+    is_optional_dict(value.type()) || is_always_true_instance(value))
     return apply_bool_dunder(value, location);
   const exprt bool_call = instance_bool_call(value, location);
   return bool_call.is_nil() ? value : bool_call;
@@ -10965,6 +10967,17 @@ exprt python_converter::instance_bool_call(
     not_exprt(equality_exprt(value, gen_zero(value.type()))), truth);
 }
 
+/// An optional is truthy when it holds a truthy value (#8016).
+exprt python_converter::optional_truthiness(const exprt &optional)
+{
+  const exprt base = materialize_optional(optional, nlohmann::json());
+  const exprt value = unwrap_optional_if_needed(base);
+  return and_exprt(
+    not_exprt(member_exprt(base, "is_none", bool_type())),
+    is_always_true_instance(value) ? exprt(true_exprt())
+                                   : exprt(typecast_exprt(value, bool_type())));
+}
+
 exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 {
   if (is_untyped_nondet(cond))
@@ -10981,17 +10994,12 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
       return truth;
   }
 
-  // An optional is truthy when it holds a truthy value (#8016).
+  const exprt dict_truth = dict_truthiness(cond, location);
+  if (dict_truth.is_not_nil())
+    return dict_truth;
+
   if (type_utils::is_optional_struct(cond.type()))
-  {
-    const exprt base = materialize_optional(cond, nlohmann::json());
-    const exprt value = unwrap_optional_if_needed(base);
-    return and_exprt(
-      not_exprt(member_exprt(base, "is_none", bool_type())),
-      is_always_true_instance(value)
-        ? exprt(true_exprt())
-        : exprt(typecast_exprt(value, bool_type())));
-  }
+    return optional_truthiness(cond);
 
   if (is_always_true_instance(cond))
     return true_exprt();
@@ -11376,36 +11384,14 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   const bool coverage_mode = is_coverage_mode();
   const bool pytest_generation_mode = is_pytest_generation_mode();
   const bool model_mode = is_model_file(ast_node["test"]);
-  // `__ESBMC_list_size(xs) != 0` for a list or a dict (sized by its keys),
-  // else \p value unchanged. The size query stays inside the condition so
-  // `while heap:` re-evaluates it every iteration.
+  // Whether a list or a tuple has items, else \p value unchanged. The query
+  // stays inside the condition, so `while heap:` runs it on every iteration.
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
     if (is_list_value(value.type()))
       return list_truthiness(value, location);
     if (tuple_handler_->is_tuple_type(value.type()))
       return exprt(not_exprt(build_emptiness_check(value, ast_node["test"])));
-    if (!dict_handler_->is_dict_type(value.type()))
-      return value;
-
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for list condition check");
-
-    // The call is built directly in IREP2; it carries no IREP2 location, so
-    // the location is re-attached to the back-migrated operand below.
-    expr2tc dict2;
-    migrate_expr(value, dict2);
-    const expr2tc size_arg2 =
-      member2tc(type_handler_.get_list_type2(), dict2, "keys");
-    expr2tc size_call2 = side_effect_function_call2tc(
-      size_type2(), symbol_expr2tc(*size_func), {size_arg2});
-    exprt cond =
-      migrate_expr_back(notequal2tc(size_call2, gen_zero(size_type2())));
-    cond.location() = location;
-    cond.op0().location() = location;
-    return cond;
+    return value;
   };
 
   auto to_bool_condition =
@@ -12726,51 +12712,6 @@ exprt python_converter::get_block(
         code_expr.operands().push_back(test);
         block.move_to_operands(code_expr);
         break;
-      }
-
-      // Convert dictionary to boolean (truthiness check)
-      if (dict_handler_->is_dict_type(test.type()))
-      {
-        locationt location = get_location_from_decl(element);
-
-        // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
-        // member_exprt); `test` is dict-typed (is_dict_type ⇒ struct), so the
-        // member2t source precondition holds.
-        expr2tc dict2;
-        migrate_expr(test, dict2);
-        exprt keys_member = migrate_expr_back(
-          member2tc(type_handler_.get_list_type2(), dict2, "keys"));
-
-        // Find __ESBMC_list_size function
-        const symbolt *size_func =
-          symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-        if (!size_func)
-          throw std::runtime_error(
-            "__ESBMC_list_size not found for dict truthiness check");
-
-        // Create temporary variable to store the size result
-        symbolt &size_result = create_tmp_symbol(
-          element, "$dict_size$", size_type(), gen_zero(size_type()));
-        code_declt size_decl(symbol_expr(size_result));
-        size_decl.location() = location;
-        block.copy_to_operands(size_decl);
-
-        // Call __ESBMC_list_size(dict.keys)
-        code_function_callt size_call;
-        size_call.function() = symbol_expr(*size_func);
-        size_call.lhs() = symbol_expr(size_result);
-        size_call.arguments().push_back(keys_member);
-        size_call.type() = size_type();
-        size_call.location() = location;
-        block.copy_to_operands(size_call);
-
-        // Replace test with: size != 0 (non-empty dict is truthy)
-        // V.3: build `$dict_size$ != 0` in IREP2, back-migrating once
-        // (mirrors the list/string truthiness paths above).
-        exprt is_not_empty = migrate_expr_back(
-          notequal2tc(symbol_expr2tc(size_result), gen_zero(size_type2())));
-        is_not_empty.location() = location;
-        test = is_not_empty;
       }
 
       // Attach assertion message if present

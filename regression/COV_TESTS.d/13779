@@ -1,5 +1,7 @@
 regression/esbmc/github_13779_call_in_loop
 regression/esbmc/github_13779_exact
+regression/esbmc/github_13779_recursion
+regression/esbmc/github_13779_recursion_fail
 regression/esbmc/github_13779_return
 regression/esbmc/github_13779_return_fail
 regression/esbmc/github_13779_return_limit
