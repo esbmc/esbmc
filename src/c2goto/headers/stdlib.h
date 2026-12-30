@@ -98,7 +98,14 @@ void exit(int status);
 
 void abort(void);
 
+void _Exit(int status);
+
 int atexit(void (*function)(void));
+
+/* C11 7.22.4.3, 7.22.4.7 */
+int at_quick_exit(void (*function)(void));
+
+void quick_exit(int status);
 
 #define RAND_MAX        2147483647
 
