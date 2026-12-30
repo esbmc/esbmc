@@ -1,4 +1,4 @@
-# As github_8970_returned_param, with a str method on the tagged result. Tracked in #9148.
+# As github_8970_returned_param, with a str method on the tagged result.
 def f():
     return "a"
 

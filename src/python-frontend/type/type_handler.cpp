@@ -69,18 +69,22 @@ unsigned type_handler::python_int_width()
            : static_cast<unsigned>(config.ansi_c.long_long_int_width);
 }
 
-typet type_handler::python_int_typet()
+type2tc type_handler::python_int_type2()
 {
   if (config.options.get_bool_option("int-encoding"))
-    return signedbv_typet(kPythonBignumWidth);
-  return long_long_int_type();
+    return signedbv_type2tc(kPythonBignumWidth);
+  return long_long_int_type2();
+}
+
+typet type_handler::python_int_typet()
+{
+  return lower_to_seam(python_int_type2());
 }
 
 typet type_handler::int_storage_type(const typet &t)
 {
-  return type_utils::scalar_kind(t) == migrate_type(python_int_typet())
-           ? long_long_int_type()
-           : t;
+  return type_utils::scalar_kind(t) == python_int_type2() ? long_long_int_type()
+                                                          : t;
 }
 
 type_handler::type_handler(const python_converter &converter)
@@ -243,7 +247,7 @@ std::string type_handler::type_to_string(const typet &t) const
   // produced by python_int_typet() name the same Python type. Method
   // dispatch (e.g. `(2 ** 64).bit_length()`) keys off this string, so
   // both widths must map to "int". Issue #1964 / #4642.
-  if (kind == long_long_int_type2() || kind == migrate_type(python_int_typet()))
+  if (kind == long_long_int_type2() || kind == python_int_type2())
     return "int";
 
   if (kind == long_long_uint_type2())
@@ -693,7 +697,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
       symbolt type_symbol;
       type_symbol.id = complex_type_id;
       type_symbol.name = "complex";
-      type_symbol.set_type(migrate_type(get_complex_struct_type()));
+      type_symbol.set_type(get_complex_struct_type2());
       type_symbol.mode = "Python";
       type_symbol.is_type = true;
       symbol_table.move_symbol_to_context(type_symbol);
@@ -1326,14 +1330,17 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
 
 static const char *const list_type_id = "tag-struct __ESBMC_PyListObj";
 
-const typet type_handler::get_list_type() const
+type2tc type_handler::get_list_type2() const
 {
   static const symbolt *list_type_symbol = nullptr;
   list_type_symbol = converter_.symbol_table().find_symbol(list_type_id);
   assert(list_type_symbol);
-  // Phase 4.3 (Part IV §5): pointer-to-symbol built IREP2-internal (symbol type
-  // constructed natively, no legacy round-trip) and lowered at the seam.
-  return lower_to_seam(pointer_type2tc(symbol_type2tc(list_type_symbol->id)));
+  return pointer_type2tc(symbol_type2tc(list_type_symbol->id));
+}
+
+const typet type_handler::get_list_type() const
+{
+  return lower_to_seam(get_list_type2());
 }
 
 bool type_handler::is_list_type(const typet &t)

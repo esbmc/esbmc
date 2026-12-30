@@ -85,7 +85,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
 
   std::vector<expr2tc> members{re, im};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 exprt complex_handler::complex_div(
@@ -127,8 +127,8 @@ exprt complex_handler::complex_div(
   std::vector<expr2tc> members{
     ieee_div2tc(dt2, numer_real, denom, rm),
     ieee_div2tc(dt2, numer_imag, denom, rm)};
-  exprt normal_result = migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+  exprt normal_result =
+    migrate_expr_back(constant_struct2tc(get_complex_struct_type2(), members));
 
   // Runtime ZeroDivisionError guard — denom==0 iff yr==0 AND yi==0.
   exprt denom_is_zero =
@@ -167,7 +167,7 @@ exprt complex_handler::complex_log(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node,
   // so the back-migrated node matches the legacy ieee_* tree (goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc zr_2, zi_2;
   migrate_expr(zr, zr_2);
@@ -215,7 +215,7 @@ exprt complex_handler::complex_exp(
   // V.3: e^zr * cos(zi) and e^zr * sin(zi) built in IREP2, back-migrated for
   // the legacy make_complex consumer (default __ESBMC_rounding_mode; goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc er, ci, si;
   migrate_expr(exp_real, er);
@@ -622,7 +622,7 @@ exprt complex_handler::handle_binary_op(
     auto mk = [&](const expr2tc &re, const expr2tc &im) {
       std::vector<expr2tc> members{re, im};
       return migrate_expr_back(
-        constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+        constant_struct2tc(get_complex_struct_type2(), members));
     };
 
     if (op == "Add")
@@ -674,7 +674,7 @@ exprt complex_handler::handle_unary_op(
 
   std::vector<expr2tc> members{neg_real, neg_imag};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 // -----------------------------------------------------------------------
