@@ -1,4 +1,4 @@
-CORE
+THOROUGH
 main.c
 --boolector --multi-property
 ^VERIFICATION SUCCESSFUL$

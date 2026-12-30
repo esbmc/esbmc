@@ -43,9 +43,9 @@ engines:
       # syscall flawfinder pattern-matches against.
       - 'src/cpp/library/systemc/communication/**'
 
-      # Core IR / parser / qualifier infrastructure. irept::read(),
-      # parsert::read(char&), and c_qualifierst::read(const typet&) are
-      # all class member functions — none of them touch a buffer.
+      # Core IR / qualifier infrastructure. irept::read() and
+      # c_qualifierst::read(const typet&) are class member functions —
+      # neither of them touches a buffer.
       # Flawfinder's name-based check produces only false positives on
       # these files; renaming the API would churn thousands of call sites
       # across every downstream fork. The wider files surrounding the
@@ -55,7 +55,6 @@ engines:
       # to the read() call and remain in scope for flawfinder.
       - 'src/util/irep/irep.h'
       - 'src/util/irep/irep.cpp'
-      - 'src/util/lang/parser.h'
       - 'src/util/lang/c_qualifiers.h'
       - 'src/util/lang/c_qualifiers.cpp'
 

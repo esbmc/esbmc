@@ -60,6 +60,11 @@ bool clang_cpp_convertert::get_struct_class_virtual_methods(
     if (get_decl(*md, comp))
       return true;
 
+    // The method led to a class derived from this one, whose conversion
+    // completed this class. Its virtual table must not get the entries twice.
+    if (is_complete_class(type))
+      return false;
+
     // additional annotations for virtual/overriding methods
     if (annotate_virtual_overriding_methods(*md, comp))
       return true;
@@ -161,6 +166,12 @@ bool clang_cpp_convertert::annotate_virtual_overriding_methods(
     comp.set("is_pure_virtual", true);
 
   return false;
+}
+
+bool clang_cpp_convertert::is_complete_class(const struct_typet &type) const
+{
+  const symbolt *s = context.find_symbol(tag_prefix + type.tag().as_string());
+  return s && !s->get_type().incomplete();
 }
 
 symbolt *clang_cpp_convertert::check_vtable_type_symbol_existence(

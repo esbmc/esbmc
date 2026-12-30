@@ -5,7 +5,8 @@ frontend, one directory per harness, each with a main.rs.
 A harness builds a `String`, calls a function the challenge lists and states the
 result in safe Rust. Family `ascii` has 3 nondeterministic ASCII chars, `wide`
 is "a\\u{e9}\\u{20ac}" (chars of 1, 2 and 3 bytes) with a nondeterministic
-index at a char boundary, `surrogate` is a lone UTF-16 surrogate. alloc's
+index at a char boundary, `surrogate` is a lone UTF-16 surrogate; `_even` and
+`_odd` give the address of the UTF-16 bytes that parity. alloc's
 own MIR runs, except for `from_utf16{le,be}{,_lossy}`, whose bodies are copies in
 src/rust-frontend/runtime.rs, as rustc exports none. The challenge asks for unbounded strings for most
 functions and every crate here is bounded, so no result solves it. The harnesses
@@ -125,6 +126,23 @@ for end, lo in (("le", 0), ("be", 1)):
     pair(f"from_utf16{end}_lossy", "surrogate",
          SUR + f"    let s = String::from_utf16{end}_lossy(&b);\n",
          "assert!(s.len() == 4 && s.as_bytes()[3] == b'A');", "assert!(s.len() == 3);")
+
+# `align_to` branches on the parity of the address, which a [u8; 4] leaves open. Here it is even or odd.
+for parity, start in (("even", 0), ("odd", 1)):
+    for fam, init in (("surrogate", "0x00, 0xd8, 0x41, 0x00"), ("ascii", "c, 0, 0x41, 0x00")):
+        SETUP = ("    #[repr(align(2))]\n    struct Aligned([u8; 6]);\n"
+                 "    let c = esbmc::any_u8();\n    esbmc::assume(c < 128);\n"
+                 f"    let a = Aligned([{'0, ' * start}{init}{', 0' * (2 - start)}]);\n"
+                 f"    let b = &a.0[{start}..{start + 4}];\n")
+        strict, lossy = (("s.is_err()",
+                          "s.len() == 4 && s.as_bytes()[3] == b'A'") if fam == "surrogate" else
+                         ("s.is_ok_and(|s| s.len() == 2 && s.as_bytes()[0] == c)",
+                          "s.len() == 2 && s.as_bytes()[0] == c"))
+        pair("from_utf16le", f"{fam}_{parity}", SETUP + "    let s = String::from_utf16le(b);\n",
+             f"assert!({strict});", f"assert!(!{strict});")
+        pair("from_utf16le_lossy", f"{fam}_{parity}",
+             SETUP + "    let s = String::from_utf16le_lossy(b);\n", f"assert!({lossy});",
+             "assert!(s.len() == 3);")
 
 if len(sys.argv) != 2:
     sys.exit(__doc__)
