@@ -95,9 +95,6 @@ public:
    */
   bool reset_to_unexplored_state();
 
-  /** Are there more execution states to explore? */
-  bool has_more_states();
-
   /**
    *  Permitted number of context switches to take, set with --context-bound; -1
    *  for no limit. Paths with more context switches are not explored.

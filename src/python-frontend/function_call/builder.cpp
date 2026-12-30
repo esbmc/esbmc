@@ -1644,9 +1644,7 @@ symbol_id function_call_builder::build_function_id() const
       // annotation map. Detect the struct type on the symbol so len() routes
       // to the dict-size handler rather than falling through to strlen, which
       // would read the struct's bytes as a C string and yield a wrong size.
-      const bool var_symbol_is_dict =
-        var_symbol && converter_.get_dict_handler()->is_dict_type(
-                        converter_.ns.follow(var_symbol->get_type()));
+      const bool var_symbol_is_dict = converter_.holds_dict(var_symbol);
 
       auto is_list_slice_assignment = [&]() -> bool {
         nlohmann::json var_value = json_utils::get_var_value(
