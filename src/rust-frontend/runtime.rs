@@ -1512,3 +1512,39 @@ pub mod utf16 {
     );
     byte_order!(from_utf16be, from_utf16be_lossy, "big", u16::from_be_bytes);
 }
+
+/// alloc's bodies of `+=` of a `Cow<str>` and of `String::from(cow)`, for which rustc
+/// exports no MIR.
+pub mod cow {
+    use std::borrow::Cow;
+
+    #[inline]
+    fn append(cow: &mut Cow<'_, str>, text: &str) {
+        if let Cow::Borrowed(lhs) = *cow {
+            let mut s = String::with_capacity(lhs.len() + text.len());
+            s.push_str(lhs);
+            *cow = Cow::Owned(s);
+        }
+        cow.to_mut().push_str(text);
+    }
+    #[inline]
+    pub fn add_text<'a>(cow: &mut Cow<'a, str>, rhs: &'a str) {
+        if cow.is_empty() {
+            *cow = Cow::Borrowed(rhs)
+        } else if !rhs.is_empty() {
+            append(cow, rhs)
+        }
+    }
+    #[inline]
+    pub fn add_cow<'a>(cow: &mut Cow<'a, str>, rhs: Cow<'a, str>) {
+        if cow.is_empty() {
+            *cow = rhs
+        } else if !rhs.is_empty() {
+            append(cow, &rhs)
+        }
+    }
+    #[inline]
+    pub fn into_string(cow: Cow<'_, str>) -> String {
+        cow.into_owned()
+    }
+}

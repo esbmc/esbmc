@@ -8529,7 +8529,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             locationt location = converter_.get_location_from_decl(call_);
             flag_unresolved_method_call(method_name, location);
             exprt zero_fallback =
-              migrate_expr_back(gen_zero(migrate_type(any_type())));
+              migrate_expr_back(gen_zero(pointer_type2tc(get_empty_type())));
             zero_fallback.set(PYTHON_UNRESOLVED_CALL_ATTR, true);
             zero_fallback.location() = location;
             zero_fallback.location().user_provided(true);

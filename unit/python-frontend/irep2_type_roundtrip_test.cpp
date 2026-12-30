@@ -188,6 +188,33 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "get_complex_struct_type2 is the IREP2 form of the complex struct",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet &legacy = get_complex_struct_type();
+
+  CHECK(get_complex_struct_type2() == migrate_type(legacy));
+  // Type equality ignores some fields; the lowered struct shows them.
+  CHECK(full_eq(
+    migrate_type_back(get_complex_struct_type2()),
+    migrate_type_back(migrate_type(legacy))));
+}
+
+TEST_CASE(
+  "None and Any are pointers to bool and to the empty type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  CHECK(pointer_type2tc(get_bool_type()) == migrate_type(none_type()));
+  CHECK(pointer_type2tc(get_empty_type()) == migrate_type(any_type()));
+}
+
+TEST_CASE(
   "complex struct components survive the boundary (Q-P5)",
   "[python-frontend][irep2][migrate]")
 {
