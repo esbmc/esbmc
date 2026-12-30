@@ -1686,9 +1686,10 @@ inline std::string extract_var_name_from_symbol_id(const std::string &symbol_id)
                                         : symbol_id;
 }
 
-// Build a List/Tuple AST node whose elements are the single-character strings
-// of @p chars. Used to lower list("abc") / tuple("abc") to the proven
-// list/tuple-literal path. Location fields are copied from @p loc_src.
+// Build a List/Tuple/Set AST node whose elements are the single-character
+// strings of @p chars, in UTF-8. Used to lower list("abc") / tuple("abc") /
+// set("abc") to the proven literal path. Location fields are copied from
+// @p loc_src.
 template <typename JsonType>
 JsonType build_char_sequence_node(
   const char *kind,
@@ -1698,11 +1699,15 @@ JsonType build_char_sequence_node(
   JsonType node;
   node["_type"] = kind;
   node["elts"] = JsonType::array();
-  for (const char ch : chars)
+  for (size_t start = 0, end; start < chars.size(); start = end)
   {
+    // The bytes after the first one of a character are 0b10xxxxxx.
+    end = start + 1;
+    while (end < chars.size() && (chars[end] & 0xC0) == 0x80)
+      ++end;
     JsonType elt;
     elt["_type"] = "Constant";
-    elt["value"] = std::string(1, ch);
+    elt["value"] = chars.substr(start, end - start);
     copy_location(loc_src, elt);
     node["elts"].push_back(elt);
   }

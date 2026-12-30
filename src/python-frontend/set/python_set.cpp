@@ -244,9 +244,11 @@ static exprt float_type_id(python_converter &converter)
 }
 
 exprt python_set::get_from_iterable(
-  const exprt &iterable,
+  const exprt &argument,
   const nlohmann::json &element)
 {
+  const exprt iterable =
+    python_list(converter_, element).split_non_ascii(argument);
   symbolt &set_symbol = create_set_list();
   const std::string &set_id = set_symbol.id.as_string();
   locationt loc = converter_.get_location_from_decl(element);

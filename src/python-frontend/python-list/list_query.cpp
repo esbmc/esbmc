@@ -124,10 +124,8 @@ void python_list::require_stored_types(
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
-    expr2tc stored;
-    migrate_expr(build_deref_member(at, "type_id", size_type()), stored);
     return equality2tc(
-      stored,
+      build_deref_member2(at, "type_id", size_type2()),
       from_integer(
         std::hash<std::string>{}(th.type_to_string(type)), size_type2()));
   };
@@ -250,10 +248,8 @@ exprt python_list::compare_sets(
   converter_.add_instruction(set_eq_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-  expr2tc er2;
-  migrate_expr(build_symbol(eq_ret), er2);
-  return migrate_expr_back(
-    equality2tc(er2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+  return migrate_expr_back(equality2tc(
+    symbol_expr2tc(eq_ret), op == "Eq" ? gen_true_expr() : gen_false_expr()));
 }
 
 exprt python_list::compare_with_set(
@@ -302,7 +298,10 @@ exprt python_list::compare(
   assert(list_eq_func_sym);
 
   // Convert member expressions into temporary symbols
-  auto materialize_if_needed = [&](const exprt &e) -> exprt {
+  auto materialize_if_needed = [&](const exprt &operand) -> exprt {
+    // A call to a function is a statement: bind its result by calling it.
+    const exprt e = converter_.materialize_list_function_call(
+      operand, list_value_, *converter_.current_block);
     // Anything that is not already a symbol -- a member, or a call result such
     // as list(zip(...)) -- has no entry in the symbol table, and every use
     // below dereferences the looked-up symbol (#7555).

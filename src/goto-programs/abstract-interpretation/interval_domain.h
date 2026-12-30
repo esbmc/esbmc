@@ -95,6 +95,10 @@ public:
   /// Value of return_changes from which a join is widened. Far above
   /// fixpoint_limit by default, as few of the calls that return are recursive.
   static unsigned return_limit;
+  /// Value of return_changes from which a recursive call is widened without
+  /// widening_extrapolate. Each change nests a fixpoint per function in the
+  /// call cycle, so it bounds the memory the analysis takes.
+  static constexpr unsigned recursion_limit = 1000;
   static bool widening_under_approximate_bound; /// Whether to considers
                                                 /// overflows for Integers
   static bool widening_extrapolate; /// Extrapolate bound to infinity based on
@@ -284,10 +288,11 @@ public:
   /// Times a join that closes a cycle changed this state; widening waits for
   /// fixpoint_limit of them, so a variable with few values keeps its bounds.
   unsigned cycle_changes = 0;
-  /// Whether this state left a callee that may call its caller again.
-  bool left_call_cycle = false;
+  /// Whether this state crossed a recursive call, into the callee or back.
+  bool on_call_cycle = false;
 
-  /// Times a join where a call returns changed this state.
+  /// Times a join where a call returns, or without widening_extrapolate a
+  /// recursive call enters or returns, changed this state.
   unsigned return_changes = 0;
 
   static std::shared_ptr<interval_map> get_empty()
