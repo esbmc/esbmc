@@ -237,7 +237,7 @@ def library(root):
     }
     top = read["flt2dec/mod"]
     for name in ("decoder", "estimator", "strategy/dragon", "strategy/grisu"):
-        module = name.split("/")[-1]
+        module = name.rsplit("/", maxsplit=1)[-1]
         declaration = f"pub mod {module};"
         assert top.count(declaration) == 1
         top = top.replace(declaration, f"pub mod {module} {{\n{read[f'flt2dec/{name}']}}}")
