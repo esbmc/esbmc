@@ -7685,6 +7685,22 @@ irep2 extension, no FFI change, no C++ change and no shared code.
 - Limitations: those in the matrix row.
 - Next run: a width or precision given by an argument (`{:>w$}`, `{:.*}`) in `format!`, or floats (esbmc#13627).
 
+## `esbmc::loop_invariant` in a callee increment (esbmc#13860)
+
+A loop that called a function whose own loop has an invariant aborted ESBMC, in C too: the pass called `__ESBMC_havoc_object`
+without adding it to `function_map`. Functions are converted in the order of their names, so the callee's had to come first.
+
+- Fixtures (new): `loop_invariant_callee_loop_{pass,fail}`; in `regression/loop-invariants`, `callee_loop_havoc{,_fail}`. Without the
+  fix all 4 abort under both solvers. The native oracle agrees on the Rust ones; Kani not run.
+- Counts at `bbe1c43827` (master `78960e7a04` merged), LLVM 18.1.3, Bitwuzla 0.9.0, Z3 4.8.12.
+- Rust fixtures: Bitwuzla 3317/3317, Z3 3297/3297 (20 are pinned to Bitwuzla).
+- Tests with a loop-invariant or LLM option, all suites: 400 of 403 under each solver. 2 need the Python frontend, not built, and
+  `llm_loop_invariant_wrong_answer` also fails with master's pass.
+- `regression/esbmc` (Bitwuzla, 60 s): 4795 of 4858. 46 are skipped (`arm_neon`), 15 need Boolector, not built, and 2 reach the cap:
+  `all_witnesses_vla_unsat_fail`, as with master's pass, and `github_302`, which takes 54 s with either pass when run alone.
+- Unit tests: 1017/1017.
+- Coverage: unmeasured.
+
 ## `replace`, `repeat` and ASCII case increment
 
 An earlier increment listed `str::repeat` and `str::replace` among the calls that stop small programs; no construct stops more than 5 harnesses

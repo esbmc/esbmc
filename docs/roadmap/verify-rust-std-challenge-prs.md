@@ -4968,6 +4968,12 @@ alarm. core's own loops cannot be annotated.
 Next: the writes of a callee through a reference to a slice element (`mem::swap`), which `partition_dedup_by`, `reverse`,
 `rotate_*` and Ch8's sorts need; then an invariant for `slice::Iter`, for the loops of Ch18, 20 and 22.
 
+### Loop invariants: a loop that calls an annotated function (esbmc#13860)
+
+Status: done in this PR (`vrs/fix-13860-callee-loop-invariant`). `--loop-invariant-check` aborted when a loop called a function whose
+own loop has an invariant. No crate of the entry above has that shape, so no measurement changes and no challenge is solved.
+Next: as in that entry.
+
 ### Challenge 12 (`NonZero`): `from_mut` and `from_mut_unchecked` (PR vrs/nonzero-from-mut)
 
 Status: done in this PR (`vrs/nonzero-from-mut`, esbmc#14219). First in the ranking of rejected crates in the entry of esbmc#13828:
