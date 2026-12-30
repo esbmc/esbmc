@@ -188,6 +188,33 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "get_complex_struct_type2 is the IREP2 form of the complex struct",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet &legacy = get_complex_struct_type();
+
+  CHECK(get_complex_struct_type2() == migrate_type(legacy));
+  // Type equality ignores some fields; the lowered struct shows them.
+  CHECK(full_eq(
+    migrate_type_back(get_complex_struct_type2()),
+    migrate_type_back(migrate_type(legacy))));
+}
+
+TEST_CASE(
+  "None and Any are pointers to bool and to the empty type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  CHECK(pointer_type2tc(get_bool_type()) == migrate_type(none_type()));
+  CHECK(pointer_type2tc(get_empty_type()) == migrate_type(any_type()));
+}
+
+TEST_CASE(
   "complex struct components survive the boundary (Q-P5)",
   "[python-frontend][irep2][migrate]")
 {
@@ -1403,4 +1430,46 @@ TEST_CASE(
     INFO(t.pretty());
     REQUIRE(struct_name_of(t).empty());
   }
+}
+
+TEST_CASE(
+  "function_type2 gives the type of a migrated code_typet",
+  "[python-frontend][irep2][function-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto same = [](const type2tc &built, const code_typet &legacy) {
+    const type2tc migrated = migrate_type(legacy);
+    REQUIRE(built == migrated);
+    REQUIRE(full_eq(migrate_type_back(built), migrate_type_back(migrated)));
+  };
+
+  code_typet no_arguments;
+  no_arguments.return_type() = empty_typet();
+  same(function_type2(get_empty_type()), no_arguments);
+
+  code_typet scalars;
+  scalars.return_type() = gen_pointer_type(char_type());
+  for (const typet &t : std::vector<typet>{
+         gen_pointer_type(char_type()),
+         int_type(),
+         long_long_int_type(),
+         signedbv_typet(64),
+         size_type()})
+    scalars.arguments().push_back(code_typet::argumentt(t));
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  same(
+    function_type2(
+      char_ptr,
+      {char_ptr,
+       int_type2(),
+       long_long_int_type2(),
+       get_int64_type(),
+       size_type2()}),
+    scalars);
+
+  code_typet returns_bool;
+  returns_bool.return_type() = bool_type();
+  same(function_type2(get_bool_type()), returns_bool);
 }

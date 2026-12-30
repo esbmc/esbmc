@@ -20,19 +20,31 @@ inline const typet &cached_double_type()
   return instance;
 }
 
+/// The type of a C model function: unnamed arguments, no ellipsis.
+inline type2tc
+function_type2(const type2tc &ret, const std::vector<type2tc> &args = {})
+{
+  const std::vector<irep_idt> names(args.size());
+  return code_type2tc(args, ret, names, /*ellipsis=*/false, names);
+}
+
+/// The struct of a Python complex: two doubles.
+inline const type2tc &get_complex_struct_type2()
+{
+  static const type2tc instance = []() {
+    const std::vector<irep_idt> names{"real", "imag"};
+    return struct_type2tc(
+      std::vector<type2tc>(2, double_type2()), names, names, "complex");
+  }();
+  return instance;
+}
+
 // P4: Static-local struct type — eliminates repeated heap allocations.
 // Returns a const reference to the single global instance.
 inline const struct_typet &get_complex_struct_type()
 {
-  static const struct_typet instance = []() {
-    struct_typet t;
-    t.tag("complex");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", double_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", double_type()));
-    return t;
-  }();
+  static const struct_typet instance =
+    to_struct_type(migrate_type_back(get_complex_struct_type2()));
   return instance;
 }
 
@@ -105,8 +117,7 @@ inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
   const type2tc wide = double_type2();
   if (is_complex64_struct(value->type))
-    return typecast2tc(
-      wide, member2tc(migrate_type(build_float_type(32)), value, component));
+    return typecast2tc(wide, member2tc(float_type2(), value, component));
   return member2tc(wide, value, component);
 }
 
@@ -149,7 +160,7 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
 
   std::vector<expr2tc> members{to_double2(real), to_double2(imag)};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 /// @p value, real or complex, stored as an element of the complex type @p type.
@@ -164,7 +175,7 @@ complex_as_element(const exprt &real, const exprt &imag, const typet &type)
     if (!is_complex64_struct(element))
       return part.type() == cached_double_type() ? value
                                                  : typecast2tc(dt, value);
-    return typecast2tc(migrate_type(build_float_type(32)), value);
+    return typecast2tc(float_type2(), value);
   };
   std::vector<expr2tc> members{component(real), component(imag)};
   return migrate_expr_back(constant_struct2tc(element, members));

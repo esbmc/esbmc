@@ -502,6 +502,26 @@ __ESBMC_HIDE:;
 }
 
 /* ============================================================
+ *  socketpair() — two connected sockets, or -1 on error
+ * ============================================================ */
+int socketpair(int domain, int type, int protocol, int sockets[2])
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (__VERIFIER_nondet_int())
+  {
+    __ESBMC_fail_errno();
+    return -1;
+  }
+  int first = __VERIFIER_nondet_int();
+  int second = __VERIFIER_nondet_int();
+  __ESBMC_assume(first >= 0 && second >= 0 && first != second);
+  sockets[0] = first;
+  sockets[1] = second;
+  return 0;
+}
+
+/* ============================================================
  *  select()
  *  Returns the number of ready fds (>= 0), or -1 on error.
  *  Havocs the ready-sets so a caller cannot assume an fd it set
@@ -538,8 +558,10 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  /* Constrain to valid range */
-  __ESBMC_assume(result <= nfds);
+  /* A descriptor counts once for each set it is ready in */
+  int sets =
+    (readfds != (void *)0) + (writefds != (void *)0) + (exceptfds != (void *)0);
+  __ESBMC_assume(result <= (long long)nfds * sets);
 
   __esbmc_fd_set_havoc(readfds);
   __esbmc_fd_set_havoc(writefds);
@@ -553,7 +575,7 @@ __ESBMC_HIDE:;
  *  Returns the number of fds with events (>= 0), or -1 on error.
  *  Fills revents fields non-deterministically.
  * ============================================================ */
-int poll(struct pollfd *fds, unsigned long nfds, int timeout)
+int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
   // cppcheck-suppress unusedLabel
 __ESBMC_HIDE:;

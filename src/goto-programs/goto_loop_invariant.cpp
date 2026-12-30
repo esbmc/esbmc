@@ -1144,20 +1144,21 @@ type2tc goto_loop_invariantt::havoc_pointee_type(
   return pointee;
 }
 
-/// Calls \p f with each target the loop assigns and the value, nil for the
-/// result of a call.
+/// Calls \p f with each target that the instructions from \p first to \p last
+/// assign and the value, the call itself for its result.
 static void for_each_definition(
-  const loopst &loop,
+  goto_programt::const_targett first,
+  goto_programt::const_targett last,
   const std::function<void(const expr2tc &, const expr2tc &)> &f)
 {
-  for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
+  for (goto_programt::const_targett it = first;; ++it)
   {
     // The havoc of a nested loop stands for what that loop assigns.
     if (it->is_assign() && !it->loop_invariant_havoc)
       f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
     else if (it->is_function_call())
-      f(to_code_function_call2t(it->code).ret, expr2tc());
-    if (it == loop.get_original_loop_exit())
+      f(to_code_function_call2t(it->code).ret, it->code);
+    if (it == last)
       return;
   }
 }
@@ -1166,16 +1167,19 @@ static void for_each_definition(
 /// as pointers whose value at the loop head is right for the havoc there. The
 /// value of a pointer the loop reassigns is not: the pointer may not be set yet
 /// or point to something else (#12549, #13310), so what the loop assigns to it
-/// stands in for it.
+/// stands in for it. The result of a call stands for what the callee returns,
+/// with the arguments of this call for its parameters (#14162).
 class written_targetst
 {
 public:
   written_targetst(
+    const goto_functionst &functions,
     const goto_functiont &function,
     const loopst &loop,
     const loopst::loop_varst &callee_modified,
     const pointer_storest &callee_stores)
-    : body(function.body),
+    : functions(functions),
+      body(function.body),
       loop(loop),
       members(loop_members(
         function.body,
@@ -1193,9 +1197,12 @@ public:
     }
     for (const irep_idt &name : taken)
       unaliased.erase(name);
-    for_each_definition(loop, [this](const expr2tc &target, const expr2tc &) {
-      pointer_stores.add(target, unaliased);
-    });
+    for_each_definition(
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      [this](const expr2tc &target, const expr2tc &) {
+        pointer_stores.add(target, unaliased);
+      });
   }
 
   /// Adds what \p value may point to; false when the loop may change it in a
@@ -1237,6 +1244,20 @@ public:
   }
 
 private:
+  using namest = std::unordered_set<irep_idt, irep_id_hash>;
+
+  /// A call whose result is traced.
+  struct callt
+  {
+    const goto_functiont &callee;
+    const std::vector<expr2tc> &arguments;
+    /// The call in which the arguments are evaluated; null for the loop.
+    const callt *caller;
+    /// The callee's own variables, and what it takes the address of.
+    namest locals, taken;
+  };
+
+  const goto_functionst &functions;
   const goto_programt &body;
   const loopst &loop;
   const std::unordered_set<const goto_programt::instructiont *> members;
@@ -1245,8 +1266,15 @@ private:
   pointer_storest pointer_stores;
   /// The function's variables that only its own instructions name.
   std::unordered_set<irep_idt, irep_id_hash> unaliased;
-  std::unordered_set<irep_idt, irep_id_hash> visited;
+  namest visited;
   std::vector<expr2tc> found;
+  /// The call that is being traced, null in the loop itself.
+  const callt *call = nullptr;
+
+  bool in_callee(const irep_idt &name) const
+  {
+    return call && call->locals.count(name);
+  }
 
   /// Whether each iteration has its own \p name, which is not live at the head.
   bool declared_in_loop(const irep_idt &name) const
@@ -1270,6 +1298,8 @@ private:
       return add(to_dereference2t(object).value);
     if (!is_symbol2t(object))
       return record(value);
+    if (in_callee(to_symbol2t(object).thename))
+      return false;
     // The havoc covers the whole object, and an index in the address may
     // have no value at the head yet, which a bounds check would report.
     return declared_in_loop(to_symbol2t(object).thename) ||
@@ -1291,32 +1321,118 @@ private:
     return true;
   }
 
+  /// Adds what the instructions from \p first to \p last assign to \p name.
+  bool add_assigned(
+    const irep_idt &name,
+    goto_programt::const_targett first,
+    goto_programt::const_targett last)
+  {
+    bool followed = true;
+    for_each_definition(
+      first, last, [&](const expr2tc &target, const expr2tc &value) {
+        if (is_nil_expr(target))
+          return;
+        const expr2tc object = whole_object(target);
+        if (is_symbol2t(object) && to_symbol2t(object).thename == name)
+          followed = followed && (is_code_function_call2t(value)
+                                    ? add_result(to_code_function_call2t(value))
+                                    : add(value));
+      });
+    return followed;
+  }
+
+  /// Adds what \p name, a variable of the callee, may hold: the argument, for a
+  /// parameter, and what the callee assigns to it.
+  bool add_callee_variable(const irep_idt &name)
+  {
+    const callt &current = *call;
+    if (current.taken.count(name))
+      return false;
+    const std::vector<irep_idt> &params =
+      to_code_type(current.callee.type).argument_names;
+    const size_t i =
+      std::find(params.begin(), params.end(), name) - params.begin();
+    if (i < params.size())
+    {
+      call = current.caller;
+      const bool followed =
+        i < current.arguments.size() && add(current.arguments[i]);
+      call = &current;
+      if (!followed)
+        return false;
+    }
+    const auto &instructions = current.callee.body.instructions;
+    return add_assigned(
+      name, instructions.begin(), std::prev(instructions.end()));
+  }
+
+  /// Adds what \p code, a call, may return.
+  bool add_result(const code_function_call2t &code)
+  {
+    if (!is_symbol2t(code.function))
+      return false;
+    const auto f =
+      functions.function_map.find(to_symbol2t(code.function).thename);
+    if (
+      f == functions.function_map.end() || !f->second.body_available ||
+      f->second.body.instructions.empty() || &f->second.body == &body)
+      return false;
+    for (const callt *outer = call; outer; outer = outer->caller)
+      if (&outer->callee == &f->second)
+        return false;
+
+    callt result{f->second, code.operands, call, local_names(f->second), {}};
+    for (const auto &instr : f->second.body.instructions)
+    {
+      get_address_taken(instr.code, result.taken);
+      get_address_taken(instr.guard, result.taken);
+    }
+    // Another call of this function has other arguments, also one whose result
+    // is an argument here.
+    const namest outer_visited = visited;
+    for (const irep_idt &name : result.locals)
+      visited.erase(name);
+    call = &result;
+    const auto &instructions = f->second.body.instructions;
+    const bool followed =
+      std::all_of(instructions.begin(), instructions.end(), [&](const auto &i) {
+        return !i.is_return() || add(to_code_return2t(i.code).operand);
+      });
+    call = result.caller;
+    for (const irep_idt &name : result.locals)
+      if (outer_visited.count(name))
+        visited.insert(name);
+      else
+        visited.erase(name);
+    return followed;
+  }
+
   bool add_variable(const expr2tc &pointer)
   {
     const irep_idt &name = to_symbol2t(pointer).thename;
     if (name == "NULL" || !visited.insert(name).second)
       return true;
+    if (in_callee(name))
+      return add_callee_variable(name);
     if (
       callee_modified.count(pointer) ||
       (pointer_stores.reached && !unaliased.count(name)))
       return false;
-    bool followed = true;
-    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
-      if (is_nil_expr(target))
-        return;
-      const expr2tc object = whole_object(target);
-      if (is_symbol2t(object) && to_symbol2t(object).thename == name)
-        followed = followed && add(value);
-    });
-    return followed && (!head_value_used(name) || record(pointer));
+    return add_assigned(
+             name,
+             loop.get_original_loop_head(),
+             loop.get_original_loop_exit()) &&
+           (!head_value_used(name) || record(pointer));
   }
 
-  /// Whether a pointer loaded from memory is the same in every iteration.
+  /// Whether a pointer loaded from memory is the same in every iteration, and
+  /// can be loaded at the loop head.
   bool is_stable(const expr2tc &load) const
   {
     bool changes = pointer_stores.named || pointer_stores.reached;
     for_each_subexpr(load, [&](const expr2tc &e) {
-      changes |= is_symbol2t(e) && loop.get_modified_loop_vars().count(e);
+      changes |= is_symbol2t(e) && (loop.get_modified_loop_vars().count(e) ||
+                                    in_callee(to_symbol2t(e).thename));
     });
     return !changes;
   }
@@ -1376,7 +1492,11 @@ goto_loop_invariantt::written_targets(const loopst &loop)
         return std::nullopt;
     }
     written_targetst found(
-      goto_function, loop, callees.modified, callees.pointer_stores);
+      goto_functions,
+      goto_function,
+      loop,
+      callees.modified,
+      callees.pointer_stores);
     for (const expr2tc &ptr : written)
       if (!found.add(ptr))
         return std::nullopt;
@@ -1524,10 +1644,13 @@ reachable_at_head(const loopst &loop, const expr2tc &pointer)
     const expr2tc variable = variables[i];
     if (!declared(variable))
       targets.push_back(variable);
-    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
-      if (target == variable && !is_nil_expr(value))
-        add(value);
-    });
+    for_each_definition(
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      [&](const expr2tc &target, const expr2tc &value) {
+        if (target == variable && !is_nil_expr(value))
+          add(value);
+      });
   }
   if (
     targets.size() == 1 ||
