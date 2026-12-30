@@ -11,9 +11,3 @@ void goto_program_serializationt::convert(
   ::convert(goto_program, irepcache.back());
   irepconverter.reference_convert(irepcache.back(), out);
 }
-
-void goto_program_serializationt::convert(std::istream &in, irept &gprep)
-{
-  irepconverter.reference_convert(in, gprep);
-  // reference is not resolved here!
-}
