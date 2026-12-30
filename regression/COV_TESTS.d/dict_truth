@@ -1,0 +1,6 @@
+regression/python/dict_truth
+regression/python/dict_truth_and_fail
+regression/python/dict_truth_fail
+regression/python/dict_truth_if_fail
+regression/python/dict_truth_not_fail
+regression/python/dict_truth_or_fail

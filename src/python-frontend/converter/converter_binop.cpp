@@ -1965,14 +1965,90 @@ exprt python_converter::list_truthiness(
   return cond;
 }
 
+/// bool(value) for a dict or an Optional[dict], nil for any other value. As in
+/// list_truthiness, the query stays inside the expression.
+exprt python_converter::dict_truthiness(
+  const exprt &value,
+  const locationt &location)
+{
+  const auto has_items = [&](const exprt &dict) {
+    return list_truthiness(
+      python_expr::build_member(dict, "keys", type_handler_.get_list_type()),
+      location);
+  };
+  if (is_dict(value.type()))
+    return has_items(value);
+  if (!is_optional_dict(value.type()))
+    return nil_exprt();
+  // An optional is read twice, so a call that gives it is bound.
+  code_blockt binding;
+  const exprt held = bind_boolop_operand(value, nlohmann::json(), binding);
+  const exprt is_none = held.type().is_pointer()
+                          ? exprt(equality_exprt(held, gen_zero(held.type())))
+                          : exprt(member_exprt(held, "is_none", bool_type()));
+  exprt truth = if_exprt(
+    is_none, false_exprt(), has_items(value_held(held, nlohmann::json())));
+  truth.location() = location;
+  return with_binding(binding, truth);
+}
+
+/// The value of an and/or has one C type, so it is a dict only when each
+/// operand that \p logical_expr may yield is one. If a dict stands next to
+/// another type, each operand is replaced by its truth when only that is
+/// asserted, and the and/or is refused otherwise.
+void python_converter::take_dict_operand_truth(
+  exprt &logical_expr,
+  bool &contains_non_boolean,
+  const std::function<exprt(const exprt &)> &truthy,
+  const nlohmann::json &element)
+{
+  exprt::operandst &operands = logical_expr.operands();
+  const auto takes_dict = [this](const exprt &e) {
+    return is_dict(e.type()) || is_optional_dict(e.type());
+  };
+  const auto same_type = [&](const exprt &e) {
+    return e.type() == operands.back().type();
+  };
+  // `d or {}`: an Optional[dict] that `or` yields is not None.
+  const bool all_dicts =
+    std::all_of(operands.begin(), operands.end(), takes_dict);
+  if (
+    std::none_of(operands.begin(), operands.end(), takes_dict) ||
+    (all_dicts && logical_expr.is_or() && is_dict(operands.back().type())) ||
+    std::all_of(operands.begin(), operands.end(), same_type))
+    return;
+  if (&element != asserted_test_)
+    throw std::runtime_error(
+      "an and/or whose value is a dict or another type is not supported");
+  for (exprt &operand : operands)
+  {
+    operand = truthy(operand);
+    if (!has_bool_type(operand))
+      operand = typecast_exprt(operand, bool_type());
+  }
+  contains_non_boolean = false;
+}
+
+/// The value of an operand that is not None.
+exprt python_converter::value_held(
+  const exprt &value,
+  const nlohmann::json &element)
+{
+  const typet pointee = nullable_dict_pointee(value.type());
+  return pointee.id().empty() ? unwrap_optional_if_needed(value, element)
+                              : python_expr::build_dereference(value, pointee);
+}
+
 // A truthy operand of `or` is not None, so an Optional scalar one that `or`
-// can yield gives its value: type it so.
-static exprt or_yielded_types(const exprt &logical_expr)
+// can yield gives its value: type it so, and an Optional[dict] next to a dict.
+exprt python_converter::or_yielded_types(const exprt &logical_expr) const
 {
   exprt typed = logical_expr;
   exprt::operandst &ops = typed.operands();
   for (std::size_t i = 0; typed.is_or() && i + 1 < ops.size(); ++i)
   {
+    if (is_optional_dict(ops[i].type()) && is_dict(ops.back().type()))
+      ops[i] = ops.back();
     if (!type_utils::is_optional_struct(ops[i].type()))
       continue;
     const typet &value =
@@ -2043,6 +2119,9 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     return migrate_expr_back(acc);
   };
 
+  take_dict_operand_truth(
+    logical_expr, contains_non_boolean, get_truthy_condition, element);
+
   // Shockingly enough, a BoolOp may not return a boolean.
   if (contains_non_boolean)
   {
@@ -2069,7 +2148,7 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
       exprt current_cond = get_truthy_condition(bound);
       const exprt current = yielded.operands()[i].type() == bound.type()
                               ? bound
-                              : unwrap_optional_if_needed(bound, element);
+                              : value_held(bound, element);
       // V.3: build the short-circuit select in IREP2 when both branches
       // share the result type-id. A mixed-type BoolOp keeps the result type
       // as any_type() while the operands stay concrete (extract_type_from_
@@ -2743,6 +2822,26 @@ typet python_converter::nullable_dict_pointee(const typet &t) const
   const typet pointee =
     t.subtype().id() == "symbol" ? ns.follow(t.subtype()) : t.subtype();
   return dict_handler_->is_dict_type(pointee) ? pointee : typet();
+}
+
+bool python_converter::is_dict(const typet &t) const
+{
+  return dict_handler_->is_dict_type(ns.follow(t));
+}
+
+/// Whether \p symbol, which may be null, is a dict or a pointer to one.
+bool python_converter::holds_dict(const symbolt *symbol) const
+{
+  return symbol && (is_dict(symbol->get_type()) ||
+                    !nullable_dict_pointee(symbol->get_type()).id().empty());
+}
+
+/// Whether \p t is an Optional[dict]: a pointer to a dict, or an Optional
+/// struct that holds one.
+bool python_converter::is_optional_dict(const typet &t) const
+{
+  return !nullable_dict_pointee(t).id().empty() ||
+         (!is_dict(t) && dict_handler_->holds_dict_lists(t));
 }
 
 bool python_converter::keeps_pointer_type_on_none(const typet &t)
