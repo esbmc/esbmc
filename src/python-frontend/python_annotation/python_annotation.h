@@ -192,6 +192,7 @@ private:
   // type does not resolve concretely (then the caller keeps the bare list).
   std::string recover_list_type_from_appends(const std::string &var_name);
   std::string heap_list_type(const Json &body, const std::string &var_name);
+  std::string extend_list_type(const Json &body, const std::string &var_name);
   std::string bare_list_subscript_type(
     const Json &var_node,
     const std::string &var_name,

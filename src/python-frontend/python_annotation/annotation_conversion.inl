@@ -1998,14 +1998,17 @@ static bool names(const Json &node, const std::string &name)
          node.value("id", std::string()) == name;
 }
 
-/// The argument of @p call when it is `<name>.append(arg)`, else empty.
+/// The argument of @p call when it is `<name>.<method>(arg)`, else empty.
 template <class Json>
-static Json append_arg(const Json &call, const std::string &name)
+static Json append_arg(
+  const Json &call,
+  const std::string &name,
+  const std::string &method = "append")
 {
   const Json &func = call["func"];
   if (
     func.value("_type", std::string()) == "Attribute" &&
-    func.value("attr", std::string()) == "append" &&
+    func.value("attr", std::string()) == method &&
     names(func["value"], name) && call["args"].size() == 1)
     return call["args"][0];
   return Json();
@@ -2411,6 +2414,29 @@ std::string python_annotation<Json>::heap_list_type(
   return is_builtin_scalar_or_tuple(elem_type) ? "list[" + elem_type + "]" : "";
 }
 
+/// `list[T]` for an empty list @p var_name that grows only by `extend` calls,
+/// each passing a list[T]; "" otherwise.
+template <class Json>
+std::string python_annotation<Json>::extend_list_type(
+  const Json &body,
+  const std::string &var_name)
+{
+  std::string type;
+  const Json other = find_first_item_arg(body, [&](const Json &call) {
+    const Json item = append_arg(call, var_name, "extend");
+    if (item.empty())
+      return Json();
+    const std::string item_type = get_argument_type(item);
+    if (
+      item_type.rfind("list[", 0) != 0 || item_type == "list[Any]" ||
+      (!type.empty() && item_type != type))
+      return item;
+    type = item_type;
+    return Json();
+  });
+  return other.empty() ? type : "";
+}
+
 template <class Json>
 std::string python_annotation<Json>::recover_list_type_from_appends(
   const std::string &var_name)
@@ -2428,7 +2454,10 @@ std::string python_annotation<Json>::recover_list_type_from_appends(
 
   Json append_arg = find_first_append_arg(body, var_name);
   if (append_arg.empty())
-    return heap_list_type(body, var_name);
+  {
+    const std::string extended = extend_list_type(body, var_name);
+    return extended.empty() ? heap_list_type(body, var_name) : extended;
+  }
 
   // Only commit to a parameterised list when the element type resolves to a
   // concrete type. An unresolved ("") or dynamic ("Any") element keeps the
