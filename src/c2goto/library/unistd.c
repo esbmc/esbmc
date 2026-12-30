@@ -73,6 +73,48 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+/* Like gethostname, but these return the error. */
+static int __esbmc_read_name(char *name, size_t len)
+{
+__ESBMC_HIDE:;
+  if (!len || nondet_bool())
+  {
+    int error = nondet_int();
+    __ESBMC_assume(error > 0);
+    return error;
+  }
+  __esbmc_any_string(name, len);
+  return 0;
+}
+
+int ttyname_r(int fd, char *name, size_t len)
+{
+__ESBMC_HIDE:;
+  return __esbmc_read_name(name, len);
+}
+
+int getlogin_r(char *name, size_t len)
+{
+__ESBMC_HIDE:;
+  return __esbmc_read_name(name, len);
+}
+
+/* Returns the size of the whole value, or 0 if NAME has none. */
+size_t confstr(int name, char *buf, size_t len)
+{
+__ESBMC_HIDE:;
+  size_t size = nondet_ulong();
+  if (!size)
+  {
+    if (nondet_bool())
+      __ESBMC_fail_errno();
+    return 0;
+  }
+  if (buf && len)
+    __esbmc_any_string(buf, size < len ? size : len);
+  return size;
+}
+
 /* Does not write a null character. */
 ssize_t readlink(const char *path, char *buf, size_t size)
 {

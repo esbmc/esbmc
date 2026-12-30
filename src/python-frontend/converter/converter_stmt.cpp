@@ -8459,6 +8459,18 @@ list_arm_of_conditional(const exprt &rhs, const element_type_registry &registry)
   return rhs;
 }
 
+/// Gives list @p to the element types recorded for list @p from, which it is
+/// bound to here.
+void python_converter::take_element_types(
+  const std::string &from,
+  const std::string &to)
+{
+  if (block_nesting_ == function_body_depth_ + 1)
+    element_type_registry_.assign_from(from, to);
+  else
+    element_type_registry_.assign_on_one_path(from, to);
+}
+
 void python_converter::propagate_list_type_info(
   const exprt &lhs,
   const exprt &assigned,
@@ -8489,7 +8501,7 @@ void python_converter::propagate_list_type_info(
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
-    element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+    take_element_types(rhs_identifier, lhs_identifier);
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
@@ -8571,14 +8583,10 @@ static bool ctor_arms_are_spellable(
   const std::string &then_class,
   const std::string &else_class)
 {
-  auto is_none = [](const nlohmann::json &v) {
-    return v.value("_type", "") == "Constant" && v.contains("value") &&
-           v["value"].is_null();
-  };
   if (then_class.empty())
-    return is_none(ifexp["body"]);
+    return json_utils::is_none_literal(ifexp["body"]);
   if (else_class.empty())
-    return is_none(ifexp["orelse"]);
+    return json_utils::is_none_literal(ifexp["orelse"]);
   return true;
 }
 

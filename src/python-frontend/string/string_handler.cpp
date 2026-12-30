@@ -937,8 +937,7 @@ exprt string_handler::untyped_to_string(
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  const expr2tc str2 =
-    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
+  const expr2tc str2 = gen_zero(untyped_str_type2());
   const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
   const exprt none_str = bind_string_to_tmp(
     converter_.get_string_builder().build_string_literal("None"),
@@ -2431,12 +2430,8 @@ exprt string_handler::handle_string_membership(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet strchr_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      strchr_type.return_type() = char_ptr;
-      strchr_type.arguments().push_back(code_typet::argumentt(char_ptr));
-      strchr_type.arguments().push_back(code_typet::argumentt(int_type()));
-      new_symbol.set_type(migrate_type(strchr_type));
+      const type2tc char_ptr = pointer_type2tc(char_type2());
+      new_symbol.set_type(function_type2(char_ptr, {char_ptr, int_type2()}));
 
       symbol_table_.add(new_symbol);
       strchr_symbol = find_cached_c_function_symbol("c:@F@strchr");

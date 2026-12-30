@@ -106,8 +106,9 @@ jobs:
         echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
         sudo apt-get update
         sudo apt-get install -y llvm-22 clang-22 libclang-22-dev libclang-cpp22-dev
+    # DebugOpt keeps ESBMC's own assertions, which Release compiles out.
     - name: Install dependencies and configure a shared build
-      run: ./scripts/build.sh -b Release -S OFF -c 22 -e ON -R ON deps
+      run: ./scripts/build.sh -b DebugOpt -S OFF -c 22 -e ON -R ON deps
     - name: Build ESBMC with the Rust frontend
       run: cmake --build build --target esbmc rust_mir_file_test
     - name: Run the Rust unit test

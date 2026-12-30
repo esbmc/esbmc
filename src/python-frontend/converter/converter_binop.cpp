@@ -3226,9 +3226,7 @@ exprt python_converter::handle_tagged_scalar_binop(
       return folded;
     const auto &other =
       type_handler_.is_tagged_scalar_type(lhs.type()) ? right : left;
-    if (
-      other.value("_type", "") == "Constant" && other.contains("value") &&
-      other["value"].is_null())
+    if (is_none_literal(other))
       return migrate_expr_back(
         op == "IsNot" ? gen_true_expr() : gen_false_expr());
   }
@@ -4101,8 +4099,7 @@ void python_converter::guard_untyped_str_concat(
     return;
   expr2tc value2;
   migrate_expr(value, value2);
-  const expr2tc str2 =
-    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
+  const expr2tc str2 = gen_zero(untyped_str_type2());
   emit_guarded_raise(
     migrate_expr_back(not2tc(isinstance2tc(value2, str2))),
     "TypeError",
@@ -4658,7 +4655,6 @@ exprt python_converter::get_binary_operator_expr(
         // of arrays. Building the typecast as typecast2tc is byte-identical to
         // migrating the legacy typecast_exprt, and lets the strcmp call below
         // be built without a separate forward migration of each side.
-        const typet char_ptr = pointer_typet(char_type());
         auto as_char_ptr = [&](const exprt &e) -> expr2tc {
           expr2tc e2;
           if (e.type().is_array())
@@ -4666,7 +4662,7 @@ exprt python_converter::get_binary_operator_expr(
           else
             migrate_expr(e, e2);
           if (is_void_pointer(e.type()))
-            return typecast2tc(migrate_type(char_ptr), e2);
+            return typecast2tc(pointer_type2tc(char_type2()), e2);
           return e2;
         };
 
@@ -5711,10 +5707,7 @@ exprt python_converter::numpy_elementwise(
     migrate_expr(
       numpy_elementwise(op, row(lhs), row(rhs), type.subtype()), value);
     result = with2tc(
-      result->type,
-      result,
-      from_integer(BigInt(i), migrate_type(index_type)),
-      value);
+      result->type, result, from_integer(BigInt(i), size_type2()), value);
   }
   return migrate_expr_back(result);
 }

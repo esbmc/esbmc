@@ -976,7 +976,7 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string source = get_argument_type(iterable);
   if (source == "range")
     return "list[int]";
-  if (source.rfind("list[", 0) == 0)
+  if (source.rfind("list", 0) == 0)
     return source;
   return reverses ? "" : dict_view_list_type(iterable);
 }
@@ -2103,10 +2103,8 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
       return "";
     if (current_type.empty())
       continue;
-    if (current_type == "float")
-      saw_float = true;
-    if (!is_numeric(current_type))
-      all_numeric = false;
+    saw_float |= current_type == "float";
+    all_numeric &= is_numeric(current_type);
 
     if (current_type != element_type)
     {
@@ -2128,6 +2126,13 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
           (current_type.rfind("list", 0) == 0) ||
         (element_type == "str") != (current_type == "str"))
         return "";
+      // An empty inner list is spelled a bare "list", which the list[T]
+      // beside it refines; "list" is a prefix of it, so std::max picks it.
+      if (element_type == "list" || current_type == "list")
+      {
+        element_type = std::max(element_type, current_type);
+        continue;
+      }
       // Other non-numeric heterogeneity (e.g. None vs int) has no common
       // element type we can represent, so keep the historical int fallback.
       if (!all_numeric)
@@ -6547,13 +6552,6 @@ std::string python_annotation<Json>::infer_type_from_parameter_default(
   return "";
 }
 
-template <class Json>
-static bool is_none_constant(const Json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 /// The calls that type parameter @p index. A None passed to a None default is
 /// left out, as the converter tracks that None itself (#9286), unless every
 /// call passes it.
@@ -6569,13 +6567,13 @@ static std::vector<Json> calls_typing_param(
   const size_t first_default = args["args"].size() - args["defaults"].size();
   if (
     index < first_default ||
-    !is_none_constant(args["defaults"][index - first_default]))
+    !json_utils::is_none_literal(args["defaults"][index - first_default]))
     return calls;
   std::vector<Json> typing;
   for (const Json &call : calls)
     if (
       !call.contains("args") || index >= call["args"].size() ||
-      !is_none_constant(call["args"][index]))
+      !json_utils::is_none_literal(call["args"][index]))
       typing.push_back(call);
   return typing.empty() ? calls : typing;
 }
