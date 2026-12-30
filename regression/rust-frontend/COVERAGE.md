@@ -8047,8 +8047,10 @@ Named next by the last two increments. No irep2 extension, no FFI change, no C++
   (`slice_rotate_padding_pass`), hence `ptr::swap` in a crate with `unsafe` code.
 - GOTO (`slice_rotate_box_pass`, `rotation::reverse`): `ASSIGN _9=_10 < _11`, `IF _9 == 0 THEN GOTO 4`, `ASSERT !_21_overflow` (`attempt to
   subtract with overflow`), `element=rust::std::ptr::read::<std::boxed::Box<u8>>(_25)`, `rust::std::ptr::write::<std::boxed::Box<u8>>(b, _30)`.
-- Rust fixtures, 120 s each (300 for `THOROUGH`): Bitwuzla 0.9.0 3582/3584 beside other jobs, `memrchr_rfind_pass` and `str_replace_char_pass`
-  still to be run alone. The Z3 4.13.3 run and the unit tests are in progress. The 18 new fixtures pass under both. Built with LLVM 22.1.6.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3589/3589, Z3 4.13.3 3569/3569; 20 are pinned to
+  Bitwuzla. 6 of these runs ran out of time beside other jobs and pass alone in at most 66 s: `memrchr_rfind_pass` (both), `str_replace_char_pass`
+  (Bitwuzla), `cow_leak_pass` and `hash_map_drop_order_*` (Z3). The new fixtures ran again with the final driver. Unit tests: 1026/1026. Built
+  with LLVM 22.1.6.
 - The driver writes the same MIR as master `753edd468`, or the same rejection, for the 3571 other fixtures.
 - Native oracle: 15/18 agree, and 4/7 of the `_fail` ones with Z3's counterexamples. `slice_rotate_range_fail` has the same panic, at its line in core,
   as `rotate_left` does not track its caller. `slice_rotate_uninit_fail` and `slice_rotate_padding_fail` are undefined behaviour without a panic;
