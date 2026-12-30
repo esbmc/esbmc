@@ -558,13 +558,14 @@ bool esbmc_parseoptionst::create_goto_program(
       if (cbmc_binary)
         assign_vla_sizes(context, preexisting, goto_functions);
 
-      if (bridge_binary_entry_point(
-            cmdline,
-            context,
-            options,
-            goto_functions,
-            cbmc_additions,
-            preexisting))
+      if (
+        bridge_binary_entry_point(
+          cmdline,
+          context,
+          options,
+          goto_functions,
+          cbmc_additions,
+          preexisting))
         return true;
 
       // CBMC serialises some intrinsics (object_size) as expressions that
