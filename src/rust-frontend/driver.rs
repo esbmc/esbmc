@@ -9230,7 +9230,7 @@ fn lower<'tcx>(
                     }
                 }
                 // `unsafe` in the crate may call only what is lowered with its
-                // safety condition checked: `NonZero::new_unchecked`,
+                // safety condition checked: `NonZero::new_unchecked`, `from_mut_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
                 // `unchecked_mul`, `unchecked_neg`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
@@ -9257,6 +9257,7 @@ fn lower<'tcx>(
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
+                            | "from_mut_unchecked"
                             | "assert_unchecked"
                             | "unchecked_add"
                             | "unchecked_sub"
@@ -11228,7 +11229,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_from_mut,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
