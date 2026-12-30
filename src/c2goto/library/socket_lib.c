@@ -156,6 +156,13 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  return accept(sockfd, addr, addrlen);
+}
+
 /* Store a message of RECEIVED bytes, at least 1, in a buffer of LEN bytes. */
 static void __esbmc_receive(uint8_t *buf, size_t received, size_t len)
 {
