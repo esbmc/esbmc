@@ -301,8 +301,8 @@ arguments are rejected
 
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
-and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
-without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
+and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` (not
+`make_contiguous` of elements that are not integers), `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
 and `HashSet` with the default hasher or with `BuildHasherDefault` of a hasher that
 depends only on the key
 ([#13929](https://github.com/esbmc/esbmc/pull/13929)), basic `String` operations,

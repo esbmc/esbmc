@@ -2134,6 +2134,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::utf16::",
         "::cow::",
         "::counted::",
+        "::rotation::",
         "::locks::",
         "::once::",
     ]
@@ -2357,7 +2358,14 @@ fn format_instance<'tcx>(
         _ => Some(callee),
     }
 }
-// The function of `runtime.rs` to call instead of `callee`, the method of std's
+// core's `ptr_rotate`, under `rotate_left` and `rotate_right`. It moves the shorter part
+// through a buffer of `usize`s, which symex can retype for integers only.
+fn slice_rotation(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path(def).to_string_no_crate_verbose() == "::slice::rotate::ptr_rotate"
+}
+// The function of `runtime.rs` to call instead of `callee`: core's `ptr_rotate` of elements
+// that are not integers, or the method of std's
 // `HashMap` or `HashSet` or of one of their iterators or entries to which the call
 // of `id` with `args` resolves. None if there is none, or if the keys or hasher are
 // not modelled. Any other callee is returned.
@@ -2376,6 +2384,12 @@ fn model_instance<'tcx>(
             let skip = runtime_item(tcx, &[module, "skip_hash"])?;
             return Some(ty::Instance::new_raw(skip, callee.args));
         }
+    }
+    if slice_rotation(tcx, def) && !callee.args.type_at(0).is_integral() {
+        let model = runtime_item(tcx, &["rotation", "rotate"])?;
+        let bytes = ty::Const::from_bool(tcx, crate_unsafe(tcx));
+        let args = tcx.mk_args(&[callee.args[0], bytes.into()]);
+        return Some(ty::Instance::new_raw(model, args));
     }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
@@ -4124,10 +4138,10 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => thin_pointee(tcx, t),
     }
 }
-// A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
+// A copy in a `core` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in
-// `copy_from_slice`, `ptr::swap`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
+// `copy_from_slice`, `ptr::swap`, `VecDeque`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
 // `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
@@ -4135,11 +4149,11 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
     let owner = body.source.def_id();
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let in_vec_deque = || {
-        tcx.def_path(owner).data.iter().any(|d| {
-            d.data
-                .get_opt_name()
-                .is_some_and(|n| n.as_str() == "vec_deque")
-        })
+        tcx.crate_name(owner.krate).as_str() == "alloc"
+            && tcx
+                .def_path(owner)
+                .to_string_no_crate_verbose()
+                .starts_with("::collections::vec_deque::")
     };
     if matches!(
         tcx.def_path_str(owner).as_str(),
@@ -4157,6 +4171,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
         || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
+        || in_vec_deque()
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
@@ -4171,7 +4186,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
     };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && (in_vec_deque() || in_string_shift())
+        || krate.as_str() == "alloc" && in_string_shift()
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
