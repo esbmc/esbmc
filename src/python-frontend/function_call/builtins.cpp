@@ -3508,6 +3508,8 @@ exprt function_call_expr::handle_print() const
         instance, converter_.get_location_from_decl(arg_node));
       str_call.is_not_nil())
       arg_expr = str_call;
+    else
+      converter_.run_element_reprs(arg_expr, arg_node);
 
     // get_expr() on a Call node returns a code_function_callt (statement-form
     // expression), not the call's return value. Emit it directly so the
