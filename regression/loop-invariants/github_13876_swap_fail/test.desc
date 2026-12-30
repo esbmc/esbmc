@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^  first stays 1$
+^VERIFICATION FAILED$

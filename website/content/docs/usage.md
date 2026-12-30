@@ -615,7 +615,9 @@ iterations is a constant, such as `for (int i = 0; i < 10; i++)`, so symbolic
 execution runs straight-line code and prints no `Unwinding loop` lines. It
 unrolls a loop of at most 1000 iterations and leaves a longer one to symbolic
 execution; `--unlimited-goto-unwind` lifts that limit, and does nothing without
-`--goto-unwind`. Both are ignored when `--unwind` is given.
+`--goto-unwind`. Both are ignored when `--unwind` is given. The bound may also
+be a parameter that the function never changes, if every call passes it the same
+constant and the function is never called through a pointer.
 
 ```c
 #include <assert.h>
@@ -2415,6 +2417,8 @@ verification:
 | `--abort-on-recursion` | call `abort()` when symbolic execution enters a recursive call, to stop there under a debugger |
 | `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
+| `--non-supported-models-as-zero` | when a value of the counterexample cannot be read from the solver, warn and use 0 instead of stopping |
+| `--no-goto-merge` | stop with an error when, after a context switch, two paths would be merged at the same instruction |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
 | `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
 

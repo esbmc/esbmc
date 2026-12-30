@@ -1,21 +1,16 @@
 // Single source of truth for irep2 type kinds.
 //
-// Includers must `#define IREP2_TYPE(kind, pretty_name)` before
-// including this file and `#undef IREP2_TYPE` after. The macro is
-// invoked once per kind in declaration order; the order matches the
-// `type2t::type_ids` enum exactly.
+// Includers must `#define IREP2_TYPE(kind, pretty_name)` before including this
+// file and `#undef IREP2_TYPE` after. The order of the entries is the order of
+// the `type2t::type_ids` enum.
 //
 // Arguments:
-//   kind         — bare identifier (e.g. `array`). The generators
-//                  derive `<kind>_type2t`, `<kind>_id`,
-//                  `is_<kind>_type`, `to_<kind>_type`,
-//                  `try_to_<kind>_type` from it.
-//   pretty_name  — string literal printed by pretty() / used by
-//                  irep2_bad_type_cast for diagnostics. Currently
-//                  matches the kind identifier exactly for every
-//                  entry, but is kept as a separate column so an
-//                  occasional override (cf. expr_kinds.inc) can be
-//                  added without touching every generator.
+//   kind         — bare identifier (e.g. `array`), from which the generators
+//                  derive `<kind>_type2t`, `<kind>_id`, `is_<kind>_type`,
+//                  `to_<kind>_type` and `try_to_<kind>_type`.
+//   pretty_name  — string literal used by pretty() and in diagnostics. It
+//                  currently always matches `kind`; expr_kinds.inc has
+//                  exceptions.
 
 IREP2_TYPE(bool,       "bool")
 IREP2_TYPE(empty,      "empty")
