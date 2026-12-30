@@ -2193,7 +2193,7 @@ smt_astt smt_solver_baset::abstract_nonlinear(const expr2tc &expr)
       return nullptr;
     args.push_back(convert_ast(side));
   }
-  abstracted_nonlinear = true;
+  abstracted_division |= !is_mul2t(expr);
   // Signed and unsigned division differ, so each has its own function.
   return mk_smt_uninterpreted_function(
     fmt::format(

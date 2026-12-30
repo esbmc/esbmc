@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/cpp/unordered_bucket_count
+regression/esbmc-cpp11/cpp/unordered_bucket_count_fail

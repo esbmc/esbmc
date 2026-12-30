@@ -141,8 +141,10 @@ symbolt &python_set::create_set_list()
   list_create_func_call.location() = location;
   converter_.add_instruction(list_create_func_call);
 
-  // Mark as set
+  // Mark as set, both the symbol and the object it may be stored from.
   list_symbol.is_set = true;
+  python_list(converter_, set_value_)
+    .build_mark_set_call(build_symbol(list_symbol));
 
   return list_symbol;
 }
@@ -187,6 +189,7 @@ exprt python_set::get()
       to_value_expr(
         converter_.get_expr_without_lhs(e), converter_.name_space()));
     const locationt loc = converter_.get_location_from_decl(e);
+    converter_.raise_if_unhashable(e);
     converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
     only_literals = only_literals && (e["_type"] == "Constant" ||
@@ -230,6 +233,13 @@ exprt python_set::get_empty_set()
   // No elements to add for empty set
   // Type information will be determined when elements are added
   return build_symbol(set_symbol);
+}
+
+// The type id push_object needs to give a float element its own
+// __ESBMC_float_buf entry: without it the copy reads entry 0.
+static exprt float_type_id(python_converter &converter)
+{
+  return converter.get_type_handler().tagged_scalar_type_id(double_type());
 }
 
 exprt python_set::get_from_iterable(
@@ -504,8 +514,8 @@ exprt python_set::get_from_iterable(
       // Break if we hit the null terminator (V.3: built in IREP2).
       expr2tc elem2;
       migrate_expr(elem_expr, elem2);
-      exprt is_zero = migrate_expr_back(
-        equality2tc(elem2, gen_zero(migrate_type(char_type()))));
+      exprt is_zero =
+        migrate_expr_back(equality2tc(elem2, gen_zero(char_type2())));
       code_breakt brk;
       code_ifthenelset break_if;
       break_if.cond() = is_zero;
@@ -537,9 +547,8 @@ exprt python_set::get_from_iterable(
       loop_body.copy_to_operands(contains_call);
 
       // V.3: build the "not contained" guard in IREP2.
-      expr2tc cr2;
-      migrate_expr(build_symbol(contains_result), cr2);
-      exprt not_contains = migrate_expr_back(not2tc(cr2));
+      exprt not_contains =
+        migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
       code_blockt push_block;
       exprt push_call = build_call_expr(
@@ -549,7 +558,7 @@ exprt python_set::get_from_iterable(
            ? build_symbol(set_symbol)
            : build_address_of(build_symbol(set_symbol)),
          build_symbol(*elem_obj_sym),
-         from_integer(BigInt(0), size_type()),
+         float_type_id(converter_),
          from_integer(BigInt(0), int_type())});
       push_call.location() = loc;
       push_block.copy_to_operands(
@@ -734,15 +743,14 @@ exprt python_set::build_set_union_call(
     bool_type(),
     {build_symbol(result_set),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter_),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
   then_block.copy_to_operands(converter_.convert_expression_to_code(push_call));
 
   // V.3: build the "not contained" guard in IREP2.
-  expr2tc cr2;
-  migrate_expr(build_symbol(contains_result), cr2);
-  exprt not_contains = migrate_expr_back(not2tc(cr2));
+  exprt not_contains =
+    migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
   codet if_stmt;
   if_stmt.set_statement("ifthenelse");
@@ -844,7 +852,7 @@ void python_set::emit_filtered_extend(
     bool_type(),
     {build_symbol(sink),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
 
@@ -998,8 +1006,11 @@ exprt python_set::build_set_method_call(
   }
 
   if (method_name == "symmetric_difference")
+    // Another iterable may repeat an element.
     return build_set_symmetric_difference_call(
-      build_symbol(self), other, element);
+      build_symbol(self),
+      build_set_union_call(build_symbol(create_set_list()), other, element),
+      element);
 
   // The non-mutating union/intersection/difference methods reuse the same
   // builders as the |, & and - operators; each returns a fresh set and leaves

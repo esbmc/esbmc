@@ -1,0 +1,8 @@
+CORE
+main.py
+--unwind 5 --multi-property
+^  FAILED .* line +14 +assertion
+^  FAILED .* line +16 +assertion
+^  FAILED .* line +18 +assertion
+^  FAILED .* line +20 +assertion
+^VERIFICATION FAILED$

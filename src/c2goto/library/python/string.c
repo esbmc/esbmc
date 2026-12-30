@@ -94,8 +94,21 @@ __ESBMC_HIDE:;
   return c1 - c2;
 }
 
-// Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
-// letters.
+// Whether the UTF-8 character at `s` is a letter from U+00C0 to U+027F. Python
+// classifies by code point, so any other character beyond ASCII is left open
+// by the predicates below (#13737).
+static _Bool __python_is_latin_letter(const char *s)
+{
+__ESBMC_HIDE:;
+  unsigned char c = (unsigned char)*s;
+  if (c < 0xC3 || c > 0xC9)
+    return 0;
+  unsigned char next = (unsigned char)s[1];
+  // The multiplication and division signs are U+00D7 and U+00F7.
+  return (next & 0xC0) == 0x80 && !(c == 0xC3 && (next & 0xDF) == 0x97);
+}
+
+// Python string isalpha - exact for ASCII and the Latin letters.
 _Bool __python_str_isalpha(const char *s)
 {
 __ESBMC_HIDE:;
@@ -106,26 +119,15 @@ __ESBMC_HIDE:;
   {
     unsigned char c = (unsigned char)*s;
 
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+    if (c >= 0x80)
     {
+      if (!__python_is_latin_letter(s))
+        return nondet_bool();
       s++;
-      continue;
     }
-
-    if (c <= 0x7F)
+    else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
       return 0;
-
-    if (c >= 0xC2 && c <= 0xDF)
-    {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        s += 2;
-        continue;
-      }
-    }
-
-    return 0;
+    s++;
   }
 
   return 1;
@@ -175,6 +177,8 @@ __ESBMC_HIDE:;
 
   while (*s)
   {
+    if ((unsigned char)*s >= 0x80 && !__python_is_latin_letter(s))
+      return nondet_bool();
     if (!isdigit((unsigned char)*s))
       return 0;
     s++;
@@ -213,10 +217,7 @@ __ESBMC_HIDE:;
 }
 
 // Python string isalnum - true iff the string is non-empty and every
-// character is a letter (ASCII A-Z / a-z) or a digit (0-9). Matches
-// Python's CPython behaviour on the ASCII subset; broader Unicode
-// category coverage is deliberately out of scope (consistent with the
-// existing isalpha/isdigit/isspace models in this file).
+// character is a letter or a digit. Exact for ASCII and the Latin letters.
 _Bool __python_str_isalnum(const char *s)
 {
 __ESBMC_HIDE:;
@@ -226,8 +227,14 @@ __ESBMC_HIDE:;
   while (*s)
   {
     unsigned char c = (unsigned char)*s;
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9')))
+    if (c >= 0x80)
+    {
+      if (!__python_is_latin_letter(s))
+        return nondet_bool();
+      s++;
+    }
+    else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9')))
       return 0;
     s++;
   }
@@ -243,6 +250,32 @@ __ESBMC_HIDE:;
          (str_ws && c >= 0x1c && c <= 0x1f);
 }
 
+// Whether the character at u, three bytes of UTF-8, is whitespace to a str.
+static _Bool __python_is_wide_ws(const unsigned char *u)
+{
+__ESBMC_HIDE:;
+  if ((u[0] & 0xf0) != 0xe0 || !u[1] || !u[2])
+    return 0;
+  unsigned c = (u[0] & 0xfu) << 12 | (u[1] & 0x3fu) << 6 | (u[2] & 0x3fu);
+  return (c >= 0x2000 && c <= 0x200a) || c == 0x1680 || c == 0x2028 ||
+         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+// The length in bytes of the whitespace character that starts at s, or 0 when
+// none does. A str method (str_ws) also takes the non-ASCII ones.
+static size_t __python_ws_len(const char *s, _Bool str_ws)
+{
+__ESBMC_HIDE:;
+  const unsigned char *u = (const unsigned char *)s;
+  if (__python_is_ws(u[0], str_ws))
+    return 1;
+  if (!str_ws || u[0] < 0x80)
+    return 0;
+  if (u[0] == 0xc2 && (u[1] == 0x85 || u[1] == 0xa0))
+    return 2;
+  return __python_is_wide_ws(u) ? 3 : 0;
+}
+
 static _Bool __python_isspace_impl(const char *s, _Bool str_ws)
 {
 __ESBMC_HIDE:;
@@ -251,9 +284,10 @@ __ESBMC_HIDE:;
 
   while (*s)
   {
-    if (!__python_is_ws((unsigned char)*s, str_ws))
+    size_t length = __python_ws_len(s, str_ws);
+    if (!length)
       return 0;
-    s++;
+    s += length;
   }
 
   return 1;
@@ -278,8 +312,13 @@ __ESBMC_HIDE:;
   if (!s)
     return s;
 
-  while (*s && __python_is_ws((unsigned char)*s, str_ws))
-    s++;
+  while (*s)
+  {
+    size_t length = __python_ws_len(s, str_ws);
+    if (!length)
+      break;
+    s += length;
+  }
 
   return s;
 }
@@ -298,9 +337,15 @@ __ESBMC_HIDE:;
     end++;
   }
 
-  while (end > start && __python_is_ws((unsigned char)*(end - 1), str_ws))
+  while (end > start)
   {
-    end--;
+    // A continuation byte belongs to the character that starts before it.
+    const char *last = end - 1;
+    while (last > start && ((unsigned char)*last & 0xc0) == 0x80)
+      last--;
+    if (last + __python_ws_len(last, str_ws) != end)
+      break;
+    end = last;
   }
 
   size_t len = (size_t)(end - start);
@@ -527,15 +572,15 @@ __ESBMC_HIDE:;
     if (c >= 'a' && c <= 'z')
       has_cased = 1;
 
-    if (c >= 0xC2 && c <= 0xDF)
+    if (c >= 0x80)
     {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        has_cased = 1;
-        s += 2;
-        continue;
-      }
+      // From U+00C0 to U+00FF, a capital's second byte is below 0x9F.
+      if (c != 0xC3 || !__python_is_latin_letter(s))
+        return nondet_bool();
+      if ((unsigned char)s[1] < 0x9F)
+        return 0;
+      has_cased = 1;
+      s++;
     }
 
     s++;
@@ -546,8 +591,7 @@ __ESBMC_HIDE:;
 
 // Python string isupper - true iff every cased character is uppercase
 // and there is at least one cased character. Mirrors __python_str_islower
-// with the cases swapped; UTF-8 continuation bytes after a 0xC2..0xDF
-// lead are treated as cased (best-effort Latin-1 supplement coverage).
+// with the cases swapped.
 _Bool __python_str_isupper(const char *s)
 {
 __ESBMC_HIDE:;
@@ -566,15 +610,15 @@ __ESBMC_HIDE:;
     if (c >= 'A' && c <= 'Z')
       has_cased = 1;
 
-    if (c >= 0xC2 && c <= 0xDF)
+    if (c >= 0x80)
     {
-      unsigned char next = (unsigned char)*(s + 1);
-      if (next >= 0x80 && next <= 0xBF)
-      {
-        has_cased = 1;
-        s += 2;
-        continue;
-      }
+      // From U+00C0 to U+00FF, a capital's second byte is below 0x9F.
+      if (c != 0xC3 || !__python_is_latin_letter(s))
+        return nondet_bool();
+      if ((unsigned char)s[1] >= 0x9F)
+        return 0;
+      has_cased = 1;
+      s++;
     }
 
     s++;
@@ -1232,8 +1276,13 @@ __ESBMC_HIDE:;
     size_t i = 0;
     while (i < len_str)
     {
-      while (i < len_str && __python_is_ws((unsigned char)str[i], str_ws))
-        i++;
+      while (i < len_str)
+      {
+        size_t length = __python_ws_len(str + i, str_ws);
+        if (!length)
+          break;
+        i += length;
+      }
       if (i == len_str)
         break;
 
@@ -1247,7 +1296,7 @@ __ESBMC_HIDE:;
         break;
       }
 
-      while (i < len_str && !__python_is_ws((unsigned char)str[i], str_ws))
+      while (i < len_str && !__python_ws_len(str + i, str_ws))
         i++;
       __python_str_split_emit(items, &count, str, start, i);
       splits++;
@@ -1974,6 +2023,35 @@ __ESBMC_HIDE:;
   if (!__python_repr_append(out, &pos, cap, tuple ? ")" : "]"))
     return __python_unknown_str(unknown_size);
   out[pos] = '\0';
+  return out;
+}
+
+// Python repr() of a set, whose elements `l` holds. Python leaves the order of
+// the elements open, so with more than one the string is unconstrained.
+char *__python_set_repr(
+  const struct __ESBMC_PyListObj *l,
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id,
+  size_t str_type_id,
+  size_t unknown_size)
+{
+__ESBMC_HIDE:;
+  if (l->size == 0)
+    return "set()";
+  if (l->size > 1)
+    return __python_unknown_str(unknown_size);
+  char *out = __python_list_repr(
+    l, int_type_id, float_type_id, bool_type_id, str_type_id, unknown_size);
+  size_t end = 0;
+  while (out[end])
+    end++;
+  // An unconstrained string may be too short for the braces.
+  if (end >= 2)
+  {
+    out[0] = '{';
+    out[end - 1] = '}';
+  }
   return out;
 }
 
