@@ -1839,6 +1839,12 @@ std::optional<exprt> python_converter::try_dispatch_tuple_subscript(
   return tuple_handler_->handle_tuple_subscript(array, slice, element);
 }
 
+/// @p type, or the tagged object if that is not known.
+static typet known_or_tagged(const typet &type, const type_handler &handler)
+{
+  return type.is_empty() ? handler.get_tagged_object_type() : type;
+}
+
 std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   exprt &array,
   const typet &array_type_for_dict,
@@ -1897,6 +1903,12 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
     expected_type = *returned;
     check_type = !type_handler_.type_to_string(expected_type).empty();
   }
+  else if (is_boolop_bound(base))
+  {
+    // Operands of different types are told apart by the stored type.
+    expected_type = known_or_tagged(expected_type, type_handler_);
+    check_type = !type_handler_.type_to_string(expected_type).empty();
+  }
   else if (
     is_call_bound_dict(base) ||
     dict_handler_->type_unnamed_dict_read(array, element, expected_type))
@@ -1935,6 +1947,18 @@ typet python_converter::param_list_dict_value_type(const std::string &list)
              is_bool_type(annotated2)
            ? annotated
            : empty_typet();
+}
+
+/// Whether @p name is bound to the value of an and/or, as in `e = d or {}`.
+bool python_converter::is_boolop_bound(const nlohmann::json &name)
+{
+  if (name.value("_type", "") != "Name")
+    return false;
+  const nlohmann::json value =
+    json_utils::find_var_decl(
+      name["id"].get<std::string>(), current_func_name_, *ast_json)
+      .value("value", nlohmann::json());
+  return value.is_object() && value.value("_type", "") == "BoolOp";
 }
 
 /// Whether @p name is bound to the dict a user function's call returns, as in

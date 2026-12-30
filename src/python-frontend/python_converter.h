@@ -1304,6 +1304,7 @@ private:
   nlohmann::json called_def(const nlohmann::json &call) const;
   typet param_list_dict_value_type(const std::string &list);
 
+  bool is_boolop_bound(const nlohmann::json &name);
   bool is_call_bound_dict(const nlohmann::json &name);
 
   symbolt create_return_temp_variable(
