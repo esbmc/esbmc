@@ -112,6 +112,9 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
 ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
                  struct sockaddr *src_addr, socklen_t *addrlen);
 
+ssize_t sendmsg(int sockfd, const struct msghdr *message, int flags);
+ssize_t recvmsg(int sockfd, struct msghdr *message, int flags);
+
 int    setsockopt(int sockfd, int level, int optname,
                   const void *optval, socklen_t optlen);
 int    getsockopt(int sockfd, int level, int optname,
