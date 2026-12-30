@@ -24,6 +24,7 @@
  */
 
 #include <errno.h>
+#include <netinet/in.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/socket.h>
@@ -544,4 +545,84 @@ __ESBMC_HIDE:;
   }
 
   return result;
+}
+
+/* ============================================================
+ *  inet_ntoa() / inet_ntop() — convert a network address to text
+ * ============================================================ */
+static char *__esbmc_put_octet(char *out, uint8_t octet)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (octet >= 100)
+    *out++ = '0' + octet / 100;
+  if (octet >= 10)
+    *out++ = '0' + octet / 10 % 10;
+  *out++ = '0' + octet % 10;
+  return out;
+}
+
+static void __esbmc_put_ipv4(char *out, const uint8_t *address)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  out = __esbmc_put_octet(out, address[0]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[1]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[2]);
+  *out++ = '.';
+  out = __esbmc_put_octet(out, address[3]);
+  *out = '\0';
+}
+
+char *inet_ntoa(struct in_addr in)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  static char text[16];
+  __esbmc_put_ipv4(text, (const uint8_t *)&in);
+  return text;
+}
+
+const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
+{
+  // cppcheck-suppress unusedLabel
+__ESBMC_HIDE:;
+  if (af == AF_INET)
+  {
+    const uint8_t *a = src;
+    socklen_t needed = 8;
+    needed += (a[0] >= 10) + (a[0] >= 100) + (a[1] >= 10) + (a[1] >= 100);
+    needed += (a[2] >= 10) + (a[2] >= 100) + (a[3] >= 10) + (a[3] >= 100);
+    if (size >= needed)
+    {
+      __esbmc_put_ipv4(dst, a);
+      return dst;
+    }
+    errno = ENOSPC;
+    return (void *)0;
+  }
+  if (af != AF_INET6)
+  {
+    errno = EAFNOSUPPORT;
+    return (void *)0;
+  }
+
+  /* The text of an IPv6 address is not modelled, only its length: from "::" to
+   * 45 characters. */
+  socklen_t length = __VERIFIER_nondet_uchar();
+  __ESBMC_assume(length >= 2 && length <= 45);
+  if (length >= size)
+  {
+    errno = ENOSPC;
+    return (void *)0;
+  }
+  for (socklen_t i = 0; i < length; i++)
+  {
+    dst[i] = (char)__VERIFIER_nondet_uchar();
+    __ESBMC_assume(dst[i] != '\0');
+  }
+  dst[length] = '\0';
+  return dst;
 }
