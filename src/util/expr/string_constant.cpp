@@ -179,10 +179,9 @@ struct convert_mb
         result.insert(result.end(), buf, buf + r);
       }
     }
-    catch (const std::string &ex)
+    catch (const string_constantt::mb_conversion_error &)
     {
-      throw string_constantt::mb_conversion_error(
-        fmt::format("error interpreting {} string literal: {}", desc(), ex));
+      throw;
     }
     catch (const std::exception &ex)
     {

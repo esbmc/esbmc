@@ -2343,11 +2343,6 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
   {
     fix_expression(fixed);
   }
-  catch (const std::string &e)
-  {
-    log_warning("CBMC adapter: ignoring a loop invariant: {}", e);
-    return;
-  }
   catch (const std::exception &e)
   {
     log_warning("CBMC adapter: ignoring a loop invariant: {}", e.what());
@@ -2383,11 +2378,6 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
       fix_expression(target);
       targets.get_sub().push_back(target);
     }
-  }
-  catch (const std::string &e)
-  {
-    log_warning("CBMC adapter: ignoring a loop assigns clause: {}", e);
-    return;
   }
   catch (const std::exception &e)
   {

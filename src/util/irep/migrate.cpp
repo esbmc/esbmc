@@ -5449,11 +5449,6 @@ void migrate_census(const contextt &context)
         if (!is_nil_expr(s.get_value2()))
           ++values;
       }
-      catch (const std::string &e)
-      {
-        ++failures;
-        log_error("IREP2 migrate census: {} on symbol {}", e, s.id);
-      }
       catch (const std::exception &e)
       {
         ++failures;

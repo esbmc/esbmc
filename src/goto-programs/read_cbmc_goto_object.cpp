@@ -398,11 +398,6 @@ static bool build_invariant_marker(
     {
       migrate_expr(static_cast<const exprt &>(clause), clause2);
     }
-    catch (const std::string &e)
-    {
-      log_warning("CBMC goto-binary: ignoring a loop invariant: {}", e);
-      return false;
-    }
     catch (const std::exception &e)
     {
       log_warning("CBMC goto-binary: ignoring a loop invariant: {}", e.what());
@@ -431,11 +426,6 @@ build_assigns_targets(const irept &assigns, goto_programt::instructiont &marker)
     try
     {
       migrate_expr(static_cast<const exprt &>(target), target2);
-    }
-    catch (const std::string &e)
-    {
-      log_warning("CBMC goto-binary: ignoring a loop assigns clause: {}", e);
-      return;
     }
     catch (const std::exception &e)
     {
