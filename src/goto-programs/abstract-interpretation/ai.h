@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -34,6 +35,10 @@ std::optional<size_t> first_written_argument(const irep_idt &callee);
 /// Whether evaluating \p instruction runs a printf, whose %n conversion writes
 /// through its argument.
 bool contains_printf(const goto_programt::instructiont &instruction);
+
+/// The functions whose address reachable code takes: those a call through a
+/// function pointer may enter.
+std::set<irep_idt> address_taken_functions(const goto_functionst &functions);
 
 class ai_baset
 {
@@ -88,13 +93,20 @@ public:
   /// the violation are missing from every invariant computed here.
   bool continue_past_failed_assertions = false;
 
+  /// Lets a call through a function pointer enter every function whose address
+  /// is taken from the state of the call. Otherwise the call loses the state
+  /// where it returns, and those functions are entered from an unknown one. A
+  /// target without a body is assumed to have no effect, so a client must rule
+  /// out those that symex models.
+  bool enter_pointer_calls = false;
+
   virtual void
   output(const goto_functionst &goto_functions, std::ostream &out) const;
 
-  /// The DECLs of @p caller when it shares a call-graph cycle with @p callee,
-  /// so a nested activation of @p caller, whose locals have the same symbols,
-  /// may have left its own values in the state at the return site; nullptr
-  /// otherwise.
+  /// The DECLs and parameters of @p caller when it shares a call-graph cycle
+  /// with @p callee, so a nested activation of @p caller, whose locals have the
+  /// same symbols, may have left its own values in the state at the return
+  /// site; nullptr otherwise.
   const std::vector<expr2tc> *
   reentered_locals(const irep_idt &caller, const irep_idt &callee) const;
 
@@ -134,12 +146,22 @@ public:
     return call_site_function.at(&*call);
   }
 
+  /// The function @p call enters: pointer_call_id for one through a pointer.
+  static const irep_idt &callee_of(const code_function_call2t &call);
+
 protected:
   void find_call_cycles(const goto_functionst &goto_functions);
   void find_writes(const goto_functionst &goto_functions);
+  void build_pointer_call(const goto_functionst &goto_functions);
 
   std::unordered_map<const goto_programt::instructiont *, irep_idt>
     call_site_function;
+  static const irep_idt pointer_call_id;
+  /// The body that every call through a function pointer enters: it calls any
+  /// one of the possible targets, or none. Empty unless enter_pointer_calls.
+  goto_functiont pointer_call;
+  /// The functions each function may call.
+  std::unordered_map<irep_idt, std::set<irep_idt>, irep_id_hash> callees;
   std::unordered_map<irep_idt, unsigned, irep_id_hash> call_cycle;
   std::unordered_map<irep_idt, std::vector<expr2tc>, irep_id_hash>
     function_locals;
@@ -147,6 +169,7 @@ protected:
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash>
     private_locals;
   std::optional<std::unordered_set<irep_idt, irep_id_hash>> taken;
+  bool pointer_call_reached = false;
 
   // overload to add a factory
   virtual void initialize(const goto_programt &);
@@ -211,7 +234,7 @@ protected:
     goto_programt::const_targett l_call,
     goto_programt::const_targett l_return,
     const goto_functionst &goto_functions,
-    const goto_functionst::function_mapt::const_iterator f_it,
+    const goto_functiont &goto_function,
     const namespacet &ns);
 
   // abstract methods

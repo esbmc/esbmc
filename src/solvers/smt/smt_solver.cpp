@@ -2053,6 +2053,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         expanded = simplified;
 
     std::vector<smt_astt> bound_asts;
+    bound_asts.reserve(bound_leaves.size());
     for (const expr2tc &leaf : bound_leaves)
       bound_asts.push_back(convert_ast(leaf));
     a = mk_quantifier(is_forall2t(expr), bound_asts, convert_ast(expanded));
@@ -2744,6 +2745,7 @@ smt_astt smt_solver_baset::convert_bswap(const expr2tc &expr)
     return convert_ast(op);
 
   std::vector<expr2tc> thebytes;
+  thebytes.reserve(bytes);
   for (std::size_t byte = 0; byte < bytes; byte++)
   {
     thebytes.emplace_back(extract2tc(
@@ -2770,6 +2772,7 @@ static expr2tc nest_row_major(
   const array_type2t &arr = to_array_type(type);
   const uint64_t n = to_constant_int2t(arr.array_size).value.to_uint64();
   std::vector<expr2tc> members;
+  members.reserve(n);
   for (uint64_t i = 0; i < n; i++)
     members.push_back(
       is_array_type(arr.subtype) ? nest_row_major(arr.subtype, elems, next)
@@ -3604,6 +3607,7 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
     return expr2tc();
   const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
   std::vector<expr2tc> elements;
+  elements.reserve(size);
   for (uint64_t i = 0; i < size; ++i)
     elements.push_back(
       index2tc(type.subtype, row, constant_int2tc(index_type2(), BigInt(i))));

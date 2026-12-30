@@ -134,13 +134,14 @@ private:
     Env &env);
 
   // Resolve the optional (start, end) window arguments of a str method
-  // (args[1], args[2]) for a string of length `sz`, applying Python's
-  // negative-index and clamping rules. Defaults: start=0, end=sz. Returns
-  // false if a present window argument is not a constant int.
+  // (args[1], args[2]) for `str`, applying Python's negative-index and
+  // clamping rules. Defaults: start=0, end=len(str). Returns false if a
+  // present window argument is not a constant int, or if `str` is not ASCII:
+  // the window counts bytes.
   bool resolve_str_window(
     const nlohmann::json &args,
     const Env &env,
-    long long sz,
+    const PyConstValue &str,
     long long &start,
     long long &end);
   std::optional<PyConstValue>
