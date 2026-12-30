@@ -5100,3 +5100,7 @@ No challenge is solved. A submission needs contracts in `alloc`, run by the ESBM
 
 Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
 keeps the Dragon functions of Ch28 from a verdict.
+
+### Challenge 28 (`flt2dec`): harnesses measured (PR vrs/ch28-flt2dec)
+
+Status: in progress (this PR).
