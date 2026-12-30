@@ -2981,9 +2981,8 @@ exprt function_call_expr::handle_tuple_method() const
     expr2tc total = gen_zero(result_type);
     for (const auto &comp : components)
     {
-      expr2tc member2;
-      migrate_expr(
-        build_member(receiver, comp.get_name(), comp.type()), member2);
+      const expr2tc member2 =
+        build_member2(receiver, comp.get_name(), comp.type());
       expr2tc sel = if2tc(
         result_type,
         converter_.member_equal(member2, elem2),
@@ -3006,8 +3005,8 @@ exprt function_call_expr::handle_tuple_method() const
   expr2tc any_match = gen_false_expr();
   for (const auto &comp : components)
   {
-    expr2tc member2;
-    migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
+    const expr2tc member2 =
+      build_member2(receiver, comp.get_name(), comp.type());
     any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
@@ -3021,10 +3020,8 @@ exprt function_call_expr::handle_tuple_method() const
   expr2tc result = from_integer(BigInt(n - 1), result_type);
   for (size_t k = n - 1; k-- > 0;)
   {
-    expr2tc member2;
-    migrate_expr(
-      build_member(receiver, components[k].get_name(), components[k].type()),
-      member2);
+    const expr2tc member2 =
+      build_member2(receiver, components[k].get_name(), components[k].type());
     result = if2tc(
       result_type,
       converter_.member_equal(member2, elem2),
@@ -5177,10 +5174,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2, zero2;
+  expr2tc zr2;
   migrate_expr(zr, zr2);
-  migrate_expr(zero, zero2);
-  expr2tc fast_guard = equality2tc(zr2, zero2);
+  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -5244,10 +5240,9 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
     if (is_cpp_throw_expr(abs_zi))
       return abs_zi;
 
-    exprt one = from_double(1.0, double_type());
-    expr2tc abs_zi2, one2;
+    const expr2tc one2 = from_double(1.0, double_type2());
+    expr2tc abs_zi2;
     migrate_expr(abs_zi, abs_zi2);
-    migrate_expr(one, one2);
     expr2tc imag_guard = func_name == "atan" ? lessthan2tc(abs_zi2, one2)
                                              : lessthanequal2tc(abs_zi2, one2);
     fast_guard = and2tc(fast_guard, imag_guard);
@@ -7675,8 +7670,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
 
   for (const auto &member : members)
   {
-    expr2tc value;
-    migrate_expr(build_member(arg, member.get_name(), member.type()), value);
+    expr2tc value = build_member2(arg, member.get_name(), member.type());
     if (value->type != sum_type)
       value = typecast2tc(sum_type, value);
     acc = add2tc(sum_type, acc, value);
