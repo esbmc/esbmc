@@ -398,13 +398,12 @@ exprt python_converter::handle_string_comparison(
       // dereference natively in IREP2 (V.1k arith site). The legacy two-arg
       // dereference_exprt(op, tp) ctor sets the result type to tp.subtype()
       // (nil, since char_type() is not a pointer type) rather than tp
-      // itself; migrate_type(char_type().subtype()) reproduces that exact
-      // quirk byte-for-byte.
+      // itself, and a nil type migrates to the empty type.
       const exprt ptr = char_pointer_of(expr);
       expr2tc ptr2;
       migrate_expr(ptr, ptr2);
       expr2tc ptr_plus2 = add2tc(ptr2->type, ptr2, index2);
-      return dereference2tc(migrate_type(char_type().subtype()), ptr_plus2);
+      return dereference2tc(get_empty_type(), ptr_plus2);
     };
 
     char literal_char = 0;

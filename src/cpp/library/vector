@@ -1022,10 +1022,19 @@ public:
     v1._capacity = old_capacity;
   }
 
+  // A new buffer, since clear() invalidates every iterator, pointer and
+  // reference to the elements ([sequence.reqmts]).
   void clear()
   {
+    if (_size == 0)
+      return;
+    const int capacity = _capacity;
+    free(buf);
+    buf = static_cast<T *>(malloc(sizeof(T) * capacity));
+    __ESBMC_assume(buf);
+    // Written after buf, so that symex still sees both as constants.
     _size = 0;
-    return;
+    _capacity = capacity;
   }
 
   // comparators:

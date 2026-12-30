@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 11 function rust::main(?:#\d+)?\n\s+assertion failed: \*LAST\.get_or_init\(\|\| \*NEXT \* 2\) == 10$
+^VERIFICATION FAILED$

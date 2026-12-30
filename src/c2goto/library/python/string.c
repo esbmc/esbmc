@@ -938,7 +938,7 @@ __ESBMC_HIDE:;
   size_t sub_len = __python_strnlen_bounded(sub, 256);
 
   if (sub_len == 0)
-    return s_len + 1;
+    return __python_str_codepoint_len(s) + 1;
 
   if (sub_len > s_len)
     return 0;
@@ -1072,6 +1072,75 @@ __ESBMC_HIDE:;
   }
 
   return -1;
+}
+
+// The search models above count bytes. Their _cp variants take and return
+// character positions: a byte 0b10xxxxxx continues a character.
+static int __python_str_char_index(const char *s, int offset)
+{
+__ESBMC_HIDE:;
+  if (offset < 0)
+    return offset;
+  int index = 0;
+  for (int i = 0; i < offset; i++)
+    if (((unsigned char)s[i] & 0xC0) != 0x80)
+      index++;
+  return index;
+}
+
+// Where the character at `index` starts, or as far past the end as it is.
+static int __python_str_char_offset(const char *s, int index)
+{
+__ESBMC_HIDE:;
+  int offset = 0;
+  while (index > 0 && s[offset])
+  {
+    index--;
+    offset++;
+    while (((unsigned char)s[offset] & 0xC0) == 0x80)
+      offset++;
+  }
+  return offset + index;
+}
+
+int __python_str_find_cp(const char *s1, const char *s2)
+{
+__ESBMC_HIDE:;
+  return __python_str_char_index(s1, __python_str_find(s1, s2));
+}
+
+int __python_str_rfind_cp(const char *s1, const char *s2)
+{
+__ESBMC_HIDE:;
+  return __python_str_char_index(s1, __python_str_rfind(s1, s2));
+}
+
+int __python_str_find_range_cp(
+  const char *s1,
+  const char *s2,
+  int start,
+  int end)
+{
+__ESBMC_HIDE:;
+  __python_str_normalize_range(&start, &end, __python_str_codepoint_len(s1));
+  start = __python_str_char_offset(s1, start);
+  end = __python_str_char_offset(s1, end);
+  return __python_str_char_index(
+    s1, __python_str_find_range(s1, s2, start, end));
+}
+
+int __python_str_rfind_range_cp(
+  const char *s1,
+  const char *s2,
+  int start,
+  int end)
+{
+__ESBMC_HIDE:;
+  __python_str_normalize_range(&start, &end, __python_str_codepoint_len(s1));
+  start = __python_str_char_offset(s1, start);
+  end = __python_str_char_offset(s1, end);
+  return __python_str_char_index(
+    s1, __python_str_rfind_range(s1, s2, start, end));
 }
 
 char *__python_str_replace(
@@ -1927,7 +1996,8 @@ __ESBMC_HIDE:;
   size_t i = 0;
   while (s[i])
   {
-    if (i > 0)
+    // A byte 0b10xxxxxx continues a character.
+    if (i > 0 && ((unsigned char)s[i] & 0xC0) != 0x80)
     {
       size_t j = 0;
       while (pos < 511 && sep[j])
