@@ -7931,4 +7931,8 @@ extension, no FFI change and no C++ change: the driver admits the feature name a
   the validity check 1.
 - After merging master `606ede5f24` (esbmc#14217): 796/796 of the fixtures on `NonZero`, niches, `unsafe` code, validity, rejections and
   carries, under each solver.
+- With master `25659fef2` merged: all Rust fixtures, Bitwuzla 0.9.0 3472/3472, Z3 4.13.3 3452/3452; 20 are pinned to Bitwuzla.
+  `memrchr_rfind_pass` exceeded 120 s beside other jobs and passes in 84 s (Bitwuzla) and 90 s (Z3) without them. Unit tests:
+  1025/1025. The native oracle, the mutation with master's driver and the 60 `from_mut` crates give the same results as above.
+  Kani was not run again.
 - Coverage: no C++ line is added; the driver's is unmeasured. The Kani suite was not run again.
