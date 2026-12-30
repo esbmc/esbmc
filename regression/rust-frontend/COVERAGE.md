@@ -8105,3 +8105,33 @@ extension, no FFI change and no shared code.
   fails. The assertion for a slice of a zero-sized `T`, which the FFI forbids, changes no verdict.
 - Coverage: the 2 C++ lines added run in `box_new_zeroed_fn_fail`, which fails without them; gcov was not run. The driver's is unmeasured. The Kani suite was not run again.
 - Limitations: those in the matrix row. `new_zeroed_slice` of a symbolic length unwinds without end, as `vec![0; n]` does.
+
+## `VecDeque` of elements that are not integers increment
+
+Named next by the last three increments; no construct stops more than 5 harnesses of the Kani suite. No irep2 extension, no FFI change, no C++
+change and no shared code.
+
+- Fixtures (new, 25): those in the matrix row. Removed: `unsupported_vecdeque_box`, which now lowers and which earlier entries name.
+- Cause: `core_copy` admitted alloc's `ptr::copy` and `ptr::copy_nonoverlapping` in a `VecDeque` body for integers only.
+- GOTO (`vecdeque_rc_pass`, `VecDeque::<Rc<u8>>::copy`): `ASSERT count <= 1152921504606846975` (`copy of more than isize::MAX bytes`), `IF
+  SAME-OBJECT(src, dst) && POINTER_OFFSET(dst) > POINTER_OFFSET(src) THEN GOTO 22`, `21: IF const#119 >= count THEN GOTO 24`, `ASSIGN
+  dst[const#119]=src[const#119]`, and backward `23: IF const#119 == 0 THEN GOTO 24`, `ASSIGN const#119=const#119 - 1`, the same assignment.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3660/3660, Z3 4.8.12 3638/3640; 20 are pinned to Bitwuzla.
+  `cow_leak_pass` ran out of time beside other jobs and passes alone in 84 s. The other 2, `arc_weak_vec_pass` and `format_debug_hash_map_order_pass`,
+  exceed 120 s alone too, as with master's driver, and pass in 27 s and 36 s with Z3 4.13.3, as do the 25 new ones.
+  Unit tests: 1026/1026. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `7cbe3589e`, or the same rejection, for the 3635 other fixtures.
+- Native oracle: 23/25 agree, and 9/11 of the `_fail` ones with Z3's counterexamples. `vecdeque_uninit_fail` and `vecdeque_padding_fail` are
+  undefined behaviour without a matching panic; Miri (nightly-2026-05-01, `-Zmiri-recursive-validation`) reports both at the same read and
+  accepts `vecdeque_padding_pass`.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`): 22/24 agree, not run on `vecdeque_leak_fail` (no leak check). It does not check
+  initialisation (the 2 above).
+- Mutation (Bitwuzla): master's driver rejects all 25. Of the first 24, no copy fails 15, source and target exchanged 15, `ptr::copy` taken for a
+  disjoint copy 2, only the first element copied 1. An overlapping copy that always runs forward fails `vecdeque_overlap_pass`.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses): none stops at a `VecDeque`, and the driver writes the same
+  output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- The rejected ones by first diagnostic: transmute in the crate 5, call 4, argument of an `extern` function 2, constant 2, `fn` pointer comparison 2,
+  local type 2, `unsafe` call 2, expression 2, unsize coercion 1.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `make_contiguous` and `Vec::from` a `VecDeque`, once rotation of such slices is supported (#14314), or `{:?}` of `OnceLock` and `LazyLock`.
