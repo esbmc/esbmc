@@ -543,10 +543,11 @@ __ESBMC_HIDE:;
 long ftell(FILE *stream)
 {
 __ESBMC_HIDE:;
-  long result = nondet_int();
-  if (result == -1)
+  long position = nondet_long();
+  __ESBMC_assume(position >= -1);
+  if (position == -1)
     __ESBMC_fail_errno();
-  return result;
+  return position;
 }
 
 int fgetpos(FILE *__restrict stream, fpos_t *__restrict pos)
@@ -738,6 +739,13 @@ __ESBMC_HIDE:;
     return offset; // return the requested offset for valid SEEK_SET
   }
 
+  // The position it is relative to is unknown, so it may fall before the start
+  // of the file
+  if (offset < 0 && nondet_bool())
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
   off_t new_offset = nondet_long();
   __ESBMC_assume(new_offset >= 0);
   return new_offset;
@@ -999,8 +1007,8 @@ __ESBMC_HIDE:;
 int pipe(int pipefd[2])
 {
 __ESBMC_HIDE:;
-  // Always succeed for valid input
-  if (pipefd != NULL)
+  // May fail even for valid input, as when no descriptor is free
+  if (pipefd != NULL && nondet_bool())
   {
     // Success - assign positive file descriptors for pipes
     pipefd[0] = nondet_int();

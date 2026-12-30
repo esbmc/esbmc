@@ -22,6 +22,9 @@ class symbol_id;
 class code_function_callt;
 class locationt;
 
+/// Whether @p node stores to an attribute that decides what repr() runs.
+bool rebinds_repr_attribute(const nlohmann::json &node);
+
 class function_call_expr
 {
 public:
@@ -369,6 +372,11 @@ private:
     const nlohmann::json &arg,
     const exprt &value) const;
   exprt handle_isinstance() const;
+
+  /// The operand @p arg of an isinstance() that asks for @p types.
+  exprt isinstance_operand(
+    const nlohmann::json &arg,
+    const std::vector<nlohmann::json> &types) const;
   void plant_untyped_isinstance_refusal(
     const exprt &operand,
     const exprt &answer,
@@ -719,6 +727,13 @@ private:
   code_function_callt tuple_sort_call(
     const typet &tuple_type,
     const exprt &list,
+    const exprt &reverse) const;
+  /// The code sorting @p list in place with __ESBMC_list_sort, @p type_flag
+  /// and @p float_type_id as it takes them, then in reverse when @p reverse.
+  codet list_sort_code(
+    const exprt &list,
+    int type_flag,
+    size_t float_type_id,
     const exprt &reverse) const;
   /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
   /// the typed models cannot read, as a reordered copy; nullopt otherwise,

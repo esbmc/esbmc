@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++11 --context-bound 2
+^  assertion x != 1$
+^VERIFICATION FAILED$

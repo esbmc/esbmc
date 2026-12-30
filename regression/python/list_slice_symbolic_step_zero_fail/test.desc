@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^  FAILED .* line +2 +uncaught exception: ValueError
+^VERIFICATION FAILED$

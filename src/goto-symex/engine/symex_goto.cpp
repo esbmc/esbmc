@@ -416,7 +416,6 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   {
     if (instruction.is_backwards_goto())
     {
-      cur_state->loop_iterations[instruction.loop_number] = 0;
       cur_state->top().unwinds.erase(instruction.loop_number);
 
       if (instruction.loop_number == first_loop)
@@ -458,15 +457,12 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
       return;
     }
 
-    BigInt &unwind = cur_state->loop_iterations[instruction.loop_number];
-    ++unwind;
-    ++cur_state->top().unwinds[instruction.loop_number];
+    const BigInt unwind = ++cur_state->top().unwinds[instruction.loop_number];
 
     if (get_unwind(cur_state->source, unwind))
     {
       loop_bound_exceeded(new_guard);
 
-      unwind = 0;
       cur_state->top().unwinds.erase(instruction.loop_number);
 
       cur_state->source.pc++;
