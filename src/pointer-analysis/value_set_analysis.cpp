@@ -1,6 +1,5 @@
 #include <langapi/language_util.h>
 #include <pointer-analysis/value_set_analysis.h>
-#include <util/arith/bitvector.h>
 #include <util/config/config.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/prefix.h>
@@ -67,32 +66,31 @@ void value_set_analysist::get_entries(
   const symbolt &symbol,
   std::list<value_sett::entryt> &dest)
 {
-  get_entries_rec(symbol.id.as_string(), "", symbol.get_type(), dest);
+  get_entries_rec(symbol.id.as_string(), "", symbol.get_type2(), dest);
 }
 
 void value_set_analysist::get_entries_rec(
   const std::string &identifier,
   const std::string &suffix,
-  const typet &type,
+  const type2tc &type,
   std::list<value_sett::entryt> &dest)
 {
-  const typet &t = ns.follow(type);
+  const type2tc t = ns.follow(type);
 
-  if (t.id() == "struct" || t.id() == "union")
+  if (is_struct_type(t) || is_union_type(t))
   {
-    const struct_typet &struct_type = to_struct_type(t);
+    const std::vector<type2tc> members = struct_union_members(t);
+    const std::vector<irep_idt> names = struct_union_member_names(t);
 
-    const struct_typet::componentst &c = struct_type.components();
-
-    for (const auto &it : c)
+    for (size_t i = 0; i < members.size(); i++)
     {
       get_entries_rec(
-        identifier, suffix + "." + it.name().as_string(), it.type(), dest);
+        identifier, suffix + "." + names[i].as_string(), members[i], dest);
     }
   }
-  else if (t.is_array())
+  else if (is_array_type(t))
   {
-    get_entries_rec(identifier, suffix + "[]", t.subtype(), dest);
+    get_entries_rec(identifier, suffix + "[]", to_array_type(t).subtype, dest);
   }
   else if (check_type(t))
   {
@@ -140,30 +138,11 @@ void value_set_analysist::get_globals(std::list<value_sett::entryt> &dest)
   });
 }
 
-bool value_set_analysist::check_type(const typet &type)
+bool value_set_analysist::check_type(const type2tc &type) const
 {
-  if (type.id() == "pointer")
-    return true;
-  if (type.id() == "unsignedbv" || type.id() == "signedbv")
-    return integers && bv_width(type) == config.ansi_c.pointer_width();
-  if (type.id() == "struct" || type.id() == "union")
-  {
-    const struct_typet &struct_type = to_struct_type(type);
-
-    const struct_typet::componentst &components = struct_type.components();
-
-    for (const auto &component : components)
-    {
-      if (check_type(component.type()))
-        return true;
-    }
-  }
-  else if (type.is_array())
-    return check_type(type.subtype());
-  else if (type.id() == "symbol")
-    return check_type(ns.follow(type));
-
-  return false;
+  return is_pointer_type(type) ||
+         (integers && is_bv_type(type) &&
+          type->get_width() == config.ansi_c.pointer_width());
 }
 
 void value_set_analysist::convert(

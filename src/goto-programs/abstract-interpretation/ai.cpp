@@ -111,6 +111,22 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
+static bool contains_printf(const expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool found = is_code_printf2t(expr);
+  expr->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_printf(op); });
+  return found;
+}
+
+bool contains_printf(const goto_programt::instructiont &instruction)
+{
+  return contains_printf(instruction.code) ||
+         contains_printf(instruction.guard);
+}
+
 /// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
@@ -145,6 +161,8 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     // havocs what their arguments point to on the way in.
     w.through_pointer = first_written_argument(f_it->first).has_value();
     forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      w.through_pointer |= contains_printf(*i_it);
       switch (i_it->type)
       {
       case ASSIGN:
@@ -198,6 +216,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       default:
         w.through_pointer = true;
       }
+    }
   }
 
   // A local another function writes by name, as a Python nonlocal does, is
@@ -563,4 +582,19 @@ void ai_baset::sequential_fixedpoint(
 
   if (f_it != goto_functions.function_map.end())
     fixedpoint(f_it->second.body, goto_functions, ns);
+
+  // A call inside a call cycle may have read the exit state of its callee
+  // before it settled, and visit() only repeats the calls of one body. Repeat
+  // every reached edge until no state changes.
+  for (bool changed = !call_cycle.empty(); changed;)
+  {
+    changed = false;
+    forall_goto_functions (it, goto_functions)
+      forall_goto_program_instructions (l, it->second.body)
+        if (!get_state(l).is_bottom())
+        {
+          working_sett successors;
+          changed |= visit(l, successors, it->second.body, goto_functions, ns);
+        }
+  }
 }

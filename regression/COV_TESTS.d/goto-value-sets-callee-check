@@ -1,0 +1,3 @@
+regression/esbmc/show_goto_value_sets_bounds_check
+regression/esbmc/show_goto_value_sets_div_check
+regression/csmith/csmith07

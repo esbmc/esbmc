@@ -1702,6 +1702,9 @@ void goto_checkt::goto_check(goto_programt &goto_program)
     // insert new instructions -- make sure targets are not moved
     while (!new_code.instructions.empty())
     {
+      // A check can become a function's first instruction, which the
+      // value-set analysis uses to look up the callee.
+      new_code.instructions.front().function = it->function;
       goto_program.insert_swap(it, new_code.instructions.front());
       new_code.instructions.pop_front();
       ++it;

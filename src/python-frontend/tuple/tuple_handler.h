@@ -207,6 +207,8 @@ private:
 
   void raise_index_error(const nlohmann::json &element, const exprt &cond);
 
+  exprt tuple_index(const nlohmann::json &node);
+
   size_t starred_target_index(const nlohmann::json &targets) const;
 
   /// The symbol a Name unpacking target denotes, created with @p type if new

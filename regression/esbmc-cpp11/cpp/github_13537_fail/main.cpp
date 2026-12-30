@@ -1,15 +1,21 @@
-// Needs a lambda body that cannot be converted: here, a copy of a 2-D array member.
+// Needs a lambda body that cannot be converted: here, a constructor inherited
+// from a virtual base.
 #include <cassert>
 int main()
 {
   [](int v) {
     struct A
     {
-      int a[2][2];
+      int a;
+      A(int x) : a(x)
+      {
+      }
     };
-    A a{};
-    A b = a;
-    (void)b;
+    struct B : virtual A
+    {
+      using A::A;
+    };
+    B b(v);
     assert(v == 0);
   }(1);
 }
