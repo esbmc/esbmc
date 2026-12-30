@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 3 function rust::esbmc::once::call(?:#\d+)?\n\s+deadlock: Once initialized again by its own closure$
+^VERIFICATION FAILED$

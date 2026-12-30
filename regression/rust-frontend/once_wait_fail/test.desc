@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 8 function rust::esbmc::once::wait(?:#\d+)?\n\s+deadlock: waiting for a Once that no other thread completes$
+^VERIFICATION FAILED$

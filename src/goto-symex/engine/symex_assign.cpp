@@ -371,6 +371,8 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   validate_witness = sym.validate_witness;
   witness_cursor = sym.witness_cursor;
   unresolved_reads = sym.unresolved_reads;
+  rust_tracked_objects = sym.rust_tracked_objects;
+  rust_tracked_objects_known = sym.rust_tracked_objects_known;
 
   // Art ptr is shared
   art1 = sym.art1;
@@ -568,6 +570,8 @@ void goto_symext::symex_assign(
   dereference(rhs, dereferencet::READ);
   replace_dynamic_allocation(lhs);
   replace_dynamic_allocation(rhs);
+
+  record_rust_tracked_object(lhs, rhs);
 
   replace_races_check(lhs);
   replace_races_check(rhs);

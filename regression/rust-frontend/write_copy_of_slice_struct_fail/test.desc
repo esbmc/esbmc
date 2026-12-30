@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 14 function .*
+^  assertion failed: s\[1\]\.b != 77
+^VERIFICATION FAILED$
