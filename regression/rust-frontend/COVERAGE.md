@@ -7820,7 +7820,8 @@ extension, no FFI change and no C++ change: the driver admits the feature name a
 - GOTO (`nonzero_from_mut_unchecked_fail`): `ASSERT 0 // unsafe precondition(s) violated: NonZero::from_mut_unchecked requires the
   argument to dereference as non-zero`, in the `precondition_check` that the `None` arm calls.
 - Rust fixtures (120 s, 300 for `THOROUGH`): Bitwuzla 0.9.0 3406/3406, Z3 4.13.3 3386/3386; 20 are pinned to Bitwuzla.
-- Unit tests: 1021/1022. "a merge both arms agree on needs no pinning" fails in `pin_symbolic_updates`, which this increment does not touch.
+- Unit tests: 1021/1022. "a merge both arms agree on needs no pinning" failed in `pin_symbolic_updates`, which this increment does not touch;
+  1025/1025 after merging master `4845db6e50`.
 - Native oracle: 5/6 agree. `nonzero_from_mut_raw_zero_fail` is undefined behaviour without a panic; Miri (nightly-2026-05-01) reports
   it at the same read, and nothing if the value written is not zero.
 - Kani 0.69.0: 4/6 agree. It fails `nonzero_from_mut_unchecked_fail` at the unreachable code after the precondition, and accepts
