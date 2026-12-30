@@ -922,6 +922,12 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// The read of list element *\p obj at an erased (any) type.
+  exprt extract_erased_element(const exprt &obj);
+
+  /// The obj for which \p value is extract_erased_element(obj), or nil.
+  exprt erased_element_object(const exprt &value);
+
   /// Whether an element read of \p array dispatches on the stored type_id:
   /// a float read, a mixed int/float list, or a list[int] parameter.
   bool dispatches_numeric_read(
@@ -1088,8 +1094,9 @@ public:
    *
    * The list models apply one copy length to every element, so a width is only
    * usable when all of them agree. Scalars and tuples have one, both being
-   * stored inline; a pointer-stored element (a nested list, a dict) and mixed
-   * widths yield 0, which keeps the model on its symbolic o->size path.
+   * stored inline; a pointer-stored element (a nested list, a dict, an
+   * instance) and mixed widths yield 0, which keeps the model on its symbolic
+   * o->size path.
    * Distinct from build_shallow_copy_call, which reads only the last type-map
    * entry.
    */

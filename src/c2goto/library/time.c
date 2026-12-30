@@ -8,6 +8,7 @@
 #endif
 #include <limits.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #undef time
 #undef difftime
@@ -101,6 +102,41 @@ __ESBMC_HIDE:;
   if (tloc)
     *tloc = res;
   return res;
+}
+
+/* ── gettimeofday, settimeofday (POSIX) ── */
+/* The program's struct timeval can differ from that of this file in the type of
+ * tv_usec, so write through a struct that it cannot redefine. */
+struct __esbmc_timeval
+{
+  time_t tv_sec;
+  long tv_usec;
+};
+
+int gettimeofday(struct timeval *tv, struct timezone *tz)
+{
+__ESBMC_HIDE:;
+  if (tv)
+  {
+    struct __esbmc_timeval now;
+    now.tv_sec = __VERIFIER_nondet_time_t();
+    now.tv_usec = nondet_long();
+    __ESBMC_assume(now.tv_usec >= 0 && now.tv_usec <= 999999);
+    *(struct __esbmc_timeval *)tv = now;
+  }
+  if (tz)
+  {
+    tz->tz_minuteswest = nondet_int();
+    tz->tz_dsttime = nondet_int();
+  }
+  return 0;
+}
+
+int settimeofday(const struct timeval *tv, const struct timezone *tz)
+{
+__ESBMC_HIDE:;
+  /* Setting the clock needs a privilege. */
+  return nondet_bool() ? 0 : -1;
 }
 
 /* ── difftime ── */
