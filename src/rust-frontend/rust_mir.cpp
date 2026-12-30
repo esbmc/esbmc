@@ -2913,6 +2913,13 @@ void convertert::lower_statement(const rust_statementt &object)
   case rust_opt::write_unaligned:
     unaligned_access(object);
     return;
+  case rust_opt::zero:
+  {
+    const auto dst = place(object.dst).first;
+    body.push_back(
+      code_assign2tc(dst, gen_zero(dst->type, true), location(object.line)));
+    return;
+  }
   case rust_opt::union_aggregate:
   {
     const auto [union_value, union_type] = place(object.dst);

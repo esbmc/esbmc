@@ -1440,6 +1440,38 @@ pub mod locks {
     }
 }
 
+/// `call` and `wait` of the futex `Once`, for which rustc exports no MIR. Without
+/// threads only the closure that is running can find the `Once` running, and then
+/// neither returns. A panic does not unwind, so no `Once` is ever poisoned.
+pub mod once {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceState;
+
+    const RUNNING: u32 = 1;
+    const COMPLETE: u32 = 0;
+
+    #[allow(unsafe_code)]
+    #[inline]
+    pub fn call(state: &AtomicU32, f: &mut dyn FnMut(&OnceState)) {
+        match state.load(Ordering::Acquire) {
+            COMPLETE => {}
+            RUNNING => panic!("deadlock: Once initialized again by its own closure"),
+            _ => {
+                state.store(RUNNING, Ordering::Relaxed);
+                // SAFETY: all zeros is `poisoned: false` and the state `COMPLETE`.
+                f(&unsafe { std::mem::zeroed() });
+                state.store(COMPLETE, Ordering::Release);
+            }
+        }
+    }
+    #[inline]
+    pub fn wait(state: &AtomicU32) {
+        if state.load(Ordering::Acquire) != COMPLETE {
+            panic!("deadlock: waiting for a Once that no other thread completes");
+        }
+    }
+}
+
 /// alloc's bodies of `String::from_utf16` and its byte-order forms, for which
 /// rustc exports no MIR. Only `error` differs: alloc builds it from a private
 /// field.
