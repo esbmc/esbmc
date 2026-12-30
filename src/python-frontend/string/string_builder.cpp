@@ -695,10 +695,12 @@ exprt string_builder::build_str_join_chars_call(
      str_handler_->get_array_base_address(str)});
 }
 
-exprt string_builder::build_runtime_list_repr_call(const exprt &list_expr)
+exprt string_builder::build_runtime_list_repr_call(
+  const exprt &list_expr,
+  const std::string &model)
 {
   const symbolt &fn_symbol = char_ptr_model_function(
-    "__python_list_repr",
+    model,
     {get_type_handler().get_list_type(),
      size_type(),
      size_type(),

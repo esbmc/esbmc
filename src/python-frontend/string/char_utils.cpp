@@ -33,6 +33,66 @@ bool is_char_array_of_length(const typet &type, std::size_t expected_length)
 }
 } // namespace
 
+// The non-ASCII characters for which str.isspace() is true, in UTF-8.
+static const std::string non_ascii_spaces[] = {
+  "\xc2\x85",
+  "\xc2\xa0",
+  "\xe1\x9a\x80",
+  "\xe2\x80\x80",
+  "\xe2\x80\x81",
+  "\xe2\x80\x82",
+  "\xe2\x80\x83",
+  "\xe2\x80\x84",
+  "\xe2\x80\x85",
+  "\xe2\x80\x86",
+  "\xe2\x80\x87",
+  "\xe2\x80\x88",
+  "\xe2\x80\x89",
+  "\xe2\x80\x8a",
+  "\xe2\x80\xa8",
+  "\xe2\x80\xa9",
+  "\xe2\x80\xaf",
+  "\xe2\x81\x9f",
+  "\xe3\x80\x80"};
+
+size_t space_length_at(const std::string &s, size_t pos, bool str_ws)
+{
+  if (is_space(s[pos], str_ws))
+    return 1;
+  if (str_ws)
+    for (const std::string &space : non_ascii_spaces)
+      if (s.compare(pos, space.size(), space) == 0)
+        return space.size();
+  return 0;
+}
+
+size_t skip_spaces(const std::string &s, size_t pos, bool str_ws)
+{
+  while (pos < s.size())
+  {
+    const size_t length = space_length_at(s, pos, str_ws);
+    if (length == 0)
+      break;
+    pos += length;
+  }
+  return pos;
+}
+
+size_t skip_spaces_back(const std::string &s, size_t pos, bool str_ws)
+{
+  while (pos > 0)
+  {
+    // A continuation byte belongs to the character that starts before it.
+    size_t start = pos - 1;
+    while (start > 0 && (s[start] & 0xc0) == 0x80)
+      --start;
+    if (space_length_at(s, start, str_ws) != pos - start)
+      break;
+    pos = start;
+  }
+  return pos;
+}
+
 bool try_get_single_char_expr(
   const exprt &expr,
   exprt &char_expr,

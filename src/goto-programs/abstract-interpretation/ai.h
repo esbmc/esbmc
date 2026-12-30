@@ -31,6 +31,10 @@
 /// or none.
 std::optional<size_t> first_written_argument(const irep_idt &callee);
 
+/// Whether evaluating \p instruction runs a printf, whose %n conversion writes
+/// through its argument.
+bool contains_printf(const goto_programt::instructiont &instruction);
+
 class ai_baset
 {
 public:
@@ -143,6 +147,7 @@ protected:
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash>
     private_locals;
   std::optional<std::unordered_set<irep_idt, irep_id_hash>> taken;
+  bool pointer_call_reached = false;
 
   // overload to add a factory
   virtual void initialize(const goto_programt &);

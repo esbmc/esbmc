@@ -240,7 +240,13 @@ exprt function_call_expr::build_temporary_receiver(
     converter_.add_instruction(
       code_expressiont(abstract_instantiation_error(ctor_call)));
 
-  if (is_abstract || !class_defines_init(converter_.ast(), class_name))
+  // An imported class is defined in its own module (#13926).
+  const nlohmann::json *home = nullptr;
+  if (find_class_def(converter_.ast(), class_name).is_null())
+    home = converter_.find_imported_class_module(class_name).first;
+  if (
+    is_abstract ||
+    !class_defines_init(home ? *home : converter_.ast(), class_name))
   {
     // No __init__ anywhere in the MRO: there is no constructor symbol to call,
     // so an uninitialised instance is all the receiver can be.
@@ -527,6 +533,7 @@ exprt function_call_expr::handle_generic_hash()
     return build_symbol(tmp);
   }
 
+  converter_.raise_if_unhashable(arg_node);
   converter_.refuse_skipped_hash(arg.type(), "hash()", location);
   exprt nondet_value("sideeffect", int_type);
   nondet_value.statement("nondet");
@@ -3209,8 +3216,12 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  const exprt copy =
-    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt source = build_symbol(*list_symbol);
+  const exprt copy = list_helper.build_shallow_copy_call(source, call_);
+  if (
+    type_handler::is_list_type(copy.type()) &&
+    type_handler::is_list_type(source.type()))
+    list_helper.build_mark_like_call(copy, source);
   // The copy of a set is a set, so a later s.add() on it is a set method.
   if (copy.is_symbol())
     if (
@@ -3866,6 +3877,7 @@ exprt function_call_expr::handle_set_method() const
   if (method_name == "add" || method_name == "discard")
   {
     exprt elem = get_expr_without_lhs(args[0]);
+    converter_.raise_if_unhashable(args[0]);
     python_list helper(converter_, call_);
     return helper.build_set_membership_call(
       *set_symbol, call_, elem, method_name);
@@ -4205,22 +4217,25 @@ exprt function_call_expr::handle_list_method() const
   throw std::runtime_error("Unsupported list method: " + method_name);
 }
 
-/// An in-place list method returns None, so assigned to a name or read as an
-/// and/or operand the call runs and its value is None rather than the model
-/// function's own result (#10160). Other value positions are left alone: the
-/// conditional and str() lowerings copy or fold a None-typed operand and would
-/// drop or repeat the call.
+/// An in-place list, set or dict method returns None, so assigned to a name or
+/// read as an and/or operand the call runs and its value is None rather than
+/// the model function's own result (#10160, #13737). Other value positions are
+/// left alone: the conditional and str() lowerings copy or fold a None-typed
+/// operand and would drop or repeat the call.
 exprt function_call_expr::none_if_assigned(exprt call) const
 {
   static const std::set<std::string> in_place = {
+    "add",
     "append",
     "appendleft",
     "clear",
+    "discard",
     "extend",
     "insert",
     "remove",
     "reverse",
-    "sort"};
+    "sort",
+    "update"};
   if (
     !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
     !in_place.count(function_id_.get_function()))
@@ -5498,8 +5513,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
   if (!is_floatbv_type(fp_operand))
-    fp_operand = typecast2tc(
-      migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
+    fp_operand = typecast2tc(double_type2(), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
     "ValueError", "math domain error");
   const locationt loc = converter_.get_location_from_decl(call_);
@@ -5711,8 +5725,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
       if (!is_floatbv_type(double_operand))
-        double_operand = typecast2tc(
-          migrate_type(type_handler_.get_typet("float", 0)), double_operand);
+        double_operand = typecast2tc(double_type2(), double_operand);
 
       domain_check = migrate_expr_back(
         lessthan2tc(double_operand, gen_zero(double_operand->type)));
@@ -5758,8 +5771,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
-    const type2tc float_type2 =
-      migrate_type(type_handler_.get_typet("float", 0));
+    const type2tc float_type2 = double_type2();
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
     if (!is_floatbv_type(double_operand))
@@ -6019,7 +6031,7 @@ function_call_expr::get_dispatch_table()
     // Set methods (add, discard) — matched before list methods so set
     // receivers don't fall through to the list handler.
     {[this]() { return is_set_method_call(); },
-     [this]() { return handle_set_method(); },
+     [this]() { return none_if_assigned(handle_set_method()); },
      "set methods"},
 
     // A method a list lacks, on an attribute that only ever holds a list.
@@ -6048,7 +6060,7 @@ function_call_expr::get_dispatch_table()
 
     // Dict methods
     {[this]() { return is_dict_method_call(); },
-     [this]() { return handle_dict_method(); },
+     [this]() { return none_if_assigned(handle_dict_method()); },
      "dict methods"},
 
     // Math module functions (isnan, isinf)
@@ -7613,8 +7625,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
   if (!tuple_members_are_numeric(members, converter_.ns, any_float))
     return std::nullopt;
 
-  const type2tc sum_type =
-    migrate_type(any_float ? double_type() : long_long_int_type());
+  const type2tc sum_type = any_float ? double_type2() : long_long_int_type2();
 
   expr2tc acc;
   if (n_args == 2)
