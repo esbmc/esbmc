@@ -7825,9 +7825,8 @@ C++ change and no shared code.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3397/3397, Z3 4.8.12 3377/3377; 20 are pinned to
   Bitwuzla. Unit tests: 1020/1020. Built with LLVM 18.1.3. With master `6886905ef` merged, the fixtures of formatting, `mem::swap` and validity
   ran again: 400/400 and 390/390.
-- With master `ab7d91481` merged: Bitwuzla 3418/3418, Z3 3398/3398, unit tests 1024/1024, and the native oracle agrees on 27/27 (the fixtures
-  below and the 7 of the last increment); Kani was not run again. That master does not build on Linux (`struct iovec` is defined twice for
-  `src/c2goto/library/uio.c`), so this build had an `__iovec_defined` guard there, which this PR does not contain.
+- With master `2717f6ab0` merged: Bitwuzla 3418/3418, Z3 3398/3398, unit tests 1025/1025. With `ab7d91481`, the native oracle agreed on 27/27
+  (the fixtures below and the 7 of the last increment). Kani was not run again.
 - The driver writes the same MIR as master `6886905ef`, or the same rejection, for the fixtures that this PR does not add or change, but
   `print_count_*` and `print_derived_*`: `print!` now checks a count where its `Argument` is made, as core does.
 - `oracle/format_options.rs` compares `Append::append` with std's `format!` for widths and precisions from arguments: 26485504 comparisons agree.
