@@ -1035,6 +1035,7 @@ public:
   void build_mark_tuple_call(const exprt &list);
 
   /// Whether `list` was built by tuple(x) (#8777).
+  expr2tc build_is_tuple_call2(const exprt &list);
   exprt build_is_tuple_call(const exprt &list);
 
   /// Mark the object `list` points to as a set, so that it is known as one
