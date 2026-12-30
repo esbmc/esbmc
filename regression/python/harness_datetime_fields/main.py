@@ -5,7 +5,7 @@
 # fields (hour/minute/second/microsecond) to 0.
 #
 # REQUIRES:
-#   R1: nondet year, and month/day bounded to valid calendar ranges.
+#   R1: nondet year, month and day of a valid date.
 #
 # ENSURES:
 #   E1: the stored year/month/day match the constructor arguments
@@ -15,8 +15,9 @@ from datetime import datetime
 y: int = nondet_int()
 mo: int = nondet_int()
 d: int = nondet_int()
+__ESBMC_assume(1 <= y <= 9999)
 __ESBMC_assume(1 <= mo <= 12)
-__ESBMC_assume(1 <= d <= 31)
+__ESBMC_assume(1 <= d <= 28)
 
 dt = datetime(y, mo, d)
 

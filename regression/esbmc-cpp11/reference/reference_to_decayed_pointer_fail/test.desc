@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+assertion f\(\) == 8
+^VERIFICATION FAILED$

@@ -61,7 +61,7 @@ Homebrew's rules are documented; read these before submitting:
 ## Updating the Formula for a Release
 
 After a release is published, point the formula at the new tag. The formula
-in `homebrew/core` (8.9 at the time of writing) downloads
+in `homebrew/core` (9.0.1 at the time of writing) downloads
 `https://github.com/esbmc/esbmc/archive/refs/tags/v<version>.tar.gz`, so:
 
 ```bash

@@ -1,6 +1,7 @@
 #ifndef ESBMC_UTILITY
 #define ESBMC_UTILITY
 
+#include "compare"
 #include "cstddef"
 #include "OM_compiler_defs.h" // OM_CONSTEXPR / OM_NOEXCEPT
 
@@ -107,6 +108,37 @@ constexpr T &&forward(remove_reference_t<T> &&t) noexcept
   return static_cast<T &&>(t);
 }
 
+// move_if_noexcept: copies where moving can throw. <type_traits> includes this
+// header, so its traits are not available here.
+template <
+  class T,
+  bool =
+    !__is_nothrow_constructible(T, T &&) && __is_constructible(T, const T &)>
+struct __move_or_copy
+{
+  typedef T &&type;
+};
+template <class T>
+struct __move_or_copy<T, true>
+{
+  typedef const T &type;
+};
+template <class T>
+constexpr typename __move_or_copy<T>::type move_if_noexcept(T &t) noexcept
+{
+  return static_cast<typename __move_or_copy<T>::type>(t);
+}
+
+#  if __cplusplus >= 201703L
+template <class T>
+constexpr const T &as_const(T &t) noexcept
+{
+  return t;
+}
+template <class T>
+void as_const(const T &&) = delete;
+#  endif
+
 // swap (uses move; C++11+)
 template <class T>
 void swap(T &a, T &b) noexcept
@@ -115,6 +147,23 @@ void swap(T &a, T &b) noexcept
   a = move(b);
   b = move(tmp);
 }
+
+template <class T, size_t _Np>
+void swap(T (&a)[_Np], T (&b)[_Np]) noexcept
+{
+  for (size_t i = 0; i < _Np; ++i)
+    swap(a[i], b[i]);
+}
+
+#  if __cplusplus >= 201402L
+template <class T, class U = T>
+T exchange(T &obj, U &&new_value)
+{
+  T old_value = move(obj);
+  obj = forward<U>(new_value);
+  return old_value;
+}
+#  endif
 
 // declval — declaration only (must not be called at runtime)
 template <class T>
@@ -128,6 +177,13 @@ void swap(T &a, T &b)
   T tmp = a;
   a = b;
   b = tmp;
+}
+
+template <class T, size_t _Np>
+void swap(T (&a)[_Np], T (&b)[_Np])
+{
+  for (size_t i = 0; i < _Np; ++i)
+    swap(a[i], b[i]);
 }
 
 #endif // __cplusplus >= 201103L
@@ -227,6 +283,20 @@ OM_CONSTEXPR bool operator>=(const pair<T1, T2> &a, const pair<T1, T2> &b)
 {
   return !(a < b);
 }
+
+#if __cplusplus >= 202002L
+template <class T1, class T2>
+constexpr common_comparison_category_t<
+  __synth_three_way_result<T1>,
+  __synth_three_way_result<T2>>
+operator<=>(const pair<T1, T2> &a, const pair<T1, T2> &b)
+{
+  auto c = std::__synth_three_way(a.first, b.first);
+  if (c != 0)
+    return c;
+  return std::__synth_three_way(a.second, b.second);
+}
+#endif
 
 #if __cplusplus >= 201103L
 // make_pair — perfect forwarding (C++11+); decays references.

@@ -6424,7 +6424,7 @@ static exprt negate_double(const exprt &value)
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  return migrate_expr_back(neg2tc(migrate_type(double_type()), value2));
+  return migrate_expr_back(neg2tc(double_type2(), value2));
 }
 
 // A unit eigenvector of a 2x2 matrix for `lambda`: the larger of the two
@@ -7041,7 +7041,7 @@ static exprt abs_double(const exprt &value)
 {
   expr2tc value2;
   migrate_expr(value, value2);
-  return migrate_expr_back(abs2tc(migrate_type(double_type()), value2));
+  return migrate_expr_back(abs2tc(double_type2(), value2));
 }
 
 static exprt is_finite_double(const exprt &value)
@@ -12373,11 +12373,11 @@ exprt numpy_call_expr::create_expr_from_call()
           // lowers a legacy `minus` (id "-") to sub2t unconditionally (no
           // rounding mode, even for floatbv), so this sub2tc is the exact
           // round-trip of the legacy minus_exprt.
-          expr2tc zero2, imag2;
-          migrate_expr(from_double(0.0, dt), zero2);
+          const type2tc dt2 = double_type2();
+          expr2tc imag2;
           migrate_expr(imag, imag2);
           return make_complex(
-            real, migrate_expr_back(sub2tc(migrate_type(dt), zero2, imag2)));
+            real, migrate_expr_back(sub2tc(dt2, from_double(0.0, dt2), imag2)));
         }
         if (function == "abs")
           return converter_.get_complex_handler().handle_abs(arg_expr);

@@ -2030,6 +2030,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
                         || slice_join_item(tcx, def)
+                        || str_builder_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -3020,6 +3021,24 @@ fn slice_join_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "<[V] as std::slice::Join<&[T]>>::join"
             ))
 }
+// The methods of `str` and slices that build a changed or repeated copy, and the
+// function and closure behind `replace` of one ASCII character by another.
+fn str_builder_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let def = tcx.typeck_root_def_id(def);
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::str::<impl str>::replace"
+                | "std::str::<impl str>::replacen"
+                | "std::str::<impl str>::repeat"
+                | "std::str::<impl str>::to_ascii_uppercase"
+                | "std::str::<impl str>::to_ascii_lowercase"
+                | "std::str::replace_ascii"
+                | "std::slice::<impl [T]>::repeat"
+                | "std::slice::<impl [u8]>::to_ascii_uppercase"
+                | "std::slice::<impl [u8]>::to_ascii_lowercase"
+        )
+}
 // An item of core's `slice::sort`, the sorts themselves.
 fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -3899,7 +3918,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
 // `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// `swap_remove`, `split_off`, `<[T]>::repeat`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
@@ -3928,6 +3947,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
             | "std::vec::Vec::<T, A>::split_off"
+            | "std::slice::<impl [T]>::repeat"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
         || btree_item(tcx, owner)
@@ -4216,36 +4236,40 @@ fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
             .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
 }
 // A part of a format template: literal text, or a placeholder for the argument
-// of that index with the `flags` and `width` of core's `FormattingOptions`, None
-// if the runtime does not format with these options.
+// of that index with the `flags`, `width` and `precision` of core's `FormattingOptions`,
+// None if the runtime does not format with these options.
 enum Piece {
     Text(String),
     Argument {
         index: usize,
-        options: Option<(u32, u16)>,
+        options: Option<(u32, u16, u16)>,
     },
 }
 // The options of `{}`: filled with spaces, no alignment.
-const PLAIN_FORMAT: (u32, u16) = (3 << 29 | ' ' as u32, 0);
+const PLAIN_FORMAT: (u32, u16, u16) = (3 << 29 | ' ' as u32, 0, 0);
 // The options of the placeholder that starts with `head` and has these `fields`.
-fn format_options(head: u8, mut fields: &[u8]) -> Option<(u32, u16)> {
+fn format_options(head: u8, mut fields: &[u8]) -> Option<(u32, u16, u16)> {
     const FLAGS: u8 = 1;
     const WIDTH: u8 = 2;
+    const PRECISION: u8 = 4;
     const POSITION: u8 = 8;
     const FILL: u32 = (1 << 21) - 1;
     const DEBUG_HEX: u32 = 3 << 25;
-    // A precision, or a width given by an argument.
-    if head & !(0xC0 | FLAGS | WIDTH | POSITION) != 0 {
+    // A width or a precision given by an argument.
+    if head & !(0xC0 | FLAGS | WIDTH | PRECISION | POSITION) != 0 {
         return None;
     }
-    let (mut flags, mut width) = PLAIN_FORMAT;
+    let (mut flags, mut width, mut precision) = PLAIN_FORMAT;
     if head & FLAGS != 0 {
         flags = u32::from_le_bytes(*fields.split_off(..4)?.first_chunk()?);
     }
     if head & WIDTH != 0 {
-        width = u16::from_le_bytes(*fields.first_chunk()?);
+        width = u16::from_le_bytes(*fields.split_off(..2)?.first_chunk()?);
     }
-    (flags & FILL < 0x80 && flags & DEBUG_HEX == 0).then_some((flags, width))
+    if head & PRECISION != 0 {
+        precision = u16::from_le_bytes(*fields.first_chunk()?);
+    }
+    (flags & FILL < 0x80 && flags & DEBUG_HEX == 0).then_some((flags, width, precision))
 }
 // The parts a format template encodes (see rustc_ast_lowering's format.rs).
 fn format_template(mut bytes: &[u8]) -> Option<Vec<Piece>> {
@@ -4456,6 +4480,11 @@ fn assigning_call<'a, 'tcx>(
 // function `format`.
 enum FormatStep<'tcx> {
     Text(String),
+    // The width or precision that a `print!` takes from an argument, which panics if it
+    // does not fit in 16 bits.
+    Count {
+        block: BasicBlock,
+    },
     // A `print!` of a scalar or text only reads it.
     Read {
         block: BasicBlock,
@@ -4468,6 +4497,7 @@ enum FormatStep<'tcx> {
         style: Option<u8>,
         flags: u32,
         width: u16,
+        precision: u16,
     },
 }
 // The capacity that std's `format!` first gives its `String` for these pieces: core's
@@ -4556,7 +4586,7 @@ fn format_steps<'tcx>(
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
-        let (flags, width) = options?;
+        let (flags, width, precision) = options?;
         Some(Some(FormatStep::Argument {
             block,
             t,
@@ -4564,11 +4594,22 @@ fn format_steps<'tcx>(
             style,
             flags,
             width,
+            precision,
         }))
     };
     let pieces = format_pieces(tcx, body, template)?;
     let capacity = estimated_capacity(&pieces);
-    let steps = pieces.into_iter().map(step).collect::<Option<Vec<_>>>()?;
+    let mut steps = Vec::new();
+    // A placeholder that takes one is rejected unless it is `printed`.
+    for argument in arguments.iter().filter(|_| printed) {
+        let (block, constructor, ..) = assigning_call(tcx, body, argument.place()?)?;
+        if tcx.item_name(constructor).as_str() == "from_usize" {
+            steps.push(Some(FormatStep::Count { block }));
+        }
+    }
+    for piece in pieces {
+        steps.push(step(piece)?);
+    }
     Some((capacity, steps.into_iter().flatten().collect()))
 }
 // Copies the reference of each argument where `Argument` captured it, which may be
@@ -4579,8 +4620,10 @@ fn capture_arguments<'tcx>(
     steps: &[FormatStep<'tcx>],
 ) -> Vec<Option<Place<'tcx>>> {
     let capture = |step: &FormatStep<'tcx>| {
-        let (&FormatStep::Argument { block, t, .. } | &FormatStep::Read { block, t }) = step else {
-            return None;
+        let (block, t) = match *step {
+            FormatStep::Argument { block, t, .. } | FormatStep::Read { block, t } => (block, t),
+            FormatStep::Count { block } => (block, new.tcx.types.usize),
+            FormatStep::Text(_) => return None,
         };
         let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind else {
             unreachable!()
@@ -4607,6 +4650,12 @@ fn read_argument<'tcx>(new: &mut BodyBuilder<'tcx>, t: Ty<'tcx>, value: Place<'t
         t = inner;
     }
 }
+// Panics as core's `Argument::from_usize` does for the `usize` behind the reference in `value`.
+fn check_count<'tcx>(new: &mut BodyBuilder<'tcx>, value: Place<'tcx>) {
+    let unit = new.local(new.tcx.types.unit);
+    let check = runtime_item(new.tcx, &["format", "check_count"]).unwrap();
+    new.call(check, [], vec![value], unit);
+}
 // Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`. An
 // impl that the runtime does not replace assigns `result`, and the rest is skipped if that is an `Err`.
 fn write_steps<'tcx>(
@@ -4625,6 +4674,7 @@ fn write_steps<'tcx>(
         let unit = new.local(tcx.types.unit);
         let out = new.borrow(output, Mutability::Mut, out);
         match step {
+            FormatStep::Count { .. } => check_count(new, value.unwrap()),
             &FormatStep::Read { t, .. } => read_argument(new, t, value.unwrap()),
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
@@ -4648,6 +4698,7 @@ fn write_steps<'tcx>(
                 style,
                 flags,
                 width,
+                precision,
                 ..
             } => {
                 let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
@@ -4656,6 +4707,7 @@ fn write_steps<'tcx>(
                 operands.extend(style.map(|style| new.constant(tcx.types.u8, style.into())));
                 operands.push(new.constant(tcx.types.u32, flags.into()));
                 operands.push(new.constant(tcx.types.u16, width.into()));
+                operands.push(new.constant(tcx.types.u16, precision.into()));
                 if style.is_some() {
                     let append = item(&["Append", "append"]);
                     new.call(append, [t.into(), output.into()], operands, unit);
@@ -4771,8 +4823,10 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             new.assign_to(destination, Rvalue::Use(Operand::Move(result)));
         } else if printed && !steps.iter().any(calls_format) {
             for (step, value) in steps.iter().zip(captured) {
-                if let (&FormatStep::Read { t, .. }, Some(value)) = (step, value) {
-                    read_argument(&mut new, t, value);
+                match (step, value) {
+                    (&FormatStep::Read { t, .. }, Some(value)) => read_argument(&mut new, t, value),
+                    (FormatStep::Count { .. }, Some(value)) => check_count(&mut new, value),
+                    _ => {}
                 }
             }
         } else if printed || steps.iter().any(calls_impl) {
@@ -5303,16 +5357,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can write one through a pointer. A type that is not laid out
-    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
+    // `unsafe` code can write one through a pointer to the value or, whatever
+    // the layout of the value's type, to a field of it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        let t = p.ty(self.body, self.tcx).ty;
-        let checked = if p.is_indirect() {
-            rust_layout(self.tcx, t, 0)
-        } else {
-            self.borrowed[p.local.as_usize()]
-        };
-        if checked {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+            let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -6123,6 +6172,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let name = self.tcx.opt_item_name(self.body.source.def_id());
         self.entry.is_none()
             || name.is_some_and(|n| matches!(n.as_str(), "eq" | "ptr_eq" | "addr_eq"))
+    }
+    // `Cell::swap` compares references to two live cells: into different objects
+    // they differ, unless the cells are zero-sized and the swap does nothing.
+    fn cell_swap(&self) -> bool {
+        let def = self.body.source.def_id();
+        !def.is_local() && self.tcx.def_path_str(def) == "std::cell::Cell::<T>::swap"
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
@@ -7165,6 +7220,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.rhs = FfiOperand::bits(Type::U8, base.into());
                 s.variant = untagged;
             }
+            // `ascii::Char::from_u8_unchecked`, which core calls after checking the
+            // range (a crate cannot: `ascii_char` is not an allowed feature): the
+            // discriminant is the value.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.u8
+                    && matches!(to.kind(), ty::Adt(def, _)
+                        if self.tcx.def_path_str(def.did()) == "std::ascii::Char") =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                projection.push(Projection::Field(0));
+                s.dst = self.slot(id, projection);
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
             // core's char::from_u32 after its range check; the C++ side
             // asserts the result is a valid char.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -7739,7 +7809,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // `!=` in the crate, that their addresses differ in any
                 // layout.
                 let pointer = pair.0.ty(&self.body.local_decls, self.tcx);
-                if pointer.is_raw_ptr() {
+                if pointer.is_raw_ptr() && *op == BinOp::Eq && self.cell_swap() {
+                    s.op = Op::SameAddress;
+                } else if pointer.is_raw_ptr() {
                     let usize = self.tcx.types.usize;
                     let variant = match op {
                         BinOp::Eq | BinOp::Ne if btree_node_pointer(self.tcx, pointer) => 3,
@@ -9845,7 +9917,7 @@ fn lower<'tcx>(
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
                         let read = destination.ty(&body.local_decls, tcx).ty;
-                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                        if rest.is_empty() {
                             ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
@@ -10260,6 +10332,15 @@ fn lower<'tcx>(
                                     .ty(&body.local_decls, tcx)
                                     .builtin_deref(true)
                                     .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                                // A typed copy, unlike that of `ptr::swap`: both values
+                                // must be valid.
+                                for pointer in [x, y] {
+                                    let (local, mut projection) =
+                                        ctx.operand_place(&pointer.node)?;
+                                    projection.push(Projection::Deref);
+                                    let value = ctx.slot(local, projection);
+                                    ctx.push_validity(value, pointee, false)?;
+                                }
                                 let scratch = ctx
                                     .temp(pointee, 0)
                                     .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;

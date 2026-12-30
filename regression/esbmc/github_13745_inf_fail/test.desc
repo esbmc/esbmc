@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion snprintf\(.*\) != 3$
+^VERIFICATION FAILED$

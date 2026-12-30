@@ -64,7 +64,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
   // legacy make_complex(ieee_*) path produced (goto byte-identical,
   // verified via --goto-functions-only diff on the complex-power tests).
   // Mirrors complex_member / build_plain_typecast.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc x2, y2;
   migrate_expr(x, x2);
@@ -99,12 +99,12 @@ exprt complex_handler::complex_div(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node
   // -- so the back-migrated struct matches the legacy make_complex(ieee_*)
   // path (goto byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc x2, y2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc x2, y2;
   migrate_expr(x, x2);
   migrate_expr(y, y2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc xr = complex_part(x2, "real");
   const expr2tc xi = complex_part(x2, "imag");
   const expr2tc yr = complex_part(y2, "real");
@@ -259,7 +259,7 @@ exprt complex_handler::promote_int_arith_to_double(
     // nested node re-migrates through the same arm rather than splice_expr,
     // and the tree this recursion builds stays byte-identical to the legacy
     // one.
-    const type2tc dt2 = migrate_type(cached_double_type());
+    const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
     expr2tc l2, r2;
     migrate_expr(lhs, l2);
@@ -599,7 +599,7 @@ exprt complex_handler::handle_binary_op(
     // default __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy
     // ieee_* node -- so the back-migrated struct matches the legacy
     // make_complex(ieee_*) path (goto byte-identical). Like complex_mul.
-    const type2tc dt2 = migrate_type(cached_double_type());
+    const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
     expr2tc lhs2, rhs2;
     migrate_expr(lhs_complex, lhs2);
@@ -661,11 +661,11 @@ exprt complex_handler::handle_unary_op(
   // USub: negate both components. V.3: built in IREP2, back-migrated once (the
   // 0.0 - x IEEE subtractions carry the default __ESBMC_rounding_mode symbol
   // migrate_expr attaches to a legacy ieee_sub node). Mirrors complex_mul.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc operand2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc operand2;
   migrate_expr(operand, operand2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc real = complex_part(operand2, "real");
   const expr2tc imag = complex_part(operand2, "imag");
 

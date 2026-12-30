@@ -98,14 +98,12 @@ void intern_location(waypoint &wp)
   wp.function_id = irep_idt(wp.function);
 }
 
-// Shared parse cache: get_waypoints and get_target_waypoint are both called
-// on the same file per run, so parse once and reuse.
+// Parse cache: get_waypoints is called several times on the same file per run,
+// so parse once and reuse.
 struct
 {
   std::string path;
   std::vector<waypoint> waypoints;
-  waypoint target;
-  bool has_target = false;
 } wp_cache;
 
 // Returns the 1-based column of the first '?' outside string/char literals and
@@ -158,7 +156,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
 
   wp_cache.path = path;
   wp_cache.waypoints.clear();
-  wp_cache.has_target = false;
   try
   {
     YAML::Node root = YAML::LoadFile(path);
@@ -196,11 +193,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
           if (wp.type == waypoint::unknown)
             continue;
           intern_location(wp);
-          if (wp.type == waypoint::target)
-          {
-            wp_cache.target = wp;
-            wp_cache.has_target = true;
-          }
           wp.segment_idx = seg_idx;
           wp_cache.waypoints.push_back(std::move(wp));
         }
@@ -215,15 +207,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
     wp_cache.path.clear();
   }
   return wp_cache.waypoints;
-}
-
-bool yaml_parser::get_target_waypoint(const std::string &path, waypoint &out)
-{
-  get_waypoints(path);
-  if (!wp_cache.has_target)
-    return false;
-  out = wp_cache.target;
-  return true;
 }
 
 void yaml_parser::fill_columns(

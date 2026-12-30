@@ -327,6 +327,73 @@ constexpr bool is_gteq(partial_ordering c) noexcept
   return c >= 0;
 }
 
+// [cmp.common]: the strongest category that all of Ts convert to
+template <class... Ts>
+struct common_comparison_category
+{
+  typedef strong_ordering type;
+};
+template <class... Ts>
+struct common_comparison_category<strong_ordering, Ts...>
+  : common_comparison_category<Ts...>
+{
+};
+template <class... Ts>
+struct common_comparison_category<partial_ordering, Ts...>
+{
+  typedef partial_ordering type;
+};
+template <class T>
+struct __weaken
+{
+  typedef T type;
+};
+template <>
+struct __weaken<strong_ordering>
+{
+  typedef weak_ordering type;
+};
+template <class... Ts>
+struct common_comparison_category<weak_ordering, Ts...>
+  : __weaken<typename common_comparison_category<Ts...>::type>
+{
+};
+template <class... Ts>
+using common_comparison_category_t =
+  typename common_comparison_category<Ts...>::type;
+
+// [cmp.object]
+struct compare_three_way
+{
+  template <class T, class U>
+  constexpr auto operator()(const T &t, const U &u) const -> decltype(t <=> u)
+  {
+    return t <=> u;
+  }
+  typedef void is_transparent;
+};
+
+// synth-three-way of [expos.only.entity]: the standard's containers compare
+// elements without operator<=> with their operator<.
+template <class T, class U>
+constexpr auto __synth_three_way(const T &t, const U &u)
+  requires requires {
+    t < u;
+    u < t;
+  }
+{
+  if constexpr (requires { t <=> u; })
+    return t <=> u;
+  else
+    return t < u   ? weak_ordering::less
+           : u < t ? weak_ordering::greater
+                   : weak_ordering::equivalent;
+}
+template <class T, class U = T>
+using __synth_three_way_result = decltype(std::__synth_three_way(
+  *static_cast<const T *>(nullptr),
+  *static_cast<const U *>(nullptr)));
+
 } // namespace std
 
 #endif // __cplusplus >= 202002L

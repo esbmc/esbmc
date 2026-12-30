@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  FAILED .*  assertion calls == 2$
+^VERIFICATION FAILED$

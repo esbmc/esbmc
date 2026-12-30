@@ -42,27 +42,13 @@ static double expm1_taylor(double x)
   return acc;
 }
 
-double expm1(double x) /* exp(x) - 1 */
+/* exp(x) of a normal or subnormal x with |x| >= 2^-3. */
+static double exp_reduced(double x)
 {
-  switch (fpclassify(x))
-  {
-  case FP_NAN:
-  case FP_ZERO:
-    return x;
-  case FP_INFINITE:
-    return signbit(x) ? -1.0 : x;
-  case FP_SUBNORMAL:
-  case FP_NORMAL:
-    break;
-  }
-
   /* Taylor series converges everywhere, but the rate of convergence
    * is pretty bad; below we do a simple range reduction for larger |x|.
-   */
-  if (fabs(x) < 0x1p-3)
-    return expm1_taylor(x);
-
-  /* range reduction: exp(xm * 2^xe) = exp(xm) ^ (2^xe) */
+   *
+   * range reduction: exp(xm * 2^xe) = exp(xm) ^ (2^xe) */
   int xe;
   double xm = frexp(x, &xe); // |xm| in [2^-1,2^-0)
   xm *= 0x1p-3;
@@ -78,12 +64,39 @@ double expm1(double x) /* exp(x) - 1 */
     ++i;
   }
 
-  return r - 1;
+  return r;
+}
+
+double expm1(double x) /* exp(x) - 1 */
+{
+  switch (fpclassify(x))
+  {
+  case FP_NAN:
+  case FP_ZERO:
+    return x;
+  case FP_INFINITE:
+    return signbit(x) ? -1.0 : x;
+  case FP_SUBNORMAL:
+  case FP_NORMAL:
+    break;
+  }
+
+  if (fabs(x) < 0x1p-3)
+    return expm1_taylor(x);
+
+  return exp_reduced(x) - 1;
 }
 
 double exp(double x)
 {
-  return expm1(x) + 1;
+  if (isnan(x))
+    return x;
+  if (isinf(x))
+    return signbit(x) ? 0.0 : x;
+  if (fabs(x) < 0x1p-3)
+    return expm1_taylor(x) + 1;
+  /* Adding 1 to expm1(x) would lose a result close to 0. */
+  return exp_reduced(x);
 }
 
 static double log1p_taylor(double x)

@@ -311,7 +311,6 @@ regression/goto-coverage/github_6387_14
 regression/goto-coverage/github_6387_15
 regression/goto-coverage/github_6387_2
 regression/goto-coverage/github_6387_9
-regression/goto-coverage/github_6422_4
 regression/goto-coverage/k_path_cov_11_witness_depth_zero_rejected
 regression/goto-coverage/k_path_cov_14_verbose
 regression/goto-coverage/k_path_cov_5_implicit_n
@@ -1033,7 +1032,6 @@ regression/cstd/scanf_malloc_2_bug
 regression/function_contract/clause_call_replace
 regression/goto-transcoder/cbmc_realloc
 regression/esbmc-cpp/cpp/udl_operator_fail
-regression/goto-coverage/github_6422_3
 regression/goto-transcoder/cbmc_inf
 regression/goto-transcoder/cbmc_clz_fail
 regression/witnesses_validate/reachsafety-correctnesswitness/svcomp_hh2012_ex3

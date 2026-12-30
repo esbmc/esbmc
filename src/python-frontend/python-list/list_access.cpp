@@ -12,7 +12,7 @@ using namespace python_list_detail;
 // integer encoding len + (size_t)-1 is len + 2^64 - 1 (#10481).
 static expr2tc normalize_negative_index(const exprt &index, const exprt &len)
 {
-  const type2tc signed_t2 = migrate_type(signed_size_type());
+  const type2tc signed_t2 = signed_size_type2();
   expr2tc index2, len2;
   migrate_expr(build_typecast(index, signed_size_type()), index2);
   migrate_expr(build_typecast(len, signed_size_type()), len2);
@@ -1332,12 +1332,11 @@ exprt python_list::resolve_fixed_axis_index(
   exprt idx_expr = converter_.get_expr(idx_node);
   const typet signed_t = signed_size_type();
   exprt idx_signed = build_typecast(idx_expr, signed_t);
-  exprt len_signed = from_integer(axis_len, signed_t);
 
   const type2tc signed_t2 = migrate_type(signed_t);
-  expr2tc idx2, len2;
+  expr2tc idx2;
   migrate_expr(idx_signed, idx2);
-  migrate_expr(len_signed, len2);
+  const expr2tc len2 = from_integer(axis_len, signed_t2);
 
   expr2tc is_negative = lessthan2tc(idx2, gen_zero(signed_t2));
   expr2tc positive_index = add2tc(signed_t2, len2, idx2);
@@ -3480,8 +3479,8 @@ exprt python_list::normalize_and_scale_index(
   converter_.add_instruction(normalize_guard);
 
   const type2tc ll_type2 = migrate_type(ll_type);
-  expr2tc idx2, len2;
-  migrate_expr(build_symbol(idx_sym), idx2);
+  const expr2tc idx2 = symbol_expr2tc(idx_sym);
+  expr2tc len2;
   migrate_expr(view_len, len2);
   expr2tc still_negative = lessthan2tc(idx2, gen_zero(ll_type2));
   expr2tc past_end = greaterthanequal2tc(idx2, len2);
@@ -3834,7 +3833,7 @@ exprt python_list::handle_range_slice(
       expr2tc l, r;
       migrate_expr(lhs, l);
       migrate_expr(rhs, r);
-      return migrate_expr_back(div2tc(migrate_type(size_type()), l, r));
+      return migrate_expr_back(div2tc(size_type2(), l, r));
     };
 
     // Determine element type and logical length
@@ -6077,8 +6076,8 @@ exprt python_list::handle_index_access(
     // --- 4. OOB check: if (idx < 0 || idx >= (ll)len) raise IndexError ---
     // V.3: built in IREP2, back-migrated for the legacy code_ifthenelset.
     const type2tc oob_llt = migrate_type(ll_type);
-    expr2tc oob_idx, oob_len;
-    migrate_expr(build_symbol(idx_sym), oob_idx);
+    const expr2tc oob_idx = symbol_expr2tc(idx_sym);
+    expr2tc oob_len;
     migrate_expr(build_typecast(build_symbol(len_sym), ll_type), oob_len);
     expr2tc still_neg = lessthan2tc(oob_idx, gen_zero(oob_llt));
     expr2tc idx_ge_len = greaterthanequal2tc(oob_idx, oob_len);
@@ -6368,7 +6367,7 @@ exprt python_list::extract_pyobject_value(
     migrate_expr(float_val, fv2);
     migrate_expr(int_as_float, iaf2);
     const expr2tc is_float =
-      equality2tc(tid2, from_integer(float_type_id, migrate_type(size_type())));
+      equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
 
@@ -6430,7 +6429,7 @@ exprt python_list::extract_pyobject_value(
     migrate_expr(obj_value, ov2);
     migrate_expr(as_default, def2);
     const expr2tc is_str =
-      equality2tc(tid2, from_integer(str_type_id, migrate_type(size_type())));
+      equality2tc(tid2, from_integer(str_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_str, ov2, def2));
   }
 

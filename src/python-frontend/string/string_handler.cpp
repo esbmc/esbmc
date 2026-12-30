@@ -935,9 +935,10 @@ exprt string_handler::untyped_to_string(
   const locationt &location,
   bool repr)
 {
-  expr2tc value2, str2;
+  expr2tc value2;
   migrate_expr(value, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const expr2tc str2 =
+    gen_zero(migrate_type(type_handler_.get_typet("str", 0)));
   const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
   const exprt none_str = bind_string_to_tmp(
     converter_.get_string_builder().build_string_literal("None"),
@@ -1880,7 +1881,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
     is_array_type(symbol_type) &&
-    to_array_type(symbol_type).subtype == migrate_type(char_type()))
+    to_array_type(symbol_type).subtype == char_type2())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())
@@ -1888,12 +1889,35 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   return nil_exprt();
 }
 
+static bool names_frozenset(const nlohmann::json &node)
+{
+  if (node.is_string())
+    return node == "frozenset" || node == "FrozenSet";
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), names_frozenset);
+}
+
+/// The text of a list or a set, which are both held as a list (#13737). A set
+/// that may be a frozenset, whose text differs, gives any string.
+exprt string_handler::list_to_string(const exprt &expr)
+{
+  string_builder &builder = converter_.get_string_builder();
+  const symbolt *symbol = expr.is_symbol()
+                            ? find_cached_symbol(expr.identifier().as_string())
+                            : nullptr;
+  if (!symbol || !symbol->is_set)
+    return builder.build_runtime_list_repr_call(expr);
+  if (converter_.any_program_ast(names_frozenset))
+    return build_nondet_string_fallback(expr.location());
+  return builder.build_runtime_list_repr_call(expr, "__python_set_repr");
+}
+
 /// A str held as a pointer, or any string for a pointer to a list or a class
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
   if (type_handler::is_list_type(expr.type()))
-    return converter_.get_string_builder().build_runtime_list_repr_call(expr);
+    return list_to_string(expr);
   if (expr.is_symbol() && python_expr::is_void_pointer(expr.type()))
     return untyped_to_string(expr, expr.location());
   if (expr.type().subtype().id() == typet::t_symbol)
@@ -3369,7 +3393,8 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
 }
 
 /// Whether @p var_name is bound exactly once in the current scope, by a plain
-/// assignment, so a value recorded at that binding holds on every path.
+/// assignment, and by no function in it, so a value recorded at that binding
+/// holds on every path.
 bool string_handler::is_single_binding(const std::string &var_name)
 {
   const std::string current_scope_id = converter_.get_current_func_name();
@@ -3392,7 +3417,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
     if (current_scope_id.empty())
     {
       assign_count =
-        count_name_assignments_in_node(ast["body"], var_name, has_augassign);
+        count_name_assignments_in_node(ast["body"], var_name, has_augassign) +
+        json_utils::rebinds_outer(ast["body"], var_name);
     }
     else
     {
@@ -3403,7 +3429,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
       if (!func_node.empty() && func_node.contains("body"))
       {
         assign_count = count_name_assignments_in_node(
-          func_node["body"], var_name, has_augassign);
+                         func_node["body"], var_name, has_augassign) +
+                       json_utils::rebinds_outer(func_node["body"], var_name);
       }
     }
 
@@ -4522,21 +4549,15 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         {
           const bool str_ws = !type_utils::is_bytes_value(
             converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
-          auto is_space = [str_ws](char c) {
-            return python_char_utils::is_space(
-              static_cast<unsigned char>(c), str_ws);
-          };
-          size_t i = 0;
+          size_t i = python_char_utils::skip_spaces(input, 0, str_ws);
           while (i < input.size())
           {
-            while (i < input.size() && is_space(input[i]))
-              i++;
-            if (i >= input.size())
-              break;
             size_t start = i;
-            while (i < input.size() && !is_space(input[i]))
+            while (i < input.size() &&
+                   !python_char_utils::space_length_at(input, i, str_ws))
               i++;
             parts.push_back(input.substr(start, i - start));
+            i = python_char_utils::skip_spaces(input, i, str_ws);
           }
         }
         else

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "definitions.h"
+#include "functional"
 #include "memory" /* std::allocator, for the Allocator parameter */
 #include "type_traits"
 #if __cplusplus >= 201103L
@@ -185,6 +186,23 @@ public:
       push_front(value);
   }
 
+  explicit forward_list(size_type n) : _head(SENTINEL), _free(0)
+  {
+    __om_allocate();
+    resize(n);
+  }
+
+  template <class InputIt>
+  forward_list(
+    InputIt first,
+    InputIt last,
+    typename enable_if<!is_integral<InputIt>::value, int>::type = 0)
+    : _head(SENTINEL), _free(0)
+  {
+    __om_allocate();
+    insert_after(before_begin(), first, last);
+  }
+
   // Copy only the slots in use, as the list model does. The implicit copy
   // would duplicate the whole fixed pool -- work proportional to the bound
   // rather than to the contents, on every pass-by-value.
@@ -205,6 +223,32 @@ public:
         _storage.buf[i] = x._storage.buf[i];
     }
     return *this;
+  }
+
+  void assign(size_type n, const T &value)
+  {
+    forward_list<T> tmp(n, value);
+    *this = tmp;
+  }
+
+  template <class InputIt>
+  typename enable_if<!is_integral<InputIt>::value>::type
+  assign(InputIt first, InputIt last)
+  {
+    forward_list<T> tmp(first, last);
+    *this = tmp;
+  }
+
+  void assign(std::initializer_list<T> init)
+  {
+    assign(init.begin(), init.end());
+  }
+
+  void swap(forward_list<T> &x)
+  {
+    forward_list<T> tmp(*this);
+    *this = x;
+    x = tmp;
   }
 
   bool empty() const
@@ -237,6 +281,31 @@ public:
   iterator end()
   {
     return iterator(this, SENTINEL);
+  }
+
+  const_iterator before_begin() const
+  {
+    return cbefore_begin();
+  }
+  const_iterator begin() const
+  {
+    return cbegin();
+  }
+  const_iterator end() const
+  {
+    return cend();
+  }
+  const_iterator cbefore_begin() const
+  {
+    return const_iterator(const_cast<forward_list<T> *>(this), BEFORE_BEGIN);
+  }
+  const_iterator cbegin() const
+  {
+    return const_iterator(const_cast<forward_list<T> *>(this), _head);
+  }
+  const_iterator cend() const
+  {
+    return const_iterator(const_cast<forward_list<T> *>(this), SENTINEL);
   }
 
   void push_front(const T &value)
@@ -302,7 +371,253 @@ public:
     _storage.buf[victim].next_idx = ERASED;
     return iterator(this, after);
   }
+
+  // The forms below return the last new element, or pos if there is none.
+  iterator insert_after(iterator pos, size_type n, const T &value)
+  {
+    for (size_type i = 0; i < n; i++)
+      pos = insert_after(pos, value);
+    return pos;
+  }
+
+  template <class InputIt>
+  typename enable_if<!is_integral<InputIt>::value, iterator>::type
+  insert_after(iterator pos, InputIt first, InputIt last)
+  {
+    for (; first != last; ++first)
+      pos = insert_after(pos, *first);
+    return pos;
+  }
+
+  iterator insert_after(iterator pos, std::initializer_list<T> init)
+  {
+    return insert_after(pos, init.begin(), init.end());
+  }
+
+  template <class... Args>
+  iterator emplace_after(iterator pos, Args &&...args)
+  {
+    return insert_after(pos, T(std::forward<Args>(args)...));
+  }
+
+  template <class... Args>
+  reference emplace_front(Args &&...args)
+  {
+    push_front(T(std::forward<Args>(args)...));
+    return front();
+  }
+
+  // Erases the elements between pos and last, neither of them included.
+  iterator erase_after(iterator pos, iterator last)
+  {
+    iterator next = pos;
+    ++next;
+    while (next != last)
+      next = erase_after(pos);
+    return last;
+  }
+
+  void resize(size_type n)
+  {
+    resize(n, T());
+  }
+
+  void resize(size_type n, const T &value)
+  {
+    iterator pos = before_begin();
+    iterator next = begin();
+    for (; n > 0 && next != end(); n--)
+      pos = next++;
+    if (n > 0)
+      insert_after(pos, n, value);
+    else
+      erase_after(pos, end());
+  }
+
+  // Every list has its own pool, so the elements are copied, and iterators to
+  // them do not follow them into this list as [forward.list.ops] asks.
+  void
+  splice_after(iterator pos, forward_list<T> &x, iterator before, iterator last)
+  {
+    iterator next = before;
+    ++next;
+    while (next != last)
+    {
+      pos = insert_after(pos, *next);
+      next = x.erase_after(before);
+    }
+  }
+
+  void splice_after(iterator pos, forward_list<T> &x)
+  {
+    splice_after(pos, x, x.before_begin(), x.end());
+  }
+
+  void splice_after(iterator pos, forward_list<T> &x, iterator before)
+  {
+    iterator last = before;
+    ++last;
+    if (pos != before && pos != last)
+      splice_after(pos, x, before, ++last);
+  }
+
+  template <class Predicate>
+  void remove_if(Predicate pred)
+  {
+    iterator pos = before_begin();
+    for (iterator next = begin(); next != end();)
+    {
+      if (pred(*next))
+        next = erase_after(pos);
+      else
+        pos = next++;
+    }
+  }
+
+  void remove(const T &value)
+  {
+    const T wanted = value;
+    remove_if([&wanted](const T &x) { return x == wanted; });
+  }
+
+  template <class BinaryPredicate>
+  void unique(BinaryPredicate pred)
+  {
+    iterator pos = begin();
+    if (pos == end())
+      return;
+    iterator next = pos;
+    ++next;
+    while (next != end())
+    {
+      if (pred(*pos, *next))
+        next = erase_after(pos);
+      else
+        pos = next++;
+    }
+  }
+
+  void unique()
+  {
+    unique(equal_to<T>());
+  }
+
+  void reverse()
+  {
+    size_type rest = _head;
+    _head = SENTINEL;
+    while (rest != SENTINEL)
+    {
+      size_type slot = rest;
+      rest = _storage.buf[slot].next_idx;
+      _storage.buf[slot].next_idx = _head;
+      _head = slot;
+    }
+  }
+
+  // Puts each element behind those that are not greater, so equal elements
+  // keep their order.
+  template <class Compare>
+  void sort(Compare comp)
+  {
+    size_type rest = _head;
+    _head = SENTINEL;
+    while (rest != SENTINEL)
+    {
+      size_type slot = rest;
+      rest = _storage.buf[slot].next_idx;
+      size_type *link = &_head;
+      while (*link != SENTINEL &&
+             !comp(_storage.buf[slot].data, _storage.buf[*link].data))
+        link = &_storage.buf[*link].next_idx;
+      _storage.buf[slot].next_idx = *link;
+      *link = slot;
+    }
+  }
+
+  void sort()
+  {
+    sort(less<T>());
+  }
+
+  template <class Compare>
+  void merge(forward_list<T> &x, Compare comp)
+  {
+    if (this == &x)
+      return;
+    iterator pos = before_begin();
+    iterator next = begin();
+    while (!x.empty())
+    {
+      if (next != end() && !comp(x.front(), *next))
+        pos = next++;
+      else
+      {
+        pos = insert_after(pos, x.front());
+        x.pop_front();
+      }
+    }
+  }
+
+  void merge(forward_list<T> &x)
+  {
+    merge(x, less<T>());
+  }
 };
+
+template <class T>
+bool operator==(const forward_list<T> &x, const forward_list<T> &y)
+{
+  typename forward_list<T>::const_iterator i = x.begin(), j = y.begin();
+  for (; i != x.end() && j != y.end(); ++i, ++j)
+    if (!(*i == *j))
+      return false;
+  return i == x.end() && j == y.end();
+}
+
+template <class T>
+bool operator<(const forward_list<T> &x, const forward_list<T> &y)
+{
+  typename forward_list<T>::const_iterator i = x.begin(), j = y.begin();
+  for (; i != x.end() && j != y.end(); ++i, ++j)
+  {
+    if (*i < *j)
+      return true;
+    if (*j < *i)
+      return false;
+  }
+  return i == x.end() && j != y.end();
+}
+
+template <class T>
+bool operator!=(const forward_list<T> &x, const forward_list<T> &y)
+{
+  return !(x == y);
+}
+
+template <class T>
+bool operator>(const forward_list<T> &x, const forward_list<T> &y)
+{
+  return y < x;
+}
+
+template <class T>
+bool operator<=(const forward_list<T> &x, const forward_list<T> &y)
+{
+  return !(y < x);
+}
+
+template <class T>
+bool operator>=(const forward_list<T> &x, const forward_list<T> &y)
+{
+  return !(x < y);
+}
+
+template <class T>
+void swap(forward_list<T> &x, forward_list<T> &y)
+{
+  x.swap(y);
+}
 } // namespace std
 
 #endif

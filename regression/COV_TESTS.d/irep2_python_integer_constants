@@ -1,0 +1,10 @@
+regression/numpy/irep2_array_unpack
+regression/numpy/irep2_array_unpack_fail
+regression/numpy/irep2_column_runtime_index
+regression/numpy/irep2_column_runtime_index_fail
+regression/python/irep2_erased_int_operand
+regression/python/irep2_erased_int_operand_fail
+regression/python/irep2_isspace_runtime_char
+regression/python/irep2_isspace_runtime_char_fail
+regression/python/irep2_startswith_one_char
+regression/python/irep2_startswith_one_char_fail

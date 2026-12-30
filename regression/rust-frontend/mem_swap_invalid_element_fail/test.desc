@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 13 function rust::std::mem::swap::<\[Level; 3\]>$
+^  read of an invalid value$
+^VERIFICATION FAILED$

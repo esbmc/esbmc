@@ -1,4 +1,4 @@
-/* #86: the leak-free counterpart of github_86_fail under --schedule. */
+/* #86: the leak-free counterpart of github_86_fail. */
 #include <pthread.h>
 #include <stdlib.h>
 

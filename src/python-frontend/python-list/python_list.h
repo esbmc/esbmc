@@ -628,6 +628,19 @@ public:
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
   exprt compare(const exprt &l1, const exprt &l2, const std::string &op);
 
+  /// `lhs op rhs` for two sets.
+  exprt
+  compare_sets(const symbolt &lhs, const symbolt &rhs, const std::string &op);
+
+  /// `lhs op rhs` where only one operand is known to be a set. Whether
+  /// @p other, the second one, is a set too is read from the object at run
+  /// time: a list never equals a set.
+  exprt compare_with_set(
+    const symbolt &lhs,
+    const symbolt &rhs,
+    const symbolt &other,
+    const std::string &op);
+
   exprt contains(const exprt &item, const exprt &list);
 
   /// `item in list` comparing only elements of the item's own type. A dict
@@ -909,6 +922,12 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// The read of list element *\p obj at an erased (any) type.
+  exprt extract_erased_element(const exprt &obj);
+
+  /// The obj for which \p value is extract_erased_element(obj), or nil.
+  exprt erased_element_object(const exprt &value);
+
   /// Whether an element read of \p array dispatches on the stored type_id:
   /// a float read, a mixed int/float list, or a list[int] parameter.
   bool dispatches_numeric_read(
@@ -995,6 +1014,17 @@ public:
 
   /// Whether `list` was built by tuple(x) (#8777).
   exprt build_is_tuple_call(const exprt &list);
+
+  /// Mark the object `list` points to as a set, so that it is known as one
+  /// where it is read from an attribute or a container.
+  void build_mark_set_call(const exprt &list);
+
+  /// Mark the object `copy` points to as a set if the one it was copied from,
+  /// `source`, is a set.
+  void build_mark_like_call(const exprt &copy, const exprt &source);
+
+  /// Whether the object `list` points to is a set.
+  exprt build_is_set_call(const exprt &list);
 
   /**
    * @brief Build a list remove operation (removes first matching element).

@@ -166,7 +166,7 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
-bool contains_printf(const expr2tc &expr)
+static bool contains_printf(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
