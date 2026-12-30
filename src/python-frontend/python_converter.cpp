@@ -1153,9 +1153,6 @@ void python_converter::convert()
    */
   if (!init_code.operands().empty())
   {
-    code_typet init_type;
-    init_type.return_type() = empty_typet();
-
     // The blob's initialisation and a program's own must coexist:
     // __ESBMC_main calls python_models_init then python_init.
     const char *const init_name =
@@ -1163,7 +1160,7 @@ void python_converter::convert()
     symbolt init_symbol;
     init_symbol.id = init_name;
     init_symbol.name = init_name;
-    init_symbol.set_type(migrate_type(init_type));
+    init_symbol.set_type(function_type2(get_empty_type()));
     init_symbol.lvalue = true;
     init_symbol.is_extern = false;
     init_symbol.file_local = false;
@@ -1195,13 +1192,10 @@ void python_converter::convert()
   define_tagged_callee();
 
   // Create python_user_main function containing only user code
-  code_typet user_main_type;
-  user_main_type.return_type() = empty_typet();
-
   symbolt user_main_symbol;
   user_main_symbol.id = "python_user_main";
   user_main_symbol.name = "python_user_main";
-  user_main_symbol.set_type(migrate_type(user_main_type));
+  user_main_symbol.set_type(function_type2(get_empty_type()));
   user_main_symbol.lvalue = true;
   user_main_symbol.is_extern = false;
   user_main_symbol.file_local = false;
@@ -1215,13 +1209,10 @@ void python_converter::convert()
   }
 
   // Create __ESBMC_main that initializes and calls user code
-  code_typet main_type;
-  main_type.return_type() = empty_typet();
-
   symbolt main_symbol;
   main_symbol.id = "__ESBMC_main";
   main_symbol.name = "__ESBMC_main";
-  main_symbol.set_type(migrate_type(main_type));
+  main_symbol.set_type(function_type2(get_empty_type()));
   main_symbol.lvalue = true;
   main_symbol.is_extern = false;
   main_symbol.file_local = false;

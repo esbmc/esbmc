@@ -1074,6 +1074,7 @@ private:
   const symbolt *find_foldable_symbol(const std::string &symbol_id);
   exprt symbol_to_string(const exprt &expr);
   symbolt *find_cached_c_function_symbol(const std::string &symbol_id);
+  symbolt *find_search_model(const std::string &name);
   exprt try_len_fast_path_from_constant_arg(
     const nlohmann::json &arg_json,
     const exprt &arg_expr);

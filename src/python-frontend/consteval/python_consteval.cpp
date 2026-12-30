@@ -841,13 +841,27 @@ bool python_consteval::bind_target(
   return false;
 }
 
+// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
+// here are byte-wise, while CPython counts code points (#7552).
+static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
+{
+  if (std::any_of(s.begin(), s.end(), [](char c) {
+        return static_cast<unsigned char>(c) >= 0x80;
+      }))
+    return std::nullopt;
+  return PyConstValue::make_string(s);
+}
+
 bool python_consteval::resolve_str_window(
   const nlohmann::json &args,
   const Env &env,
-  long long sz,
+  const PyConstValue &str,
   long long &start,
   long long &end)
 {
+  if (!str.from_bytes && !ascii_string_constant(str.string_val))
+    return false;
+  const long long sz = static_cast<long long>(str.string_val.size());
   start = 0;
   end = sz;
   if (args.size() >= 2)
@@ -1155,17 +1169,6 @@ python_consteval::exec_stmt(const nlohmann::json &stmt, Env &env)
   }
 
   return std::nullopt; // Unsupported statement type
-}
-
-// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
-// here are byte-wise, while CPython counts code points (#7552).
-static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
-{
-  if (std::any_of(s.begin(), s.end(), [](char c) {
-        return static_cast<unsigned char>(c) >= 0x80;
-      }))
-    return std::nullopt;
-  return PyConstValue::make_string(s);
 }
 
 // A str reaches here as a call's argument too, not only as a literal (#7552).
@@ -1877,8 +1880,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           const std::string &needle = sub->string_val;
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
           return PyConstValue::make_int(count_in_window(s, needle, start, end));
         }
@@ -1896,8 +1898,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           // end)).
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
 
           size_t pos = find_in_window(

@@ -1,6 +1,6 @@
 CORE
 main.cpp
 --branch-coverage-claims --unwind 3 --no-unwinding-assertions
-^Branch Coverage: 75%
+^Branch Coverage: 100%
 ^COVERAGE ANALYSIS INCOMPLETE
 reason: the unwinding bound cut off

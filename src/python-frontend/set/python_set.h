@@ -151,7 +151,18 @@ public:
     exprt &rhs,
     const nlohmann::json &element);
 
+  /// Whether the declaration of the name @p node makes it a frozenset, which
+  /// has no method or operator that changes it.
+  bool is_declared_frozenset(const nlohmann::json &node) const;
+
+  /// The argument @p node of a set method, as the list that the methods read:
+  /// the items of a tuple, the characters of a str or the keys of a dict.
+  exprt iterable_argument(const nlohmann::json &node);
+
 private:
+  /// The set of @p items. An iterable that is not a set can repeat an item.
+  exprt build_unique_items(const exprt &items, const nlohmann::json &element);
+
   /**
    * @brief Create an internal list representation for the set
    * @return Symbol representing the underlying list structure
