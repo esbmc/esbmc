@@ -558,14 +558,13 @@ bool esbmc_parseoptionst::create_goto_program(
       if (cbmc_binary)
         assign_vla_sizes(context, preexisting, goto_functions);
 
-      if (
-        bridge_binary_entry_point(
-          cmdline,
-          context,
-          options,
-          goto_functions,
-          cbmc_additions,
-          preexisting))
+      if (bridge_binary_entry_point(
+            cmdline,
+            context,
+            options,
+            goto_functions,
+            cbmc_additions,
+            preexisting))
         return true;
 
       // CBMC serialises some intrinsics (object_size) as expressions that
@@ -641,7 +640,7 @@ bool esbmc_parseoptionst::has_cbmc_binary_input()
     in.read(reinterpret_cast<char *>(hdr), sizeof(hdr)); // Flawfinder: ignore
     if (
       in.gcount() >= static_cast<std::streamsize>(sizeof(hdr)) &&
-      is_cbmc_goto_magic(hdr))
+      is_cbmc_goto_magic({reinterpret_cast<const char *>(hdr), sizeof(hdr)}))
       return true;
   }
   return false;
@@ -660,7 +659,7 @@ cbmc_binary_mentions(const std::string &path, std::string_view marker)
   in.read(reinterpret_cast<char *>(hdr), sizeof(hdr)); // Flawfinder: ignore
   if (
     in.gcount() < static_cast<std::streamsize>(sizeof(hdr)) ||
-    !is_cbmc_goto_magic(hdr))
+    !is_cbmc_goto_magic({reinterpret_cast<const char *>(hdr), sizeof(hdr)}))
     return false;
   std::string window;
   char buf[1 << 16];

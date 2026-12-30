@@ -38,11 +38,9 @@ bool goto_binary_reader::read_goto_binary(
   // CBMC binaries start with 0x7f 'G' 'B' 'F'. ESBMC binaries start
   // directly with 'G' 'B' 'F'.
   const std::span bytes(file.data(), file.size());
-  if (
-    bytes.size() >= 4 &&
-    is_cbmc_goto_magic(reinterpret_cast<const unsigned char *>(bytes.data())))
+  if (is_cbmc_goto_magic(bytes))
   {
-    boost::iostreams::stream<boost::iostreams::mapped_file_source> in(file);
+    irep_inputt in(bytes);
     return read_cbmc_goto_object(in, path, context, dest);
   }
 

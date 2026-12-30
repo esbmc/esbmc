@@ -1,6 +1,7 @@
 #pragma once
 
-#include <istream>
+#include <util/irep/irep_input.h>
+#include <span>
 #include <map>
 #include <string>
 #include <vector>
@@ -11,7 +12,7 @@ class goto_functionst;
 
 /// True if the 4-byte header is the CBMC goto-binary magic (0x7f 'G' 'B' 'F').
 /// ESBMC's own goto-binary format starts with 'G' 'B' 'F' (no leading 0x7f).
-bool is_cbmc_goto_magic(const unsigned char header[4]);
+bool is_cbmc_goto_magic(std::span<const char> bytes);
 
 /// Low-level reader for the CBMC goto-binary format (version 6).
 ///
@@ -21,7 +22,7 @@ bool is_cbmc_goto_magic(const unsigned char header[4]);
 class cbmc_irep_readert
 {
 public:
-  explicit cbmc_irep_readert(std::istream &in) : in(in)
+  explicit cbmc_irep_readert(irep_inputt &in) : in(in)
   {
   }
 
@@ -49,7 +50,7 @@ public:
 private:
   void read_irep(irept &dest);
 
-  std::istream &in;
+  irep_inputt &in;
   bool failed_ = false;
   std::map<unsigned, irept> irep_cache;
   std::map<unsigned, irep_idt> string_cache;
@@ -117,7 +118,7 @@ struct cbmc_parse_resultt
 /// the intermediate, still-CBMC-convention structures above. Returns true on
 /// error. Mirrors cbmc.rs process_cbmc_file.
 bool parse_cbmc_goto(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   cbmc_parse_resultt &result);
 
@@ -125,7 +126,7 @@ bool parse_cbmc_goto(
 /// the symbol table and goto functions — the CBMC-format counterpart of
 /// read_bin_goto_object. Returns true on error.
 bool read_cbmc_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   goto_functionst &goto_functions);

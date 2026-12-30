@@ -11,6 +11,11 @@ public:
   {
   }
 
+  std::size_t remaining() const
+  {
+    return bytes.size();
+  }
+
   bool empty() const
   {
     return bytes.empty();
