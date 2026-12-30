@@ -1,0 +1,5 @@
+CORE
+main.c
+--branch-coverage
+^WARNING: fork after mmap with MAP_SHARED is not supported: paths that reach it are not verified$
+^COVERAGE ANALYSIS INCOMPLETE: the percentages above are lower bounds$

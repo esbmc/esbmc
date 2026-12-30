@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: a\[2\]\.0 != 7
+^VERIFICATION FAILED$
