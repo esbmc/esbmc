@@ -25,7 +25,16 @@ void __ESBMC_set_thread_internal_data(
 #define __ESBMC_mutex_owner_field(a) ((a).__owner)
 #define __ESBMC_mutex_kind_field(a) ((a).__kind)
 #define __ESBMC_mutex_depth_field(a) ((a).__depth)
-#define __ESBMC_mutexattr_kind(a) ((a).__align)
+/* The attributes of a mutex attribute object, each in its own bits. */
+#define __ESBMC_MUTEXATTR_KIND 0x3
+#define __ESBMC_MUTEXATTR_PSHARED 0x4
+#define __ESBMC_MUTEXATTR_ROBUST 0x8
+#define __ESBMC_MUTEXATTR_PROTOCOL 0x30
+#define __ESBMC_MUTEXATTR_CEILING 0x7f00
+#define __ESBMC_mutexattr_get(a, bits)                                         \
+  (((a).__align & (bits)) / ((bits) & -(bits)))
+#define __ESBMC_mutexattr_set(a, bits, value)                                  \
+  ((a).__align = ((a).__align & ~(bits)) | (value) * ((bits) & -(bits)))
 #define __ESBMC_cond_lock_field(a) ((a).__lock)
 #define __ESBMC_cond_futex_field(a) ((a).__futex)
 #define __ESBMC_cond_nwaiters_field(a) ((a).__nwaiters)
@@ -438,7 +447,9 @@ static _Bool __ESBMC_mutex_owner_tracking = 0;
 int pthread_mutexattr_init(pthread_mutexattr_t *attr)
 {
 __ESBMC_HIDE:;
-  __ESBMC_mutexattr_kind(*attr) = PTHREAD_MUTEX_DEFAULT;
+  // PTHREAD_MUTEX_DEFAULT, PTHREAD_PROCESS_PRIVATE, PTHREAD_MUTEX_STALLED and
+  // PTHREAD_PRIO_NONE
+  attr->__align = 0;
   return 0;
 }
 
@@ -457,14 +468,91 @@ __ESBMC_HIDE:;
     return EINVAL;
   if (kind == PTHREAD_MUTEX_RECURSIVE || kind == PTHREAD_MUTEX_ERRORCHECK)
     __ESBMC_mutex_owner_tracking = 1;
-  __ESBMC_mutexattr_kind(*attr) = kind;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_KIND, kind);
   return 0;
 }
 
 int pthread_mutexattr_gettype(const pthread_mutexattr_t *attr, int *kind)
 {
 __ESBMC_HIDE:;
-  *kind = __ESBMC_mutexattr_kind(*attr);
+  *kind = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_KIND);
+  return 0;
+}
+
+int pthread_mutexattr_getpshared(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict pshared)
+{
+__ESBMC_HIDE:;
+  *pshared = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_PSHARED);
+  return 0;
+}
+
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *attr, int pshared)
+{
+__ESBMC_HIDE:;
+  if (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_PSHARED, pshared);
+  return 0;
+}
+
+/* What the model of a mutex does not depend on is still kept, so that a program
+ * reads what it set. The numbers are those of Linux. */
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *attr, int *robust)
+{
+__ESBMC_HIDE:;
+  *robust = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_ROBUST);
+  return 0;
+}
+
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *attr, int robust)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_MUTEX_STALLED or PTHREAD_MUTEX_ROBUST
+  if (robust != 0 && robust != 1)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_ROBUST, robust);
+  return 0;
+}
+
+int pthread_mutexattr_getprotocol(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict protocol)
+{
+__ESBMC_HIDE:;
+  *protocol = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_PROTOCOL);
+  return 0;
+}
+
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol)
+{
+__ESBMC_HIDE:;
+  // PTHREAD_PRIO_NONE, PTHREAD_PRIO_INHERIT or PTHREAD_PRIO_PROTECT
+  if (protocol < 0 || protocol > 2)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_PROTOCOL, protocol);
+  return 0;
+}
+
+int pthread_mutexattr_getprioceiling(
+  const pthread_mutexattr_t *__restrict attr,
+  int *__restrict ceiling)
+{
+__ESBMC_HIDE:;
+  int priority = __ESBMC_mutexattr_get(*attr, __ESBMC_MUTEXATTR_CEILING);
+  // Unless set, the lowest priority of SCHED_FIFO.
+  *ceiling = priority ? priority : 1;
+  return 0;
+}
+
+int pthread_mutexattr_setprioceiling(pthread_mutexattr_t *attr, int ceiling)
+{
+__ESBMC_HIDE:;
+  // The priorities of SCHED_FIFO.
+  if (ceiling < 1 || ceiling > 99)
+    return EINVAL;
+  __ESBMC_mutexattr_set(*attr, __ESBMC_MUTEXATTR_CEILING, ceiling);
   return 0;
 }
 
@@ -493,7 +581,7 @@ __ESBMC_HIDE:;
   __ESBMC_mutex_clear(mutex);
   int kind = PTHREAD_MUTEX_DEFAULT;
   if (__ESBMC_mutex_owner_tracking && mutexattr)
-    kind = __ESBMC_mutexattr_kind(*mutexattr);
+    kind = __ESBMC_mutexattr_get(*mutexattr, __ESBMC_MUTEXATTR_KIND);
   __ESBMC_mutex_kind_field(*mutex) = kind;
   __ESBMC_atomic_end();
   return 0;
