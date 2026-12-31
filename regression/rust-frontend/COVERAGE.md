@@ -8388,10 +8388,11 @@ No irep2 extension, no driver, FFI or `rust_mir.cpp` change. Shared code: `value
 - GOTO (`github_14317_fail`), unchanged: `ASSIGN _3={ .None = {} }`, `ASSIGN parts={ _3, _3 }`, `ASSIGN _4={ .None={}, .Some={ .0=_5 } }`,
   `ASSIGN parts[_7]=_4`.
 - Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 3628/3628, Z3 4.13.3 3608/3608; 20 are pinned to Bitwuzla.
-  With master `2a2c93fa40` merged: 3641/3641, 3621/3621.
+  With master `2a2c93fa40` merged: 3641/3641, 3621/3621. With `a3e7c7bef3` merged (300 s for `THOROUGH`): 3852/3852, 3832/3832.
 - Unit tests 1026/1026, also after the merge. Bitwuzla only, before it: `esbmc` 4903 pass, 46 skipped, 19 fail; `esbmc-cpp/cpp` 1650 pass, 1 skipped, 8 fail; `cbmc`,
   `extensions`, `field-sensitivity` and `loop-invariants` 778/778. The 27 failures are the same on master in this build (LLVM 18.1.3, no Boolector).
+  With `a3e7c7bef3` merged: unit tests 1028/1028; these suites and `incremental-smt` 7499 pass, 47 skipped, 15 fail, all of which ask for Boolector.
 - Native oracle: 5/5 agree under both solvers. Kani 0.69.0: 5/5 agree.
-- Mutation: without the change 6 of the 7 fixtures fail under each solver; both `github_14317_fail` read SUCCESSFUL.
+- Mutation: without the change 6 of the 7 fixtures fail under each solver; both `github_14317_fail` read SUCCESSFUL. Same with `a3e7c7bef3` merged.
 - Coverage: unmeasured.
 - Next run: esbmc#14328.
