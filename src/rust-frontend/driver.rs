@@ -38,6 +38,11 @@ impl Callbacks for Driver {
             Some((id, _)) if tcx.generics_of(id).count() == 0 => lower_program(tcx, id),
             _ => Err("unsupported Rust missing or generic entry point".into()),
         });
+        if let Some(Ok(_)) = self.result {
+            if let Some(reason) = runs_outside_main(tcx) {
+                self.result = Some(Err(reason));
+            }
+        }
         Compilation::Stop
     }
 }
@@ -1563,29 +1568,127 @@ fn own_global_allocator(tcx: TyCtxt<'_>) -> Option<String> {
 // by the bounds of its section, or through assembly, which may define symbols and
 // refer to private items (`sym`).
 fn exports_symbol(tcx: TyCtxt<'_>) -> bool {
-    let assembly = |id| {
-        tcx.optimized_mir(id)
-            .basic_blocks
-            .iter()
-            .any(|b| matches!(b.terminator().kind, TerminatorKind::InlineAsm { .. }))
-    };
     let exported = |id| {
         let attributes = tcx.codegen_fn_attrs(id);
         attributes.contains_extern_indicator() || attributes.link_section.is_some()
     };
-    tcx.hir_crate_items(())
-        .definitions()
-        .any(|id| match tcx.def_kind(id) {
-            DefKind::GlobalAsm => true,
-            _ if tcx.is_foreign_item(id) || allocator_shim(tcx, id) => false,
-            DefKind::Fn | DefKind::AssocFn if !tcx.is_mir_available(id) => false,
-            DefKind::Fn | DefKind::AssocFn => exported(id) || assembly(id.to_def_id()),
-            DefKind::Static { .. } => exported(id),
-            _ => false,
+    own_items(tcx).any(exported) || assembly(tcx).is_some()
+}
+// The functions with a body and the statics that the crate defines.
+fn own_items(tcx: TyCtxt<'_>) -> impl Iterator<Item = LocalDefId> + '_ {
+    let items = tcx.hir_crate_items(()).definitions();
+    items.filter(move |&id| match tcx.def_kind(id) {
+        _ if tcx.is_foreign_item(id) || allocator_shim(tcx, id) => false,
+        DefKind::Fn | DefKind::AssocFn => tcx.is_mir_available(id),
+        DefKind::Static { .. } => true,
+        _ => false,
+    })
+}
+// Where the crate has assembly.
+fn assembly(tcx: TyCtxt<'_>) -> Option<LocalDefId> {
+    let inline = |&id: &LocalDefId| {
+        let function = matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+            || tcx.is_closure_like(id.to_def_id());
+        function
+            && tcx.is_mir_available(id)
+            && tcx
+                .optimized_mir(id)
+                .basic_blocks
+                .iter()
+                .any(|b| matches!(b.terminator().kind, TerminatorKind::InlineAsm { .. }))
+    };
+    let mut items = tcx.hir_crate_items(()).definitions();
+    items
+        .find(|&id| tcx.def_kind(id) == DefKind::GlobalAsm)
+        .or_else(|| tcx.hir_body_owners().find(inline))
+}
+// Whether nothing but the crate gives the section a meaning. The C runtime runs the
+// functions that others hold, such as `.init_array` or `__DATA,__mod_init_func`.
+fn plain_section(name: &str) -> bool {
+    let default = [".text", ".data", ".rodata", ".bss"].iter().any(|s| {
+        name.strip_prefix(s)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    });
+    let custom = ["__DATA,", "__TEXT,"]
+        .iter()
+        .find_map(|segment| name.strip_prefix(segment))
+        .unwrap_or(name);
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    default || !custom.starts_with("__") && custom.bytes().all(word)
+}
+// Whether code outside the crate may call or read the symbol: a library crate declares
+// it, rustc generates calls of it, or the name starts with the `__` that C reserves.
+fn library_symbol(tcx: TyCtxt<'_>, name: &str) -> bool {
+    const FLOAT: &str = "fmod fma floor ceil trunc round roundeven rint fmin fmax sin \
+                         cos sincos exp exp2 exp10 ldexp log log2 log10 pow";
+    let float = |n: &str| FLOAT.split(' ').any(|f| f == n);
+    name.starts_with("__")
+        || name == "bcmp"
+        || float(name)
+        || name.strip_suffix('f').is_some_and(float)
+        || tcx.crates(()).iter().any(|&krate| {
+            tcx.foreign_modules(krate)
+                .values()
+                .flat_map(|module| &module.foreign_items)
+                .any(|&item| {
+                    matches!(tcx.def_kind(item), DefKind::Fn | DefKind::Static { .. })
+                        && static_symbol(tcx, item) == name
+                })
         })
-        || tcx
-            .hir_body_owners()
-            .any(|id| tcx.is_closure_like(id.to_def_id()) && assembly(id.to_def_id()))
+}
+// The entry point, if std may run code of the crate on its result: `Termination::report`,
+// or the `Debug` impl or the destructor of an error.
+fn reported_by_crate(tcx: TyCtxt<'_>) -> Option<LocalDefId> {
+    let id = tcx.entry_fn(())?.0;
+    let result = tcx.fn_sig(id).instantiate_identity().skip_binder().output();
+    if result.is_unit() || result.is_never() {
+        return None;
+    }
+    let written = |of: DefId| {
+        let mut impls = tcx.local_trait_impls(of).iter();
+        impls.any(|i| !tcx.is_automatically_derived(i.to_def_id()))
+    };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let dropped = result.needs_drop(tcx, env) && tcx.lang_items().drop_trait().is_some_and(written);
+    let traits = [
+        tcx.lang_items().termination(),
+        tcx.get_diagnostic_item(rustc_span::sym::Debug),
+    ];
+    (dropped || traits.into_iter().flatten().any(written)).then(|| id.expect_local())
+}
+// Why code of the crate may run that `main` does not call, if it may: before or after
+// `main`, or in place of a function that the lowering takes for the library's.
+fn runs_outside_main(tcx: TyCtxt<'_>) -> Option<String> {
+    let reject = |what: &str, id: LocalDefId| {
+        let at = tcx
+            .sess
+            .source_map()
+            .span_to_diagnostic_string(tcx.def_span(id));
+        Some(format!("unsupported Rust {what} at {at}"))
+    };
+    if let Some(id) = assembly(tcx) {
+        return reject("assembly", id);
+    }
+    if let Some(id) = reported_by_crate(tcx) {
+        return reject("result of `main`", id);
+    }
+    own_items(tcx).find_map(|id| {
+        let attributes = tcx.codegen_fn_attrs(id);
+        let section = attributes.link_section;
+        if section.is_some_and(|name| !plain_section(name.as_str())) {
+            return reject("link section", id);
+        }
+        // Only an exported item is sure not to be generic, and so to have one symbol.
+        if !attributes.contains_extern_indicator() {
+            return None;
+        }
+        // LLVM drops the `\x01` that keeps it from mangling a name.
+        let name = static_symbol(tcx, id.to_def_id()).trim_start_matches('\x01');
+        if library_symbol(tcx, name) {
+            return reject(&format!("definition of library symbol `{name}`"), id);
+        }
+        None
+    })
 }
 // Whether an expression or binding of the crate, also one that is coerced, has a
 // type with a raw pointer in it, or is a function with one in its signature. Safe
@@ -2175,6 +2278,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::cow::",
         "::counted::",
         "::rotation::",
+        "::equality::",
         "::boxed_str::",
         "::locks::",
         "::once::",
@@ -2424,8 +2528,26 @@ fn slice_rotation(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
         && tcx.def_path(def).to_string_no_crate_verbose() == "::slice::rotate::ptr_rotate"
 }
+// The function of `runtime.rs` to call instead of the `raw_eq` intrinsic, under `==` of
+// arrays, for elements that `scalar_slice_eq` does not handle: arrays, `NonZero`,
+// `Option<NonZero>` and `Ordering`.
+fn array_eq_model<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    if tcx.intrinsic(def)?.name.as_str() != "raw_eq" || scalar_slice_eq(tcx, def, args) {
+        return None;
+    }
+    let &ty::Array(element, len) = args.type_at(0).kind() else {
+        return None;
+    };
+    let model = runtime_item(tcx, &["equality", "arrays"])?;
+    let args = tcx.mk_args(&[element.into(), len.into()]);
+    Some(ty::Instance::new_raw(model, args))
+}
 // The function of `runtime.rs` to call instead of `callee`: core's `ptr_rotate` of elements
-// that are not integers, or the method of std's
+// that are not integers, core's comparison of the bytes of two arrays, or the method of std's
 // `HashMap` or `HashSet` or of one of their iterators or entries to which the call
 // of `id` with `args` resolves. None if there is none, or if the keys or hasher are
 // not modelled. Any other callee is returned.
@@ -2450,6 +2572,9 @@ fn model_instance<'tcx>(
         let bytes = ty::Const::from_bool(tcx, crate_unsafe(tcx));
         let args = tcx.mk_args(&[callee.args[0], bytes.into()]);
         return Some(ty::Instance::new_raw(model, args));
+    }
+    if let Some(model) = array_eq_model(tcx, def, callee.args) {
+        return Some(model);
     }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
@@ -10822,7 +10947,7 @@ fn lower<'tcx>(
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
                     ("core", _, _, Some(target))
-                        if (tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id))
+                        if (tcx.intrinsic(id).is_some() && resolved.is_none())
                             || hint_select_unpredictable(tcx, id) =>
                     {
                         let constant = |ty| FfiOperand {

@@ -585,14 +585,9 @@ void goto_convertt::do_cpp_new(
 
   // grab initializer
   goto_programt tmp_initializer;
-  // With no initializer the built-in path zero-fills, which models a fresh
-  // object well enough. Storage from a replaced operator new is not fresh --
-  // the program decides its contents ([expr.new]/17 default-initialises a
-  // scalar to nothing at all) -- so zero-filling it would overwrite what the
-  // replacement just returned, and the same holds for placement storage.
-  if (
-    (alloc_function.is_nil() && placement.is_nil()) ||
-    rhs.initializer().is_not_nil())
+  // With no initializer the object is default-initialised, which leaves a
+  // scalar indeterminate ([dcl.init.general]).
+  if (rhs.initializer().is_not_nil())
     cpp_new_initializer(lhs, rhs, elem_count, tmp_initializer);
 
   if (alloc_size.is_nil())
@@ -1082,33 +1077,12 @@ void goto_convertt::cpp_new_initializer(
   const exprt &elem_count,
   goto_programt &dest)
 {
-  // grab initializer
-  code_expressiont initializer;
+  code_expressiont initializer =
+    static_cast<const code_expressiont &>(rhs.initializer());
+  initialize_new_object(rhs, initializer);
 
-  if (rhs.initializer().is_nil())
-  {
-    // Initialize with default value
-    side_effect_exprt assignment("assign");
-    assignment.type() = rhs.type().subtype();
-
-    // the new object
-    exprt new_object("new_object");
-    new_object.type() = rhs.type().subtype();
-
-    // Default value is zero
-    exprt default_value = gen_zero(rhs.type().subtype());
-
-    assignment.move_to_operands(new_object, default_value);
-    initializer.expression() = assignment;
-  }
-  else
-  {
-    initializer = static_cast<const code_expressiont &>(rhs.initializer());
-    initialize_new_object(rhs, initializer);
-
-    // XXX jmorse, const-qual misery
-    const_cast<exprt &>(rhs).remove("initializer");
-  }
+  // XXX jmorse, const-qual misery
+  const_cast<exprt &>(rhs).remove("initializer");
 
   if (initializer.is_not_nil())
   {
@@ -1556,9 +1530,7 @@ void goto_convertt::do_operator_new(
   // The allocated element type is the T of a `sizeof(T)` size argument,
   // recovered from the unfolded sizeof node (esbmc/esbmc#5337). When the
   // argument is not a sizeof (e.g. operator new(n) for a raw byte count),
-  // fall back to a single zero-initialised unsigned integer spanning the
-  // requested bytes: operator new(n) allocates n raw bytes, so a later typed
-  // read sees zero, matching the sizeof-present path.
+  // fall back to a single unsigned integer spanning the requested bytes.
   typet sizeof_type = sizeof_measured_type(arguments.front());
   if (sizeof_type.is_nil())
   {
