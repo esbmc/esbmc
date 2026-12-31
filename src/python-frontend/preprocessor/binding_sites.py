@@ -24,6 +24,15 @@ def binding_sites(module_node, nodes=None):
     return sites
 
 
+def stored_names(stmts):
+    """The names that `stmts` bind by a plain name, in any scope."""
+    return {
+        n.id
+        for s in stmts
+        for n in ast.walk(s) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+    }
+
+
 def is_name(node, name):
     return isinstance(node, ast.Name) and node.id == name
 
