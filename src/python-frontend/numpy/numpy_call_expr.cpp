@@ -230,7 +230,7 @@ try_build_numpy_arange_list(const nlohmann::json &call)
 
   std::vector<numeric_value> args;
   args.reserve(call["args"].size());
-  for (auto arg : call["args"])
+  for (const auto &arg : call["args"])
   {
     numeric_value value;
     if (!try_extract_numeric_constant(arg, value))

@@ -34,28 +34,28 @@ std::string goto2ct::translate()
 
   // External variables
   out << "/////////////////  EXTERNAL VARIABLES   ////////////////////\n";
-  for (auto s : extern_vars)
+  for (const auto &s : extern_vars)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Function declarations
   out << "/////////////////  FUNCTION DECLARATIONS   ////////////////////\n";
-  for (auto s : fun_decls)
+  for (const auto &s : fun_decls)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Global variables declarations
   out << "//////////////// GLOBAL VARIABLE DECLARATIONS ///////////////////\n";
-  for (auto s : global_vars)
+  for (const auto &s : global_vars)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Global variables definitions
   out << "//////////////// GLOBAL VARIABLE DEFINITIONS ///////////////////\n";
-  for (auto s : global_vars)
+  for (const auto &s : global_vars)
   {
     if (initializers.count(s.id.as_string()) > 0)
     {
@@ -112,7 +112,7 @@ goto2ct::translate(std::string function_id, goto_functiont &goto_function)
   if (local_static_vars[fun_name_short].size() > 0)
   {
     out << "///////////////   LOCAL STATIC VARIABLES /////////////////\n";
-    for (auto s : local_static_vars[fun_name_short])
+    for (const auto &s : local_static_vars[fun_name_short])
     {
       out << expr2c(
                code_declt(symbol_expr(s), initializers[s.id.as_string()]), ns)

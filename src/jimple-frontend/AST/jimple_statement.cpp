@@ -75,7 +75,7 @@ std::string jimple_label::to_string() const
 {
   std::ostringstream oss;
   oss << "Label: " << this->label;
-  for (auto member : this->members->members)
+  for (const auto &member : this->members->members)
     oss << "\n\t\t\t" << member->to_string();
   return oss.str();
 }
@@ -243,7 +243,7 @@ void jimple_invoke::from_json(const json &j)
   j.at("method").get_to(method);
   if (j.contains("variable"))
     j.at("variable").get_to(variable);
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     parameters.push_back(std::move(jimple_expr::get_expression(x)));
   }

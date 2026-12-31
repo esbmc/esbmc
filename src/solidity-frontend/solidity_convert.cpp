@@ -860,12 +860,12 @@ bool solidity_convertert::populate_auxiliary_vars()
   // contract unknown; contract test is unknown
   // inheritanceMap[unknown] = {unknown, test}
   // inheritanceMap[test] = {test}
-  for (auto i : contractNamesMap)
+  for (const auto &i : contractNamesMap)
   {
     std::string cname = i.second;
     // add itself
     inheritanceMap[cname].insert(cname);
-    for (auto j : linearizedBaseList)
+    for (const auto &j : linearizedBaseList)
     {
       for (auto inherit_id : j.second)
       {
@@ -934,7 +934,7 @@ bool solidity_convertert::populate_auxiliary_vars()
 
   // add contract name string
   // const char * Base = &"Base"[0];
-  for (auto contract_name : contractNamesList)
+  for (const auto &contract_name : contractNamesList)
   {
     exprt _cname_expr;
     std::string aux_cname, aux_cid;
@@ -964,7 +964,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     Bank_bind_cname_list[0] = Base;
   }
   */
-  for (auto _cname : contractNamesList)
+  for (const auto &_cname : contractNamesList)
   {
     std::unordered_set<std::string> cname_set;
     unsigned int length = 0;
@@ -975,7 +975,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     if (length > 1)
     {
       // remove non-contract
-      for (auto non_cname : nonContractNamesList)
+      for (const auto &non_cname : nonContractNamesList)
       {
         if (non_cname == _cname)
           // we don't remove itself
@@ -1041,7 +1041,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     label.code() = code_skipt();
     fbody.operands().push_back(label);
 
-    for (auto str : cname_set)
+    for (const auto &str : cname_set)
     {
       // lhs
       exprt pos = constant_exprt(

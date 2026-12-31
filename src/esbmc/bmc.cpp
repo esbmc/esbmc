@@ -3003,7 +3003,7 @@ void bmct::bidirectional_search(
     }
   }
 
-  for (auto f : frames)
+  for (const auto &f : frames)
   {
     // Look for the function
     goto_functionst::function_mapt::iterator fit =
@@ -3068,7 +3068,7 @@ void bmct::bidirectional_search(
 
     // Query the solver for the value of each variable
     std::vector<expr2tc> equalities;
-    for (auto it : var_ssa_list)
+    for (const auto &it : var_ssa_list)
     {
       // We don't support arrays or pointers
       if (is_array_type(it.second.first) || is_pointer_type(it.second.first))

@@ -390,7 +390,7 @@ bool solidity_convertert::assign_nondet_contract_name(
   if (length > 1)
   {
     // remove non-contract
-    for (auto non_cname : nonContractNamesList)
+    for (const auto &non_cname : nonContractNamesList)
     {
       if (non_cname == _cname)
         // we don't remove itself
@@ -690,7 +690,7 @@ bool solidity_convertert::get_high_level_member_access(
   if (cname_set.size() > 1)
   {
     // remove non-contract
-    for (auto non_cname : nonContractNamesList)
+    for (const auto &non_cname : nonContractNamesList)
     {
       if (non_cname == _cname)
         // we don't remove itself
@@ -735,9 +735,9 @@ bool solidity_convertert::get_high_level_member_access(
           cname, cur_this_expr, front_block, back_block))
         return true;
 
-      for (auto op : front_block.operands())
+      for (const auto &op : front_block.operands())
         move_to_front_block(op);
-      for (auto op : back_block.operands())
+      for (const auto &op : back_block.operands())
         move_to_back_block(op);
     }
 
@@ -862,7 +862,7 @@ bool solidity_convertert::get_high_level_member_access(
 
   // rhs
   // @str: contract name
-  for (auto str : cname_set)
+  for (const auto &str : cname_set)
   {
     // strcmp（_ESBMC_NODET_cont_name, Base)
     exprt cname_string;
@@ -2454,7 +2454,7 @@ bool solidity_convertert::get_call_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
     if (nonContractNamesList.count(str) != 0 && str != cname)
@@ -2779,7 +2779,7 @@ bool solidity_convertert::get_call_value_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
     if (nonContractNamesList.count(str) != 0 && str != cname)
@@ -3004,7 +3004,7 @@ bool solidity_convertert::get_transfer_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
     if (nonContractNamesList.count(str) != 0 && str != cname)
@@ -3246,7 +3246,7 @@ bool solidity_convertert::get_send_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
     if (nonContractNamesList.count(str) != 0 && str != cname)
@@ -3444,7 +3444,7 @@ bool solidity_convertert::get_staticcall_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     if (nonContractNamesList.count(str) != 0 && str != cname)
       continue;
@@ -3586,7 +3586,7 @@ bool solidity_convertert::get_delegatecall_definition(
 
   exprt addr_expr = symbol_expr(addr_added_symbol);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     if (nonContractNamesList.count(str) != 0 && str != cname)
       continue;

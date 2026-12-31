@@ -23,7 +23,7 @@
 
 void goto_convertt::finish_gotos(goto_programt &dest)
 {
-  for (auto it : targets.gotos)
+  for (const auto &it : targets.gotos)
   {
     goto_programt::instructiont &i = *(it.first);
 

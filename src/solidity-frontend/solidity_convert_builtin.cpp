@@ -206,7 +206,7 @@ void solidity_convertert::move_builtin_to_contract(
   if (!is_method)
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).components())
+    for (const auto &i : to_struct_type(c_sym.get_type()).components())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -224,7 +224,7 @@ void solidity_convertert::move_builtin_to_contract(
   else
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).methods())
+    for (const auto &i : to_struct_type(c_sym.get_type()).methods())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -435,7 +435,7 @@ void solidity_convertert::get_aux_property_function(
   label.code() = code_skipt();
   _block.move_to_operands(label);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     if (context.find_symbol("c:@F@_ESBMC_get_obj") == nullptr)
     {

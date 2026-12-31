@@ -197,7 +197,7 @@ void goto2ct::extract_symbol_tables()
 // which never seem to appear in our GOTO programs.
 void goto2ct::simplify_initializers()
 {
-  for (auto init : initializers)
+  for (const auto &init : initializers)
   {
     if (init.second.id() == "symbol")
     {

@@ -103,7 +103,7 @@ void jimple_method::from_json(const json &j)
   // Method type
   j.at("type").get_to(type);
 
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     jimple_type t;
     x.get_to(t);

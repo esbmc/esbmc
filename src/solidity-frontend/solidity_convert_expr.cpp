@@ -2668,9 +2668,9 @@ bool solidity_convertert::get_new_object_expr(
         if (!front_block.operands().empty())
           front_block.operands().pop_back();
 
-        for (auto op : front_block.operands())
+        for (const auto &op : front_block.operands())
           move_to_front_block(op);
-        for (auto op : back_block.operands())
+        for (const auto &op : back_block.operands())
           move_to_back_block(op);
         break;
       }
