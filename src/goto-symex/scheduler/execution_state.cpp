@@ -508,10 +508,13 @@ void execution_statet::record_parked_path(
 
 void execution_statet::assume(const expr2tc &assumption)
 {
-  goto_symext::assume(assumption);
-
+  // Before the assumption: a false one kills the path guard, and analyze_read
+  // ignores a dead path, so the read a blocked thread waits on would be lost
+  // (#14417).
   if (threads_state.size() >= thread_cswitch_threshold)
     analyze_read(assumption);
+
+  goto_symext::assume(assumption);
 }
 
 void execution_statet::defer_assumption(const expr2tc &assumption)
