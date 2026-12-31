@@ -476,6 +476,9 @@ esbmc_dargs += "--no-vla-size-check "
 # k-induction needs no unwinding of them (#10563).
 esbmc_dargs += "--summarize-array-loops "
 
+# Unrolls every loop with a constant bound in the GOTO program.
+GOTO_UNWIND = "--goto-unwind --unlimited-goto-unwind "
+
 
 def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
@@ -625,7 +628,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += ("--interval-analysis-arithmetic --interval-analysis-extrapolate "
                      "--interval-analysis-extrapolate-under-approximate ")
     if not keep_loops:
-      command_line += "--goto-unwind --unlimited-goto-unwind "
+      command_line += GOTO_UNWIND
   elif prop == Property.datarace:
     command_line += "--no-pointer-check --no-bounds-check --data-races-check-only --no-assertions "
   else:
@@ -658,8 +661,8 @@ def partial_order_timeout(time_limit):
   return min(time_limit, TOTAL_BUDGET) // 2
 
 
-# Wall-clock seconds and memory cap for the k-induction round of a no-overflow
-# task.
+# Wall-clock seconds and memory cap for each k-induction round of a
+# no-overflow task.
 KIND_OVERFLOW_TIMEOUT = 60
 KIND_OVERFLOW_MEMLIMIT = "2500m"
 # Bounds for the inductive step's havoced loop variables. Assuming the overflow
@@ -1247,6 +1250,30 @@ def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
   return STATIC_PROOF.search(output) is not None
 
 
+def verify_overflow_by_k_induction(command_line, benchmark, keep_loops):
+  """The verdict of the k-induction rounds of a no-overflow task, or None.
+
+  The inductive step proves most no-overflow loops in seconds, but on
+  nonlinear arithmetic its solve can stall, and on goto-heavy code it can
+  path-explode; those runs fall back to incremental BMC. The memory cap stops
+  a run before it reaches the competition's limit, which would end the task
+  instead.
+
+  The second round unrolls the loops with a constant bound, so the inductive
+  step does not havoc what they write. It comes second because unrolling a
+  long loop can cost more than its inductive step. ESBMC ignores
+  --goto-unwind on a threaded program, and a first round that ran out of
+  memory leaves little hope for a larger program."""
+  command_line += "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " " + KIND_OVERFLOW_INTERVALS
+  decided = (Result.success, Result.fail_overflow)
+  res = parse_result(run(command_line, KIND_OVERFLOW_TIMEOUT).decode(), Property.overflow)
+  if (res not in decided and res != Result.err_memout and not keep_loops
+      and not check_if_benchmark_contains_pthread(benchmark)):
+    res = parse_result(run(command_line + GOTO_UNWIND, KIND_OVERFLOW_TIMEOUT).decode(),
+                       Property.overflow)
+  return res if res in decided else None
+
+
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
            partial_order=True, time_limit=DEFAULT_TIME_LIMIT):
   if statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
@@ -1278,16 +1305,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
-    # The inductive step proves most no-overflow loops in seconds, but on
-    # nonlinear arithmetic its solve can stall, and on goto-heavy code it can
-    # path-explode; those runs fall back to incremental BMC. The memory cap
-    # stops this run before it reaches the competition's limit, which would
-    # end the task instead.
-    memlimit = "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " "
-    output = run(esbmc_command_line + memlimit + KIND_OVERFLOW_INTERVALS, KIND_OVERFLOW_TIMEOUT)
-    res = parse_result(output.decode(), prop)
-    if res in (Result.success, Result.fail_overflow):
-      return res
+    result = verify_overflow_by_k_induction(esbmc_command_line, benchmark, keep_loops)
+    if result:
+      return result
     esbmc_command_line = esbmc_command_line.replace(strategy_flags(strat), "--incremental-bmc ")
   if prop in PYTHON_EXCEPTION_FAMILIES and not witness_path:
     return verify_python(esbmc_command_line, prop, benchmark, started, python_search_flags(strat))
