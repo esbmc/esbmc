@@ -101,6 +101,11 @@ if(ESBMC_HAVE_UCHAR_H)
     list(APPEND ESBMC_TEST_CAPABILITIES uchar_h)
 endif()
 
+check_include_file(error.h ESBMC_HAVE_ERROR_H)
+if(ESBMC_HAVE_ERROR_H)
+    list(APPEND ESBMC_TEST_CAPABILITIES error_h)
+endif()
+
 # --32 reads the bundled 32-bit libc that c2goto builds, not the host's own
 # headers, so the capability follows that build option rather than the host
 # CPU. Apple Silicon keeps it on and runs the --32 tests; the aarch64 Linux
@@ -118,6 +123,10 @@ endif()
 
 if(ESBMC_BUNDLE_LIBC)
     list(APPEND ESBMC_TEST_CAPABILITIES bundled_libc)
+endif()
+
+if(ESBMC_CLANG_HEADERS_BUNDLED)
+    list(APPEND ESBMC_TEST_CAPABILITIES bundled_clang_headers)
 endif()
 
 # The bundled musl libm is only reached where the host's own <math.h> does not
