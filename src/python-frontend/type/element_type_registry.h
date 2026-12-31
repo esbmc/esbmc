@@ -60,6 +60,14 @@ public:
     const typet &elem_type,
     type_slot slot = type_slot::elements);
 
+  /// Records an element that `insert(position, x)` places at @p position, or
+  /// at the end when @p position is past it.
+  void insert(
+    const std::string &id,
+    size_t position,
+    const std::string &elem_id,
+    const typet &elem_type);
+
   /// Updates the type of the element at @p index.
   void set_element_type(
     const std::string &id,

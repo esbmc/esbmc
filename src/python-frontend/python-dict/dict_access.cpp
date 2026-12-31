@@ -562,11 +562,10 @@ exprt python_dict_handler::handle_dict_subscript(
   {
     // V.3: build the not-found check (index == SIZE_MAX) in IREP2.
     const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-    const constant_exprt size_max(size_max_val, size_type());
-    expr2tc max2;
-    migrate_expr(size_max, max2);
-    exprt key_not_found =
-      migrate_expr_back(equality2tc(symbol_expr2tc(index_var), max2));
+    exprt key_not_found = migrate_expr_back(equality2tc(
+      symbol_expr2tc(index_var),
+      constant_int2tc(
+        size_type2(), size_max_val, integer2string(size_max_val))));
 
     std::string keyerror_msg = "KeyError: key not found in dictionary";
     std::string keyerror_type_str = "KeyError";
@@ -1087,15 +1086,7 @@ exprt python_dict_handler::handle_dict_membership(
     key_expr.type(), "set or dict hashing", key_expr.location());
   exprt contains_result = contains_key(key, keys_member);
 
-  if (negated)
-  {
-    // V.3: build the negated-membership result in IREP2.
-    expr2tc cr2;
-    migrate_expr(contains_result, cr2);
-    return migrate_expr_back(not2tc(cr2));
-  }
-
-  return contains_result;
+  return negated ? build_not(contains_result) : contains_result;
 }
 
 void python_dict_handler::handle_dict_delete(
