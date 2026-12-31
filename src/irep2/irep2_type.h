@@ -462,7 +462,7 @@ public:
   }
   array_type2t(const array_type2t &ref) = default;
 
-  virtual ~array_type2t() = default;
+  ~array_type2t() override = default;
 
   unsigned int get_width() const;
 

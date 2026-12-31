@@ -546,7 +546,7 @@ public:
   typedef type2tc container_type;
   typedef type2t base_type;
 
-  virtual ~type2t() = default;
+  ~type2t() override = default;
 
   /** Fetch the width of this type's bit representation. This is _not_ the
    *  same as its width in the ANSI-C byte model.
@@ -681,7 +681,7 @@ public:
   typedef expr2tc container_type;
   typedef expr2t base_type;
 
-  virtual ~expr2t() = default;
+  ~expr2t() override = default;
 
   expr2tc clone() const;
 
