@@ -1352,7 +1352,7 @@ struct Multor
     if (is_constant(op1) && is_constant(op2))
     {
       expr2tc c1 = op1, c2 = op2;
-      if constexpr (std::is_same<constant_type, bool>::value)
+      if constexpr (std::is_same_v<constant_type, bool>)
         get_value(c1) &= get_value(c2);
       else
         get_value(c1) *= get_value(c2);
