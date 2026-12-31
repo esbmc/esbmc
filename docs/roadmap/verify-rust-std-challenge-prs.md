@@ -5197,6 +5197,54 @@ length and a generic `T`. No challenge is solved. A submission needs contracts i
 Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
 length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
 
+### Challenge 28 (`flt2dec`): harnesses measured, pointers in an enum assigned to an array element (esbmc#14317)
+
+Status: done in this PR (`vrs/fix-14317-value-set-element-member`, esbmc#14318). Chosen because Ch28 is open, no crate measured it, and
+`assume_init_ref` of slices, which its 12 functions need, is now supported. The measurement exposed a false proof, which outranks a
+missing feature.
+
+**The bug.** `let mut p = [None; 2]; p[1] = Some(&a);`, read at a symbolic index, gave a pointer to no object. A write through it was lost
+(`github_14317_fail` was proved) and a read gave any value. The cause is in `value_set.cpp`, and C has it too: a pointer in a nested
+struct assigned to an array element (`regression/esbmc/github_14317_fail` was proved).
+
+**Harnesses.** `scripts/vrs/ch28_value_set_harnesses.py` writes 88 crates. `flt2dec` is behind a feature the driver does not admit (`E0725`), so the
+module is copied from `library/core/src/num/imp` of verify-rust-std `583ec8f9c776` (unchanged); the script lists the edits. The six
+functions that build strings take any float and a digit generator that returns any digits, as in verify-rust-std#760.
+
+Measured 2026-12-30 on ESBMC 9.0.2, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, plain
+`esbmc main.rs`, 4 jobs, 3.5 GB. "Before" is this PR on master `edc086e40d`, 20 s. "After" is this PR with master `2a2c93fa40` merged,
+which brings esbmc#14167 and esbmc#14291, 60 s. Crates with the expected verdict; no crate has a wrong one, the others run out of time or
+memory:
+
+| Crates | Before, Bitwuzla | Before, Z3 | After, Bitwuzla | After, Z3 |
+|---|---|---|---|---|
+| string functions, any float (12) | 12 | 8 | 12 | 11 |
+| their `_fail` twins (10) | 10 | 8 | 10 | 9 |
+| one `assume_init_ref` too long, must fail (8) | 8 | 7 | 8 | 7 |
+| string functions, each part also read, `_inspect` (10) | 0 | 0 | 2 | 0 |
+| grisu and dragon on constants (42) | 0 | 0 | 40 | 38 |
+| grisu and dragon on any `f32` (6) | 0 | 0 | 0 | 0 |
+| total (88) | 30 (34%) | 23 (26%) | 72 (82%) | 65 (74%) |
+
+Natively, the 42 constant crates agree with the expected verdict. CBMC was not run on these crates. For the constants `1.0`
+(`grisu::format_exact_opt`) and `1e23` (`grisu::format_shortest_opt`) the function returns `None`, so those two check less.
+
+**What is proved,** for the copy: `digits_to_dec_str`, `digits_to_exp_str`, `to_shortest_str`, `to_shortest_exp_str`, `to_exact_exp_str`
+and `to_exact_fixed_str` read no part that nobody wrote and do not panic, for every `f32` or `f64`, sign and precision within the bound.
+**Bounds:** at most 17 digits; `to_exact_exp_str` with a precision below 17 (below 134 in one crate); `to_exact_fixed_str` only for
+floats whose buffer needs at most 40 digits (134, which covers every `f32`, in one crate, Bitwuzla only). **Not proved:** the six grisu and dragon functions for any input but the constants, `f16`,
+core's own functions, and digits of any number. The challenge is not solved.
+
+**What stops the rest** under Bitwuzla (16): a read of an enum through a `MaybeUninit` slice costs symex 3 to 5 s (esbmc#14328), 8; the
+digit loops, on a symbolic length or value, have no bound that plain BMC finds, 6; `dragon::format_shortest` on `f64::MAX` and `1/3` as `f32`,
+memory and time, 2. The 42 constant crates had no verdict before esbmc#14167 (esbmc#14128) and esbmc#14291 (esbmc#14255).
+
+**Limitation.** A pointer written to one member of a union and read through another, nested one is not followed to its object, before and after this PR.
+A review found no program whose verdict this PR makes worse.
+
+Next: esbmc#14328, then admitting `flt2dec` in the driver so that core's own functions run, then `esbmc::loop_invariant` for the
+loops of `grisu` on any float.
+
 ### Challenge 29 (`Box`): the functions behind unstable features (PR vrs/box-allocator-api)
 
 Status: done in this PR (`vrs/box-allocator-api`, esbmc#14426). Chosen because Ch29 has the fewest features left: it is open, has no
