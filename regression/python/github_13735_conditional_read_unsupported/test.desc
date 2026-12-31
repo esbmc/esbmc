@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 6
+^ERROR: .*main.py:4:27: unsupported: iterator 'numbers' may be read more than once, and this read is not one that consumes it whole$

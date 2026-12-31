@@ -24,7 +24,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Only check specific claims"},
     {"instruction",
      boost::program_options::value<int>()->value_name("nr"),
-     "Limit the number of instructions executed during symbolic execution"},
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"git-hash", NULL, "Show ESBMC version with git hash and exit"},
     {"version", NULL, "Show current ESBMC version and exit"},
     {"verbosity",
@@ -50,7 +50,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"ssa-symbol-table", NULL, "Show symbol table along with SSA"},
     {"ssa-guards", NULL, "Print guard expressions in SSA output"},
     {"ssa-sliced", NULL, "Print the sliced SSAs"},
-    {"ssa-no-location", NULL, "Omit location info from SSA output"},
+    {"ssa-no-location",
+     NULL,
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"smt-formula-only",
      NULL,
      "Only show SMT formula (not supported by all solvers)"},
@@ -186,7 +188,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Don't crash on unsupported extensions"},
     {"old-frontend",
      NULL,
-     "Parse source files using the old frontend (deprecated)"},
+     "Deprecated: always an error, since no frontend has an old version now"},
     {"funsigned-char", NULL, "Make \"char\" unsigned by default"},
     {"fms-extensions", NULL, "Enable microsoft C extensions"},
     {"argv-max-args",
@@ -592,7 +594,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"havoc-undefined-functions",
      NULL,
      "Write a nondeterministic value to each non-const object a call to a "
-     "function with no body may reach through its pointer arguments; by "
+     "function with no body may reach through its pointer arguments, and to "
+     "each C or C++ global with external linkage and what a pointer global "
+     "points to; by "
      "default such a call writes no memory"},
     {"no-slice", NULL, "Do not remove unused equations"},
     {"multi-fail-fast",
@@ -714,7 +718,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Try each inductive step first with products, quotients and remainders of "
      "two non-constant integers as uninterpreted functions, and exactly only "
-     "if that proves nothing"},
+     "if that proves nothing and a quotient or remainder was replaced"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},
@@ -772,11 +776,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Disable the vacuity probe (overrides default-on behavior)."}}},
   {"Concurrency and Scheduling",
-   {{"schedule",
-     NULL,
-     "Encode every interleaving in one formula; it grows exponentially with "
-     "--context-bound and gets no partial-order reduction"},
-    {"partial-order",
+   {{"partial-order",
      NULL,
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
@@ -819,7 +819,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Prune schedules with sleep sets; only fires where the search is "
      "exhaustive, so pair it with --no-por and no context bound. Ignored under "
-     "--schedule, --direct-interleavings, --interactive-ileaves and "
+     "--direct-interleavings, --interactive-ileaves and "
      "--data-races-check-only (experimental, off by default)"},
     {"cswitch-skip-readonly-globals",
      NULL,
@@ -1075,6 +1075,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "print the answer and exit (status 0: no data race, 2: unknown); it "
      "answers no data race only when it can prove it, for executions free "
      "of out-of-bounds accesses, and unknown otherwise"},
+    {"static-reachability-check",
+     NULL,
+     "Decide on the GOTO program, before any unwinding, whether variable "
+     "ranges rule out every failing claim, print the answer and exit (status "
+     "0: no claim can fail, 2: unknown); needs --no-pointer-check"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",

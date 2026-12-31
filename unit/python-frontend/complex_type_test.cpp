@@ -104,6 +104,22 @@ TEST_CASE("complex type helpers", "[python-frontend][complex]")
 }
 
 TEST_CASE(
+  "the IREP2 complex type is the legacy struct of two doubles",
+  "[python-frontend][irep2][complex]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct_typet expected;
+  expected.tag("complex");
+  for (const char *name : {"real", "imag"})
+    expected.components().emplace_back(name, name, double_type());
+
+  REQUIRE(get_complex_struct_type2() == migrate_type(expected));
+  REQUIRE(full_eq(get_complex_struct_type(), expected));
+}
+
+TEST_CASE(
   "the complex tests compare the whole struct name",
   "[python-frontend][irep2][complex]")
 {
@@ -190,10 +206,21 @@ TEST_CASE(
   expr2tc narrow2, wide2;
   migrate_expr(narrow, narrow2);
   migrate_expr(wide, wide2);
-  REQUIRE(is_typecast2t(complex_part(narrow2, "real")));
+  const expr2tc narrow_part = complex_part(narrow2, "real");
+  REQUIRE(is_typecast2t(narrow_part));
+  REQUIRE(to_typecast2t(narrow_part).from->type == migrate_type(float_type()));
   REQUIRE(is_member2t(complex_part(wide2, "real")));
   REQUIRE(complex_member(narrow, "imag", double_type()).id() == "typecast");
   REQUIRE(complex_member(wide, "imag", double_type()).id() == "member");
+
+  // The IREP2 part is what each legacy form migrates to.
+  for (const symbol_exprt &value : {narrow, wide})
+    for (const char *name : {"real", "imag"})
+    {
+      const expr2tc part = complex_part(migrate_expr(value), name);
+      REQUIRE(part == migrate_expr(complex_part(value, name)));
+      REQUIRE(part == migrate_expr(complex_member(value, name, double_type())));
+    }
 
   const exprt one = from_double(1.0, double_type());
   for (const struct_typet &type :

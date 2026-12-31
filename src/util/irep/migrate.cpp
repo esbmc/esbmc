@@ -421,7 +421,13 @@ static type2tc migrate_type0(const typet &type)
     irep_idt name = type.get("tag");
     if (name.as_string() == "")
       name = type.get("name"); // CBMC serializes the aggregate tag under "name"
-    return union_type2tc(members, names, pretty_names, name);
+    return union_type2tc(
+      members,
+      names,
+      pretty_names,
+      name,
+      type.get_bool("packed"),
+      explicit_alignment(type));
   }
 
   if (type.id() == typet::t_fixedbv)
@@ -3599,6 +3605,10 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     thetype.components() = migrate_components_back(
       ref2.members, ref2.member_names, ref2.member_pretty_names, {});
     thetype.set("tag", ref2.name);
+    if (ref2.packed)
+      thetype.set("packed", true);
+    if (ref2.alignment != 0)
+      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
     return thetype;
   }
   case type2t::code_id:

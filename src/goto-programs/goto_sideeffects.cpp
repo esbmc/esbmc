@@ -2086,11 +2086,15 @@ void goto_convertt::guard_arm_destructors(
   cond = flag_expr;
 }
 
-/// clang_c_adjust promotes E1 of a compound assignment narrower than int, so
-/// it arrives as (int)x.
-static const exprt &skip_promotion(const exprt &lhs)
+/// clang_c_adjust promotes E1 of a compound assignment to the type the
+/// operation runs in, so it arrives as (int)x. Returns E1 in its own type,
+/// which is that of the assignment (C11 6.5.16p3).
+static const exprt &skip_promotion(const exprt &lhs, const typet &type)
 {
-  return lhs.is_typecast() ? lhs.op0() : lhs;
+  const exprt *object = &lhs;
+  while (object->is_typecast() && object->type() != type)
+    object = &object->op0();
+  return *object;
 }
 
 // A _Bool bit-field has the semantics of a _Bool (C11 6.7.2.1p10), but
@@ -2191,7 +2195,7 @@ void goto_convertt::remove_assignment(
     // C11 compound assignments on _Atomic are RMW: the read and write must
     // happen in a single indivisible atomic section (no context-switch window
     // between the load and the store, unlike plain "x = x op y").
-    if (is_atomic_lvalue(skip_promotion(lhs), ns))
+    if (is_atomic_lvalue(skip_promotion(lhs, expr.type()), ns))
       convert_assign_rmw_atomic(lhs, rhs, expr.location(), dest);
     else
     {
@@ -2204,8 +2208,7 @@ void goto_convertt::remove_assignment(
   // revert assignment in the expression to its LHS
   if (result_is_used)
   {
-    exprt lhs;
-    lhs.swap(expr.op0());
+    exprt lhs = skip_promotion(expr.op0(), expr.type());
     expr.swap(lhs);
   }
   else
@@ -2678,9 +2681,18 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
   new_symbol.mode = expr.mode();
 
   // declare this symbol first
+  destructor_stackt &stack = targets.destructor_stack;
+  const std::size_t stack_size = stack.size();
   code_declt decl(symbol_expr(new_symbol));
   decl.location() = expr.location();
   convert_decl(decl, dest);
+
+  // An exception that leaves the initializer finds no object to destroy, so
+  // its destructor calls have to wait until it is there ([except.ctor]/3).
+  const auto own =
+    std::find_if(stack.begin() + stack_size, stack.end(), is_destructor_entry);
+  const destructor_stackt destructors(own, stack.end());
+  stack.erase(own, stack.end());
 
   if (expr.operands().size() == 1)
   {
@@ -2707,6 +2719,8 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
     convert(to_code(initializer), tmp_program);
     dest.destructive_append(tmp_program);
   }
+
+  stack.insert(stack.end(), destructors.begin(), destructors.end());
 
   const locationt loc = expr.location();
   expr = symbol_expr(new_symbol);

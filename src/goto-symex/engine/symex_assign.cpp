@@ -371,6 +371,8 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   validate_witness = sym.validate_witness;
   witness_cursor = sym.witness_cursor;
   unresolved_reads = sym.unresolved_reads;
+  rust_tracked_objects = sym.rust_tracked_objects;
+  rust_tracked_objects_known = sym.rust_tracked_objects_known;
 
   // Art ptr is shared
   art1 = sym.art1;
@@ -568,6 +570,8 @@ void goto_symext::symex_assign(
   dereference(rhs, dereferencet::READ);
   replace_dynamic_allocation(lhs);
   replace_dynamic_allocation(rhs);
+
+  record_rust_tracked_object(lhs, rhs);
 
   replace_races_check(lhs);
   replace_races_check(rhs);
@@ -1187,8 +1191,14 @@ bool goto_symext::record_member_store(
       if (std::none_of(written.begin(), written.end(), [&e](const auto &w) {
             return w.first == e;
           }))
+      {
+        std::vector<const member_store *> inside;
+        for (const member_store &s : earlier)
+          if (is_strict_prefix(enclosing, s.path))
+            inside.push_back(&s);
         written.emplace_back(
-          e, merge_member_stores(e, enclosing, earlier, false));
+          e, merge_member_stores(e, enclosing.size(), inside, false));
+      }
     }
   }
   expr2tc value = replace_subexprs(rhs, written);
@@ -1207,35 +1217,37 @@ bool goto_symext::record_member_store(
 
 expr2tc goto_symext::merge_member_stores(
   const expr2tc &obj,
-  const std::vector<irep_idt> &path,
-  const std::vector<member_store> &stores,
+  size_t depth,
+  const std::vector<const member_store *> &stores,
   bool guarded) const
 {
   const struct_type2t &type = to_struct_type(obj->type);
-  std::vector<irep_idt> member_path = path;
-  member_path.emplace_back();
+  std::unordered_map<irep_idt, std::vector<const member_store *>, irep_id_hash>
+    stores_of;
+  for (const member_store *store : stores)
+    stores_of[store->path[depth]].push_back(store);
   std::vector<expr2tc> members;
   std::vector<const member_store *> union_stores;
   for (size_t i = 0; i < type.members.size(); i++)
   {
-    member_path.back() = type.member_names[i];
     expr2tc value = member2tc(type.members[i], obj, type.member_names[i]);
-    if (
-      std::any_of(
-        stores.begin(), stores.end(), [&member_path](const member_store &s) {
-          return is_strict_prefix(member_path, s.path);
-        }))
-      value = merge_member_stores(value, member_path, stores, guarded);
-    for (const member_store &store : stores)
+    auto found = stores_of.find(type.member_names[i]);
+    if (found != stores_of.end())
     {
-      if (store.path != member_path)
-        continue;
-      if (!guarded)
-        value = store.value;
-      else if (is_union_type(type.members[i]))
-        union_stores.push_back(&store);
-      else
-        value = if2tc(type.members[i], store.guard, store.value, value);
+      std::vector<const member_store *> whole, inside;
+      for (const member_store *store : found->second)
+        (store->path.size() == depth + 1 ? whole : inside).push_back(store);
+      if (!inside.empty())
+        value = merge_member_stores(value, depth + 1, inside, guarded);
+      for (const member_store *store : whole)
+      {
+        if (!guarded)
+          value = store->value;
+        else if (is_union_type(type.members[i]))
+          union_stores.push_back(store);
+        else
+          value = if2tc(type.members[i], store->guard, store->value, value);
+      }
     }
     members.push_back(value);
   }
@@ -1389,6 +1401,21 @@ bool goto_symext::arm_ranges_disjoint(
   return false;
 }
 
+std::vector<goto_symext::arm_range> goto_symext::arm_ranges_hull(
+  const std::vector<arm_range> &a,
+  const std::vector<arm_range> &b)
+{
+  std::vector<arm_range> hull;
+  for (const arm_range &x : a)
+    for (const arm_range &y : b)
+      if (x.subject == y.subject)
+        hull.push_back(
+          {x.subject,
+           x.lo && y.lo ? std::min(x.lo, y.lo) : std::nullopt,
+           x.hi && y.hi ? std::max(x.hi, y.hi) : std::nullopt});
+  return hull;
+}
+
 void goto_symext::symex_assign_exclusive_if(
   const expr2tc &lhs,
   const expr2tc &full_lhs,
@@ -1422,16 +1449,22 @@ void goto_symext::symex_assign_exclusive_if(
   std::vector<arm_range> ranges;
   collect_arm_ranges(cond, member_stores->arm_subjects, ranges);
   negated.clear();
-  for (const negated_arm &n : outer)
-    if (!arm_ranges_disjoint(ranges, *n.ranges))
-      negated.push_back(n);
+  for (auto n = outer.rbegin();
+       n != outer.rend() && !arm_ranges_disjoint(ranges, *n->hull);
+       ++n)
+    if (!arm_ranges_disjoint(ranges, *n->ranges))
+      negated.push_back(*n);
+  std::reverse(negated.begin(), negated.end());
   guard.add(cond);
   assign_arm(ifval.true_value, rhs, full_rhs);
 
   negated = std::move(outer);
+  std::vector<arm_range> hull =
+    negated.empty() ? ranges : arm_ranges_hull(*negated.back().hull, ranges);
   negated.push_back(
     {not2tc(cond),
-     std::make_shared<const std::vector<arm_range>>(std::move(ranges))});
+     std::make_shared<const std::vector<arm_range>>(std::move(ranges)),
+     std::make_shared<const std::vector<arm_range>>(std::move(hull))});
   assign_arm(ifval.false_value, rhs_copy, full_rhs);
   negated.pop_back();
 }
@@ -1521,7 +1554,10 @@ void goto_symext::symex_assign_member_arms(
   // The arms of an if are exclusive, so each store reads the members as they
   // were before the assignment, and at most one store's guard holds. Each
   // store's guard already includes the assignment's guard.
-  expr2tc new_rhs = merge_member_stores(base, {}, collector.stores, true);
+  std::vector<const member_store *> stores;
+  for (const member_store &store : collector.stores)
+    stores.push_back(&store);
+  expr2tc new_rhs = merge_member_stores(base, 0, stores, true);
   guard2tc unguarded;
   symex_assign_rec(base, full_lhs, new_rhs, full_rhs, unguarded, hidden);
 }

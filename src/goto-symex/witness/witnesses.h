@@ -299,6 +299,8 @@ struct collected_nondet_value
   expr2tc symbol_expr;     // The (renamed) symbol2tc as it appears in the SSA
   expr2tc value_expr;      // The concrete value expression
   type2tc type;            // The type
+  // Whether the run depends on padding, so that inputs may differ there only.
+  bool padding_read = false;
 };
 
 /// Collect all nondet values from SSA. `harness_inputs_only` drops the
@@ -310,7 +312,7 @@ std::vector<collected_nondet_value> collect_nondet_values(
 
 /// The inputs --all-witnesses blocks, in call order: collect_nondet_values
 /// plus every nondet an on-trace assume or assert outside library sources
-/// reads directly.
+/// reads directly, then the uninitialised_heap_reads.
 std::vector<collected_nondet_value> collect_enumeration_inputs(
   const symex_target_equationt &target,
   smt_convt &smt_conv);

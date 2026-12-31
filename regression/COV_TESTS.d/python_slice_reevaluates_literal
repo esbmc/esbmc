@@ -1,0 +1,6 @@
+regression/python/list_slice_literal_call
+regression/python/list_slice_literal_call_fail
+regression/python/list_slice_literal_object
+regression/python/list_slice_literal_object_fail
+regression/python/list_slice_untaken_pop
+regression/python/list_slice_untaken_pop_fail

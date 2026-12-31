@@ -496,9 +496,7 @@ def strategy_flags(strat):
   exit(1)
 
 
-# Not no-data-race: a 900 s run found false races on heap objects (#11730), and
-# no-data-race has not been re-measured since the fixes that followed.
-PARTIAL_ORDER_PROPERTIES = (Property.reach,)
+PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
 
 
 def partial_order_command_line(command_line, strat):
@@ -1215,28 +1213,43 @@ def has_invariants(witness_path):
     return re.search(r"\binvariant\b", f.read()) is not None
 
 
-# --static-race-check proves race freedom before any unwinding, so a loop with
-# no fixed bound does not stop it (#11325); unknown goes on to BMC. Only the
-# whole line counts: an unknown answer quotes file names. The flags are the
-# ones it was measured with, since dargs rewrite the GOTO program first.
-STATIC_RACE_FREE = re.compile(r"^Static race check: no data race$", re.MULTILINE)
-STATIC_RACE_TIMEOUT = 120
+# --static-race-check proves race freedom (#11325), and
+# --static-reachability-check rules out every error call from variable ranges
+# (#13772), before any unwinding, so a loop with no fixed bound does not stop
+# them; unknown goes on to BMC. Only the whole line counts: an unknown answer
+# quotes file names. The flags are the ones they were measured with, since dargs
+# rewrite the GOTO program first. Library assertions are not part of unreach-call.
+STATIC_PROOF = re.compile(
+  r"^Static (race check: no data race|reachability check: no claim can fail)$", re.MULTILINE)
+STATIC_CHECK_TIMEOUT = 120
 
 
-def statically_race_free(prop, arch, benchmark, witness_path):
-  """Whether --static-race-check proves a no-data-race task race-free. The
-  property takes no correctness witness, so a TRUE needs none; a witness to
-  validate goes to BMC."""
-  if prop != Property.datarace or witness_path:
+def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
+  """Whether a static check proves a no-data-race or unreach-call task safe. A
+  witness to validate goes to BMC. The race property takes no correctness
+  witness; the reachability check writes one, decides no program that creates
+  threads, and leaves a dry run to the main command."""
+  if witness_path:
     return False
-  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} --static-race-check"
-  output = run(cmd_line, STATIC_RACE_TIMEOUT).decode()
-  return STATIC_RACE_FREE.search(output) is not None
+  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} "
+  if prop == Property.datarace:
+    cmd_line += "--static-race-check"
+  elif (prop == Property.reach and not (args and args.dry_run)
+        and not check_if_benchmark_contains_pthread(benchmark)):
+    cmd_line += ("--no-pointer-check --no-bounds-check "
+                 "--no-align-check --no-div-by-zero-check --no-vla-size-check "
+                 "--no-library-assertions --enable-unreachability-intrinsic "
+                 f"--memlimit {KIND_OVERFLOW_MEMLIMIT} "
+                 f"--witness-output {witness_name(benchmark, esbmc_ci)} --static-reachability-check")
+  else:
+    return False
+  output = run(cmd_line, STATIC_CHECK_TIMEOUT).decode()
+  return STATIC_PROOF.search(output) is not None
 
 
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
-           partial_order=False, time_limit=DEFAULT_TIME_LIMIT):
-  if statically_race_free(prop, arch, benchmark, witness_path):
+           partial_order=True, time_limit=DEFAULT_TIME_LIMIT):
+  if statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
     return Result.success
 
   # Unrolling a loop moves the waypoints placed on it, and an invariant on a
@@ -1244,16 +1257,16 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
   keep_loops = False
+  # Exact products can hold the inductive step until the timeout (#13763).
+  mode_flags = "--abstract-nonlinear-step " if prop == Property.reach else ""
   if witness_path:
     violation = validate_mode == "violation"
     keep_loops = violation or has_invariants(witness_path)
+    mode_flags = "--validate-" + validate_mode + "-witness --witness " + witness_path + " "
     if violation:
       strat = "incr"
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
-
-  if witness_path:
-    esbmc_command_line += "--validate-" + validate_mode + "-witness "
-    esbmc_command_line += "--witness " + witness_path + " "
+  esbmc_command_line += mode_flags
 
   started = time.monotonic()
   result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
@@ -1536,10 +1549,10 @@ if __name__ == "__main__":
                       help="Validate a correctness witness (use with --witness)")
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
-  parser.add_argument("--partial-order", action='store_true',
-                      help="verify a threaded unreach-call task with ESBMC's "
+  parser.add_argument("--partial-order", action=argparse.BooleanOptionalAction, default=True,
+                      help="verify a threaded unreach-call or no-data-race task with ESBMC's "
                       "--partial-order, falling back to the default when it reaches no verdict "
-                      "within half of the time limit")
+                      "within half of the time limit (default: on)")
   parser.add_argument("--time-limit", type=int, default=DEFAULT_TIME_LIMIT,
                       help="the run's CPU time limit in seconds (default: %(default)s)")
 

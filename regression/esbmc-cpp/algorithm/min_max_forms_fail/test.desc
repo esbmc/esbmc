@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+assertion std::max
+^VERIFICATION FAILED$

@@ -116,6 +116,16 @@ protected:
   expr2tc active_variant;
   expr2tc active_variant_old;
   void snapshot_variant(goto_programt &dest, const locationt &location);
+  /// Copies the current value of \p value into a fresh variable.
+  expr2tc snapshot(
+    const expr2tc &value,
+    const std::string &prefix,
+    const locationt &location,
+    goto_programt &dest);
+  goto_programt save_pointers(
+    const loopst &loop,
+    const locationt &location,
+    goto_programt &dest);
   void check_variant(
     goto_programt &dest,
     const expr2tc &exit_cond,
@@ -172,13 +182,16 @@ protected:
     const std::vector<expr2tc> *targets,
     const std::vector<expr2tc> &loop_assigns,
     const locationt &loc,
-    goto_programt &dest) const;
+    goto_programt &dest);
+
+  /// Make the havoc intrinsic \p function known to later passes.
+  void declare_havoc(const expr2tc &function);
 
   /// Havoc what a loop contract's assigns clause names.
   void havoc_declared(
     const std::vector<expr2tc> &targets,
     const locationt &loc,
-    goto_programt &dest) const;
+    goto_programt &dest);
 
   void insert_havoc_and_assume_before_condition(
     goto_programt::targett loop_head,

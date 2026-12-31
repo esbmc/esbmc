@@ -578,9 +578,7 @@ points-to, bad base type, etc. — it falls back to a fresh free symbol of the
 required type, declared in the context passed to `dereferencet`'s
 constructor, unless symex still holds the symbol an earlier read of the same
 location got. Names are `symex::invalid_object<N>`, where `N` is drawn from a
-`thread_local` counter. The pre-existing `failed_symbol` machinery on
-pointer types (queried via `dereference_callbackt::has_failed_symbol`) is
-flagged as legacy in `dereference.h` and will be removed.
+`thread_local` counter.
 
 ## Example walkthrough
 
@@ -690,8 +688,6 @@ still runs but the bounds assertion becomes reachable and reportable.
 
 ## Known rough edges
 
-* `dereference_callbackt::has_failed_symbol` is documented as legacy in
-  `dereference.h`.
 * `dereference_callbackt::rename`'s default implementation is a no-op; the
   symex override performs SSA renaming and constant substitution. It is
   invoked on index operands in `dereference_expr_nonscalar` so indices with

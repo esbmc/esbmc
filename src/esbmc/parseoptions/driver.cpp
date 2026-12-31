@@ -232,17 +232,6 @@ static bool parallel_solving_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
-/// generate_hash needs a state_hashing_level2t, which the --schedule execution
-/// state never installs (#10296).
-static bool schedule_conflicts(const cmdlinet &cmdline)
-{
-  if (!cmdline.isset("schedule") || !cmdline.isset("state-hashing"))
-    return false;
-
-  log_error("--schedule cannot be combined with --state-hashing");
-  return true;
-}
-
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
@@ -259,8 +248,7 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
     return false;
 
   for (const char *incompatible :
-       {"schedule",
-        "incremental-context-bound",
+       {"incremental-context-bound",
         "state-hashing",
         "termination",
         "ltl",
@@ -348,8 +336,8 @@ static bool rounds_conflicts(const cmdlinet &cmdline)
 
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
-         rounds_conflicts(cmdline) || spin_loop_reduction_conflicts(cmdline);
+  return partial_order_conflicts(cmdline) || rounds_conflicts(cmdline) ||
+         spin_loop_reduction_conflicts(cmdline);
 }
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
@@ -836,23 +824,27 @@ static void default_rust_allocation(const cmdlinet &cmdline, optionst &options)
   options.set_option("force-realloc-success", true);
 }
 
+// Print the version to stdout, which --preprocess needs for the program.
+static void print_banner(const cmdlinet &cmdline)
+{
+  FILE *output_stream = messaget::state.out;
+  if (!cmdline.isset("preprocess"))
+    messaget::state.out = stdout;
+  log_status(
+    "ESBMC version {} {}-bit {} {}",
+    ESBMC_VERSION,
+    sizeof(void *) * 8,
+    config.this_architecture(),
+    config.this_operating_system());
+  messaget::state.out = output_stream;
+}
+
 int esbmc_parseoptionst::doit()
 {
   if (!redirect_output(cmdline))
     return 1;
 
-  // Print a banner with version info to stdout
-  {
-    FILE *output_stream = messaget::state.out;
-    messaget::state.out = stdout;
-    log_status(
-      "ESBMC version {} {}-bit {} {}",
-      ESBMC_VERSION,
-      sizeof(void *) * 8,
-      config.this_architecture(),
-      config.this_operating_system());
-    messaget::state.out = output_stream;
-  }
+  print_banner(cmdline);
 
   if (cmdline.isset("version"))
     return 0;
@@ -869,13 +861,8 @@ int esbmc_parseoptionst::doit()
   if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
-  // Preprocess the input program.
-  // (This will not have any effect if OLD_FRONTEND is not enabled.)
   if (cmdline.isset("preprocess"))
-  {
-    preprocessing();
-    return 0;
-  }
+    return preprocessing();
 
   // Initialize goto_functions algorithms
   {

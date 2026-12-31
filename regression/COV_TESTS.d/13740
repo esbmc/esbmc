@@ -1,0 +1,5 @@
+regression/esbmc-unix/github_13740_fopen_fail
+regression/esbmc-unix/github_13740_io
+regression/esbmc-unix/github_13740_recv_fail
+regression/esbmc-unix/github_13740_socket_fail
+regression/esbmc-unix/github_13740_thread

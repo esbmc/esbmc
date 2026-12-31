@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("\{flag:\.4\}"\)\.len\(\) == 5
+^VERIFICATION FAILED$

@@ -344,7 +344,61 @@ for {i} in range(0, len({seq})):
             finally:
                 self.conditional_depth -= 1
 
-        visit_IfExp = visit_BoolOp = visit_Lambda = _visit_conditionally
+        visit_Lambda = _visit_conditionally  # noqa: N815
+
+        def _visit_operand(self, holder, key):
+            """Visit the operand @p key of @p holder, which may go unevaluated,
+            and return the statements it is lowered into."""
+            start = len(self.statements)
+            self.conditional_depth += 1
+            try:
+                holder[key] = self.visit(holder[key])
+            finally:
+                self.conditional_depth -= 1
+            lowered = self.statements[start:]
+            del self.statements[start:]
+            return lowered
+
+        def _run_when(self, holder, key, body, orelse):
+            """Run @p body if the condition @p key of @p holder is true, else
+            @p orelse. A condition they may change, or that has an effect, is
+            bound to a temporary first."""
+            if self._effects(holder[key]) or self._may_change(holder[key], body + orelse):
+                self.statements.extend(self._bind_operand(holder, key))
+            guard = ast.If(test=copy.deepcopy(holder[key]),
+                           body=body or [ast.Pass()],
+                           orelse=orelse)
+            self.statements.append(ast.fix_missing_locations(ast.copy_location(guard, holder[key])))
+
+        def visit_IfExp(self, node):
+            """Visit @p node. The statements an arm is lowered into run only when
+            the arm is chosen (#13410)."""
+            slots = vars(node)
+            self.statements.extend(self._visit_operand(slots, "test"))
+            body, orelse = (self._visit_operand(slots, arm) for arm in ("body", "orelse"))
+            if body or orelse:
+                self._run_when(slots, "test", body, orelse)
+            return node
+
+        def visit_BoolOp(self, node):
+            """Visit @p node. The statements an operand is lowered into run only
+            when the operands before it do not decide the result (#13410)."""
+            earlier = []
+            for value in node.values:
+                operand = [value]
+                lowered = self._visit_operand(operand, 0)
+                if lowered and earlier:
+                    decided = {"by": earlier[0]}
+                    if len(earlier) > 1:
+                        decided["by"] = ast.copy_location(ast.BoolOp(node.op, earlier), node)
+                    arms = (lowered, []) if isinstance(node.op, ast.And) else ([], lowered)
+                    self._run_when(decided, "by", *arms)
+                    earlier = [decided["by"]]
+                else:
+                    self.statements.extend(lowered)
+                earlier.append(operand[0])
+            node.values = earlier
+            return node
 
         @staticmethod
         def _operand_slots(node):
@@ -856,7 +910,7 @@ for {i} in range(0, len({seq})):
         self.list_literal_values, self.dict_literal_values = (dict(before[0]), dict(before[1]))
         else_arm = ast.Module(body=orelse, type_ignores=[])
         node.orelse = self.generic_visit(else_arm).body
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         prefix, new_test, _ = self._lower_listcomp_in_expr(node.test)
         node.test = new_test
         node.test = self._transform_list_truthiness(node.test, node)
@@ -892,9 +946,9 @@ for {i} in range(0, len({seq})):
         # A handler runs after any prefix of the body, and the code after the
         # statement follows either, so no literal the statement changes is
         # known inside it or after it (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         return node
 
     def visit_While(self, node):
@@ -906,11 +960,11 @@ for {i} in range(0, len({seq})):
         # progress (wedges into an unbounded loop). Mirrors the range-for path
         # in _visit_for_inner.
         gen_pre_stmts = self._hoist_generator_inits(node.body, node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
         # A break skips the else arm, so neither the body's literals nor the
         # else arm's are known after the loop (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         # Lower `while ... else: <orelse>` (the else runs when the loop ends
         # without break) into a did-not-break flag, the same desugaring used for
         # for-else. Without this the while node keeps its orelse, which the

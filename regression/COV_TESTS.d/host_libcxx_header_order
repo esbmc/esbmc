@@ -1,0 +1,6 @@
+regression/esbmc-cpp/cpp/host_libcxx_header_order
+regression/esbmc-cpp/cpp/host_libcxx_header_order_fail
+regression/esbmc-cpp/cpp/host_wchar_header
+regression/esbmc-cpp/cpp/host_wchar_header_fail
+regression/esbmc-cpp/cpp/host_libcxx_default_sysroot
+regression/esbmc-cpp/cpp/host_libcxx_default_sysroot_fail
