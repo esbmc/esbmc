@@ -838,6 +838,20 @@ void python_converter::raise_on_optional_none(
   raise(rhs_none, type_handler_.get_python_type_name(lhs.type()), "NoneType");
 }
 
+/// Whether \p value is None, for a type that stores the answer: an Optional
+/// struct in its is_none field, and a dict parameter by having no lists
+/// (dict_argument). Nil for any other type.
+exprt python_converter::stored_none_flag(const exprt &value) const
+{
+  if (type_utils::is_optional_struct(value.type()))
+    return member_exprt(value, "is_none", bool_type());
+  if (!dict_handler_->is_dict_type(ns.follow(value.type())))
+    return nil_exprt();
+  const exprt keys =
+    python_expr::build_member(value, "keys", type_handler_.get_list_type());
+  return equality_exprt(keys, gen_zero(keys.type()));
+}
+
 exprt python_converter::handle_none_comparison(
   const std::string &op,
   const exprt &lhs,
@@ -869,13 +883,9 @@ exprt python_converter::handle_none_comparison(
     // Check if the non-None side is a different type
     const exprt &non_none = lhs_is_none ? rhs : lhs;
 
-    // If the non-none side is an Optional struct, check its is_none field
-    // directly
-    if (type_utils::is_optional_struct(non_none.type()))
-    {
-      exprt flag = member_exprt(non_none, "is_none", bool_type());
+    const exprt flag = stored_none_flag(non_none);
+    if (flag.is_not_nil())
       return is_eq ? flag : not_exprt(flag);
-    }
 
     // If comparing with a constant integer, string, or other non-None constant
     // exclude pointer to array (strings), as they could be Optional[str]
