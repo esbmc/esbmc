@@ -1,0 +1,4 @@
+regression/esbmc/github_14370
+regression/esbmc/github_14370_fail
+regression/esbmc/github_14370_src_empty_fail
+regression/esbmc/github_14370_dst_empty_fail
