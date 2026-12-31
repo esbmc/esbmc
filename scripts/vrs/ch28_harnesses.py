@@ -1,216 +1,308 @@
 #!/usr/bin/env python3
-"""Write the Challenge 28 (`core::num::flt2dec`) harness crates.
+"""Write the Challenge 28 (`flt2dec`) harness crates for the native Rust
+frontend, one directory per harness, each with a main.rs.
 
-flt2dec is behind an unstable feature the driver does not admit, so the module
-and what it uses (fmt, diy_float, bignum, traits) are copied from
-library/core/src/num/imp. A copy is not the standard library. Edits to it:
- - inner attributes and comment lines dropped, files nested as inline modules
- - crate::num::imp::X -> crate::X, other crate:: paths -> core::
- - impls for f16 and the UseCloned impl dropped (unstable)
- - core-private float constants (EXPONENT_MASK, MANTISSA_MASK) written out
- - the bignum test type Big8x3 dropped
- - digits_to_dec_str, digits_to_exp_str, estimate_max_buf_len made pub
+rustc exports no MIR for the digit generators or for `digits_to_dec_str` and
+`digits_to_exp_str`, which are neither generic nor inline, so the frontend cannot
+lower them from core. Each crate has copies of `bignum.rs`, `diy_float.rs`,
+`fmt.rs` and `flt2dec/` of library/core/src/num/imp at the pinned verify-rust-std
+commit. The edits:
+  * inner attributes (`#![..]`) are dropped, and `f16` with its `cfg`;
+  * paths: `crate::num::imp::X` and `crate::X` name the copy or core;
+  * `impl UseCloned` and the 8-bit bignum of the tests are dropped (unstable, unused);
+  * `digits_to_dec_str`, `digits_to_exp_str` and `estimate_max_buf_len` are `pub`;
+  * `FloatExt`, whose impls use private constants of core, is a trait with only
+    `integer_decode`, the same body with the constants written out, and `classify`.
+A copy is not the standard library.
 
-The six functions that build strings take any float, sign and precision and a
-digit generator that returns any 1 to CAP digits and any exponent, as in
-verify-rust-std#760. grisu and dragon run on constants, and on any f32
-(*_any_f32). *_inspect also reads the first and last byte of every part.
-mut_*_fail makes one assume_init_ref cover an element that nobody wrote. A
-crate named *_fail must read FAILED, every other one SUCCESSFUL.
+`any_*`: the six functions of `flt2dec/mod.rs`, for digit buffers of every length, every
+float and every argument, and an array of at most 8 parts, of which they use 6. The
+`to_*` functions take the digit generator as a closure. Here it returns any digits that
+its contract allows, as in verify-rust-std#760, so these harnesses assume what the
+generators must prove: the first digit is not `0`, and `format_exact` returns no digit
+iff the exponent is at most `limit`.
 
-usage: ch28_harnesses.py <verify-rust-std checkout> <output directory>
+`grisu_*` and `dragon_*`: the generators themselves. A `_const` crate runs one float
+and a `_u8` crate every float from 1.0 to 255.0, so both are bounded evidence.
+`_f32` and `_f64` crates take every finite float but 0. `format_exact` has a buffer of 5
+bytes, `format_shortest` one of 17, the least that it accepts.
+
+A `_limit` crate runs one float with any `limit`.
+
+In a `_fail` crate the copy has an edit that passes an uninitialised element to an
+`assume_init` method: a bound raised by one, or an element not written. It must read
+FAILED.
+
+usage: ch28_harnesses.py <library/core/src/num/imp> <output directory>
 """
 import re
 import sys
 from pathlib import Path
 
-imp = Path(sys.argv[1]) / "library/core/src/num/imp"
-out = Path(sys.argv[2])
-
-
-def load(name):
-    s = (imp / name).read_text(encoding="utf-8")
-    s = re.sub(r"^#!\[(?:[^\[\]]|\[[^\]]*\])*\]\n", "", s, flags=re.M)
-    s = re.sub(r"/\*!.*?\*/", "", s, flags=re.S)
-    s = "\n".join(line for line in s.split("\n") if not re.match(r"\s*//", line))
-    s = re.sub(r"#\[cfg\(target_has_reliable_f16\)\]\nimpl.*?\n}\n", "", s, flags=re.S)
-    s = s.replace("        impl crate::clone::UseCloned for $name {}\n", "")
-    s = re.sub(r"#\[doc\(hidden\)\]\npub mod tests \{.*?\n}\n", "", s, flags=re.S)
-    s = s.replace("crate::num::imp::", "@@")
-    s = s.replace("crate::", "core::").replace("@@", "crate::")
-    s = re.sub(r"^fn (digits_to_|estimate_max)", r"pub fn \1", s, flags=re.M)
-    return re.sub(r"\n\s*\n+", "\n", s)
-
-
-traits = load("traits.rs").replace("crate::FloatExt", "crate::traits::FloatExt")
-bits = {
-    "f32": ("0x7f80_0000", "0x007f_ffff"),
-    "f64": ("0x7ff0_0000_0000_0000", "0x000f_ffff_ffff_ffff")
+TRAITS = """\
+pub trait FloatExt: Copy {
+    fn integer_decode(self) -> (u64, i16, i8);
+    fn classify(self) -> core::num::FpCategory;
 }
-head, *impls = re.split(r"(?=^impl Float for )", traits, flags=re.M)
-fixed = []
-for s in impls:
-    e, m = bits[re.match(r"impl Float for (\w+)", s)[1]]
-    fixed.append(s.replace("Self::EXPONENT_MASK", e).replace("Self::MANTISSA_MASK", m))
-traits = head + "".join(fixed)
-f2d = load("flt2dec/mod.rs")
-f2d = f2d.replace("super::fmt", "crate::fmt")
-for part, src in (("decoder", "decoder.rs"), ("estimator", "estimator.rs")):
-    f2d = f2d.replace(
-        f"pub mod {part};", "pub mod %s {\n%s}" %
-        (part, load("flt2dec/" + src).replace("crate::FloatExt", "crate::traits::FloatExt")))
-for part in ("dragon", "grisu"):
-    f2d = f2d.replace(
-        f"pub mod {part};",
-        "pub mod %s {\n%s}" % (part, load(f"flt2dec/strategy/{part}.rs").replace(
-            "use flt2dec::", "use crate::flt2dec::")))
-COPY = "#![allow(dead_code, unused, non_snake_case)]\n" + "".join(
-    "pub mod %s {\n%s}\n" % (n, s)
-    for n, s in (("fmt", load("fmt.rs")), ("traits", traits), ("diy_float", load("diy_float.rs")),
-                 ("bignum", load("bignum.rs")), ("flt2dec", f2d)))
-
-PRE = '''
-use std::mem::MaybeUninit;
-use crate::flt2dec::{Decoded, FullDecoded, Sign, MAX_SIG_DIGITS, decode, estimate_max_buf_len};
-use crate::flt2dec::{digits_to_dec_str, digits_to_exp_str, to_exact_exp_str, to_exact_fixed_str};
-use crate::flt2dec::{to_shortest_exp_str, to_shortest_str};
-use crate::flt2dec::strategy::{dragon, grisu};
-use crate::fmt::Part;
-const CAP: usize = %d;
-fn inspect(parts: &[Part<'_>]) {
-    let mut i = 0;
-    while i < 6 {
-        if i < parts.len() {
-            if let Part::Copy(b) = parts[i] {
-                assert!(b.len() > 0);
-                let _x = b[0] ^ b[b.len() - 1];
+macro_rules! float_ext {
+    ($t:ty, $int:ty, $sig:expr, $bias:expr) => {
+        impl FloatExt for $t {
+            fn integer_decode(self) -> (u64, i16, i8) {
+                let bits = self.to_bits();
+                let sign: i8 = if bits >> (<$int>::BITS - 1) == 0 { 1 } else { -1 };
+                let sig_mask: $int = (1 << $sig) - 1;
+                let exp_mask: $int = (<$int>::MAX >> 1) & !sig_mask;
+                let mut exponent: i16 = ((bits & exp_mask) >> $sig) as i16;
+                let mantissa = if exponent == 0 {
+                    (bits & sig_mask) << 1
+                } else {
+                    (bits & sig_mask) | (1 << $sig)
+                };
+                exponent -= ($bias + $sig) as i16;
+                (mantissa.into(), exponent, sign)
+            }
+            fn classify(self) -> core::num::FpCategory {
+                self.classify()
             }
         }
-        i += 1;
+    };
+}
+float_ext!(f32, u32, 23, 127);
+float_ext!(f64, u64, 52, 1023);
+"""
+
+# A slice of any length from `low`, whose bytes are not initialised.
+BUFFER = """\
+fn buffer(low: usize) -> &'static mut [MaybeUninit<u8>] {
+    let n = esbmc::any_usize();
+    esbmc::assume(n >= low && n <= isize::MAX as usize);
+    if n == 0 {
+        return &mut [];
+    }
+    unsafe {
+        let layout = Layout::from_size_align_unchecked(n, 1);
+        std::slice::from_raw_parts_mut(alloc(layout) as *mut MaybeUninit<u8>, n)
     }
 }
-fn any_sign() -> Sign {
+
+fn length(low: usize) -> usize {
+    let n = esbmc::any_usize();
+    esbmc::assume(n >= low && n <= 8);
+    n
+}
+
+// Digits of any number, the first of which is any but `0`. The others are zeroed: no
+// function of `flt2dec/mod.rs` reads them.
+fn digits() -> &'static [u8] {
+    let n = esbmc::any_usize();
+    esbmc::assume(n >= 1 && n <= isize::MAX as usize);
+    let first = esbmc::any_u8();
+    esbmc::assume(first > b'0' && first <= b'9');
+    unsafe {
+        let p = alloc_zeroed(Layout::from_size_align_unchecked(n, 1));
+        *p = first;
+        std::slice::from_raw_parts(p, n)
+    }
+}
+
+fn sign() -> Sign {
     if esbmc::any_bool() { Sign::Minus } else { Sign::MinusPlus }
 }
-fn digits<'a>(buf: &'a mut [MaybeUninit<u8>]) -> &'a [u8] {
-    let len = esbmc::any_usize();
-    esbmc::assume(len >= 1 && len <= CAP && len <= buf.len());
-    let mut i = 0;
-    while i < CAP {
-        if i < len {
-            let c = esbmc::any_u8();
-            esbmc::assume(c >= b'0' && c <= b'9' && (i > 0 || c > b'0'));
-            buf[i] = MaybeUninit::new(c);
-        }
-        i += 1;
+"""
+
+# The contract of a digit generator, for the closures.
+SHORTEST = "|_, _| (digits(), esbmc::any_i16())"
+EXACT = """|_, _, limit| {
+        let exp = esbmc::any_i16();
+        if exp <= limit { (&[], exp) } else { (digits(), exp) }
+    }"""
+
+MAIN = {
+    "digits_to_dec_str":
+    """\
+    let parts = digits_to_dec_str(digits(), esbmc::any_i16(), esbmc::any_usize(), PARTS4);
+    assert!(parts.len() >= 2 && parts.len() <= 4);
+""",
+    "digits_to_exp_str":
+    """\
+    let parts = digits_to_exp_str(
+        digits(), esbmc::any_i16(), esbmc::any_usize(), esbmc::any_bool(), PARTS6);
+    assert!(parts.len() >= 3 && parts.len() <= 6);
+""",
+    "to_shortest_str":
+    f"""\
+    let r = to_shortest_str(
+        {SHORTEST}, esbmc::any_FLOAT(), sign(), esbmc::any_usize(), buffer(17), PARTS4);
+    assert!(r.sign.len() <= 1 && r.parts.len() >= 1 && r.parts.len() <= 4);
+""",
+    "to_shortest_exp_str":
+    f"""\
+    let bounds = (esbmc::any_i16(), esbmc::any_i16());
+    esbmc::assume(bounds.0 <= bounds.1);
+    let r = to_shortest_exp_str(
+        {SHORTEST}, esbmc::any_FLOAT(), sign(), bounds, esbmc::any_bool(), buffer(17), PARTS6);
+    assert!(r.sign.len() <= 1 && r.parts.len() >= 1 && r.parts.len() <= 6);
+""",
+    # `limit` is `i16::MIN` here, which the exponent of no float reaches.
+    "to_exact_exp_str":
+    """\
+    let (v, frac_digits, buf) = (esbmc::any_FLOAT(), esbmc::any_usize(), buffer(0));
+    if let FullDecoded::Finite(d) = decode(v).1 {
+        let maxlen = estimate_max_buf_len(d.exp);
+        esbmc::assume(buf.len() >= if frac_digits < maxlen { frac_digits + 1 } else { maxlen });
     }
-    unsafe { buf[..len].assume_init_ref() }
+    let r = to_exact_exp_str(
+        |_, _, _| (digits(), esbmc::any_i16()),
+        v, sign(), frac_digits, esbmc::any_bool(), buf, PARTS6);
+    assert!(r.sign.len() <= 1 && r.parts.len() >= 1 && r.parts.len() <= 6);
+""",
+    "to_exact_fixed_str":
+    f"""\
+    let (v, buf) = (esbmc::any_FLOAT(), buffer(0));
+    if let FullDecoded::Finite(d) = decode(v).1 {{
+        esbmc::assume(buf.len() >= estimate_max_buf_len(d.exp));
+    }}
+    let r = to_exact_fixed_str({EXACT}, v, sign(), esbmc::any_usize(), buf, PARTS4);
+    assert!(r.sign.len() <= 1 && r.parts.len() >= 1 && r.parts.len() <= 4);
+""",
 }
-'''
-cases = {}
+# The parts, of which there must be this many.
+PARTS = re.compile(r"PARTS(\d)")
+GENERIC = [name for name in MAIN if name.startswith("to_")]
 
-
-def case(name, body, cap=17, copy=COPY):
-    cases[name] = copy + PRE % cap + "fn main() {\n" + body + "}\n"
-
-
-def string_case(name, call, least, wrong, cap):
-    """The crate, its *_inspect form and its *_fail twin."""
-    good = call + f"    assert!(PARTS.len() >= {least});\n"
-    parts = "r" if name.startswith("digits") else "r.parts"
-    case(name, good.replace("PARTS", parts), cap)
-    case(f"{name}_inspect", good.replace("PARTS", parts) + f"    inspect({parts});\n", cap)
-    case(f"{name}_fail", call + f"    assert!({parts}.len() < {wrong});\n", cap)
-    calls[name] = (good.replace("PARTS", parts), cap)
-
-
-BUF = "    let mut buf = [MaybeUninit::<u8>::uninit(); CAP];\n"
-PARTS = "    let mut parts = [const { MaybeUninit::<Part>::uninit() }; 6];\n"
-calls = {}
-STR = '''    let mut st = [MaybeUninit::<u8>::uninit(); CAP];
-    let b = digits(&mut st);
-    let n = esbmc::any_usize();
-    esbmc::assume(n >= %d && n <= 6);
-'''
-for kind, lo, least, most, up in (("dec", 4, 2, 4, ""), ("exp", 6, 3, 6, "esbmc::any_bool(), ")):
-    string_case(
-        f"digits_to_{kind}_str",
-        STR % lo + PARTS + f"    let r = digits_to_{kind}_str(b, esbmc::any_i16(), "
-        f"esbmc::any_usize(), {up}&mut parts[..n]);\n", least, most, 17)
-for t in ("f32", "f64"):
-    v = f"    let v = esbmc::any_{t}();\n    let frac = esbmc::any_usize();\n"
-    for fn, args, cb in (("to_shortest_str", "v, any_sign(), frac", "|_, b|"),
-                         ("to_shortest_exp_str", "v, any_sign(), bounds, esbmc::any_bool()",
-                          "|_, b|"), ("to_exact_exp_str", "v, any_sign(), frac, esbmc::any_bool()",
-                                      "|_, b, _|"), ("to_exact_fixed_str", "v, any_sign(), frac",
-                                                     "|_, b, limit|")):
-        pre, cap = "", 17
-        if fn == "to_shortest_exp_str":
-            pre = ("    let bounds = (esbmc::any_i16(), esbmc::any_i16());\n"
-                   "    esbmc::assume(bounds.0 <= bounds.1);\n")
-        if fn == "to_exact_exp_str":
-            pre = "    esbmc::assume(frac < CAP);\n"
-        model = "(digits(b), esbmc::any_i16())"
-        if fn == "to_exact_fixed_str":
-            cap = 40
-            pre = ("    if let (_, FullDecoded::Finite(d)) = decode(v) {\n"
-                   "        esbmc::assume(estimate_max_buf_len(d.exp) <= CAP);\n    }\n")
-            model = ("{ let e = esbmc::any_i16(); if e <= limit "
-                     "{ (unsafe { b[..0].assume_init_ref() }, e) } else { (digits(b), e) } }")
-        call = (v + pre + BUF + PARTS +
-                f"    let r = {fn}({cb} {model}, {args}, &mut buf, &mut parts);\n")
-        string_case(f"{fn}_{t}", call, 1, 2, cap)
-# 134 digits is what estimate_max_buf_len gives for the smallest f32.
-for name in ("to_exact_fixed_str_f32", "to_exact_exp_str_f32"):
-    case(f"{name}_134", calls[name][0], 134)
-for name, crate, fn, old, new in (("shortest_nan", "to_shortest_str_f32", "to_shortest_str", "..1]",
-                                   "..2]"), ("shortest_zero", "to_shortest_str_f64",
-                                             "to_shortest_str", "..2]", "..3]"),
-                                  ("shortest_exp_inf", "to_shortest_exp_str_f32",
-                                   "to_shortest_exp_str", "..1]", "..2]"),
-                                  ("exact_exp_zero", "to_exact_exp_str_f32", "to_exact_exp_str",
-                                   "..3]", "..4]"), ("exact_fixed_zero", "to_exact_fixed_str_f32",
-                                                     "to_exact_fixed_str", "..2]", "..3]"),
-                                  ("dec_3", "digits_to_dec_str", "digits_to_dec_str", "..3]",
-                                   "..4]"), ("dec_2", "to_shortest_str_f32", "digits_to_dec_str",
-                                             "..2]", "..3]"), ("exp", "to_shortest_exp_str_f32",
-                                                               "digits_to_exp_str", "..n + 2]",
-                                                               "..n + 3]")):
-    at = COPY.index("parts[" + old, COPY.index(f"pub fn {fn}"))
-    mutant = COPY[:at] + "parts[" + new + COPY[at + len("parts[" + old):]
-    case(f"mut_{name}_fail", *calls[crate], mutant)
-VALUES = {
-    "one": "1.0f64",
-    "tenth": "0.1f64",
-    "max": "f64::MAX",
-    "min": "5e-324f64",
-    "e23": "1e23f64",
-    "f32_third": "(1.0f32 / 3.0)"
+# The edit of the copy: a bound raised, or a part not written.
+BROKEN = {
+    "digits_to_dec_str": ("parts[..3].assume_init_ref()", "parts[..4].assume_init_ref()"),
+    "digits_to_exp_str": ("parts[n + 1] = MaybeUninit::new(Part::Num(exp as u16));", ""),
 }
-FIN = "    let d = match decode(%s).1 { FullDecoded::Finite(d) => d, _ => panic!() };\n"
-for alg, fn in (("grisu", "format_shortest_opt"), ("grisu", "format_exact_opt"),
-                ("grisu", "format_shortest"), ("grisu", "format_exact"),
-                ("dragon", "format_shortest"), ("dragon", "format_exact")):
-    lim = ", -8" if "exact" in fn else ""
-    for label, value in VALUES.items():
-        body = FIN % value + BUF + f"    let r = {alg}::{fn}(&d, &mut buf{lim});\n"
-        if "opt" in fn:
-            body += "    let r = match r { Some(r) => r, None => return };\n"
-        case(
-            f"{alg}_{fn}_{label}", body + "    assert!(r.0.len() <= CAP);\n"
-            "    let mut i = 0;\n    while i < r.0.len() {\n"
-            "        assert!(r.0[i] >= b'0' && r.0[i] <= b'9');\n        i += 1;\n    }\n")
-    case(
-        f"{alg}_{fn}_fail",
-        FIN % "0.1f64" + BUF + f"    let r = {alg}::{fn}(&d, &mut buf{lim});\n" +
-        ("    let r = r.unwrap();\n" if "opt" in fn else "") + "    assert!(r.0[0] != b'1');\n")
-    case(
-        f"{alg}_{fn}_any_f32", "    let v = esbmc::any_f32();\n"
-        "    let d = match decode(v).1 { FullDecoded::Finite(d) => d, _ => return };\n" + BUF +
-        f"    let r = {alg}::{fn}(&d, &mut buf{lim});\n" +
-        ("    let r = match r { Some(r) => r, None => return };\n" if "opt" in fn else "") +
-        "    assert!(r.0.len() <= CAP);\n")
-for name, text in cases.items():
-    (out / name).mkdir(parents=True, exist_ok=True)
-    (out / name / "main.rs").write_text(text, encoding="utf-8")
-print(len(cases))
+for _name in GENERIC:
+    BROKEN[_name] = ("parts[..1].assume_init_ref()", "parts[..2].assume_init_ref()")
+
+# The `format_exact` ones leave the last digit unwritten.
+BROKEN_GENERATORS = {
+    "grisu_shortest_opt": ("buf[..i].assume_init_mut()", "buf[..i + 1].assume_init_mut()"),
+    "grisu_exact_opt": ("if i == len {", "if i + 1 == len {"),
+    "dragon_shortest": ("buf[..i].assume_init_ref()", "buf[..i + 1].assume_init_ref()"),
+    "dragon_exact": ("for i in 0..len {", "for i in 0..len - 1 {"),
+}
+
+CHECK = """\
+    assert!(digits.len() > 0 && digits.len() <= LENGTH && digits[0] > b'0' && digits[0] <= b'9');
+"""
+
+# name: (path, buffer length, call, whether it returns an Option)
+GENERATORS = {
+    "grisu_shortest_opt": ("grisu::format_shortest_opt", 17, "(&d, &mut buf)", True),
+    "grisu_shortest": ("grisu::format_shortest", 17, "(&d, &mut buf)", False),
+    "grisu_exact_opt": ("grisu::format_exact_opt", 5, "(&d, &mut buf, i16::MIN)", True),
+    "grisu_exact": ("grisu::format_exact", 5, "(&d, &mut buf, i16::MIN)", False),
+    "dragon_shortest": ("dragon::format_shortest", 17, "(&d, &mut buf)", False),
+    "dragon_exact": ("dragon::format_exact", 5, "(&d, &mut buf, i16::MIN)", False),
+}
+INPUTS = {
+    "const_0p1f64": "0.1f64",
+    "const_1e23f64": "1e23f64",
+    "const_maxf64": "f64::MAX",
+    "const_minf64": "f64::from_bits(1)",
+    "const_9p5f32": "9.5f32",
+    "u8": None,
+    "f32": None,
+    "f64": None,
+}
+
+
+def edit(text):
+    text = re.sub(r"^#!\[[^\]]*?\]\n", "", text, flags=re.M | re.S)
+    text = re.sub(r"^#\[cfg\(target_has_reliable_f16\)\]\nimpl .*?^}\n",
+                  "",
+                  text,
+                  flags=re.M | re.S)
+    text = re.sub(r"^ +impl crate::clone::UseCloned for \$name \{\}\n", "", text, flags=re.M)
+    text = re.sub(r"^// this one is used for testing only\..*\Z", "", text, flags=re.M | re.S)
+    text = text.replace("crate::num::imp::FloatExt", "crate::traits::FloatExt")
+    text = text.replace("crate::num::imp::", "copy::")
+    text = re.sub(r"\bcrate::(?!traits)", "core::", text)
+    text = text.replace("copy::", "crate::")
+    return re.sub(r"^fn (digits_to_(?:dec|exp)_str|estimate_max_buf_len)",
+                  r"pub fn \1",
+                  text,
+                  flags=re.M)
+
+
+def library(root):
+    read = {
+        name: edit((root / f"{name}.rs").read_text())
+        for name in ("bignum", "diy_float", "fmt", "flt2dec/mod", "flt2dec/decoder",
+                     "flt2dec/estimator", "flt2dec/strategy/dragon", "flt2dec/strategy/grisu")
+    }
+    top = read["flt2dec/mod"]
+    for name in ("decoder", "estimator", "strategy/dragon", "strategy/grisu"):
+        module = name.rsplit("/", maxsplit=1)[-1]
+        declaration = f"pub mod {module};"
+        assert top.count(declaration) == 1
+        top = top.replace(declaration, f"pub mod {module} {{\n{read[f'flt2dec/{name}']}}}")
+    parts = [f"mod {m} {{\n{read[m]}}}\n" for m in ("bignum", "diy_float", "fmt")]
+    return "".join(parts) + f"mod traits {{\n{TRAITS}}}\nmod flt2dec {{\n{top}}}\n"
+
+
+def replace(text, old, new):
+    assert old in text, old
+    return text.replace(old, new)
+
+
+def generator(name, value, limit=False):
+    path, length, args, optional = GENERATORS[name]
+    if value == "u8":
+        start = "    let x = esbmc::any_u8();\n    esbmc::assume(x > 0);\n    let x = x as f32;\n"
+    elif value in ("f32", "f64"):
+        start = (f"    let x = esbmc::any_{value}();\n"
+                 "    esbmc::assume(x.is_finite() && x != 0.0);\n")
+    else:
+        start = f"    let x = {INPUTS[value]};\n"
+    check = CHECK.replace("LENGTH", str(length))
+    if limit:
+        args = args.replace("i16::MIN", "limit")
+        start += "    let limit = esbmc::any_i16();\n"
+        check = check.replace("digits.len() > 0 &&", "digits.len() == 0 ||")
+    body = (f"{start}    let FullDecoded::Finite(d) = decode(x).1 else {{ panic!() }};\n"
+            f"    let mut buf = [MaybeUninit::<u8>::uninit(); {length}];\n")
+    if optional:
+        body += (f"    if let Some((digits, _)) = {path}{args} {{\n"
+                 f"    {check}    }}\n")
+    else:
+        body += f"    let (digits, _) = {path}{args};\n{check}"
+    return ("use flt2dec::strategy::{dragon, grisu};\nuse flt2dec::{decode, FullDecoded};\n"
+            f"use std::mem::MaybeUninit;\n\nfn main() {{\n{body}}}\n")
+
+
+def main():
+    root, out = Path(sys.argv[1]), Path(sys.argv[2])
+    copy = library(root)
+
+    def crate(name, source, text):
+        (out / name).mkdir(parents=True, exist_ok=True)
+        (out / name / "main.rs").write_text(f"#![allow(unused)]\n{text}\n{source}")
+
+    for name, body in MAIN.items():
+        for float_type in ("f32", "f64") if name in GENERIC else ("", ):
+            source = (
+                "use flt2dec::*;\nuse fmt::Part;\nuse std::alloc::{alloc, alloc_zeroed, Layout};\n"
+                f"use std::mem::MaybeUninit;\n\n{BUFFER}\nfn main() {{\n"
+                "    let mut array = [MaybeUninit::<Part>::uninit(); 8];\n"
+                f"{PARTS.sub(r'&mut array[..length(\1)]', body).replace('FLOAT', float_type)}}}\n")
+            harness = f"any_{name}" + (f"_{float_type}" if float_type else "")
+            crate(harness, source, copy)
+            crate(f"{harness}_fail", source, replace(copy, *BROKEN[name]))
+    for name in GENERATORS:
+        for value in INPUTS:
+            crate(f"{name}_{value}", generator(name, value), copy)
+    for name in ("grisu_exact_opt", "grisu_exact", "dragon_exact"):
+        for value in ("const_0p1f64", "const_9p5f32"):
+            crate(f"{name}_limit_{value}", generator(name, value, limit=True), copy)
+    for name, change in BROKEN_GENERATORS.items():
+        for value in ("const_1e23f64", "u8", "f32", "f64"):
+            crate(f"{name}_{value}_fail", generator(name, value), replace(copy, *change))
+    print(f"{len(list(out.iterdir()))} crates")
+
+
+main()

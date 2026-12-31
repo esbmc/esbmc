@@ -1,0 +1,4 @@
+regression/python/list_none_slot_store_mixed
+regression/python/mixed_list_store
+regression/python/mixed_list_store_fail
+regression/python/mixed_list_store_none_fail
