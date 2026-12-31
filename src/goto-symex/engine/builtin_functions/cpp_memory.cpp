@@ -49,6 +49,7 @@ void goto_symext::symex_cpp_new(
   }
 
   new_context.add(symbol);
+  declare_dynamic_object(symbol.id);
   // References rebuilt from the context carry its type, as in symex_mem.
   newtype = migrate_symbol_type(symbol);
 
