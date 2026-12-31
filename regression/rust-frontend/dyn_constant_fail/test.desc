@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 60 
+^  assertion failed: unit_area::<u16>\(\) == 7$
+^VERIFICATION FAILED$
