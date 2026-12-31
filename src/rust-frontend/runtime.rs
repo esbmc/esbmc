@@ -1709,6 +1709,18 @@ pub mod equality {
     }
 }
 
+/// `String::try_reserve`, for which rustc exports no MIR.
+pub mod strings {
+    use std::collections::TryReserveError;
+
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn try_reserve(text: &mut String, additional: usize) -> Result<(), TryReserveError> {
+        // SAFETY: the bytes stay as they are.
+        unsafe { text.as_mut_vec() }.try_reserve(additional)
+    }
+}
+
 /// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
 pub mod boxed_str {
     #[inline]

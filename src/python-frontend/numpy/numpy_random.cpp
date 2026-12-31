@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+using python_frontend::ieee_op;
 using python_frontend::is_nan;
 using python_frontend::number;
 using python_frontend::sign_bit;
@@ -227,17 +228,6 @@ exprt finite(const exprt &value)
 exprt implies(const exprt &premise, const exprt &conclusion)
 {
   return or_exprt(not_exprt(premise), conclusion);
-}
-
-/// IEEE arithmetic in the program's rounding mode (round to nearest unless
-/// the program changes it), as the rest of the frontend builds it.
-exprt arith(const exprt &lhs, const irep_idt &op, const exprt &rhs)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(lhs, rhs);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 exprt rel(const exprt &lhs, const irep_idt &op, const exprt &rhs)
@@ -954,7 +944,7 @@ void numpy_random::validate()
       outside_unit(">"), "ValueError", "p <= 0, p > 1 or p contains NaNs");
   else if (name_ == "uniform")
     raise_if(
-      not_exprt(finite(arith(value("high"), "ieee_sub", value("low")))),
+      not_exprt(finite(ieee_op("ieee_sub", value("high"), value("low")))),
       "OverflowError",
       "Range exceeds valid bounds");
 }
@@ -1107,10 +1097,10 @@ exprt numpy_random::sample_real()
       return x;
     // NumPy computes low + (high - low) * u, which may round up to high.
     const exprt low = value("low");
-    return arith(
-      low,
+    return ieee_op(
       "ieee_add",
-      arith(arith(value("high"), "ieee_sub", low), "ieee_mul", x));
+      low,
+      ieee_op("ieee_mul", ieee_op("ieee_sub", value("high"), low), x));
   }
   if (name_ == "beta")
   {
@@ -1122,8 +1112,8 @@ exprt numpy_random::sample_real()
     assume(finite(x));
     if (name_ == "standard_normal")
       return x;
-    return arith(
-      value("loc"), "ieee_add", arith(value("scale"), "ieee_mul", x));
+    return ieee_op(
+      "ieee_add", value("loc"), ieee_op("ieee_mul", value("scale"), x));
   }
   // lognormal is exp() of a normal sample, which may overflow to infinity.
   assume(rel(x, ">=", zero));
@@ -1136,7 +1126,7 @@ exprt numpy_random::sample_real()
     assume(
       implies(equality_exprt(value("shape"), zero), equality_exprt(x, zero)));
   if (name_ == "exponential" || name_ == "gamma")
-    return arith(value("scale"), "ieee_mul", x);
+    return ieee_op("ieee_mul", value("scale"), x);
   return x;
 }
 
