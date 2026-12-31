@@ -3004,9 +3004,7 @@ exprt python_converter::handle_membership_operator(
       call.location() = get_location_from_decl(element);
       if (!invert)
         return call;
-      expr2tc c2;
-      migrate_expr(call, c2);
-      return migrate_expr_back(not2tc(c2));
+      return python_expr::build_not(call);
     }
   }
 
@@ -3017,10 +3015,7 @@ exprt python_converter::handle_membership_operator(
     exprt contains_expr = list_or_range_contains(lhs, rhs, element);
     if (!invert)
       return contains_expr;
-    // V.3: build the "not in" negation in IREP2.
-    expr2tc c2;
-    migrate_expr(contains_expr, c2);
-    return migrate_expr_back(not2tc(c2));
+    return python_expr::build_not(contains_expr);
   }
 
   // Get string type identifiers
@@ -3038,10 +3033,7 @@ exprt python_converter::handle_membership_operator(
       string_handler_.handle_string_membership(lhs, rhs, element);
     if (!invert)
       return membership_expr;
-    // V.3: build the "not in" negation in IREP2.
-    expr2tc m2;
-    migrate_expr(membership_expr, m2);
-    return migrate_expr_back(not2tc(m2));
+    return python_expr::build_not(membership_expr);
   }
 
   throw std::runtime_error(

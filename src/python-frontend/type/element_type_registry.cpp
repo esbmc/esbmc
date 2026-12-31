@@ -65,6 +65,20 @@ void element_type_registry::record(
   map_for(slot)[id].push_back(added);
 }
 
+void element_type_registry::insert(
+  const std::string &id,
+  size_t position,
+  const std::string &elem_id,
+  const typet &elem_type)
+{
+  record(id, elem_id, elem_type);
+  entries &held = map_for(type_slot::elements)[id];
+  std::rotate(
+    held.begin() + std::min(position, held.size() - 1),
+    held.end() - 1,
+    held.end());
+}
+
 bool element_type_registry::is_mixed(const std::string &id) const
 {
   return mixed_.count(id) != 0;
