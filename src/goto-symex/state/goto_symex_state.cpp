@@ -50,7 +50,6 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
   thread_ended = state.thread_ended;
   guard_assumed_false = state.guard_assumed_false;
   guard = state.guard;
-  assumed_hash = state.assumed_hash;
   global_guard = state.global_guard;
   source = state.source;
   variable_instance_nums = state.variable_instance_nums;
