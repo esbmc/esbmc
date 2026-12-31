@@ -1550,6 +1550,8 @@ protected:
   {
     expr2tc negation;
     std::shared_ptr<const std::vector<arm_range>> ranges;
+    /** Holds the ranges of this arm and of every arm before it in the list. */
+    std::shared_ptr<const std::vector<arm_range>> hull;
   };
 
   struct member_store_collector
@@ -1575,6 +1577,10 @@ protected:
   static bool arm_ranges_disjoint(
     const std::vector<arm_range> &a,
     const std::vector<arm_range> &b);
+  /** Ranges that hold wherever those of \p a or those of \p b do. */
+  static std::vector<arm_range> arm_ranges_hull(
+    const std::vector<arm_range> &a,
+    const std::vector<arm_range> &b);
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
@@ -1597,13 +1603,14 @@ protected:
     const expr2tc &rhs,
     const guard2tc &guard);
 
-  /** \p obj, a struct at \p path below the merged struct, rebuilt member by
-   *  member from \p stores. With \p guarded, each store applies under its
-   *  guard; otherwise \p stores belong to one arm and do not overlap. */
+  /** \p obj, a struct \p depth members below the merged struct, rebuilt member
+   *  by member from \p stores, which are all inside it. With \p guarded, each
+   *  store applies under its guard; otherwise \p stores belong to one arm and
+   *  do not overlap. */
   expr2tc merge_member_stores(
     const expr2tc &obj,
-    const std::vector<irep_idt> &path,
-    const std::vector<member_store> &stores,
+    size_t depth,
+    const std::vector<const member_store *> &stores,
     bool guarded) const;
 
   /**
