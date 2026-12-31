@@ -839,6 +839,8 @@ public:
     const exprt &string_obj,
     [[maybe_unused]] const locationt &location);
 
+  std::string fill_character(const exprt &fill_arg, const std::string &method);
+
   /**
    * @brief Handle str.center() method (constant-only support)
    */

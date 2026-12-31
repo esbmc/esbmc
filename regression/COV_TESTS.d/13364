@@ -1,0 +1,6 @@
+regression/python/github_13364_returned
+regression/python/github_13364_returned_fail
+regression/python/str_kept_by_object
+regression/python/str_kept_by_object_dataclass_fail
+regression/python/str_kept_by_object_fail
+regression/python/str_kept_by_object_method_fail

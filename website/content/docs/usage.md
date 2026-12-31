@@ -192,7 +192,7 @@ file.c, function main
 ** 0 of 30 properties failed, 30 passed
 
 VERIFICATION SUCCESSFUL
-Schedule reduction: peak_threads 3, schedules_explored 2144, pruned_by_mpor 1215, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 474226
+Schedule reduction: peak_threads 3, schedules_explored 2522, pruned_by_mpor 0, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 502700
 ```
 
 The loops have a constant bound of 10 and are fully unwound, but the result
@@ -1614,6 +1614,9 @@ into the same object whose element ranges are disjoint are never flagged:
 past the first element is missed: if `f` writes `a[1]` and `b[0]`,
 `f(&x[0], &x[1])` also verifies successfully, although both writes reach
 `x[1]`. Null parameters designate no object and are exempt.
+
+`memcpy(dst, src, n)` is checked with a footprint of `n` bytes for both
+pointers, so `memcpy(buf + 2, buf, 6)` is reported.
 
 The check is **off by default**; without `--restrict-check` the program above
 verifies successfully. Its scope and known limitations:
