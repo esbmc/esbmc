@@ -10,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 // For json parsing
-using json = nlohmann::json;
+using nlohmann::json;
 
 /**
  * @brief Base interface for Jimple AST

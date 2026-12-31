@@ -10,7 +10,7 @@
 #include <mutex>
 #include <regex>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {

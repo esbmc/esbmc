@@ -5,7 +5,7 @@
 
 namespace
 {
-using json = nlohmann::json;
+using nlohmann::json;
 
 bool is_identifier(const std::string &text)
 {

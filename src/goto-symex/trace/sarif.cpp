@@ -11,7 +11,7 @@
 #include <util/base/cwe_mapping.h>
 #include <util/message/message.h>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {

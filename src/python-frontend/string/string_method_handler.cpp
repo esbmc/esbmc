@@ -572,10 +572,10 @@ std::string apply_format_spec(
 
 namespace string_method_dispatch
 {
-using keyword_valuest = string_call_utils::keyword_valuest;
 using string_call_utils::collect_keyword_values;
 using string_call_utils::ensure_allowed_keywords;
 using string_call_utils::find_keyword_value;
+using string_call_utils::keyword_valuest;
 using string_call_utils::required_arg_node_or_throw;
 using string_call_utils::required_constant_int_arg;
 using string_call_utils::resolve_positional_or_keyword_arg;

@@ -2145,7 +2145,7 @@ void report_coverage(
   // Generate JSON coverage report
   if (options.get_bool_option("cov-report-json"))
   {
-    using json = nlohmann::json;
+    using nlohmann::json;
 
     std::string cov_type = "unknown";
     if (is_branch_cov)

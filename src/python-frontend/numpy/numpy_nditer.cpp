@@ -16,7 +16,7 @@
 
 namespace
 {
-using json = nlohmann::json;
+using nlohmann::json;
 
 // NumPy buffers at most this many elements, and the external loop of a
 // buffered iterator yields one buffer at a time.

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <fstream>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {

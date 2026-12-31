@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <python-frontend/module/model_reach.h>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {
