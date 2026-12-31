@@ -620,6 +620,7 @@ void summarise(
   body.instructions.erase(std::next(loop.head), exit);
   body.destructive_insert(exit, code);
 }
+
 // Whether goto_check, which runs later, can add a check to a body this pass
 // accepts. Pointer checks cannot: such a body has no pointers.
 static bool body_checked(const optionst &options)
