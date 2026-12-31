@@ -70,22 +70,14 @@ exprt python_converter::make_enum_member_struct_expr(
   // name component: char* pointer to the first element of the name string,
   // &str_sym[0]. str_sym is a static char-array symbol, so the index source is
   // array-typed.
-  exprt str_expr = symbol_expr(*str_sym);
-  expr2tc se2;
-  migrate_expr(str_expr, se2);
-  expr2tc idx2 = index2tc(char_type2(), se2, gen_zero(index_type2()));
-  exprt name_ptr = migrate_expr_back(address_of2tc(idx2->type, idx2));
-  name_ptr.type() = gen_pointer_type(char_type());
+  const expr2tc name_ptr = address_of2tc(
+    char_type2(),
+    index2tc(char_type2(), symbol_expr2tc(*str_sym), gen_zero(index_type2())));
 
   // V.3: assemble the enum member struct { value, name } in IREP2 and
-  // back-migrate once. Both members are already-built value exprs (the member's
-  // integer value symbol and the char* name pointer), so migrating them
-  // round-trips exactly. Re-attach the struct type afterwards: migrate_type
+  // back-migrate once. Re-attach the struct type afterwards: migrate_type
   // does not carry the frontend struct's component attributes.
-  expr2tc name_member;
-  migrate_expr(name_ptr, name_member);
-
-  std::vector<expr2tc> members{symbol_expr2tc(int_sym), std::move(name_member)};
+  std::vector<expr2tc> members{symbol_expr2tc(int_sym), name_ptr};
   exprt struct_val =
     migrate_expr_back(constant_struct2tc(migrate_type(st), members));
   struct_val.type() = st;

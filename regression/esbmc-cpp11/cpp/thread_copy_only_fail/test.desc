@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++11 --context-bound 1
+assertion seen != 12
+^VERIFICATION FAILED$

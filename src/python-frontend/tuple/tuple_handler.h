@@ -135,6 +135,12 @@ public:
     const struct_typet &tuple_type,
     size_t idx) const;
 
+  /// get_tuple_element in IREP2.
+  expr2tc get_tuple_element2(
+    const exprt &array,
+    const struct_typet &tuple_type,
+    size_t idx) const;
+
   /// @p value with any alignment padding members dropped, typed as the
   /// unpadded tuple a literal of the same element types has.
   exprt strip_padding(const exprt &value) const;
@@ -208,6 +214,11 @@ private:
   void raise_index_error(const nlohmann::json &element, const exprt &cond);
 
   exprt tuple_index(const nlohmann::json &node);
+
+  exprt slice_through_list(
+    const nlohmann::json &element,
+    const struct_typet::componentst &members,
+    const std::string &symbolic_key);
 
   size_t starred_target_index(const nlohmann::json &targets) const;
 

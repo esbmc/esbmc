@@ -85,6 +85,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -416,8 +417,7 @@ public:
    * @param annotation_node The annotation AST node (Subscript with slice)
    * @return The value type, or empty_typet if cannot be determined
    */
-  typet
-  get_dict_value_type_from_annotation(const nlohmann::json &annotation_node);
+  typet get_dict_value_type_from_annotation(const nlohmann::json &annotation);
 
   /**
    * @brief Returns the tuple type (key_type, value_type) for dict.popitem().
@@ -455,6 +455,11 @@ public:
   typet resolve_expected_type_for_dict_subscript(const exprt &dict_expr);
 
   typet nested_literal_value_type(const nlohmann::json &subscript);
+
+  typet operand_value_type(const nlohmann::json &operand);
+  typet boolop_value_type(const nlohmann::json &value);
+  /// The dicts operand_value_type() is looking at.
+  std::set<std::string> operand_names_;
 
   /// Set @p type to what @p subscript reads from @p dict_expr,
   /// if that is a dict no name holds, as in `{1: x}[1]` or `(d | e)[k]`: the

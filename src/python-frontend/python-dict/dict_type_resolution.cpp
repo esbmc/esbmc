@@ -97,8 +97,10 @@ void python_dict_handler::resolve_dict_subscript_types(
 }
 
 typet python_dict_handler::get_dict_value_type_from_annotation(
-  const nlohmann::json &annotation_node)
+  const nlohmann::json &annotation)
 {
+  const nlohmann::json &annotation_node =
+    type_utils::optional_inner(annotation);
   // Get the slice which contains the key and value types
   if (!annotation_node.contains("slice"))
     return empty_typet();
@@ -407,6 +409,37 @@ stored_literal_type(const nlohmann::json &rhs, type_handler &handler)
   return empty_typet();
 }
 
+/// The value type of the dicts @p func returns: @p annotated, the one its
+/// return annotation names, else the type of the values of the dict literals
+/// it returns, when every return is one and its values are constants of one
+/// type; else empty.
+static typet returned_value_type(
+  const typet &annotated,
+  const nlohmann::json &func,
+  type_handler &handler)
+{
+  if (!annotated.is_empty())
+    return annotated;
+  std::vector<nlohmann::json> returned;
+  json_utils::collect_return_values(func["body"], returned);
+  typet result = empty_typet();
+  for (const auto &dict : returned)
+  {
+    if (dict.value("_type", "") != "Dict")
+      return empty_typet();
+    for (const auto &value : dict["values"])
+    {
+      const typet type = value.value("_type", "") == "Constant"
+                           ? stored_literal_type(value, handler)
+                           : empty_typet();
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+  }
+  return result;
+}
+
 /// The value type that storing `rhs` in the scope `func` gives a dict: that
 /// of a literal (a list only when @p only_lists), or the scalar type a
 /// variable or a call is annotated with. Empty for any other value.
@@ -646,6 +679,65 @@ typet python_dict_handler::key_type_or_default(
   return key;
 }
 
+/// The value type of the dict that @p operand of an and/or is: that of a
+/// literal's values, or the one a name is annotated with or was built with.
+/// Empty when it is not known.
+typet python_dict_handler::operand_value_type(const nlohmann::json &operand)
+{
+  const std::string kind = operand.value("_type", "");
+  if (kind == "Dict")
+  {
+    typet result = empty_typet();
+    for (const nlohmann::json &value : operand["values"])
+    {
+      const typet type = value.value("_type", "") == "Dict"
+                           ? typet(get_dict_struct_type())
+                           : stored_literal_type(value, type_handler_);
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+    return result;
+  }
+  const symbolt *named = kind == "Name"
+                           ? symbol_table_.find_symbol(
+                               converter_.resolve_name_symbol_id(operand["id"]))
+                           : nullptr;
+  // `e = e or {...}` types e by the other operand.
+  if (!named || !operand_names_.insert(named->id.as_string()).second)
+    return empty_typet();
+  const exprt dict = symbol_expr(*named);
+  const typet expected = resolve_expected_type_for_dict_subscript(dict);
+  operand_names_.erase(named->id.as_string());
+  if (!expected.is_nil() && !expected.is_empty())
+    return expected;
+  const typet recorded = recorded_value_type(dict);
+  if (recorded.is_nil() || recorded == typet())
+    return empty_typet();
+  return type_utils::is_string_type(recorded) ? gen_pointer_type(char_type())
+                                              : recorded;
+}
+
+/// The value type of the dict that the and/or @p value yields: the one that
+/// all its operands have, None and `{}` aside. Empty if they differ or one is
+/// not known.
+typet python_dict_handler::boolop_value_type(const nlohmann::json &value)
+{
+  typet agreed = empty_typet();
+  for (const nlohmann::json &operand : value["values"])
+  {
+    const std::string kind = operand.value("_type", "");
+    if (kind == "Constant" || (kind == "Dict" && operand["values"].empty()))
+      continue;
+    const typet type = kind == "BoolOp" ? boolop_value_type(operand)
+                                        : operand_value_type(operand);
+    if (type.is_empty() || (!agreed.is_empty() && type != agreed))
+      return empty_typet();
+    agreed = type;
+  }
+  return agreed;
+}
+
 typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   const exprt &dict_expr)
 {
@@ -725,23 +817,25 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   const bool no_annotation =
     !var_decl.contains("annotation") || var_decl["annotation"].is_null();
   const bool bare_dict_annotation =
-    !no_annotation && var_decl["annotation"].is_object() &&
-    var_decl["annotation"].value("_type", std::string()) == "Name" &&
-    var_decl["annotation"].value("id", std::string()) == "dict" &&
-    !var_decl["annotation"].contains("slice");
+    !no_annotation &&
+    is_name(type_utils::optional_inner(var_decl["annotation"]), "dict");
   if (no_annotation || bare_dict_annotation)
   {
+    const nlohmann::json bound = var_decl.value("value", nlohmann::json());
+    const std::string bound_kind =
+      bound.is_object() ? bound.value("_type", "") : "";
+    if (bound_kind == "BoolOp")
+      return boolop_value_type(bound);
+
     typet recorded = recorded_tuple_value_type(dict_expr);
     if (!recorded.is_nil() && !recorded.is_empty())
       return recorded;
 
     // An alias `p = q` reads the tuples recorded for `q` (#13268).
-    if (
-      var_decl.contains("value") && var_decl["value"].is_object() &&
-      var_decl["value"].value("_type", std::string()) == "Name")
+    if (bound_kind == "Name")
     {
       const symbolt *aliased = symbol_table_.find_symbol(
-        converter_.resolve_name_symbol_id(var_decl["value"]["id"]));
+        converter_.resolve_name_symbol_id(bound["id"]));
       if (aliased)
       {
         recorded = recorded_tuple_value_type(symbol_expr(*aliased));
@@ -1060,7 +1154,10 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
       !func_def["returns"].is_null())
     {
       // Extract the value type from the function's return annotation
-      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
+      typet result = returned_value_type(
+        get_dict_value_type_from_annotation(func_def["returns"]),
+        func_def,
+        type_handler_);
       if (!result.is_nil())
         return result;
     }

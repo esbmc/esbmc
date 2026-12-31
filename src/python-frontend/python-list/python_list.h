@@ -909,9 +909,14 @@ public:
   bool
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
+  /// Whether storing a `new_type` value into an element of `list` replaces the
+  /// element because the list holds several types.
+  bool
+  store_replaces_mixed_element(const exprt &list, const typet &new_type) const;
+
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds or the type of the element is
-  /// only known at run time; nullopt otherwise.
+  /// reads, when store_replaces_element or store_replaces_mixed_element holds
+  /// or the type of the element is only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,
@@ -1014,10 +1019,18 @@ public:
   /// Whether @p seq is a str, or a conditional with a str arm.
   static bool may_be_str(const exprt &seq);
 
-  /// reversed(@p value) for a str: a new list of its one-character strs, last
-  /// first. An arm of a conditional @p value that is a list is reversed as
-  /// one.
-  exprt build_reversed_str_call(const exprt &value);
+  /// list(@p value), or reversed(@p value) with @p reversed, for a str: a new
+  /// list of its one-character strs. An arm of a conditional @p value that is a
+  /// list is copied as one.
+  exprt build_char_list_call(const exprt &value, bool reversed = false);
+  exprt build_reversed_str_call(const exprt &value)
+  {
+    return build_char_list_call(value, true);
+  }
+
+  /// The list of the characters of @p value when it is a str that may not be
+  /// ASCII, whose elements would be bytes; otherwise @p value itself.
+  exprt split_non_ascii(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1027,6 +1040,7 @@ public:
   void build_mark_tuple_call(const exprt &list);
 
   /// Whether `list` was built by tuple(x) (#8777).
+  expr2tc build_is_tuple_call2(const exprt &list);
   exprt build_is_tuple_call(const exprt &list);
 
   /// Mark the object `list` points to as a set, so that it is known as one
@@ -1499,6 +1513,10 @@ private:
     const nlohmann::json &slice_node,
     bool literal_zero_step);
 
+  exprt symbolic_step_list_slice(
+    const exprt &array,
+    const nlohmann::json &slice_node);
+  exprt record_slice_elem_types(const exprt &array, const exprt &sliced);
   exprt str_slice_step(
     const nlohmann::json &slice_node,
     long long step_val,

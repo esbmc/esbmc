@@ -1,0 +1,6 @@
+regression/esbmc-cpp11/cpp/thread_arguments
+regression/esbmc-cpp11/cpp/thread_arguments_fail
+regression/esbmc-cpp11/cpp/thread_copy_only
+regression/esbmc-cpp11/cpp/thread_copy_only_fail
+regression/esbmc-cpp11/cpp/thread_copied_callable
+regression/esbmc-cpp11/cpp/thread_copied_callable_fail

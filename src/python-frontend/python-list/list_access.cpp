@@ -3362,6 +3362,30 @@ exprt python_list::str_slice_step(
   return held;
 }
 
+// l[a:b:s] of an untyped list with s known only at run time. The model clamps
+// the bounds for the sign s has, and copies each element as a constant-step
+// slice does.
+exprt python_list::symbolic_step_list_slice(
+  const exprt &array,
+  const nlohmann::json &slice_node)
+{
+  std::vector<exprt> args{
+    array.type().is_pointer() ? array : build_address_of(array)};
+  const std::vector<exprt> bounds = typed_slice_bounds(slice_node);
+  args.insert(args.end(), bounds.begin(), bounds.end());
+  args.push_back(str_slice_step(slice_node, 1, false));
+  const shallow_push_call push = select_shallow_push(
+    array, from_integer(uniform_elem_size(array), size_type()));
+  args.push_back(from_integer(
+    std::hash<std::string>{}(converter_.get_type_handler().type_to_string(
+      converter_.get_type_handler().get_list_type())),
+    size_type()));
+  args.push_back(
+    gen_boolean(push.func->id == "c:@F@__ESBMC_list_push_shallow_tagged"));
+  args.push_back(build_typecast(push.last_arg, size_type()));
+  return typed_new_list("c:@F@__ESBMC_list_slice_step", args);
+}
+
 // A slice whose step is neither a literal nor a once-bound constant is refused
 // where only a constant step is modelled, instead of slicing with step 1.
 void python_list::refuse_nonconstant_step(
@@ -4029,7 +4053,9 @@ exprt python_list::handle_range_slice(
   }
 
   // Handle list slicing
-  refuse_nonconstant_step(slice_node, step_info.literal);
+  if (!step_info.literal)
+    return record_slice_elem_types(
+      array, symbolic_step_list_slice(array, slice_node));
   symbolt &sliced_list = create_list();
   const locationt location = converter_.get_location_from_decl(list_value_);
 
@@ -4286,10 +4312,19 @@ exprt python_list::handle_range_slice(
     }
   }
 
+  return record_slice_elem_types(array, build_symbol(sliced_list));
+}
+
+/// \p sliced, a slice of \p array, with its element types recorded where
+/// they are not known from the source list literal.
+exprt python_list::record_slice_elem_types(
+  const exprt &array,
+  const exprt &sliced)
+{
   // This handles cases where one or both bounds are null or negative (e.g.
   // numbers[:-1]), or where the source is a function parameter rather than a
   // locally constructed list, so the registry has no entries for it.
-  const std::string &sliced_id = sliced_list.id.as_string();
+  const std::string &sliced_id = sliced.identifier().as_string();
 
   copy_dict_view_elem_types(array, sliced_id);
 
@@ -4321,7 +4356,7 @@ exprt python_list::handle_range_slice(
     }
   }
 
-  return build_symbol(sliced_list);
+  return sliced;
 }
 
 /// Slice-assignment bound \p name of \p slice_node as a \p type value, and in
@@ -5112,8 +5147,10 @@ exprt python_list::check_mixed_element(
   const typet &elem_type,
   bool numeric)
 {
+  // A store replaces the element (build_element_replacement), and finds it by
+  // the __ESBMC_list_at call that a temporary would hide.
   if (
-    !list.is_symbol() ||
+    converter_.is_store_target(list_value_) || !list.is_symbol() ||
     !is_mixed_read(list.identifier().as_string(), elem_type) ||
     isinstance_reads_stored_type(elem_type) ||
     !converter_.can_emit_runtime_guard())
@@ -6361,16 +6398,18 @@ exprt python_list::extract_pyobject_value(
     exprt value_member = member_of("value", pointer_typet(empty_typet()));
     exprt as_int_ptr =
       build_typecast(value_member, pointer_typet(long_long_int_type()));
-    exprt int_val = build_dereference(as_int_ptr, long_long_int_type());
+    const expr2tc int_val =
+      build_dereference2(as_int_ptr, long_long_int_type2());
 
     // item->type_id == float_type_id ? float_buf[float_idx] : (double)int
     // V.3: built in IREP2 (both branches are elem_type, so the if2t types
     // agree), back-migrated at the return.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, fv2;
-    migrate_expr(member_of("type_id", size_type()), tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc fv2;
     migrate_expr(float_val, fv2);
-    const expr2tc iaf2 = build_typecast2(int_val, et2);
+    const expr2tc iaf2 = typecast2tc(et2, int_val);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
@@ -6418,21 +6457,19 @@ exprt python_list::extract_pyobject_value(
   {
     const size_t str_type_id = std::hash<std::string>{}(
       converter_.get_type_handler().type_to_string(pointer_typet(char_type())));
-    exprt type_id_member =
-      build_deref_member(pyobject_expr, "type_id", size_type());
-    // Default: cast void* to void** and dereference (the read that already
-    // works for numeric / pointer-by-value elements).
-    exprt as_default = build_dereference(
-      build_typecast(obj_value, pointer_typet(elem_type)), elem_type);
     // item->type_id == str_type_id ? obj_value : *(T*)obj_value
     // V.3: built in IREP2 (both branches are elem_type/void*, so the if2t
     // types agree), back-migrated at the return. Mirrors the float-dispatch
     // if2t above.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, ov2, def2;
-    migrate_expr(type_id_member, tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc ov2;
     migrate_expr(obj_value, ov2);
-    migrate_expr(as_default, def2);
+    // Default: cast void* to void** and dereference (the read that already
+    // works for numeric / pointer-by-value elements).
+    const expr2tc def2 =
+      dereference2tc(et2, typecast2tc(pointer_type2tc(et2), ov2));
     const expr2tc is_str =
       equality2tc(tid2, from_integer(str_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_str, ov2, def2));

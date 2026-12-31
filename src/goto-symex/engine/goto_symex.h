@@ -635,7 +635,8 @@ protected:
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
-   *  value in each object its pointer arguments may reach (#12005). */
+   *  value in each object its pointer arguments may reach, each global with
+   *  external linkage and what a pointer global points to (#12005). */
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
@@ -1256,6 +1257,11 @@ protected:
     const std::function<expr2tc(const expr2tc &)> &resolve);
   bool resolve_valid_object_by_value_set(expr2tc &expr, const expr2tc &obj_ref);
   bool resolve_dynamic_size_by_value_set(expr2tc &expr);
+  bool collect_named_objects(
+    const expr2tc &expr,
+    std::unordered_set<std::string> &names) const;
+  void record_rust_tracked_object(const expr2tc &lhs, const expr2tc &rhs);
+  void replace_rust_tracked_object(expr2tc &expr);
   void replace_valid_object(expr2tc &expr);
   void replace_dynamic_size(expr2tc &expr);
   void default_replace_dynamic_allocation(expr2tc &expr);
@@ -1678,6 +1684,10 @@ protected:
     const type2tc &base_type,
     const guard2tc &guard);
 
+  /** Give the new object @p id an SSA record. phi_function skips a name without
+   *  one at the branch, so a write in a branch would apply on both paths
+   *  (#6798). */
+  void declare_dynamic_object(const irep_idt &id);
   /** Record a newly allocated object in the arrays that model pointers. */
   void track_new_pointer(
     const expr2tc &ptr_obj,
@@ -2139,6 +2149,12 @@ protected:
   bool forward_condition;
   /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
+
+  /** The objects assigned so far, on any path, to the variable that says which
+   *  object the Rust frontend's tracked byte is in. */
+  std::unordered_set<std::string> rust_tracked_objects;
+  /** Whether each of those assignments named its object. */
+  bool rust_tracked_objects_known = true;
   /** Cached from --validate-violation-witness; checked on every
    * branch/intrinsic. */
   bool validate_witness;

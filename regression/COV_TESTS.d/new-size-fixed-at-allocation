@@ -1,0 +1,4 @@
+regression/esbmc-cpp/cpp/new_size_branch
+regression/esbmc-cpp/cpp/new_size_branch_fail
+regression/esbmc-cpp/cpp/new_size_reassigned
+regression/esbmc-cpp/cpp/new_size_reassigned_fail

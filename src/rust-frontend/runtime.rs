@@ -1254,6 +1254,15 @@ pub mod format {
             self.result
         }
     }
+    /// Stands for the `fmt::Arguments` of a literal behind a `&dyn Debug`. As in core, the
+    /// options of the placeholder do not apply to its text.
+    pub struct Literal<'a>(pub &'a str);
+    impl fmt::Debug for Literal<'_> {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
     pub fn forward<T: Append + ?Sized, const STYLE: u8>(
@@ -1578,5 +1587,83 @@ pub mod cow {
     #[inline]
     pub fn into_string(cow: Cow<'_, str>) -> String {
         cow.into_owned()
+    }
+}
+
+/// alloc's `rc_inner_layout_for_value_layout` and `arcinner_layout_for_value_layout`,
+/// for which rustc exports no MIR: two counts, then the value.
+pub mod counted {
+    use std::alloc::Layout;
+
+    #[inline]
+    pub fn layout(value: Layout) -> Layout {
+        let counts = Layout::new::<[usize; 2]>();
+        counts.extend(value).unwrap().0.pad_to_align()
+    }
+}
+
+/// core's `ptr_rotate` for elements that are not integers: the same permutation, in place.
+pub mod rotation {
+    use std::ptr;
+
+    /// Reverses the `n` elements at `first`. For a symbolic distance `n` is symbolic too, so
+    /// the loop is bounded by the length of the whole slice, which symex can often fold.
+    ///
+    /// `BYTES` also moves the padding of an element, which only `unsafe` code can observe.
+    /// Those copies through a `MaybeUninit` cost the solver much more.
+    ///
+    /// # Safety
+    /// The `n` elements must be valid for reads and writes, and `n <= len`.
+    #[allow(unsafe_code)]
+    #[inline]
+    unsafe fn reverse<T, const BYTES: bool>(first: *mut T, n: usize, len: usize) {
+        let mut i = 0;
+        while i < len / 2 {
+            if i < n / 2 {
+                // SAFETY: both offsets are below `n`, and each element is written once
+                // for each time it is read.
+                unsafe {
+                    let (a, b) = (first.add(i), first.add(n - 1 - i));
+                    if BYTES {
+                        ptr::swap(a, b);
+                    } else {
+                        let element = ptr::read(a);
+                        ptr::write(a, ptr::read(b));
+                        ptr::write(b, element);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    /// # Safety
+    /// As for `ptr_rotate`: the `left` elements before `mid` and the `right` ones from it
+    /// must be valid for reads and writes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn rotate<T, const BYTES: bool>(left: usize, mid: *mut T, right: usize) {
+        if size_of::<T>() == 0 || left == 0 || right == 0 {
+            return;
+        }
+        let len = left + right;
+        // SAFETY: the parts are the caller's.
+        unsafe {
+            let first = mid.sub(left);
+            reverse::<T, BYTES>(first, left, len);
+            reverse::<T, BYTES>(mid, right, len);
+            reverse::<T, BYTES>(first, len, len);
+        }
+    }
+}
+
+/// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
+pub mod boxed_str {
+    #[inline]
+    pub fn clone(text: &Box<str>) -> Box<str> {
+        Box::from(&**text)
+    }
+    #[inline]
+    pub fn default() -> Box<str> {
+        Box::from("")
     }
 }

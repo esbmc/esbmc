@@ -1664,10 +1664,8 @@ std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
     to_array_type(ns.follow(rows_type.subtype())).size().value().c_str(),
     false);
 
-  exprt count_member = python_expr::build_member(
+  const expr2tc count2 = python_expr::build_member2(
     base_expr, "count", result_type.components()[1].type());
-  expr2tc count2;
-  migrate_expr(count_member, count2);
   exprt count_as_int = migrate_expr_back(typecast2tc(int_type2(), count2));
 
   if (attr_name == "shape")
@@ -1839,6 +1837,12 @@ std::optional<exprt> python_converter::try_dispatch_tuple_subscript(
   return tuple_handler_->handle_tuple_subscript(array, slice, element);
 }
 
+/// @p type, or the tagged object if that is not known.
+static typet known_or_tagged(const typet &type, const type_handler &handler)
+{
+  return type.is_empty() ? handler.get_tagged_object_type() : type;
+}
+
 std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   exprt &array,
   const typet &array_type_for_dict,
@@ -1885,6 +1889,12 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
         "subscripting a dict returned by a call is not supported unless its "
         "value type is known; bind the result to a name first");
     expected_type = *returned;
+    check_type = !type_handler_.type_to_string(expected_type).empty();
+  }
+  else if (is_boolop_bound(base))
+  {
+    // Operands of different types are told apart by the stored type.
+    expected_type = known_or_tagged(expected_type, type_handler_);
     check_type = !type_handler_.type_to_string(expected_type).empty();
   }
   else if (
@@ -1970,6 +1980,18 @@ typet python_converter::param_list_dict_value_type(const std::string &list)
            : empty_typet();
 }
 
+/// Whether @p name is bound to the value of an and/or, as in `e = d or {}`.
+bool python_converter::is_boolop_bound(const nlohmann::json &name)
+{
+  if (name.value("_type", "") != "Name")
+    return false;
+  // Null for a parameter of a method.
+  const nlohmann::json decl = json_utils::find_var_decl(
+    name["id"].get<std::string>(), current_func_name_, *ast_json);
+  return decl.contains("value") && decl["value"].is_object() &&
+         decl["value"].value("_type", "") == "BoolOp";
+}
+
 /// Whether @p name is bound to the dict a user function's call returns, as in
 /// `r = f()`. A read of `r[k]` is typed by the callee's dict, whose value a
 /// later store, in the callee or here, may have given another type.
@@ -2025,25 +2047,42 @@ python_converter::call_dict_value_type(const nlohmann::json &call)
   return uniform;
 }
 
-/// The def that @p call calls: a module-level function named by it, or the
+/// The def that @p call calls: a module-level function named by it, the
 /// method of a receiver that fixes its class, a constructor call `C()` or the
-/// class `C` itself (#12357). Empty otherwise.
+/// class `C` itself (#12357), or the function `f` of an imported module `m`
+/// that `m.f()` or `f()` after `from m import f` calls. Empty otherwise.
 nlohmann::json python_converter::called_def(const nlohmann::json &call) const
 {
   const nlohmann::json &func = call["func"];
   if (func.value("_type", "") == "Name")
-    return json_utils::try_find_function(
+  {
+    const nlohmann::json local = json_utils::try_find_function(
       (*ast_json)["body"], func["id"].get<std::string>());
-  if (func.value("_type", "") != "Attribute")
-    return nlohmann::json();
-  const nlohmann::json &receiver = func["value"];
-  const nlohmann::json &cls =
-    receiver.value("_type", "") == "Call" ? receiver["func"] : receiver;
-  const nlohmann::json *def =
-    cls.value("_type", "") == "Name"
-      ? sole_method_def(cls["id"].get<std::string>(), func.value("attr", ""))
-      : nullptr;
-  return def ? *def : nlohmann::json();
+    if (!local.empty())
+      return local;
+  }
+  else if (func.value("_type", "") == "Attribute")
+  {
+    const nlohmann::json &receiver = func["value"];
+    const nlohmann::json &cls =
+      receiver.value("_type", "") == "Call" ? receiver["func"] : receiver;
+    const nlohmann::json *def =
+      cls.value("_type", "") == "Name"
+        ? sole_method_def(cls["id"].get<std::string>(), func.value("attr", ""))
+        : nullptr;
+    if (def)
+      return *def;
+  }
+  const std::string callee =
+    json_utils::resolve_import(*ast_json, json_utils::dotted_name(func));
+  const size_t dot = callee.rfind('.');
+  const auto module = dot == std::string::npos
+                        ? module_ast_pool_.end()
+                        : module_ast_pool_.find(callee.substr(0, dot));
+  return module == module_ast_pool_.end()
+           ? nlohmann::json()
+           : json_utils::try_find_function(
+               module->second["body"], callee.substr(dot + 1));
 }
 
 std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(
@@ -3968,10 +4007,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           to_array_type(ns.follow(rows_type.subtype())).size().value().c_str(),
           false);
 
-        exprt count_member = python_expr::build_member(
+        const expr2tc count2 = python_expr::build_member2(
           expr, "count", result_type.components()[1].type());
-        expr2tc count2;
-        migrate_expr(count_member, count2);
         exprt count_as_int =
           migrate_expr_back(typecast2tc(int_type2(), count2));
 

@@ -1,5 +1,6 @@
 #include "python_list_internal.h"
 
+#include <util/expr/string_constant.h>
 #include <util/lang/c_typecast.h>
 
 using namespace python_expr;
@@ -867,6 +868,16 @@ bool python_list::store_replaces_element(
     (old_kind == store_kind::floating && new_kind == store_kind::integer));
 }
 
+// The element of a mixed list may not have the type recorded for it.
+bool python_list::store_replaces_mixed_element(
+  const exprt &list,
+  const typet &new_type) const
+{
+  return list.is_symbol() &&
+         elem_types().is_mixed(list.identifier().as_string()) &&
+         kind_of(new_type, converter_) != store_kind::other;
+}
+
 std::optional<exprt> python_list::build_element_replacement(
   const exprt &lhs,
   const exprt &value,
@@ -877,13 +888,16 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  // An element whose type is only known at run time is read through a
-  // conditional, which is no storage: a store into it would be lost.
-  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
-    return std::nullopt;
-
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);
   if (!list_at || list_at->arguments().size() != 2)
+    return std::nullopt;
+
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (
+    lhs.id() != "if" &&
+    !store_replaces_mixed_element(list_at->arguments()[0], rhs.type()) &&
+    !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const symbolt *set_at_sym =
@@ -1704,7 +1718,7 @@ exprt python_list::build_extend_list_call(
 {
   locationt location = converter_.get_location_from_decl(op);
 
-  exprt actual_list = other_list;
+  exprt actual_list = python_list(converter_, op).split_non_ascii(other_list);
 
   if (actual_list.is_code() && actual_list.is_function_call())
   {
@@ -1731,7 +1745,7 @@ exprt python_list::build_extend_list_call(
   }
 
   // Check if other_list is a string (array or pointer to char)
-  const type2tc other_type = migrate_type(other_list.type());
+  const type2tc other_type = migrate_type(actual_list.type());
   if (
     (is_array_type(other_type) &&
      type_utils::is_char_storage(to_array_type(other_type).subtype)) ||
@@ -2115,6 +2129,14 @@ void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
     converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
+expr2tc python_list::build_is_tuple_call2(const exprt &list)
+{
+  return build_call_expr2(
+    list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    get_bool_type(),
+    {list});
+}
+
 exprt python_list::build_is_tuple_call(const exprt &list)
 {
   return build_call_expr(
@@ -2137,37 +2159,42 @@ bool python_list::may_be_str(const exprt &seq)
          (seq.id() == "if" && (may_be_str(seq.op1()) || may_be_str(seq.op2())));
 }
 
-exprt python_list::build_reversed_str_call(const exprt &value)
+exprt python_list::build_char_list_call(const exprt &value, bool reversed)
 {
   const locationt location = converter_.get_location_from_decl(list_value_);
   const type_handler &th = converter_.get_type_handler();
-  symbolt &reversed = converter_.create_tmp_symbol(
-    list_value_, "$reversed_str$", th.get_list_type(), exprt());
-  code_declt decl(build_symbol(reversed));
+  symbolt &chars = converter_.create_tmp_symbol(
+    list_value_, "$str_chars$", th.get_list_type(), exprt());
+  code_declt decl(build_symbol(chars));
   decl.location() = location;
 
-  // `xs or 's'`: reverse each arm with its own model.
+  // `xs or 's'`: each arm has its own model.
   if (value.id() == "if")
   {
     decl.copy_to_operands(if_exprt(
       value.op0(),
-      build_reversed_str_call(value.op1()),
-      build_reversed_str_call(value.op2())));
+      build_char_list_call(value.op1(), reversed),
+      build_char_list_call(value.op2(), reversed)));
     converter_.add_instruction(decl);
-    return build_symbol(reversed);
+    return build_symbol(chars);
   }
   if (!type_utils::is_string_type(value.type()))
-    return build_shallow_copy_call(value, list_value_, "__ESBMC_list_reversed");
+    return reversed ? build_shallow_copy_call(
+                        value, list_value_, "__ESBMC_list_reversed")
+                    : build_shallow_copy_call(value, list_value_);
 
   converter_.add_instruction(decl);
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_reversed_str");
+  const symbolt *func = converter_.symbol_table().find_symbol(
+    reversed ? "c:@F@__ESBMC_list_reversed_str" : "c:@F@__ESBMC_list_of_str");
   assert(func);
-  // Each item is a one-character str, stored as a literal's char[2] is.
-  const typet char_str = th.build_array(char_type(), 2);
+  // Each item is a one-character str, stored as a literal's char[2] is, unless
+  // a character can have more bytes.
+  const typet char_str = converter_.has_non_ascii_str_literal()
+                           ? gen_pointer_type(char_type())
+                           : th.build_array(char_type(), 2);
   code_function_callt call;
   call.function() = build_symbol(*func);
-  call.lhs() = build_symbol(reversed);
+  call.lhs() = build_symbol(chars);
   call.arguments() = {
     value.type().is_array()
       ? converter_.get_string_handler().get_array_base_address(value)
@@ -2176,8 +2203,19 @@ exprt python_list::build_reversed_str_call(const exprt &value)
   call.type() = th.get_list_type();
   call.location() = location;
   converter_.add_instruction(call);
-  elem_types().record(reversed.id.as_string(), "", char_str);
-  return build_symbol(reversed);
+  elem_types().record(chars.id.as_string(), "", char_str);
+  return build_symbol(chars);
+}
+
+exprt python_list::split_non_ascii(const exprt &value)
+{
+  if (!may_be_str(value) || !converter_.has_non_ascii_str_literal())
+    return value;
+  if (value.id() == "string-constant")
+    return converter_.get_expr(
+      json_utils::build_char_sequence_node(
+        "List", id2string(to_string_constant(value).mb_value()), list_value_));
+  return build_char_list_call(value);
 }
 
 exprt python_list::build_shallow_copy_call(

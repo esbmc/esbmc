@@ -3470,6 +3470,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           std::string name, id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
+          gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
         }
       }
     }
@@ -3649,6 +3650,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           std::string name, id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
+          gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
         }
       }
     }
@@ -5562,7 +5564,8 @@ bool clang_c_convertert::get_compound_assign_expr(
     const typet lhs_type = ns.follow(lhs.type());
     if (lhs_type.id() == "unsignedbv")
       new_expr.statement("assign_lshr");
-    else if (lhs_type.id() == "signedbv")
+    // A _Bool is promoted to int.
+    else if (lhs_type.id() == "signedbv" || lhs_type.is_bool())
       new_expr.statement("assign_ashr");
   }
 
