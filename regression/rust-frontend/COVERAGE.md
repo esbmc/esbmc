@@ -8551,7 +8551,9 @@ Named next by the `Box` increments above. No irep2 extension, no FFI change and 
 - Fixtures (new, 25): those in the matrix row, 22 with a verdict and 3 rejected.
 - GOTO (`thin_box_dyn_pass`, `<ThinBox<dyn Shape> as Deref>::deref`): `ASSIGN _8=(unsigned long int *)_11`, `ASSIGN _2=*_8`, `ASSIGN _3={ .data=(void *)_4,
   .vtable=_2 }`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): SUITE_RESULT
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4036/4036, Z3 4.13.3 4016/4016; 20 are
+  pinned to Bitwuzla. The 2 rejections added after a review ran afterwards, with the other 23 of this increment, under both. Unit tests: 1029/1029. Built
+  with LLVM 18.1.3.
 - The driver writes the same MIR as master `816cb966a`, or the same rejection, for the 4013 other fixtures.
 - Miri (`-Zmiri-recursive-validation`): agrees with the 22. Native oracle: 18 agree; the 4 `unsafe_thin_box_*_fail` have no panic to compare. Kani 0.69.0:
   agrees with 16 of 21 (it has no leak check for the other). It fails `thin_box_zero_sized_pass`, as it has no code for the vtable of a coercion made only in a
