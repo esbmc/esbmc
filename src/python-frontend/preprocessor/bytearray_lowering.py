@@ -9,7 +9,7 @@ reaching the converter, which would answer differently from CPython.
 
 import ast
 
-from preprocessor.binding_sites import is_name
+from preprocessor.binding_sites import is_name, mentions
 from preprocessor.not_callable_values import _preamble
 from preprocessor.rejection import refuse_unsupported
 
@@ -252,7 +252,7 @@ def _name_model_class(module, module_name, routed, kept):
 def lower_bytearray(module, module_name):
     """Route each modelled bytearray use to the model; raise for the first
     use the model cannot represent."""
-    if _rebinds_bytearray(module) or not any(is_name(n, "bytearray") for n in ast.walk(module)):
+    if _rebinds_bytearray(module) or not mentions(module, "bytearray"):
         return
     routed, kept = _route_calls(module, module_name)
     returns = _returning_functions(module)

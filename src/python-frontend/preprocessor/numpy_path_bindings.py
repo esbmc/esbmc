@@ -25,6 +25,7 @@ accept or reject.
 import ast
 import copy
 
+from preprocessor.binding_sites import mentions
 from preprocessor.receiver_classes import _own_nodes
 
 _CONSTRUCTORS = {"array", "zeros", "ones", "full", "arange", "eye", "identity", "linspace"}
@@ -137,14 +138,10 @@ def _is_site(stmt, name):
             and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name)
 
 
-def _reads(node, name):
-    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
-
-
 def _deferred_read(stmt, name):
     """Whether `stmt` holds code reading `name` after the statement has run."""
     return any(
-        isinstance(n, (ast.Lambda, ast.GeneratorExp)) and _reads(n, name) for n in ast.walk(stmt))
+        isinstance(n, (ast.Lambda, ast.GeneratorExp)) and mentions(n, name) for n in ast.walk(stmt))
 
 
 def _binds_otherwise(node, name, sites):
@@ -251,7 +248,7 @@ class _Rewriter:
 
     def _lower_if(self, stmt, known):
         before = []
-        if _reads(stmt.test, self.name):
+        if mentions(stmt.test, self.name):
             if known is None:
                 before = self._hoist_test(stmt)
             else:
@@ -263,7 +260,7 @@ class _Rewriter:
     def _lower_loop(self, stmt, known):
         has_site = any(id(n) in self.ids for n in ast.walk(stmt))
         header = stmt.iter if isinstance(stmt, (ast.For, ast.AsyncFor)) else stmt.test
-        if _reads(header, self.name):
+        if mentions(header, self.name):
             # A while test runs again after the body, where the tag may differ.
             if known is None or (has_site and isinstance(stmt, ast.While)):
                 raise _Unsupported()
@@ -280,18 +277,18 @@ class _Rewriter:
             return self._lower_if(stmt, known)
         if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
             return self._lower_loop(stmt, known)
-        if not _reads(stmt, self.name):
+        if not mentions(stmt, self.name):
             return [stmt], known
         raise _Unsupported()
 
     def lower_scope(self, stmt):
         """A function reads whichever binding the tag holds when it is called."""
-        if not _reads(stmt, self.name):
+        if not mentions(stmt, self.name):
             return stmt
         if not self.reads_in_functions or not isinstance(stmt, _FUNCTIONS):
             raise _Unsupported()
         # A default or a decorator runs where the function is defined, outside its body.
-        if any(_reads(n, self.name) for n in ast.iter_child_nodes(stmt) if n not in stmt.body):
+        if any(mentions(n, self.name) for n in ast.iter_child_nodes(stmt) if n not in stmt.body):
             raise _Unsupported()
         if not _has_own_binding(stmt, self.name):
             stmt.body, _ = self.lower(stmt.body, None)
@@ -312,7 +309,7 @@ class _Rewriter:
                 lowered += new
             elif isinstance(stmt, _SCOPES):
                 lowered.append(self.lower_scope(stmt))
-            elif not _reads(stmt, self.name):
+            elif not mentions(stmt, self.name):
                 lowered.append(stmt)
             elif _deferred_read(stmt, self.name):
                 raise _Unsupported()
@@ -343,13 +340,13 @@ def _sites(scope_body, name, aliases):
 def _keeps_storage_elsewhere(scope_body, name):
     """Whether a statement of the scope may leave an array over the storage of `name`."""
     return any(
-        isinstance(n, ast.Assign) and _reads(n.value, name) and not _is_scalar(n.value, name, 1)
+        isinstance(n, ast.Assign) and mentions(n.value, name) and not _is_scalar(n.value, name, 1)
         for n in _own_nodes(scope_body))
 
 
 def _read_in_function(scope_body, name):
     return any(
-        isinstance(n, _FUNCTIONS) and _reads(n, name) and not _has_own_binding(n, name)
+        isinstance(n, _FUNCTIONS) and mentions(n, name) and not _has_own_binding(n, name)
         for stmt in scope_body for n in ast.walk(stmt))
 
 
