@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: input\.read_exact\(&mut buffer\)\.is_ok\(\)$
+^VERIFICATION FAILED$
