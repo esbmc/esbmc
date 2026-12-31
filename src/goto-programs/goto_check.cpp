@@ -1418,6 +1418,15 @@ void goto_checkt::check_rec(
     // the whole node so the array theory (not goto_check) models the body.
     return;
 
+  case expr2t::overflow_id:
+    // overflow(a * b) only asks whether a * b would overflow: a and b are
+    // evaluated, the product is not.
+    to_overflow2t(expr).operand->foreach_operand(
+      [this, &guard, &loc](const expr2tc &e) {
+        check_rec(e, guard, loc, false);
+      });
+    return;
+
   default:
     break;
   }
