@@ -2231,6 +2231,27 @@ const char *rewrite_contract_havoc(irept &code)
   return "16";
 }
 
+// goto-cc lowers a call of a function named __CPROVER_uninterpreted_* to
+// `lhs := function_application(f, tuple(args))`. Restores the call, which
+// symex_uninterpreted_function models by name (#14393).
+bool rewrite_uninterpreted_call(irept &code)
+{
+  if (code.get_sub().size() != 2)
+    return false;
+  const irept lhs = code.get_sub()[0];
+  const irept application = code.get_sub()[1];
+  const irept::subt &ops = application.get_sub();
+  if (
+    application.id() != "function_application" || ops.size() != 2 ||
+    ops[0].id() != "symbol" || ops[1].id() != "tuple")
+    return false;
+
+  make_call(
+    code, ops[0].find("identifier").id_string().c_str(), ops[1].get_sub());
+  code.get_sub()[0] = lhs;
+  return true;
+}
+
 // CBMC's whole-object codet statements are size-implicit: `array_set`
 // (__CPROVER_array_set: set every element of the pointed-to array) and
 // `array_equal` take the extent from the pointee's type, which nothing here
@@ -2278,7 +2299,8 @@ const char *rewrite_whole_object_codet(
       return "16";
   }
   else if (stmt == "assign")
-    return rewrite_contract_havoc(code);
+    return rewrite_uninterpreted_call(code) ? "16"
+                                            : rewrite_contract_havoc(code);
   else
     return nullptr;
 
