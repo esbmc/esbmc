@@ -2320,7 +2320,8 @@ fn named_method(tcx: TyCtxt<'_>, t: DefId, name: &str) -> Option<DefId> {
         .flat_map(|&i| tcx.associated_items(i).in_definition_order());
     Some(items.find(|item| item.name().as_str() == name)?.def_id)
 }
-// alloc's `to_string` of a type for which it does not use the `Display` impl.
+// An impl behind alloc's `to_string`: one for a type that does not use its `Display` impl,
+// or the generic one, which `format_instance` replaces before anything lowers it.
 fn specialized_to_string(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx
