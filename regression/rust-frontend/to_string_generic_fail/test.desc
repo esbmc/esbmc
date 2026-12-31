@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a.as_bytes\(\)\[0\] != b'7'
+^VERIFICATION FAILED$

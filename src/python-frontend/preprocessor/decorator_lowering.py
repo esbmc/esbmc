@@ -8,6 +8,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.binding_sites import mentions
 from preprocessor.check_type_lowering import _bound_names
 from preprocessor.rejection import refuse
 
@@ -101,7 +102,7 @@ def _lifted_wrapper(decorator, inner, name, captured=None):
     renames = {**captured, decorator.args.args[0].arg: inner}
     if len(renames) != len(captured) + 1 or not all(_liftable(wrapper, p) for p in renames):
         return None
-    if any(isinstance(n, ast.Name) and n.id == decorator.name for n in ast.walk(wrapper)):
+    if mentions(wrapper, decorator.name):
         return None
     lifted = copy.deepcopy(wrapper)
     lifted.name = name
