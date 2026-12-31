@@ -9,7 +9,7 @@
 #include <util/config/config.h>
 #include <irep2/irep2.h>
 #include <util/config/parseoptions.h>
-#include <stdlib.h>
+#include <cstdlib>
 
 const struct group_opt_templ c2goto_options[] = {
   {"Basic Usage",

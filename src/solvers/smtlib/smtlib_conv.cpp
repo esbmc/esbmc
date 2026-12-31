@@ -13,7 +13,7 @@
 
 #ifndef _WIN32
 #  include <unistd.h>
-#  include <signal.h>
+#  include <csignal>
 #  include <sys/wait.h>
 #endif
 

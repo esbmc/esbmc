@@ -7,7 +7,7 @@
 
 #include <solidity-frontend/pattern_check.h>
 #include <util/message/message.h>
-#include <stdlib.h>
+#include <cstdlib>
 
 pattern_checker::pattern_checker(
   const nlohmann::json &_ast_nodes,

@@ -1,4 +1,4 @@
-#include <assert.h>
+#include <cassert>
 #include <jimple-frontend/jimple-language.h>
 
 #include <c2goto/cprover_library.h>
