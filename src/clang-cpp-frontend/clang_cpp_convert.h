@@ -481,7 +481,7 @@ protected:
    * soon as any class has a polymorphic virtual base, as the stream models do.
    */
   bool uses_vbase_offsets();
-  bool flattens_virtual_bases(bool has_virtual_bases);
+  bool flattens_virtual_bases(bool has_virtual_bases) override;
   std::optional<bool> vbase_offsets;
 
   /*

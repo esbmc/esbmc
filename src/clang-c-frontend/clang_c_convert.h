@@ -36,6 +36,7 @@ class GCCAsmStmt;
 class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
+class CXXRecordDecl;
 class NamedDecl;
 class PresumedLoc;
 class SourceLocation;
@@ -344,14 +345,23 @@ protected:
   /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
   /// `operand_is_pure` allows `expr` to be read twice for that check;
   /// a side-effecting `operand_is_prvalue` is a temporary of its static class.
+  /// `derived` is the class `expr` is, or points to, before the conversion.
   void convert_derived_to_base(
     exprt &expr,
     const typet &type,
+    const clang::CXXRecordDecl *derived,
     const clang::CXXBaseSpecifier *const *path_begin,
     const clang::CXXBaseSpecifier *const *path_end,
     bool checked,
     bool operand_is_pure,
     bool operand_is_prvalue);
+
+  /// Whether a class with (`has_virtual_bases`) or without virtual bases holds
+  /// its bases' members directly instead of in base-subobject components.
+  virtual bool flattens_virtual_bases(bool)
+  {
+    return false;
+  }
 
   virtual bool get_base_to_derived_member_pointer(
     const clang::CastExpr &cast,
