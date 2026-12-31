@@ -243,7 +243,7 @@ static void lift_old_over_bound_index(
     snapshotted_ptr.copy_to_operands(snapshot_ptr_cast);
 
     plus_exprt offset_ptr(snapshotted_ptr, index);
-    offset_ptr.type() = elem_ptr_type;
+    offset_ptr.type() = std::move(elem_ptr_type);
 
     exprt element("dereference", elem_type);
     element.copy_to_operands(offset_ptr);
@@ -781,7 +781,7 @@ static bool summary_apply_effect(const exprt &e, summary_statet &st)
   summary_coerce(cur, t);
   exprt val(inc ? "+" : "-", t);
   val.copy_to_operands(cur, from_integer(1, t));
-  it->second = val;
+  it->second = std::move(val);
   return true;
 }
 
@@ -1292,7 +1292,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
       quant.copy_to_operands(args[0]);
       quant.copy_to_operands(args[1]);
       quant.location() = expr->find_location();
-      body = quant;
+      body = std::move(quant);
       return;
     }
   }
@@ -2772,13 +2772,13 @@ void goto_convertt::remove_statement_expression(
     // we turn this into an assignment
     exprt e = to_code_expression(to_code(last)).expression();
     last = code_assignt(tmp_symbol_expr, e);
-    last.location() = location;
+    last.location() = std::move(location);
   }
   else if (last.statement() == "assign")
   {
     exprt e = to_code_assign(to_code(last)).lhs();
     code_assignt assignment(tmp_symbol_expr, e);
-    assignment.location() = location;
+    assignment.location() = std::move(location);
     code.operands().push_back(assignment);
   }
   else
@@ -2790,7 +2790,7 @@ void goto_convertt::remove_statement_expression(
     dest.destructive_append(tmp);
   }
 
-  expr = tmp_symbol_expr;
+  expr = std::move(tmp_symbol_expr);
 }
 
 void goto_convertt::remove_gcc_conditional_expression(

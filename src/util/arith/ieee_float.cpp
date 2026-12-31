@@ -616,7 +616,7 @@ void ieee_floatt::align()
     // rounding might make the fraction too big!
     if (fraction == f_power_next)
     {
-      fraction = f_power;
+      fraction = std::move(f_power);
       ++exponent;
     }
   }

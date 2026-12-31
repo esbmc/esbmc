@@ -997,7 +997,7 @@ void python_converter::emit_guarded_raise(
     get_exception_handler().gen_exception_raise(exception, message));
   code_ifthenelset guard;
   guard.cond() = cond;
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   guard.location().property("skipped");
   add_instruction(guard);
@@ -1356,7 +1356,7 @@ exprt python_converter::get_boolop_operand(
   side_effect_expr_function_callt side_effect_call;
   side_effect_call.function() = code_call.function();
   side_effect_call.arguments() = code_call.arguments();
-  side_effect_call.type() = return_type;
+  side_effect_call.type() = std::move(return_type);
   side_effect_call.location() = code_call.location();
   return side_effect_call;
 }
@@ -1459,8 +1459,8 @@ void python_converter::guard_boolop_operands(
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
     code_ifthenelset guarded;
-    guarded.cond() = cond;
-    guarded.then_case() = rest;
+    guarded.cond() = std::move(cond);
+    guarded.then_case() = std::move(rest);
     guarded.location() = location;
     guarded.location().property("skipped");
     return guarded;
@@ -1652,7 +1652,7 @@ exprt python_converter::build_tagged_boolop(
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
     code_ifthenelset guarded;
-    guarded.cond() = cond;
+    guarded.cond() = std::move(cond);
     guarded.then_case() = rest;
     guarded.location() = location;
     guarded.location().property("skipped");
@@ -2453,7 +2453,7 @@ void python_converter::convert_function_call_to_side_effect(exprt &expr)
   side_effect.location() = code.location();
   side_effect.type() = code.type();
   side_effect.arguments() = code.arguments();
-  expr = side_effect;
+  expr = std::move(side_effect);
 }
 
 void python_converter::convert_function_calls_to_side_effects(
@@ -2593,7 +2593,7 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
       first ? bind_chained_comparator(op1, element, reuse) : nil_exprt();
     if (bound.is_not_nil())
     {
-      *first = bound;
+      *first = std::move(bound);
       op1 = reuse;
     }
     else if (
@@ -2609,7 +2609,7 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
   {
     exprt bound = bind_chained_comparator(op2, element, reuse);
     if (bound.is_not_nil())
-      op2 = bound;
+      op2 = std::move(bound);
   }
   return {op1, op2};
 }
@@ -4823,7 +4823,7 @@ exprt python_converter::get_binary_operator_expr(
         unsigned width = static_cast<const bv_typet &>(e.type()).get_width();
         exprt bitcast("bitcast", unsignedbv_typet(width));
         bitcast.copy_to_operands(e);
-        e = bitcast;
+        e = std::move(bitcast);
       }
       e = typecast_exprt(e, ptr_type);
     };
@@ -5406,7 +5406,7 @@ exprt python_converter::bytes_operation(
     side_effect_exprt first("statement_expression", result.op0().type());
     first.copy_to_operands(calls);
     first.location() = get_location_from_decl(element);
-    result.op0() = first;
+    result.op0() = std::move(first);
   }
   return result;
 }
@@ -7077,7 +7077,7 @@ exprt python_converter::handle_tuple_operations(
     {
       exprt n("not", bool_type());
       n.copy_to_operands(result);
-      result = n;
+      result = std::move(n);
     }
     result.location() = get_location_from_decl(element);
     return result;
@@ -7176,7 +7176,7 @@ exprt python_converter::handle_list_operations(
     call.arguments() = side_effect.arguments();
     call.lhs() = symbol_expr(tmp_var_symbol);
     call.type() = list_type;
-    call.location() = location;
+    call.location() = std::move(location);
 
     current_block->copy_to_operands(call);
 
@@ -7308,7 +7308,7 @@ exprt python_converter::handle_relational_type_mismatches(
       else if (!rhs.location().is_nil())
         loc = rhs.location();
     }
-    binary_expr.location() = loc;
+    binary_expr.location() = std::move(loc);
 
     return handle_float_vs_string(binary_expr, op);
   }

@@ -827,7 +827,7 @@ static bool convert_scalar_rhs(const typet &lhs_type, exprt &rhs)
   {
     auto loc = rhs.location();
     rhs = side_effect_expr_nondett(lhs_type);
-    rhs.location() = loc;
+    rhs.location() = std::move(loc);
     return true;
   }
 
@@ -1191,7 +1191,7 @@ void python_converter::adopt_array_type(
     rhs = string_handler_.get_array_base_address(rhs);
   }
   python_expr::set_symbol_type(lhs_symbol, type);
-  lhs.type() = type;
+  lhs.type() = std::move(type);
 }
 
 bool python_converter::annotation_yields_to_rhs(
@@ -1711,7 +1711,7 @@ void python_converter::handle_assignment_type_adjustments(
             static_cast<const bv_typet &>(rhs.type()).get_width();
           exprt bitcast("bitcast", unsignedbv_typet(width));
           bitcast.copy_to_operands(rhs);
-          rhs = bitcast;
+          rhs = std::move(bitcast);
         }
         rhs = typecast_exprt(rhs, lhs.type());
       }
@@ -1731,7 +1731,7 @@ void python_converter::handle_assignment_type_adjustments(
       const typet &element_type = to_array_type(rhs.type()).subtype();
       typet pointer_type = gen_pointer_type(element_type);
       lhs_symbol->set_type(pointer_type);
-      lhs.type() = pointer_type;
+      lhs.type() = std::move(pointer_type);
       rhs = string_handler_.get_array_base_address(rhs);
     }
     else if (
@@ -5195,7 +5195,7 @@ typet python_converter::resolve_any_subscript_array_type(
   // Reuse this exact conversion as the RHS later instead of converting the
   // same Subscript node again from scratch.
   add_instructions(subscript_block);
-  cached_any_subscript_rhs_ = subscript_probe;
+  cached_any_subscript_rhs_ = std::move(subscript_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -5233,7 +5233,7 @@ typet python_converter::resolve_call_argument_array_type(
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
-  cached_any_subscript_rhs_ = call_probe;
+  cached_any_subscript_rhs_ = std::move(call_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -5370,7 +5370,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
-  cached_any_subscript_rhs_ = call_probe;
+  cached_any_subscript_rhs_ = std::move(call_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -6687,7 +6687,7 @@ void python_converter::wrap_call_result_in_optional(
 
   code_assignt store(lhs, wrap_in_optional(symbol_expr(result), lhs.type()));
   store.location() = location;
-  rhs = store;
+  rhs = std::move(store);
 }
 
 /// T of a `list[T]` or `List[T]` annotation whose T is a plain name, else nil.
@@ -6898,7 +6898,7 @@ void python_converter::handle_function_call_rhs(
 
     code_assignt code_assign(lhs, symbol_expr(tmp_var_symbol));
     code_assign.location() = location;
-    rhs = code_assign;
+    rhs = std::move(code_assign);
   }
 
   target_block.copy_to_operands(rhs);
@@ -8861,7 +8861,7 @@ static void fit_numpy_string_store(const exprt &lhs, exprt &rhs)
   const std::size_t width = fitted.operands().size() - 1;
   for (std::size_t i = 0; i < width && i < rhs.operands().size(); ++i)
     fitted.operands()[i] = rhs.operands()[i];
-  rhs = fitted;
+  rhs = std::move(fitted);
 }
 
 // NumPy truncates a float stored into an integer array, raising for NaN and
@@ -9819,7 +9819,7 @@ void python_converter::get_var_assign(
       codet code_expr("expression");
       code_expr.operands().push_back(rhs);
       code_declt decl(symbol_expr(*lhs_symbol));
-      decl.location() = location_begin;
+      decl.location() = std::move(location_begin);
 
       target_block.copy_to_operands(code_expr);
       target_block.copy_to_operands(decl);
@@ -10054,7 +10054,7 @@ void python_converter::get_var_assign(
     {
       // V.3: build the always-fail assert condition in IREP2.
       code_assertt type_assert(migrate_expr_back(gen_false_expr()));
-      type_assert.location() = location_begin;
+      type_assert.location() = std::move(location_begin);
       type_assert.location().comment(
         "Type violation: incompatible types in assignment");
       target_block.copy_to_operands(type_assert);
@@ -10114,7 +10114,7 @@ void python_converter::get_var_assign(
       decl.location() = location_begin;
       target_block.copy_to_operands(decl);
       code_assignt store(symbol_expr(*lhs_symbol), rhs);
-      store.location() = location_begin;
+      store.location() = std::move(location_begin);
       target_block.copy_to_operands(store);
       if (type_assertions_enabled() && can_emit_annotation_check)
         get_typechecker().emit_type_annotation_assertion(
@@ -10184,7 +10184,7 @@ void python_converter::get_var_assign(
 
     python_list(*this, target).record_item_type(lhs, rhs, target_block);
     code_assignt code_assign(lhs, rhs);
-    code_assign.location() = location_begin;
+    code_assign.location() = std::move(location_begin);
     target_block.copy_to_operands(code_assign);
     reject_nonconstant_numpy_view_write(target);
     if (
@@ -10212,7 +10212,7 @@ void python_converter::get_var_assign(
     lhs_symbol->set_value(migrate_expr(gen_zero(current_element_type, true)));
 
     code_declt decl(symbol_expr(*lhs_symbol));
-    decl.location() = location_begin;
+    decl.location() = std::move(location_begin);
     target_block.copy_to_operands(decl);
   }
 
@@ -10475,7 +10475,7 @@ void python_converter::get_compound_assign(
     }
 
     code_assignt code_assign(lhs, concatenated);
-    code_assign.location() = loc;
+    code_assign.location() = std::move(loc);
     target_block.copy_to_operands(code_assign);
 
     // Reset RHS flag
@@ -11111,7 +11111,7 @@ codet lower_while_with_condition_prelude(
 
   code_ifthenelset exit_if;
   exit_if.cond() = migrate_expr_back(not2tc(cond2));
-  exit_if.then_case() = exit_block;
+  exit_if.then_case() = std::move(exit_block);
   exit_if.location() = location;
 
   code_blockt loop_body = prelude;
@@ -11381,12 +11381,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     // call and a break at the top of its body (#11852).
     code_fort for_code;
     for_code.init() = call_stmts;
-    for_code.cond() = overall_cond;
-    for_code.iter() = call_stmts;
+    for_code.cond() = std::move(overall_cond);
+    for_code.iter() = std::move(call_stmts);
     for_code.body() = to_code(body_expr);
-    for_code.location() = location;
+    for_code.location() = std::move(location);
     transformed.copy_to_operands(for_code);
-    current_element_type = t;
+    current_element_type = std::move(t);
     return transformed;
   }
 
@@ -11435,9 +11435,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       side_effect_expr_function_callt side_effect;
       side_effect.function() = code.function();
       side_effect.arguments() = code.arguments();
-      side_effect.type() = return_type;
+      side_effect.type() = std::move(return_type);
       side_effect.location() = code.location();
-      value_expr = side_effect;
+      value_expr = std::move(side_effect);
     }
 
     const locationt value_location = get_location_from_decl(value_node);
@@ -11530,7 +11530,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         current_block->copy_to_operands(short_circuit_if);
       }
 
-      cond = result_expr;
+      cond = std::move(result_expr);
     }
   }
   else if (test_type == "BoolOp" && !model_mode)
@@ -11566,7 +11566,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
       // Create declaration for temporary
       code_declt temp_decl(temp_var_expr);
-      temp_decl.location() = location;
+      temp_decl.location() = std::move(location);
 
       // Set the LHS of the function call
       if (!func_call.type().is_empty())
@@ -11627,11 +11627,11 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   {
     locationt loc = get_location_from_decl(ast_node["test"]);
     cond = complex_to_bool_expr(cond);
-    cond.location() = loc;
+    cond.location() = std::move(loc);
   }
 
   // Recover type
-  current_element_type = t;
+  current_element_type = std::move(t);
   current_block = enclosing_block;
 
   // Declares the flagged variable's tagged-object symbol before either
@@ -11794,10 +11794,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       else_side_effects.copy_to_operands(else_assign);
 
       code_ifthenelset guard;
-      guard.location() = location;
-      guard.cond() = cond;
-      guard.then_case() = then_side_effects;
-      guard.else_case() = else_side_effects;
+      guard.location() = std::move(location);
+      guard.cond() = std::move(cond);
+      guard.then_case() = std::move(then_side_effects);
+      guard.else_case() = std::move(else_side_effects);
       current_block->copy_to_operands(guard);
 
       return result_expr;
@@ -12240,7 +12240,7 @@ void python_converter::get_return_statements(
     // Handle bare return statement (return with no value)
     locationt location = get_location_from_decl(ast_node);
     code_returnt return_code;
-    return_code.location() = location;
+    return_code.location() = std::move(location);
 
     if (type_handler_.is_tagged_scalar_type(current_func_return_type_))
       throw std::runtime_error(
@@ -12416,8 +12416,8 @@ void python_converter::get_return_statements(
 
     // Return the temporary variable
     code_returnt return_code;
-    return_code.return_value() = ret_expr;
-    return_code.location() = location;
+    return_code.return_value() = std::move(ret_expr);
+    return_code.location() = std::move(location);
     target_block.copy_to_operands(return_code);
   }
   else
@@ -12480,8 +12480,8 @@ void python_converter::get_return_statements(
       check_float_fits_int_return(ast_node, return_value, target_block);
 
     code_returnt return_code;
-    return_code.return_value() = return_value;
-    return_code.location() = location;
+    return_code.return_value() = std::move(return_value);
+    return_code.location() = std::move(location);
     target_block.copy_to_operands(return_code);
   }
 }

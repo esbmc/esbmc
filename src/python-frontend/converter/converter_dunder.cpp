@@ -376,7 +376,7 @@ static typet resolve_operand_type(
     if (sub.id() == "symbol")
       sub = ns.follow(sub);
     if (sub.is_struct())
-      t = sub;
+      t = std::move(sub);
   }
   return t;
 }

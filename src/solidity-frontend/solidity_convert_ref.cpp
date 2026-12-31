@@ -343,8 +343,8 @@ bool solidity_convertert::get_esbmc_builtin_ref(
     code_typet convert_type;
     typet return_type;
     return_type = bool_t;
-    convert_type.return_type() = return_type;
-    type = convert_type;
+    convert_type.return_type() = std::move(return_type);
+    type = std::move(convert_type);
 
     new_expr = exprt("symbol", type);
     new_expr.identifier(id);
@@ -352,7 +352,7 @@ bool solidity_convertert::get_esbmc_builtin_ref(
 
     locationt loc;
     get_location_from_node(decl, loc);
-    new_expr.location() = loc;
+    new_expr.location() = std::move(loc);
     if (current_functionDecl)
       new_expr.location().function(current_functionName);
   }
@@ -426,7 +426,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               expr["expression"]["typeDescriptions"], count))
             return true;
           new_expr = from_integer(name == "max" ? count - 1 : 0, dump.type());
-          new_expr.location() = l;
+          new_expr.location() = std::move(l);
           return false;
         }
         // extract integer width: e.g. UINT8 => "UINT" + "8"
@@ -449,8 +449,8 @@ bool solidity_convertert::get_sol_builtin_ref(
           uint_type()));
         call.arguments().push_back(is_signed);
 
-        new_expr = call;
-        new_expr.location() = l;
+        new_expr = std::move(call);
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "creationCode" || name == "runtimeCode")
@@ -458,7 +458,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         // nondet Bytes
         get_library_function_call_no_args(
           "_" + name, "c:@F@_" + name, uint_type(), l, new_expr);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "interfaceId")
@@ -470,7 +470,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           unsignedbv_typet(32),
           l,
           new_expr);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "name")
@@ -487,7 +487,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           cname = ts;
 
         new_expr = string_constantt(cname);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "wrap" || name == "unwrap")
@@ -497,7 +497,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         assert(UserDefinedVarMap.count(udv) > 0);
         typet t = UserDefinedVarMap[udv];
         new_expr = typecast_exprt(t); // we will set the op0 later
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "length")
@@ -552,7 +552,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               l,
               length_expr);
             length_expr.arguments().push_back(base);
-            new_expr = length_expr;
+            new_expr = std::move(length_expr);
           }
           else
           {
@@ -581,7 +581,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             SolidityGrammar::sol_type_to_str(solt));
           return true;
         }
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "push" || name == "pop")
@@ -796,7 +796,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             mem.arguments().push_back(size_of);
           }
 
-          new_expr = mem;
+          new_expr = std::move(mem);
         }
         else if (is_bytes_type(base_t))
         {
@@ -844,7 +844,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           }
           mem.arguments().push_back(pool_member);
 
-          new_expr = mem;
+          new_expr = std::move(mem);
         }
         else
         {
@@ -854,7 +854,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             SolidityGrammar::sol_type_to_str(solt));
           return true;
         }
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "concat")
@@ -914,7 +914,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             next.arguments().push_back(args[i]);
             result = next;
           }
-          new_expr = result;
+          new_expr = std::move(result);
         }
         else if (base_name == "bytes")
         {
@@ -951,12 +951,12 @@ bool solidity_convertert::get_sol_builtin_ref(
             next.arguments().push_back(pool_member);
             result = next;
           }
-          new_expr = result;
+          new_expr = std::move(result);
         }
         else
           return true;
 
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
     }
@@ -996,6 +996,6 @@ bool solidity_convertert::get_sol_builtin_ref(
   else
     return true;
 
-  new_expr.location() = l;
+  new_expr.location() = std::move(l);
   return false;
 }

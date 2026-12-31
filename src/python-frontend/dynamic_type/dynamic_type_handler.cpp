@@ -1896,7 +1896,7 @@ void dynamic_type_handler::guard_zero_division(
 
   code_ifthenelset guard;
   guard.cond() = build_and(type_ok, is_zero);
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   guard.location().property("skipped");
   converter_.add_instruction(guard);
@@ -2253,8 +2253,8 @@ exprt dynamic_type_handler::build_numeric_conversion(
   code_ifthenelset dispatch;
   dispatch.cond() = build_equal(
     type_id, type_handler_.tagged_scalar_type_id(pointer_typet(char_type())));
-  dispatch.then_case() = from_str;
-  dispatch.else_case() = from_number;
+  dispatch.then_case() = std::move(from_str);
+  dispatch.else_case() = std::move(from_number);
   dispatch.location() = location;
   block.copy_to_operands(dispatch);
 

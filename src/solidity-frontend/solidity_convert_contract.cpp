@@ -37,7 +37,7 @@ bool solidity_convertert::get_unbound_funccall(
   func_call.location() = f_sym.location;
   func_call.function() = symbol_expr(f_sym);
 
-  call = func_call;
+  call = std::move(func_call);
   return false;
 }
 
@@ -392,7 +392,7 @@ void solidity_convertert::get_inherit_static_contract_instance(
 
   call.arguments().push_back(true_exprt());
 
-  call.function() = new_expr;
+  call.function() = std::move(new_expr);
   call.set("constructor", 1);
   call.type() = symbol_typet(prefix + c_name);
   call.location().file(absolute_path);
@@ -630,8 +630,8 @@ bool solidity_convertert::multi_transaction_verification(
 
   // while-loop statement:
   code_whilet code_while;
-  code_while.cond() = cond_expr;
-  code_while.body() = while_body;
+  code_while.cond() = std::move(cond_expr);
+  code_while.body() = std::move(while_body);
   func_body.move_to_operands(code_while);
 
   // construct _ESBMC_Main_Base
@@ -641,7 +641,7 @@ bool solidity_convertert::multi_transaction_verification(
   const std::string main_id = "sol:@C@" + c_name + "@F@" + main_name + "#";
   typet e_type = empty_typet();
   e_type.set("cpp_type", "void");
-  main_type.return_type() = e_type;
+  main_type.return_type() = std::move(e_type);
   const symbolt &_contract = *context.find_symbol(prefix + c_name);
   new_symbol.location = _contract.location;
   std::string debug_modulename = get_modulename_from_path(absolute_path);
@@ -723,7 +723,7 @@ bool solidity_convertert::register_harness_main(
   code_typet main_type;
   typet e_type = empty_typet();
   e_type.set("cpp_type", "void");
-  main_type.return_type() = e_type;
+  main_type.return_type() = std::move(e_type);
 
   new_symbol.location = contract.location;
   std::string debug_modulename =
@@ -808,7 +808,7 @@ bool solidity_convertert::multi_contract_verification_bound(
 
   code_switcht code_switch;
   code_switch.value() = nondet_uint_expr;
-  code_switch.body() = switch_body;
+  code_switch.body() = std::move(switch_body);
   func_body.move_to_operands(code_switch);
 
   std::string sol_id;

@@ -1803,7 +1803,7 @@ exprt string_handler::handle_string_startswith(
     exprt prefix_strlen_call =
       build_call_expr(*strlen_symbol, size_type(), {prefix_addr});
     prefix_strlen_call.location() = location;
-    actual_len = prefix_strlen_call;
+    actual_len = std::move(prefix_strlen_call);
   }
 
   // Find strncmp symbol
@@ -1853,12 +1853,12 @@ exprt string_handler::handle_string_endswith(
   exprt suffix_addr;
 
   if (str_expr.type().is_pointer())
-    str_addr = str_expr;
+    str_addr = std::move(str_expr);
   else
     str_addr = get_array_base_address(str_expr);
 
   if (suffix_expr.type().is_pointer())
-    suffix_addr = suffix_expr;
+    suffix_addr = std::move(suffix_expr);
   else
     suffix_addr = get_array_base_address(suffix_expr);
 
@@ -2789,8 +2789,8 @@ exprt string_handler::build_string_index_result(
   raise_code.location() = location;
 
   code_ifthenelset if_stmt;
-  if_stmt.cond() = not_found;
-  if_stmt.then_case() = raise_code;
+  if_stmt.cond() = std::move(not_found);
+  if_stmt.then_case() = std::move(raise_code);
   if_stmt.location() = location;
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);

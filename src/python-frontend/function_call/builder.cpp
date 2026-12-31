@@ -426,7 +426,7 @@ exprt function_call_builder::build_old_snapshot() const
 
   exprt snapshot("dereference", target.type());
   snapshot.copy_to_operands(typed);
-  snapshot.location() = location;
+  snapshot.location() = std::move(location);
   return snapshot;
 }
 
@@ -2305,7 +2305,7 @@ exprt function_call_builder::build_c_intrinsic_call(
     call.arguments().push_back(
       build_typecast(converter_.get_expr(call_["args"][0]), int_type()));
   call.type() = empty_typet();
-  call.location() = location;
+  call.location() = std::move(location);
   return call;
 }
 
@@ -2425,7 +2425,7 @@ exprt function_call_builder::build() const
     code_typet list_get_size_type;
     list_get_size_type.return_type() = size_type();
     code_typet::argumentt arg_type;
-    arg_type.type() = keys_type;
+    arg_type.type() = std::move(keys_type);
     list_get_size_type.arguments().push_back(arg_type);
 
     symbol_exprt list_get_size_func(
@@ -2507,7 +2507,7 @@ exprt function_call_builder::build() const
     // Create code_assert statement with cover property
     code_assertt cover_code(negated_condition);
     locationt loc = converter_.get_location_from_decl(call_);
-    cover_code.location() = loc;
+    cover_code.location() = std::move(loc);
 
     return cover_code;
   }
@@ -2545,7 +2545,7 @@ exprt function_call_builder::build() const
       code_function_callt atomic_call;
       atomic_call.function() = symbol_exprt("c:@F@" + func_name, atomic_type);
       atomic_call.type() = empty_typet();
-      atomic_call.location() = location;
+      atomic_call.location() = std::move(location);
       return atomic_call;
     }
   }
@@ -2591,7 +2591,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = fn_type.return_type();
-      call.location() = location;
+      call.location() = std::move(location);
       call.arguments().push_back(arg);
       return call;
     }
@@ -2635,7 +2635,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = empty_typet();
-      call.location() = location;
+      call.location() = std::move(location);
 
       if (takes_uint_arg)
       {

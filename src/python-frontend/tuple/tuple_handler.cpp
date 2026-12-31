@@ -470,7 +470,7 @@ void tuple_handler::raise_index_error(
     "IndexError", "tuple index out of range"));
   code_ifthenelset guard;
   guard.cond() = cond;
-  guard.then_case() = raise;
+  guard.then_case() = std::move(raise);
   if (element.contains("lineno"))
     guard.location() = converter_.get_location_from_decl(element);
   converter_.add_instruction(guard);
@@ -754,7 +754,7 @@ exprt tuple_handler::handle_tuple_subscript(
   if (element.contains("lineno"))
   {
     locationt loc = converter_.get_location_from_decl(element);
-    result.location() = loc;
+    result.location() = std::move(loc);
   }
 
   return result;
@@ -817,7 +817,7 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     else
     {
       code_assignt temp_assign(temp_var, rhs);
-      temp_assign.location() = loc;
+      temp_assign.location() = std::move(loc);
       target_block.copy_to_operands(temp_assign);
     }
 
@@ -1049,7 +1049,7 @@ symbolt &tuple_handler::unpack_target_symbol(
   if (!converter_.get_current_func_name().empty())
   {
     code_declt decl(build_symbol(added));
-    decl.location() = loc;
+    decl.location() = std::move(loc);
     target_block.copy_to_operands(decl);
   }
   return added;

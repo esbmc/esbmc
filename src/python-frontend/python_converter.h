@@ -471,7 +471,7 @@ public:
     is_converting_rhs = outer_is_converting_rhs;
     is_converting_lhs = outer_is_converting_lhs;
     lhs_store_target_ = outer_store_target;
-    current_element_type = outer_element_type;
+    current_element_type = std::move(outer_element_type);
     return true;
   }
 

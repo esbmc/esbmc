@@ -2106,7 +2106,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   }
 
   goto_programt::targett end_func = wrapper.add_instruction(END_FUNCTION);
-  end_func->location = location;
+  end_func->location = std::move(location);
   return wrapper;
 }
 

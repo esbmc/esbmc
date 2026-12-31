@@ -760,7 +760,7 @@ bool solidity_convertert::get_var_decl(
       ast_node.value("storageLocation", "") == "memory" &&
       has_static_array_member(t))
     {
-      zero.type() = t;
+      zero.type() = std::move(t);
       zero = make_struct_with_own_arrays(zero, false, location_begin);
     }
     decl.operands().push_back(zero);
@@ -776,8 +776,8 @@ bool solidity_convertert::get_var_decl(
     !is_dynarray_state)
     move_to_initializer(decl);
 
-  decl.location() = location_begin;
-  new_expr = decl;
+  decl.location() = std::move(location_begin);
+  new_expr = std::move(decl);
 
   log_debug(
     "solidity", "@@@ Finish parsing symbol {}", added_symbol.name.as_string());
@@ -957,7 +957,7 @@ bool solidity_convertert::get_struct_class(const nlohmann::json &struct_def)
     }
   }
 
-  t.location() = location_begin;
+  t.location() = std::move(location_begin);
   added_symbol.set_type(t);
 
   return false;
@@ -1054,7 +1054,7 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
   current_functionName = old_current_functionName;
   current_functionDecl = old_current_functionDecl;
   current_forStmt = old_current_forStmt;
-  initializers = old_initializers;
+  initializers = std::move(old_initializers);
 
   return false;
 }

@@ -714,7 +714,7 @@ exprt function_call_expr::bind_isinstance_call(exprt &obj_expr) const
   if (binding.is_nil())
     throw std::runtime_error(
       "isinstance() on a call result is not supported here");
-  obj_expr = result;
+  obj_expr = std::move(result);
   return binding;
 }
 
@@ -2265,7 +2265,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // Convert the constant into an expression with the appropriate type
     typet t = type_handler_.get_typet(arg["type"], 0);
     exprt expr = converter_.get_expr(arg);
-    expr.type() = t;
+    expr.type() = std::move(t);
     return expr;
   }
 
@@ -2428,7 +2428,7 @@ exprt function_call_expr::handle_round(nlohmann::json &arg) const
       arg["type"] = "float";
       typet t = type_handler_.get_typet("float", 0);
       exprt expr = converter_.get_expr(arg);
-      expr.type() = t;
+      expr.type() = std::move(t);
       return expr;
     }
   }
@@ -3714,7 +3714,7 @@ exprt function_call_expr::handle_math_comb() const
   // Build the function call
   locationt location = converter_.get_location_from_decl(call_);
   code_function_callt call;
-  call.location() = location;
+  call.location() = std::move(location);
   call.function() = build_symbol(*comb_func);
   call.type() = int_type();
   call.arguments().push_back(n_expr);

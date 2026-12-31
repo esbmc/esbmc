@@ -38,7 +38,7 @@ symbolt &python_list::create_list()
   list_create_func_call.function() = build_symbol(*create_func_sym);
   list_create_func_call.lhs() = build_symbol(list_symbol);
   list_create_func_call.type() = list_type;
-  list_create_func_call.location() = location;
+  list_create_func_call.location() = std::move(location);
   converter_.add_instruction(list_create_func_call);
 
   return list_symbol;
@@ -85,7 +85,7 @@ exprt python_list::build_symbolic_fill_list(
     throw_code.operands().push_back(raise);
     code_ifthenelset guard;
     guard.cond() = build_less_than(size, gen_zero(size.type()));
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -147,7 +147,7 @@ exprt python_list::build_symbolic_fill_list(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_cond, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   elem_types().record(result_id, "", elem_type);
@@ -495,7 +495,7 @@ static void raise_on_zero_step(
   throw_code.operands().push_back(raise);
   code_ifthenelset guard;
   guard.cond() = build_equal(step, gen_zero(step.type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter.get_location_from_decl(element);
   converter.add_instruction(guard);
 }

@@ -1341,7 +1341,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(w.location, inherited));
       convert(to_code(op), dest);
@@ -1428,7 +1428,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, here);
       convert(to_code(op), dest);
@@ -1562,7 +1562,7 @@ bool goto_convert_functionst::convert_native_rec(
       // below does; the surrounding statements stay native either way.
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);
@@ -1585,7 +1585,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);
@@ -1668,7 +1668,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, here);
       convert(to_code(op), dest);

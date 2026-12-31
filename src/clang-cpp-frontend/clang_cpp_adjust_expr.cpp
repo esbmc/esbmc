@@ -60,8 +60,8 @@ void clang_cpp_adjust::gen_implicit_union_copy_move_constructor(symbolt &symbol)
     this_argument.type());
   exprt rhs = symbol_exprt(
     this_copy_ref_argument.cmt_identifier(), this_copy_ref_argument.type());
-  copy_ctor_assign.lhs() = lhs;
-  copy_ctor_assign.rhs() = rhs;
+  copy_ctor_assign.lhs() = std::move(lhs);
+  copy_ctor_assign.rhs() = std::move(rhs);
   copy_ctor_assign.location() = ctor_body.location();
   adjust_assign(copy_ctor_assign);
   ctor_body.operands().push_back(copy_ctor_assign);

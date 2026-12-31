@@ -3549,7 +3549,7 @@ void execution_statet::calculate_mpor_constraints()
 
   mpor_says_no = !can_run;
 
-  dependency_chain = new_dep_chain;
+  dependency_chain = std::move(new_dep_chain);
 }
 
 bool execution_statet::has_cswitch_point_occured() const

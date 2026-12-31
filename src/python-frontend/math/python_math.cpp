@@ -968,7 +968,7 @@ void python_math::handle_float_division(
   promote_to_float(rhs);
 
   // Set the result type and operator ID to reflect float division
-  bin_expr.type() = float_type;
+  bin_expr.type() = std::move(float_type);
   bin_expr.id("ieee_div");
 }
 

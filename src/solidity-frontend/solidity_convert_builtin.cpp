@@ -154,7 +154,7 @@ bool solidity_convertert::add_auxiliary_members(
     exprt call;
     if (assign_nondet_contract_name(contract_name, call))
       return true;
-    bind_expr = call;
+    bind_expr = std::move(call);
   }
 
   t = string_t;
@@ -379,7 +379,7 @@ void solidity_convertert::get_aux_property_function(
     _call.arguments().push_back(cur_this_expr);
     _call.arguments().push_back(base);
     _call.arguments().push_back(unknown);
-    new_expr = _call;
+    new_expr = std::move(_call);
     return;
   }
 
@@ -501,7 +501,7 @@ void solidity_convertert::get_aux_property_function(
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
   _call.arguments().push_back(unknown);
-  new_expr = _call;
+  new_expr = std::move(_call);
 }
 
 // get member access of built-in property.
@@ -549,5 +549,5 @@ void solidity_convertert::get_builtin_property_expr(
   }
 
   mem.location() = loc;
-  new_expr = mem;
+  new_expr = std::move(mem);
 }

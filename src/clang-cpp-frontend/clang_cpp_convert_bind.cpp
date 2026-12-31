@@ -126,7 +126,7 @@ bool clang_cpp_convertert::get_vft_binding_expr_base(
   if (member.isArrow())
     new_expr = dereference_exprt(base, base.type());
   else
-    new_expr = base;
+    new_expr = std::move(base);
 
   return false;
 }
@@ -223,7 +223,7 @@ void clang_cpp_convertert::set_forwarding_body(
   else
   {
     code_returnt ret;
-    ret.return_value() = call;
+    ret.return_value() = std::move(call);
     ret.location() = location;
     body.copy_to_operands(ret);
   }

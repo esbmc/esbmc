@@ -221,7 +221,7 @@ void clang_cpp_maint::static_lifetime_destroy(codet &dest)
 
     code_ifthenelset if_constructed;
     if_constructed.cond() = symbol_expr(*guard);
-    if_constructed.then_case() = destructors;
+    if_constructed.then_case() = std::move(destructors);
     local_statics.push_back(if_constructed);
   });
 

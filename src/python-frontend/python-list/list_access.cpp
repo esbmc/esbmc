@@ -206,7 +206,7 @@ exprt python_list::build_list_at_call(
       obj_type,
       {list.type().is_pointer() ? list : build_address_of(list),
        index_as_size});
-    list_at_call.location() = location;
+    list_at_call.location() = std::move(location);
     return list_at_call;
   }
 
@@ -258,7 +258,7 @@ exprt python_list::build_list_at_call(
 
     code_ifthenelset guard;
     guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -270,7 +270,7 @@ exprt python_list::build_list_at_call(
     obj_type,
     {list.type().is_pointer() ? list : build_address_of(list),
      converted_index});
-  list_at_call.location() = location;
+  list_at_call.location() = std::move(location);
 
   return list_at_call;
 }
@@ -836,7 +836,7 @@ exprt python_list::index_bool_mask_rows(
 
     code_ifthenelset guard;
     guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -1331,7 +1331,7 @@ exprt python_list::resolve_fixed_axis_index(
 
     code_ifthenelset guard;
     guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -2090,7 +2090,7 @@ python_list::symbolic_slice_params python_list::emit_symbolic_slice_params(
   throw_code.location() = loc;
   code_ifthenelset zero_guard;
   zero_guard.cond() = migrate_expr_back(equality2tc(step, lit(0)));
-  zero_guard.then_case() = throw_code;
+  zero_guard.then_case() = std::move(throw_code);
   zero_guard.location() = loc;
   zero_guard.location().property("skipped");
   converter_.add_instruction(zero_guard);
@@ -3113,7 +3113,7 @@ exprt python_list::snapshot_scalar_value(const nlohmann::json &value_node)
   decl.location() = location;
   converter_.add_instruction(decl);
   code_assignt init(build_symbol(tmp), raw_value);
-  init.location() = location;
+  init.location() = std::move(location);
   converter_.add_instruction(init);
   return build_symbol(tmp);
 }
@@ -3460,8 +3460,8 @@ exprt python_list::normalize_and_scale_index(
   normalize.location() = loc;
 
   code_ifthenelset normalize_guard;
-  normalize_guard.cond() = idx_lt_zero;
-  normalize_guard.then_case() = normalize;
+  normalize_guard.cond() = std::move(idx_lt_zero);
+  normalize_guard.then_case() = std::move(normalize);
   normalize_guard.location() = loc;
   normalize_guard.location().property("skipped");
   converter_.add_instruction(normalize_guard);
@@ -3481,7 +3481,7 @@ exprt python_list::normalize_and_scale_index(
 
   code_ifthenelset oob_guard;
   oob_guard.cond() = migrate_expr_back(or2tc(still_negative, past_end));
-  oob_guard.then_case() = throw_code;
+  oob_guard.then_case() = std::move(throw_code);
   oob_guard.location() = loc;
   oob_guard.location().property("skipped");
   converter_.add_instruction(oob_guard);
@@ -3793,7 +3793,7 @@ exprt python_list::handle_range_slice(
         slice_func_ref,
         pointer_typet(char_type()),
         {*str, start_expr, end_expr, step_expr});
-      slice_call.location() = location;
+      slice_call.location() = std::move(location);
 
       return slice_call;
     }
@@ -4040,7 +4040,7 @@ exprt python_list::handle_range_slice(
     {
       exprt null_pos = build_index(build_symbol(result), slice_len, elem_type);
       code_assignt add_null(null_pos, gen_zero(elem_type));
-      add_null.location() = location;
+      add_null.location() = std::move(location);
       converter_.add_instruction(add_null);
     }
 
@@ -5994,7 +5994,7 @@ exprt python_list::handle_index_access(
     normalize.location() = loc;
     code_ifthenelset norm_guard;
     norm_guard.cond() = is_negative;
-    norm_guard.then_case() = normalize;
+    norm_guard.then_case() = std::move(normalize);
     norm_guard.location() = loc;
     norm_guard.location().property("skipped");
     converter_.add_instruction(norm_guard);
@@ -6006,7 +6006,7 @@ exprt python_list::handle_index_access(
 
     code_ifthenelset guard;
     guard.cond() = build_or(is_negative, build_greater_equal(idx, str_len));
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     if (!list_value_.value("esbmc_in_bounds", false))
       converter_.add_instruction(guard);
 
@@ -6081,8 +6081,8 @@ exprt python_list::handle_index_access(
     normalize.location() = loc;
 
     code_ifthenelset norm_guard;
-    norm_guard.cond() = idx_lt_zero;
-    norm_guard.then_case() = normalize;
+    norm_guard.cond() = std::move(idx_lt_zero);
+    norm_guard.then_case() = std::move(normalize);
     norm_guard.location() = loc;
     norm_guard.location().property("skipped");
     norm_guard.location().property("skipped");
@@ -6103,7 +6103,7 @@ exprt python_list::handle_index_access(
 
     code_ifthenelset oob_guard;
     oob_guard.cond() = migrate_expr_back(or2tc(still_neg, idx_ge_len));
-    oob_guard.then_case() = throw_code;
+    oob_guard.then_case() = std::move(throw_code);
     oob_guard.location() = loc;
     oob_guard.location().property("skipped");
     // A lowered for-loop over a str reads below its code-point length, which
@@ -6126,7 +6126,7 @@ exprt python_list::handle_index_access(
       get_str_slice_sym(),
       gen_pointer_type(char_type()),
       {array, build_symbol(idx_sym), end_expr, from_integer(1, ll_type)});
-    slice_call.location() = loc;
+    slice_call.location() = std::move(loc);
     return slice_call;
   }
 
@@ -6206,7 +6206,7 @@ exprt python_list::guard_bytes_param_index(
   oob_guard.cond() = build_or(
     build_less_than(idx, from_integer(0, ll_type)),
     build_greater_equal(idx, len));
-  oob_guard.then_case() = throw_code;
+  oob_guard.then_case() = std::move(throw_code);
   oob_guard.location() = loc;
   oob_guard.location().property("skipped");
   converter_.add_instruction(oob_guard);

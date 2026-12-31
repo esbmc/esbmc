@@ -4943,8 +4943,8 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   BigInt vlo, vhi;
   if (!is_symbol2t(key) && operator_bound(key, max, vlo, vhi))
   {
-    lo = vlo;
-    hi = vhi;
+    lo = std::move(vlo);
+    hi = std::move(vhi);
     have_lo = have_hi = true;
   }
   narrow_by_assumptions(key, relationst::both, lo, hi, have_lo, have_hi);
@@ -5050,7 +5050,7 @@ static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
   const bool left = non_negative_bound(band.side_1, lo, hi);
   const bool right = non_negative_bound(band.side_2, lo, other);
   if (right && (!left || other < hi))
-    hi = other;
+    hi = std::move(other);
   lo = 0;
   return left || right;
 }
@@ -5533,7 +5533,7 @@ static expr2tc linearise_enclosing_indices(const index2t &idx, BigInt &offset)
   for (auto row = row_types.rbegin(); row != row_types.rend(); ++row)
     rebuilt = index2tc(*row, rebuilt, zero);
 
-  offset = linear;
+  offset = std::move(linear);
   return rebuilt;
 }
 

@@ -132,7 +132,7 @@ void goto2ct::sort_compound_types(namespacet &ns, std::list<typet> &types)
   for (auto it = types.begin(); it != types.end(); it++)
     sort_compound_types_rec(ns, sorted_types, observed_types, *it);
 
-  types = sorted_types;
+  types = std::move(sorted_types);
 }
 
 // This method simply goes through all symbols in the program and places

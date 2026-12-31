@@ -420,7 +420,7 @@ bool solidity_convertert::get_type_description(
       {
         new_type = array_typet();
         new_type.size(exprt("infinity"));
-        new_type.subtype() = sub_type;
+        new_type.subtype() = std::move(sub_type);
         set_sol_mapping_array(new_type, true);
         set_sol_type(new_type, SolidityGrammar::SolType::DYNARRAY);
       }
@@ -633,12 +633,12 @@ bool solidity_convertert::get_func_decl_ref_type(
     if (get_type_description(rtn_type, return_type))
       return true;
 
-    type.return_type() = return_type;
+    type.return_type() = std::move(return_type);
 
     if (!type.arguments().size())
       type.make_ellipsis();
 
-    new_type = type;
+    new_type = std::move(type);
     break;
   }
   case SolidityGrammar::FunctionDeclRefT::FunctionProto:
@@ -687,7 +687,7 @@ bool solidity_convertert::get_func_decl_ref_type(
     current_functionName = old_functionName;
     current_functionDecl = old_functionDecl;
 
-    new_type = type;
+    new_type = std::move(type);
     break;
   }
   default:
@@ -1391,10 +1391,10 @@ void solidity_convertert::convert_type_expr(
         abort();
       }
 
-      src_expr = call;
+      src_expr = std::move(call);
       c_implicit_typecast(src_expr, dest_type, ns);
       // equal widths leave the type alone, without its Solidity attributes
-      src_expr.type() = dest_type;
+      src_expr.type() = std::move(dest_type);
       return;
     }
     // string(bytes)
@@ -1416,7 +1416,7 @@ void solidity_convertert::convert_type_expr(
           fn_call);
         fn_call.arguments().push_back(src_expr);
 
-        call = fn_call;
+        call = std::move(fn_call);
       }
       else if (is_bytes_type(src_type))
       {
@@ -1432,7 +1432,7 @@ void solidity_convertert::convert_type_expr(
         const exprt pool_member = get_dynamic_pool();
         fn_call.arguments().push_back(pool_member);
 
-        call = fn_call;
+        call = std::move(fn_call);
       }
       else
       {
@@ -1440,7 +1440,7 @@ void solidity_convertert::convert_type_expr(
         abort();
       }
 
-      src_expr = call;
+      src_expr = std::move(call);
       return;
     }
     else if (
@@ -1605,7 +1605,7 @@ void solidity_convertert::convert_type_expr(
 
           // reset size
           assert(src_expr.type().is_array());
-          to_array_type(src_expr.type()).size() = dest_array_size;
+          to_array_type(src_expr.type()).size() = std::move(dest_array_size);
 
           // update "#sol_array_size"
           assert(!dest_size.empty());
@@ -1621,7 +1621,7 @@ void solidity_convertert::convert_type_expr(
       // return: src_expr = symbol_expr(tmp1)
       exprt new_expr;
       get_aux_array(src_expr, dest_type.subtype(), new_expr);
-      src_expr = new_expr;
+      src_expr = std::move(new_expr);
     }
     else
       c_implicit_typecast(src_expr, dest_type, ns);

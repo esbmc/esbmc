@@ -331,7 +331,7 @@ void clang_c_adjust::adjust_derived_to_base(
   gen_typecast(ns, adjusted, char_ptr);
   // plus_exprt leaves the node's type nil, so set it before casting back.
   adjusted = plus_exprt(adjusted, from_integer(offset, index_type()));
-  adjusted.type() = char_ptr;
+  adjusted.type() = std::move(char_ptr);
   gen_typecast(ns, adjusted, base_ptr);
 
   if (guard)
@@ -346,14 +346,14 @@ void clang_c_adjust::adjust_derived_to_base(
   if (ptr_mode)
   {
     adjusted.location() = expr.location();
-    expr = adjusted;
+    expr = std::move(adjusted);
     return;
   }
 
   // dereference_exprt takes the pointer type and uses its subtype.
   dereference_exprt deref(adjusted, base_ptr);
   deref.location() = expr.location();
-  expr = deref;
+  expr = std::move(deref);
 }
 
 void clang_c_adjust::adjust_base_to_derived(exprt &expr)
@@ -395,7 +395,7 @@ void clang_c_adjust::adjust_base_to_derived(exprt &expr)
   gen_typecast(ns, adjusted, char_ptr);
   // minus_exprt leaves the node's type nil, so set it before casting back.
   adjusted = minus_exprt(adjusted, from_integer(offset, index_type()));
-  adjusted.type() = char_ptr;
+  adjusted.type() = std::move(char_ptr);
   gen_typecast(ns, adjusted, expr.type());
 
   // [expr.static.cast]/11: a null pointer operand yields a null pointer, so
@@ -404,7 +404,7 @@ void clang_c_adjust::adjust_base_to_derived(exprt &expr)
   exprt guarded = if_exprt(
     equality_exprt(src, gen_zero(src.type())), gen_zero(expr.type()), adjusted);
   guarded.location() = expr.location();
-  expr = guarded;
+  expr = std::move(guarded);
 }
 
 void clang_c_adjust::adjust_symbol(exprt &expr)
@@ -428,14 +428,14 @@ void clang_c_adjust::adjust_symbol(exprt &expr)
     expr = symbol.get_value();
 
     // put it back
-    expr.location() = location;
+    expr.location() = std::move(location);
   }
   else
   {
     expr = symbol_expr(symbol);
 
     // put it back
-    expr.location() = location;
+    expr.location() = std::move(location);
 
     if (expr.type().is_code()) // function designator
     {
@@ -895,7 +895,7 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
       struct_exprt promoted(complex_t);
       promoted.operands().push_back(op0);
       promoted.operands().push_back(gen_zero(elem_t));
-      op0 = promoted;
+      op0 = std::move(promoted);
     }
     parts = lower_complex_complex(op, op0, op1, elem_t);
   }
@@ -1532,7 +1532,7 @@ void clang_c_adjust::adjust_side_effect_function_call(
         f_op = symbol_expr(symbol);
 
         // Restore location
-        f_op.location() = location;
+        f_op.location() = std::move(location);
 
         align_se_function_call_return_type(f_op, expr);
       }
@@ -2048,7 +2048,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       assert(
         t.is_floatbv() || t.is_vector() || t.is_signedbv() ||
         t.is_unsignedbv());
-      expr.type() = t;
+      expr.type() = std::move(t);
     }
     else if (identifier == "__builtin_is_constant_evaluated")
     {

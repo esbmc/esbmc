@@ -61,7 +61,7 @@ void python_lambda::handle_lambda_assignment(
   // Create function pointer type
   typet func_ptr_type = gen_pointer_type(lambda_func_symbol->get_type());
   python_expr::set_function_type(*lhs_symbol, func_ptr_type);
-  lhs.type() = func_ptr_type;
+  lhs.type() = std::move(func_ptr_type);
 
   // Convert lambda symbol to address
   rhs = build_address_of(rhs);
@@ -1240,7 +1240,7 @@ exprt python_lambda::process_lambda_body(
 
   // Create return statement
   code_returnt return_stmt;
-  return_stmt.return_value() = body_expr;
+  return_stmt.return_value() = std::move(body_expr);
   return_stmt.location() = location;
 
   lambda_block.copy_to_operands(return_stmt);
@@ -1401,7 +1401,7 @@ exprt python_lambda::get_lambda_expr(
       }
       for (const auto &op : lambda_body.operands())
         closure_body.copy_to_operands(op);
-      lambda_body = closure_body;
+      lambda_body = std::move(closure_body);
     }
 
     added_symbol->set_value(migrate_expr(lambda_body));

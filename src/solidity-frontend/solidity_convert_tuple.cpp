@@ -100,7 +100,7 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
     ++counter;
   }
 
-  t.location() = location_begin;
+  t.location() = std::move(location_begin);
   added_symbol.set_type(t);
 
   return false;
@@ -352,9 +352,9 @@ void solidity_convertert::get_llc_ret_tuple(symbolt &s)
   if (inits.op0().type() != nondet_bool_expr.type())
   {
     typecast_exprt cast(nondet_bool_expr, inits.op0().type());
-    bool_val = cast;
+    bool_val = std::move(cast);
   }
-  inits.op0() = bool_val;
+  inits.op0() = std::move(bool_val);
   inits.op1() = nondet_uint_expr;
   added_sym.set_value(inits);
   s = added_sym;
@@ -377,7 +377,7 @@ void solidity_convertert::get_string_assignment(
     // pass a dump json as we will not reach bytes part anyway
     convert_type_expr(ns, new_rhs, lhs, empty_json);
     _assign.copy_to_operands(lhs, new_rhs);
-    new_expr = _assign;
+    new_expr = std::move(_assign);
   }
   else
   {
@@ -392,7 +392,7 @@ void solidity_convertert::get_string_assignment(
     get_str_assign_function_call(lhs.location(), call);
     call.arguments().push_back(address_of_exprt(lhs));
     call.arguments().push_back(rhs);
-    new_expr = call;
+    new_expr = std::move(call);
   }
 }
 

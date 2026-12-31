@@ -1293,7 +1293,7 @@ json numpy_nditer::element(
         ++rank;
       }
     mapped.resize(rank);
-    index = mapped;
+    index = std::move(mapped);
   }
   if (index.empty())
     return o.array;

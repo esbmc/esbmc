@@ -304,7 +304,7 @@ list_elem_info python_list::get_list_element_info(
       exprt is_nul = equality_exprt(ch, gen_zero(char_type()));
       sz = if_exprt(is_nul, from_integer(i + 1, size_type()), sz);
     }
-    elem_size = sz;
+    elem_size = std::move(sz);
   }
   else
   {
@@ -384,7 +384,7 @@ list_elem_info python_list::get_list_element_info(
     bool_info.elem_symbol = &bool_as_long;
     bool_info.elem_size =
       from_integer(BigInt(config.ansi_c.long_int_width / 8), size_type());
-    bool_info.location = location;
+    bool_info.location = std::move(location);
     return bool_info;
   }
 
@@ -392,8 +392,8 @@ list_elem_info python_list::get_list_element_info(
   list_elem_info elem_info;
   elem_info.elem_type_sym = &elem_type_sym;
   elem_info.elem_symbol = &elem_symbol;
-  elem_info.elem_size = elem_size;
-  elem_info.location = location;
+  elem_info.elem_size = std::move(elem_size);
+  elem_info.location = std::move(location);
   return elem_info;
 }
 
@@ -1080,7 +1080,7 @@ exprt python_list::build_repeat_list_call(
   converter_.current_block = outer;
   code_ifthenelset guard;
   guard.cond() = not_exprt(build_symbol(is_tuple));
-  guard.then_case() = in_place;
+  guard.then_case() = std::move(in_place);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return if_exprt(build_symbol(is_tuple), repeated, lhs);
@@ -1924,7 +1924,7 @@ exprt python_list::build_extend_list_call(
   extend_func_call.arguments().push_back(actual_list);
   extend_func_call.arguments().push_back(extend_target.last_arg);
   extend_func_call.type() = empty_typet();
-  extend_func_call.location() = location;
+  extend_func_call.location() = std::move(location);
 
   return extend_func_call;
 }
@@ -2360,7 +2360,7 @@ exprt python_list::build_remove_list_call(
     code_ifthenelset guard;
     guard.cond() = is_absent(index);
     guard.then_case() = throw_code;
-    guard.else_case() = remove_call;
+    guard.else_case() = std::move(remove_call);
     guard.location() = loc;
     guard.location().property("skipped");
     return guard;
@@ -2428,7 +2428,7 @@ exprt python_list::build_remove_list_call(
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.
   guard.cond() = migrate_expr_back(not2tc(symbol_expr2tc(remove_ret)));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = elem_info.location;
   guard.location().property("skipped");
   return guard;

@@ -567,7 +567,7 @@ exprt bounded_math::power_literal_exponent(
     root.copy_to_operands(a);
     root.add("rounding_mode") =
       symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-    product = root;
+    product = std::move(root);
     steps = 1;
   }
   else if (
@@ -1080,7 +1080,7 @@ void bounded_math::raise_if(
   raise_code.location() = location;
   code_ifthenelset guard;
   guard.cond() = condition;
-  guard.then_case() = raise_code;
+  guard.then_case() = std::move(raise_code);
   guard.location() = location;
   guard.location().property("skipped");
   converter_.add_instruction(guard);

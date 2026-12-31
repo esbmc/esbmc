@@ -423,7 +423,7 @@ void clang_cpp_convertert::add_thunk_method(
     typet base_return;
     if (get_type(md.getReturnType(), base_return))
       abort();
-    to_code_type(t).return_type() = base_return;
+    to_code_type(t).return_type() = std::move(base_return);
     // A code type carries its arguments' base names across the seam, which
     // add_thunk_method_arguments reads back (frontends-to-irep2.md §44).
     thunk_func_symb.set_type(migrate_type(t));
@@ -648,7 +648,7 @@ void clang_cpp_convertert::add_thunk_method_body_return(
     block.copy_to_operands(code_declt(result), code_assignt(result, expr_call));
     exprt as_base = result;
     as_base.set("#derived_to_base", thunk_ret.subtype().identifier());
-    code_return.return_value() = as_base;
+    code_return.return_value() = std::move(as_base);
   }
   block.copy_to_operands(code_return);
 
@@ -1193,11 +1193,11 @@ bool clang_cpp_convertert::build_dynamic_cast(
     symbol_exprt throw_func("c:@F@__ESBMC_throw_bad_cast", throw_func_type);
 
     code_function_callt throw_call;
-    throw_call.function() = throw_func;
+    throw_call.function() = std::move(throw_func);
 
     code_ifthenelset if_throw;
     if_throw.cond() = not_exprt(match);
-    if_throw.then_case() = throw_call;
+    if_throw.then_case() = std::move(throw_call);
 
     code_blockt block;
     block.copy_to_operands(if_throw);
@@ -1205,7 +1205,7 @@ bool clang_cpp_convertert::build_dynamic_cast(
 
     side_effect_exprt stmt_expr("statement_expression", ref_type);
     stmt_expr.copy_to_operands(block);
-    new_expr = stmt_expr;
+    new_expr = std::move(stmt_expr);
     return false;
   }
 

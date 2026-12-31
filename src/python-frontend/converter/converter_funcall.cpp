@@ -183,7 +183,7 @@ exprt python_converter::resolve_function_call(
   {
     exprt nested_resolved = get_resolved_value(arg);
     if (!nested_resolved.is_nil())
-      arg = nested_resolved;
+      arg = std::move(nested_resolved);
   }
 
   // If the argument is a symbol, try to resolve it to its constant value
@@ -457,7 +457,7 @@ exprt python_converter::get_len_on_computed_instance(
     raise.copy_to_operands(
       get_exception_handler().gen_exception_raise(
         "TypeError", "object of type 'NoneType' has no len()"));
-    none_guard.then_case() = raise;
+    none_guard.then_case() = std::move(raise);
     none_guard.location() = location;
     current_block->copy_to_operands(none_guard);
   }
@@ -599,7 +599,7 @@ exprt python_converter::checked_len_result(
   raise.copy_to_operands(
     get_exception_handler().gen_exception_raise(
       "ValueError", "__len__() should return >= 0"));
-  guard.then_case() = raise;
+  guard.then_case() = std::move(raise);
   guard.location() = location;
   current_block->copy_to_operands(guard);
   return result;
@@ -2273,7 +2273,7 @@ void python_converter::coerce_struct_argument(
       tmp_decl.location() = loc;
       current_block->copy_to_operands(tmp_decl);
       code_assignt tmp_assign(symbol_expr(tmp), arg);
-      tmp_assign.location() = loc;
+      tmp_assign.location() = std::move(loc);
       current_block->copy_to_operands(tmp_assign);
       arg = symbol_expr(tmp);
     }
@@ -3385,7 +3385,7 @@ exprt python_converter::materialize_list_function_call(
   new_call.arguments() = call.arguments();
   new_call.lhs() = symbol_expr(tmp_var_symbol);
   new_call.type() = call.type();
-  new_call.location() = location;
+  new_call.location() = std::move(location);
 
   target_block.copy_to_operands(new_call);
 
@@ -3622,7 +3622,7 @@ void python_converter::define_tagged_callee()
   gen_or(holds);
   code_blockt body;
   code_returnt result;
-  result.return_value() = holds;
+  result.return_value() = std::move(holds);
   body.copy_to_operands(result);
   helper->set_value(body);
 }

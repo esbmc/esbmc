@@ -2021,14 +2021,14 @@ exprt string_handler::convert_to_string(const exprt &expr)
     code_ifthenelset inner;
     inner.cond() = build_equal(tagged_type_id, int_id);
     inner.location() = location;
-    inner.then_case() = int_assign;
-    inner.else_case() = fallback_assign;
+    inner.then_case() = std::move(int_assign);
+    inner.else_case() = std::move(fallback_assign);
 
     code_ifthenelset outer;
     outer.cond() = build_equal(tagged_type_id, str_id);
     outer.location() = location;
-    outer.then_case() = str_assign;
-    outer.else_case() = inner;
+    outer.then_case() = std::move(str_assign);
+    outer.else_case() = std::move(inner);
 
     converter_.add_instruction(outer);
     return build_symbol(result_sym);
@@ -2222,7 +2222,7 @@ void string_handler::ensure_string_array(exprt &expr)
     typet t = type_handler_.build_array(expr.type(), 2);
     exprt arr = gen_zero(t);
     arr.operands().at(0) = expr;
-    expr = arr;
+    expr = std::move(arr);
   }
 }
 
@@ -2347,7 +2347,7 @@ exprt string_handler::handle_string_concatenation_with_promotion(
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = rhs;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      rhs = str_array;
+      rhs = std::move(str_array);
     }
   }
   else if (!lhs.type().is_array() && rhs.type().is_array())
@@ -2371,7 +2371,7 @@ exprt string_handler::handle_string_concatenation_with_promotion(
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = lhs_value;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      lhs = str_array;
+      lhs = std::move(str_array);
     }
   }
 
@@ -2991,7 +2991,7 @@ exprt string_handler::handle_string_to_int(
         "ValueError", "invalid literal for int()"));
     code_ifthenelset guard;
     guard.cond() = not_exprt(valid);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -3154,7 +3154,7 @@ exprt string_handler::handle_chr_conversion(
       result.copy_to_operands(codepoint_expr);
       result.copy_to_operands(from_integer(1, int_type()));
       result.copy_to_operands(from_integer(0, int_type()));
-      codepoint_expr = result;
+      codepoint_expr = std::move(result);
     }
     else
       throw std::runtime_error("chr() argument must be an integer");

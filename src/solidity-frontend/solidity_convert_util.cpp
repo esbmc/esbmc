@@ -754,7 +754,7 @@ bool solidity_convertert::convert_array_argument(
     side_effect_expr_function_callt copy;
     get_arrcpy_function_call(location, copy);
     copy.arguments() = {arg, size, size_of};
-    arg = copy;
+    arg = std::move(copy);
   }
   c_implicit_typecast(arg, t, ns);
   return false;
@@ -1050,7 +1050,7 @@ void solidity_convertert::get_size_expr(const exprt &rhs, exprt &size_expr)
       rhs.location(),
       length_expr);
     length_expr.arguments().push_back(rhs);
-    size_expr = length_expr;
+    size_expr = std::move(length_expr);
 
     // not fall through
     return;
@@ -1077,7 +1077,7 @@ void solidity_convertert::store_update_dyn_array(
     length_expr);
   length_expr.arguments().push_back(dyn_arr);
   length_expr.arguments().push_back(size_expr);
-  store_call = length_expr;
+  store_call = std::move(length_expr);
 }
 
 // convert new array rhs
@@ -1121,7 +1121,7 @@ bool solidity_convertert::get_empty_array_ref(
 
   calc_call.arguments().push_back(size);
   calc_call.arguments().push_back(size_of_expr);
-  new_expr = calc_call;
+  new_expr = std::move(calc_call);
   set_sol_type(new_expr.type(), SolidityGrammar::SolType::ARRAY_CALLOC);
 
   return false;

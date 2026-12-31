@@ -440,7 +440,7 @@ bool solidity_convertert::assign_nondet_contract_name(
   _call.arguments().push_back(sym);
   _call.arguments().push_back(size_expr);
 
-  new_expr = _call;
+  new_expr = std::move(_call);
   return false;
 }
 
@@ -1001,7 +1001,7 @@ bool solidity_convertert::get_high_level_member_access(
   if (!is_return_void)
   {
     code_returnt _ret;
-    _ret.return_value() = tmp;
+    _ret.return_value() = std::move(tmp);
     func_body.move_to_operands(_ret);
   }
 
@@ -1011,12 +1011,12 @@ bool solidity_convertert::get_high_level_member_access(
   side_effect_expr_function_callt _call;
   _call.function() = symbol_expr(added_fsymbol);
   _call.type() = ft.return_type();
-  _call.location() = l;
+  _call.location() = std::move(l);
   // bank_withdraw(this, this->target)
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
 
-  new_expr = _call;
+  new_expr = std::move(_call);
 
   log_debug("solidity", "\tSuccessfully modelled member access.");
   return false;
@@ -1193,7 +1193,7 @@ bool solidity_convertert::get_low_level_member_accsss(
     call.arguments().push_back(addr);
     call.arguments().push_back(arg);
 
-    new_expr = call;
+    new_expr = std::move(call);
   }
   else if (mem_name == "send")
   {
@@ -1208,7 +1208,7 @@ bool solidity_convertert::get_low_level_member_accsss(
     call.arguments().push_back(addr);
     call.arguments().push_back(arg);
 
-    new_expr = call;
+    new_expr = std::move(call);
   }
   else if (mem_name == "staticcall")
   {
@@ -1310,7 +1310,7 @@ bool solidity_convertert::get_bind_cname_expr(
   }
 
   bind_cname_expr = member_exprt(lvar, "_ESBMC_bind_cname", string_t);
-  bind_cname_expr.location() = l;
+  bind_cname_expr.location() = std::move(l);
   return false;
 }
 
@@ -1325,7 +1325,7 @@ void solidity_convertert::get_new_object(const typet &t, exprt &this_object)
 
   exprt temporary = exprt("new_object");
   temporary.type() = t;
-  this_object = temporary;
+  this_object = std::move(temporary);
 }
 
 // ======================================================================
@@ -1855,7 +1855,7 @@ void solidity_convertert::rewrite_returns_for_delegate_shadow(
     }
     code_gotot g(end_label);
     blk.copy_to_operands(g);
-    node = blk;
+    node = std::move(blk);
     return;
   }
 
@@ -1992,7 +1992,7 @@ bool solidity_convertert::try_inline_delegate_shadow_helper_call(
   bool body_err = get_block(fdecl["body"], converted_helper_body);
 
   delegate_shadow_target_return_params = saved_ret_params;
-  delegate_shadow_param_remap = saved_remap;
+  delegate_shadow_param_remap = std::move(saved_remap);
 
   if (body_err)
     return true;
@@ -2014,7 +2014,7 @@ bool solidity_convertert::try_inline_delegate_shadow_helper_call(
   // $dl_hret. For void helpers, any caller context is an ExpressionStatement
   // where the result is discarded; use a skip-shaped value.
   if (helper_has_ret)
-    new_expr = ret_lvalue;
+    new_expr = std::move(ret_lvalue);
   else
     new_expr = code_skipt();
 
@@ -3782,7 +3782,7 @@ bool solidity_convertert::get_super_function_call(
   side_effect_expr_function_callt call;
   if (get_non_library_function_call(func, call_expr, call))
     return true;
-  new_expr = call;
+  new_expr = std::move(call);
   return false;
 }
 

@@ -619,7 +619,7 @@ void python_adjust::adjust_expr(expr2tc &expr)
       if (lhs->type == rhs->type)
       {
         *ops[0] = lhs;
-        *ops[1] = rhs;
+        *ops[1] = std::move(rhs);
         if (lhs->type != expr->type)
           expr = expr->with_type(lhs->type);
       }

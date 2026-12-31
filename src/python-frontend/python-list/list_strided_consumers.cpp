@@ -178,7 +178,7 @@ exprt python_list::reduce_view_extreme(
   throw_code.location() = loc;
   code_ifthenelset empty_guard;
   empty_guard.cond() = build_equal(count, from_integer(0, ll_type()));
-  empty_guard.then_case() = throw_code;
+  empty_guard.then_case() = std::move(throw_code);
   empty_guard.location() = loc;
   empty_guard.location().property("skipped");
   converter_.add_instruction(empty_guard);
@@ -229,7 +229,7 @@ std::optional<exprt> python_list::reduce_view_argextreme(
   throw_code.location() = loc;
   code_ifthenelset empty_guard;
   empty_guard.cond() = build_equal(count, from_integer(0, ll_type()));
-  empty_guard.then_case() = throw_code;
+  empty_guard.then_case() = std::move(throw_code);
   empty_guard.location() = loc;
   empty_guard.location().property("skipped");
   converter_.add_instruction(empty_guard);
@@ -246,7 +246,7 @@ std::optional<exprt> python_list::reduce_view_argextreme(
     code_ifthenelset update;
     update.cond() = function == "argmin" ? build_less_than(element, best)
                                          : build_greater_than(element, best);
-    update.then_case() = take;
+    update.then_case() = std::move(take);
     update.location() = loc;
     converter_.add_instruction(update);
   });
@@ -521,7 +521,7 @@ void python_list::emit_reshape_size_guard(
   throw_code.location() = loc;
   code_ifthenelset size_guard;
   size_guard.cond() = build_notequal(count, from_integer(requested, ll_type()));
-  size_guard.then_case() = throw_code;
+  size_guard.then_case() = std::move(throw_code);
   size_guard.location() = loc;
   size_guard.location().property("skipped");
   converter_.add_instruction(size_guard);

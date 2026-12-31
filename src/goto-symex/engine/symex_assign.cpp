@@ -1512,7 +1512,7 @@ void goto_symext::symex_assign_if(
   guard.add(not_cond);
   symex_assign_rec(
     ifval.false_value, full_lhs, rhs_copy, full_rhs, guard, hidden);
-  guard = old_guard;
+  guard = std::move(old_guard);
 }
 
 void goto_symext::symex_assign_member_arms(

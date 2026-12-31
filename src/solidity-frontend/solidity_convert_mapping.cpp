@@ -195,7 +195,7 @@ void solidity_convertert::gen_mapping_key_typecast(
       location,
       str2uint_call);
     str2uint_call.arguments().push_back(pos);
-    pos = str2uint_call;
+    pos = std::move(str2uint_call);
     c_implicit_typecast(pos, unsignedbv_typet(256), ns);
     return;
   }
@@ -211,7 +211,7 @@ void solidity_convertert::gen_mapping_key_typecast(
       location,
       call);
     call.arguments().push_back(pos);
-    pos = call;
+    pos = std::move(call);
     return;
   }
   else if (is_bytes_type(key_type))
@@ -232,7 +232,7 @@ void solidity_convertert::gen_mapping_key_typecast(
 
     bytes_dynamic_call.arguments().push_back(dynamic_pool_member);
 
-    pos = bytes_dynamic_call;
+    pos = std::move(bytes_dynamic_call);
     return;
   }
   // fallback for all others: keep old logic
@@ -263,7 +263,7 @@ void solidity_convertert::xor_fold_key_to_64bit(exprt &key)
     fold_call);
   fold_call.arguments().push_back(key);
 
-  key = fold_call;
+  key = std::move(fold_call);
 }
 
 bool solidity_convertert::get_mapping_array_handle_type(
@@ -548,7 +548,7 @@ bool solidity_convertert::get_new_mapping_index_access(
   {
     // e.g. (int8)map_int_get(&arr, 1);
     c_implicit_typecast(call, value_t, ns);
-    new_expr = call;
+    new_expr = std::move(call);
   }
 
   return false;
@@ -585,7 +585,7 @@ void solidity_convertert::get_mapping_struct_function(
     call.type() = struct_t;
     for (auto &arg : gen_call.arguments())
       call.arguments().push_back(arg); // same arugments as map_get_generic
-    new_expr = call;
+    new_expr = std::move(call);
     return;
   }
 
@@ -672,7 +672,7 @@ void solidity_convertert::get_mapping_struct_function(
   call.type() = struct_t;
   for (auto &arg : gen_call.arguments())
     call.arguments().push_back(arg); // same arugments as map_get_generic
-  new_expr = call;
+  new_expr = std::move(call);
 }
 
 // invoking a function in the library
@@ -699,11 +699,11 @@ void solidity_convertert::get_library_function_call_no_args(
   else
     type = t;
 
-  call_expr.function() = type_expr;
-  call_expr.type() = type;
+  call_expr.function() = std::move(type_expr);
+  call_expr.type() = std::move(type);
 
   call_expr.location() = l;
-  new_expr = call_expr;
+  new_expr = std::move(call_expr);
 }
 
 void solidity_convertert::get_calloc_function_call(

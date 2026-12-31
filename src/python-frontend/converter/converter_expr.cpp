@@ -571,7 +571,7 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
   is_converting_rhs = saved_rhs;
   is_converting_lhs = saved_lhs_flag;
   lhs_store_target_ = saved_store_target;
-  current_element_type = saved_elem_type;
+  current_element_type = std::move(saved_elem_type);
 
   // The assignment declares nothing; declare_walrus_locals declares a target
   // local to a function, so each call has its own (#12986).
@@ -1792,7 +1792,7 @@ void python_converter::unwrap_subscript_base_types(
     typet pointed = ns.follow(array_type_for_dict.subtype());
     if (dict_handler_->is_dict_type(pointed))
     {
-      array_type_for_dict = pointed;
+      array_type_for_dict = std::move(pointed);
       array_is_dict_pointer = true;
     }
   }
@@ -1809,7 +1809,7 @@ void python_converter::unwrap_subscript_base_types(
       // build_dereference restores #cpp_type and falls back to legacy for
       // dyn-array pointees, so it reproduces the legacy node exactly.
       array = python_expr::build_dereference(array, pointed);
-      array_type = pointed;
+      array_type = std::move(pointed);
     }
   }
   // Unwrap Optional[tuple] (e.g. `v = d.get(k); v[0]`): subscripting None
@@ -2328,7 +2328,7 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
     if (pointed.is_array())
     {
       mask_candidate = python_expr::build_dereference(mask_candidate, pointed);
-      mask_type = pointed;
+      mask_type = std::move(pointed);
     }
   }
   if (mask_type.is_array())
@@ -3505,7 +3505,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       reject_bound_method_read(element);
       if (exprt cls = get_class_dunder_attribute(element); cls.is_not_nil())
       {
-        expr = cls;
+        expr = std::move(cls);
         break;
       }
       // Resolve `<base>.<attr>` after unwrapping Optional[T] /
@@ -3558,7 +3558,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (pointed_to.id() == "symbol")
             pointed_to = ns.follow(pointed_to);
           if (pointed_to.is_struct())
-            base_type = pointed_to;
+            base_type = std::move(pointed_to);
         }
 
         // Delegate complex attribute access (.real, .imag) to the handler.
@@ -3666,7 +3666,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
                   break;
                 }
               }
-              expr = base_expr;
+              expr = std::move(base_expr);
               break;
             }
             if (attr_name == "name")
@@ -3713,7 +3713,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         if (!resolved.is_nil())
         {
-          expr = resolved;
+          expr = std::move(resolved);
           break;
         }
 
@@ -3736,7 +3736,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           resolve_member_on_base(base_expr, element["value"], attr_name);
         if (!resolved.is_nil())
         {
-          expr = resolved;
+          expr = std::move(resolved);
           break;
         }
 
@@ -3762,7 +3762,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         exprt member = get_module_member(var_name, element);
         member.is_not_nil())
       {
-        expr = member;
+        expr = std::move(member);
         break;
       }
 
@@ -3812,7 +3812,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             exprt func = module_function_expr(var_name, element);
             func.is_not_nil())
           {
-            expr = func;
+            expr = std::move(func);
             break;
           }
 
@@ -4027,7 +4027,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           complex_handler_.handle_attribute_access(expr, attr_name);
         if (!result.is_nil())
         {
-          expr = result;
+          expr = std::move(result);
           break;
         }
       }

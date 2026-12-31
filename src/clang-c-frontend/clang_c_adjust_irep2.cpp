@@ -1984,7 +1984,7 @@ void clang_c_adjust_irep2::declare_implicit_callee(const expr2tc &expr)
   symbolt sym;
   sym.id = id;
   sym.name = get_pretty_name(id2string(id));
-  sym.location = loc;
+  sym.location = std::move(loc);
   // The callee's type is already IREP2 here, so store it: the back-migration
   // this replaced discarded it and the lazy legacy derivation reproduces the
   // same typet on demand (docs/roadmap/scope-clang-c-irep2.md §147).

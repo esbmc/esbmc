@@ -9264,7 +9264,7 @@ void numpy_call_expr::raise_linalg(
   }
   code_ifthenelset guard;
   guard.cond() = when;
-  guard.then_case() = raise_code;
+  guard.then_case() = std::move(raise_code);
   guard.location() = raise.location();
   converter_.add_instruction(guard);
 }
@@ -11884,7 +11884,7 @@ std::optional<exprt> numpy_call_expr::try_transpose_name_arg(
   {
     if (converter_.current_lhs)
     {
-      converter_.current_lhs->type() = t;
+      converter_.current_lhs->type() = std::move(t);
       converter_.update_symbol(*converter_.current_lhs);
     }
     return arg_expr;
@@ -12285,7 +12285,7 @@ exprt numpy_call_expr::create_expr_from_call()
           to_code_function_call(to_code(function_call_expr::get()));
         typet t = type_handler_.get_list_type(list_arg);
 
-        converter_.current_lhs->type() = t;
+        converter_.current_lhs->type() = std::move(t);
         converter_.update_symbol(*converter_.current_lhs);
 
         call.arguments().push_back(np_address_of(*converter_.current_lhs));
@@ -12486,7 +12486,7 @@ exprt numpy_call_expr::create_expr_from_call()
               "Internal error: numpy.arccos runtime lowering requires an "
               "assignment target");
           auto &current_lhs = *converter_.current_lhs;
-          current_lhs.type() = t;
+          current_lhs.type() = std::move(t);
           converter_.update_symbol(current_lhs);
 
           call.arguments().push_back(np_address_of(current_lhs));
@@ -13046,7 +13046,7 @@ exprt numpy_call_expr::create_expr_from_call()
 
           // Result is 1D array of length p
           typet result_type = type_handler_.build_array(base_type, p);
-          converter_.current_lhs->type() = result_type;
+          converter_.current_lhs->type() = std::move(result_type);
           result_is_1d = true;
         }
         else if (lhs_is_2d && !rhs_is_2d)
@@ -13071,7 +13071,7 @@ exprt numpy_call_expr::create_expr_from_call()
 
           // Result is 1D array of length m
           typet result_type = type_handler_.build_array(base_type, m);
-          converter_.current_lhs->type() = result_type;
+          converter_.current_lhs->type() = std::move(result_type);
           result_is_1d = true;
         }
         else
@@ -13096,7 +13096,7 @@ exprt numpy_call_expr::create_expr_from_call()
           typet row_type = type_handler_.build_array(base_type, p);
           typet result_type = type_handler_.build_array(row_type, m);
           if (converter_.current_lhs != nullptr)
-            converter_.current_lhs->type() = result_type;
+            converter_.current_lhs->type() = std::move(result_type);
         }
 
         // Select the backend by element type: integer matrices use dot(), which
@@ -13246,7 +13246,7 @@ exprt numpy_call_expr::create_expr_from_call()
         typet t = build_array_type(result_shape, elem_type);
         function_id_.set_function(operation + (is_float ? "_double" : ""));
 
-        converter_.current_lhs->type() = t;
+        converter_.current_lhs->type() = std::move(t);
         converter_.update_symbol(*converter_.current_lhs);
 
         code_function_callt call =

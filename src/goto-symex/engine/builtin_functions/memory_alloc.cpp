@@ -110,7 +110,7 @@ expr2tc goto_symext::create_dynamic_memory_symbol(
   typet renamedtype = ns.follow(migrate_type_back(elem_type));
   {
     typet t(typet::t_array);
-    t.subtype() = renamedtype;
+    t.subtype() = std::move(renamedtype);
     t.size(migrate_expr_back(size_expr));
     t.dynamic(true);
     t.set(
@@ -820,11 +820,11 @@ expr2tc goto_symext::symex_mem(
   {
     typet t;
     if (size_is_one)
-      t = renamedtype;
+      t = std::move(renamedtype);
     else
     {
       t = typet(typet::t_array);
-      t.subtype() = renamedtype;
+      t.subtype() = std::move(renamedtype);
       t.size(migrate_expr_back(size));
     }
     t.dynamic(true);

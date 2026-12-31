@@ -309,7 +309,7 @@ void solidity_convertert::add_code_before_returns(
     flush_expr_blocks(block);
   }
   block.copy_to_operands(exit_code, ret);
-  code = block;
+  code = std::move(block);
 }
 
 // Run exit_code whenever a function with this body is left
@@ -396,7 +396,7 @@ bool solidity_convertert::get_function_body(
                                 stmts.back().statement() == "return";
   if (ret_params.empty() || (ends_with_return && body.operands().empty()))
   {
-    body_exprt = block;
+    body_exprt = std::move(block);
     return false;
   }
   for (const exprt &op : stmts)
@@ -433,7 +433,7 @@ bool solidity_convertert::get_function_body(
     body.copy_to_operands(ret);
   }
   body.end_location(to_code_block(to_code(block)).end_location());
-  body_exprt = body;
+  body_exprt = std::move(body);
   return false;
 }
 
@@ -722,8 +722,8 @@ bool solidity_convertert::get_func_modifier(
   if (has_return)
   {
     code_returnt ret;
-    ret.return_value() = call;
-    ret.location() = loc;
+    ret.return_value() = std::move(call);
+    ret.location() = std::move(loc);
     wrapper.copy_to_operands(ret);
   }
   else
@@ -732,6 +732,6 @@ bool solidity_convertert::get_func_modifier(
     convert_expression_to_code(code);
     wrapper.copy_to_operands(code);
   }
-  body_exprt = wrapper;
+  body_exprt = std::move(wrapper);
   return false;
 }

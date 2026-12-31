@@ -88,7 +88,7 @@ exprt gen_zero(const typet &type, bool array_as_array_of)
         to_union_type(type).components().begin()->type(), array_as_array_of));
     }
 
-    result = new_result;
+    result = std::move(new_result);
   }
   else
     result.make_nil();

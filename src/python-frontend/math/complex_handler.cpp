@@ -145,9 +145,9 @@ exprt complex_handler::complex_div(
   raise_code.location() = loc;
 
   code_ifthenelset guard;
-  guard.cond() = denom_is_zero;
-  guard.then_case() = raise_code;
-  guard.location() = loc;
+  guard.cond() = std::move(denom_is_zero);
+  guard.then_case() = std::move(raise_code);
+  guard.location() = std::move(loc);
   guard.location().property("skipped");
 
   converter_.current_block->copy_to_operands(guard);
@@ -482,7 +482,7 @@ exprt complex_handler::handle_binary_op(
       BigInt inner;
       if (!to_integer(resolved_rhs.op0(), inner))
       {
-        exponent_big = inner;
+        exponent_big = std::move(inner);
         has_integer_exponent = true;
       }
     }

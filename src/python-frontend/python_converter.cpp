@@ -1120,7 +1120,7 @@ void python_converter::convert()
         convert_extra_translation_unit(
           extra_ast, init_code, combined_user_code);
       current_python_file = main_python_file;
-      user_code = combined_user_code;
+      user_code = std::move(combined_user_code);
     }
   }
 

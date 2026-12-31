@@ -523,8 +523,8 @@ static void instantiate_sync_compare_and_swap(
     ptr_deref, symbol_exprt(arg2.cmt_identifier(), arg2.type()));
   assign_ptr.location() = new_loc;
   code_ifthenelset swap;
-  swap.cond() = matches;
-  swap.then_case() = assign_ptr;
+  swap.cond() = std::move(matches);
+  swap.then_case() = std::move(assign_ptr);
   block.operands().push_back(swap);
 
   side_effect_expr_function_callt atomic_end;
@@ -632,7 +632,7 @@ static void instantiate_overflow_builtin(
   did_overflow.location() = new_loc;
 
   code_returnt ret;
-  ret.return_value() = did_overflow;
+  ret.return_value() = std::move(did_overflow);
   ret.location() = new_loc;
   block.operands().push_back(ret);
 }
@@ -684,7 +684,7 @@ static void instantiate_carry_builtin(
   block.operands().push_back(store);
 
   code_returnt ret;
-  ret.return_value() = sum;
+  ret.return_value() = std::move(sum);
   ret.location() = new_loc;
   block.operands().push_back(ret);
 }
@@ -819,8 +819,8 @@ static void add_spurious_cas_failure(
   code_assignt assign_failure(result, side_effect_expr_nondett(result.type()));
   assign_failure.location() = new_loc;
   code_ifthenelset spurious;
-  spurious.cond() = may_fail;
-  spurious.then_case() = assign_failure;
+  spurious.cond() = std::move(may_fail);
+  spurious.then_case() = std::move(assign_failure);
   block.operands().push_back(spurious);
 }
 
@@ -877,7 +877,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type());
     code_assignt assign_clear(
       arg0_deref, gen_zero(to_pointer_type(arg0.type()).subtype()));
-    assign_clear.location() = new_loc;
+    assign_clear.location() = std::move(new_loc);
     block.operands().push_back(assign_clear);
 
     side_effect_expr_function_callt atomic_end;
@@ -920,13 +920,13 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
       code_returnt ret;
       ret.return_value() = result;
-      ret.location() = new_loc;
+      ret.location() = std::move(new_loc);
       block.operands().push_back(ret);
     }
     else
     {
       code_assignt assign_clear(byte, gen_zero(byte_type));
-      assign_clear.location() = new_loc;
+      assign_clear.location() = std::move(new_loc);
       block.operands().push_back(assign_clear);
 
       side_effect_expr_function_callt atomic_end;
@@ -963,7 +963,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
   else if (
@@ -979,7 +979,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       dereference_exprt(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()),
       symbol_exprt(arg1.cmt_identifier(), arg1.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1030,7 +1030,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     // Return old value
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__atomic_load"))
@@ -1042,7 +1042,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
         symbol_exprt(arg1.cmt_identifier(), arg1.type()), arg1.type()),
       dereference_exprt(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1060,7 +1060,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()),
       dereference_exprt(
         symbol_exprt(arg1.cmt_identifier(), arg1.type()), arg1.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1097,7 +1097,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       dereference_exprt(
         symbol_exprt(arg2.cmt_identifier(), arg2.type()), arg2.type()),
       old);
-    assign_ret.location() = new_loc;
+    assign_ret.location() = std::move(new_loc);
     block.operands().push_back(assign_ret);
 
     side_effect_expr_function_callt atomic_end;
@@ -1165,11 +1165,11 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
     code_assignt assign_ptr(ptr_deref, desired);
     assign_ptr.location() = new_loc;
-    cond.then_case() = assign_ptr;
+    cond.then_case() = std::move(assign_ptr);
 
     code_assignt assign_exp(exp_deref, ptr_deref);
     assign_exp.location() = new_loc;
-    cond.else_case() = assign_exp;
+    cond.else_case() = std::move(assign_exp);
 
     block.operands().push_back(cond);
 
@@ -1181,7 +1181,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
 

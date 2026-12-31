@@ -1654,7 +1654,7 @@ exprt function_call_expr::build_constant_from_arg() const
         typet sub = resolved.subtype();
         if (sub.id() == "symbol")
           sub = converter_.ns.follow(sub);
-        resolved = sub;
+        resolved = std::move(sub);
       }
 
       if (resolved.is_struct())
@@ -1664,7 +1664,7 @@ exprt function_call_expr::build_constant_from_arg() const
         // conversions below read the temp instead of calling again.
         if (operand_is_call)
         {
-          operand_expr.type() = value_type;
+          operand_expr.type() = std::move(value_type);
           operand_expr = converter_.store_call_result(
             operand_expr, converter_.get_location_from_decl(call_), "int_obj");
         }
@@ -1804,7 +1804,7 @@ exprt function_call_expr::build_constant_from_arg() const
       expr2tc valid2;
       migrate_expr(valid, valid2);
       guard.cond() = migrate_expr_back(not2tc(valid2));
-      guard.then_case() = throw_code;
+      guard.then_case() = std::move(throw_code);
       guard.location() = loc;
       guard.location().property("skipped");
       converter_.add_instruction(guard);
@@ -3633,7 +3633,7 @@ codet function_call_expr::list_sort_code(
   assign.location() = reverse_call.location();
   code_ifthenelset reverse_if;
   reverse_if.cond() = symbol_expr(flag);
-  reverse_if.then_case() = reverse_call;
+  reverse_if.then_case() = std::move(reverse_call);
   block.copy_to_operands(decl, assign, reverse_if);
   block.copy_to_operands(sort_call, reverse_if);
   return block;
@@ -4569,7 +4569,7 @@ exprt function_call_expr::handle_numpy_astype() const
 
   if (converter_.current_lhs)
   {
-    converter_.current_lhs->type() = result_type;
+    converter_.current_lhs->type() = std::move(result_type);
     converter_.update_symbol(*converter_.current_lhs);
   }
   return build_symbol(result_sym);
@@ -4729,10 +4729,10 @@ exprt function_call_expr::handle_list_append() const
 
     // Create function call with lhs
     code_function_callt new_call;
-    new_call.function() = func_expr;
+    new_call.function() = std::move(func_expr);
     new_call.arguments() = func_args;
     new_call.lhs() = build_symbol(tmp_var);
-    new_call.type() = ret_type;
+    new_call.type() = std::move(ret_type);
     new_call.location() = converter_.get_location_from_decl(call_);
     converter_.current_block->copy_to_operands(new_call);
 
@@ -5557,7 +5557,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   code_ifthenelset guard;
   guard.cond() =
     migrate_expr_back(lessthanequal2tc(fp_operand, gen_zero(fp_operand->type)));
-  guard.then_case() = raise_code;
+  guard.then_case() = std::move(raise_code);
   guard.location() = loc;
   guard.location().property("skipped");
   converter_.current_block->copy_to_operands(guard);
@@ -5777,9 +5777,9 @@ exprt function_call_expr::handle_math_function_dispatch()
 
     // Create the guard condition
     code_ifthenelset guard;
-    guard.cond() = domain_check;
-    guard.then_case() = raise_code;
-    guard.location() = loc;
+    guard.cond() = std::move(domain_check);
+    guard.then_case() = std::move(raise_code);
+    guard.location() = std::move(loc);
     guard.location().property("skipped");
 
     // Add the guard to the current block
@@ -5827,9 +5827,9 @@ exprt function_call_expr::handle_math_function_dispatch()
     raise_code.location() = loc;
 
     code_ifthenelset guard;
-    guard.cond() = domain_check;
-    guard.then_case() = raise_code;
-    guard.location() = loc;
+    guard.cond() = std::move(domain_check);
+    guard.then_case() = std::move(raise_code);
+    guard.location() = std::move(loc);
     guard.location().property("skipped");
 
     converter_.current_block->copy_to_operands(guard);
@@ -8547,7 +8547,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             exprt zero_fallback =
               migrate_expr_back(gen_zero(pointer_type2tc(get_empty_type())));
             zero_fallback.set(PYTHON_UNRESOLVED_CALL_ATTR, true);
-            zero_fallback.location() = location;
+            zero_fallback.location() = std::move(location);
             zero_fallback.location().user_provided(true);
             return zero_fallback;
           }
@@ -8743,7 +8743,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
                 "AttributeError",
                 "'" + recv_type + "' object has no attribute '" + func_name +
                   "'");
-            raise.location() = location;
+            raise.location() = std::move(location);
             return raise;
           }
         }
@@ -8762,7 +8762,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // Also add an assertion to the current block to flag this as an
         // error (V.3: build the always-fail condition in IREP2).
         code_assertt assert_code(migrate_expr_back(gen_false_expr()));
-        assert_code.location() = location;
+        assert_code.location() = std::move(location);
         assert_code.location().user_provided(true);
         assert_code.location().comment(
           "Unsupported function '" + func_name + "' is reached");
@@ -9396,7 +9396,7 @@ exprt function_call_expr::len_of_instance(
   codet raise("expression");
   raise.copy_to_operands(converter_.get_exception_handler().gen_exception_raise(
     "TypeError", "object of type 'NoneType' has no len()"));
-  none_guard.then_case() = raise;
+  none_guard.then_case() = std::move(raise);
   none_guard.location() = location;
   converter_.current_block->copy_to_operands(none_guard);
 
@@ -10189,7 +10189,7 @@ exprt function_call_expr::finalize_call(
           converter_.get_exception_handler().gen_exception_raise(
             "TypeError", msg.str());
         locationt loc = converter_.get_location_from_decl(call_);
-        exception.location() = loc;
+        exception.location() = std::move(loc);
         exception.location().user_provided(true);
 
         return exception;
@@ -10579,7 +10579,7 @@ exprt function_call_expr::generate_attribute_error(
 
   exprt nondet_fallback("sideeffect", fallback_type);
   nondet_fallback.statement("nondet");
-  nondet_fallback.location() = location;
+  nondet_fallback.location() = std::move(location);
   nondet_fallback.location().user_provided(true);
   nondet_fallback.location().comment("AttributeError: " + detail.str());
 
@@ -10690,7 +10690,7 @@ exprt function_call_expr::check_argument_types(
 
       // Add location information from the call
       locationt loc = converter_.get_location_from_decl(call_);
-      exception.location() = loc;
+      exception.location() = std::move(loc);
       exception.location().user_provided(true);
 
       return exception;
@@ -10738,7 +10738,7 @@ exprt function_call_expr::check_argument_types(
             "TypeError", msg.str());
 
         locationt loc = converter_.get_location_from_decl(call_);
-        exception.location() = loc;
+        exception.location() = std::move(loc);
         exception.location().user_provided(true);
 
         return exception;

@@ -305,7 +305,7 @@ public:
       return;
     std::shared_ptr<interval_map> cpy = std::make_shared<interval_map>();
     *cpy = *intervals;
-    intervals = cpy;
+    intervals = std::move(cpy);
     copied = true;
   }
 

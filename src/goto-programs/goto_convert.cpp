@@ -1789,8 +1789,8 @@ void goto_convertt::convert_assign(
     }
 
     code_assignt new_assign(code);
-    new_assign.lhs() = lhs;
-    new_assign.rhs() = rhs;
+    new_assign.lhs() = std::move(lhs);
+    new_assign.rhs() = std::move(rhs);
     copy(new_assign, ASSIGN, dest);
   }
 }
@@ -1880,7 +1880,7 @@ void goto_convertt::convert_cpp_delete(const codet &code, goto_programt &dest)
       loop.cond() =
         binary_relation_exprt(index, "notequal", from_integer(0, size_type()));
       loop.iter() = code_assignt(index, prev);
-      loop.body() = tmp_code;
+      loop.body() = std::move(tmp_code);
       loop.location() = code.location();
 
       // C++ [expr.delete]/7: deleting a null pointer invokes no destructor.
@@ -2297,7 +2297,7 @@ void goto_convertt::convert_dowhile(const codet &code, goto_programt &dest)
   // y: if(c) goto w;
   y->make_goto(w);
   migrate_expr(cond, y->guard);
-  y->location = condition_location;
+  y->location = std::move(condition_location);
 
   // Propagate pragma unroll count
   if (!code.get("#pragma_unroll").empty())
@@ -2594,7 +2594,7 @@ void goto_convertt::convert_return(
       // function We replaced it with nondet
       exprt ret = exprt("sideeffect", code.op0().type());
       ret.statement("nondet");
-      new_code.return_value() = ret;
+      new_code.return_value() = std::move(ret);
     }
 
     // Now add a return node to set the return value.
@@ -2872,7 +2872,7 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
     new_if0.set("#short_circuit", true);
     new_if1.set("#short_circuit", true);
     new_if1.op1() = code.then_case();
-    new_if0.op1() = new_if1;
+    new_if0.op1() = std::move(new_if1);
     return convert_ifthenelse(to_code(new_if0), dest);
   }
 

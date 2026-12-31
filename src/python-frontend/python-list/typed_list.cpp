@@ -276,7 +276,7 @@ exprt python_list::typed_extremum(const std::string &func_name)
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(list, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   converter_.add_instruction(guard);
 
@@ -405,7 +405,7 @@ exprt python_list::typed_dict_get()
       "KeyError", "key not found in dictionary"));
   code_ifthenelset guard;
   guard.cond() = build_equal(slot, gen_zero(slot.type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return build_deref_member(slot, "v", typed_int_type());
@@ -424,7 +424,7 @@ exprt python_list::typed_dict_max()
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(dict, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return typed_int_call(
@@ -490,7 +490,7 @@ exprt python_list::typed_heapq()
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(heap, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   converter_.add_instruction(guard);
   return typed_int_call("c:@F@__ESBMC_tlist_heappop", {heap});

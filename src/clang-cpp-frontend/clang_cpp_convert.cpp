@@ -1136,7 +1136,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1197,7 +1197,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1344,7 +1344,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       typet destt;
       if (get_type(destroyed, destt))
         return true;
-      new_expr.type() = destt;
+      new_expr.type() = std::move(destt);
     }
 
     break;
@@ -1393,7 +1393,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     {
       typet ref = reference_typet();
       ref.subtype() = new_expr.type();
-      new_expr.type() = ref;
+      new_expr.type() = std::move(ref);
     }
     break;
   }
@@ -1792,7 +1792,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       sym.move_to_operands(init);
       capture++;
     }
-    new_expr = sym;
+    new_expr = std::move(sym);
 
     break;
   }
@@ -1821,7 +1821,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // Implicit construction of a std::initializer_list<T> objectcal
     // from an array temporary within list-initialization
     // Therefore the AST does not call the constructor
-    new_expr = sym;
+    new_expr = std::move(sym);
 
     break;
   }
@@ -1891,12 +1891,12 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     ops.insert(ops.begin(), loop);
 
     code_fort code_for;
-    code_for.init() = decls;
-    code_for.cond() = cond;
-    code_for.iter() = inc;
-    code_for.body() = body;
+    code_for.init() = std::move(decls);
+    code_for.cond() = std::move(cond);
+    code_for.iter() = std::move(inc);
+    code_for.body() = std::move(body);
 
-    new_expr = code_for;
+    new_expr = std::move(code_for);
     break;
   }
 
@@ -1978,7 +1978,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1990,7 +1990,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
   reduce_pseudo_destructor_call(new_expr);
 
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
   return false;
 }
 
@@ -2271,7 +2271,7 @@ static code_function_callt destructor_call(const symbolt &sym, exprt arg)
   exprt fn("symbol", sym.get_type());
   fn.identifier(sym.id);
   code_function_callt call;
-  call.function() = fn;
+  call.function() = std::move(fn);
   call.arguments().push_back(std::move(arg));
   return call;
 }
@@ -2770,11 +2770,11 @@ bool clang_cpp_convertert::build_lambda_static_invoker(
   else
   {
     code_returnt ret;
-    ret.return_value() = call;
+    ret.return_value() = std::move(call);
     body.copy_to_operands(ret);
   }
 
-  new_expr = body;
+  new_expr = std::move(body);
   return false;
 }
 
@@ -3943,7 +3943,7 @@ bool clang_cpp_convertert::annotate_class_method(
   // annotate location
   locationt location_begin;
   get_location_from_decl(cxxmdd, location_begin);
-  new_expr.location() = location_begin;
+  new_expr.location() = std::move(location_begin);
 
   // We need to add a non-static method as a `component` to class symbol's type
   // remove "statement: skip" otherwise it won't be added
@@ -4317,7 +4317,7 @@ void clang_cpp_convertert::annotate_ctor_dtor_rtn_type(
                            ? "destructor"
                            : "constructor";
   typet tmp_rtn_type(mark_rtn);
-  rtn_type = tmp_rtn_type;
+  rtn_type = std::move(tmp_rtn_type);
 }
 
 bool clang_cpp_convertert::is_aggregate_type(const clang::QualType &q_type)
@@ -4433,7 +4433,7 @@ bool clang_cpp_convertert::get_conditional_class_prvalue(
   gen_typecast_bool(ns, cond);
 
   code_ifthenelset ite;
-  ite.cond() = cond;
+  ite.cond() = std::move(cond);
   ite.then_case() = to_code(static_cast<const exprt &>(then.initializer()));
   ite.else_case() =
     to_code(static_cast<const exprt &>(else_expr.initializer()));
@@ -4441,7 +4441,7 @@ bool clang_cpp_convertert::get_conditional_class_prvalue(
   side_effect_exprt tmp_obj("temporary_object", t);
   tmp_obj.initializer(ite);
 
-  new_expr = tmp_obj;
+  new_expr = std::move(tmp_obj);
   elided = true;
   return false;
 }
@@ -4576,7 +4576,7 @@ bool clang_cpp_convertert::get_array_init_loop(
 
   array_init_index = outer_index;
   array_init_sources.erase(loop.getCommonExpr());
-  new_expr = inits;
+  new_expr = std::move(inits);
   return false;
 }
 
@@ -4634,7 +4634,7 @@ bool clang_cpp_convertert::get_placement_new(
     code_declt decl(symbol_expr(tmp));
     decl.copy_to_operands(place);
     decl.location() = location;
-    bound = decl;
+    bound = std::move(decl);
     place = symbol_expr(tmp);
   }
 
@@ -4680,7 +4680,7 @@ bool clang_cpp_convertert::get_placement_new(
       comma.copy_to_operands(assign);
     }
     comma.copy_to_operands(tp);
-    new_expr = comma;
+    new_expr = std::move(comma);
   }
 
   if (bound.is_not_nil())
@@ -4691,7 +4691,7 @@ bool clang_cpp_convertert::get_placement_new(
     block.move_to_operands(bound, value);
     side_effect_exprt stmt_expr("statement_expression", t);
     stmt_expr.move_to_operands(block);
-    new_expr = stmt_expr;
+    new_expr = std::move(stmt_expr);
   }
   return false;
 }

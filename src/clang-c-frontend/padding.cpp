@@ -110,7 +110,7 @@ raise_to_explicit_alignment(BigInt &max_alignment, const exprt &alignment)
   if (to_integer(alignment, value))
     return;
   if (value > max_alignment)
-    max_alignment = value;
+    max_alignment = std::move(value);
 }
 
 /* A C++ data member of empty class type has no components, yet occupies one
@@ -397,7 +397,7 @@ static void add_padding(union_typet &type, const namespacet &ns)
     unsignedbv_typet padding_type((size_bits + padding_bits).to_uint64());
 
     struct_typet::componentt component;
-    component.type() = padding_type;
+    component.type() = std::move(padding_type);
     component.set_name(std::string(pad_union_name));
     component.set_is_padding(true);
 

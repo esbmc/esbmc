@@ -487,7 +487,7 @@ exprt python_converter::handle_string_comparison(
     *strncmp_symbol, int_type(), {resolved_lhs, resolved_rhs});
   strcmp_call.location() = get_location_from_decl(element);
 
-  lhs = strcmp_call;
+  lhs = std::move(strcmp_call);
   rhs = gen_zero(int_type());
 
   return nil_exprt(); // continue with lhs OP rhs

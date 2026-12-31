@@ -381,13 +381,13 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
     else if (is_bool_type(count_type))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
 
     const symbolt &repeat_symbol = char_ptr_model_function(
@@ -533,7 +533,7 @@ exprt string_builder::concatenate_strings_via_c_function(
   // Create the function call: __python_str_concat(lhs, rhs)
   exprt concat_call = build_call_expr(
     concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
-  concat_call.location() = location;
+  concat_call.location() = std::move(location);
 
   return concat_call;
 }

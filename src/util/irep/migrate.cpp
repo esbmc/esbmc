@@ -1064,7 +1064,7 @@ static expr2tc migrate_builtin_va_arg(const exprt &expr)
 
   side_effect_expr_function_callt call;
   call.function() = symbol_exprt("__ESBMC_va_arg");
-  call.function().type() = call_type;
+  call.function().type() = std::move(call_type);
   call.arguments().push_back(arg);
   call.type() = expr.type();
 
@@ -3620,7 +3620,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     assert(ref2.arguments.size() == ref2.argument_names.size());
 
     code.arguments() = migrate_arguments_back(ref2);
-    code.return_type() = ret_type;
+    code.return_type() = std::move(ret_type);
 
     migrate_exception_spec_back(ref2, code);
     migrate_ctor_dtor_marker_back(ref2, code);
@@ -4702,7 +4702,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     const overflow2t &ref2 = to_overflow2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt theexpr;
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     if (is_add2t(ref2.operand))
     {
       theexpr.id("overflow-+");
@@ -4762,7 +4762,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     irep_idt tmp("overflow-typecast-" + std::string(buffer));
     exprt theexpr(tmp);
     typet thetype = migrate_type_back(ref->type);
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     return theexpr;
   }
@@ -4771,7 +4771,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     const overflow_neg2t &ref2 = to_overflow_neg2t(ref);
     exprt theexpr("overflow-unary-");
     typet thetype = migrate_type_back(ref->type);
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     return theexpr;
   }
@@ -5073,7 +5073,7 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
       migrate_expr_back(ref2.cond),
       migrate_expr_back(ref2.true_value),
       migrate_expr_back(ref2.false_value));
-    theif.type() = thetype;
+    theif.type() = std::move(thetype);
     if (ref2.location.is_not_nil())
       theif.location() = ref2.location;
     return theif;

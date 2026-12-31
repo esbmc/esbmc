@@ -297,7 +297,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_condition, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   return build_symbol(result_list);
@@ -535,7 +535,7 @@ exprt python_list::check_unpack_length(
           std::to_string(fixed) + ")"));
     code_ifthenelset guard;
     guard.cond() = cond;
-    guard.then_case() = raise;
+    guard.then_case() = std::move(raise);
     guard.location() = loc;
     guard.location().property("skipped");
     target_block.copy_to_operands(guard);

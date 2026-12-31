@@ -81,7 +81,7 @@ bool solidity_convertert::add_implicit_constructor(
   // an implicit constructor is an void empty function
   code_typet type;
   typet tmp_rtn_type("constructor");
-  type.return_type() = tmp_rtn_type;
+  type.return_type() = std::move(tmp_rtn_type);
   type.member_name(prefix + contract_name);
   type.set("#inlined", true);
 
@@ -176,7 +176,7 @@ bool solidity_convertert::get_unbound_expr(
 
   locationt l;
   get_location_from_node(expr, l);
-  func_call.location() = l;
+  func_call.location() = std::move(l);
 
   // reentry check
   if (is_reentry_check)
@@ -206,7 +206,7 @@ bool solidity_convertert::get_unbound_expr(
   }
 
   move_to_front_block(func_call);
-  new_expr = func_call;
+  new_expr = std::move(func_call);
   return false;
 }
 
@@ -326,7 +326,7 @@ bool solidity_convertert::get_unbound_function(
     code_typet h_type;
     typet e_type = empty_typet();
     e_type.set("cpp_type", "void");
-    h_type.return_type() = e_type;
+    h_type.return_type() = std::move(e_type);
     std::string debug_modulename = get_modulename_from_path(absolute_path);
     get_default_symbol(
       new_symbol, debug_modulename, h_type, h_name, h_id, locationt());
@@ -345,7 +345,7 @@ bool solidity_convertert::get_unbound_function(
     h_sym = added_sym;
   }
 
-  sym = h_sym;
+  sym = std::move(h_sym);
   return false;
 }
 
@@ -1027,7 +1027,7 @@ bool solidity_convertert::get_implicit_ctor_ref(
   type.return_type() = symbol_typet(prefix + contract_name);
 
   side_effect_expr_function_callt call;
-  call.function() = ctor;
+  call.function() = std::move(ctor);
   call.set("constructor", 1);
   call.type() = type.return_type();
   call.location().file(absolute_path);

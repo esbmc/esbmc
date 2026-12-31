@@ -244,7 +244,7 @@ exprt python_list::compare_sets(
   set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
   set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
   set_eq_call.type() = bool_type();
-  set_eq_call.location() = loc;
+  set_eq_call.location() = std::move(loc);
   converter_.add_instruction(set_eq_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
@@ -282,7 +282,7 @@ exprt python_list::compare_with_set(
 
   code_ifthenelset guard;
   guard.cond() = is_set;
-  guard.then_case() = both_sets;
+  guard.then_case() = std::move(both_sets);
   guard.location() = location;
   converter_.add_instruction(guard);
   return result;
@@ -1300,7 +1300,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
           stored_hash.set_value(integer2binary(
             std::hash<std::string>{}(stored_type_name),
             config.ansi_c.address_width));
-          type_hash = stored_hash;
+          type_hash = std::move(stored_hash);
           item_by_value = true;
 
           // Use strlen for void* strings from iteration
@@ -1359,7 +1359,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
           std::hash<std::string>{}(
             converter_.get_type_handler().type_to_string(uniform_elem)),
           config.ansi_c.address_width));
-        type_hash = int_hash;
+        type_hash = std::move(int_hash);
         elem_size =
           from_integer(type_byte_size(migrate_type(uniform_elem)), size_type());
       }
@@ -1455,7 +1455,7 @@ exprt python_list::raise_if_absent(const exprt &index, const locationt &loc)
 
   code_ifthenelset guard;
   guard.cond() = is_absent(index);
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = loc;
   guard.location().property("skipped");
   converter_.add_instruction(guard);

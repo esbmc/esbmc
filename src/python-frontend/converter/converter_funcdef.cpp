@@ -2469,7 +2469,7 @@ bool python_converter::infer_list_elem_type_from_call_sites(
   }
 
   if (found)
-    out = resolved;
+    out = std::move(resolved);
   return found;
 }
 
@@ -6151,7 +6151,7 @@ size_t python_converter::register_function_argument(
         inferred_array_type,
         visiting))
     {
-      arg_type = inferred_array_type;
+      arg_type = std::move(inferred_array_type);
       numpy_array_param = true;
     }
   }
@@ -6495,7 +6495,7 @@ void python_converter::validate_return_paths(
   code_assertt missing_return_assert;
   // V.3: build the always-fail assert condition in IREP2.
   missing_return_assert.assertion() = migrate_expr_back(gen_false_expr());
-  missing_return_assert.location() = loc;
+  missing_return_assert.location() = std::move(loc);
   missing_return_assert.location().comment(
     "Missing return statement detected in function '" + current_func_name_ +
     "'");
@@ -7386,7 +7386,7 @@ exprt python_converter::get_function_body_or_unsupported(
     // carry on with an unconstrained result.
     const exprt never = not_exprt(true_exprt());
     code_assertt reached(never);
-    reached.location() = location;
+    reached.location() = std::move(location);
     code_blockt body;
     body.copy_to_operands(reached, code_assumet(never));
     return body;
@@ -7725,7 +7725,7 @@ void python_converter::get_function_definition(
     if (!inferred_type.is_empty())
     {
       type.return_type() = inferred_type;
-      current_element_type = inferred_type;
+      current_element_type = std::move(inferred_type);
       python_expr::set_function_type(*added_symbol, type);
     }
   }
@@ -7789,10 +7789,10 @@ void python_converter::get_function_definition(
     exprt nondet_value("sideeffect", natural_type);
     nondet_value.statement("nondet");
     code_returnt return_stmt;
-    return_stmt.return_value() = nondet_value;
+    return_stmt.return_value() = std::move(nondet_value);
     code_blockt block;
     block.copy_to_operands(return_stmt);
-    function_body = block;
+    function_body = std::move(block);
   }
   else
   {
@@ -7806,7 +7806,7 @@ void python_converter::get_function_definition(
   }
 
   // Restore saved function return type (for nested function defs)
-  current_func_return_type_ = saved_func_return_type;
+  current_func_return_type_ = std::move(saved_func_return_type);
   current_func_dict_value_type_ = saved_func_dict_value_type;
   current_func_annotated_int_ = saved_func_annotated_int;
   current_func_single_return_ = saved_func_single_return;
@@ -7817,7 +7817,7 @@ void python_converter::get_function_definition(
     typet inferred_type = infer_return_type_from_body(function_node["body"]);
     if (!inferred_type.is_empty())
     {
-      type.return_type() = inferred_type;
+      type.return_type() = std::move(inferred_type);
       // Left legacy: no test in the suite reaches this arm, and its guard
       // re-runs the same infer_return_type_from_body the arm 90 lines above
       // already ran, so it is a C-Dead candidate rather than a conversion
