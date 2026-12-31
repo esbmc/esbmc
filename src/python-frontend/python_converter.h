@@ -2761,6 +2761,8 @@ private:
   std::string element_kind(const std::string &id) const;
   void take_element_types(const std::string &from, const std::string &to);
   bool element_kinds_differ(const std::string &a, const std::string &b) const;
+  void
+  record_boolop_list(const exprt &result, const exprt::operandst &operands);
   /// Carries the list element-type map from @p rhs to @p lhs on a
   /// container-level list assignment, resolving dict `.keys`/`.values`
   /// members to the dict's internal list symbol.

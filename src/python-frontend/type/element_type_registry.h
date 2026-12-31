@@ -181,15 +181,15 @@ public:
     type_slot slot = type_slot::elements) const;
   static bool mixes_str_and_number(const std::vector<typet> &types);
 
-  /// Records for @p to, index by index, a type that reads the element either
-  /// @p a or @p b holds there: their shared type, double_type() for an int and
-  /// a float (a float read dispatches on the stored type_id), or the one entry
-  /// when only one has that index. Records nothing, and returns false, when
-  /// either records nothing or a pair has no common read type, such as two
-  /// nested lists with records of their own.
+  /// Records for @p to, index by index, a type that reads the element any of
+  /// @p from holds there: their shared type, double_type() for an int and a
+  /// float (a float read dispatches on the stored type_id), char * for two str
+  /// of different lengths, or the one entry when only one has that index.
+  /// Records nothing, and returns false, when one of them records nothing or
+  /// two entries have no common read type, such as nested lists of an int and
+  /// of a str.
   bool assign_join(
-    const std::string &a,
-    const std::string &b,
+    const std::vector<std::string> &from,
     const std::string &to,
     type_slot slot = type_slot::elements);
   /// True when @p a and @p b are both recorded with the same element types, and
@@ -282,6 +282,10 @@ private:
 
   /// Marks @p id as mixed when @p added and its first entry do not read alike.
   void note_mix(const std::string &id, const entry &added, type_slot slot);
+
+  /// The one of @p l and @p r that types a read of either, or nullptr.
+  const entry *
+  common_entry(const entry &l, const entry &r, type_slot slot) const;
 
   /// Makes @p id's entries real; returns whether they were its placeholder.
   bool settle_placeholder(const std::string &id, type_slot slot);

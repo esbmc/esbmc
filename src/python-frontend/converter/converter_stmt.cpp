@@ -8428,36 +8428,50 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
-/// Gives @p to the element types of `then if c else else_expr`: those of
-/// then when the arms record alike, else a type per index that reads either
-/// arm's element. With no such type (a str and a number) it takes both arms'
+/// Gives @p to the element types of a value that is one of @p arms: those of
+/// the first when the arms record alike, else a type per index that reads any
+/// arm's element. With no such type (a str and a number) it takes every arm's
 /// entries, so a read sees the mix and is refused.
 static void join_list_arms(
   element_type_registry &registry,
-  const exprt &then,
-  const exprt &else_expr,
+  const exprt::operandst &arms,
   const std::string &to)
 {
-  if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), to);
-  else if (
-    then.is_symbol() && else_expr.is_symbol() &&
-    !registry.assign_join(
-      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  std::vector<std::string> ids;
+  for (const exprt &arm : arms)
   {
-    const std::string a = then.identifier().as_string();
-    const std::string b = else_expr.identifier().as_string();
+    if (!arm.is_symbol())
+      return;
+    ids.push_back(arm.identifier().as_string());
+  }
+  if (std::all_of(arms.begin() + 1, arms.end(), [&](const exprt &arm) {
+        return list_arms_record_alike(registry, arms.front(), arm);
+      }))
+    registry.assign_from(ids.front(), to);
+  else if (!registry.assign_join(ids, to))
+  {
     std::vector<typet> types;
-    for (const std::string &id : {a, b})
+    for (const std::string &id : ids)
       if (const auto *entries = registry.find(id))
         for (const auto &e : *entries)
           types.push_back(e.second);
-    if (element_type_registry::mixes_str_and_number(types))
-    {
-      registry.assign_from(a, to);
-      registry.append_from(b, to);
-    }
+    if (!element_type_registry::mixes_str_and_number(types))
+      return;
+    registry.assign_from(ids.front(), to);
+    for (size_t i = 1; i < ids.size(); ++i)
+      registry.append_from(ids[i], to);
   }
+}
+
+/// Gives \p result, a list that holds the value of an and/or, the element types
+/// of the \p operands, one of which it is.
+void python_converter::record_boolop_list(
+  const exprt &result,
+  const exprt::operandst &operands)
+{
+  if (type_handler::is_list_type(result.type()))
+    join_list_arms(
+      element_type_registry_, operands, result.identifier().as_string());
 }
 
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
@@ -8524,8 +8538,7 @@ void python_converter::propagate_list_type_info(
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
-      to_if_expr(rhs).true_case(),
-      to_if_expr(rhs).false_case(),
+      {to_if_expr(rhs).true_case(), to_if_expr(rhs).false_case()},
       lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
@@ -11251,7 +11264,7 @@ static void copy_list_arm_types(
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
   else
-    join_list_arms(registry, then, else_expr, result_id);
+    join_list_arms(registry, {then, else_expr}, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)

@@ -154,35 +154,63 @@ void element_type_registry::assign(
   map_for(slot)[id] = {entry(std::string(), elem_type)};
 }
 
+const element_type_registry::entry *element_type_registry::common_entry(
+  const entry &l,
+  const entry &r,
+  type_slot slot) const
+{
+  if (l.second != r.second)
+    return nullptr;
+  const entries *el = l.first.empty() ? nullptr : find(l.first, slot);
+  const entries *er = r.first.empty() ? nullptr : find(r.first, slot);
+  if (!el || !er)
+    return el == er ? &l : nullptr;
+  if (same_element_types(l.first, r.first, slot))
+    return &l;
+  // Lists of different lengths read alike when all they hold is one scalar
+  // type.
+  const typet type = uniform_element_type(l.first, slot);
+  return is_int_or_float(type) && type == uniform_element_type(r.first, slot)
+           ? &l
+           : nullptr;
+}
+
 bool element_type_registry::assign_join(
-  const std::string &a,
-  const std::string &b,
+  const std::vector<std::string> &from,
   const std::string &to,
   type_slot slot)
 {
-  const entries *ea = find(a, slot), *eb = find(b, slot);
-  if (!ea || !eb)
-    return false;
   entries joined;
-  for (size_t i = 0; i < std::max(ea->size(), eb->size()); ++i)
+  for (const std::string &id : from)
   {
-    if (i >= ea->size() || i >= eb->size())
-    {
-      joined.push_back(i < ea->size() ? (*ea)[i] : (*eb)[i]);
-      continue;
-    }
-    const entry &l = (*ea)[i], &r = (*eb)[i];
-    if (l == r)
-      joined.push_back(l);
-    else if (is_int_or_float(l.second) && is_int_or_float(r.second))
-      joined.emplace_back("", double_type());
-    else
+    const entries *held = find(id, slot);
+    if (!held)
       return false;
+    for (size_t i = 0; i < held->size(); ++i)
+    {
+      const entry &r = (*held)[i];
+      if (i == joined.size())
+      {
+        joined.push_back(r);
+        continue;
+      }
+      entry &l = joined[i];
+      if (const entry *common = common_entry(l, r, slot))
+        l = *common;
+      else if (is_int_or_float(l.second) && is_int_or_float(r.second))
+        l = entry("", double_type());
+      else if (is_string_type(l.second) && is_string_type(r.second))
+        l = entry("", pointer_typet(char_type()));
+      else
+        return false;
+    }
   }
   if (slot == type_slot::elements)
   {
     placeholders_.erase(to);
-    if (is_mixed(a) || is_mixed(b) || !read_alike(ea->front(), eb->front()))
+    if (std::any_of(from.begin(), from.end(), [&](const std::string &id) {
+          return is_mixed(id) || !read_alike(find(id)->front(), joined.front());
+        }))
       mixed_.insert(to);
   }
   map_for(slot)[to] = std::move(joined);

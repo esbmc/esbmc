@@ -14,3 +14,7 @@ c = b()
 if flag:
     d = ls[1]()
     assert d == "Hello from g"
+if flag:
+    assert c == "a"
+else:
+    assert c == "Hello from g"

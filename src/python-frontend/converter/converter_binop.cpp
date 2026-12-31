@@ -1496,6 +1496,7 @@ exprt python_converter::emit_guarded_boolop(
     operands.front().type(), location, "boolop_result");
   symbol_table_.add(result_symbol);
   const exprt result = symbol_expr(result_symbol);
+  record_boolop_list(result, operands);
 
   code_declt result_decl(result);
   result_decl.location() = location;
