@@ -757,8 +757,8 @@ public:
   /// compare()'s fast path, or nullopt when it cannot relate them. Both types
   /// are numeric, bool or tuple.
   std::optional<expr2tc> fast_elem_equality(
-    exprt lhs_val,
-    exprt rhs_val,
+    const exprt &lhs_val,
+    const exprt &rhs_val,
     const typet &lhs_type,
     const typet &rhs_type) const;
 

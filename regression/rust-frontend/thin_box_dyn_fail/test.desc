@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 26 function rust::main
+  assertion failed: rect\.area\(\) == square\.area\(\)
+^VERIFICATION FAILED$
