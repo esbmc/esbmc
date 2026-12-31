@@ -374,8 +374,11 @@ static void add_padding(union_typet &type, const namespacet &ns)
   /* components only exist for complete types */
   assert(!type.incomplete());
 
-  const BigInt union_alignment = capped_alignment(type, type, ns);
-  BigInt max_alignment_bits = union_alignment * config.ansi_c.char_width;
+  // Packed without an explicit alignment, this is 1.
+  const BigInt union_alignment = type.get_bool("packed")
+                                   ? alignment(type, ns)
+                                   : capped_alignment(type, type, ns);
+  const BigInt max_alignment_bits = union_alignment * config.ansi_c.char_width;
   BigInt size_bits = 0;
 
   // check per component, and ignore those without fixed size
@@ -383,13 +386,6 @@ static void add_padding(union_typet &type, const namespacet &ns)
   {
     type2tc thetype = migrate_type(c.type());
     size_bits = std::max(size_bits, type_byte_size_bits(thetype, &ns));
-  }
-
-  // Is the union packed?
-  if (type.get_bool("packed"))
-  {
-    // The size needs to be a multiple of 1 char only.
-    max_alignment_bits = config.ansi_c.char_width;
   }
 
   // The size must be a multiple of the alignment, or
