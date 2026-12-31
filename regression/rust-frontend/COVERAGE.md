@@ -314,6 +314,7 @@ limitations.
 | `str::replace`, `replacen`, `repeat`, `to_ascii_uppercase` and `to_ascii_lowercase`; `[T]::repeat`; `[u8]::to_ascii_uppercase` and `to_ascii_lowercase` | alloc's own MIR (`str_builder_item`). `repeat` copies the buffer onto its own tail with the checked copy of `ptr::copy_nonoverlapping`: the non-overlap `code_assert2t`, then `code_assign2t` through a `dereference2t` for each element, or `__ESBMC_memcpy` for integers. `replace` of a `char` makes an `ascii::Char` from a byte with a `transmute`: a `code_assign2t` of the discriminant, as core has checked the range | supported (this PR) | `str_replace_*`, `str_replacen_*`, `str_repeat_*`, `slice_repeat_*`, `str_to_ascii_case_*`, `slice_to_ascii_case_*`, `unsupported_str_replace_string`, `unsupported_str_to_uppercase` | an uninitialised element may be repeated and stays uninitialised (`slice_repeat_uninit_fail`). Plain BMC gives no verdict when symex cannot fold a length: a symbolic count of `repeat`, a text chosen by a nondet value, and any `char` pattern unless both it and the replacement are one ASCII character. `--incremental-bmc` decides small cases (`str_replace_char_*`). Rejected: a `&String` as the pattern, as in `find`, `to_uppercase` and `to_lowercase`, and patterns that need Unicode tables (`char::is_alphabetic`) |
 | validity of the two values that `mem::swap` exchanges (`Cell::swap`, `RefCell::swap` and library code that calls it included) | the `rust_opt::valid_value` assertion of the rows above on `*x` and on `*y`, before the overlap check and the three assignments. No irep2 extension | supported (this PR) | `mem_swap_invalid_*`, `mem_swap_valid_types_pass`, `cell_swap_invalid_*`, `refcell_swap_invalid_fail` | in a crate with `unsafe` code. Core's `typed_swap_nonoverlapping` requires both to be values of `T`. Types whose layout is not rustc's are checked too (`mem_swap_invalid_payload_*`): a pointer to a field reaches the value. `ptr::swap` copies bytes, so it is not checked, nor are the bytes of a `MaybeUninit` (`mem_swap_invalid_untyped_pass`) |
 | validity of a value read through a pointer, reference or box (`*p`, `ptr::read`, `mem::replace`, `ptr::read_volatile`), of a type whose layout is not rustc's (`Result<char, String>`, `enum E<'a> { A(char), B(&'a u32) }`) | the `rust_opt::valid_value` assertion of the rows above, before the read. No irep2 extension | supported (this PR) | `validity_layout_*` | in a crate with `unsafe` code. The crate cannot cast a pointer to such a type, but one to a field reaches the value. A `HashMap` points at its entries, so moving it checks none of them (`validity_layout_map_pass`), but an entry overwritten with an invalid value is reported, a false alarm as std does not read it, where the model's `len` reads the tag of a slot, which may be a niche of the entry, and where a growing table moves its entries. A finished future that has dropped a captured box is no value either (`validity_layout_coroutine_fail`) |
+| `to_string` of integers, `bool`, `char` and references to `&str` (`&&str`, ...), also through `T: ToString`, `ToString::to_string` as a function and `map` | alloc's own MIR for `char` and the references (`specialized_to_string` in the driver). For an integer or `bool`, whose text has a symbolic length that alloc's copy would unwind without bound, and whose digits come from core's `_fmt`, which has no MIR, `specialized_to_string` of `runtime.rs`: the text of `format!` in room for the longest one, then a `String` with alloc's capacity | supported (this PR) | `to_string_{integer,wide,limits,128,capacity,bool,char,generic,map}_*`, `unsupported_to_string_{float,dyn}` | the capacity is alloc's: the length for an unsigned integer or `bool`, the most digits (and one for the sign of a negative value) for a signed one. A loop over text of a symbolic length has no bound, as for `format!`. Rejected: floats, a `&dyn Display`, `format_args!` |
 
 ## Kani suite
 
@@ -1625,6 +1626,8 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
+- A crate with its own `#[global_allocator]` is accepted, but alloc's allocations do not call it, so an assertion about what it
+  does (a count of the allocations, say) can read SUCCESSFUL although it fails natively. A false proof.
 - Padding read through a raw pointer to a field and stepped out of that field (`(&raw const s.0).add(1)`) reads SUCCESSFUL in
   a crate without a pointer cast that turns on the check of padding. Miri reports the access itself, as an aliasing violation.
 - The conditions for the padding of nested enums grow with the number of paths through their variants: an enum that holds the
@@ -8343,3 +8346,30 @@ Challenge 21 of verify-rust-std needs it; the numbers for its crates are in `doc
 - Native oracle: the first 4 agree. Kani 0.69.0 agrees on `github_14367_{pass,fail}` and gives no verdict in 120 s on the two `search` ones; the oracle gave
   no result on the `kinduction` ones in 100 s, whose loop has no bound.
 - Coverage: unmeasured.
+
+## `to_string` of integers, `bool` and `char` increment
+
+No construct stops more than 5 harnesses of the Kani suite, so probes chose it: of 132 short programs of common std idioms, master rejects 27.
+`to_string` of an integer, also behind `T: ToString`, was the most common of these. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 20): those in the matrix row.
+- alloc's MIR for integers and `bool`, with a body for core's `_fmt`, was tried first. Its copies of a symbolic length unwind without bound
+  (`to_string_bool_pass`, no verdict in 120 s), hence the body in `runtime.rs`, whose loops end at the length of the longest text.
+- GOTO (`to_string_integer_fail`, `specialized_to_string::<i8>`): `_3=rust::std::vec::from_elem::<u8>(0, 4)`, `ASSIGN text={ .room=_3, .len=0,
+  .capacity=0 }`, `rust::<i8 as esbmc::format::Append>::append::<esbmc::format::Text>(value, _5, 100, 1610612768, 0, 0)`,
+  `_6=rust::<i8 as esbmc::format::Specialized>::capacity(value, _7)`, `ASSIGN text.capacity=_6`, `_0=rust::esbmc::format::string(_8)`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3838/3838, Z3 4.13.3 3818/3818; 20 are pinned to
+  Bitwuzla. 3 of these runs ran out of time beside other jobs and pass with fewer in 56 to 79 s: `memrchr_rfind_pass` (both) and `float_log_pass`
+  (Z3). 6 started while `esbmc` was being linked again and passed when repeated. Unit tests: 1027/1027. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `df153f9ba`, or the same rejection, for the 3818 other fixtures.
+- Native oracle: 18/18 agree, 7 of the 9 passing ones on every input (not `to_string_char_pass` and `to_string_wide_pass`), and 9/9 of the `_fail` ones with Z3's counterexamples.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, at most 150 s): 18/18 agree.
+- Mutation (Bitwuzla): master's driver fails all 18 that have a verdict. Each of 8 mutants fails a fixture: the sign not counted in the capacity 5, or
+  in the room 4, a signed capacity of the length 2, an unsigned one of the most digits 1, a `bool` capacity of 5 1, or room of 4 2, a `+` 7, hexadecimal 7.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for all: 355
+  (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. Z3 gave no verdict in 30 s for `to_string` of any `i64`, for which Bitwuzla took 10 s. With
+  `--unsigned-overflow-check`, core's `saturating_sub` in the padding is reported, as for `format!`.
+- Next run: reject `#[global_allocator]` (see Open limitations). Then `==` of nested arrays of integers (`[[u8; 2]; 2]`), which stops at core's
+  `raw_eq`, and `io::Write`, `io::Read` and `BufRead` of `Vec<u8>` and `&[u8]`, which with `io::Cursor` and `io::Error` stop 7 of the probes.
