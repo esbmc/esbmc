@@ -1319,7 +1319,8 @@ esbmc file.c -DBUF_SIZE=8 --preprocess
 library function such as `strlen` has no body and returns an unconstrained
 value. Like any call to a function with no body, it writes no memory unless
 `--havoc-undefined-functions` is given, which makes it write a nondeterministic
-value to each non-const object its pointer arguments may point to (see
+value to each non-const object its pointer arguments may point to, to each
+non-const global with external linkage and to what a pointer global points to (see
 [Modeling with Non-determinism](/docs/theory/non-determinism)). ESBMC warns
 about each symbol left without a definition
 (`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
