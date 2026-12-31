@@ -10,7 +10,7 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import classes_by_name, parent_map
+from preprocessor.binding_sites import classes_by_name, mentions, parent_map
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -287,7 +287,7 @@ def _is_liftable(receiver, fn, arity):
         return False
     if _has_scope_or_flow_node(fn) or not _self_is_contained(fn):
         return False
-    uses_self = any(isinstance(n, ast.Name) and n.id == "self" for n in ast.walk(fn))
+    uses_self = mentions(fn, "self")
     return not (uses_self and receiver in _locals_of(fn))
 
 

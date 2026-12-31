@@ -2359,10 +2359,18 @@ fn named_method(tcx: TyCtxt<'_>, t: DefId, name: &str) -> Option<DefId> {
         .flat_map(|&i| tcx.associated_items(i).in_definition_order());
     Some(items.find(|item| item.name().as_str() == name)?.def_id)
 }
+// An impl behind alloc's `to_string`: one for a type that does not use its `Display` impl,
+// or the generic one, which `format_instance` replaces before anything lowers it.
+fn specialized_to_string(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx
+            .def_path_str(def)
+            .ends_with(" as std::string::SpecToString>::spec_to_string")
+}
 // The function of `runtime.rs` to call instead of `callee`: a method of `Formatter` or of
 // a builder, an impl in core of a formatting trait for a type that `Append` formats, or
-// `to_string` of a type with a `Display` impl. None if there is none for a method of
-// `Formatter` or of a builder. Any other callee is returned.
+// `to_string` of an integer, a `bool` or a type with a `Display` impl. None if there is
+// none for a method of `Formatter` or of a builder. Any other callee is returned.
 fn format_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     callee: ty::Instance<'tcx>,
@@ -2377,6 +2385,10 @@ fn format_instance<'tcx>(
     }
     let owner = tcx.type_of(implementation).instantiate(tcx, callee.args);
     let owner = owner.skip_normalization();
+    if (owner.is_integral() || owner.is_bool()) && specialized_to_string(tcx, def) {
+        let model = runtime_item(tcx, &["format", "specialized_to_string"])?;
+        return Some(ty::Instance::new_raw(model, tcx.mk_args(&[owner.into()])));
+    }
     if let Some(owner) = owner.ty_adt_def().filter(|a| is_format_type(tcx, a.did())) {
         let method = named_method(
             tcx,
@@ -3131,15 +3143,16 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`. Also the bodies
 // behind `Vec::clone_from` and `ToOwned`, which copy only through other methods.
 fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    let str_impl = tcx.impl_of_assoc(def).is_some_and(|i| {
+    let str_to_owned = tcx.impl_of_assoc(def).is_some_and(|i| {
         tcx.type_of(i)
             .instantiate_identity()
             .skip_normalization()
             .is_str()
-            && matches!(tcx.item_name(def).as_str(), "to_owned" | "spec_to_string")
+            && tcx.item_name(def).as_str() == "to_owned"
     });
     !def.is_local()
-        && (str_impl
+        && (str_to_owned
+            || specialized_to_string(tcx, def)
             || matches!(
                 tcx.def_path_str(def).as_str(),
                 "<T as std::string::ToString>::to_string"
