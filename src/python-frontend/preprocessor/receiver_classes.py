@@ -10,7 +10,7 @@ answer is known for each class reads a tag the bindings store instead (#9330).
 import ast
 import itertools
 
-from preprocessor.binding_sites import classes_by_name
+from preprocessor.binding_sites import classes_by_name, mentions
 from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _located
 
@@ -448,7 +448,7 @@ def _read_in_nested_scope(name, module, scope):
         if node is scope or not isinstance(
                 node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
-        if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node)):
+        if mentions(node, name):
             return True
     return False
 
