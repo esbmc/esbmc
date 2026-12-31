@@ -12,7 +12,8 @@ A use neither rewrite covers is refused.
 import ast
 import itertools
 
-from preprocessor.binding_sites import binding_sites, has_star_import, is_name, parent_map
+from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, parent_map,
+                                        stored_names)
 from preprocessor.rejection import refuse_unsupported
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -27,14 +28,6 @@ _PURE = _INSPECTORS | {"range", "str", "int", "float", "bool", "abs", "ord", "ch
 
 def _loads(tree, name):
     return [n for n in ast.walk(tree) if is_name(n, name) and isinstance(n.ctx, ast.Load)]
-
-
-def _stores(stmts):
-    return {
-        n.id
-        for stmt in stmts
-        for n in ast.walk(stmt) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
 
 
 def _scalars(module):
@@ -218,7 +211,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
             return node
         if isinstance(node, ast.Constant) or (isinstance(node, ast.Name)
                                               and node.id not in self.effects.rebound
-                                              and node.id not in _stores(between)):
+                                              and node.id not in stored_names(between)):
             return node
         name = f"ESBMC_generator_source_{counter}_{next(parts)}"
         held = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=node)
