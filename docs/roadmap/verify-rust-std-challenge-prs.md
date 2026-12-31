@@ -5101,6 +5101,67 @@ No challenge is solved. A submission needs contracts in `alloc`, run by the ESBM
 Next: `Rc<[T]>` and `Arc<[T]>` from slices and their `new_uninit_slice` (4 crates here), `Box<[T]>` from a slice (6), or esbmc#14255, which
 keeps the Dragon functions of Ch28 from a verdict.
 
+### Challenge 28 (`flt2dec`): harnesses measured, zeroed allocations of any length (PR vrs/ch28-flt2dec)
+
+Status: done in this PR (`vrs/ch28-flt2dec`, esbmc#14325). Chosen because the challenge is open and its text has no "unbounded" clause, and
+because the last obstacles that the frontend had there (esbmc#14127, #14128, #14129, #14130, #14255) were fixed on 2026-12-30.
+
+**The copy.** rustc exports no MIR for `digits_to_dec_str`, `digits_to_exp_str` or any function of Grisu and Dragon, which are neither generic nor
+inline, so none of the 12 functions can be lowered from core. `scripts/vrs/ch28_harnesses.py` copies the module from verify-rust-std
+`583ec8f9c776` (unchanged); its first lines list the edits. The copy and core's own functions (feature `flt2dec`, run natively) give the same
+digits on 39910 floats, `format_exact` for 4 buffer lengths and 4 limits. A copy is not the standard library.
+
+**The obstacle fixed here.** A slice of any length whose bytes are initialised could not be built: `alloc_zeroed` wrote its zeros in a loop.
+It now fills the object in one assignment.
+
+Measured 2026-12-30 on ESBMC 9.0.2, master `7cbe3589e` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0,
+Z3 4.13.3, 2 jobs, 7 GB, some beside a build. A `_fail` crate counts only if it fails at `read of uninitialised memory`.
+
+The six functions of `flt2dec/mod.rs`, for every `f32` and `f64`, every argument, digits and buffer of **any length**, at most 8 parts. The digit
+generator is a closure that returns whatever its contract allows, as in verify-rust-std#760, whose buffers have at most 1024 bytes. Plain
+`esbmc main.rs`, 300 s:
+
+| 20 crates | Bitwuzla | Z3 |
+|---|---|---|
+| 10, expected SUCCESSFUL | 10, 0.7 to 10.3 s | 10, 2 to 51 s |
+| 10 `_fail` twins | 10 | 10 |
+
+CBMC (Kani 0.69.0, mechanical copy) verifies the 10 too. It also verifies the 10 twins: `-Z uninit-checks` does not support `MaybeUninit<Part>`, so it
+cannot check the property the challenge is about. Miri (`-Zmiri-recursive-validation`) reports 9 of the twins; the random inputs did not reach the
+edit in `any_to_shortest_exp_str_f64_fail`. It accepts the 10 on 4 inputs each.
+
+The generators, without a stub or an assumption on the digits. `format_shortest` has a buffer of 17 bytes, the least it accepts, `format_exact` one of 5:
+
+| Crates | Input | Bitwuzla | Z3 |
+|---|---|---|---|
+| 30 `_const` | one float each, 5 floats | 29, at most 11 s; `dragon_shortest` of `f64::MAX` out of memory | 29, at most 47 s; the same one no verdict |
+| 6 `_limit_const` | one float, any `limit` | 3: `grisu_exact_opt` 2, 0.5 and 2.4 s\*; `dragon_exact` of 9.5, 114 s\*; none for the others | 2: `grisu_exact_opt`, 0.9 and 5.6 s\* |
+| `grisu_exact_opt_f32`, `_f64` | **every finite float but 0** | 2, 116 and 169 s\* | none in 900 s (`_f32`; `_f64` not run) |
+| `grisu_exact_opt_u8`, `grisu_shortest_opt_u8` | 1.0 to 255.0 | 2, 38 s each\* | 2, 166 and 428 s\* |
+| `grisu_shortest_opt_f32`, `_f64` | every finite float but 0 | none in 900 and 120 s\* | none in 900 s (`_f32`; `_f64` not run) |
+| `grisu_exact`, `grisu_shortest`, `dragon_exact`, `dragon_shortest`: `_u8`, `_f32`, `_f64` (12) | as named | none in 120 s\* | not run |
+| 4 `_const_1e23f64_fail` | 1e23 | 3; `dragon_exact` none | 2 without `--incremental-bmc` |
+| 12 `_u8_fail`, `_f32_fail`, `_f64_fail` | as named | 5 of 6 for Grisu\*, the sixth fails at the overflow that the unwritten digit causes; none for Dragon | 4 of the 4 `_u8` and `_f32` ones of `grisu_*_opt`\*; others not run |
+
+\* with `--incremental-bmc`, 120 s, or 900 s where stated. No crate has a wrong verdict. CBMC was not run on these crates. Miri accepts the 30 `_const`
+crates and reports the 4 twins of them.
+
+With master `3b049310c` merged, the 20 crates of the first table (both solvers) and `grisu_exact_opt_f32` and `_f64` (Bitwuzla) have the same verdicts.
+
+**What is proved.** For the copy: the six functions of `flt2dec/mod.rs`, given a generator that keeps its contract, have no panic and no undefined
+behaviour that ESBMC checks, for every `f32` and `f64`, every argument, and digits and scratch buffers of any length. `grisu::format_exact_opt`,
+with its own digit loops and arithmetic, has none for every finite `f32` and `f64` and a buffer of 5 bytes (Bitwuzla only).
+**Bounded evidence:** everything else in the second table; at most 8 parts, of which the functions read the first 6, in the first.
+**What is not.** The first table assumes that a generator returns a first digit other than `0`, and no digit only if the exponent is at most
+`limit`; the second proves that only for the inputs in it. No challenge is solved. A submission needs harnesses in `core` run by the ESBMC
+`--binary` workflow, as for Challenge 30.
+
+**First obstacle of the rest.** The loops of `Big64x20::is_zero` and `mul_pow2`, and of `round_up`, run over a part of a fixed array whose length is
+symbolic, so plain BMC unwinds them without end; `--incremental-bmc` bounds them, but gives no verdict within the limit.
+
+Next: `grisu::format_exact_opt` with longer buffers and any `limit` (its result here is for 5 bytes and `i16::MIN`), then `format_shortest_opt`.
+For Dragon, a bound that symex can see on the loops over `base[..size]` comes before the solver.
+
 ### Challenges 26, 27 and 29: `Rc<[T]>`, `Arc<[T]>` and `Box<[T]>` from slices (PR vrs/rc-arc-from-slice)
 
 Status: done in this PR (`vrs/rc-arc-from-slice`, esbmc#14342). First by the ranking of the entry above: all 15 crates that were left
@@ -5122,7 +5183,8 @@ and Ch27: a `Box<[T]>`, elements with drop glue, an array, a `str`, `collect`, `
 | Ch29, 79 crates | 61 (77.2%) | 72 (91.1%) | 72 (91.1%) |
 
 None has a wrong verdict or runs out of time. The frontend rejects none, against 45 on master. With master `176cbd4a3` merged the
-numbers of this PR are the same. The other 7 of Ch29 do not compile (entry above).
+numbers of this PR are the same. With `cf73517df` merged they are too, except
+`arc_new_cyclic` under Z3, which takes 100 s and exceeds 60 s with that master's driver as well. The other 7 of Ch29 do not compile (entry above).
 
 CBMC (Kani 0.69.0, CBMC 6.11.0, unwind 20) gives the same verdict for 43 of the 45 crates that change. The other 2 are
 `*_new_uninit_slice_partial_fail`, as it does not check initialisation by default; Miri reports the fixtures of that shape. With `-Z uninit-checks`

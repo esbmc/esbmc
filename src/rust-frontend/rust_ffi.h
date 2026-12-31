@@ -105,7 +105,8 @@ enum class rust_opt : uint32_t
   round_to_integral = 49,
   copysign = 50,
   // Allocates the object the pointer dst points to and moves arg into it, or
-  // leaves it uninitialised if `expected` is 1.
+  // leaves it uninitialised if `expected` is 1. args are the size and the
+  // alignment of the layout passed to the allocator.
   box_new = 51,
   // Frees the object the pointer arg points to; args, if any, are the size and
   // the alignment of the layout passed to `dealloc`, or of a dropped box.
@@ -132,12 +133,12 @@ enum class rust_opt : uint32_t
   // the discriminants of both types relate their tags.
   dyn_upcast = 60,
   // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
-  // The last of args is the layout's alignment, as for alloc_zeroed.
+  // The last of args is the layout's alignment.
   alloc = 61,
   realloc = 62,
   // The set bits of lhs, an integer.
   ctpop = 63,
-  // dst = calloc(arg, 1); args[0] is the loop index.
+  // dst = calloc(arg, 1); args[0] is the layout's alignment.
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
