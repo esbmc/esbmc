@@ -99,7 +99,7 @@ public:
     m_ = map_t{};
   }
 
-  using const_iterator = typename map_t::iterator;
+  using const_iterator = map_t::iterator;
   const_iterator begin() const
   {
     return m_.begin();
@@ -184,7 +184,7 @@ public:
     return s_.size() != n;
   }
 
-  using const_iterator = typename set_t::iterator;
+  using const_iterator = set_t::iterator;
   const_iterator begin() const
   {
     return s_.begin();

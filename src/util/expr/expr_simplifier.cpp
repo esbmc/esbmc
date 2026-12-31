@@ -431,7 +431,7 @@ template <
   class Kind>
 expr2tc fold_kind(const expr2tc &a, const expr2tc &b)
 {
-  using V = typename Kind::value_type;
+  using V = Kind::value_type;
   return TFunctor<Wrap<V>>::simplify(a, b, &Kind::is_const, &Kind::value);
 }
 

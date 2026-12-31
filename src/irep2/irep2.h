@@ -923,7 +923,7 @@ template <class K, std::size_t I>
 constexpr std::size_t nth_field_size_in_derived()
 {
   using P = std::remove_cvref_t<decltype(std::get<I>(K::fields))>;
-  using class_t = typename member_traits<P>::class_t;
+  using class_t = member_traits<P>::class_t;
   if constexpr (std::is_same_v<class_t, K>)
     return sizeof(typename member_traits<P>::member_t);
   else

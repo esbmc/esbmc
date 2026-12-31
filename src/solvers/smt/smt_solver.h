@@ -177,8 +177,7 @@ public:
   typedef std::vector<smt_astt> ast_vec;
 
   template <typename the_solver_ast>
-  smt_astt
-  new_solver_ast(typename the_solver_ast::solver_ast_type ast, smt_sortt sort)
+  smt_astt new_solver_ast(the_solver_ast::solver_ast_type ast, smt_sortt sort)
   {
     return new the_solver_ast(this, ast, sort);
   }

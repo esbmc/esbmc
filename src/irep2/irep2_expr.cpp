@@ -612,8 +612,8 @@ constexpr bool supports_with_type_v = [] {
   else
   {
     using first_t = std::remove_cvref_t<std::tuple_element_t<0, fields_t>>;
-    using first_class_t = typename esbmct::member_traits<first_t>::class_t;
-    using first_member_t = typename esbmct::member_traits<first_t>::member_t;
+    using first_class_t = esbmct::member_traits<first_t>::class_t;
+    using first_member_t = esbmct::member_traits<first_t>::member_t;
     if constexpr (
       !std::is_same_v<first_class_t, expr2t> ||
       !std::is_same_v<first_member_t, type2tc>)

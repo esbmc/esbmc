@@ -6348,7 +6348,7 @@ std::string python_annotation<Json>::caller_arg_type(
 
 /// The scope of the nodes nested in @p node, which lies in @p scope.
 template <class Json>
-typename python_annotation<Json>::caller_scopet
+python_annotation<Json>::caller_scopet
 python_annotation<Json>::inner_scope(
   const Json &node,
   const caller_scopet &scope)
