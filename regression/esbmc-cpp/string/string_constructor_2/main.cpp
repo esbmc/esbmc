@@ -1,10 +1,12 @@
-#include <string>
 #include <cassert>
+#include <string>
+#include <type_traits>
 
-using namespace std;
+int main()
+{
+  assert((!std::is_constructible<std::string, int>::value));
 
-int main(){
-	string S = string();
-	string T = string();
-	assert(T == S);
+  std::string S = std::string();
+  std::string T = std::string();
+  assert(T == S);
 }

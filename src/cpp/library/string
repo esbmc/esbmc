@@ -536,7 +536,6 @@ public:
     size_t pos,
     size_t n = npos);
   basic_string(size_t n, char c);
-  explicit basic_string(int len);
 
   /* [string.cons]: the iterator-pair constructor. Templated so it serves raw
    * pointers as well as the nested iterator types — the previous
@@ -1023,18 +1022,7 @@ public:
   {
     __ESBMC_assert(first >= 0, "The first parameter must be greater than zero");
     __ESBMC_assert(last >= 0, "The second parameter must be greater than zero");
-    int rhsLen = first;
-    char c = last;
-    int totalLen = this->_size + rhsLen;
-    basic_string<CharT, Traits, Alloc> temp(totalLen);
-    int i, j;
-    for (i = 0; i < this->_size; i++)
-      temp.str[i] = this->str[i];
-    for (j = i; j < totalLen; j++)
-      temp.str[j] = c;
-    temp.str[totalLen] = '\0';
-    *this = temp;
-    return *this;
+    return append(static_cast<size_t>(first), static_cast<char>(last));
   }
 
 #if __cplusplus >= 201103L
@@ -1295,13 +1283,6 @@ __ESBMC_HIDE:
 }
 
 template <typename CharT, typename Traits, typename Alloc>
-basic_string<CharT, Traits, Alloc>::basic_string(int len)
-{
-  __ESBMC_assert(len >= 0, "the parameter must be greater or equal than zero");
-  _size = len;
-}
-
-template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc>::basic_string(size_t n, char c)
 {
 __ESBMC_HIDE:
@@ -1548,11 +1529,7 @@ char &basic_string<CharT, Traits, Alloc>::operator[](size_t pos)
     return this->str[pos];
 }
 
-// Stricter than [string.access] p1, which makes s[s.size()] return the null
-// character: basic_string(int) sets _size without initialising str[], so
-// str[_size] is not reliably '\0' and returning it would yield an
-// unconstrained byte. Do not widen this bound to pos <= _size; to model the
-// standard, return a static '\0' for pos == _size instead.
+// [string.access] permits pos == size(), but the model checks a stricter bound.
 template <typename CharT, typename Traits, typename Alloc>
 const char &basic_string<CharT, Traits, Alloc>::operator[](size_t pos) const
 {
@@ -1949,7 +1926,9 @@ __ESBMC_HIDE:
 
   int rhsLen = n;
   int totalLen = this->_size + rhsLen;
-  basic_string<CharT, Traits, Alloc> temp(totalLen);
+  basic_string<CharT, Traits, Alloc> temp;
+  temp.reserve(totalLen);
+  temp._size = totalLen;
   int i, j, k;
   for (i = 0; i < this->_size; i++)
     temp.str[i] = this->str[i];
@@ -1991,17 +1970,7 @@ basic_string<CharT, Traits, Alloc>::append(const char *s)
 {
 __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  int rhsLen = strlen(s);
-  int totalLen = this->_size + rhsLen;
-  basic_string<CharT, Traits, Alloc> temp(totalLen);
-  int i, j, k;
-  for (i = 0; i < this->_size; i++)
-    temp.str[i] = this->str[i];
-  for (j = i, k = 0; j < totalLen; j++, k++)
-    temp.str[j] = s[k];
-  temp.str[totalLen] = '\0';
-  *this = temp;
-  return *this;
+  return append(s, strlen(s));
 }
 
 template <typename CharT, typename Traits, typename Alloc>
