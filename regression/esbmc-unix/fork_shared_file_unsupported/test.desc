@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^WARNING: mmap of a file with MAP_SHARED after fork is not supported: paths that reach it are not verified$
+^VERIFICATION UNKNOWN$
