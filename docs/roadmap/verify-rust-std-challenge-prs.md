@@ -5196,3 +5196,7 @@ length and a generic `T`. No challenge is solved. A submission needs contracts i
 
 Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
 length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
+
+### Challenge 29 (`Box`): the functions behind unstable features (PR vrs/box-allocator-api)
+
+Status: in progress (this PR). Most target functions of the challenge are unstable, so rustc rejects a crate that names them.
