@@ -1,11 +1,24 @@
-"""Reads of a **kwargs parameter as `kwargs.get("key", constant)`."""
+"""Reads of a **kwargs parameter as `kwargs.get("key", default)`, where the default is a constant
+or a tuple of such defaults."""
 
 import ast
 import keyword
 
 
+def _is_immutable(node):
+    """Whether `node` gives an equal value whenever it is evaluated."""
+    if isinstance(node, ast.Tuple):
+        return all(_is_immutable(e) for e in node.elts)
+    return isinstance(node, ast.Constant)
+
+
+def same_default(a, b):
+    """Whether two defaults have the same value and type."""
+    return ast.dump(a) == ast.dump(b)
+
+
 def kwargs_get(node, kwarg):
-    """The key and default of `node` when it is `kwarg.get("key", constant)`, else None."""
+    """The key and default of `node` when it is `kwarg.get("key", default)`, else None."""
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
             and node.func.value.id == kwarg and not node.keywords and 1 <= len(node.args) <= 2):
@@ -14,7 +27,7 @@ def kwargs_get(node, kwarg):
     default = node.args[1] if len(node.args) == 2 else ast.Constant(value=None)
     if not (isinstance(key, ast.Constant) and isinstance(key.value, str)
             and key.value.isidentifier() and not keyword.iskeyword(key.value)
-            and isinstance(default, ast.Constant)):
+            and _is_immutable(default)):
         return None
     return key.value, default
 
@@ -31,7 +44,7 @@ def kwargs_get_defaults(nodes, kwarg):
             continue
         reads -= 1
         key, default = got
-        if key in defaults and defaults[key].value != default.value:
+        if key in defaults and not same_default(defaults[key], default):
             return None
         defaults[key] = default
     return defaults if reads == 0 else None
