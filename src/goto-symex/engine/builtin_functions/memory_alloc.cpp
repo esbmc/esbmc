@@ -34,8 +34,7 @@ static void collect_base_subobject_offsets(
   for (std::size_t i = 0; i < st.members.size(); ++i)
   {
     const std::string name = st.member_names[i].as_string();
-    if (
-      name.compare(0, BASE_SUBOBJECT_PREFIX.size(), BASE_SUBOBJECT_PREFIX) != 0)
+    if (!name.starts_with(BASE_SUBOBJECT_PREFIX))
       continue;
 
     const BigInt off = base + member_offset(ft, st.member_names[i], &ns);

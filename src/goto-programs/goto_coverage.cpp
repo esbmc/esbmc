@@ -1747,8 +1747,7 @@ bool goto_coveraget::is_target_func(
   // matches func_modifierName.
   if (
     config.language.lid == language_idt::SOLIDITY &&
-    sym_name.size() > tgt_name.size() &&
-    sym_name.substr(0, tgt_name.size()) == tgt_name &&
+    sym_name.size() > tgt_name.size() && sym_name.starts_with(tgt_name) &&
     sym_name[tgt_name.size()] == '_')
     return true;
 

@@ -420,7 +420,7 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   for (size_t i = 0; i < names.size(); i++)
   {
     const std::string &name = names[i].as_string();
-    if (name.size() < len || rest.compare(0, name.size(), name) != 0)
+    if (name.size() < len || !rest.starts_with(name))
       continue;
     if (
       rest.size() > name.size() && rest[name.size()] != '.' &&
@@ -1179,7 +1179,7 @@ void value_sett::get_value_set_rec(
     std::string rest;
     if (!suffix.empty() && is_array_or_vector_type(source_type))
     {
-      if (suffix.compare(0, 2, "[]") != 0)
+      if (!suffix.starts_with("[]"))
         return;
       rest = suffix.substr(2);
     }

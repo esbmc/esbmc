@@ -276,9 +276,9 @@ unpacked_name_element_type(const std::string &type, size_t index)
 {
   if (type.empty() || type.back() != ']')
     return "Any";
-  if (type.rfind("list[", 0) == 0)
+  if (type.starts_with("list["))
     return type.substr(5, type.size() - 6);
-  if (type.rfind("tuple[", 0) != 0)
+  if (!type.starts_with("tuple["))
     return "Any";
   const auto elems =
     json_utils::split_top_level_params(type.substr(6, type.size() - 7));
@@ -299,7 +299,7 @@ std::string python_annotation<Json>::nested_dict_value_type(
   for (unsigned i = 0; i <= depth && !type.empty(); ++i)
   {
     const bool is_dict =
-      type.rfind("dict[", 0) == 0 || type.rfind("Dict[", 0) == 0;
+      type.starts_with("dict[") || type.starts_with("Dict[");
     const auto params =
       is_dict && type.back() == ']'
         ? json_utils::split_top_level_params(type.substr(5, type.size() - 6))
@@ -375,7 +375,7 @@ std::string python_annotation<Json>::resolve_subscript_type(
     // "Any" when no literal is bound, as for a parameter: its annotation
     // may still name the inner value type.
     const bool value_is_dict = value_type == "dict" ||
-                               value_type.rfind("dict[", 0) == 0 ||
+                               value_type.starts_with("dict[") ||
                                value_type == "Any";
     return nested && value_is_dict ? nested_dict_value_type(var_node, depth)
                                    : value_type;
@@ -912,11 +912,11 @@ subscript_result_type(const std::string &container, bool is_slice)
   if (container.size() < 6 || container.back() != ']')
     return "";
   const std::string params = container.substr(5, container.size() - 6);
-  if (container.rfind("list[", 0) == 0)
+  if (container.starts_with("list["))
     return is_slice ? container : params;
   // A dict lookup yields the value type (GitHub #8358).
   const auto kv = json_utils::split_top_level_params(params);
-  if (container.rfind("dict[", 0) == 0 && !is_slice && kv.size() == 2)
+  if (container.starts_with("dict[") && !is_slice && kv.size() == 2)
     return kv[1];
   return "";
 }
@@ -976,7 +976,7 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string source = get_argument_type(iterable);
   if (source == "range")
     return "list[int]";
-  if (source.rfind("list", 0) == 0)
+  if (source.starts_with("list"))
     return source;
   return reverses ? "" : dict_view_list_type(iterable);
 }
@@ -991,7 +991,7 @@ std::string python_annotation<Json>::dict_view_list_type(const Json &call)
     call["func"].value("_type", "") != "Attribute")
     return "";
   const std::string dict_type = get_argument_type(call["func"]["value"]);
-  if (dict_type.rfind("dict[", 0) != 0 || dict_type.back() != ']')
+  if (!dict_type.starts_with("dict[") || dict_type.back() != ']')
     return "";
   const auto kv = json_utils::split_top_level_params(
     dict_type.substr(5, dict_type.size() - 6));
@@ -1055,7 +1055,7 @@ std::string python_annotation<Json>::get_call_type(const Json &arg)
   // A module-qualified nondet call, such as _sv_verifier.nondet_float(),
   // returns the type its name ends in, as the unqualified form does.
   const std::string attr = arg["func"].value("attr", "");
-  if (arg["func"]["_type"] == "Attribute" && attr.rfind("nondet_", 0) == 0)
+  if (arg["func"]["_type"] == "Attribute" && attr.starts_with("nondet_"))
     return attr.substr(attr.find_last_of('_') + 1);
 
   if (arg["func"]["_type"] == "Name")
@@ -1669,7 +1669,7 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
         if (type.empty() || type == "NoneType")
           continue;
         if (
-          type.rfind("list", 0) != 0 ||
+          !type.starts_with("list") ||
           (!list_type.empty() && type != list_type))
           all_lists = false;
         else
@@ -2104,7 +2104,7 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
     std::string current_type = get_argument_type(list_arg["elts"][i]);
     // An element of unknown type, such as a function, beside an inner list
     // need not be a list (#10691).
-    if (current_type.empty() && element_type.rfind("list", 0) == 0)
+    if (current_type.empty() && element_type.starts_with("list"))
       return "";
     if (current_type.empty())
       continue;
@@ -2119,16 +2119,16 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
       // the spelling nor the int fallback below would match what the caller
       // passes. Report no inference instead (GitHub #7359).
       if (
-        element_type.rfind("tuple", 0) == 0 ||
-        current_type.rfind("tuple", 0) == 0)
+        element_type.starts_with("tuple") ||
+        current_type.starts_with("tuple"))
         return "";
       // Nor does a list element beside a scalar, or a str beside another
       // type: claiming list[int] reads the inner list or the str as an int
       // (#8472, #8670). The converter types such a parameter from its call
       // sites instead.
       if (
-        (element_type.rfind("list", 0) == 0) !=
-          (current_type.rfind("list", 0) == 0) ||
+        (element_type.starts_with("list")) !=
+          (current_type.starts_with("list")) ||
         (element_type == "str") != (current_type == "str"))
         return "";
       // An empty inner list is spelled a bare "list", which the list[T]
@@ -2430,7 +2430,7 @@ std::string python_annotation<Json>::extend_list_type(
       return Json();
     const std::string item_type = get_argument_type(item);
     if (
-      item_type.rfind("list[", 0) != 0 || item_type == "list[Any]" ||
+      !item_type.starts_with("list[") || item_type == "list[Any]" ||
       (!type.empty() && item_type != type))
       return item;
     type = item_type;
@@ -2516,7 +2516,7 @@ std::string python_annotation<Json>::list_concat_type(const Json &binop)
   const std::string callee =
     rhs["_type"] == "Call" ? rhs["func"].value("id", "") : "";
   const std::string builder_elem =
-    callee.rfind("_nondet_list_", 0) == 0 ? callee.substr(13) : "";
+    callee.starts_with("_nondet_list_") ? callee.substr(13) : "";
   std::string right = "list";
   if (rhs["_type"] == "List")
     right = get_list_type_from_literal(rhs);
@@ -2576,7 +2576,7 @@ std::string python_annotation<Json>::array_operand_result_type(
       annotation.contains("id") && annotation["id"].is_string()
         ? annotation["id"].template get<std::string>()
         : json_utils::render_annotation_type(annotation);
-    if (spelled.rfind("list[", 0) == 0)
+    if (spelled.starts_with("list["))
       return spelled;
   }
   return "list";
@@ -3023,7 +3023,7 @@ inline bool
 inferred_return_holds_none(const std::string &inferred_type, bool returns_none)
 {
   return !returns_none || inferred_type == "list" ||
-         inferred_type.rfind("list[", 0) == 0;
+         inferred_type.starts_with("list[");
 }
 
 template <class Json>
@@ -4017,7 +4017,7 @@ std::string python_annotation<Json>::random_choice_type(const Json &call)
   if (!call.contains("args") || call["args"].size() != 1)
     return "Any";
   const std::string seq = get_argument_type(call["args"][0]);
-  if (seq.rfind("list[", 0) != 0 || seq.back() != ']')
+  if (!seq.starts_with("list[") || seq.back() != ']')
     return "Any";
   const std::string elem = seq.substr(5, seq.size() - 6);
   return elem == "int" || elem == "float" || elem == "bool" || elem == "str"
@@ -4187,7 +4187,7 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
             std::string inner_type = get_argument_type(rhs["elt"]);
             // Strip "list[T]" → "T" (inner list element type is T)
             if (
-              inner_type.size() > 5 && inner_type.substr(0, 5) == "list[" &&
+              inner_type.size() > 5 && inner_type.starts_with("list[") &&
               inner_type.back() == ']')
             {
               return inner_type.substr(5, inner_type.size() - 6);
@@ -4789,10 +4789,10 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
   {
     // Two list arms give `list[T]` when both hold T, as a single list does,
     // and a bare list otherwise.
-    if (body_type.rfind("list", 0) == 0 && orelse_type.rfind("list", 0) == 0)
+    if (body_type.starts_with("list") && orelse_type.starts_with("list"))
     {
       const std::string body_list = get_argument_type(ifexp_node["body"]);
-      inferred_type = body_list.rfind("list[", 0) == 0 &&
+      inferred_type = body_list.starts_with("list[") &&
                           body_list == get_argument_type(ifexp_node["orelse"])
                         ? body_list
                         : "list";
@@ -4822,7 +4822,7 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
     {
       const std::string list_type = get_argument_type(
         body_type == "list" ? ifexp_node["body"] : ifexp_node["orelse"]);
-      inferred_type = list_type.rfind("list[", 0) == 0 ? list_type : "list";
+      inferred_type = list_type.starts_with("list[") ? list_type : "list";
       return InferResult::OK;
     }
 
@@ -6537,8 +6537,8 @@ std::string python_annotation<Json>::infer_parameter_type_from_calls(
           // retypes to the list model, which reports a spurious IndexError on
           // a tuple. The bare spelling keeps the parameter out of that path.
           else if (
-            inferred_type.rfind("tuple", 0) == 0 &&
-            arg_type.rfind("tuple", 0) == 0)
+            inferred_type.starts_with("tuple") &&
+            arg_type.starts_with("tuple"))
             inferred_type = "tuple";
           else
             return "Any";
@@ -8331,7 +8331,7 @@ python_annotation<Json>::returned_list_element_type(const Json &call)
     return "";
   }
   const std::string prefix = "list[";
-  if (type.rfind(prefix, 0) != 0 || type.back() != ']')
+  if (!type.starts_with(prefix) || type.back() != ']')
     return "";
   const std::string element =
     type.substr(prefix.size(), type.size() - prefix.size() - 1);

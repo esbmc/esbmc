@@ -103,7 +103,7 @@ public:
   /// other function, such as a parameter called nondet_value.
   static std::string nondet_call_type(const std::string &func_name)
   {
-    if (func_name.rfind("nondet_", 0) != 0)
+    if (!func_name.starts_with("nondet_"))
       return "";
     const std::string name = func_name.substr(func_name.rfind('_') + 1);
     return is_builtin_type(name) || name == "uint" || name == "string" ? name
@@ -169,8 +169,8 @@ public:
   /// preprocessor substitutes for `nondet_list`/`nondet_dict`.
   static bool is_nondet_collection_builder(const std::string &name)
   {
-    return name.rfind("_nondet_list_", 0) == 0 ||
-           (name.rfind("_nondet_dict_", 0) == 0 && name != "_nondet_dict_size");
+    return name.starts_with("_nondet_list_") ||
+           (name.starts_with("_nondet_dict_") && name != "_nondet_dict_size");
   }
 
   static bool is_python_model_func(const std::string &name)

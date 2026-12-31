@@ -898,7 +898,7 @@ bool solidity_convertert::get_literal_expr(
       val_str.erase(
         std::remove(val_str.begin(), val_str.end(), '_'), val_str.end());
 
-      if (val_str.rfind("0x", 0) == 0)
+      if (val_str.starts_with("0x"))
       {
         // e.g. 0x12, expected size is 2 → pad to 0x0012
         std::string hex_part = val_str.substr(2);
@@ -1025,7 +1025,7 @@ bool solidity_convertert::get_literal_expr(
   case SolidityGrammar::ElementaryTypeNameT::INT_LITERAL:
   {
     bool is_hex = false;
-    if (the_value.length() >= 2 && the_value.substr(0, 2) == "0x")
+    if (the_value.length() >= 2 && the_value.starts_with("0x"))
       is_hex = true;
     else if (expr["kind"] == "hexString")
     {
@@ -1425,7 +1425,7 @@ bool solidity_convertert::get_call_expr(
         func_id == "c:@F@map_mapping_array_pop" ||
         func_id == "c:@F@_ESBMC_array_length")
         return false;
-      if (func_id.compare(0, 11, "c:@F@bytes_") == 0)
+      if (func_id.starts_with("c:@F@bytes_"))
         return false;
       if (func_id == "c:@F@string_concat")
         return false;
@@ -1465,7 +1465,7 @@ bool solidity_convertert::get_call_expr(
     {
       // other solidity built-in functions
       std::string func_id_str = new_expr.identifier().as_string();
-      bool is_abi_func = func_id_str.find("c:@F@abi_") == 0;
+      bool is_abi_func = func_id_str.starts_with("c:@F@abi_");
 
       if (is_abi_func)
       {
@@ -1485,15 +1485,15 @@ bool solidity_convertert::get_call_expr(
               .value("typeIdentifier", "");
           // Skip type expressions and function declarations
           if (
-            tid.compare(0, 7, "t_type$") == 0 ||
-            tid.compare(0, 23, "t_function_declaration_") == 0)
+            tid.starts_with("t_type$") ||
+            tid.starts_with("t_function_declaration_"))
             continue;
           // Skip dynamic bytes (t_bytes_memory_ptr etc.) — struct in ESBMC
-          if (tid.compare(0, 8, "t_bytes_") == 0)
+          if (tid.starts_with("t_bytes_"))
             continue;
           // Skip fixed bytesN (t_bytes1..t_bytes32) — struct in ESBMC
           if (
-            tid.compare(0, 7, "t_bytes") == 0 && tid.size() > 7 &&
+            tid.starts_with("t_bytes") && tid.size() > 7 &&
             std::isdigit(tid[7]))
             continue;
 
@@ -1649,8 +1649,8 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
-      const bool is_storage =
-        get_data_location(args.at(i)["typeDescriptions"]).find("storage") == 0;
+      const bool is_storage = get_data_location(args.at(i)["typeDescriptions"])
+                                .starts_with("storage");
       if (
         get_sol_type(elem_type) == SolidityGrammar::SolType::ARRAY &&
         (init.id() == irept::id_array || is_storage))
@@ -1775,7 +1775,7 @@ bool solidity_convertert::get_contract_member_call_expr(
   const bool is_address_cast =
     SolidityGrammar::get_expression_t(caller_expr_json) ==
       SolidityGrammar::TypeConversionExpression &&
-    resolved_type.compare(0, 10, "t_contract") != 0;
+    !resolved_type.starts_with("t_contract");
 
   // 0 is no declaration's id
   const int contract_var_id = resolved_caller.value("referencedDeclaration", 0);

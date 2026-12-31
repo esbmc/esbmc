@@ -224,22 +224,22 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
     // we must first handle tuple
     // otherwise we might parse tuple(literal_string, literal_string)
     // as ElementaryTypeName
-    if (typeString.compare(0, 5, "type(") == 0)
+    if (typeString.starts_with("type("))
     {
-      if (typeIdentifier.compare(0, 17, "t_magic_meta_type") == 0)
+      if (typeIdentifier.starts_with("t_magic_meta_type"))
         return TypeProperty;
       // For type conversion
       return TypeConversionName;
     }
-    else if (typeString.compare(0, 6, "tuple(") == 0)
+    else if (typeString.starts_with("tuple("))
     {
       return TupleTypeName;
     }
-    else if (typeIdentifier.compare(0, 10, "t_mapping$") == 0)
+    else if (typeIdentifier.starts_with("t_mapping$"))
     {
       return MappingTypeName;
     }
-    else if (typeIdentifier.compare(0, 8, "t_array$") == 0)
+    else if (typeIdentifier.starts_with("t_array$"))
     {
       // Solidity's array type description is like:
       //  "typeIdentifier": "t_array$_t_uint8_$2_memory_ptr",
@@ -255,7 +255,7 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
       //   Memory Array
 
       // Multi-Dimensional Arrays
-      if (typeIdentifier.compare(0, 17, "t_array$_t_array$") == 0)
+      if (typeIdentifier.starts_with("t_array$_t_array$"))
       {
         log_debug(
           "solidity", "Experimental support for multi-dimensional arrays.");
@@ -267,13 +267,13 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
 
       return ArrayTypeName;
     }
-    else if (typeIdentifier.compare(0, 9, "t_struct$") == 0)
+    else if (typeIdentifier.starts_with("t_struct$"))
     {
       return StructTypeName;
     }
-    else if (typeIdentifier.compare(0, 9, "t_address") == 0)
+    else if (typeIdentifier.starts_with("t_address"))
     {
-      if (typeIdentifier.compare(0, 17, "t_address_payable") == 0)
+      if (typeIdentifier.starts_with("t_address_payable"))
         return AddressPayableTypeName;
       return AddressTypeName;
     }
@@ -293,7 +293,7 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
     {
       return EnumTypeName;
     }
-    else if (typeIdentifier.compare(0, 11, "t_contract$") == 0)
+    else if (typeIdentifier.starts_with("t_contract$"))
     {
       return ContractTypeName;
     }
@@ -317,11 +317,11 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
       return PointerArrayToPtr;
     }
     // for Special Variables and Functions
-    else if (typeIdentifier.compare(0, 7, "t_magic") == 0)
+    else if (typeIdentifier.starts_with("t_magic"))
     {
       return BuiltinTypeName;
     }
-    else if (typeIdentifier.compare(0, 7, "t_error") == 0)
+    else if (typeIdentifier.starts_with("t_error"))
     {
       return ErrorTypeName;
     }
@@ -806,7 +806,7 @@ ExpressionT get_expression_t(const nlohmann::json &expr)
     //  - uint256 x = 0.5 * 10;
     const std::string typeString = expr["typeDescriptions"]["typeString"];
     if (
-      typeString.compare(0, 9, "int_const") == 0 &&
+      typeString.starts_with("int_const") &&
       typeString.find("...") == std::string::npos &&
       (!expr.contains("value") ||
        expr["value"].get<std::string>().find(".") != std::string::npos))

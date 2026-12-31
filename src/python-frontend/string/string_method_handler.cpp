@@ -910,7 +910,7 @@ std::optional<exprt> dispatch_split_method(
     if (
       string_handler::extract_constant_string(
         binop["right"], converter, right_operand_str) &&
-      right_operand_str.rfind(parsed.separator, 0) == 0)
+      right_operand_str.starts_with(parsed.separator))
     {
       bool safe_boundary = true;
       std::string left_const;
@@ -3298,7 +3298,7 @@ exprt string_handler::handle_string_removeprefix(
     return build_nondet_string_fallback(location);
   }
 
-  if (!prefix.empty() && input.rfind(prefix, 0) == 0)
+  if (!prefix.empty() && input.starts_with(prefix))
     input = input.substr(prefix.size());
 
   if (!string_builder_)
@@ -3327,8 +3327,7 @@ exprt string_handler::handle_string_removesuffix(
   }
 
   if (
-    !suffix.empty() && input.size() >= suffix.size() &&
-    input.compare(input.size() - suffix.size(), suffix.size(), suffix) == 0)
+    !suffix.empty() && input.size() >= suffix.size() && input.ends_with(suffix))
   {
     input.resize(input.size() - suffix.size());
   }

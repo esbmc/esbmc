@@ -120,7 +120,7 @@ symbolt *python_converter::find_class_attribute_symbol(
 std::string
 python_converter::extract_class_name_from_tag(const std::string &tag_name)
 {
-  if (tag_name.size() > 4 && tag_name.substr(0, 4) == "tag-")
+  if (tag_name.size() > 4 && tag_name.starts_with("tag-"))
     return tag_name.substr(4);
   return tag_name;
 }
@@ -2054,7 +2054,7 @@ void python_converter::build_forward_class(const typet &type)
   }
   const std::string tag = type.identifier().as_string();
   if (
-    type.id() != "symbol" || tag.rfind("tag-", 0) != 0 ||
+    type.id() != "symbol" || !tag.starts_with("tag-") ||
     symbol_table_.find_symbol(tag))
     return;
 

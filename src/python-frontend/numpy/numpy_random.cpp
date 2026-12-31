@@ -438,8 +438,7 @@ exprt numpy_random::get()
   }
   if (
     name_ == "integers" &&
-    (state_id_.empty() ||
-     state_id_.rfind("$numpy_random_module_state$", 0) == 0))
+    (state_id_.empty() || state_id_.starts_with("$numpy_random_module_state$")))
   {
     const exprt result = reject_unmodelled();
     converter_.current_block = saved_block;
@@ -980,7 +979,7 @@ void numpy_random::validate_integer_dtype(
                              : high;
   if (dtype_.empty() || dtype_ == "int64")
     return;
-  if (dtype_.find("float") == 0 || dtype_.find("complex") == 0)
+  if (dtype_.starts_with("float") || dtype_.starts_with("complex"))
     return raise_if(
       true_exprt(),
       "TypeError",

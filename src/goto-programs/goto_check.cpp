@@ -1232,7 +1232,7 @@ void goto_checkt::bounds_check(
     const std::string name = to_symbol2t(ind.source_value).thename.as_string();
     if (
       name == "argv'" || name == "envp'" ||
-      name.rfind("__ESBMC_argv_str_", 0) == 0)
+      name.starts_with("__ESBMC_argv_str_"))
       return;
   }
 

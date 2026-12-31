@@ -72,8 +72,8 @@ static expr2tc transform_operands_if_changed(
 static bool is_fresh_function(const std::string &funcname)
 {
   return funcname == "c:@F@is_fresh" || funcname == "__ESBMC_is_fresh" ||
-         funcname.find("c:@F@__ESBMC_is_fresh") == 0 ||
-         funcname.find("__ESBMC_is_fresh") == 0;
+         funcname.starts_with("c:@F@__ESBMC_is_fresh") ||
+         funcname.starts_with("__ESBMC_is_fresh");
 }
 
 /// Whether \p e asserts the symbol \p name unconditionally: reachable from the
@@ -170,7 +170,7 @@ bool code_contractst::is_compiler_generated(
     return true;
 
   // Skip already-processed contract wrappers
-  if (function_name.find("__ESBMC_contracts_original_") == 0)
+  if (function_name.starts_with("__ESBMC_contracts_original_"))
     return true;
 
   return false;

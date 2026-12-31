@@ -1117,7 +1117,7 @@ void fix_expression(irept &irep)
 // CBMC's anonymous-aggregate naming convention (roadmap §4.3).
 bool is_anon_tag(const std::string &ident)
 {
-  return ident.size() >= 11 && ident.compare(0, 10, "tag-#anon#") == 0;
+  return ident.size() >= 11 && ident.starts_with("tag-#anon#");
 }
 
 // A struct_tag/union_tag whose definition is not yet in the cache. CBMC emits

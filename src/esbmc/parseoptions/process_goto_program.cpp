@@ -500,7 +500,7 @@ imported_python_modules(const goto_functionst &goto_functions)
     {
       const std::string file = it->location.file().as_string();
       if (
-        file.size() > 3 && file.compare(file.size() - 3, 3, ".py") == 0 &&
+        file.size() > 3 && file.ends_with(".py") &&
         !has_prefix(file, file_operations::ESBMC_VFS_ROOT))
         modules.insert(file);
     }

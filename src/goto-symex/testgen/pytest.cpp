@@ -100,15 +100,15 @@ nondet_model_scopet classify_nondet_model(const std::string &function_name)
   else if (base == "_nondet_size" || base == "__ESBMC_tlist_nondet_size")
     scope.size = true;
   else if (
-    base.rfind("_nondet_list_", 0) == 0 || base == "nondet_list" ||
+    base.starts_with("_nondet_list_") || base == "nondet_list" ||
     base == "__ESBMC_tlist_nondet_push")
     scope.list = true;
-  else if (base.rfind("_nondet_dict_", 0) == 0 || base == "nondet_dict")
+  else if (base.starts_with("_nondet_dict_") || base == "nondet_dict")
   {
     scope.dict = true;
     const std::string suffix = base.substr(std::strlen("_nondet_dict_"));
     for (const char *kind : {"int", "str", "bool"})
-      if (suffix.rfind(kind, 0) == 0)
+      if (suffix.starts_with(kind))
         scope.dict_key_kind = kind;
   }
   return scope;
@@ -1131,7 +1131,7 @@ void pytest_generator::collect(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 
@@ -1519,7 +1519,7 @@ void pytest_generator::generate_single(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 

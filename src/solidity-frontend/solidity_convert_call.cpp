@@ -31,8 +31,8 @@ static bool is_external_call(const nlohmann::json &call)
     callee = &(*callee)["expression"];
   return callee->value("nodeType", "") == "MemberAccess" &&
          (*callee)["expression"]["typeDescriptions"]["typeIdentifier"]
-             .get<std::string>()
-             .compare(0, 11, "t_contract$") == 0;
+           .get<std::string>()
+           .starts_with("t_contract$");
 }
 
 bool solidity_convertert::get_library_function_call(
@@ -127,8 +127,8 @@ bool solidity_convertert::get_library_function_call(
         std::string tid =
           arg.value()["typeDescriptions"].value("typeIdentifier", "");
         if (
-          tid.compare(0, 7, "t_type$") == 0 ||
-          tid.compare(0, 23, "t_function_declaration_") == 0)
+          tid.starts_with("t_type$") ||
+          tid.starts_with("t_function_declaration_"))
           continue;
       }
 

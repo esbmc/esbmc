@@ -156,7 +156,7 @@ void rw_sett::memory_function(const code_function_call2t &call)
 {
   static const std::string prefix = "c:@F@__ESBMC_";
   const std::string id = id2string(to_symbol2t(call.function).thename);
-  if (id.compare(0, prefix.size(), prefix) != 0 || call.operands.size() != 3)
+  if (!id.starts_with(prefix) || call.operands.size() != 3)
     return;
 
   const std::string name = id.substr(prefix.size());

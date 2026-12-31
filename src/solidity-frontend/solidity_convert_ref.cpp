@@ -825,8 +825,8 @@ bool solidity_convertert::get_sol_builtin_ref(
                 {"typeIdentifier", "t_bytes1"}, {"typeString", "bytes1"}};
               const nlohmann::json &arg_type = expr["argumentTypes"][0];
               const bool is_string =
-                arg_type["typeIdentifier"].get<std::string>().compare(
-                  0, 16, "t_stringliteral_") == 0;
+                arg_type["typeIdentifier"].get<std::string>().starts_with(
+                  "t_stringliteral_");
               if (
                 get_expr(
                   func["arguments"][0],

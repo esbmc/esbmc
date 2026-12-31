@@ -20,8 +20,7 @@ namespace
 {
 bool ends_with(const std::string &s, const std::string &tail)
 {
-  return s.size() >= tail.size() &&
-         s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+  return s.size() >= tail.size() && s.ends_with(tail);
 }
 
 /// Locates the local \p name of function \p func, or a file-scope global when

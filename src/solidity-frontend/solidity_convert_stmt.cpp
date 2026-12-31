@@ -204,12 +204,12 @@ static bool is_noop_expression(const nlohmann::json &expr)
   const std::string type_id =
     expr.value("typeDescriptions", nlohmann::json::object())
       .value("typeIdentifier", "");
-  if (type_id.compare(0, 7, "t_type$") == 0)
+  if (type_id.starts_with("t_type$"))
     return true;
   const auto is_identifier = [](const nlohmann::json &node) {
     return node.value("nodeType", "") == "Identifier";
   };
-  return type_id.compare(0, 11, "t_function_") == 0 &&
+  return type_id.starts_with("t_function_") &&
          (is_identifier(expr) ||
           (expr.value("nodeType", "") == "MemberAccess" &&
            is_identifier(expr["expression"])));

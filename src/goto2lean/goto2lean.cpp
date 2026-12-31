@@ -115,7 +115,7 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
 
 std::string negate(const std::string &p)
 {
-  return p.rfind("¬", 0) == 0 ? p.substr(std::string("¬").size()) : "¬" + p;
+  return p.starts_with("¬") ? p.substr(std::string("¬").size()) : "¬" + p;
 }
 
 std::string pad(unsigned ind)
@@ -909,7 +909,7 @@ std::string goto2leant::trans_call(
   {
     // ESBMC intrinsics have semantics of their own (e.g. unreachability).
     const std::string name = shorthand(callee);
-    if (name.rfind("__ESBMC", 0) == 0 || name.rfind("__VERIFIER", 0) == 0)
+    if (name.starts_with("__ESBMC") || name.starts_with("__VERIFIER"))
       unsupported("call to intrinsic " + name, I.location);
     // No body: the only effect modelled is a nondet result.
     if (is_nil_expr(c.ret))
@@ -1105,7 +1105,7 @@ void goto2leant::check_startup_code() const
     // The thread hooks are part of ESBMC's trusted model.
     if (
       !seen.insert(id).second ||
-      source_name(id).rfind("__ESBMC_pthread_", 0) == 0)
+      source_name(id).starts_with("__ESBMC_pthread_"))
       continue;
     for (const auto &i : goto_functions.function_map.at(id).body.instructions)
     {

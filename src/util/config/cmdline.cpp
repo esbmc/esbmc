@@ -254,7 +254,7 @@ static void warn_option_like_values(
   for (const auto &opt : parsed.options)
     for (const std::string &value : opt.value)
     {
-      if (value.rfind("--", 0) != 0)
+      if (!value.starts_with("--"))
         continue;
 
       /* Approximate, because the parser runs with boost's default style, which

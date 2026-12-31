@@ -52,9 +52,7 @@ bool assigns(const goto_programt &body, const membert &members, char var)
       if (!is_symbol2t(target))
         continue;
       const std::string name = to_symbol2t(target).get_symbol_name();
-      if (
-        name.size() >= suffix.size() &&
-        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+      if (name.size() >= suffix.size() && name.ends_with(suffix))
         return true;
     }
   return false;

@@ -1294,7 +1294,7 @@ private:
     // its bare id too (extern "C"/clang-c entry), mirroring
     // goto_convert_functions.cpp.
     const bool is_entry =
-      fn_id == "c:@F@main" || id2string(fn_id).rfind("c:@F@main#", 0) == 0 ||
+      fn_id == "c:@F@main" || id2string(fn_id).starts_with("c:@F@main#") ||
       fn_id == "__ESBMC_main" || thread_entries.count(fn_id);
 
     if (spec.kind == exception_specificationt::kindt::dynamic)
@@ -1448,18 +1448,12 @@ private:
     {
       const std::string name = id2string(s.member_names[i]);
       const expr2tc member = member2tc(s.members[i], obj, s.member_names[i]);
-      if (
-        name.compare(0, BASE_SUBOBJECT_PREFIX.size(), BASE_SUBOBJECT_PREFIX) ==
-        0)
+      if (name.starts_with(BASE_SUBOBJECT_PREFIX))
       {
         reset_vptrs(body, after, member, object_tag);
         continue;
       }
-      if (
-        name.size() <= vptr_suffix.size() ||
-        name.compare(
-          name.size() - vptr_suffix.size(), vptr_suffix.size(), vptr_suffix) !=
-          0)
+      if (name.size() <= vptr_suffix.size() || !name.ends_with(vptr_suffix))
         continue;
       const std::string vptr_class =
         name.substr(0, name.size() - vptr_suffix.size());

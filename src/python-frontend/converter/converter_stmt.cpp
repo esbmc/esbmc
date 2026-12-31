@@ -7928,7 +7928,7 @@ void python_converter::reject_bool_to_int_retype(
     is_bool_type(scalar_probe_type(symbol->get_type())) &&
     is_signedbv_type(scalar_probe_type(type)) &&
     value.value("_type", "") == "BinOp" &&
-    value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
+    !value["op"]["_type"].get<std::string>().starts_with("Bit"))
     throw std::runtime_error(
       "rebinding the bool '" + symbol->name.as_string() +
       "' to an int inside a branch or loop is not supported");
@@ -8027,7 +8027,7 @@ std::string python_converter::pointee_class(const typet &type) const
     return "";
   const std::string tag =
     to_symbol_type(type.subtype()).get_identifier().as_string();
-  const std::string cls = tag.compare(0, 4, "tag-") == 0 ? tag.substr(4) : "";
+  const std::string cls = tag.starts_with("tag-") ? tag.substr(4) : "";
   return json_utils::is_class(cls, *ast_json) ? cls : "";
 }
 
@@ -9306,7 +9306,7 @@ void python_converter::get_var_assign(
         const std::string prefix = path + ".";
         for (auto it = flow_class_map_.begin(); it != flow_class_map_.end();)
         {
-          if (it->first.rfind(prefix, 0) == 0)
+          if (it->first.starts_with(prefix))
             it = flow_class_map_.erase(it);
           else
             ++it;

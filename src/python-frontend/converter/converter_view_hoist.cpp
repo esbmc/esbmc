@@ -305,7 +305,7 @@ bool python_converter::freeze_numpy_view_operand(
   if (type == "Name")
   {
     const std::string id = operand.value("id", "");
-    if (id.rfind("$numpy_view_", 0) == 0)
+    if (id.starts_with("$numpy_view_"))
       return true;
     const symbolt *symbol =
       symbol_table_.find_symbol(resolve_name_symbol_id(id));

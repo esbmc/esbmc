@@ -467,7 +467,7 @@ bool python_converter::is_user_class_struct_type(const typet &t)
 bool python_converter::is_heap_migrated_class_type(const typet &t)
 {
   return is_user_class_struct_type(t) &&
-         class_name_of(t).rfind("__ESBMC", 0) != 0;
+         !class_name_of(t).starts_with("__ESBMC");
 }
 
 bool python_converter::is_user_class_pointer(const typet &t)

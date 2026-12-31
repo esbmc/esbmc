@@ -268,8 +268,7 @@ class filesystemt
   void for_each_under(const std::string &prefix, F &&f) const
   {
     for (auto it = _bundled.lower_bound(prefix);
-         it != _bundled.end() &&
-         it->first.compare(0, prefix.size(), prefix) == 0;
+         it != _bundled.end() && it->first.starts_with(prefix);
          ++it)
       /* Whole components only: "/x/libc" must not select "/x/libcxx/y". */
       if (it->first.size() == prefix.size() || it->first[prefix.size()] == '/')

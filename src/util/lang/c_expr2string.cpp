@@ -1064,7 +1064,7 @@ std::string c_expr2stringt::convert_symbol(const exprt &src, unsigned &)
   if (src.id() == "next_symbol")
     dest = "NEXT(" + dest + ")";
 
-  if (dest.find("__ESBMC_") == 0)
+  if (dest.starts_with("__ESBMC_"))
     dest.erase(0, 8); // Remove __ESBMC_
 
   return dest;

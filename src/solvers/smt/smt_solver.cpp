@@ -2569,7 +2569,7 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
 
     ir_ieee_api->assert_symbol_range(name, sym_ast, sym);
 
-    if (int_encoding && name.rfind("nondet$symex::nondet", 0) == 0)
+    if (int_encoding && name.starts_with("nondet$symex::nondet"))
     {
       assert_nondet_float_representable(sym_ast, sym.type);
       assert_nondet_unsigned_range(sym_ast, sym.type);
@@ -2631,7 +2631,7 @@ void smt_solver_baset::assert_nondet_array_range(
 {
   const array_type2t &at = to_array_type(type);
   if (
-    !int_encoding || name.rfind("nondet$symex::nondet", 0) != 0 ||
+    !int_encoding || !name.starts_with("nondet$symex::nondet") ||
     at.size_is_infinite || !is_constant_int2t(at.array_size) ||
     (!is_signedbv_type(at.subtype) && !is_unsignedbv_type(at.subtype)) ||
     at.subtype->get_width() >= 32)

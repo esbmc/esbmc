@@ -1168,7 +1168,7 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   scope.set_object("");
   const std::string prefix = scope.to_string();
   if (
-    id.size() > prefix.size() && id.compare(0, prefix.size(), prefix) == 0 &&
+    id.size() > prefix.size() && id.starts_with(prefix) &&
     id[prefix.size()] == '@')
     return id.substr(prefix.size() + 1);
 
@@ -1226,7 +1226,7 @@ bool python_converter::import_hides_builtin(
          symbol_table_.find_symbol(
            "py:/esbmc-vfs/python/models/builtins.py@F@" + name) &&
          model_path::is_model(module_file, "numpy.py") &&
-         symbol_id.rfind("py:" + module_file + "@", 0) != 0;
+         !symbol_id.starts_with("py:" + module_file + "@");
 }
 
 // The name the import statement `obj` binds `lookup_name` to in its module:
@@ -1544,7 +1544,7 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
 /// -- and resolving that would accept a module the program never imported.
 symbolt *python_converter::find_model_symbol(const std::string &sym_id) const
 {
-  if (is_loading_models || sym_id.rfind("py:", 0) != 0)
+  if (is_loading_models || !sym_id.starts_with("py:"))
     return nullptr;
 
   const std::size_t at = sym_id.find('@');

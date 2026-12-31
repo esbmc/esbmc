@@ -66,7 +66,7 @@ expr2tc goto_symext::named_object(const expr2tc &base) const
   // The enforce harness backs a C++ `this` with one element of stack
   // (emit_receiver_backing, #6212). That object stands in for whatever the
   // caller would pass, so it states no extent a contract could rely on.
-  if (id2string(sym->id).rfind("__ESBMC_harness_ptr_", 0) == 0)
+  if (id2string(sym->id).starts_with("__ESBMC_harness_ptr_"))
     return expr2tc();
 
   return base;

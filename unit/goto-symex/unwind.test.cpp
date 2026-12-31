@@ -150,7 +150,7 @@ size_t unwinding_assertions(const symex_target_equationt &eq)
   for (const auto &step : eq.SSA_steps)
     if (
       step.is_assert() &&
-      step.comment.as_string().rfind("unwinding assertion loop", 0) == 0)
+      step.comment.as_string().starts_with("unwinding assertion loop"))
       ++found;
   return found;
 }

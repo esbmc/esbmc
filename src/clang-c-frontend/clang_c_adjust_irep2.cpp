@@ -331,7 +331,7 @@ void clang_c_adjust_irep2::adjust_sole_arms(expr2tc &expr)
 /// information here.
 static bool is_width_suffixed(const std::string &name, const std::string &stem)
 {
-  if (name.compare(0, stem.size(), stem) != 0)
+  if (!name.starts_with(stem))
     return false;
   const std::string suffix = name.substr(stem.size());
   return suffix.empty() || suffix == "l" || suffix == "ll" || suffix == "g";

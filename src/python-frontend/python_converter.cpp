@@ -773,7 +773,7 @@ void python_converter::collect_model_namespaces()
   std::set<std::string> seen;
   symbol_table_.foreach_operand([&](const symbolt &sym) {
     const std::string id = sym.id.as_string();
-    if (id.compare(0, prefix.size(), prefix) != 0)
+    if (!id.starts_with(prefix))
       return;
     const std::size_t at = id.find('@', prefix.size());
     const std::string ns =

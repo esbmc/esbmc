@@ -1036,7 +1036,7 @@ bool compute_safe_derefs(
   std::set<std::string> seen_cells;
   auto add_pointee = [&rl](const std::string &cell) {
     static const std::string local = "local:";
-    if (cell.compare(0, local.size(), local) == 0)
+    if (cell.starts_with(local))
       rl.pointees.insert(cell.substr(local.size()));
   };
   for (const expr2tc &d : read_derefs)

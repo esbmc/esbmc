@@ -81,7 +81,7 @@ const nlohmann::json *key_scan_iterable(const nlohmann::json &stmt)
   const std::string name = assigned_name(stmt);
   if (
     !stmt.contains("value") || stmt["value"].is_null() ||
-    (name.rfind("ESBMC_srt_", 0) != 0 && name.rfind("ESBMC_mmseq_", 0) != 0))
+    (!name.starts_with("ESBMC_srt_") && !name.starts_with("ESBMC_mmseq_")))
     return nullptr;
   const nlohmann::json &value = stmt["value"];
   if (

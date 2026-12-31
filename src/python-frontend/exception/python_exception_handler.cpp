@@ -1323,7 +1323,7 @@ void python_exception_handler::emit_catch_block(
     if (ct.id() == "symbol")
     {
       const std::string tid = ct.identifier().as_string();
-      exc_id = tid.rfind("tag-", 0) == 0 ? tid.substr(4) : tid;
+      exc_id = tid.starts_with("tag-") ? tid.substr(4) : tid;
     }
     else if (ct.ellipsis())
       exc_id = "ellipsis";
@@ -1335,7 +1335,7 @@ void python_exception_handler::emit_catch_block(
       // which matches no throw id.
       const std::string name = ct.get("name").as_string();
       exc_id = !name.empty()
-                 ? (name.rfind("tag-", 0) == 0 ? name.substr(4) : name)
+                 ? (name.starts_with("tag-") ? name.substr(4) : name)
                  : ct.get("tag").as_string();
       if (exc_id.empty())
         exc_id = ct.id().as_string();

@@ -131,7 +131,7 @@ inline std::string scalar_name_kind(const std::string &type)
 // The kind a nondet_<type> function named `leaf` returns, "" for any other.
 inline std::string nondet_leaf_kind(const std::string &leaf)
 {
-  return leaf.rfind("nondet_", 0) == 0 ? scalar_name_kind(leaf.substr(7)) : "";
+  return leaf.starts_with("nondet_") ? scalar_name_kind(leaf.substr(7)) : "";
 }
 
 // The kind of a literal constant's value.

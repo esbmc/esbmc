@@ -288,8 +288,7 @@ bool python_converter::is_identity_function(
       // Parameter pattern: func_identifier + "@" + parameter_name
       if (
         return_identifier.size() >= parameter_prefix.size() &&
-        return_identifier.compare(
-          0, parameter_prefix.size(), parameter_prefix) == 0)
+        return_identifier.starts_with(parameter_prefix))
         return true;
     }
   }
@@ -313,8 +312,7 @@ bool python_converter::is_identity_function(
           // Check if the returned symbol is a parameter of this function
           if (
             return_identifier.size() >= parameter_prefix.size() &&
-            return_identifier.compare(
-              0, parameter_prefix.size(), parameter_prefix) == 0)
+            return_identifier.starts_with(parameter_prefix))
             return true;
         }
       }
@@ -555,7 +553,7 @@ std::size_t python_converter::count_user_classes()
   std::size_t registered = 0;
   symbol_table_.foreach_operand([&](const symbolt &sym) {
     if (
-      sym.id.as_string().rfind("tag-", 0) == 0 &&
+      sym.id.as_string().starts_with("tag-") &&
       is_user_class_struct_type(sym.get_type()))
       ++registered;
   });
@@ -1628,7 +1626,7 @@ const symbolt *python_converter::lambda_copy_for_call(
   const std::string name = call["func"].value("id", "");
   if (
     !type.is_pointer() || !type.subtype().is_code() ||
-    current_func_name_.find("lam") == 0)
+    current_func_name_.starts_with("lam"))
     return nullptr;
 
   nlohmann::json scope = json_utils::find_function_by_path(

@@ -18,8 +18,7 @@ namespace
 // starts_with
 bool starts_with(const std::string &str, const std::string &prefix)
 {
-  return str.size() >= prefix.size() &&
-         str.compare(0, prefix.size(), prefix) == 0;
+  return str.size() >= prefix.size() && str.starts_with(prefix);
 }
 
 bool is_system_path(const std::string &path)

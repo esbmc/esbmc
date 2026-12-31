@@ -2722,7 +2722,7 @@ static bool class_binds_attribute(
   if (class_name == "object")
     return false;
   if (type_utils::is_python_exceptions(class_name))
-    return attr == "args" || attr.rfind("__", 0) == 0;
+    return attr == "args" || attr.starts_with("__");
   for (const auto &stmt : ast["body"])
   {
     if (
@@ -3016,7 +3016,7 @@ exprt::operandst python_converter::presence_flag_clears(
   for (const auto &component : clazz.components())
   {
     const std::string name = component.get_name().as_string();
-    if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
+    if (name.size() > 4 && name.ends_with("$set"))
       clears.push_back(code_assignt(
         member_exprt(
           python_expr::build_dereference(self, clazz), name, bool_type()),
@@ -4089,7 +4089,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             return; // Already found
 
           if (
-            s.id.as_string().find("tag-") == 0 &&
+            s.id.as_string().starts_with("tag-") &&
             is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &struct_type = to_struct_type(s.get_type());
@@ -4146,7 +4146,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (!fallback_class_id.empty())
             return;
           if (
-            s.id.as_string().find("tag-") == 0 &&
+            s.id.as_string().starts_with("tag-") &&
             is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &st = to_struct_type(s.get_type());

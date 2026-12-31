@@ -182,7 +182,7 @@ bool python_converter::is_model_file(const nlohmann::json &node) const
 
   if (file.find('/') == std::string::npos)
   {
-    if (file.size() >= 3 && file.compare(file.size() - 3, 3, ".py") == 0)
+    if (file.size() >= 3 && file.ends_with(".py"))
       return true;
     return false;
   }
@@ -191,9 +191,7 @@ bool python_converter::is_model_file(const nlohmann::json &node) const
   for (const auto &entry : imported_modules)
   {
     const std::string path = model_path::normalised(entry.second);
-    if (
-      path.size() >= suffix.size() &&
-      path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0)
+    if (path.size() >= suffix.size() && path.ends_with(suffix))
       return true;
   }
 

@@ -305,7 +305,7 @@ std::string type_handler::get_python_type_name(const typet &t) const
   if (t.id() == "symbol")
   {
     std::string tag = t.get_string("identifier");
-    return (tag.rfind("tag-", 0) == 0) ? tag.substr(4) : tag;
+    return (tag.starts_with("tag-")) ? tag.substr(4) : tag;
   }
   return type_to_string(t);
 }
@@ -405,7 +405,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       return "";
 
     const std::string class_name =
-      (name.rfind("tag-", 0) == 0) ? name.substr(4) : name;
+      (name.starts_with("tag-")) ? name.substr(4) : name;
     const std::string class_tag = "tag-" + class_name;
     return converter_.symbol_table().find_symbol(class_tag) ? class_name : "";
   };
@@ -942,7 +942,7 @@ typet type_handler::get_typet_from_call_func(const nlohmann::json &func) const
   }
 
   const std::string nondet_prefix = "nondet_";
-  if (!func_name.empty() && func_name.rfind(nondet_prefix, 0) == 0)
+  if (!func_name.empty() && func_name.starts_with(nondet_prefix))
   {
     typet t = get_typet(func_name.substr(nondet_prefix.size()));
     if (t != empty_typet())

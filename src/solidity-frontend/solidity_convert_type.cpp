@@ -223,7 +223,7 @@ bool solidity_convertert::get_type_description(
       if (last_delim != std::string::npos)
       {
         std::string after_delim = rest.substr(last_delim + 2);
-        if (after_delim.compare(0, 3, "dyn") == 0)
+        if (after_delim.starts_with("dyn"))
         {
           base_id = rest.substr(0, last_delim);
           outer_is_dynamic = true;
@@ -246,7 +246,7 @@ bool solidity_convertert::get_type_description(
           if (prev_delim != std::string::npos)
           {
             std::string after = rest.substr(prev_delim + 2);
-            if (after.compare(0, 3, "dyn") == 0)
+            if (after.starts_with("dyn"))
             {
               base_id = rest.substr(0, prev_delim);
               outer_is_dynamic = true;
@@ -274,9 +274,7 @@ bool solidity_convertert::get_type_description(
           " storage ref", " storage", " memory", " calldata"};
         for (const std::string &suf : sufs)
         {
-          if (
-            s.size() > suf.size() &&
-            s.compare(s.size() - suf.size(), suf.size(), suf) == 0)
+          if (s.size() > suf.size() && s.ends_with(suf))
           {
             s.erase(s.size() - suf.size());
             return;
@@ -384,7 +382,7 @@ bool solidity_convertert::get_type_description(
       auto extract = [](const std::string &s) -> std::string {
         // strip "t_array$_" prefix
         const std::string prefix = "t_array$_";
-        if (s.compare(0, prefix.size(), prefix) != 0)
+        if (!s.starts_with(prefix))
           return "";
         std::string rest = s.substr(prefix.size());
         // find "_$dyn" suffix and remove it (dynamic arrays)

@@ -1267,7 +1267,7 @@ exprt python_lambda::get_lambda_expr(
     call_site_argument_types(element, argument_types);
 
   // Determine if we're in a lambda (function name starts with "lam")
-  bool in_lambda = (old_func.find("lam") == 0);
+  bool in_lambda = (old_func.starts_with("lam"));
 
   // Lambda function symbol is always top-level: py:module@F@lambda_name
   std::string lambda_id = "py:" + module_name + "@F@" + lambda_name;

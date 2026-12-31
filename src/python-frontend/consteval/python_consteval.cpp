@@ -1864,9 +1864,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (needle.size() > s.size())
             return PyConstValue::make_bool(false);
           bool ok =
-            (m == "startswith")
-              ? s.compare(0, needle.size(), needle) == 0
-              : s.compare(s.size() - needle.size(), needle.size(), needle) == 0;
+            (m == "startswith") ? s.starts_with(needle) : s.ends_with(needle);
           return PyConstValue::make_bool(ok);
         }
 

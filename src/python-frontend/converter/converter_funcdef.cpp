@@ -5243,9 +5243,7 @@ static std::vector<std::string> constructor_callees(
 {
   std::vector<std::string> callees = {callee};
   const std::string suffix = ".__init__";
-  if (
-    callee.size() <= suffix.size() ||
-    callee.compare(callee.size() - suffix.size(), suffix.size(), suffix) != 0)
+  if (callee.size() <= suffix.size() || !callee.ends_with(suffix))
     return callees;
   std::set<std::string> reached = {
     callee.substr(0, callee.size() - suffix.size())};
@@ -5376,8 +5374,7 @@ static const nlohmann::json *site_argument(
     return arg;
   const std::string suffix = ".__init__";
   const bool constructor =
-    callee.size() > suffix.size() &&
-    callee.compare(callee.size() - suffix.size(), suffix.size(), suffix) == 0;
+    callee.size() > suffix.size() && callee.ends_with(suffix);
   return constructor ? super_init_argument(
                          site,
                          module_body,
@@ -5832,7 +5829,7 @@ static bool
 is_local_of(const std::string &symbol_id, const std::string &function_id)
 {
   const std::string prefix = function_id + "@";
-  return symbol_id.rfind(prefix, 0) == 0 &&
+  return symbol_id.starts_with(prefix) &&
          symbol_id.find('@', prefix.size()) == std::string::npos;
 }
 
@@ -7244,8 +7241,7 @@ bool python_converter::function_may_be_called(
   const std::string name = function_node["name"].get<std::string>();
   if (
     options_name_functions() ||
-    (name.size() > 4 && name.rfind("__", 0) == 0 &&
-     name.compare(name.size() - 2, 2, "__") == 0) ||
+    (name.size() > 4 && name.starts_with("__") && name.ends_with("__")) ||
     !function_node.value("decorator_list", nlohmann::json::array()).empty())
     return true;
   std::vector<const nlohmann::json *> programs = {entry_ast_, ast_json};
@@ -7758,7 +7754,7 @@ void python_converter::get_function_definition(
   auto nondet_stub_suffix = [](const std::string &name) -> std::string {
     for (const std::string_view prefix : {"__VERIFIER_nondet_", "nondet_"})
     {
-      if (name.rfind(prefix, 0) == 0)
+      if (name.starts_with(prefix))
       {
         const std::string suffix = name.substr(prefix.size());
         if (

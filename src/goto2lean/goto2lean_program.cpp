@@ -26,7 +26,7 @@ void goto2lean_programt::check_call(const instructiont &i) const
       if (!is_nil_expr(arg))
         type(arg->type);
   }
-  else if (name.rfind("__ESBMC", 0) == 0 || name.rfind("__VERIFIER", 0) == 0)
+  else if (name.starts_with("__ESBMC") || name.starts_with("__VERIFIER"))
     unsupported("call to intrinsic " + name, i.location);
 }
 

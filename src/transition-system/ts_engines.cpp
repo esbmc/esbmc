@@ -25,7 +25,7 @@ ts_enginet::ts_enginet(
   const bool no_preprocess =
     incremental && !cores &&
     std::none_of(bitwuzla.begin(), bitwuzla.end(), [](const std::string &o) {
-      return o.rfind("preprocess=", 0) == 0;
+      return o.starts_with("preprocess=");
     });
   if (no_preprocess)
     bitwuzla.emplace_back("preprocess=0");

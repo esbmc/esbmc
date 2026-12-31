@@ -128,7 +128,7 @@ public:
       return "";
 
     const std::string id = sub.identifier().as_string();
-    if (id.compare(0, prefix.size(), prefix) != 0)
+    if (!id.starts_with(prefix))
       return "";
 
     const std::string cname = id.substr(prefix.size());

@@ -7355,7 +7355,7 @@ static bool symbol_is_own_object(const symbol2t &s)
     return false;
   const std::string &name = s.thename.as_string();
   return name != "NULL" && name != "INVALID" &&
-         name.rfind("symex::invalid_object", 0) != 0;
+         !name.starts_with("symex::invalid_object");
 }
 
 /* Two such symbols with different names are different objects: each

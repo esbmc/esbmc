@@ -76,7 +76,7 @@ public:
      * built for their globals. Everything else here is the clib closure their
      * calls resolve against, which esbmc links itself. */
     auto is_model = [](const symbolt &s) {
-      return s.id.as_string().compare(0, 3, "py:") == 0 ||
+      return s.id.as_string().starts_with("py:") ||
              s.id == "python_models_init";
     };
 

@@ -869,9 +869,9 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
       0);
   }
   if (
-    init.as_string().compare(0, 3, "cs$") == 0 ||
-    init.as_string().compare(0, 8, "kindice$") == 0 ||
-    init.as_string().compare(0, 2, "s$") == 0 ||
+    init.as_string().starts_with("cs$") ||
+    init.as_string().starts_with("kindice$") ||
+    init.as_string().starts_with("s$") ||
     init.as_string().compare(0, 5, "i$") == 0)
   {
     // This is part of k-induction, where the type is slowly accumulated over

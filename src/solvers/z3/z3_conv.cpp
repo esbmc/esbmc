@@ -137,7 +137,7 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
     for (const std::string &kv : user->second)
     {
       set_user_param(p, kv);
-      if (kv.rfind("timeout=", 0) == 0)
+      if (kv.starts_with("timeout="))
         timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
     }
   // Z3 checks the parameters when the solver first runs, so a name or value

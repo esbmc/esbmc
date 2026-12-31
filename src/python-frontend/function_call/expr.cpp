@@ -2173,7 +2173,7 @@ std::string function_call_expr::get_object_name() const
     {
       std::string class_name = function_id_.get_class();
       obj_name =
-        (class_name.find("tag-") == 0) ? class_name.substr(4) : class_name;
+        (class_name.starts_with("tag-")) ? class_name.substr(4) : class_name;
     }
     else
     {
@@ -3078,7 +3078,7 @@ bool function_call_expr::receiver_is_non_dict_object() const
   if (node_type_of(recv) == "Attribute")
   {
     std::string cls = function_id_.get_class();
-    if (cls.rfind("tag-", 0) == 0)
+    if (cls.starts_with("tag-"))
       cls = cls.substr(4);
     return !cls.empty() && cls != "__python_dict__";
   }
@@ -3735,7 +3735,7 @@ static bool is_list_method(const std::string &name)
     "sort",
     "reverse",
     "copy"};
-  return names.count(name) > 0 || name.rfind("__", 0) == 0;
+  return names.count(name) > 0 || name.starts_with("__");
 }
 
 bool function_call_expr::is_unknown_method_on_list_attribute() const
@@ -3809,7 +3809,7 @@ std::string function_call_expr::display_missing_method_type() const
     return is_list_method(name) ? "" : type;
   const auto display = methods.find(type);
   if (
-    display == methods.end() || name.rfind("__", 0) == 0 ||
+    display == methods.end() || name.starts_with("__") ||
     display->second.count(name))
     return "";
   return type;
@@ -4010,7 +4010,7 @@ bool function_call_expr::receiver_class_defines_method(
   const std::string &method_name) const
 {
   std::string cls = function_id_.get_class();
-  if (cls.rfind("tag-", 0) == 0)
+  if (cls.starts_with("tag-"))
     cls = cls.substr(4);
   return converter_.class_defines_method(cls, method_name);
 }
@@ -5082,7 +5082,7 @@ exprt function_call_expr::handle_cmath_log_dispatch()
 {
   const std::string &raw_func_name = function_id_.get_function();
   std::string func_name = raw_func_name;
-  if (raw_func_name.size() > 8 && raw_func_name.compare(0, 8, "__ESBMC_") == 0)
+  if (raw_func_name.size() > 8 && raw_func_name.starts_with("__ESBMC_"))
   {
     func_name = raw_func_name.substr(8);
   }
@@ -5133,7 +5133,7 @@ bool function_call_expr::is_cmath_inverse_call() const
 exprt function_call_expr::handle_cmath_inverse_fast_path()
 {
   const std::string &raw_func_name = function_id_.get_function();
-  const std::string func_name = raw_func_name.rfind("__ESBMC_", 0) == 0
+  const std::string func_name = raw_func_name.starts_with("__ESBMC_")
                                   ? raw_func_name.substr(8)
                                   : raw_func_name;
   const auto &args = call_["args"];
@@ -5476,8 +5476,8 @@ static std::string math_function_name(const std::string &raw_func_name)
   // Kept apart from math.remainder, whose model checks its arguments first.
   if (raw_func_name == "__ESBMC_remainder")
     return raw_func_name;
-  return raw_func_name.rfind("__ESBMC_", 0) == 0 ? raw_func_name.substr(8)
-                                                 : raw_func_name;
+  return raw_func_name.starts_with("__ESBMC_") ? raw_func_name.substr(8)
+                                               : raw_func_name;
 }
 
 exprt function_call_expr::dispatch_math_call()
@@ -8111,7 +8111,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
   // declining would duplicate them into the enclosing block -- which broke
   // class10/class13/inheritance2 when this ran on every attribute call.
   std::string class_name = function_id_.get_class();
-  if (class_name.rfind("tag-", 0) == 0)
+  if (class_name.starts_with("tag-"))
     class_name = class_name.substr(4);
   if (class_name.empty())
     return std::nullopt;

@@ -1217,7 +1217,7 @@ user_class_of(const typet &type, const nlohmann::json &ast)
   if (type.id() != "symbol")
     return nullptr;
   const std::string tag = type.identifier().as_string();
-  if (tag.rfind("tag-", 0) != 0)
+  if (!tag.starts_with("tag-"))
     return nullptr;
   const nlohmann::json *cls = find_user_class(tag.substr(4), ast);
   if (!cls)
