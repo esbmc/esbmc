@@ -1479,7 +1479,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       // Handle arg nodes (function parameters)
       if (var_node["_type"] == "arg")
       {
-        return json_utils::get_annotation_type_name(var_node["annotation"]);
+        const std::string type =
+          json_utils::get_annotation_type_name(var_node["annotation"]);
+        return rebinds_param_type(var_name, type) ? "" : type;
       }
       // Handle generic type annotations like list[int] (Subscript nodes)
       else if (
@@ -5289,6 +5291,30 @@ bool python_annotation<Json>::is_rebound_in_scope(const std::string &var_name)
     return true;
 
   return json_utils::has_multiple_assignments_in_block(var_name, ast_);
+}
+
+/// Whether the current function assigns parameter @p name a value whose type
+/// is known and is not @p type, so the annotation no longer types every read.
+template <class Json>
+bool python_annotation<Json>::rebinds_param_type(
+  const std::string &name,
+  const std::string &type)
+{
+  // `axis = [axis]` reads the parameter while its rebinding is typed.
+  if (!params_in_rebind_check_.insert(name).second)
+    return false;
+  const Json func = json_utils::find_function_by_path(
+    ast_, json_utils::split_function_path(get_current_func_name()));
+  std::vector<const Json *> values;
+  if (func.contains("body"))
+    json_utils::collect_plain_assigned_values(func["body"], name, values, true);
+  const bool rebinds =
+    std::any_of(values.begin(), values.end(), [&](const Json *value) {
+      const std::string value_type = get_argument_type(*value);
+      return !value_type.empty() && value_type != "Any" && value_type != type;
+    });
+  params_in_rebind_check_.erase(name);
+  return rebinds;
 }
 
 template <class Json>
