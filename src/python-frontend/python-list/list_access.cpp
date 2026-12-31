@@ -5147,8 +5147,10 @@ exprt python_list::check_mixed_element(
   const typet &elem_type,
   bool numeric)
 {
+  // A store replaces the element (build_element_replacement), and finds it by
+  // the __ESBMC_list_at call that a temporary would hide.
   if (
-    !list.is_symbol() ||
+    converter_.is_store_target(list_value_) || !list.is_symbol() ||
     !is_mixed_read(list.identifier().as_string(), elem_type) ||
     isinstance_reads_stored_type(elem_type) ||
     !converter_.can_emit_runtime_guard())
