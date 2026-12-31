@@ -6539,15 +6539,10 @@ expr2tc python_converter::member_equal(const expr2tc &a, const expr2tc &b) const
   const symbolt *model =
     symbol_table_.find_symbol("c:@F@__ESBMC_float_is_or_eq");
   assert(model);
-  expr2tc result;
-  migrate_expr(
-    python_expr::build_call(
-      python_expr::build_symbol(*model),
-      bool_type(),
-      {python_expr::build_typecast(migrate_expr_back(a), double_type()),
-       python_expr::build_typecast(migrate_expr_back(b), double_type())}),
-    result);
-  return result;
+  return side_effect_function_call2tc(
+    get_bool_type(),
+    symbol_expr2tc(*model),
+    {typecast2tc(double_type2(), a), typecast2tc(double_type2(), b)});
 }
 
 /// The strict order and equality of two tuple components that are numbers (a

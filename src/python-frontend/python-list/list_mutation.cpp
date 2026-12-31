@@ -2116,6 +2116,14 @@ void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
     converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
+expr2tc python_list::build_is_tuple_call2(const exprt &list)
+{
+  return build_call_expr2(
+    list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    get_bool_type(),
+    {list});
+}
+
 exprt python_list::build_is_tuple_call(const exprt &list)
 {
   return build_call_expr(
