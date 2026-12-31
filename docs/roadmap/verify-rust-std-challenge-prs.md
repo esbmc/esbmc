@@ -5196,3 +5196,8 @@ length and a generic `T`. No challenge is solved. A submission needs contracts i
 
 Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
 length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
+
+### Challenge 21 (`StrSearcher`): enum tags under `--incremental-bmc` (esbmc#14367)
+
+Status: in progress (this PR), `vrs/fix-14367-rust-enum-tag-incremental`. Ch21 is the last open challenge that was not measured with this
+frontend, and esbmc#14367 stops most of its crates.
