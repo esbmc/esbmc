@@ -8540,3 +8540,47 @@ For the last, the final position of a slice with a negative step, tests that tak
 Unit tests 1159/1159. The 90 tests, and three more on constant column and fancy indices, pass under Bitwuzla or the solver their flags name, and 90 of
 the 93 under Z3. The others (`list_slice_literal_call_fail`, `list_copy_slot_rebind`, `dynamic_type_scalar_tag_list_slice_fail`) give no verdict there
 in 100 s, on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build of the whole tree.
+
+## 285. Negated and combined conditions use the IREP2 builders (2026-12-31)
+
+At 14 places the Python frontend migrated a condition, built one `not`, `and`, `or` or `=` node over it, and lowered the result. `build_not`,
+`build_and`, `build_or` and `build_equal` in `python_expr_builder.cpp` do exactly that, so these places now call them. They are `not in` (a user's
+`__contains__`, a list, a string, a dict), the exit of a `while` whose condition needs statements first, `while not f()`, the short circuit of `or`,
+the guard of `float()` on a string, the push into a set, the fold of `any()` and `all()`, and the search of a string in an array of characters.
+`make_binary_bool_expr`, which chose the node by name, is removed; its callers named only `=`, `and` and `or`. The not-found index of a dict lookup
+(two places) is now an IREP2 constant. It keeps its `cformat`, without which the GOTO program prints it in hexadecimal.
+
+The `migrate_census.sh` total for `src/python-frontend` falls from 464 to 449.
+
+`handle_function_call_assertion` builds the same negation for `assert not f()`, but none of 1077 programs searched, 150 of them chosen for that
+statement, reaches it. It is unchanged, and a candidate for removal.
+
+Evidence, measured on `ccc00d2f2f`: the `--goto-functions-only` output of 931 `regression/python`, `numpy`, `humaneval`, `python-intensive`,
+`python-contracts` and `python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 38 of them print no
+function. Together they reach every changed place. The condition was then negated at one place at a time. A test changes result for all of them,
+the `while not f()` condition and two steps of the string search after `irep2_while_not_call{,_fail}` and `irep2_symbolic_substring{,_fail}` were added.
+
+Unit tests 1159/1159. A selection of 153 tests that reach a changed place passes under Bitwuzla or the solver their flags name, and under Z3. Not run:
+the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 286. List elements are read and compared in IREP2 (2026-12-31)
+
+`extract_pyobject_value` and `int_or_whole_float_element` built the parts of a list element read in IREP2, lowered each one, and migrated it back for the
+next step. They now build the read in IREP2 and lower it once: a float from `__ESBMC_float_buf` (`read_float_buf`), an element that may be an int or a
+float, a float read through a `list[int]` annotation with its assertion, and an element of erased type. The two comparisons of list elements,
+`fast_elem_equality` and the one for nested lists, cast to double in IREP2. The last steps of `extract_pyobject_value`, which cast or dereference to
+the element type, stay legacy: they restore type attributes that `migrate_type` drops.
+
+The `migrate_census.sh` total for `src/python-frontend` falls from 449 to 448. The gain is in the round trips inside the builders, which it does not
+count.
+
+Evidence, measured on `d4e19d8751`: the `--goto-functions-only` output of 676 `regression/python`, `numpy`, `humaneval`, `python-intensive`,
+`python-contracts` and `python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 40 of them print no
+function. Together they reach every changed place. One value was then replaced by a wrong one at 12 places, one at a time. A test changes result for
+all of them, three after `irep2_list_eq_uint64{,_fail}` (two integer types), `irep2_list_param_float_element{,_fail}` (the assertion) and
+`irep2_erased_key_read{,_fail}` (a string of erased type) were added.
+
+Unit tests 1159/1159. The 208 tests selected for the changed code pass under Bitwuzla or the solver their flags name, and under Z3. Not run: the full
+python and numpy labels, SV-COMP, an instrumented coverage build.
+
+`[uint256(5)] == [5]` is a false alarm, on master too: the 256-bit read of the element is reported as misaligned.
