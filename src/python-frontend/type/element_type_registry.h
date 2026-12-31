@@ -224,14 +224,14 @@ public:
     const std::string &func_name,
     type_slot slot = type_slot::elements) const;
 
-  /// The element type already answered for one syntactic pop() site, or nil
+  /// The entry already answered for one syntactic pop() site, or an empty one
   /// when that site has not been answered yet. The assignment path converts
   /// its RHS more than once, and a pop consumes a recorded entry, so the
   /// second conversion must replay the first answer rather than consume
   /// another entry (#4780).
-  typet memoized_pop_type(const std::string &site) const;
+  entry memoized_pop(const std::string &site) const;
 
-  void memoize_pop_type(const std::string &site, const typet &elem_type);
+  void memoize_pop(const std::string &site, const entry &popped);
 
   /// Computes the type_flag and float_type_id encoding shared with
   /// __ESBMC_list_sort and __ESBMC_list_lt:
@@ -297,5 +297,5 @@ private:
   std::unordered_set<std::string> mixed_;
 
   /// Keyed by "<list id>:<line>:<column>" — one syntactic pop() site.
-  std::unordered_map<std::string, typet> pop_memo_;
+  std::unordered_map<std::string, entry> pop_memo_;
 };
