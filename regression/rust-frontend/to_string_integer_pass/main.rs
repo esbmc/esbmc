@@ -20,7 +20,8 @@ fn read(text: &str) -> i32 {
     }
 }
 fn main() {
-    let (a, b) = (esbmc::any_i8(), esbmc::any_u8());
+    let b = esbmc::any_u8();
+    let a = b as i8;
     assert!(read(&a.to_string()) == i32::from(a));
     assert!(read(&b.to_string()) == i32::from(b));
 }
