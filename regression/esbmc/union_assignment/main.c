@@ -1,5 +1,5 @@
 inline __attribute__((__always_inline__)) int
-__inline_signbitl(long double __x) {
+my_signbitl(long double __x) {
   union {
     long double __ld;
     struct {
@@ -17,6 +17,6 @@ int main(int argc, char **argv) {
   float target = 0x0;
 
   float result = f + g;
-  assert(__inline_signbitl(result) == __inline_signbitl(target));
+  assert(my_signbitl(result) == my_signbitl(target));
   return 0;
 }
