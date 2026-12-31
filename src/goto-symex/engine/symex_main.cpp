@@ -1260,6 +1260,26 @@ void goto_symext::run_intrinsic(
     return;
   }
 
+  // An operational model reached a construct it cannot verify soundly. Cut the
+  // path, and keep bmct::run from taking the rest of the program as a proof.
+  if (symname == "c:@F@__ESBMC_unsupported")
+  {
+    if (cur_state->guard.is_false())
+      return;
+    const expr2tc &construct = get_base_object(func_call.operands[0]);
+    const std::string name =
+      is_constant_string2t(construct)
+        ? to_constant_string2t(construct).value.as_string()
+        : "a construct";
+    static std::set<std::string> warned;
+    if (warned.insert(name).second)
+      log_warning(
+        "{} is not supported: paths that reach it are not verified", name);
+    options.set_option("unsupported-construct", true);
+    assume(gen_false_expr());
+    return;
+  }
+
   if (symname == "c:@F@__ESBMC_unreachable")
   {
     if (options.get_bool_option("enable-unreachability-intrinsic"))
