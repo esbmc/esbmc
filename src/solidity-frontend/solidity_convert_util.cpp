@@ -275,7 +275,7 @@ solidity_convertert::make_pointee_type(const nlohmann::json &sub_expr)
         // "typeString": "function () returns (uint8)"
         // use regex to capture the type and convert it to shorter form.
         std::smatch matches;
-        std::regex e("returns \\((\\w+)\\)");
+        std::regex e(R"(returns \((\w+)\))");
         std::string typeString = sub_expr["typeString"].get<std::string>();
         if (std::regex_search(typeString, matches, e))
         {

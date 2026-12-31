@@ -804,7 +804,7 @@ void pytest_generator::write_replay_test(
   const std::string param_list = build_param_list(param_names);
   file << "def test_" << module_name << "(monkeypatch, " << param_list
        << "):\n";
-  file << "    \"\"\"Replays " << module_name
+  file << R"(    """Replays )" << module_name
        << " with the counterexample's nondet values\"\"\"\n";
   file << "    values = deque([" << param_list << "])\n";
   file << "    for name in NONDET:\n";
@@ -825,7 +825,7 @@ void pytest_generator::write_test_function(
   std::string param_list = build_param_list(param_names);
 
   file << "def test_" << func_name << "(" << param_list << "):\n";
-  file << "    \"\"\"Auto-generated test cases for " << func_name << "\"\"\"\n";
+  file << R"(    """Auto-generated test cases for )" << func_name << "\"\"\"\n";
 
   if (!func_name.empty() && func_name != "coverage")
   {

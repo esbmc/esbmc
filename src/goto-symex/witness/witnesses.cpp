@@ -1316,7 +1316,7 @@ get_invariant(std::string verified_file, BigInt line_number, optionst &options)
   }
   if (std::regex_match(line_code, regex_invariants))
   {
-    std::regex re("(\\([a-zA-Z(-?(0-9))\\[\\]_>=+/*<~.&! \\(\\)]+\\))");
+    std::regex re(R"((\([a-zA-Z(-?(0-9))\[\]_>=+/*<~.&! \(\)]+\)))");
     using reg_itr = std::regex_token_iterator<std::string::iterator>;
     for (reg_itr it{line_code.begin(), line_code.end(), re, 1}, end{};
          it != end;)

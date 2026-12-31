@@ -280,7 +280,7 @@ bool solidity_convertert::get_enum_member_count(
 {
   const std::string id = type_descrpt["typeIdentifier"].get<std::string>();
   std::smatch match;
-  if (!std::regex_search(id, match, std::regex("t_enum\\$_.*_\\$(\\d+)")))
+  if (!std::regex_search(id, match, std::regex(R"(t_enum\$_.*_\$(\d+))")))
   {
     log_error("cannot find the enum declared by {}", id);
     return true;
