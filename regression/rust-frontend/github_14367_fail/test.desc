@@ -1,0 +1,7 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+  file .*main\.rs line 34 function rust::main
+^VERIFICATION FAILED$
+(?s)\A(?!.*nwinding loop 1 )
