@@ -16,7 +16,10 @@ void goto_symext::symex_cpp_new(
   const sideeffect2t &code,
   const guard2tc &guard)
 {
+  // The object's type outlives the variables its size is written in.
   expr2tc size = code.size;
+  cur_state->rename(size);
+  do_simplify(size);
 
   bool do_array = (code.kind == sideeffect2t::allockind::cpp_new_arr);
 
@@ -39,9 +42,8 @@ void goto_symext::symex_cpp_new(
   type2tc renamedtype2 = ptr_ref.subtype;
   base_type(renamedtype2, ns);
 
-  type2tc newtype = do_array
-                      ? type2tc(array_type2tc(renamedtype2, code.size, false))
-                      : renamedtype2;
+  type2tc newtype =
+    do_array ? type2tc(array_type2tc(renamedtype2, size, false)) : renamedtype2;
 
   {
     typet t = migrate_type_back(newtype);
