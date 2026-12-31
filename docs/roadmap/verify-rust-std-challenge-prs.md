@@ -5244,3 +5244,40 @@ A review found no program whose verdict this PR makes worse.
 
 Next: esbmc#14328, then admitting `flt2dec` in the driver so that core's own functions run, then `esbmc::loop_invariant` for the
 loops of `grisu` on any float.
+
+### Challenge 29 (`Box`): the functions behind unstable features (PR vrs/box-allocator-api)
+
+Status: done in this PR (`vrs/box-allocator-api`, esbmc#14426). Chosen because Ch29 has the fewest features left: it is open, has no
+"unbounded" clause, accepts primitive types for `T`, and the crates so far called only 15 of the 46 safe functions it lists. Most of the
+others are unstable, and rustc rejected a crate that names them.
+
+The driver now allows the features `allocator_api`, `box_vec_non_null`, `box_into_boxed_slice` and `alloc_slice_into_array`. alloc's own bodies run.
+`from_raw_in`, `from_non_null` and `from_non_null_in` get the check of `from_raw`: the pointer is the start of a live heap allocation of the size and
+alignment of `T`. An allocator other than `Global` is rejected, as every allocation is lowered as `malloc`.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `fd99e9359` with and without this PR's driver, Linux x86_64, LLVM 22.1.6, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). `scripts/vrs/ch29_harnesses.py` gains 183 crates, and the six
+`from_non_null` and `into_boxed_slice` ones that did not compile are corrected. Plain `esbmc main.rs`, 60 s, 7 GB, 2 jobs beside other work:
+
+| 262 crates | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 72 (27.5%) | 261 (99.6%), at most 3 s | 261 (99.6%), at most 14 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected | 190, by rustc | 1, by rustc (`thin_box`) | 1 |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6; `-Z uninit-checks` for the 23 crates that read uninitialised memory) gives the expected verdict for 225. It
+verifies 18 `_fail` crates that ESBMC refutes: a box made from a stack address or from an allocation of another layout and then forgotten, which breaks
+the documented contract of `from_raw` and has no check in Kani. 19 do not compile with its newer std.
+
+**What is proved.** With the allocator `Global` and `T` in `u8`, `u32`, `i64`, for every value: the functions of alloc itself keep the value and have no
+undefined behaviour that ESBMC checks. `new_uninit_slice_in`, `new_zeroed_slice_in` and their `try_` forms are proved for **any length** up to
+`isize::MAX` bytes, and to return an error above it. **Bounded evidence:** `into_array` and the conversions of slices, for 1 to 3 elements.
+
+**What is not.** The crates call 30 of the 46 safe functions (65%; the challenge asks for 75%) and 6 of the 9 unsafe ones. Missing: the 9
+of `ThinBox` and `WithHeader`, `into_unique`, `try_from` listed for a `Box<T>`, `downcast` of `dyn Any + Send`, of `dyn Any + Send + Sync` and of `dyn Error` in its three forms, and the
+three `downcast_unchecked`. `clone` and `default` of a `Box<str>` run a body of the frontend's `runtime.rs`, not alloc's. Allocation never fails here, so
+the error path of `try_*` is reached only through the length, and a user's allocator is not covered. No challenge is solved. A submission
+needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: `ThinBox` (9 functions, which would pass 75%): with its feature and module admitted in a scratch build, the driver lowers `thin_box`; its header
+arithmetic, its drop and its layouts still need checks and fixtures. Then the `downcast` forms.
