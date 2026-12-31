@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion .*element_0 == 2 && ESBMC_assert_unpack_0\.element_1 == 2$
+^VERIFICATION FAILED$
