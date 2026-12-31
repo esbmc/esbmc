@@ -554,7 +554,7 @@ typet python_converter::get_type_from_annotation(
   if (annotation_node["_type"] == "Subscript")
   {
     // Helper to safely get id from value node
-    auto get_value_id = [&]() -> std::string {
+    auto get_value_id = [&] -> std::string {
       if (
         annotation_node.contains("value") &&
         annotation_node["value"].is_object() &&

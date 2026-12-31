@@ -514,7 +514,7 @@ condition_operand_gotos(const goto_programt &prog)
 {
   std::unordered_set<const goto_programt::instructiont *> operands;
   std::map<irep_idt, std::vector<const goto_programt::instructiont *>> run;
-  auto end_run = [&]() {
+  auto end_run = [&] {
     for (const auto &[column, gotos] : run)
       if (gotos.size() > 1)
         operands.insert(gotos.begin(), gotos.end());

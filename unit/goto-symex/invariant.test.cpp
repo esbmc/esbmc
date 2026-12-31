@@ -147,7 +147,7 @@ TEST_CASE("previous_frame with no caller aborts (R7)", "[symex][invariant]")
 {
   // Pre-M3 this formed `begin() - 1` and read it: undefined by [expr.add]/4.
   require_invariant_abort(
-    []() {
+    [] {
       engine e;
       goto_symex_statet &state = e.state();
       while (state.call_stack.size() > 1)
@@ -163,7 +163,7 @@ TEST_CASE(
 {
   // The snapshots are paths a join still owes; dropping them was silent (R2).
   require_invariant_abort(
-    []() {
+    [] {
       engine e;
       goto_symex_statet &state = e.state();
       state.top().merge_state_map[state.source.pc];
@@ -176,7 +176,7 @@ TEST_CASE("an L2 counter moving backwards aborts (I1)", "[symex][invariant]")
 {
   // Reissuing an index lets two program values share one SSA name.
   require_invariant_abort(
-    []() {
+    [] {
       engine e;
       expr2tc lhs = l1_symbol("invariant_test_var");
       e.state().level2.make_assignment(lhs, expr2tc(), expr2tc());
@@ -191,7 +191,7 @@ TEST_CASE("assigning to a non-L1 name aborts (I2)", "[symex][invariant]")
 {
   // An L0 lhs keys a different entry than the one the caller publishes from.
   require_invariant_abort(
-    []() {
+    [] {
       engine e;
       expr2tc lhs =
         l1_symbol("invariant_test_var", symbol_renaming_level::level0);

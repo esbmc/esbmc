@@ -605,7 +605,7 @@ constexpr bool ctor_takes_type_first(std::index_sequence<Is...>)
 }
 
 template <class K>
-constexpr bool supports_with_type_v = []() {
+constexpr bool supports_with_type_v = [] {
   using fields_t = std::remove_cv_t<decltype(K::fields)>;
   if constexpr (std::tuple_size_v<fields_t> == 0)
     return false;

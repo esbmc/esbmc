@@ -2211,7 +2211,7 @@ exprt python_converter::get_rhs_with_dict_resolution(
   // A type probe keeps only the subscript's type, so what building it plants
   // -- a list display's elements, calls included -- is discarded rather than
   // planted ahead of the real build (#12981).
-  const auto value_expr = [&]() {
+  const auto value_expr = [&] {
     return in_rhs_type_probe_ ? probe_expr(ast_node["value"])
                               : get_expr(ast_node["value"]);
   };

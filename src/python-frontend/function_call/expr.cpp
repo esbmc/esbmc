@@ -5599,16 +5599,16 @@ exprt function_call_expr::handle_math_function_dispatch()
 {
   const std::string func_name = math_function_name(function_id_.get_function());
   const auto &args = call_["args"];
-  auto raise_math_real_type_error = [this]() -> exprt {
+  auto raise_math_real_type_error = [this] -> exprt {
     return complex_utils::raise_math_real_type_error_expr(converter_);
   };
-  auto raise_math_int_type_error = [this]() -> exprt {
+  auto raise_math_int_type_error = [this] -> exprt {
     return complex_utils::raise_math_int_type_error_expr(converter_);
   };
   auto has_complex_arg = [](const exprt &arg_expr) -> bool {
     return is_complex_type(arg_expr.type());
   };
-  const auto call_has_complex = [&]() -> bool {
+  const auto call_has_complex = [&] -> bool {
     return math_guard_utils::call_has_complex_in_args_or_keywords(
       call_, converter_, type_handler_, converter_.current_function_name());
   };
@@ -5617,13 +5617,13 @@ exprt function_call_expr::handle_math_function_dispatch()
   auto arg_value = [&](const nlohmann::json &arg) -> exprt {
     return to_value_expr(converter_.get_expr(arg), converter_.ns);
   };
-  auto require_one_arg = [&]() -> exprt {
+  auto require_one_arg = [&] -> exprt {
     if (args.size() != 1)
       throw std::runtime_error(func_name + "() expects exactly 1 argument");
     return arg_value(args[0]);
   };
 
-  auto require_two_args = [&]() -> std::pair<exprt, exprt> {
+  auto require_two_args = [&] -> std::pair<exprt, exprt> {
     if (args.size() != 2)
       throw std::runtime_error(func_name + "() expects exactly 2 arguments");
     return {arg_value(args[0]), arg_value(args[1])};
@@ -5936,14 +5936,14 @@ std::vector<function_call_expr::FunctionHandler>
 function_call_expr::get_dispatch_table()
 {
   return {
-    {[this]() { return is_unmodelled_base_instantiation(); },
-     [this]() -> exprt {
+    {[this] { return is_unmodelled_base_instantiation(); },
+     [this] -> exprt {
        refuse_unmodelled_base_instance(function_id_.get_class());
      },
      "instantiating a class derived from an unmodelled one"},
 
-    {[this]() { return is_module_object_call(); },
-     [this]() {
+    {[this] { return is_module_object_call(); },
+     [this] {
        exprt raise = converter_.get_exception_handler().gen_exception_raise(
          "TypeError", "'module' object is not callable");
        raise.location() = converter_.get_location_from_decl(call_);
@@ -5951,29 +5951,29 @@ function_call_expr::get_dispatch_table()
      },
      "calling a module"},
 
-    {[this]() { return is_abstract_instantiation(); },
-     [this]() { return abstract_instantiation_error(call_); },
+    {[this] { return is_abstract_instantiation(); },
+     [this] { return abstract_instantiation_error(call_); },
      "instantiating an abstract class"},
 
     // hash() on a non-bytes argument: Python's real hash(), not the
     // consensus spec's bytes-returning one, which only applies to bytes.
-    {[this]() { return is_generic_hash_call(); },
-     [this]() { return handle_generic_hash(); },
+    {[this] { return is_generic_hash_call(); },
+     [this] { return handle_generic_hash(); },
      "hash() on a non-bytes argument"},
 
     // Print function
-    {[this]() { return is_print_call(); },
-     [this]() { return handle_print(); },
+    {[this] { return is_print_call(); },
+     [this] { return handle_print(); },
      "print()"},
 
     // Non-deterministic functions
-    {[this]() { return is_nondet_call(); },
-     [this]() { return build_nondet_call(); },
+    {[this] { return is_nondet_call(); },
+     [this] { return build_nondet_call(); },
      "nondet functions"},
 
     // Introspection functions (isinstance, hasattr)
-    {[this]() { return is_introspection_call(); },
-     [this]() {
+    {[this] { return is_introspection_call(); },
+     [this] {
        if (function_id_.get_function() == "isinstance")
          return handle_isinstance();
        else
@@ -5981,54 +5981,54 @@ function_call_expr::get_dispatch_table()
      },
      "isinstance/hasattr"},
 
-    {[this]() { return is_getattr_call(); },
-     [this]() { return handle_getattr(); },
+    {[this] { return is_getattr_call(); },
+     [this] { return handle_getattr(); },
      "getattr()"},
 
     // Input function
-    {[this]() { return is_input_call(); },
-     [this]() { return handle_input(); },
+    {[this] { return is_input_call(); },
+     [this] { return handle_input(); },
      "input()"},
 
     // Any function
-    {[this]() { return is_any_call(); },
-     [this]() { return handle_any(); },
+    {[this] { return is_any_call(); },
+     [this] { return handle_any(); },
      "any()"},
 
     // All function
-    {[this]() { return is_all_call(); },
-     [this]() { return handle_all(); },
+    {[this] { return is_all_call(); },
+     [this] { return handle_all(); },
      "all()"},
 
     // int.to_bytes()
-    {[this]() { return is_int_to_bytes_call(); },
-     [this]() { return handle_int_to_bytes(); },
+    {[this] { return is_int_to_bytes_call(); },
+     [this] { return handle_int_to_bytes(); },
      "int.to_bytes()"},
 
     // Zero-arg int methods on a constant literal receiver, e.g.
     // (255).bit_length() / (7).bit_count() / (5).conjugate(). A Name/BinOp
     // receiver already routes through the int operational model; a bare
     // literal is not classified as an int instance, so fold it here.
-    {[this]() { return is_int_literal_method_call(); },
-     [this]() { return handle_int_literal_method(); },
+    {[this] { return is_int_literal_method_call(); },
+     [this] { return handle_int_literal_method(); },
      "int-literal method"},
 
     // float.is_integer() on a constant literal receiver, e.g.
     // (2.0).is_integer(). A Name receiver routes through the float operational
     // model; a bare literal is not classified as a float instance, so fold it.
-    {[this]() { return is_float_is_integer_literal_call(); },
-     [this]() { return handle_float_is_integer_literal(); },
+    {[this] { return is_float_is_integer_literal_call(); },
+     [this] { return handle_float_is_integer_literal(); },
      "float.is_integer()"},
 
     // float.hex() on a constant literal receiver, e.g. (3.5).hex(). A Name
     // receiver has no float OM for hex() and stays unsupported.
-    {[this]() { return is_float_hex_literal_call(); },
-     [this]() { return handle_float_hex_literal(); },
+    {[this] { return is_float_hex_literal_call(); },
+     [this] { return handle_float_hex_literal(); },
      "float.hex()"},
 
     // Min/Max functions
-    {[this]() { return is_min_max_call(); },
-     [this]() {
+    {[this] { return is_min_max_call(); },
+     [this] {
        const std::string &func_name = function_id_.get_function();
        if (func_name == "min")
          return handle_min_max("min", exprt::i_lt);
@@ -6040,153 +6040,153 @@ function_call_expr::get_dispatch_table()
     // __iter__ on builtin iterables (range, list, tuple, str, set, etc.)
     // Returns the object itself: we model iteration via index-based while
     // loops, so the iterable is the iterator.
-    {[this]() { return is_iter_on_builtin_call(); },
-     [this]() { return converter_.get_expr(call_["func"]["value"]); },
+    {[this] { return is_iter_on_builtin_call(); },
+     [this] { return converter_.get_expr(call_["func"]["value"]); },
      "__iter__ on builtin iterables"},
 
     // x.__str__() on a built-in scalar (int/float/bool/str) — route to str(x).
     // A user object's __str__ has a class var_type (not a builtin scalar) and
     // falls through to the instance-method path so its definition is used.
-    {[this]() { return is_str_on_builtin_scalar_call(); },
-     [this]() { return handle_str_on_builtin_scalar(); },
+    {[this] { return is_str_on_builtin_scalar_call(); },
+     [this] { return handle_str_on_builtin_scalar(); },
      "__str__ on builtin scalars"},
 
     // A method a list, tuple, dict or set display lacks: such a receiver
     // resolves to no class, so the call would read as a null (#13062).
-    {[this]() { return !display_missing_method_type().empty(); },
-     [this]() { return raise_has_no_method(display_missing_method_type()); },
+    {[this] { return !display_missing_method_type().empty(); },
+     [this] { return raise_has_no_method(display_missing_method_type()); },
      "unknown method on a container display"},
 
     // Tuple methods (count, index) — matched before list/dict so a tuple
     // receiver doesn't fall through to either.
-    {[this]() { return is_tuple_method_call(); },
-     [this]() { return handle_tuple_method(); },
+    {[this] { return is_tuple_method_call(); },
+     [this] { return handle_tuple_method(); },
      "tuple methods"},
 
     // Set methods (add, discard) — matched before list methods so set
     // receivers don't fall through to the list handler.
-    {[this]() { return is_set_method_call(); },
-     [this]() { return none_if_assigned(handle_set_method()); },
+    {[this] { return is_set_method_call(); },
+     [this] { return none_if_assigned(handle_set_method()); },
      "set methods"},
 
     // A method a list lacks, on an attribute that only ever holds a list.
-    {[this]() { return is_unknown_method_on_list_attribute(); },
-     [this]() { return raise_has_no_method("list"); },
+    {[this] { return is_unknown_method_on_list_attribute(); },
+     [this] { return raise_has_no_method("list"); },
      "unknown method on a list attribute"},
 
     // List methods
-    {[this]() { return is_list_method_call(); },
-     [this]() { return none_if_assigned(handle_list_method()); },
+    {[this] { return is_list_method_call(); },
+     [this] { return none_if_assigned(handle_list_method()); },
      "list methods"},
 
     // numpy ndarray.astype(dtype)
-    {[this]() { return is_numpy_astype_call(); },
-     [this]() { return handle_numpy_astype(); },
+    {[this] { return is_numpy_astype_call(); },
+     [this] { return handle_numpy_astype(); },
      "numpy astype"},
 
     // Dict class methods (dict.fromkeys), matched before instance-method
     // dispatch
     // The receiver is the class name, not a dict symbol.
-    {[this]() { return is_dict_class_method_call(); },
-     [this]() {
+    {[this] { return is_dict_class_method_call(); },
+     [this] {
        return converter_.get_dict_handler()->handle_dict_fromkeys(call_);
      },
      "dict class methods"},
 
     // Dict methods
-    {[this]() { return is_dict_method_call(); },
-     [this]() { return none_if_assigned(handle_dict_method()); },
+    {[this] { return is_dict_method_call(); },
+     [this] { return none_if_assigned(handle_dict_method()); },
      "dict methods"},
 
     // Math module functions (isnan, isinf)
-    {[this]() {
+    {[this] {
        const std::string &func_name = function_id_.get_function();
        return func_name == "__ESBMC_isnan" || func_name == "__ESBMC_isinf";
      },
-     [this]() { return handle_isnan_isinf(); },
+     [this] { return handle_isnan_isinf(); },
      "isnan/isinf"},
 
     // cmath.log / cmath.log10: lower directly to complex-safe IR to avoid
     // backend typing mismatches from model-level dispatch.
-    {[this]() { return is_cmath_log_call(); },
-     [this]() { return handle_cmath_log_dispatch(); },
+    {[this] { return is_cmath_log_call(); },
+     [this] { return handle_cmath_log_dispatch(); },
      "cmath log/log10"},
 
     // cmath inverse functions: on pure-imaginary inputs they have an exact
     // closed form, so use a fast path there and delegate every other input to
     // the Python cmath model. asin/atan/asinh/atanh are purely imaginary on
     // the imaginary axis; acos/acosh keep a nonzero real part.
-    {[this]() { return is_cmath_inverse_call(); },
-     [this]() { return handle_cmath_inverse_fast_path(); },
+    {[this] { return is_cmath_inverse_call(); },
+     [this] { return handle_cmath_inverse_fast_path(); },
      "cmath inverse pure-imag fast path"},
 
     // Math module functions (sin, cos, sqrt, exp, log, etc.)
-    {[this]() { return is_math_function_dispatch_call(); },
-     [this]() { return dispatch_math_call(); },
+    {[this] { return is_math_function_dispatch_call(); },
+     [this] { return dispatch_math_call(); },
      "math.sin/cos/sqrt/exp/log/etc"},
 
     // Math.comb function with type checking
-    {[this]() { return is_math_comb_call(); },
-     [this]() { return handle_math_comb(); },
+    {[this] { return is_math_comb_call(); },
+     [this] { return handle_math_comb(); },
      "math.comb"},
 
     // divmod function
-    {[this]() {
+    {[this] {
        const std::string &func_name = function_id_.get_function();
        return func_name == "divmod";
      },
-     [this]() { return handle_divmod(); },
+     [this] { return handle_divmod(); },
      "divmod"},
 
     // pow() builtin (2- and 3-argument forms)
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "pow" &&
               function_id_.get_prefix() == "py:";
      },
-     [this]() { return handle_pow(); },
+     [this] { return handle_pow(); },
      "pow() builtin"},
 
     // issubclass() builtin
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "issubclass" &&
               function_id_.get_prefix() == "py:";
      },
-     [this]() { return handle_issubclass(); },
+     [this] { return handle_issubclass(); },
      "issubclass() builtin"},
 
     // callable() builtin
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "callable" &&
               function_id_.get_prefix() == "py:";
      },
-     [this]() { return handle_callable(); },
+     [this] { return handle_callable(); },
      "callable() builtin"},
 
     // typing.get_origin() / typing.get_args() on a plain class
-    {[this]() { return is_typing_introspection_call(); },
-     [this]() { return handle_typing_introspection(); },
+    {[this] { return is_typing_introspection_call(); },
+     [this] { return handle_typing_introspection(); },
      "typing.get_origin/get_args"},
 
     // ascii() builtin
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "ascii" &&
               function_id_.get_prefix() == "py:";
      },
-     [this]() { return handle_ascii(); },
+     [this] { return handle_ascii(); },
      "ascii() builtin"},
 
     // format() builtin — a bare Name call (not the str.format() method).
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "format" &&
               function_id_.get_prefix() == "py:" &&
               call_["func"]["_type"] == "Name";
      },
-     [this]() { return handle_format(); },
+     [this] { return handle_format(); },
      "format() builtin"},
 
     // round() builtin function; np.round is the numpy model's.
-    {[this]() { return is_builtin_name_call("round"); },
-     [this]() {
+    {[this] { return is_builtin_name_call("round"); },
+     [this] {
        if (call_["args"].empty())
          return converter_.get_exception_handler().gen_exception_raise(
            "TypeError", "round() missing required argument");
@@ -6196,59 +6196,59 @@ function_call_expr::get_dispatch_table()
      "round() builtin"},
 
     // str(type(x))
-    {[this]() { return is_str_of_type_call(); },
-     [this]() { return handle_str_of_type_call(); },
+    {[this] { return is_str_of_type_call(); },
+     [this] { return handle_str_of_type_call(); },
      "str(type())"},
 
     // type() built-in
-    {[this]() { return function_id_.get_function() == "type"; },
-     [this]() { return handle_type_call(); },
+    {[this] { return function_id_.get_function() == "type"; },
+     [this] { return handle_type_call(); },
      "type()"},
 
     // repr() built-in — handle complex, delegate rest to general call
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "repr" && !call_["args"].empty();
      },
-     [this]() { return handle_repr_call(); },
+     [this] { return handle_repr_call(); },
      "repr()"},
 
     // bytes.fromhex("..") classmethod — fold a constant hex string to bytes
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "fromhex" &&
               get_object_name() == "bytes";
      },
-     [this]() { return handle_bytes_fromhex(); },
+     [this] { return handle_bytes_fromhex(); },
      "bytes.fromhex()"},
 
     // float.fromhex("0x1.8p3") classmethod — fold the strict hex-float form to
     // a double (the inverse of float.hex()).
-    {[this]() {
+    {[this] {
        return function_id_.get_function() == "fromhex" &&
               get_object_name() == "float";
      },
-     [this]() { return handle_float_fromhex(); },
+     [this] { return handle_float_fromhex(); },
      "float.fromhex()"},
 
-    {[this]() { return function_id_.get_function() == "object"; },
-     [this]() { return build_fresh_object(); },
+    {[this] { return function_id_.get_function() == "object"; },
+     [this] { return build_fresh_object(); },
      "object()"},
 
-    {[this]() { return builds_exception_from_non_str(); },
-     [this]() { return build_exception_from_message(); },
+    {[this] { return builds_exception_from_non_str(); },
+     [this] { return build_exception_from_message(); },
      "builtin exception from non-str arguments"},
 
     // Built-in type constructors (int, float, str, bool, etc.)
-    {[this]() {
+    {[this] {
        const std::string &func_name = function_id_.get_function();
        return type_utils::is_builtin_type(func_name) ||
               type_utils::is_consensus_type(func_name);
      },
-     [this]() { return build_constant_from_arg(); },
+     [this] { return build_constant_from_arg(); },
      "built-in type constructors"},
 
     // Regex module validation
-    {[this]() { return is_re_module_call(); },
-     [this]() {
+    {[this] { return is_re_module_call(); },
+     [this] {
        exprt validation_result = validate_re_module_args();
        if (!validation_result.is_nil())
          return validation_result;

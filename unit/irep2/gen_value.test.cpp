@@ -180,12 +180,12 @@ TEST_CASE(
 
   // gen_zero has no case for empty_type.
   type2tc empty = empty_type2tc();
-  require_aborts([&]() { (void)gen_zero(empty); });
+  require_aborts([&] { (void)gen_zero(empty); });
 
   // gen_one only handles scalars; an aggregate hits its abort path.
   std::vector<type2tc> memb{get_int_type(32)};
   std::vector<irep_idt> names{"a"};
   type2tc st = struct_type2tc(memb, names, names, "s");
-  require_aborts([&]() { (void)gen_one(st); });
+  require_aborts([&] { (void)gen_one(st); });
 }
 #endif

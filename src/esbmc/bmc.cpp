@@ -317,7 +317,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
     // which a scratch solver would take over and then close (#12668).
     runtime_encoded_equationt::scratch_solver_factoryt scratch;
     if (effective_solver_name(options) != "smtlib")
-      scratch = [opts = options, &n = ns]() mutable {
+      scratch = [opts = options, &n = ns] mutable {
         return std::unique_ptr<smt_convt>(
           create_solver(effective_solver_name(opts), n, opts));
       };
@@ -727,7 +727,7 @@ smt_resultt bmct::run_decision_procedure(
     if (keep_alive_interval <= 0)
       keep_alive_interval = 60; // Default interval to 60 seconds
 
-    std::thread([this]() { keep_alive_function(); }).detach();
+    std::thread([this] { keep_alive_function(); }).detach();
   }
 
   generate_smt_from_equation(smt_conv, eq);
@@ -4053,7 +4053,7 @@ smt_resultt bmct::multi_property_check(
     } ctx_frame(new_solver ? nullptr : solver_ptr);
 
     // Store solver name initially but not again
-    std::call_once(solver_stats.name_flag, [&]() {
+    std::call_once(solver_stats.name_flag, [&] {
       solver_stats.name = solver_ptr->solver_text();
     });
     // In coverage mode, only report instrumented coverage claims. Dead-code

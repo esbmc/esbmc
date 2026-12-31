@@ -143,6 +143,6 @@ TEST_CASE("type_to_string aborts on an out-of-range enum (R7)", "[core][irep2]")
   // A value past the last enumerator falls through the switch to the
   // assert(0 && "Unrecognized…") tail.
   require_aborts(
-    []() { (void)type_to_string(static_cast<constant_string_kindt>(99), 0); });
+    [] { (void)type_to_string(static_cast<constant_string_kindt>(99), 0); });
 }
 #endif

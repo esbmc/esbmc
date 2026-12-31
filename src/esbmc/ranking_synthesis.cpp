@@ -2452,7 +2452,7 @@ prefix_seedst collect_seeds(
         cells.insert(to_symbol2t(kv.second).thename);
     invalidate_pending_by(cells);
   };
-  auto invalidate_memory = [&]() {
+  auto invalidate_memory = [&] {
     invalidate_cells([](const expr2tc &) { return true; });
     std::set<irep_idt> reachable = rl.pointees;
     if (loop_skip)

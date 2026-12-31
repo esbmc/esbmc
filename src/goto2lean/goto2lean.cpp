@@ -758,7 +758,7 @@ std::string goto2leant::trans(
     return trans_loop(pc, end, scope, loop, on_end, ind);
 
   const instructiont &I = *cur->insts[pc];
-  auto next = [&]() { return trans(pc + 1, end, scope, loop, on_end, ind); };
+  auto next = [&] { return trans(pc + 1, end, scope, loop, on_end, ind); };
 
   switch (I.type)
   {

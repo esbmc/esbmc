@@ -1349,7 +1349,7 @@ private:
     for (regiont &r : regions)
     {
       auto pos = std::next(r.dispatch);
-      auto add = [&]() {
+      auto add = [&] {
         auto n = body.insert(pos);
         n->location = r.dispatch->location;
         n->function = r.dispatch->function;
@@ -2128,9 +2128,9 @@ private:
       n->function = fn;
       return n;
     };
-    auto not_thrown = [&]() { return equality2tc(thrown, gen_false_expr()); };
+    auto not_thrown = [&] { return equality2tc(thrown, gen_false_expr()); };
     // spec_guard returns nil for the empty spec throw() (nothing permitted).
-    auto permitted = [&]() {
+    auto permitted = [&] {
       expr2tc g = spec_guard(allowed);
       return is_nil_expr(g) ? gen_false_expr() : g;
     };
@@ -2269,7 +2269,7 @@ private:
     const irep_idt fn = thr->function;
 
     auto pos = std::next(thr);
-    auto add = [&]() {
+    auto add = [&] {
       auto n = body.insert(pos);
       n->location = loc;
       n->function = fn;
@@ -2393,7 +2393,7 @@ private:
     }
     const irept unwind = call->location.find("#exception_unwind");
     call->location.remove("#exception_unwind");
-    auto add = [&]() {
+    auto add = [&] {
       auto t = body.insert(after);
       t->location = call->location;
       t->function = call->function;

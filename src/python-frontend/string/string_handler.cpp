@@ -1397,7 +1397,7 @@ exprt string_handler::apply_format_specification(
   // The '0'-shorthand's implied alignment is type-dependent (CPython:
   // sign-aware '=' for numbers, '<' for strings — format('ab', '05') is
   // 'ab000').
-  auto resolve_zero_pad_align = [&]() {
+  auto resolve_zero_pad_align = [&] {
     if (zero_pad && align == '\0')
       align = numeric_expr ? '=' : '<';
   };
@@ -1441,7 +1441,7 @@ exprt string_handler::apply_format_specification(
     // the unpadded body would be a wrong value whenever the width exceeds
     // the runtime length. Model decimal padding and use a nondet string for
     // other specifications.
-    auto unfoldable_padding = [&]() {
+    auto unfoldable_padding = [&] {
       return format_runtime_padding(expr, format, rest, width, align, fill);
     };
     if (
@@ -3757,7 +3757,7 @@ exprt string_handler::handle_string_attribute_call(
     return nil_exprt();
 
   std::optional<exprt> cached_receiver_expr;
-  auto get_receiver_expr = [&]() -> exprt {
+  auto get_receiver_expr = [&] -> exprt {
     if (!cached_receiver_expr.has_value())
       cached_receiver_expr = to_value_expr(
         read_tagged_str_receiver(
@@ -4175,13 +4175,13 @@ exprt string_handler::handle_string_attribute_call(
   }
 
   std::optional<locationt> cached_location;
-  auto get_location = [&]() -> locationt {
+  auto get_location = [&] -> locationt {
     if (!cached_location.has_value())
       cached_location = converter_.get_location_from_decl(call_json);
     return *cached_location;
   };
 
-  auto has_keyword_unpacking = [&]() -> bool {
+  auto has_keyword_unpacking = [&] -> bool {
     for (const auto &kw : keywords)
     {
       if (kw.contains("arg") && kw["arg"].is_null())

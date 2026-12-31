@@ -763,7 +763,7 @@ bool goto_convert_functionst::convert_native_rec(
     // and the convert_assign_atomic dispatch. On the fallback path that same
     // function converted the statement anyway, so the instructions are
     // unchanged; delegating keeps the rest of the function native.
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(
         op, effective_location(assign.location, inherited));
@@ -952,7 +952,7 @@ bool goto_convert_functionst::convert_native_rec(
       abort();
     }
 
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(decl.location, inherited));
       convert(to_code(op), dest);
@@ -1057,7 +1057,7 @@ bool goto_convert_functionst::convert_native_rec(
     // destructor runs twice. Any temp it allocates is covered by
     // convert_function's snapshot/restore on a later fallback; restore the
     // value-operand locations first as the legacy body round-trip does.
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(ret.location, inherited));
       convert(to_code(op), dest);
@@ -1131,7 +1131,7 @@ bool goto_convert_functionst::convert_native_rec(
     unsigned tmp_before = tmp_symbol.counter;
     irep_idt ctx_before = context.mark();
     targetst targets_before = targets;
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
       targets = targets_before;
@@ -1858,7 +1858,7 @@ bool goto_convert_functionst::convert_native_rec(
   {
     const code_function_call2t &f = to_code_function_call2t(code2);
 
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);

@@ -1014,7 +1014,7 @@ typet python_converter::infer_attr_type_from_usage(
   {
     if (!module)
       continue;
-    const typet t = with_ast(module, [&]() {
+    const typet t = with_ast(module, [&] {
       populate_var_map((*module)["body"]);
       return scan((*module)["body"], is_instance);
     });
@@ -1041,7 +1041,7 @@ typet python_converter::infer_attr_type_from_usage(
   // Locate the class definition across all reachable modules. Accept only an
   // unambiguous single definition; if two modules define the same class name,
   // don't guess (return null → attribute falls back to any_type()).
-  auto resolve_class_def = [&]() -> nlohmann::json {
+  auto resolve_class_def = [&] -> nlohmann::json {
     nlohmann::json found;
     for (const auto *b : module_bodies)
     {
@@ -1216,7 +1216,7 @@ typet python_converter::infer_attr_type_from_usage(
           !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
           !fn.contains("body") || !fn["body"].is_array())
           continue;
-        const typet r = with_ast(module, [&]() {
+        const typet r = with_ast(module, [&] {
           populate_var_map(fn["body"]);
           return scan(fn["body"], is_instance);
         });

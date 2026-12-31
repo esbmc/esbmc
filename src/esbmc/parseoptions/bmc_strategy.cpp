@@ -789,7 +789,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // proof or refutation has been found.  In multi-property mode the loop may
   // have continued past an earlier violation, so we must return 1 even when
   // the closing step (FC/IS) itself succeeds.
-  auto conclude = [&]() -> int {
+  auto conclude = [&] -> int {
     // A coverage run measures reachability; it neither proved nor refuted
     // anything about the program, so it emits no verdict and always exits 0.
     // report_coverage has already printed the completeness line.
@@ -805,7 +805,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
 
   // Where a run ends at a violation: a single BMC run has printed its verdict,
   // while a --multi-property run has yet to print its table and verdict.
-  auto end_at_violation = [&]() -> int {
+  auto end_at_violation = [&] -> int {
     if (!options.get_bool_option("multi-property"))
       return 1;
     report_k_step_property_table(options, goto_functions, namespacet(context));

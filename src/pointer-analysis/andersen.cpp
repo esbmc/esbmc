@@ -1045,7 +1045,7 @@ bool andersent::resolve_indirect_calls(const goto_functionst &goto_functions)
     // By value: binding a call interns nodes, which can reallocate pts.
     const std::unordered_set<node_id> targets = points_to(call.function);
 
-    const auto widen_once = [&]() {
+    const auto widen_once = [&] {
       if (call.widened)
         return;
       widen_call(call.ret, call.arguments, call.location_number);

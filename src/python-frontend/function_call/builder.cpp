@@ -1060,7 +1060,7 @@ std::string function_call_builder::subscript_receiver_class(
 
   // A push converted later, e.g. further down a loop body, must not change
   // the class this call was dispatched on.
-  converter_.defer_check([&converter = converter_, list_id, cls, message]() {
+  converter_.defer_check([&converter = converter_, list_id, cls, message] {
     if (recorded_element_classes(converter, list_id) != std::set{cls})
       throw std::runtime_error(message);
   });
@@ -1204,7 +1204,7 @@ bool function_call_builder::program_defines_method(
 std::string function_call_builder::call_receiver_class(
   const nlohmann::json &inner_call) const
 {
-  const auto inferred = [&]() {
+  const auto inferred = [&] {
     return converter_.get_type_handler().get_operand_type(inner_call);
   };
   const std::string from_self = self_method_result_class(inner_call);
@@ -1672,7 +1672,7 @@ symbol_id function_call_builder::build_function_id() const
       // would read the struct's bytes as a C string and yield a wrong size.
       const bool var_symbol_is_dict = converter_.holds_dict(var_symbol);
 
-      auto is_list_slice_assignment = [&]() -> bool {
+      auto is_list_slice_assignment = [&] -> bool {
         nlohmann::json var_value = json_utils::get_var_value(
           var_name,
           converter_.get_current_func_name(),

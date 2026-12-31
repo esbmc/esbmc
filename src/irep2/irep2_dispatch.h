@@ -269,7 +269,7 @@ list_of_memberst generic_tostring(const K &a, unsigned int indent)
   unsigned int idx = 0;
   std::apply(
     [&](auto... mp) {
-      (..., ([&]() {
+      (..., ([&] {
          using FieldT = std::remove_cvref_t<decltype(a.*mp)>;
          if constexpr (
            std::is_same_v<FieldT, type2tc> && std::is_base_of_v<expr2t, K>)
@@ -373,9 +373,8 @@ list_of_memberst generic_tostring_type(const K &a, unsigned int indent)
   unsigned int idx = 0;
   std::apply(
     [&](auto... mp) {
-      (..., ([&]() {
-         do_type2string(a.*mp, idx++, K::field_names, vec, indent);
-       }()));
+      (...,
+       ([&] { do_type2string(a.*mp, idx++, K::field_names, vec, indent); }()));
     },
     K::fields);
   return vec;

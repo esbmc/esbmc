@@ -7843,7 +7843,7 @@ void python_converter::get_function_definition(
     // type instead would narrow a heterogeneous function to the wrong branch
     // and collapse the call-site cross-type `==` fold to constant False
     // (GitHub #5157).
-    auto top_level_return_type = [&]() -> std::optional<typet> {
+    auto top_level_return_type = [&] -> std::optional<typet> {
       for (const auto &instr : function_body.operands())
       {
         if (!instr.is_code() || to_code(instr).get_statement() != "return")

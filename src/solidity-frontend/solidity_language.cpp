@@ -64,7 +64,7 @@ std::string solidity_languaget::get_temp_file()
   static std::once_flag flag;
   static std::string p;
 
-  std::call_once(flag, [&]() {
+  std::call_once(flag, [&] {
     p = file_operations::create_tmp_dir("esbmc_solidity_temp-%%%%-%%%%-%%%%")
           .path();
     boost::filesystem::create_directories(p);

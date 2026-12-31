@@ -444,7 +444,7 @@ void add_coverage_to_json(
   const std::scoped_lock lock(report_mutex);
 
   // Read existing JSON and append new test
-  json all_tests = []() {
+  json all_tests = [] {
     // TODO: Allow diff filename for report
     std::ifstream input("report.json");
     if (input.is_open())

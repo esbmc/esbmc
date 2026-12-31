@@ -294,7 +294,7 @@ std::string py_percent_format(
   // When a `%(name)` mapping key was just parsed, `forced` points at its value
   // node and next_arg() returns it (without consuming a positional argument).
   const nlohmann::json *forced = nullptr;
-  auto next_arg = [&]() -> const nlohmann::json & {
+  auto next_arg = [&] -> const nlohmann::json & {
     if (forced != nullptr)
       return *forced;
     if (argi >= args.size())
@@ -758,7 +758,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
   nlohmann::json joined = ast_node("JoinedStr", left);
   joined["values"] = nlohmann::json::array();
   std::string literal;
-  auto flush = [&]() {
+  auto flush = [&] {
     if (literal.empty())
       return;
     nlohmann::json part = ast_node("Constant", left);

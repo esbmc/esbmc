@@ -230,7 +230,7 @@ TEST_CASE("guard algebra sweep (H-B4)", "[core][irep2][guard]")
   for (uint32_t seed = 1; seed <= 150; ++seed)
   {
     uint32_t r = seed;
-    auto nextbits = [&r]() {
+    auto nextbits = [&r] {
       r = (r * 1103515245u) + 12345u;
       return r >> 16;
     };

@@ -471,7 +471,7 @@ bool python_converter::import_one_module(
       imported_annotator.add_extra_subscript_inference_source(entry.second);
   imported_annotator.add_type_annotation();
 
-  exprt imported_code = with_ast(&nested_module_json, [&]() {
+  exprt imported_code = with_ast(&nested_module_json, [&] {
     // Pre-register this module's annotated globals before converting its body
     // so that its methods can reference module globals declared textually
     // after the class that uses them (Python LEGB forward reference). The main
@@ -643,7 +643,7 @@ void python_converter::convert_extra_translation_unit(
   if (!extra_imports_block.operands().empty())
     init_code.copy_to_operands(extra_imports_block);
 
-  exprt extra_block = with_ast(&extra_ast, [&]() {
+  exprt extra_block = with_ast(&extra_ast, [&] {
     preregister_global_variables(extra_ast["body"]);
     return get_block(extra_ast["body"]);
   });
@@ -869,7 +869,7 @@ void python_converter::build_models_block(
     model_namespaces_.push_back(current_python_file);
 
     exprt model_code =
-      with_ast(&model_json, [&]() { return get_block((*ast_json)["body"]); });
+      with_ast(&model_json, [&] { return get_block((*ast_json)["body"]); });
 
     convert_expression_to_code(model_code);
 

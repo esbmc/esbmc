@@ -643,7 +643,7 @@ expr2tc goto_symext::printf_output_length(
   std::vector<std::pair<expr2tc, printf_charst>> fields;
   std::string text;
   size_t text_len = 0;
-  const auto end_text = [&]() {
+  const auto end_text = [&] {
     if (!text.empty())
       fields.emplace_back(
         constant_int2tc(int_type2(), BigInt(text.size())), text_chars(text));
@@ -1665,7 +1665,7 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     if (scanf_allocates(conversions[i], operand))
     {
       cur_state->rename(operand);
-      allocations.emplace_back([this, operand, c = conversions[i], stored]() {
+      allocations.emplace_back([this, operand, c = conversions[i], stored] {
         symex_scanf_allocate(operand, c.bytes, c.field_width, stored);
       });
       continue;

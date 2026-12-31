@@ -38,7 +38,7 @@ inline type2tc untyped_str_type2()
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {
-  static const type2tc instance = []() {
+  static const type2tc instance = [] {
     const std::vector<irep_idt> names{"real", "imag"};
     return struct_type2tc(
       std::vector<type2tc>(2, double_type2()), names, names, "complex");
@@ -59,7 +59,7 @@ inline const struct_typet &get_complex_struct_type()
 // widens them, so the handlers over complex stay in double.
 inline const struct_typet &get_complex64_struct_type()
 {
-  static const struct_typet instance = []() {
+  static const struct_typet instance = [] {
     struct_typet t;
     t.tag("complex64");
     t.components().emplace_back("real", "real", float_type());
