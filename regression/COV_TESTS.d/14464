@@ -1,0 +1,2 @@
+regression/esbmc/heap_array_pointer_store
+regression/esbmc/heap_array_pointer_store_fail
