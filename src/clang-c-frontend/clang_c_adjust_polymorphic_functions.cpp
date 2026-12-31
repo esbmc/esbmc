@@ -147,7 +147,7 @@ static exprt overflow_builtin_signature(
      code_typet::argumentt(arguments.back().type())},
     bool_type()};
   t.make_ellipsis();
-  return symbol_exprt{identifier, std::move(t)};
+  return symbol_exprt{identifier, t};
 }
 
 /* T __builtin_addc<suffix>(T a, T b, T carry_in, T *carry_out): all four share
@@ -169,7 +169,7 @@ static exprt carry_builtin_signature(
      code_typet::argumentt(carry_arg.type())},
     value_type};
   t.make_ellipsis();
-  return symbol_exprt{identifier, std::move(t)};
+  return symbol_exprt{identifier, t};
 }
 
 /* The C11 <stdatomic.h> builtins are polymorphic in the atomic object's value
@@ -193,7 +193,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(int_type()),
        code_typet::argumentt(int_type())},
       bool_type());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_load"))
@@ -204,7 +204,7 @@ static exprt c11_atomic_signature(
       {code_typet::argumentt(ptr_arg.type()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_store"))
@@ -216,7 +216,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       empty_typet());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_init"))
@@ -228,7 +228,7 @@ static exprt c11_atomic_signature(
       {code_typet::argumentt(ptr_arg.type()),
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype())},
       empty_typet());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (
@@ -246,7 +246,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
 
@@ -269,7 +269,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(pointer_type.subtype())},
       pointer_type.subtype()};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (is_overflow_builtin(identifier))
@@ -297,7 +297,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(base_type)},
       sync_return_type};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__sync_lock_release"))
@@ -308,7 +308,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
 
     code_typet t{{code_typet::argumentt(ptr_arg.type())}, empty_typet()};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__atomic_load_n"))
@@ -448,7 +448,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (
@@ -468,7 +468,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
 

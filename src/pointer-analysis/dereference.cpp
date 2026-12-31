@@ -2016,7 +2016,7 @@ void dereferencet::construct_from_array(
     if (object_base_alignment(value) * 8 < own_bits)
       check_alignment(own_bits, offset, guard, value, whole_element);
     else if (!is_correctly_aligned && access_bits != 0)
-      check_alignment(access_bits, std::move(mod), guard, value, whole_element);
+      check_alignment(access_bits, mod, guard, value, whole_element);
   }
 
   if (!overflows_boundaries)

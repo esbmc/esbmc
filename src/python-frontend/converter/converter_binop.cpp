@@ -482,7 +482,7 @@ std::string py_percent_format(
       throw std::runtime_error(
         std::string("unsupported conversion '%") + c + "' in str % formatting");
 
-    out += pad_format_field(std::move(body), width, left, zero, numeric);
+    out += pad_format_field(body, width, left, zero, numeric);
   }
 
   if (argi != args.size())

@@ -36,7 +36,7 @@ namespace
 struct eregex : std::regex
 {
   explicit eregex(std::string pat)
-    : std::regex(std::move(pat), std::regex_constants::extended)
+    : std::regex(pat, std::regex_constants::extended)
   {
   }
 };
