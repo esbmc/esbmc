@@ -223,6 +223,24 @@ struct pointer_traits<T *>
   }
 };
 
+#  if __cplusplus >= 202002L
+template <class T>
+constexpr T *to_address(T *p) noexcept
+{
+  static_assert(!is_function_v<T>);
+  return p;
+}
+
+template <class Ptr>
+constexpr auto to_address(const Ptr &p) noexcept
+{
+  if constexpr (requires { pointer_traits<Ptr>::to_address(p); })
+    return pointer_traits<Ptr>::to_address(p);
+  else
+    return std::to_address(p.operator->());
+}
+#  endif
+
 inline void *align(size_t alignment, size_t size, void *&ptr, size_t &space)
 {
   const size_t padding =
