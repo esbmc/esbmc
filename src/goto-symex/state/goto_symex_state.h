@@ -504,6 +504,8 @@ public:
     expr2tc condition;
   };
   std::vector<assumed_conditiont> assumed_conditions;
+  /** Hash of every condition this thread assumed, for --state-hashing. */
+  std::size_t assumed_hash = 0;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */
