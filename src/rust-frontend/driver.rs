@@ -533,6 +533,15 @@ impl<'tcx> Types<'tcx> {
         if let ty::Pat(base, _) = t.kind() {
             return self.entry(tcx, *base);
         }
+        // The metadata of a `dyn` pointer is the tag its second word holds. A crate
+        // that could read it as an integer would see that it is no address. Its `Hash`
+        // and `Debug`, which show it to safe code, are not lowered.
+        if dyn_metadata(tcx, t) {
+            if reads_memory(tcx) {
+                return None;
+            }
+            return self.entry(tcx, tcx.types.usize);
+        }
         // Lifetimes do not change a representation; a field type keeps its
         // `'static` (`Box<dyn T + 'static>`) where a local's is erased.
         let erased = tcx.erase_and_anonymize_regions(t);
@@ -1753,6 +1762,11 @@ fn entries_move(tcx: TyCtxt<'_>) -> bool {
     static MOVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MOVE.get_or_init(|| crate_unsafe(tcx) || crate_raw_pointers(tcx))
 }
+// Whether the crate could read the bytes of an object through a raw pointer.
+fn reads_memory(tcx: TyCtxt<'_>) -> bool {
+    static READS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READS.get_or_init(|| crate_unsafe(tcx) && crate_raw_pointers(tcx))
+}
 // Whether `t` is `BuildHasherDefault`, whose hasher it returns.
 fn default_hasher<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     match t.kind() {
@@ -2251,6 +2265,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
                         || boxed_slice_item(tcx, def)
+                        || thin_box_item(tcx, def)
                         || box_drop_method(tcx, def)
                         || box_error_from(tcx, def)
                         || vec_macro_helper(tcx, def)
@@ -3511,6 +3526,14 @@ fn boxed_slice_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "std::boxed::convert::boxed_slice_as_array_unchecked"
             ))
 }
+// An item of alloc's `ThinBox`, or of the allocation with a header behind it.
+fn thin_box_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::boxed::thin::")
+}
 // `downcast` of a `Box<dyn Any>` or `Box<dyn Error>` and the unchecked form it
 // calls once the `TypeId`s agree: the box's pointer, retyped.
 fn box_downcast(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -3809,6 +3832,9 @@ fn coerced_pointer<'tcx>(
         }
         _ => None,
     }
+}
+fn dyn_metadata<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::DynMetadata))
 }
 // The size and alignment of the `t` whose `dyn` tail holds a `concrete`, by
 // the rule codegen applies to the size and alignment in the vtable. None for a
@@ -6422,6 +6448,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
+        if let (true, ty::Adt(_, args)) = (dyn_metadata(self.tcx, t), t.kind()) {
+            let object = self.tcx.erase_and_anonymize_regions(args.type_at(0));
+            let concrete = self.vtable_type(value, rustc_abi::Size::ZERO, object)?;
+            return Some(self.dyn_tag(object, concrete));
+        }
         // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
         // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
         // propagates through the cast back only if it is made by one.
@@ -7027,8 +7058,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = name;
         Some(object)
     }
-    // The type of the value behind a `&dyn Trait` constant, which its vtable names.
-    fn vtable_type(&self, value: ConstValue, object: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    // The type that the vtable pointer at `at` in the constant `value` names: that of
+    // the value behind a `&dyn Trait`, or of a `DynMetadata`.
+    fn vtable_type(
+        &self,
+        value: ConstValue,
+        at: rustc_abi::Size,
+        object: Ty<'tcx>,
+    ) -> Option<Ty<'tcx>> {
         let ConstValue::Indirect { alloc_id, offset } = value else {
             return None;
         };
@@ -7036,7 +7073,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return None;
         };
         let size = self.tcx.data_layout.pointer_size();
-        let range = interpret::alloc_range(offset + size, size);
+        let range = interpret::alloc_range(offset + at, size);
         let vtable = memory.inner().read_scalar(&self.tcx, range, true).ok()?;
         let interpret::Scalar::Ptr(vtable, _) = vtable else {
             return None;
@@ -7092,7 +7129,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => None,
         };
         let sized = if pointee.is_trait() {
-            self.vtable_type(value, pointee)?
+            self.vtable_type(value, self.tcx.data_layout.pointer_size(), pointee)?
         } else {
             pointee
         };
@@ -7131,6 +7168,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             (ConstValue::Scalar(pointer), _) => (target(pointer), sized),
             _ => return None,
         };
+        // `ThinBox::new_unsize` of a zero-sized value takes the address after this
+        // metadata. The global made here is aligned as the metadata, so a value of a
+        // larger alignment, which puts padding before it, is rejected. The code is
+        // also lowered, but not reached, for a value with a size.
+        if thin_box_item(self.tcx, self.body.source.def_id())
+            && place.is_some_and(|(_, offset)| offset != rustc_abi::Size::ZERO)
+            && self
+                .body
+                .args_iter()
+                .any(|value| zero_sized(self.tcx, self.body.local_decls[value].ty))
+        {
+            return None;
+        }
         let env = ty::TypingEnv::fully_monomorphized();
         let layout = self.tcx.layout_of(env.as_query_input(object)).ok()?;
         // A mutable static is one global, assigned at entry: a borrow or
@@ -8831,8 +8881,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
                     // `intrinsics::aggregate_raw_ptr`: a raw pointer to a slice, or
-                    // to an `RcInner<[T]>`, from its data pointer and length.
-                    AggregateKind::RawPtr(pointee, _) if alloc_slice(self.tcx, pointee) => {}
+                    // to an `RcInner<[T]>`, from its data pointer and length, or to a
+                    // `dyn` from its data pointer and tag.
+                    AggregateKind::RawPtr(pointee, _)
+                        if pointee.is_trait() || alloc_slice(self.tcx, pointee) => {}
                     // A thin raw pointer from a data pointer and `()`
                     // (`with_metadata_of`, `byte_add`).
                     AggregateKind::RawPtr(pointee, _)
@@ -12285,7 +12337,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.

@@ -296,12 +296,13 @@ FEATURES = {
     "alloc_slice_into_array": ("into_array",),
     "box_into_boxed_slice": ("into_boxed_slice",),
     "box_vec_non_null": ("into_non_null(", "from_non_null("),
+    "thin_box": ("ThinBox",),
 }
 
 
 def unstable(name, body):
     features = [f for f, uses in FEATURES.items() if any(use in body for use in uses)]
-    imports = [i for i in ("std::alloc::Global", "std::ptr::NonNull")
+    imports = [i for i in ("std::alloc::Global", "std::boxed::ThinBox", "std::ptr::NonNull")
                if i.rsplit("::", 1)[1] in body]
     head = f"#![feature({', '.join(features)})]\n" + "".join(f"use {i};\n" for i in imports)
     case(name, f"{head}fn main() {{\n{body}}}\n")
@@ -438,6 +439,75 @@ enum E { A(u32), B(u8, u16), C }
 """
     case(f"clone_{name}", f"{types}fn main() {{\n{setup}    assert!(*a == v && *b == v);\n{write}}}\n")
     case(f"clone_{name}_fail", f"{types}fn main() {{\n{setup}    assert!(*b != v);\n}}\n")
+
+# `ThinBox`. Its `meta`, `with_header` and `header`, and `WithHeader::new`, `try_new` and
+# `new_unsize_zst`, are private: `new`, `try_new`, `new_unsize`, `*b` and drop call them.
+for t in ("u8", "u32", "i64"):
+    any_x = f"    let x = esbmc::any_{t}();\n"
+    for name, value in {
+        "new": "ThinBox::new(x)",
+        "try_new": "ThinBox::try_new(x).unwrap()",
+        "from": "ThinBox::from(x)",
+    }.items():
+        pair(f"thin_{name}_{t}", f"{any_x}    let b = {value};\n", "*b == x", "*b != x")
+    pair(f"thin_deref_mut_{t}", f"""{any_x}    let mut b = ThinBox::new(x);
+    *b = x.wrapping_add(1);
+""", "*b == x.wrapping_add(1)", "*b == x")
+    pair(f"thin_slice_{t}", f"""{any_x}    let mut b = ThinBox::<[{t}]>::new_unsize([1, x, 3]);
+    b[2] = x;
+""", "b.len() == 3 && b[1] == x && b[2] == x", "b[2] == 3")
+    pair(f"thin_slice_empty_{t}", f"""    let b = ThinBox::<[{t}]>::new_unsize([0; 0]);
+""", "b.is_empty()", "b.len() == 1")
+    pair(f"thin_dyn_{t}", f"""{any_x}    let mut b: ThinBox<dyn std::any::Any> = ThinBox::new_unsize(x);
+    *b.downcast_mut::<{t}>().unwrap() ^= 1;
+""", f"b.downcast_ref::<{t}>() == Some(&(x ^ 1))", f"b.downcast_ref::<{t}>() == Some(&x)")
+    undefined(f"thin_drop_twice_{t}", f"""{any_x}    let a = ThinBox::new(x);
+    let _b = unsafe {{ std::ptr::read(&a) }};
+""")
+    undefined(f"thin_slice_freed_{t}", f"""{any_x}    let b = ThinBox::<[{t}]>::new_unsize([x; 2]);
+    let p = &raw const b[1];
+    drop(b);
+    assert!(unsafe {{ *p }} == x);
+""")
+pair("thin_dyn_zero_sized", """    let b: ThinBox<dyn std::any::Any> = ThinBox::new_unsize(());
+""", "b.is::<()>()", "b.is::<u8>()")
+pair("thin_drop", """    let drops = std::cell::Cell::new(0);
+    struct D<'a>(&'a std::cell::Cell<u8>);
+    impl Drop for D<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    drop(ThinBox::new(D(&drops)));
+    drop(ThinBox::<[D]>::new_unsize([D(&drops), D(&drops)]));
+""", "drops.get() == 3", "drops.get() == 2")
+
+# `downcast` of the five `dyn` types that are not `dyn Any`: to the type of the value, and
+# to another.
+ERROR = """
+#[derive(Debug)]
+struct Code(u8);
+impl std::fmt::Display for Code {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+impl std::error::Error for Code {}
+"""
+for name, object_type in {
+    "any_send": "std::any::Any + Send",
+    "any_send_sync": "std::any::Any + Send + Sync",
+    "error": "std::error::Error",
+    "error_send": "std::error::Error + Send",
+    "error_send_sync": "std::error::Error + Send + Sync",
+}.items():
+    types = ERROR if "error" in name else "\nstruct Code(u8);\n"
+    setup = f"""{types}fn main() {{
+    let x = esbmc::any_u8();
+    let b: Box<dyn {object_type}> = Box::new(Code(x));
+"""
+    case(f"downcast_{name}", f"{setup}    assert!(b.downcast::<Code>().unwrap().0 == x);\n}}\n")
+    case(f"downcast_{name}_fail", f"{setup}    assert!(b.downcast::<std::fmt::Error>().is_ok());\n}}\n")
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])
