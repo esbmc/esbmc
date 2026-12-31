@@ -481,26 +481,31 @@ public:
     return false;
   }
 
-  /// The name `T` of an annotation `Optional[T]`, `T | None` or `None | T`;
-  /// "" otherwise.
-  static std::string optional_inner_name(const nlohmann::json &ann)
+  /// The `T` of an annotation `Optional[T]`, `T | None` or `None | T`, and any
+  /// other annotation itself.
+  static const nlohmann::json &optional_inner(const nlohmann::json &ann)
   {
     if (!ann.is_object())
-      return "";
+      return ann;
     if (
       ann.value("_type", "") == "Subscript" && ann.contains("value") &&
       ann["value"].value("id", "") == "Optional" && ann.contains("slice"))
-      return ann["slice"].value("id", "");
+      return ann["slice"];
     if (
       ann.value("_type", "") != "BinOp" || !ann.contains("op") ||
       ann["op"].value("_type", "") != "BitOr" || !ann.contains("left") ||
       !ann.contains("right"))
-      return "";
+      return ann;
     if (json_utils::is_none_literal(ann["right"]))
-      return ann["left"].value("id", "");
-    if (json_utils::is_none_literal(ann["left"]))
-      return ann["right"].value("id", "");
-    return "";
+      return ann["left"];
+    return json_utils::is_none_literal(ann["left"]) ? ann["right"] : ann;
+  }
+
+  /// The name `T` of such an annotation; "" for any other.
+  static std::string optional_inner_name(const nlohmann::json &ann)
+  {
+    const nlohmann::json &inner = optional_inner(ann);
+    return &inner == &ann ? "" : inner.value("id", "");
   }
 
   /// A bool, an int or a float.

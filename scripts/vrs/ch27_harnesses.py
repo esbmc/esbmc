@@ -261,6 +261,52 @@ fn main() {
 }
 ''')
 
+SLICES = {
+    "from_box_slice": ("""
+    let b: Box<[u16]> = Box::new([x, 7]);
+    let r: Arc<[u16]> = Arc::from(b);""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "from_slice_clone": ("""
+    let s = [Box::new(x), Box::new(7)];
+    let r: Arc<[Box<u16>]> = Arc::from(&s[..]);
+    drop(s);""", "r.len() == 2 && *r[1] == 7", "*r[0] == x", "*r[0] != x"),
+    "from_array": ("""
+    let r: Arc<[u16]> = Arc::from([x, 7]);""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "from_str": ("""
+    let r: Arc<str> = Arc::from("ab");
+    let r: Arc<[u8]> = r.into();""", "r.len() == 2 && x == x", "r[1] == b'b'", "r[1] == b'a'"),
+    "collect": ("""
+    let r: Arc<[u16]> = [x, 7].into_iter().collect();""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "slice_make_mut": ("""
+    let mut r: Arc<[u16]> = Arc::from(&[1u16, 7][..]);
+    let q = r.clone();
+    Arc::make_mut(&mut r)[0] = x;""", "r.len() == 2 && q[0] == 1", "r[0] == x", "r[1] == x"),
+    "new_uninit_slice": ("""
+    let mut r = Arc::<[u16]>::new_uninit_slice(2);
+    let s = Arc::get_mut(&mut r).unwrap();
+    s[0].write(x);
+    s[1].write(7);
+    let r = unsafe { r.assume_init() };""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "new_zeroed_slice": ("""
+    let r = Arc::<[u16]>::new_zeroed_slice(3);
+    let r = unsafe { r.assume_init() };""", "r.len() == 3 && r[2] == 0", "r[0] == 0", "r[0] == x"),
+}
+for slice_name, (setup, always, holds, fails) in SLICES.items():
+    for suffix, last in (("", holds), ("_fail", fails)):
+        case(slice_name + suffix, f"""
+fn main() {{
+    let x = esbmc::any_u16();{setup}
+    assert!({always});
+    assert!({last});
+}}
+""")
+case("new_uninit_slice_partial_fail", """
+fn main() {
+    let mut r = Arc::<[u16]>::new_uninit_slice(2);
+    Arc::get_mut(&mut r).unwrap()[0].write(esbmc::any_u16());
+    let _r = unsafe { r.assume_init() };
+}
+""")
+
 
 def main():
     out = Path(sys.argv[1])
