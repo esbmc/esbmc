@@ -1348,7 +1348,12 @@ void python_adjust::adjust_type(type2tc &type)
       {
         const union_type2t &ut = to_union_type(type);
         type = union_type2tc(
-          members, ut.member_names, ut.member_pretty_names, ut.name, ut.packed);
+          members,
+          ut.member_names,
+          ut.member_pretty_names,
+          ut.name,
+          ut.packed,
+          ut.alignment);
       }
     }
 
