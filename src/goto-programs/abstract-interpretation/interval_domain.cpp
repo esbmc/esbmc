@@ -360,6 +360,21 @@ interval_domaint::get_top_interval_from_expr(const expr2tc &e) const
   return result;
 }
 
+interval_domaint::integer_intervalt interval_domaint::cast_integer_interval(
+  const integer_intervalt &from,
+  const typecast2t &cast) const
+{
+  if (is_bv_type(cast.from))
+    return wrap_to_type(wrap_to_type(from, cast.from->type), cast.type);
+
+  integer_intervalt truth_values;
+  truth_values.set_lower(0);
+  truth_values.set_upper(1);
+  return is_bool_type(cast.from) && from.is_subseteq(truth_values)
+           ? wrap_to_type(from, cast.type)
+           : integer_intervalt();
+}
+
 template <class T>
 T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   const
@@ -381,6 +396,8 @@ T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   }
   if (!T::is_representable(cast.from->type))
     return result;
+  if constexpr (std::is_same_v<T, integer_intervalt>)
+    return cast_integer_interval(get_interval<T>(cast.from), cast);
   return T::cast(get_interval<T>(cast.from), cast.type);
 }
 

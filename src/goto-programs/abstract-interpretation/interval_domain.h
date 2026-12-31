@@ -486,6 +486,12 @@ public:
   Interval
   get_interval_from_typecast(const typecast2t &cast, Interval result) const;
 
+  /// The values of \p cast, whose operand has the values \p from: exact for
+  /// integers and booleans, unless they wrap around to more than one range.
+  integer_intervalt cast_integer_interval(
+    const integer_intervalt &from,
+    const typecast2t &cast) const;
+
   template <class Interval>
   Interval get_top_interval_from_expr(const expr2tc &sym) const;
 
