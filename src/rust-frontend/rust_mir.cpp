@@ -1621,7 +1621,7 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
   if (
     (!dyn && tail_kind(info.pointee) != rust_typet::slice) ||
     value.operands.size != 2)
-    invalid("raw pointer aggregate of a non-slice");
+    invalid("raw pointer aggregate of an unsupported pointee");
   const auto [data, data_kind] = operand(value.operands.data[0]);
   const auto [len, len_kind] = operand(value.operands.data[1]);
   const type2tc &data_type = to_struct_type(types[type]).members[0];

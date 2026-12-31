@@ -292,7 +292,7 @@ fn main() {
 # The functions behind unstable features, with the allocator `Global`. A crate
 # names only the features it uses, as Kani's rustc no longer has some of them.
 FEATURES = {
-    "allocator_api": ("Global", "try_new", "_with_allocator", "ThinBox::try_new"),
+    "allocator_api": ("Global", "try_new", "_with_allocator"),
     "alloc_slice_into_array": ("into_array",),
     "box_into_boxed_slice": ("into_boxed_slice",),
     "box_vec_non_null": ("into_non_null(", "from_non_null("),

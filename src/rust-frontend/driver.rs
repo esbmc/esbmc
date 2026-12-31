@@ -534,7 +534,8 @@ impl<'tcx> Types<'tcx> {
             return self.entry(tcx, *base);
         }
         // The metadata of a `dyn` pointer is the tag its second word holds. A crate
-        // that could read it as an integer would see that it is no address.
+        // that could read it as an integer would see that it is no address. Its `Hash`
+        // and `Debug`, which show it to safe code, are not lowered.
         if dyn_metadata(tcx, t) {
             if reads_memory(tcx) {
                 return None;
@@ -7167,6 +7168,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             (ConstValue::Scalar(pointer), _) => (target(pointer), sized),
             _ => return None,
         };
+        // `ThinBox::new_unsize` of a zero-sized value takes the address after this
+        // metadata. The global made here is aligned as the metadata, so a value of a
+        // larger alignment, which puts padding before it, is rejected. The code is
+        // also lowered, but not reached, for a value with a size.
+        if thin_box_item(self.tcx, self.body.source.def_id())
+            && place.is_some_and(|(_, offset)| offset != rustc_abi::Size::ZERO)
+            && self
+                .body
+                .args_iter()
+                .any(|value| zero_sized(self.tcx, self.body.local_decls[value].ty))
+        {
+            return None;
+        }
         let env = ty::TypingEnv::fully_monomorphized();
         let layout = self.tcx.layout_of(env.as_query_input(object)).ok()?;
         // A mutable static is one global, assigned at entry: a borrow or
