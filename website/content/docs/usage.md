@@ -192,7 +192,7 @@ file.c, function main
 ** 0 of 30 properties failed, 30 passed
 
 VERIFICATION SUCCESSFUL
-Schedule reduction: peak_threads 3, schedules_explored 2144, pruned_by_mpor 1215, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 474226
+Schedule reduction: peak_threads 3, schedules_explored 2522, pruned_by_mpor 0, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 502700
 ```
 
 The loops have a constant bound of 10 and are fully unwound, but the result
