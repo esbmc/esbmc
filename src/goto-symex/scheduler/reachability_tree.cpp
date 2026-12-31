@@ -771,7 +771,7 @@ void reachability_treet::erase_current_frame()
 // put to sleep remain independent of the one it would take. The transition just
 // taken is only known once taken, so this runs after the step rather than at
 // create_next_state.
-void reachability_treet::wake_dependent_sleepers()
+void reachability_treet::update_sleep_set()
 {
   if (!sleep_sets)
     return;
@@ -782,6 +782,11 @@ void reachability_treet::wake_dependent_sleepers()
     it = es.check_mpor_dependency(es.active_thread, it->second)
            ? f.sleeping.erase(it)
            : std::next(it);
+
+  // A switch drops the parked paths, and no footprint covers their accesses, so
+  // the thread must not go to sleep as if this subtree were exhausted (#14417).
+  if (es.switch_would_drop_paths())
+    mark_search_truncated();
 }
 
 goto_symext::symex_resultt reachability_treet::get_next_formula()
@@ -808,7 +813,7 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
       update_hash_collision_set();
     }
 
-    wake_dependent_sleepers();
+    update_sleep_set();
 
     if (por)
     {

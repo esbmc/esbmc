@@ -1,0 +1,3 @@
+regression/esbmc-cpp14/cpp/dependent_member_initializers
+regression/esbmc-cpp14/cpp/dependent_member_initializers_new
+regression/esbmc-cpp14/cpp/dependent_member_initializers_fail
