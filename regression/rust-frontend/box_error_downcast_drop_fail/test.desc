@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 56 
+^  assertion failed: DROPPED\.load\(Relaxed\) == x$
+^VERIFICATION FAILED$
