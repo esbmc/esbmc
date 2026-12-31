@@ -1,3 +1,4 @@
+#include <cstring>
 #include <numeric>
 #include <cassert>
 #include <unordered_set>
@@ -1162,48 +1163,24 @@ void value_sett::get_value_set_rec(
       with.source_value, tmp_map0, suffix, original_type);
     make_union(dest, tmp_map0);
 
-    // Only consider the update value if we're actually accessing an element
-    // that could be the updated one
-    bool should_include_update = false;
+    // The update may itself be an aggregate that holds the pointer: what
+    // follows the updated component in the suffix selects inside it.
+    const std::string updated =
+      is_constant_string2t(with.update_field)
+        ? "." + to_constant_string2t(with.update_field).value.as_string()
+        : "[]";
 
-    if (is_array_type(with.source_value->type))
-    {
-      // For arrays: if suffix indicates array access, we might hit the updated
-      // element
-      if (suffix.empty() || suffix.find("[]") == 0)
-        should_include_update = true;
-    }
-    else if (
-      is_struct_type(with.source_value->type) ||
-      is_union_type(with.source_value->type))
-    {
-      // For structs: check if the suffix matches the updated field
-      if (is_constant_string2t(with.update_field))
-      {
-        const std::string &updated_field =
-          to_constant_string2t(with.update_field).value.as_string();
-        std::string expected_suffix = "." + updated_field;
-
-        // Include update if suffix matches the updated field or is empty
-        if (suffix.empty() || suffix.find(expected_suffix) == 0)
-          should_include_update = true;
-      }
-      else
-      {
-        // Unknown which field is being updated, be conservative
-        should_include_update = true;
-      }
-    }
-    else
-    {
-      // Unknown type, be conservative
-      should_include_update = true;
-    }
-
-    if (should_include_update)
+    // strchr also finds the terminator, so the component ends here.
+    if (
+      suffix.empty() || (suffix.compare(0, updated.size(), updated) == 0 &&
+                         std::strchr(".[", suffix[updated.size()])))
     {
       object_mapt tmp_map2;
-      get_value_set_rec_cached(with.update_value, tmp_map2, "", original_type);
+      get_value_set_rec_cached(
+        with.update_value,
+        tmp_map2,
+        suffix.substr(std::min(suffix.size(), updated.size())),
+        original_type);
       make_union(dest, tmp_map2);
     }
 
