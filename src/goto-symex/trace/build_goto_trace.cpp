@@ -265,7 +265,8 @@ static void collect_nondet_reads(
   if (source->expr_id != renamed->expr_id)
     return;
 
-  std::vector<expr2tc> source_ops, renamed_ops;
+  std::vector<expr2tc> source_ops;
+  std::vector<expr2tc> renamed_ops;
   source->foreach_operand(
     [&source_ops](const expr2tc &op) { source_ops.push_back(op); });
   renamed->foreach_operand(
@@ -603,7 +604,8 @@ po_positions(const symex_target_equationt &target, const clockst &clocks)
 {
   const auto next_event = next_events(target, clocks);
   po_positionst positions;
-  std::map<unsigned, BigInt> last, spawned_at;
+  std::map<unsigned, BigInt> last;
+  std::map<unsigned, BigInt> spawned_at;
   for (const stept &step : target.SSA_steps)
   {
     const unsigned thread = step.source.thread_nr;
@@ -649,7 +651,8 @@ void merge_threads(
     auto first = queues.begin();
     for (auto q = std::next(first); q != queues.end(); ++q)
     {
-      const size_t a = q->second.front(), b = first->second.front();
+      const size_t a = q->second.front();
+      const size_t b = first->second.front();
       if (
         positions[a] < positions[b] ||
         (!(positions[b] < positions[a]) && a < b))

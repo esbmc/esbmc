@@ -1096,7 +1096,8 @@ private:
     };
 
     using try_bodyt = std::pair<goto_programt::targett, goto_programt::targett>;
-    std::vector<try_bodyt> open, unclosed; // push and its first handler
+    std::vector<try_bodyt> open;
+    std::vector<try_bodyt> unclosed; // push and its first handler
     for (auto it = body.instructions.begin(); it != end; ++it)
     {
       // Reaching the innermost open try's handler means its pop was removed.
@@ -1241,7 +1242,8 @@ private:
     insert_elided_skip_gotos(body);
 
     std::vector<regiont> regions;
-    std::vector<sitet> throws, calls;
+    std::vector<sitet> throws;
+    std::vector<sitet> calls;
     collect(body, regions, throws, calls);
 
     // The function's exception specification is now metadata on the function

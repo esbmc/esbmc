@@ -731,7 +731,8 @@ void BigInt::add(onedig_t const *dig, unsigned len, bool pos)
   // expect the greater operand first.
   onedig_t const *d1;
   onedig_t const *d2;
-  unsigned l1, l2;
+  unsigned l1;
+  unsigned l2;
   bool gt =
     (length > len || (length == len && digit_cmp(digit, dig, len) >= 0));
   if (gt)

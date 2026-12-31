@@ -453,7 +453,8 @@ bool ts_pdrt::check_invariant(unsigned from_level)
   if (!fresh.build_bits())
     return false;
   fresh.assume_prefix();
-  std::vector<expr2tc> cur, next;
+  std::vector<expr2tc> cur;
+  std::vector<expr2tc> next;
   for (const cubet &c : cubes)
   {
     cur.push_back(not2tc(fresh.cube_expr(c, false)));
@@ -464,7 +465,8 @@ bool ts_pdrt::check_invariant(unsigned from_level)
     cur.push_back(l);
     next.push_back(to_next(l));
   }
-  expr2tc inv = conjunction(cur), inv_next = conjunction(next);
+  expr2tc inv = conjunction(cur);
+  expr2tc inv_next = conjunction(next);
 
   const bool initiation =
     fresh.solve({fresh.act_init, fresh.act_inv, not2tc(inv)}, "check") ==
@@ -659,7 +661,8 @@ ts_pdrt::resultt ts_pdrt::run(uint64_t max_frames, unsigned &cex_depth)
         symbol2tc(get_bool_type(), "ts$pdr$level$" + std::to_string(k + 1)));
       unsigned fixpoint = propagate();
 
-      std::string sizes, counts;
+      std::string sizes;
+      std::string counts;
       for (unsigned i = 1; i < frames.size(); i++)
         sizes += " " + std::to_string(frames[i].size());
       for (const auto &[kind, stat] : query_stats)

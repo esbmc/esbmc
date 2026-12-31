@@ -66,15 +66,18 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
   // Mirrors complex_member / build_plain_typecast.
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc x2, y2;
+  expr2tc x2;
+  expr2tc y2;
   migrate_expr(x, x2);
   migrate_expr(y, y2);
 
   auto mem = [&](const expr2tc &b, const irep_idt &n) {
     return complex_part(b, n);
   };
-  expr2tc xr = mem(x2, "real"), xi = mem(x2, "imag");
-  expr2tc yr = mem(y2, "real"), yi = mem(y2, "imag");
+  expr2tc xr = mem(x2, "real");
+  expr2tc xi = mem(x2, "imag");
+  expr2tc yr = mem(y2, "real");
+  expr2tc yi = mem(y2, "imag");
 
   expr2tc ac = ieee_mul2tc(dt2, xr, yr, rm);
   expr2tc bd = ieee_mul2tc(dt2, xi, yi, rm);
@@ -102,7 +105,8 @@ exprt complex_handler::complex_div(
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   const expr2tc zero = from_double(0.0, dt2);
-  expr2tc x2, y2;
+  expr2tc x2;
+  expr2tc y2;
   migrate_expr(x, x2);
   migrate_expr(y, y2);
   const expr2tc xr = complex_part(x2, "real");
@@ -218,7 +222,9 @@ exprt complex_handler::complex_exp(
   // byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc er, ci, si;
+  expr2tc er;
+  expr2tc ci;
+  expr2tc si;
   migrate_expr(exp_real, er);
   migrate_expr(cos_imag, ci);
   migrate_expr(sin_imag, si);
@@ -262,7 +268,8 @@ exprt complex_handler::promote_int_arith_to_double(
     // one.
     const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-    expr2tc l2, r2;
+    expr2tc l2;
+    expr2tc r2;
     migrate_expr(lhs, l2);
     migrate_expr(rhs, r2);
 
@@ -602,7 +609,8 @@ exprt complex_handler::handle_binary_op(
     // make_complex(ieee_*) path (goto byte-identical). Like complex_mul.
     const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-    expr2tc lhs2, rhs2;
+    expr2tc lhs2;
+    expr2tc rhs2;
     migrate_expr(lhs_complex, lhs2);
     migrate_expr(rhs_complex, rhs2);
     const expr2tc a = complex_part(lhs2, "real");

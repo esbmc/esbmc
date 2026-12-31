@@ -69,7 +69,8 @@ bool solidity_convertert::add_implicit_constructor(
   const std::string &contract_name)
 {
   log_debug("solidity", "\t@@@ Adding implicit constructor");
-  std::string name, id;
+  std::string name;
+  std::string id;
   name = contract_name;
 
   // do nothing if there is already an explicit or implicit ctor

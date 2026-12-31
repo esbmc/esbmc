@@ -322,7 +322,8 @@ exprt python_set::get_from_iterable(
     exprt one_op = gen_one(size_type());
     namespacet ns(converter_.symbol_table());
     c_implicit_typecast_arithmetic(size_op, one_op, ns);
-    expr2tc size2, one2;
+    expr2tc size2;
+    expr2tc one2;
     migrate_expr(size_op, size2);
     migrate_expr(one_op, one2);
     length_expr = migrate_expr_back(sub2tc(size2->type, size2, one2));

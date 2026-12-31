@@ -699,7 +699,8 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     }
 
     relt base;
-    expr2tc s1, s2;
+    expr2tc s1;
+    expr2tc s2;
     if (is_equality2t(g))
     {
       base = R_EQ;
@@ -1850,7 +1851,9 @@ static std::string contract_of(const std::string &mangled_id)
 // also verified safe, then we say this claim is unreachable
 void goto_coveraget::negating_asserts(const std::string &tgt_spec)
 {
-  std::string contract, fname, target_line;
+  std::string contract;
+  std::string fname;
+  std::string target_line;
   parse_negate_spec(tgt_spec, contract, fname, target_line);
 
   std::string old = target_function;

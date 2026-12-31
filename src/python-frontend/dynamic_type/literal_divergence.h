@@ -1229,7 +1229,9 @@ inline void collect_numeric_bindings(
 inline bool
 is_path_dependent_number(const std::vector<numeric_bindingt> &bindings)
 {
-  bool has_int = false, has_float = false, in_block = false;
+  bool has_int = false;
+  bool has_float = false;
+  bool in_block = false;
   for (const auto &binding : bindings)
   {
     has_int |= binding.kind == "int";

@@ -1028,7 +1028,8 @@ void goto_symext::symex_assign_typecast(
   // these may come from dereferencing on the lhs
   assert(lhs->type->type_id == rhs->type->type_id);
 
-  expr2tc rhs_typecasted, from;
+  expr2tc rhs_typecasted;
+  expr2tc from;
   if (is_typecast2t(lhs))
   {
     assert(!is_array_type(lhs));
@@ -1234,7 +1235,8 @@ expr2tc goto_symext::merge_member_stores(
     auto found = stores_of.find(type.member_names[i]);
     if (found != stores_of.end())
     {
-      std::vector<const member_store *> whole, inside;
+      std::vector<const member_store *> whole;
+      std::vector<const member_store *> inside;
       for (const member_store *store : found->second)
         (store->path.size() == depth + 1 ? whole : inside).push_back(store);
       if (!inside.empty())
@@ -1798,7 +1800,9 @@ void goto_symext::symex_assign_bitfield(
   const expr2tc &shft = to_lshr2t(shft_expr).side_2;
   const expr2tc &mask = to_bitand2t(lhs).side_2;
 
-  expr2tc neg_mask, rhs_shft, new_rhs;
+  expr2tc neg_mask;
+  expr2tc rhs_shft;
+  expr2tc new_rhs;
 
   neg_mask = typecast2tc(get_uint_type(val->type->get_width()), mask);
   neg_mask = shl2tc(neg_mask->type, neg_mask, shft);

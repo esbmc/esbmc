@@ -148,7 +148,8 @@ smt_astt tuple_node_smt_ast::eq(smt_solver_baset *ctx, smt_astt other) const
 #ifndef NDEBUG
   // A constant struct in a tuple array keeps its pointer fields' type, which
   // the array's own sort lowers to pointer_struct; both project alike.
-  type2tc t1 = sort->get_tuple_type(), t2 = other->sort->get_tuple_type();
+  type2tc t1 = sort->get_tuple_type();
+  type2tc t2 = other->sort->get_tuple_type();
   ctx->rewrite_ptrs_to_structs(t1);
   ctx->rewrite_ptrs_to_structs(t2);
   assert(t1 == t2);

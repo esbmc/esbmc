@@ -131,7 +131,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
     guard2tc base;
     base.add(sym("s0"));
     base.add(sym("s1"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(sym("b"));
     check_minus(g1, g2); // -> a
@@ -149,7 +150,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
 
   SECTION("overlapping suffix conjuncts")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     for (const char *n : {"p", "q", "r"})
       g1.add(sym(n));
     for (const char *n : {"q", "r", "t"})
@@ -159,7 +161,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
 
   SECTION("equal guards cancel")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     g1.add(sym("a"));
     g1.add(sym("b"));
     g2.add(sym("a"));
@@ -177,7 +180,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
     guard2tc base;
     base.add(sym("s0"));
     base.add(sym("s1"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(sym("b"));
     check_or(g1, g2); // (s0&s1) & (a|b)
@@ -195,7 +199,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
 
   SECTION("disjoint guards")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     g1.add(sym("a"));
     g1.add(sym("b"));
     g2.add(sym("c"));
@@ -206,7 +211,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
   {
     guard2tc base;
     base.add(sym("s0"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(not2tc(sym("a")));
     check_or(g1, g2); // (s0 & (a | !a)) == s0
@@ -233,8 +239,10 @@ TEST_CASE("guard algebra sweep (H-B4)", "[core][irep2][guard]")
     if (nextbits() & 1u)
       base.add(sym("s0")); // sometimes a shared cached prefix
 
-    guard2tc g1 = base, g2 = base;
-    unsigned m1 = nextbits() & 0xf, m2 = nextbits() & 0xf;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
+    unsigned m1 = nextbits() & 0xf;
+    unsigned m2 = nextbits() & 0xf;
     for (unsigned i = 0; i < 4; ++i)
       if (m1 & (1u << i))
         g1.add(sym(pool[i]));

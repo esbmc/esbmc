@@ -154,7 +154,8 @@ bool clang_cpp_convertert::annotate_virtual_overriding_methods(
 {
   const clang::CXXMethodDecl *ultimate_overridden_method =
     get_ultimate_overridden_method(&md);
-  std::string overridden_method_id, overridden_method_name;
+  std::string overridden_method_id;
+  std::string overridden_method_name;
   get_decl_name(
     *ultimate_overridden_method, overridden_method_name, overridden_method_id);
   std::string virtual_name = overridden_method_id;
@@ -210,7 +211,8 @@ std::string clang_cpp_convertert::rtti_type_name(const clang::CXXRecordDecl &rd)
   // would share a type_info; its record id tells them apart.
   if (rd.getParentFunctionOrMethod())
   {
-    std::string tag_name, tag_id;
+    std::string tag_name;
+    std::string tag_id;
     get_decl_name(rd, tag_name, tag_id);
     name += "@" + tag_id;
   }
@@ -398,7 +400,8 @@ void clang_cpp_convertert::add_thunk_method(
    * derived class' type
    */
 
-  std::string base_class_id, base_class_name;
+  std::string base_class_id;
+  std::string base_class_name;
   get_decl_name(*md.getParent(), base_class_name, base_class_id);
 
   // Create the thunk method symbol
@@ -447,7 +450,8 @@ void clang_cpp_convertert::add_thunk_method(
   // and keys `component` by the derived method itself. Recover the correct key
   // per overridden base here so each base's slot is actually overridden
   // (#6198).
-  std::string base_virtual_name, base_virtual_id;
+  std::string base_virtual_name;
+  std::string base_virtual_id;
   get_decl_name(
     *get_ultimate_overridden_method(&md), base_virtual_name, base_virtual_id);
 
@@ -793,7 +797,8 @@ void clang_cpp_convertert::add_vtable_variable_symbols(
     assert(vt_symb_type);
 
     // This is the class we are currently dealing with
-    std::string class_id, class_name;
+    std::string class_id;
+    std::string class_name;
     get_decl_name(cxxrd, class_name, class_id);
 
     symbolt vt_symb_var;
@@ -884,7 +889,8 @@ void clang_cpp_convertert::get_overriden_methods(
       get_overriden_methods(*md_overriden, map);
 
     // get the id for this overriden method
-    std::string method_id, method_name;
+    std::string method_id;
+    std::string method_name;
     get_decl_name(*md_overriden, method_name, method_id);
 
     // avoid adding the same overriden method, e.g. in case of diamond problem
@@ -923,7 +929,8 @@ void clang_cpp_convertert::pre_register_inherited_vtables(
         const auto *base = spec.getType()->getAsCXXRecordDecl();
         if (!base)
           continue;
-        std::string base_id, base_name;
+        std::string base_id;
+        std::string base_name;
         get_decl_name(*base, base_name, base_id);
         if (ns.lookup(vtable_type_prefix + base_id))
           vtable_classes_per_vptr_[base_id].insert(&cxxrd);
@@ -1061,7 +1068,8 @@ bool clang_cpp_convertert::build_dynamic_cast(
   std::string vptr_class_id;
   for (const clang::CXXRecordDecl *cur = S; cur != nullptr;)
   {
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(*cur, name, id);
     if (ns.lookup(vtable_type_prefix + id))
     {
@@ -1114,7 +1122,8 @@ bool clang_cpp_convertert::build_dynamic_cast(
       if (!to_void && !is_dynamic_cast_target(*D, *S, *T))
         continue;
 
-      std::string D_id, D_name;
+      std::string D_id;
+      std::string D_name;
       get_decl_name(*D, D_name, D_id);
       const std::string vt_var_id =
         vtable_type_prefix + vptr_class_id + "@" + D_id;
@@ -1134,7 +1143,8 @@ bool clang_cpp_convertert::build_dynamic_cast(
       exprt result = to_derived;
       if (!to_void)
       {
-        std::string T_id, T_name;
+        std::string T_id;
+        std::string T_name;
         get_decl_name(*T, T_name, T_id);
         result.set("#derived_to_base", T_id);
       }

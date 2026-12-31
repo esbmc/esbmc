@@ -132,7 +132,8 @@ std::optional<spin_loopt> analyse_loop(
   if (!entered_only_at_head(body, first, last - 1))
     return {};
 
-  std::set<irep_idt> declared, assigned;
+  std::set<irep_idt> declared;
+  std::set<irep_idt> assigned;
   for (targett it = loop.head; it != back; ++it)
   {
     if (it->is_decl())

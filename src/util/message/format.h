@@ -44,7 +44,8 @@ struct esbmc_unformatted_parse
 {
   constexpr auto parse(fmt::format_parse_context &ctx)
   {
-    auto it = ctx.begin(), end = ctx.end();
+    auto it = ctx.begin();
+    auto end = ctx.end();
     if (it != end && *it != '}')
       throw fmt::format_error("invalid format");
     return it;

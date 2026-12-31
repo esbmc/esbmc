@@ -1047,7 +1047,8 @@ void clang_c_adjust_irep2::adjust_binary_arith_operands(expr2tc &expr)
   if (is_complex_type(op0->type) || is_complex_type(op1->type))
     return;
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_implicit_typecast_arithmetic(op0, op1, ns);
 
   if (op0 != before0 || op1 != before1)
@@ -1081,7 +1082,8 @@ void clang_c_adjust_irep2::adjust_shift_operands(expr2tc &expr)
   if (is_nil_expr(op0) || is_nil_expr(op1))
     return;
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_typecastt c_typecast(ns);
   c_typecast.implicit_typecast_arithmetic(op0);
   c_typecast.implicit_typecast_arithmetic(op1);
@@ -1180,7 +1182,8 @@ void clang_c_adjust_irep2::adjust_compound_assignment(expr2tc &expr)
   }
 
   const type2tc target = a.lhs->type;
-  expr2tc lhs = a.lhs, rhs = a.rhs;
+  expr2tc lhs = a.lhs;
+  expr2tc rhs = a.rhs;
   c_implicit_typecast_arithmetic(lhs, rhs, ns);
 
   promote_to_computation_type(lhs, rhs);
@@ -1256,7 +1259,8 @@ void clang_c_adjust_irep2::adjust_relational(expr2tc &expr)
     return;
   }
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_implicit_typecast_arithmetic(op0, op1, ns);
 
   if (op0 != before0 || op1 != before1)
@@ -1279,7 +1283,9 @@ void clang_c_adjust_irep2::adjust_relational(expr2tc &expr)
 void clang_c_adjust_irep2::adjust_if_expr(expr2tc &expr)
 {
   const if2t &i = to_if2t(expr);
-  expr2tc cond = i.cond, tv = i.true_value, fv = i.false_value;
+  expr2tc cond = i.cond;
+  expr2tc tv = i.true_value;
+  expr2tc fv = i.false_value;
 
   if (!is_nil_expr(cond) && !is_bool_type(cond->type))
     c_implicit_typecast(cond, get_bool_type(), ns);
@@ -1802,7 +1808,8 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
   const expr2tc br = member2tc(et, op1, "real");
   const expr2tc bi = member2tc(et, op1, "imag");
 
-  expr2tc re, im;
+  expr2tc re;
+  expr2tc im;
   switch (expr->expr_id)
   {
   case expr2t::add_id:
@@ -1853,7 +1860,8 @@ void clang_c_adjust_irep2::adjust_complex_equality(expr2tc &expr)
   };
 
   auto part_equal = [&](const irep_idt &name) -> expr2tc {
-    expr2tc l = part(op0, name), r = part(op1, name);
+    expr2tc l = part(op0, name);
+    expr2tc r = part(op1, name);
     c_implicit_typecast_arithmetic(l, r, ns);
     return equality2tc(l, r);
   };

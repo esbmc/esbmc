@@ -235,7 +235,8 @@ void goto_checkt::float_overflow_check(
 
   // We could use get_sub_expr(idx) instead of this switch case,
   // but the documentation states that the order is not guaranteed
-  expr2tc side_1, side_2;
+  expr2tc side_1;
+  expr2tc side_2;
   switch (expr->expr_id)
   {
   case expr2t::ieee_add_id:
@@ -646,7 +647,8 @@ void goto_checkt::input_overflow_check(
   const std::string func_name =
     to_symbol2t(func_call.function).thename.as_string();
 
-  unsigned number_of_format_args, fmt_idx;
+  unsigned number_of_format_args;
+  unsigned fmt_idx;
 
   if (func_name == "c:@F@scanf")
   {
@@ -1565,7 +1567,8 @@ static incoming_jumpst incoming_jumps(const goto_programt &program)
 /// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
 static expr2tc nonzero_operand(const expr2tc &guard)
 {
-  expr2tc side_1, side_2;
+  expr2tc side_1;
+  expr2tc side_2;
   if (is_notequal2t(guard))
   {
     side_1 = to_notequal2t(guard).side_1;

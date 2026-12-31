@@ -84,7 +84,8 @@ void linearize_add_sub(
 {
   // Helper: would this whole node be a valid chain participant?
   auto can_descend_add_or_sub = [&](const expr2tc &n) -> bool {
-    expr2tc s1, s2;
+    expr2tc s1;
+    expr2tc s2;
     if (is_add2t(n))
       s1 = to_add2t(n).side_1, s2 = to_add2t(n).side_2;
     else if (is_sub2t(n))

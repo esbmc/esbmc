@@ -156,7 +156,8 @@ TEST_CASE(
       if (rng() % 4 == 0)
         b &= 0x800fffffffffffffULL;
     }
-    double a, b;
+    double a;
+    double b;
     std::memcpy(&a, &bits[0], sizeof a);
     std::memcpy(&b, &bits[1], sizeof b);
     if (!std::isnan(a) && !std::isnan(b))
@@ -168,11 +169,13 @@ TEST_CASE(
     for (const auto &[host_mode, mode] : modes)
     {
       std::fesetround(host_mode);
-      volatile double va = a, vb = b;
+      volatile double va = a;
+      volatile double vb = b;
       const double expected = va / vb;
       std::fesetround(FE_TONEAREST);
 
-      ieee_floatt x, y;
+      ieee_floatt x;
+      ieee_floatt y;
       x.from_double(a);
       y.from_double(b);
       x.rounding_mode = mode;
@@ -292,7 +295,8 @@ TEST_CASE(
   const auto single = ieee_float_spect::single_precision();
   CAPTURE(mode, x);
 
-  ieee_floatt value, operand;
+  ieee_floatt value;
+  ieee_floatt operand;
   value.from_double(x);
 
   SECTION("division by zero")

@@ -287,7 +287,8 @@ void clang_cpp_convertert::get_decl_name(
     {
       if (ctor->isInheritingConstructor())
       {
-        std::string parent_name, parent_id;
+        std::string parent_name;
+        std::string parent_id;
         get_decl_name(*ctor, parent_name, parent_id);
         std::string suffix = "::p" + std::to_string(pd.getFunctionScopeIndex());
         name = parent_name + suffix;
@@ -312,7 +313,8 @@ void clang_cpp_convertert::get_decl_name(
       const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&nd);
       md && md->getParent()->isLambda())
     {
-      std::string closure_name, closure_id;
+      std::string closure_name;
+      std::string closure_id;
       get_decl_name(*md->getParent(), closure_name, closure_id);
       id += "@" + closure_id;
     }
@@ -470,7 +472,8 @@ bool clang_cpp_convertert::get_method_declaration(
   const clang::CXXMethodDecl &md,
   const symbolt *&symbol)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_decl_name(md, name, id);
   symbol = context.find_symbol(id);
   if (symbol)
@@ -2159,7 +2162,8 @@ exprt clang_cpp_convertert::base_this(
   const irep_idt &this_id,
   const typet &this_ptr_type)
 {
-  std::string base_name, base_id;
+  std::string base_name;
+  std::string base_id;
   get_decl_name(base, base_name, base_id);
   const irep_idt comp = base_subobject_name(base_id);
   const typet derived_struct = ns.follow(this_ptr_type.subtype());
@@ -2308,7 +2312,8 @@ bool clang_cpp_convertert::member_destructor(
   if (get_type(qt, field_type))
     return true;
 
-  std::string field_name, field_id;
+  std::string field_name;
+  std::string field_id;
   get_decl_name(field, field_name, field_id);
 
   // C++ [class.dtor]/9: array elements are destroyed in reverse index
@@ -2889,7 +2894,8 @@ bool clang_cpp_convertert::get_base_initializer(
   exprt &initializer)
 {
   const clang::CXXRecordDecl *base = init.getBaseClass()->getAsCXXRecordDecl();
-  std::string base_name, base_id;
+  std::string base_name;
+  std::string base_id;
   if (base)
     get_decl_name(*base, base_name, base_id);
 
@@ -3408,7 +3414,8 @@ bool clang_cpp_convertert::get_function_this_pointer_param(
   locationt location_begin;
   get_location_from_decl(cxxmd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(cxxmd, name, id);
 
   name = "this";
@@ -3456,7 +3463,8 @@ bool clang_cpp_convertert::get_cxx_constructor_is_complete_param(
   locationt location_begin;
   get_location_from_decl(cxxcd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(cxxcd, name, id);
 
   name = "__is_complete";
@@ -3691,7 +3699,8 @@ bool clang_cpp_convertert::get_decl_ref(
         return false;
       }
   }
-  std::string name, id;
+  std::string name;
+  std::string id;
   typet type;
   /**
    * References are modeled as pointers in ESBMC.
@@ -3771,7 +3780,8 @@ bool clang_cpp_convertert::get_ctor_dtor_ref(
   const clang::CXXMethodDecl &md,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_decl_name(md, name, id);
 
   code_typet type;
@@ -3865,7 +3875,8 @@ bool clang_cpp_convertert::annotate_class_method(
   // The multi-TU vptr-init fallback below needs the class id; derive it via
   // get_decl_name so it matches the record's symbol id exactly (Clang 22+
   // prepends the kind name; older versions don't).
-  std::string parent_class_name, parent_class_id;
+  std::string parent_class_name;
+  std::string parent_class_id;
   get_decl_name(*cxxmdd.getParent(), parent_class_name, parent_class_id);
 
   // annotate ctor and dtor
@@ -3921,7 +3932,8 @@ bool clang_cpp_convertert::annotate_class_method(
   }
 
   // annotate name
-  std::string method_id, method_name;
+  std::string method_id;
+  std::string method_name;
   get_decl_name(cxxmdd, method_name, method_id);
   new_expr.name(method_id);
 
@@ -4083,7 +4095,8 @@ bool clang_cpp_convertert::need_new_object(
 
 symbolt *clang_cpp_convertert::get_fd_symbol(const clang::FunctionDecl &fd)
 {
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(fd, name, id);
   // if not found, nullptr is returned
   return (context.find_symbol(id));
@@ -4112,7 +4125,8 @@ bool clang_cpp_convertert::get_base_map(
         return true;
 
     // get base class id
-    std::string class_id, class_name;
+    std::string class_id;
+    std::string class_name;
     get_decl_name(base_cxxrd, class_name, class_id);
 
     // avoid adding the same base, e.g. in case of diamond problem; keep
@@ -4207,7 +4221,8 @@ void clang_cpp_convertert::get_base_components_methods(
     if (!base_rd)
       continue;
 
-    std::string base_name, base_id;
+    std::string base_name;
+    std::string base_id;
     get_decl_name(*base_rd, base_name, base_id);
     const symbolt *s = context.find_symbol(base_id);
     if (!s)
@@ -4241,7 +4256,8 @@ void clang_cpp_convertert::add_vbase_components(
     if (!vbase_rd)
       continue;
 
-    std::string vbase_name, vbase_id;
+    std::string vbase_name;
+    std::string vbase_id;
     get_decl_name(*vbase_rd, vbase_name, vbase_id);
     const symbolt *s = context.find_symbol(vbase_id);
     if (!s)

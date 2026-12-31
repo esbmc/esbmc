@@ -1708,7 +1708,8 @@ goto_programt code_contractst::generate_checking_wrapper(
   // separation on a branch the contract says nothing about, and the replace
   // side -- which gates its obligation on the same test -- asks the caller for
   // nothing. That is the composition hole this pass exists to close, reopened.
-  std::set<irep_idt> is_fresh_allocated_params, is_fresh_separated_params;
+  std::set<irep_idt> is_fresh_allocated_params;
+  std::set<irep_idt> is_fresh_separated_params;
   for (const auto &info : is_fresh_calls)
   {
     expr2tc stripped = strip_typecasts(info.ptr_arg);
@@ -4073,7 +4074,8 @@ std::vector<arr_elem_groupt> group_arr_elem_targets(
     const add2t &add = to_add2t(t);
 
     // Identify which side is the array pointer and which is the index
-    expr2tc arr_ptr, idx_expr;
+    expr2tc arr_ptr;
+    expr2tc idx_expr;
     if (is_pointer_type(add.side_1) && is_symbol2t(add.side_1))
     {
       arr_ptr = add.side_1;
@@ -5079,7 +5081,8 @@ expr2tc code_contractst::normalize_fp_add_in_ensures(const expr2tc &expr) const
   {
     expr2tc new_expr = expr->clone();
     bool changed = false;
-    expr2tc *s1 = nullptr, *s2 = nullptr;
+    expr2tc *s1 = nullptr;
+    expr2tc *s2 = nullptr;
     if (get_comparison_sides(new_expr, s1, s2))
     {
       expr2tc norm1 = normalize_fp_add_in_ensures(*s1);

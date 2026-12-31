@@ -215,7 +215,10 @@ public:
 
   const std::string solver_text() override
   {
-    unsigned int major, minor, build, revision;
+    unsigned int major;
+    unsigned int minor;
+    unsigned int build;
+    unsigned int revision;
     Z3_get_version(&major, &minor, &build, &revision);
     std::stringstream ss;
     ss << "Z3 v" << major << "." << minor << "." << build;

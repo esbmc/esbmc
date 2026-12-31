@@ -1607,7 +1607,8 @@ reachable_at_head(const loopst &loop, const expr2tc &pointer)
   if (declared(pointer))
     return {};
 
-  std::vector<expr2tc> targets, variables{pointer};
+  std::vector<expr2tc> targets;
+  std::vector<expr2tc> variables{pointer};
   auto insert = [](std::vector<expr2tc> &into, const expr2tc &value) {
     if (std::find(into.begin(), into.end(), value) == into.end())
       into.push_back(value);
@@ -1841,7 +1842,9 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // b`. The conjunct guards are themselves pure: any embedded call has already
   // been hoisted into the side_effects block (see file header).
   std::function<void(const expr2tc &)> partition;
-  std::vector<expr2tc> pure, impure, indexed;
+  std::vector<expr2tc> pure;
+  std::vector<expr2tc> impure;
+  std::vector<expr2tc> indexed;
   partition = [&](const expr2tc &e) {
     if (is_and2t(e))
     {

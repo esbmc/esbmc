@@ -2817,7 +2817,8 @@ class_attrs_read_in_init(const nlohmann::json &class_node)
         attrs.emplace_back(attr, type);
         break;
       }
-      std::set<std::string> top, nested;
+      std::set<std::string> top;
+      std::set<std::string> nested;
       collect_self_stores(init_stmt, true, top, nested);
       if (top.contains(attr))
         break;
@@ -2868,7 +2869,9 @@ void python_converter::add_presence_flags(
   const nlohmann::json &class_node,
   struct_typet &clazz)
 {
-  std::set<std::string> top, nested, elsewhere;
+  std::set<std::string> top;
+  std::set<std::string> nested;
+  std::set<std::string> elsewhere;
   for (const auto &method : class_node["body"])
   {
     if (method.value("_type", "") != "FunctionDef")
@@ -4685,7 +4688,8 @@ static bool is_literal_range_counter(
     json_utils::count_name_bindings(body, start) != 2 ||
     start_values.size() != 2)
     return false;
-  bool initial = false, advance = false;
+  bool initial = false;
+  bool advance = false;
   for (const nlohmann::json *bound : start_values)
   {
     const nlohmann::json &args = bound->value("args", nlohmann::json());

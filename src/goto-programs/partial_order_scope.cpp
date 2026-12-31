@@ -268,7 +268,8 @@ void each_pointer_assignment(
   for (const auto &[name, fn] : goto_functions.function_map)
     for (const auto &instruction : fn.body.instructions)
     {
-      expr2tc target, value;
+      expr2tc target;
+      expr2tc value;
       if (instruction.is_assign())
       {
         const code_assign2t &assign = to_code_assign2t(instruction.code);
@@ -938,7 +939,8 @@ std::set<irep_idt> partial_order_constant_globals(
   const goto_functionst &goto_functions,
   const namespacet &ns)
 {
-  std::set<irep_idt> read, changed;
+  std::set<irep_idt> read;
+  std::set<irep_idt> changed;
   std::function<void(const expr2tc &, bool)> walk =
     [&](const expr2tc &e, bool address_taken) {
       if (is_nil_expr(e))

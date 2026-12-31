@@ -797,7 +797,8 @@ static void recover_complex_infinities(
     return and_exprt(pred("isfinite", x), pred("isfinite", y));
   };
   // Applied in reverse of _Cdivd's if / else if order, so the first case wins.
-  const exprt c1 = box(c), d1 = box(d);
+  const exprt c1 = box(c);
+  const exprt d1 = box(d);
   recover(
     and_exprt(w_inf, finite(a, b)),
     make_op(
@@ -806,7 +807,8 @@ static void recover_complex_infinities(
       "*",
       constant(0),
       make_op("-", make_op("*", b, c1), make_op("*", a, d1))));
-  const exprt a1 = box(a), b1 = box(b);
+  const exprt a1 = box(a);
+  const exprt b1 = box(b);
   recover(
     and_exprt(z_inf, finite(c, d)),
     make_op("*", inf, make_op("+", make_op("*", a1, c), make_op("*", b1, d))),

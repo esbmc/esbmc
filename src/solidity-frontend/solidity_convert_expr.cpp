@@ -324,7 +324,8 @@ bool solidity_convertert::get_expr(
       std::string current_cName;
       get_current_contract_name(expr, current_cName);
 
-      std::string arr_name, arr_id;
+      std::string arr_name;
+      std::string arr_id;
       get_mapping_inf_arr_name(current_cName, path_name, arr_name, arr_id);
 
       if (context.find_symbol(arr_id) == nullptr)
@@ -1910,7 +1911,8 @@ bool solidity_convertert::get_contract_member_call_expr(
         }
 
         typet key_t;
-        SolidityGrammar::SolType key_sol_type, val_sol_type;
+        SolidityGrammar::SolType key_sol_type;
+        SolidityGrammar::SolType val_sol_type;
         if (
           get_mapping_key_value_type(
             *type_name, key_t, value_t, key_sol_type, val_sol_type))
@@ -2087,7 +2089,8 @@ exprt solidity_convertert::copy_back_storage_args(
     return call;
 
   const std::string lib_cname = find_contract_name_for_id(func_id);
-  code_blockt alias_checks, tail;
+  code_blockt alias_checks;
+  code_blockt tail;
   exprt::operandst targets;
   const auto &params = func_ref["parameters"]["parameters"];
   const size_t count = std::min(params.size(), call.arguments().size());
@@ -2144,7 +2147,8 @@ exprt solidity_convertert::copy_back_storage_args(
   else
   {
     symbolt sym;
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_aux_var(name, id);
     get_default_symbol(
       sym,
@@ -2305,8 +2309,10 @@ bool solidity_convertert::get_index_access_expr(
       }
 
       // get key/value type
-      typet key_t, value_t;
-      SolidityGrammar::SolType key_sol_type, val_sol_type;
+      typet key_t;
+      typet value_t;
+      SolidityGrammar::SolType key_sol_type;
+      SolidityGrammar::SolType val_sol_type;
       if (
         get_mapping_key_value_type(
           type_name, key_t, value_t, key_sol_type, val_sol_type))
@@ -2369,7 +2375,8 @@ bool solidity_convertert::get_index_access_expr(
     typet result_type = byte_static_t;
     set_sol_bytesn_size(result_type, 1);
 
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     get_aux_var(aux_name, aux_id);
     std::string mod_name = get_modulename_from_path(absolute_path);
     symbolt aux_sym;
@@ -2383,7 +2390,8 @@ bool solidity_convertert::get_index_access_expr(
 
     if (!arg_val.is_symbol())
     {
-      std::string temp_name, temp_id;
+      std::string temp_name;
+      std::string temp_id;
       get_aux_var(temp_name, temp_id);
       symbolt temp_sym;
       get_default_symbol(
@@ -2794,7 +2802,8 @@ bool solidity_convertert::get_binary_operator_expr(
   // For "Assignment" expression, it's called "leftHandSide" or "rightHandSide".
   // For "BinaryOperation" expression, it's called "leftExpression" or
   // "rightExpression"
-  exprt lhs, rhs;
+  exprt lhs;
+  exprt rhs;
   nlohmann::json rhs_json;
   locationt l;
   get_location_from_node(expr, l);
@@ -2846,7 +2855,8 @@ bool solidity_convertert::get_binary_operator_expr(
         return true;
       if (is_bytes_type(base_t))
       {
-        exprt base, value;
+        exprt base;
+        exprt value;
         if (
           get_expr(base_json, base) ||
           get_expr(expr["rightHandSide"], call["typeDescriptions"], value))
@@ -2900,7 +2910,8 @@ bool solidity_convertert::get_binary_operator_expr(
     if (is_and || expr["operator"] == "||")
     {
       // what the right operand queues only runs when it is evaluated
-      code_blockt front, back;
+      code_blockt front;
+      code_blockt back;
       if (
         get_isolated_expr(
           expr["rightExpression"], literalType_r, rhs, front, back))
@@ -3016,7 +3027,8 @@ bool solidity_convertert::get_binary_operator_expr(
     case SolidityGrammar::ExpressionT::BO_NE:
     {
       side_effect_expr_function_callt call_expr;
-      std::string fname, fid;
+      std::string fname;
+      std::string fid;
       if (is_static)
       {
         // the model compares lengths: widen the shorter operand first
@@ -3137,7 +3149,8 @@ bool solidity_convertert::get_binary_operator_expr(
         return true;
       }
 
-      std::string fname, fid;
+      std::string fname;
+      std::string fid;
       if (opcode == SolidityGrammar::ExpressionT::BO_And)
       {
         fname = "bytes_static_and";
@@ -3926,8 +3939,10 @@ bool solidity_convertert::get_conditional_operator_expr(
   if (get_expr(expr["condition"], cond))
     return true;
 
-  exprt then, else_expr;
-  std::array<code_blockt, 2> front, back;
+  exprt then;
+  exprt else_expr;
+  std::array<code_blockt, 2> front;
+  std::array<code_blockt, 2> back;
   if (
     get_isolated_expr(
       expr["trueExpression"],

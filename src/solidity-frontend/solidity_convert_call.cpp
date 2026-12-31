@@ -425,7 +425,8 @@ bool solidity_convertert::assign_nondet_contract_name(
     uint_type());
 
   // convert this string array (e.g. {"base", "derive"}) to a symbol
-  std::string aux_name, aux_id;
+  std::string aux_name;
+  std::string aux_id;
   aux_name = "$" + _cname + "_bind_cname_list";
   aux_id = "sol:@C@" + _cname + "@" + aux_name;
 
@@ -840,7 +841,8 @@ bool solidity_convertert::get_high_level_member_access(
   exprt tmp;
   if (!is_return_void)
   {
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     aux_name =
       "$return_" + base.name().as_string() + "_" + member.name().as_string();
     aux_id = "sol:@" + aux_name + std::to_string(aux_counter++);

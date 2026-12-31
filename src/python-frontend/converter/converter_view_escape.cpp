@@ -1287,7 +1287,8 @@ std::optional<std::pair<std::string, std::size_t>>
 python_converter::numpy_view_method_callee(const nlohmann::json &call) const
 {
   const nlohmann::json &func = call["func"];
-  std::string cls, method = "__init__";
+  std::string cls;
+  std::string method = "__init__";
   if (is_name(func))
     cls = func["id"].get<std::string>();
   else if (func.value("_type", "") == "Attribute")

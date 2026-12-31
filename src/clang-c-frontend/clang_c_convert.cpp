@@ -149,7 +149,8 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
       return true;
     size_flexible_array_member(fd, t);
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(fd, name, id);
 
     struct_union_typet::componentt comp(id, name, t);
@@ -183,7 +184,8 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     if (get_type(fd.getType(), t))
       return true;
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(*fd.getAnonField(), name, id);
 
     struct_union_typet::componentt comp(id, name, t);
@@ -323,7 +325,8 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
     return true;
   }
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(rd, name, id);
 
   locationt location_begin;
@@ -748,7 +751,8 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   }
 
   // Get id and name
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(vd, name, id);
 
   if (no_slice)
@@ -980,7 +984,8 @@ bool clang_c_convertert::get_function(
   locationt location_begin;
   get_location_from_decl(fd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(fd, name, id);
 
   symbolt symbol;
@@ -1175,7 +1180,8 @@ bool clang_c_convertert::get_function_param(
     param_type = pointer_typet(param_type);
   }
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(pd, name, id);
 
   param = code_typet::argumentt();
@@ -1489,7 +1495,8 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     const clang::RecordDecl &rd = defining_decl(
       *(static_cast<const clang::RecordType &>(the_type)).getDecl());
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(rd, name, id);
     symbolt *s = context.find_symbol(id);
     if (!s)
@@ -2574,7 +2581,8 @@ bool clang_c_convertert::get_scoped_body(
   if (llvm::isa<clang::CompoundStmt>(&body))
     return get_expr(body, new_expr);
 
-  code_blockt block, *old_block = current_block;
+  code_blockt block;
+  code_blockt *old_block = current_block;
   current_block = &block;
   const bool failed = get_expr(body, new_expr);
   current_block = old_block;
@@ -3467,7 +3475,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         {
           // Name the field as its component is named: an anonymous member
           // has no source name.
-          std::string name, id;
+          std::string name;
+          std::string id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
           gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
@@ -3647,7 +3656,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         inits.operands().at(0) = init;
         if (auto *fd = init_stmt.getInitializedFieldInUnion())
         {
-          std::string name, id;
+          std::string name;
+          std::string id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
           gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
@@ -3751,7 +3761,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CompoundStmt &compound_stmt =
       static_cast<const clang::CompoundStmt &>(stmt);
 
-    code_blockt block, *old_block = current_block;
+    code_blockt block;
+    code_blockt *old_block = current_block;
     current_block = &block;
     for (auto const &stmt : compound_stmt.body())
     {
@@ -3781,7 +3792,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CaseStmt &case_stmt =
       static_cast<const clang::CaseStmt &>(stmt);
 
-    exprt value, range_hi = nil_exprt();
+    exprt value;
+    exprt range_hi = nil_exprt();
     if (
       get_expr(*case_stmt.getLHS(), value) ||
       (case_stmt.caseStmtIsGNURange() &&
@@ -4549,7 +4561,8 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
   if (const auto *nd = llvm::dyn_cast<clang::ValueDecl>(&d))
   {
     // Everything else should be a value decl
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_decl_name(*nd, name, id);
     rewrite_builtin_ref(d, name, id);
 
@@ -4767,7 +4780,8 @@ void clang_c_convertert::convert_derived_to_base(
       routed = false;
       break;
     }
-    std::string base_name, base_id;
+    std::string base_name;
+    std::string base_id;
     get_decl_name(*base_decl, base_name, base_id);
     const symbolt *base_sym = context.find_symbol(base_id);
     if (!base_sym)
@@ -5901,7 +5915,8 @@ bool clang_c_convertert::get_member_expr(
       return true;
   }
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(*memb.getMemberDecl(), name, id);
 
   if (!is_member_decl_static(memb))
@@ -6208,7 +6223,8 @@ void clang_c_convertert::get_decl_name(
 
       if (const auto *qualifier = specialised_context(rd))
       {
-        std::string parent_name, parent_id;
+        std::string parent_name;
+        std::string parent_id;
         get_decl_name(*qualifier, parent_name, parent_id);
         name += "_" + parent_id;
       }
@@ -6266,7 +6282,8 @@ void clang_c_convertert::get_decl_name(
     {
       const clang::RecordDecl *def = rd.getDefinition();
       const clang::TagDecl &at = def ? *def : *rd.getCanonicalDecl();
-      std::string fn_name, fn_id;
+      std::string fn_name;
+      std::string fn_id;
       get_decl_name(*fn, fn_name, fn_id);
       locationt location_begin;
       get_location_from_decl(at, location_begin);
@@ -6286,7 +6303,8 @@ void clang_c_convertert::get_decl_name(
         collect_local_decls(cs->getTemplateArgs().asArray(), locals);
     for (const clang::NamedDecl *local : locals)
     {
-      std::string local_name, local_id;
+      std::string local_name;
+      std::string local_id;
       get_decl_name(*local, local_name, local_id);
       name += "_of_" + identifier_suffix(local_id);
     }
@@ -6306,7 +6324,8 @@ void clang_c_convertert::get_decl_name(
       // The type prints alike in every instantiation of a function template.
       if (const auto *context = specialised_context(vd))
       {
-        std::string context_name, context_id;
+        std::string context_name;
+        std::string context_id;
         get_decl_name(*context, context_name, context_id);
         id += "_" + context_id;
       }

@@ -143,7 +143,8 @@ std::string goto2lean_programt::expr(const expr2tc &e)
     const char *op = is_shl2t(e)    ? ".bin .shl"
                      : is_lshr2t(e) ? ".bin .lshr"
                                     : ".bin .ashr";
-    const expr2tc &a = operand(e, 0), &b = operand(e, 1);
+    const expr2tc &a = operand(e, 0);
+    const expr2tc &b = operand(e, 1);
     const bool same = a->type->get_width() == b->type->get_width();
     return binary(op, a, same ? b : shift_count(a, b));
   }

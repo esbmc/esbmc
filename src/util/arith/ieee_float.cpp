@@ -100,7 +100,8 @@ std::string ieee_floatt::format(const format_spect &format_spec) const
   case format_spect::AUTOMATIC:
   {
     // special cases
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     if (_exponent >= 0)
@@ -169,7 +170,8 @@ std::string ieee_floatt::to_string_decimal(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base2(_fraction, _exponent);
 
     // convert to base 10
@@ -251,7 +253,8 @@ std::string ieee_floatt::to_string_scientific(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     // C99 appears to say that conversion to decimal should

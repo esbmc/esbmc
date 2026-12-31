@@ -267,7 +267,8 @@ std::optional<std::string> literal_text(const expr2tc &arg, bool wide)
 std::pair<std::string, int64_t>
 significant_digits(const ieee_floatt &v, unsigned n)
 {
-  BigInt fraction, exponent;
+  BigInt fraction;
+  BigInt exponent;
   v.extract_base10(fraction, exponent);
   if (fraction.is_zero())
     return {std::string(n, '0'), 0};

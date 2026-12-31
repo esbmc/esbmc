@@ -11,7 +11,8 @@ void convert_float_literal(const std::string &src, exprt &dest)
 {
   BigInt significand;
   BigInt exponent;
-  bool is_float, is_long;
+  bool is_float;
+  bool is_long;
   unsigned base;
 
   parse_float(src, significand, exponent, base, is_float, is_long);

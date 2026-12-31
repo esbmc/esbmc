@@ -74,7 +74,8 @@ static std::optional<PyConstValue> make_checked_int(const BigInt &v)
 static std::optional<PyConstValue>
 eval_int_binop(const std::string &op, long long lhs, long long rhs)
 {
-  const BigInt l(lhs), r(rhs);
+  const BigInt l(lhs);
+  const BigInt r(rhs);
   if (op == "Add")
     return make_checked_int(l + r);
   if (op == "Sub")
@@ -1420,7 +1421,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         left_val->kind == PyConstValue::INT &&
         right_val->kind == PyConstValue::INT)
       {
-        long long l = left_val->int_val, r = right_val->int_val;
+        long long l = left_val->int_val;
+        long long r = right_val->int_val;
         if (cmp_op == "Eq")
           result = l == r;
         else if (cmp_op == "NotEq")
@@ -1532,7 +1534,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     // Slice: s[start:stop:step]
     if (slice_type == "Slice")
     {
-      std::optional<long long> start, stop;
+      std::optional<long long> start;
+      std::optional<long long> stop;
       long long step = 1;
 
       if (slice.contains("lower") && !slice["lower"].is_null())
@@ -2148,7 +2151,8 @@ std::string python_consteval::slice_string(
 {
   long long len = static_cast<long long>(s.size());
 
-  long long actual_start, actual_stop;
+  long long actual_start;
+  long long actual_stop;
 
   if (step > 0)
   {

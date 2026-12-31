@@ -117,7 +117,8 @@ void python_converter::update_symbol(const exprt &expr) const
 static std::pair<std::string, std::string>
 from_import_binding(const nlohmann::json &ast, const std::string &bound)
 {
-  std::pair<std::string, std::string> binding, wildcard;
+  std::pair<std::string, std::string> binding;
+  std::pair<std::string, std::string> wildcard;
 
   for (const auto &stmt : ast["body"])
   {

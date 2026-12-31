@@ -87,7 +87,8 @@ protected:
   {
     static unsigned int counter = 0;
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     id = get_symbol_name(
       class_name,
       function_name,

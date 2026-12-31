@@ -259,7 +259,10 @@ bool python_annotation<Json>::are_specializable_types(
 {
   if (are_all_user_classes(types) || are_scalar_list_types(types))
     return true;
-  bool has_int = false, has_float = false, has_str = false, has_bool = false;
+  bool has_int = false;
+  bool has_float = false;
+  bool has_str = false;
+  bool has_bool = false;
   for (const auto &t : types)
   {
     if (t != "int" && t != "float" && t != "str" && t != "bool")

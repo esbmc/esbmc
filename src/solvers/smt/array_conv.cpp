@@ -1218,7 +1218,8 @@ void array_convt::execute_array_joining_ite(
   smt_sortt subtype,
   unsigned int start_point)
 {
-  const array_ast *local_ast, *remote_ast;
+  const array_ast *local_ast;
+  const array_ast *remote_ast;
   bool local_arr_values_are_true = (true_arr_ast->base_array_id == cur_id);
   if (local_arr_values_are_true)
   {
@@ -1244,7 +1245,8 @@ void array_convt::execute_array_joining_ite(
   }
 
   // Now select which values are true or false
-  const ast_vect *true_vals, *false_vals;
+  const ast_vect *true_vals;
+  const ast_vect *false_vals;
   if (local_arr_values_are_true)
   {
     true_vals =

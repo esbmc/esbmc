@@ -714,7 +714,8 @@ exprt tuple_handler::handle_tuple_subscript(
         equality2tc(idxnorm2, from_integer(BigInt(k), idx2t));
       if (member.type() == first_type && chain.type() == first_type)
       {
-        expr2tc member2, chain2;
+        expr2tc member2;
+        expr2tc chain2;
         migrate_expr(member, member2);
         migrate_expr(chain, chain2);
         chain = migrate_expr_back(if2tc(ft2, cond2, member2, chain2));
@@ -1202,7 +1203,8 @@ expr2tc tuple_handler::member_equality(
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();
 
-  expr2tc l2, m2;
+  expr2tc l2;
+  expr2tc m2;
   migrate_expr(lhs, l2);
   migrate_expr(member, m2);
   if (lhs_is_string && comp_is_string)

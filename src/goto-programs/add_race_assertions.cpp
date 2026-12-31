@@ -438,7 +438,8 @@ compute_pre_thread_functions(const goto_functionst &goto_functions)
         ordered.push_back(to_symbol2t(call.function).thename);
     }
 
-  std::set<irep_idt> before, after;
+  std::set<irep_idt> before;
+  std::set<irep_idt> after;
   bool seen_spawner = false;
   for (const irep_idt &callee : ordered)
   {

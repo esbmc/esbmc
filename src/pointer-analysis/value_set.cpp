@@ -26,7 +26,8 @@ void value_sett::output(std::ostream &out) const
   // might point at.
   for (const auto &value : values)
   {
-    std::string identifier, display_name;
+    std::string identifier;
+    std::string display_name;
 
     const entryt &e = value.second;
 
@@ -209,7 +210,8 @@ void value_sett::get_if_value_set(
   bool under_deref) const
 {
   // The expression might evaluate to either arm, so take the value set of both.
-  object_mapt true_set, false_set;
+  object_mapt true_set;
+  object_mapt false_set;
   get_value_set_rec_cached(
     ifval.true_value, true_set, suffix, original_type, under_deref);
   get_value_set_rec_cached(
@@ -415,7 +417,9 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   const std::vector<irep_idt> &names,
   const std::string &rest)
 {
-  size_t len = 0, matches = 0, no = 0;
+  size_t len = 0;
+  size_t matches = 0;
+  size_t no = 0;
 
   for (size_t i = 0; i < names.size(); i++)
   {

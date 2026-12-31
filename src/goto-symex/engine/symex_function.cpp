@@ -922,7 +922,8 @@ get_function_list(const expr2tc &expr)
 
   if (is_if2t(expr))
   {
-    std::list<std::pair<guard2tc, expr2tc>> l1, l2;
+    std::list<std::pair<guard2tc, expr2tc>> l1;
+    std::list<std::pair<guard2tc, expr2tc>> l2;
     const if2t &ifexpr = to_if2t(expr);
     expr2tc guardexpr = ifexpr.cond;
     expr2tc notguardexpr = not2tc(guardexpr);

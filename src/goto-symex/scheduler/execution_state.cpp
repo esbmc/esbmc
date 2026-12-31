@@ -426,7 +426,8 @@ void execution_statet::symex_return_instruction(
   if (
     !state.guard.is_false() || !is_cur_state_guard_false(state.guard.as_expr()))
   {
-    expr2tc thecode = instruction.code, assign;
+    expr2tc thecode = instruction.code;
+    expr2tc assign;
     if (make_return_assignment(assign, thecode))
     {
       auto saved_source = cur_state->source;
@@ -969,7 +970,8 @@ void execution_statet::analyze_assign(const expr2tc &code)
   if (is_nil_expr(code) || get_active_state().guard.is_false())
     return;
 
-  std::set<expr2tc> global_reads, global_writes;
+  std::set<expr2tc> global_reads;
+  std::set<expr2tc> global_writes;
   const code_assign2t &assign = to_code_assign2t(code);
   get_expr_globals(ns, assign.target, global_writes, access_kindt::WRITE);
   get_expr_globals(ns, assign.source, global_reads, access_kindt::READ);
@@ -1094,7 +1096,8 @@ void partial_order_reads(
   std::map<expr2tc, std::set<expr2tc>> &reads,
   std::vector<std::pair<expr2tc, expr2tc>> &dereferences)
 {
-  std::function<void(const expr2tc &)> walk, walk_lvalue;
+  std::function<void(const expr2tc &)> walk;
+  std::function<void(const expr2tc &)> walk_lvalue;
   walk = [&](const expr2tc &e) {
     if (is_nil_expr(e))
       return;
@@ -3063,7 +3066,8 @@ expr2tc execution_statet::resolve_pointer_target(
   value_setst::valuest dest;
   cur_state->value_set.get_reference_set(deref, dest);
 
-  expr2tc found, first_shared;
+  expr2tc found;
+  expr2tc first_shared;
   for (const auto &obj : dest)
   {
     if (

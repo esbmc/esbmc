@@ -33,7 +33,8 @@ exprt jimple_method::to_exprt(
   if (!modifiers.is_static())
   {
     auto this_type = int_type(); // TODO: support the struct type
-    std::string param_id, param_name;
+    std::string param_id;
+    std::string param_name;
 
     std::ostringstream oss;
     oss << "@this";
@@ -63,7 +64,8 @@ exprt jimple_method::to_exprt(
 
     code_typet::argumentt param;
 
-    std::string param_id, param_name;
+    std::string param_id;
+    std::string param_name;
 
     std::ostringstream oss;
     oss << "@parameter" << i;

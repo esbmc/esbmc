@@ -45,7 +45,8 @@ bool solidity_convertert::get_function_params(
     return true;
 
   // 2a. get id and name
-  std::string id, name;
+  std::string id;
+  std::string name;
   assert(current_functionName != ""); // we are converting a function param now
   assert(current_functionDecl);
   get_local_var_decl_name(pd, cname, name, id);
@@ -279,7 +280,8 @@ bool solidity_convertert::get_loop_condition(
   exprt &cond,
   code_blockt &check)
 {
-  code_blockt front, back;
+  code_blockt front;
+  code_blockt back;
   if (get_isolated_expr(condition, nullptr, cond, front, back))
     return true;
   if (front.operands().empty() && back.operands().empty())
@@ -507,7 +509,8 @@ bool solidity_convertert::get_statement(
       }
 
       // get tuple instance
-      std::string tname, tid;
+      std::string tname;
+      std::string tid;
       if (get_tuple_instance_name(*current_functionDecl, tname, tid))
         return true;
       if (context.find_symbol(tid) == nullptr)

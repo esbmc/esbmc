@@ -176,7 +176,8 @@ std::size_t common_pointer_prefix_size(const guard2tc &g1, const guard2tc &g2)
     // The bases are the canonical and-chains; descend side_1 (older conjuncts).
     expr2tc a = g1;
     expr2tc b = g2;
-    std::size_t da = n1, db = n2;
+    std::size_t da = n1;
+    std::size_t db = n2;
     while (da > db && is_and2t(a))
     {
       a = to_and2t(std::as_const(a)).side_1;

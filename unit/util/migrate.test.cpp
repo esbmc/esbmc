@@ -678,7 +678,8 @@ TEST_CASE("migrate preserves code_block end_location", "[migrate][v4-cf]")
   // exit; without it those instructions are unlocated. Equality ignores it, so
   // assert on it explicitly.
   use_test_ns();
-  locationt loc, end_loc;
+  locationt loc;
+  locationt end_loc;
   loc.set_file("contract.sol");
   loc.set_line(3);
   end_loc.set_file("contract.sol");
@@ -1178,7 +1179,9 @@ TEST_CASE("migrate carries the base-conversion markers", "[migrate]")
   typecast_exprt to_derived(operand, i32);
   to_derived.set("#base_to_derived", true);
 
-  expr2tc m_plain, m_base, m_derived;
+  expr2tc m_plain;
+  expr2tc m_base;
+  expr2tc m_derived;
   migrate_expr(plain, m_plain);
   migrate_expr(to_base, m_base);
   migrate_expr(to_derived, m_derived);
@@ -1486,7 +1489,8 @@ TEST_CASE("a constant keeps its source spelling across the seam", "[migrate]")
     dec.set_value(integer2binary(BigInt(255), 32));
     dec.cformat("255");
 
-    expr2tc a, b;
+    expr2tc a;
+    expr2tc b;
     migrate_expr(hex, a);
     migrate_expr(dec, b);
     REQUIRE(a == b);
@@ -1771,7 +1775,8 @@ TEST_CASE("a function type keeps its exception specification", "[migrate]")
 
   SECTION("a constructor and a destructor keep their pseudo return types")
   {
-    code_typet ctor = f, dtor = f;
+    code_typet ctor = f;
+    code_typet dtor = f;
     ctor.return_type() = typet("constructor");
     ctor.return_type().set("#implicit_union_copy_move_constructor", true);
     dtor.return_type() = typet("destructor");

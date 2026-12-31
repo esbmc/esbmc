@@ -330,7 +330,8 @@ int main(void)
   contextt context;
   namespacet ns(context);
 
-  size_t cut = 0, elided = 0;
+  size_t cut = 0;
+  size_t elided = 0;
   for (size_t claim = 1; claim <= 2; ++claim)
   {
     symex_target_equationt copy = eq;

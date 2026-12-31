@@ -362,7 +362,8 @@ std::string python_annotation<Json>::resolve_subscript_type(
     var_node["annotation"].is_null())
     return "Any";
 
-  std::string base_type, element_type;
+  std::string base_type;
+  std::string element_type;
 
   if (!extract_type_info(var_node["annotation"], base_type, element_type))
     return "Any";
@@ -398,7 +399,8 @@ std::string python_annotation<Json>::resolve_subscript_type(
       const std::string idx_name = subscript_node["slice"]["id"];
       Json idx_node =
         json_utils::find_var_decl(idx_name, get_current_func_name(), ast_);
-      std::string idx_base_type, idx_element_type;
+      std::string idx_base_type;
+      std::string idx_element_type;
       if (
         !idx_node.empty() && idx_node.contains("annotation") &&
         !idx_node["annotation"].is_null() &&
@@ -1629,7 +1631,8 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       // and/or evaluates to one of its operands, so operands of one type
       // give that type, and containers of one kind (list, list[int]) that
       // kind.
-      std::set<std::string> operand_types, operand_bases;
+      std::set<std::string> operand_types;
+      std::set<std::string> operand_bases;
       for (const auto &val : arg["values"])
       {
         const std::string t = get_argument_type(val);
@@ -4312,7 +4315,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
             slice.contains("_type") && slice["_type"] == "Tuple" &&
             slice.contains("elts") && slice["elts"].size() >= 2)
           {
-            std::string key_type, value_type;
+            std::string key_type;
+            std::string value_type;
 
             // Extract key type (first element)
             if (slice["elts"][0].contains("id"))
@@ -4776,7 +4780,8 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
     {"value", ifexp_node["orelse"]},
     {"lineno", current_line_}};
 
-  std::string body_type, orelse_type;
+  std::string body_type;
+  std::string orelse_type;
 
   // Infer type from the body (true branch)
   InferResult body_result = infer_type(body_stmt, body, body_type);
@@ -5696,7 +5701,8 @@ std::string python_annotation<Json>::infer_from_return_statements(
     };
     const std::string base = base_of(*types.begin());
     std::string bracketed;
-    bool same_base = true, conflicting_elements = false;
+    bool same_base = true;
+    bool conflicting_elements = false;
     for (const std::string &t : types)
     {
       if (base_of(t) != base)
@@ -7243,7 +7249,8 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       parent_func = saved_parent;
       return;
     }
-    Json receiver, args;
+    Json receiver;
+    Json args;
     std::string attr;
     if (
       receiver_method_call(node, receiver, attr, args) &&
@@ -8172,7 +8179,8 @@ void python_annotation<Json>::infer_loop_variable_types(
   // The tuple the lowered loop variable holds, and its name. Shared by every
   // lowered loop in a function, so its unpacking reads are typed here rather
   // than through a function-wide declaration lookup.
-  std::string loop_var, loop_var_type;
+  std::string loop_var;
+  std::string loop_var_type;
   for (auto &stmt : while_stmt["body"])
   {
     // `a = loop_var[i]`, which the preprocessor emits to unpack a tuple target

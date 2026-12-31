@@ -937,7 +937,8 @@ bool numpy_nditer::apply_op_axes(numpy_nditer_state &it, const json &call)
       raise("ValueError", error);
       return false;
     }
-    std::vector<long long> shape, strides;
+    std::vector<long long> shape;
+    std::vector<long long> strides;
     for (long long axis : axes)
     {
       shape.push_back(axis < 0 ? 1 : o.shape[axis]);
@@ -1045,8 +1046,10 @@ bool safe_cast(char fk, unsigned fw, char tk, unsigned tw)
 /// NumPy's can_cast for the bool, integer and float dtypes.
 bool can_cast(const typet &from, const typet &to, const std::string &rule)
 {
-  const char fk = dtype_kind(from), tk = dtype_kind(to);
-  const unsigned fw = dtype_width(from), tw = dtype_width(to);
+  const char fk = dtype_kind(from);
+  const char tk = dtype_kind(to);
+  const unsigned fw = dtype_width(from);
+  const unsigned tw = dtype_width(to);
   if (rule == "unsafe")
     return true;
   if (rule == "no" || rule == "equiv")

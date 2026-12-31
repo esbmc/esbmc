@@ -100,7 +100,8 @@ smt_astt ir_ieee_convt::wrap_narrow_int(const expr2tc &expr, smt_astt a)
     return a;
   }
 
-  smt_astt lo_i = ctx->mk_smt_int(lo), hi_i = ctx->mk_smt_int(hi);
+  smt_astt lo_i = ctx->mk_smt_int(lo);
+  smt_astt hi_i = ctx->mk_smt_int(hi);
   smt_astt modulus_i = ctx->mk_smt_int(modulus);
   smt_astt wrapped = ctx->mk_mod(a, modulus_i);
   if (is_signedbv_type(expr->type))
@@ -248,10 +249,12 @@ void ir_ieee_convt::merge_preds(
   auto or_false = [this](smt_astt p) {
     return p ? p : ctx->mk_smt_bool(false);
   };
-  smt_astt nan_t = get_nan_pred(t), nan_f = get_nan_pred(f);
+  smt_astt nan_t = get_nan_pred(t);
+  smt_astt nan_f = get_nan_pred(f);
   if (nan_t || nan_f)
     store_nan_pred(a, ctx->mk_ite(cond, or_false(nan_t), or_false(nan_f)));
-  smt_astt nz_t = get_neg_zero_pred(t), nz_f = get_neg_zero_pred(f);
+  smt_astt nz_t = get_neg_zero_pred(t);
+  smt_astt nz_f = get_neg_zero_pred(f);
   if (nz_t || nz_f)
     store_neg_zero_pred(a, ctx->mk_ite(cond, or_false(nz_t), or_false(nz_f)));
 }
@@ -532,7 +535,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_nearest_enclosure(
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel = nullptr, eps_abs = nullptr;
+  smt_astt eps_rel = nullptr;
+  smt_astt eps_abs = nullptr;
   if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
   {
     eps_rel = ctx->get_double_eps_rel();
@@ -587,7 +591,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rup_enclosure(
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+  smt_astt eps_rel_dir = nullptr;
+  smt_astt eps_abs = nullptr;
   if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
   {
     eps_rel_dir = ctx->get_double_eps_up();
@@ -637,7 +642,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rdn_enclosure(
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+  smt_astt eps_rel_dir = nullptr;
+  smt_astt eps_abs = nullptr;
   if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
   {
     eps_rel_dir = ctx->get_double_eps_up();
@@ -687,7 +693,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rtz_enclosure(
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+  smt_astt eps_rel_dir = nullptr;
+  smt_astt eps_abs = nullptr;
   if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
   {
     eps_rel_dir = ctx->get_double_eps_up();

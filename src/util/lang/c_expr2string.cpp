@@ -399,7 +399,9 @@ std::string c_expr2stringt::convert_trinary(
   const exprt &op1 = *(++operands.begin());
   const exprt &op2 = operands.back();
 
-  unsigned p0, p1, p2;
+  unsigned p0;
+  unsigned p1;
+  unsigned p2;
 
   std::string s_op0 = convert(op0, p0);
   std::string s_op1 = convert(op1, p1);
@@ -448,7 +450,8 @@ std::string c_expr2stringt::convert_quantifier(
   if (src.operands().size() != 3)
     return convert_norep(src, precedence);
 
-  unsigned p0, p2;
+  unsigned p0;
+  unsigned p2;
 
   std::string op0 = convert(src.op0(), p0);
   std::string op2 = convert(src.op2(), p2);
@@ -508,8 +511,10 @@ std::string c_expr2stringt::convert_with(const exprt &src, unsigned precedence)
 
   for (unsigned i = 1; i < src.operands().size(); i += 2)
   {
-    std::string op1, op2;
-    unsigned p1, p2;
+    std::string op1;
+    std::string op2;
+    unsigned p1;
+    unsigned p2;
 
     if (i != 1)
       dest += ", ";
@@ -678,7 +683,8 @@ c_expr2stringt::convert_realloc(const exprt &src, unsigned &precedence)
   if (src.operands().size() != 1)
     return convert_norep(src, precedence);
 
-  unsigned p0, p1;
+  unsigned p0;
+  unsigned p1;
   std::string op0 = convert(src.op0(), p0);
   std::string size = convert((const exprt &)src.cmt_size(), p1);
 
@@ -2239,7 +2245,8 @@ static bool is_pointer_arithmetic(const exprt &e, const exprt *&ptr, exprt &idx)
   if (e.id() == "+" || e.id() == "-")
   {
     assert(e.operands().size() == 2);
-    const exprt *p = nullptr, *i = nullptr;
+    const exprt *p = nullptr;
+    const exprt *i = nullptr;
     auto categorize = [&p, &i](const exprt &e) {
       const irep_idt &tid = e.type().id();
       if (tid == "pointer")

@@ -90,7 +90,8 @@ SCENARIO("irept_memory", "[core][utils][irept]")
 
   GIVEN("Multiple ireps")
   {
-    irept irep1, irep2;
+    irept irep1;
+    irept irep2;
 
     THEN("Comparison works")
     {

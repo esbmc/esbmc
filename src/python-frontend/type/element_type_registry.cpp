@@ -146,7 +146,8 @@ bool element_type_registry::assign_join(
   const std::string &to,
   type_slot slot)
 {
-  const entries *ea = find(a, slot), *eb = find(b, slot);
+  const entries *ea = find(a, slot);
+  const entries *eb = find(b, slot);
   if (!ea || !eb)
     return false;
   entries joined;
@@ -157,7 +158,8 @@ bool element_type_registry::assign_join(
       joined.push_back(i < ea->size() ? (*ea)[i] : (*eb)[i]);
       continue;
     }
-    const entry &l = (*ea)[i], &r = (*eb)[i];
+    const entry &l = (*ea)[i];
+    const entry &r = (*eb)[i];
     if (l == r)
       joined.push_back(l);
     else if (is_int_or_float(l.second) && is_int_or_float(r.second))
@@ -384,7 +386,8 @@ bool element_type_registry::has_mixed_numeric(
   if (!e)
     return false;
 
-  bool has_int = false, has_float = false;
+  bool has_int = false;
+  bool has_float = false;
   for (const entry &elem : *e)
   {
     if (is_float_type(elem.second))
@@ -441,12 +444,14 @@ bool element_type_registry::same_element_types(
     {
       if (x == y)
         continue;
-      const entries *ex = find(x, slot), *ey = find(y, slot);
+      const entries *ex = find(x, slot);
+      const entries *ey = find(y, slot);
       if (!ex || !ey || ex->size() != ey->size())
         return false;
       for (size_t i = 0; i < ex->size(); ++i)
       {
-        const entry &l = (*ex)[i], &r = (*ey)[i];
+        const entry &l = (*ex)[i];
+        const entry &r = (*ey)[i];
         if (l.second != r.second)
           return false;
         const bool l_rec = !l.first.empty() && find(l.first, slot);

@@ -635,13 +635,15 @@ exprt summary_mux(const exprt &cond, const exprt &tv, const exprt &ev)
   if (tv == ev)
     return tv;
 
-  const exprt t = summary_normalize_sub(tv), e = summary_normalize_sub(ev);
+  const exprt t = summary_normalize_sub(tv);
+  const exprt e = summary_normalize_sub(ev);
 
   if (
     t.id() == e.id() && t.type() == e.type() && !t.operands().empty() &&
     t.operands().size() == e.operands().size() && summary_mux_pushable(t.id()))
   {
-    std::size_t diff = 0, ndiff = 0;
+    std::size_t diff = 0;
+    std::size_t ndiff = 0;
     for (std::size_t i = 0; i < t.operands().size(); i++)
       if (!(t.operands()[i] == e.operands()[i]))
       {
@@ -895,7 +897,9 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
         keys.insert(kv.first);
     for (const irep_idt &k : keys)
     {
-      auto ti = then_env.find(k), ei = else_env.find(k), bi = base.find(k);
+      auto ti = then_env.find(k);
+      auto ei = else_env.find(k);
+      auto bi = base.find(k);
       const exprt *tv = ti != then_env.end() ? &ti->second
                         : bi != base.end()   ? &bi->second
                                              : nullptr;
@@ -911,7 +915,9 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
 
   if (s == "for" || s == "while" || s == "dowhile")
   {
-    const exprt *cond, *init = nullptr, *iter = nullptr;
+    const exprt *cond;
+    const exprt *init = nullptr;
+    const exprt *iter = nullptr;
     const codet *body;
     if (s == "for")
     {

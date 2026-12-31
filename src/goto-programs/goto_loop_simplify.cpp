@@ -214,7 +214,8 @@ bool parse_guard(const expr2tc &guard, counter_loop_info &info)
     inner_is_continuation = false;
   }
 
-  expr2tc lhs, rhs;
+  expr2tc lhs;
+  expr2tc rhs;
   if (is_lessthan2t(cond))
   {
     lhs = to_lessthan2t(cond).side_1;
@@ -310,7 +311,8 @@ bool parse_step(
       return false;
 
     // RHS must be `i + const` or `i - const` (induction var first).
-    expr2tc rhs_lhs, rhs_rhs;
+    expr2tc rhs_lhs;
+    expr2tc rhs_rhs;
     bool is_sub;
     if (is_add2t(a.source))
     {
@@ -661,7 +663,8 @@ bool stores_constant_tests_result(
 {
   if (!is_symbol2t(call.ret) || call.operands.size() < 2)
     return false;
-  name_set stored, tested;
+  name_set stored;
+  name_set tested;
   collect_symbol_names(call.operands[1], stored);
   collect_symbol_names(guard, tested);
   stored.erase("c:@__ESBMC_rounding_mode");
@@ -680,7 +683,8 @@ bool cut_idle_exchange(
   inst_iter loop_head,
   inst_iter loop_exit)
 {
-  inst_iter exchange, test;
+  inst_iter exchange;
+  inst_iter test;
   if (
     !is_true(loop_exit->guard) ||
     !loop_head_has_only_backedge_predecessor(body, loop_head, loop_exit) ||

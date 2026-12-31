@@ -557,7 +557,8 @@ read_python_blob(bool is_python, contextt &new_ctx, contextt &ignored_ctx)
   const uint8_t *start = floatbv ? py64_fp_buf : py64_buf;
   unsigned int size = floatbv ? py64_fp_buf_size : py64_buf_size;
 
-  contextt py_ctx, py_ignored;
+  contextt py_ctx;
+  contextt py_ignored;
   goto_binary_reader py_reader;
   if (py_reader.read_goto_binary_array(start, size, py_ctx, py_ignored))
     abort();
@@ -717,7 +718,8 @@ void add_cprover_library(contextt &context, const languaget *language)
   if (config.ansi_c.lib == configt::ansi_ct::libt::LIB_NONE)
     return;
 
-  contextt new_ctx, store_ctx;
+  contextt new_ctx;
+  contextt store_ctx;
   std::multimap<irep_idt, irep_idt> symbol_deps;
   std::list<irep_idt> to_include;
   const buffer *clib;

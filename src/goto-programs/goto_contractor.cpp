@@ -686,7 +686,8 @@ expr_to_ibex_parser::create_constraint_from_expr2t(const expr2tc &expr)
   }
 
   const expr2tc &base_obj = get_base_object(expr);
-  ibex::Function *f, *g;
+  ibex::Function *f;
+  ibex::Function *g;
   f = create_function_from_expr2t(*base_obj->get_sub_expr(0));
   g = create_function_from_expr2t(*base_obj->get_sub_expr(1));
   if (f == nullptr || g == nullptr)
@@ -735,7 +736,8 @@ expr_to_ibex_parser::create_constraint_from_expr2t_not(const expr2tc &expr)
   }
 
   const expr2tc &base_obj2 = get_base_object(expr);
-  ibex::Function *f, *g;
+  ibex::Function *f;
+  ibex::Function *g;
   f = create_function_from_expr2t(*base_obj2->get_sub_expr(0));
   g = create_function_from_expr2t(*base_obj2->get_sub_expr(1));
   if (f == nullptr || g == nullptr)
@@ -1010,7 +1012,8 @@ expr2tc interval_analysis_ibex_contractor::result_of_outer()
         isinf(var.second.getInterval().ub()))
         continue;
 
-      BigInt upper_limit, lower_limit(0);
+      BigInt upper_limit;
+      BigInt lower_limit(0);
       upper_limit = BigInt::power2(
         X->type->get_width() - (is_unsignedbv_type(X->type) ? 0 : 1));
       upper_limit = upper_limit - 1;
@@ -1096,7 +1099,8 @@ void interval_analysis_ibex_contractor::dump(bool is_timed)
     oss << v.get_symbol_name() << " width = " << width << "\n";
     log_status("{}", oss.str());
 
-    double lb = i.lb(), ub = i.ub();
+    double lb = i.lb();
+    double ub = i.ub();
 
     if (is_floatbv_type(v.type))
     {

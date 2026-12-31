@@ -208,7 +208,8 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         const expr2tc ptr = is_dereference2t(src)
                               ? strip_typecasts(to_dereference2t(src).value)
                               : expr2tc();
-        irep_idt root_ptr, root_field;
+        irep_idt root_ptr;
+        irep_idt root_field;
         if (ptr && is_symbol2t(ptr))
           result.ptr_field_targets[to_symbol2t(ptr).thename].insert(path);
         // A path through more than one pointer, e.g. `o->sub->a`. Record the

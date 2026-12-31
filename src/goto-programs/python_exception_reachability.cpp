@@ -19,7 +19,8 @@ bool is_internal_check(const goto_programt::instructiont &i)
 // A call through a pointer may close one, so it counts as a cycle.
 bool has_call_cycle(const goto_functionst &goto_functions)
 {
-  std::set<irep_idt> done, on_path;
+  std::set<irep_idt> done;
+  std::set<irep_idt> on_path;
   std::function<bool(const irep_idt &)> cycles_from = [&](const irep_idt &id) {
     if (on_path.contains(id))
       return true;

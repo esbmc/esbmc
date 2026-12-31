@@ -202,7 +202,8 @@ TEST_CASE(
   const symbol_exprt narrow("z", get_complex64_struct_type());
   const symbol_exprt wide("w", get_complex_struct_type());
 
-  expr2tc narrow2, wide2;
+  expr2tc narrow2;
+  expr2tc wide2;
   migrate_expr(narrow, narrow2);
   migrate_expr(wide, wide2);
   const expr2tc narrow_part = complex_part(narrow2, "real");

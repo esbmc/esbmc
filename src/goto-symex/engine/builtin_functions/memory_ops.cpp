@@ -611,7 +611,8 @@ static void collect_subobjects(
       const struct_type2t &st = to_struct_type(root->type);
       for (size_t i = 0; i < st.members.size(); i++)
       {
-        uint64_t moff, msize;
+        uint64_t moff;
+        uint64_t msize;
         if (!member_byte_range(st, root->type, i, moff, msize))
           continue;
         if (offset >= moff && offset + n <= moff + msize)
@@ -666,7 +667,8 @@ static expr2tc replace_in_struct(
   const struct_type2t &st = to_struct_type(root->type);
   for (size_t i = 0; i < st.members.size(); i++)
   {
-    uint64_t moff, msize;
+    uint64_t moff;
+    uint64_t msize;
     if (!member_byte_range(st, root->type, i, moff, msize))
       continue;
     if (offset < moff || offset + n > moff + msize)
@@ -1179,8 +1181,12 @@ bool goto_symext::memcpy_symbolic_length(
   const expr2tc &src_arg,
   const expr2tc &n_arg)
 {
-  expr2tc src_obj, dst_obj, src_off, dst_off;
-  uint64_t src_size, dst_size;
+  expr2tc src_obj;
+  expr2tc dst_obj;
+  expr2tc src_off;
+  expr2tc dst_off;
+  uint64_t src_size;
+  uint64_t dst_size;
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
@@ -1300,7 +1306,8 @@ bool goto_symext::memcpy_dynamic(
     sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
     simplify(sizes[i]);
   }
-  const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
+  const dereference_callbackt::internal_item &dst = items[0];
+  const dereference_callbackt::internal_item &src = items[1];
   if (is_read_only(dst.object))
     return false;
 
@@ -1796,8 +1803,12 @@ void goto_symext::intrinsic_memcmp(
   // resolver also checks the n-byte read is in bounds; for symbolic n it
   // reports the available byte count, which we use as the static comparison
   // bound.
-  expr2tc obj1, obj2;
-  uint64_t off1, off2, avail1, avail2;
+  expr2tc obj1;
+  expr2tc obj2;
+  uint64_t off1;
+  uint64_t off2;
+  uint64_t avail1;
+  uint64_t avail2;
   const unsigned long want = n_is_const ? const_n : 0;
   if (
     !memcmp_resolve_operand(s1_arg, want, obj1, off1, avail1) ||

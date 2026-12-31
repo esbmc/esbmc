@@ -1245,7 +1245,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_or =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {
@@ -1273,7 +1274,8 @@ public:
       };
     const auto max_or =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         if (width == 32)
           assert(m == 0x80000000);
@@ -1307,7 +1309,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_and =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
 
         m = compute_m(width);
         while (m != 0)
@@ -1333,7 +1336,8 @@ public:
       };
     const auto max_and =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
 
         m = compute_m(width);
         while (m != 0)
@@ -1369,7 +1373,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_xor =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {
@@ -1395,7 +1400,8 @@ public:
       };
     const auto max_xor =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {

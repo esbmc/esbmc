@@ -604,7 +604,8 @@ void python_adjust::adjust_expr(expr2tc &expr)
 
     if (ops.size() == 2 && convertible(*ops[0]) && convertible(*ops[1]))
     {
-      expr2tc lhs = *ops[0], rhs = *ops[1];
+      expr2tc lhs = *ops[0];
+      expr2tc rhs = *ops[1];
       c_implicit_typecast_arithmetic(lhs, rhs, ns);
 
       // arith_2ops requires the node's own type to agree with *both* operands

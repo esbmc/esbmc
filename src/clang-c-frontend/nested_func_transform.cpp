@@ -1935,7 +1935,8 @@ static std::string transform_one_pass(const std::string &src)
           enclosing_vars.insert(
             enclosing_vars.end(), params.begin(), params.end());
 
-          size_t body_start_tok = 0, body_end_tok = end_tok;
+          size_t body_start_tok = 0;
+          size_t body_end_tok = end_tok;
           for (size_t j = i; j < end_tok; ++j)
           {
             if (toks[j].kind == tok_kind::punctuation && toks[j].text == "{")
@@ -1950,7 +1951,8 @@ static std::string transform_one_pass(const std::string &src)
           enclosing_vars.insert(
             enclosing_vars.end(), locals.begin(), locals.end());
 
-          size_t def_start_tok = 0, def_end_tok_local = 0;
+          size_t def_start_tok = 0;
+          size_t def_end_tok_local = 0;
           for (size_t j = body_start_tok; j < body_end_tok; ++j)
           {
             if (toks[j].pos == nf.def_start)
@@ -2018,7 +2020,8 @@ static std::string transform_one_pass(const std::string &src)
     if (!seen_enclosing.insert(nf.enclosing).second)
       continue;
 
-    size_t enc_body_start = 0, enc_body_end = mod_toks.size();
+    size_t enc_body_start = 0;
+    size_t enc_body_end = mod_toks.size();
     for (size_t ei = 0; ei < mod_toks.size(); ++ei)
     {
       if (mod_toks[ei].kind != tok_kind::identifier)
@@ -2151,7 +2154,8 @@ static std::string transform_one_pass(const std::string &src)
       std::string params_inner = inner_params(nf.params_text);
       std::string trimmed_params;
       {
-        size_t s = 0, e = params_inner.size();
+        size_t s = 0;
+        size_t e = params_inner.size();
         while (s < e &&
                std::isspace(static_cast<unsigned char>(params_inner[s])))
           ++s;

@@ -291,7 +291,8 @@ struct_member_index(const type2tc &type, const expr2tc &name)
 /* The whole value's tags: any member may carry the pointer. */
 static void join_members(smt_solver_baset &s, tagt &t)
 {
-  smt_solver_baset::ast_vec base, offset;
+  smt_solver_baset::ast_vec base;
+  smt_solver_baset::ast_vec offset;
   for (const tagt &m : t.members)
   {
     base.push_back(m.base);
@@ -320,7 +321,8 @@ smt_solver_baset::provenance_tagt smt_solver_baset::symbol_provenance_tag(
   const irep_idt &name,
   provenance_memot &memo)
 {
-  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  const smt_astt yes = mk_smt_bool(true);
+  const smt_astt no = mk_smt_bool(false);
   auto cls = symbol_provenance->find(name);
   if (cls == symbol_provenance->end())
     return {no, no, {}};
@@ -374,7 +376,8 @@ smt_solver_baset::struct_provenance_tag(
 smt_solver_baset::provenance_tagt
 smt_solver_baset::provenance_tag(const expr2tc &x, provenance_memot &memo)
 {
-  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  const smt_astt yes = mk_smt_bool(true);
+  const smt_astt no = mk_smt_bool(false);
   if (!x)
     return {no, no, {}};
   if (auto it = memo.exprs.find(x.get()); it != memo.exprs.end())
@@ -395,7 +398,8 @@ smt_solver_baset::provenance_tag(const expr2tc &x, provenance_memot &memo)
     r = *s;
   else
   {
-    ast_vec base, offset;
+    ast_vec base;
+    ast_vec offset;
     for (const expr2tc &op : value_operands(x))
     {
       const provenance_tagt t = provenance_tag(op, memo);
@@ -506,7 +510,9 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   //      arithmatic is going to lead to an invalid pointer, that falls out of
   //      all dereference switch cases. So, we need to verify that all derefs
   //      have a finally case that asserts the val was a valid ptr XXXjmorse.
-  int ret_is_ptr, op1_is_ptr, op2_is_ptr;
+  int ret_is_ptr;
+  int op1_is_ptr;
+  int op2_is_ptr;
   ret_is_ptr = (is_pointer_type(type)) ? 4 : 0;
   op1_is_ptr = (is_pointer_type(side1)) ? 2 : 0;
   op2_is_ptr = (is_pointer_type(side2)) ? 1 : 0;
@@ -675,7 +681,8 @@ smt_astt smt_solver_baset::convert_identifier_pointer(
   const typet *type)
 {
   smt_astt a;
-  std::string cte, identifier;
+  std::string cte;
+  std::string identifier;
   unsigned int obj_num;
 
   if (!ptr_foo_inited)
@@ -785,7 +792,8 @@ smt_astt smt_solver_baset::init_pointer_obj(
 
   type2tc ptr_loc_type = ptraddr_type2();
 
-  std::stringstream sse1, sse2;
+  std::stringstream sse1;
+  std::stringstream sse2;
   sse1 << "__ESBMC_ptr_obj_start_" << obj_num;
   sse2 << "__ESBMC_ptr_obj_end_" << obj_num;
   std::string start_name = sse1.str();
@@ -992,20 +1000,23 @@ void smt_solver_baset::finalize_pointer_chain(
 {
   type2tc inttype = ptraddr_type2();
 
-  std::stringstream start1, end1;
+  std::stringstream start1;
+  std::stringstream end1;
   start1 << "__ESBMC_ptr_obj_start_" << objnum;
   end1 << "__ESBMC_ptr_obj_end_" << objnum;
   expr2tc start_i = symbol2tc(inttype, start1.str());
   expr2tc end_i = symbol2tc(inttype, end1.str());
 
-  unsigned int eager = 0, deferred = 0;
+  unsigned int eager = 0;
+  unsigned int deferred = 0;
   for (unsigned int j = 0; j < objnum; j++)
   {
     // Obj1 is designed to overlap
     if (j == 1)
       continue;
 
-    std::stringstream startj, endj;
+    std::stringstream startj;
+    std::stringstream endj;
     startj << "__ESBMC_ptr_obj_start_" << j;
     endj << "__ESBMC_ptr_obj_end_" << j;
     expr2tc start_j = symbol2tc(inttype, startj.str());
@@ -1181,7 +1192,8 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 {
   const address_of2t &obj = to_address_of2t(expr);
 
-  std::string symbol_name, out;
+  std::string symbol_name;
+  std::string out;
 
   if (is_index2t(obj.ptr_obj) || is_member2t(obj.ptr_obj))
   {
@@ -1305,15 +1317,14 @@ void smt_solver_baset::init_addr_space_array()
 
   const struct_type2t &ptr_struct = to_struct_type(pointer_struct);
 
-  std::vector<expr2tc> null_members =
-                         {
-                           constant_int2tc(ptr_struct.members[0], 0),
-                           constant_int2tc(ptr_struct.members[1], 0),
-                         },
-                       inv_members = {
-                         constant_int2tc(ptr_struct.members[0], 1),
-                         constant_int2tc(ptr_struct.members[1], 0),
-                       };
+  std::vector<expr2tc> null_members = {
+    constant_int2tc(ptr_struct.members[0], 0),
+    constant_int2tc(ptr_struct.members[1], 0),
+  };
+  std::vector<expr2tc> inv_members = {
+    constant_int2tc(ptr_struct.members[0], 1),
+    constant_int2tc(ptr_struct.members[1], 0),
+  };
   if (config.ansi_c.cheri)
   {
     null_members.emplace_back(constant_int2tc(ptr_struct.members[2], 0));

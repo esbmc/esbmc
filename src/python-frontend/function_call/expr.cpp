@@ -1347,7 +1347,8 @@ exprt function_call_expr::repr_of_object(exprt &value) const
 exprt function_call_expr::handle_repr_call()
 {
   const auto &arg = call_["args"][0];
-  double real_val = 0.0, imag_val = 0.0;
+  double real_val = 0.0;
+  double imag_val = 0.0;
   if (
     try_extract_complex_parts_from_json(
       arg,
@@ -1568,7 +1569,8 @@ exprt function_call_expr::build_constant_from_arg() const
   if (func_name == "str" || func_name == "repr")
   {
     // First try to extract complex parts directly from the JSON AST.
-    double real_val = 0.0, imag_val = 0.0;
+    double real_val = 0.0;
+    double imag_val = 0.0;
     if (
       try_extract_complex_parts_from_json(
         arg,
@@ -2071,7 +2073,8 @@ exprt function_call_expr::handle_float_fromhex() const
       "float.fromhex() is only supported on a constant string");
 
   // Strip leading/trailing ASCII whitespace, as CPython does.
-  std::size_t b = 0, e = s.size();
+  std::size_t b = 0;
+  std::size_t e = s.size();
   while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
     ++b;
   while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
@@ -7872,7 +7875,8 @@ bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
   const auto *recorded = registry.find(list_id);
   if (!recorded)
     return false;
-  bool has_int = false, has_float = false;
+  bool has_int = false;
+  bool has_float = false;
   for (const auto &[elem_id, elem_type] : *recorded)
   {
     const symbolt *elem = converter_.find_symbol(elem_id);

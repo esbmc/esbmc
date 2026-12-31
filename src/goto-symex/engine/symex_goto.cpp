@@ -177,7 +177,8 @@ void goto_symext::for_each_path_condition(
 {
   // The newest conjuncts bound a loop's index, and a scan of the whole guard
   // per use would be quadratic.
-  constexpr size_t max_scanned = 32, max_expanded = 256;
+  constexpr size_t max_scanned = 32;
+  constexpr size_t max_expanded = 256;
   const guard_seq &conjuncts = cur_state->guard.guard_list;
   const size_t end = conjuncts.size();
   const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
@@ -480,7 +481,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     }
   }
 
-  goto_programt::const_targett new_state_pc, state_pc;
+  goto_programt::const_targett new_state_pc;
+  goto_programt::const_targett state_pc;
 
   if (forward)
   {

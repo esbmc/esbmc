@@ -33,7 +33,8 @@ void goto_convertt::do_function_call(
   goto_programt &dest)
 {
   // make it all side effect free
-  exprt new_lhs = lhs, new_function = function;
+  exprt new_lhs = lhs;
+  exprt new_function = function;
 
   exprt::operandst new_arguments = arguments;
   new_function.location() = location;

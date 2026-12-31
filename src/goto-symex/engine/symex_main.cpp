@@ -512,7 +512,8 @@ void goto_symext::symex_step(reachability_treet &art)
   case RETURN:
     if (!cur_state->guard.is_false())
     {
-      expr2tc thecode = instruction.code, assign;
+      expr2tc thecode = instruction.code;
+      expr2tc assign;
       if (make_return_assignment(assign, thecode))
       {
         auto saved_source = cur_state->source;
@@ -2094,7 +2095,8 @@ void goto_symext::add_memory_leak_checks()
      * at most once, so `node_adr.size()` rounds suffice. On an acyclic heap the
      * rounds run dry earlier; on a cyclic one, the later rounds only derive
      * disjuncts already implied. */
-    std::map<std::string, expr2tc> reach, delta;
+    std::map<std::string, expr2tc> reach;
+    std::map<std::string, expr2tc> delta;
     for (const std::string &r : roots)
       reach.emplace(r, expr2tc());
     for (const std::string &r : local_roots)

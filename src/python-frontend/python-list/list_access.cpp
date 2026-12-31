@@ -3818,7 +3818,8 @@ exprt python_list::handle_range_slice(
       return build_mul(lhs, rhs, size_type());
     };
     auto size_div = [](const exprt &lhs, const exprt &rhs) -> exprt {
-      expr2tc l, r;
+      expr2tc l;
+      expr2tc r;
       migrate_expr(lhs, l);
       migrate_expr(rhs, r);
       return migrate_expr_back(div2tc(size_type2(), l, r));
@@ -3858,7 +3859,8 @@ exprt python_list::handle_range_slice(
     };
 
     // Process bounds: defaults depend on step direction
-    exprt lower_expr, upper_expr;
+    exprt lower_expr;
+    exprt upper_expr;
     if (negative_step)
     {
       // Default lower = len - 1, default upper = -1 (before index 0).
@@ -4423,7 +4425,8 @@ void python_list::handle_slice_assignment(
       if (rev_fn)
       {
         const typet i64r = signedbv_typet(64);
-        exprt rlo, rup;
+        exprt rlo;
+        exprt rup;
         exprt rlower = slice_assign_bound(slice_node, "lower", i64r, rlo);
         exprt rupper = slice_assign_bound(slice_node, "upper", i64r, rup);
 
@@ -4489,7 +4492,8 @@ void python_list::handle_slice_assignment(
       "List slice assignment requires a list right-hand side");
 
   const typet i64 = signedbv_typet(64);
-  exprt has_lower, has_upper;
+  exprt has_lower;
+  exprt has_upper;
   exprt lower = slice_assign_bound(slice_node, "lower", i64, has_lower);
   exprt upper = slice_assign_bound(slice_node, "upper", i64, has_upper);
 

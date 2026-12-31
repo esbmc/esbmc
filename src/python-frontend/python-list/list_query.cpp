@@ -103,7 +103,8 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   else
     return std::nullopt;
 
-  expr2tc lhs_val2, rhs_val2;
+  expr2tc lhs_val2;
+  expr2tc rhs_val2;
   migrate_expr(lhs_val, lhs_val2);
   migrate_expr(rhs_val, rhs_val2);
   return converter_.member_equal(lhs_val2, rhs_val2);
@@ -141,7 +142,8 @@ size_t python_list::eq_float_type_id(
   const std::string &rhs_id) const
 {
   int type_flag = 0;
-  size_t lhs_float = 0, rhs_float = 0;
+  size_t lhs_float = 0;
+  size_t rhs_float = 0;
   const type_handler &th = converter_.get_type_handler();
   elem_types().type_flags(lhs_id, th, type_flag, lhs_float);
   elem_types().type_flags(rhs_id, th, type_flag, rhs_float);
@@ -624,7 +626,8 @@ exprt python_list::compare(
             rhs_value = build_typecast(rhs_value, double_type());
           }
 
-          expr2tc lhs_value2, rhs_value2;
+          expr2tc lhs_value2;
+          expr2tc rhs_value2;
           migrate_expr(lhs_value, lhs_value2);
           migrate_expr(rhs_value, rhs_value2);
           elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
@@ -751,8 +754,10 @@ exprt python_list::compare(
 
     // Determine element type flags from both lists and merge them so that
     // cross-type comparisons like [1,2] < [1.0,2.0] are handled correctly.
-    int type_flag_lhs = 0, type_flag_rhs = 0;
-    size_t float_type_id_lhs = 0, float_type_id_rhs = 0;
+    int type_flag_lhs = 0;
+    int type_flag_rhs = 0;
+    size_t float_type_id_lhs = 0;
+    size_t float_type_id_rhs = 0;
     elem_types().type_flags(
       lhs_symbol->id.as_string(),
       converter_.get_type_handler(),

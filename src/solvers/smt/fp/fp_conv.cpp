@@ -102,7 +102,10 @@ smt_astt fp_convt::mk_smt_nearbyint_from_float(smt_astt x, smt_astt rm)
   smt_astt one_1 = ctx->mk_smt_bv(BigInt(1), 1);
   smt_astt zero_1 = ctx->mk_smt_bv(BigInt(0), 1);
 
-  smt_astt a_sgn, a_sig, a_exp, a_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
 
   smt_astt sgn_eq_1 = ctx->mk_eq(a_sgn, one_1);
@@ -277,7 +280,10 @@ smt_astt fp_convt::mk_smt_fpbv_sqrt(smt_astt x, smt_astt rm)
 
   // else comes the actual square root.
 
-  smt_astt a_sgn, a_sig, a_exp, a_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
 
   assert(a_sig->sort->get_data_width() == sbits);
@@ -433,9 +439,18 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   smt_astt one_1 = ctx->mk_smt_bv(BigInt(1), 1);
   smt_astt zero_1 = ctx->mk_smt_bv(BigInt(0), 1);
 
-  smt_astt a_sgn, a_sig, a_exp, a_lz;
-  smt_astt b_sgn, b_sig, b_exp, b_lz;
-  smt_astt c_sgn, c_sig, c_exp, c_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
+  smt_astt b_sgn;
+  smt_astt b_sig;
+  smt_astt b_exp;
+  smt_astt b_lz;
+  smt_astt c_sgn;
+  smt_astt c_sig;
+  smt_astt c_exp;
+  smt_astt c_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
   unpack(y, b_sgn, b_sig, b_exp, b_lz, true);
   unpack(z, c_sgn, c_sig, c_exp, c_lz, true);
@@ -663,7 +678,10 @@ smt_astt fp_convt::mk_to_bv(smt_astt x, bool is_signed, std::size_t width)
   smt_astt v2 = ctx->mk_smt_bv(BigInt(0), width);
 
   // Otherwise...
-  smt_astt sgn, sig, exp, lz;
+  smt_astt sgn;
+  smt_astt sig;
+  smt_astt exp;
+  smt_astt lz;
   unpack(x, sgn, sig, exp, lz, true);
 
   // sig is of the form +- [1].[sig] * 2^(exp-lz)
@@ -735,7 +753,8 @@ smt_astt fp_convt::mk_to_bv(smt_astt x, bool is_signed, std::size_t width)
     ctx->mk_eq(pre_rounded, ctx->mk_smt_bv(BigInt(0), bv_sz + 3));
   smt_astt ovfl = ctx->mk_and(incd, pr_is_zero);
 
-  smt_astt ul, in_range;
+  smt_astt ul;
+  smt_astt in_range;
   if (!is_signed)
   {
     ul = ctx->mk_zero_ext(ctx->mk_bvneg(ctx->mk_smt_bv(BigInt(1), bv_sz)), 3);
@@ -821,7 +840,10 @@ smt_astt fp_convt::mk_smt_typecast_from_fpbv_to_fpbv(
   smt_astt v5 = ninf;
 
   // otherwise: the actual conversion with rounding.
-  smt_astt sgn, sig, exp, lz;
+  smt_astt sgn;
+  smt_astt sig;
+  smt_astt exp;
+  smt_astt lz;
   unpack(x, sgn, sig, exp, lz, true);
 
   smt_astt res_sgn = sgn;
@@ -1012,7 +1034,8 @@ fp_convt::mk_smt_typecast_ubv_to_fpbv(smt_astt x, smt_sortt to, smt_astt rm)
   // shifted_sig is [bv_sz-1] . [bv_sz-2 ... 0] * 2^(bv_sz-1) * 2^(-lz)
   unsigned sig_sz = sbits + 4; // we want extra rounding bits.
 
-  smt_astt sig_4, sticky;
+  smt_astt sig_4;
+  smt_astt sticky;
   if (sig_sz <= bv_sz)
   {
     // one short
@@ -1065,7 +1088,9 @@ fp_convt::mk_smt_typecast_ubv_to_fpbv(smt_astt x, smt_sortt to, smt_astt rm)
     exp_2 = ctx->mk_ite(exp_too_large, max_exp, exp_2);
   }
 
-  smt_astt sgn, sig, exp;
+  smt_astt sgn;
+  smt_astt sig;
+  smt_astt exp;
   sgn = bv0_1;
   sig = sig_4;
   exp = exp_2;
@@ -1129,7 +1154,8 @@ fp_convt::mk_smt_typecast_sbv_to_fpbv(smt_astt x, smt_sortt to, smt_astt rm)
   // shifted_sig is [bv_sz-1, bv_sz-2] . [bv_sz-3 ... 0] * 2^(bv_sz-2) * 2^(-lz)
   unsigned sig_sz = sbits + 4; // we want extra rounding bits.
 
-  smt_astt sig_4, sticky;
+  smt_astt sig_4;
+  smt_astt sticky;
   if (sig_sz <= bv_sz)
   {
     // one short
@@ -1182,7 +1208,9 @@ fp_convt::mk_smt_typecast_sbv_to_fpbv(smt_astt x, smt_sortt to, smt_astt rm)
     exp_2 = ctx->mk_ite(exp_too_large, max_exp, exp_2);
   }
 
-  smt_astt sgn, sig, exp;
+  smt_astt sgn;
+  smt_astt sig;
+  smt_astt exp;
   sgn = is_neg_bit;
   sig = sig_4;
   exp = exp_2;
@@ -1342,7 +1370,14 @@ smt_astt fp_convt::mk_smt_fpbv_add(smt_astt x, smt_astt y, smt_astt rm)
   smt_astt v6 = x;
 
   // Actual addition.
-  smt_astt a_sgn, a_sig, a_exp, a_lz, b_sgn, b_sig, b_exp, b_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
+  smt_astt b_sgn;
+  smt_astt b_sig;
+  smt_astt b_exp;
+  smt_astt b_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, false);
   unpack(y, b_sgn, b_sig, b_exp, b_lz, false);
 
@@ -1355,7 +1390,9 @@ smt_astt fp_convt::mk_smt_fpbv_add(smt_astt x, smt_astt y, smt_astt rm)
   smt_astt d_sig = ctx->mk_ite(swap_cond, a_sig, b_sig); // has sbits
   smt_astt d_exp = ctx->mk_ite(swap_cond, a_exp, b_exp); // has ebits
 
-  smt_astt res_sgn, res_sig, res_exp;
+  smt_astt res_sgn;
+  smt_astt res_sig;
+  smt_astt res_exp;
   add_core(
     ctx,
     sbits,
@@ -1445,7 +1482,14 @@ smt_astt fp_convt::mk_smt_fpbv_mul(smt_astt x, smt_astt y, smt_astt rm)
   smt_astt v6 = ctx->mk_ite(sign_xor, nzero, pzero);
 
   // else comes the actual multiplication.
-  smt_astt a_sgn, a_sig, a_exp, a_lz, b_sgn, b_sig, b_exp, b_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
+  smt_astt b_sgn;
+  smt_astt b_sig;
+  smt_astt b_exp;
+  smt_astt b_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
   unpack(y, b_sgn, b_sig, b_exp, b_lz, true);
 
@@ -1458,7 +1502,9 @@ smt_astt fp_convt::mk_smt_fpbv_mul(smt_astt x, smt_astt y, smt_astt rm)
   smt_astt a_exp_ext = ctx->mk_sign_ext(a_exp, 2);
   smt_astt b_exp_ext = ctx->mk_sign_ext(b_exp, 2);
 
-  smt_astt res_sgn, res_sig, res_exp;
+  smt_astt res_sgn;
+  smt_astt res_sig;
+  smt_astt res_exp;
   res_sgn = ctx->mk_bvxor(a_sgn, b_sgn);
 
   res_exp = ctx->mk_bvadd(
@@ -1556,7 +1602,14 @@ smt_astt fp_convt::mk_smt_fpbv_div(smt_astt x, smt_astt y, smt_astt rm)
   // else comes the actual division.
   assert(ebits <= sbits);
 
-  smt_astt a_sgn, a_sig, a_exp, a_lz, b_sgn, b_sig, b_exp, b_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
+  smt_astt b_sgn;
+  smt_astt b_sig;
+  smt_astt b_exp;
+  smt_astt b_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
   unpack(y, b_sgn, b_sig, b_exp, b_lz, true);
 
@@ -1664,7 +1717,14 @@ smt_astt fp_convt::mk_smt_fpbv_rem(smt_astt x, smt_astt y)
   smt_astt v6 = x;
 
   // else the actual remainder.
-  smt_astt a_sgn, a_sig, a_exp, a_lz, b_sgn, b_sig, b_exp, b_lz;
+  smt_astt a_sgn;
+  smt_astt a_sig;
+  smt_astt a_exp;
+  smt_astt a_lz;
+  smt_astt b_sgn;
+  smt_astt b_sig;
+  smt_astt b_exp;
+  smt_astt b_lz;
   unpack(x, a_sgn, a_sig, a_exp, a_lz, true);
   unpack(y, b_sgn, b_sig, b_exp, b_lz, true);
 

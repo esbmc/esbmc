@@ -1380,7 +1380,8 @@ std::string expr2ct::convert_realloc(const exprt &src, unsigned &precedence)
   if (src.operands().size() != 1)
     return convert_norep(src, precedence);
 
-  unsigned p0, p1;
+  unsigned p0;
+  unsigned p1;
   std::string op0 = convert(src.op0(), p0);
   std::string size = convert(static_cast<const exprt &>(src.cmt_size()), p1);
 

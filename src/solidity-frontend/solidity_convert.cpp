@@ -484,7 +484,8 @@ void solidity_convertert::merge_multi_files()
   // =>
   //  contract A{}; contract B is A{};
   std::reverse(src_ast_json_array.begin(), src_ast_json_array.end());
-  std::vector<nlohmann::json> nodes, paths;
+  std::vector<nlohmann::json> nodes;
+  std::vector<nlohmann::json> paths;
   for (auto &ast_json : src_ast_json_array)
   {
     // store path node (SourceUnit)
@@ -937,7 +938,8 @@ bool solidity_convertert::populate_auxiliary_vars()
   for (const auto &contract_name : contractNamesList)
   {
     exprt _cname_expr;
-    std::string aux_cname, aux_cid;
+    std::string aux_cname;
+    std::string aux_cid;
     aux_cname = contract_name;
     aux_cid = "sol:@" + aux_cname;
 
@@ -999,7 +1001,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     set_sol_type(arr_t, SolidityGrammar::SolType::ARRAY);
     set_sol_array_size(arr_t, std::to_string(length));
 
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     aux_name = "$" + _cname + "_bind_cname_list";
     aux_id = "sol:@C@" + _cname + "@" + aux_name;
     symbolt s;
@@ -1018,7 +1021,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     }
 
     // f: initialize_bind_list
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(_cname, fname, fid);
     symbolt fs;
     code_typet ft;
@@ -1149,7 +1153,8 @@ bool solidity_convertert::populate_auxiliary_vars()
   // initialize_$A_cname_bind_list(); ...
   for (const auto &contract_name : contractNamesList)
   {
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(contract_name, fname, fid);
     side_effect_expr_function_callt bind_call;
     get_library_function_call_no_args(
@@ -1253,9 +1258,12 @@ bool solidity_convertert::populate_function_signature(
     merge_inheritance_ast(cname, json, dump);
   }
 
-  std::string func_name, func_id, visibility;
+  std::string func_name;
+  std::string func_id;
+  std::string visibility;
   code_typet type;
-  bool is_inherit, is_payable;
+  bool is_inherit;
+  bool is_payable;
   // check if the contract is library
 
   for (const auto &func_node : json["nodes"])

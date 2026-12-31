@@ -365,7 +365,10 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
   // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
   // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
   static const bool z3_folds_smul_correctly = [] {
-    unsigned major, minor, build, revision;
+    unsigned major;
+    unsigned minor;
+    unsigned build;
+    unsigned revision;
     Z3_get_version(&major, &minor, &build, &revision);
     return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
   }();
@@ -1464,7 +1467,8 @@ bool z3_convt::get_rational(smt_astt a, BigInt &numerator, BigInt &denominator)
 
   if (Z3_get_ast_kind(z3_ctx, za->a) == Z3_NUMERAL_AST)
   {
-    int64_t num = 0, den = 1;
+    int64_t num = 0;
+    int64_t den = 1;
     if (Z3_get_numeral_rational_int64(z3_ctx, za->a, &num, &den))
     {
       numerator = BigInt(num);

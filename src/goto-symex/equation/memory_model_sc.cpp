@@ -82,7 +82,8 @@ expr2tc bytes_meet(
 /// the whole object.
 expr2tc overlap(const expr2tc &a, const expr2tc &b)
 {
-  const std::vector<expr2tc> pa = access_path(a), pb = access_path(b);
+  const std::vector<expr2tc> pa = access_path(a);
+  const std::vector<expr2tc> pb = access_path(b);
   std::vector<expr2tc> same;
   for (size_t i = 0; i < std::min(pa.size(), pb.size()); ++i)
   {
@@ -104,7 +105,8 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
     }
     else if (is_index2t(pa[i]) && is_index2t(pb[i]))
     {
-      expr2tc ia = to_index2t(pa[i]).index, ib = to_index2t(pb[i]).index;
+      expr2tc ia = to_index2t(pa[i]).index;
+      expr2tc ib = to_index2t(pb[i]).index;
       if (ia->type != ib->type)
       {
         ia = typecast2tc(get_int64_type(), ia);
@@ -124,7 +126,8 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
 {
   if (is_nil_expr(footprint))
     return value;
-  expr2tc *e = &footprint, *outer = nullptr;
+  expr2tc *e = &footprint;
+  expr2tc *outer = nullptr;
   while (is_index2t(*e) || is_member2t(*e))
   {
     outer = e;
@@ -875,7 +878,8 @@ void memory_model_sct::claim_no_deadlock()
     unspawned[thread_of(*events[s].step)].push_back(
       and2tc(events[s].step->guard, not2tc(done(s))));
 
-  std::vector<expr2tc> all_wait, some_waits{gen_false_expr()};
+  std::vector<expr2tc> all_wait;
+  std::vector<expr2tc> some_waits{gen_false_expr()};
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};

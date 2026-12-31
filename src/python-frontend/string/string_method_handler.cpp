@@ -1158,7 +1158,8 @@ static std::optional<exprt> fold_constant_search(
     !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
-  std::string haystack, needle;
+  std::string haystack;
+  std::string needle;
   if (
     args.size() != 1 ||
     !string_handler::extract_constant_string(
@@ -2064,7 +2065,8 @@ exprt string_handler::handle_char_isspace(
   // returns non-zero for whitespace), back-migrating once. Operand order
   // (call != 0) and the bool result type match the legacy node. str also
   // counts \x1c-\x1f, which C isspace() does not.
-  expr2tc call2, c2;
+  expr2tc call2;
+  expr2tc c2;
   migrate_expr(call, call2);
   migrate_expr(char_as_int, c2);
   const expr2tc separator = and2tc(
@@ -3510,7 +3512,8 @@ unknown_format_code(const nlohmann::json &value, const std::string &spec)
     !std::regex_match(spec, match, typed))
     return "";
   const nlohmann::json &constant = value["value"];
-  std::string kind, codes;
+  std::string kind;
+  std::string codes;
   if (constant.is_boolean() || constant.is_number_integer())
   {
     kind = constant.is_boolean() ? "bool" : "int";

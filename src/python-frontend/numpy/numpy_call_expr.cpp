@@ -66,7 +66,8 @@ exprt np_address_of(const exprt &obj)
 // element access below), a permitted index2t source.
 exprt np_index(const exprt &arr, const exprt &idx, const typet &t)
 {
-  expr2tc arr2, idx2;
+  expr2tc arr2;
+  expr2tc idx2;
   migrate_expr(arr, arr2);
   migrate_expr(idx, idx2);
   return migrate_expr_back(index2tc(migrate_type(t), arr2, idx2));
@@ -529,7 +530,8 @@ static bool structurally_singular(const std::vector<std::vector<double>> &m)
   const std::size_t n = m.size();
   for (std::size_t i = 0; i < n; ++i)
   {
-    bool zero_row = true, zero_column = true;
+    bool zero_row = true;
+    bool zero_column = true;
     for (std::size_t j = 0; j < n; ++j)
     {
       zero_row = zero_row && m[i][j] == 0.0;
@@ -615,7 +617,8 @@ exact_det(const std::vector<std::vector<double>> &m)
   const std::optional<exact_lu_factors> f = exact_lu(m);
   if (!f)
     return std::nullopt;
-  double sign = f->sign, logarithm = 0.0;
+  double sign = f->sign;
+  double logarithm = 0.0;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
     sign *= f->lu[i][i] < 0 ? -1.0 : 1.0;
@@ -3925,7 +3928,10 @@ static std::optional<std::vector<long long>> nocopy_reshape_strides(
   const std::size_t old_rank = dims.size();
   const std::size_t new_rank = new_shape.size();
   std::vector<long long> new_strides(new_rank, 0);
-  std::size_t oi = 0, oj = 1, ni = 0, nj = 1;
+  std::size_t oi = 0;
+  std::size_t oj = 1;
+  std::size_t ni = 0;
+  std::size_t nj = 1;
   while (ni < new_rank && oi < old_rank)
   {
     long long np = static_cast<long long>(new_shape[ni]);
@@ -5124,7 +5130,8 @@ static auto create_binary_op(
   const T &lhs,
   const T &rhs)
 {
-  nlohmann::json left, right;
+  nlohmann::json left;
+  nlohmann::json right;
 
   if (type == kName)
   {
@@ -6058,7 +6065,8 @@ literal_fault(const nlohmann::json &arg, bool square)
   if (!is_list_literal(arg))
     return std::nullopt;
   const nlohmann::json &rows = arg["elts"];
-  std::size_t lists = 0, scalars = 0;
+  std::size_t lists = 0;
+  std::size_t scalars = 0;
   for (const auto &row : rows)
   {
     lists += is_list_literal(row);
@@ -6111,7 +6119,8 @@ static bool is_diagonal(const std::vector<std::vector<double>> &m)
 
 static bool is_triangular(const std::vector<std::vector<double>> &m)
 {
-  bool upper = true, lower = true;
+  bool upper = true;
+  bool lower = true;
   for (std::size_t i = 0; i < m.size(); ++i)
     for (std::size_t j = 0; j < m.size(); ++j)
     {
@@ -6163,11 +6172,13 @@ struct box_factor
 static double
 implied_bound(const std::vector<std::vector<box_factor>> &terms, double target)
 {
-  long double residual = -static_cast<long double>(target), spread = 0,
-              magnitude = std::fabs(static_cast<long double>(target));
+  long double residual = -static_cast<long double>(target);
+  long double spread = 0;
+  long double magnitude = std::fabs(static_cast<long double>(target));
   for (const auto &term : terms)
   {
-    long double centre = 1, high = 1;
+    long double centre = 1;
+    long double high = 1;
     for (const box_factor &f : term)
     {
       centre *= f.center;
@@ -6203,16 +6214,19 @@ static eigen_bounds pair_bounds(
   const dense_spectrum::complex_vector &v,
   double vector_radius)
 {
-  const double lr = lambda.real(), li = lambda.imag();
+  const double lr = lambda.real();
+  const double li = lambda.imag();
   const double r = vector_radius;
   eigen_bounds bounds{0.0, 0.0};
   std::vector<std::vector<box_factor>> squares;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
-    std::vector<std::vector<box_factor>> re, im;
+    std::vector<std::vector<box_factor>> re;
+    std::vector<std::vector<box_factor>> im;
     for (std::size_t j = 0; j < m.size(); ++j)
     {
-      const double ar = m[i][j].real(), ai = m[i][j].imag();
+      const double ar = m[i][j].real();
+      const double ai = m[i][j].imag();
       re.push_back({{ar, 0.0}, {v[j].real(), r}});
       re.push_back({{-ai, 0.0}, {v[j].imag(), r}});
       im.push_back({{ar, 0.0}, {v[j].imag(), r}});
@@ -6294,9 +6308,13 @@ numpy_call_expr::in_any_order(const std::vector<exprt> &values)
 std::vector<exprt>
 numpy_call_expr::eigenvalue_pair(const std::vector<std::vector<double>> &m)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
   const bool triangular = b == 0.0 || c == 0.0;
-  const double mid = (a + d) / 2, half = (a - d) / 2;
+  const double mid = (a + d) / 2;
+  const double half = (a - d) / 2;
   const double square = half * half + b * c;
   const double radius = eigenvalue_radius(m, square);
   const double imag_radius = b == c ? 0.0 : radius;
@@ -6471,8 +6489,12 @@ void numpy_call_expr::eigen_pair_2x2(
   std::vector<std::vector<exprt>> &columns,
   eigen_bounds &bounds)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-  const double mid = (a + d) / 2, half = (a - d) / 2;
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
+  const double mid = (a + d) / 2;
+  const double half = (a - d) / 2;
   const double square = half * half + b * c;
   if (square < 0)
     throw std::runtime_error(
@@ -6565,13 +6587,15 @@ std::vector<exprt> numpy_call_expr::squared_eigenvalues(
   const dense_spectrum::eigenvalue_squares &squares,
   const std::vector<exprt> &slots)
 {
-  std::vector<double> re, im;
+  std::vector<double> re;
+  std::vector<double> im;
   for (const std::complex<double> &center : squares.centers)
   {
     re.push_back(center.real());
     im.push_back(center.imag());
   }
-  std::vector<exprt> real_parts, imag_parts;
+  std::vector<exprt> real_parts;
+  std::vector<exprt> imag_parts;
   for (const exprt &slot : slots)
   {
     real_parts.push_back(selected_box(slot, re, squares.radius));
@@ -6626,7 +6650,8 @@ static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
 static std::pair<std::size_t, std::size_t>
 chain_of(const std::vector<double> &values, std::size_t k, double width)
 {
-  std::size_t first = k, last = k;
+  std::size_t first = k;
+  std::size_t last = k;
   while (first > 0 && values[first] - values[first - 1] <= width)
     --first;
   while (last + 1 < values.size() && values[last + 1] - values[last] <= width)
@@ -6859,7 +6884,8 @@ diagonal_singular_triples(const std::vector<std::vector<double>> &m)
   std::vector<singular_triple> triples;
   for (std::size_t k : order)
   {
-    std::vector<double> u(n, 0.0), v(n, 0.0);
+    std::vector<double> u(n, 0.0);
+    std::vector<double> v(n, 0.0);
     u[k] = 1.0;
     v[k] = m[k][k] < 0 ? -1.0 : 1.0;
     triples.push_back({std::fabs(m[k][k]), u, v});
@@ -6894,7 +6920,10 @@ exprt numpy_call_expr::singular_values(
     sigma = dense_spectrum::singular_values_of(m);
   else if (n == 2)
   {
-    const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+    const double a = m[0][0];
+    const double b = m[0][1];
+    const double c = m[1][0];
+    const double d = m[1][1];
     const double largest =
       (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
     sigma = {
@@ -6967,7 +6996,8 @@ exprt numpy_call_expr::selected_box(
   const std::vector<double> &exacts,
   const std::vector<double> &radii)
 {
-  std::vector<double> lows, highs;
+  std::vector<double> lows;
+  std::vector<double> highs;
   for (std::size_t k = 0; k < exacts.size(); ++k)
   {
     lows.push_back(exacts[k] - radii[k]);
@@ -7069,7 +7099,8 @@ exprt numpy_call_expr::clustered_eigen_pairs(
     dense_spectrum::symmetric_eigen_system(m);
   const std::vector<double> &exact = system.values;
   const double r = symmetric_value_radius(m);
-  std::vector<double> re_radius, im_radius;
+  std::vector<double> re_radius;
+  std::vector<double> im_radius;
   for (std::size_t k = 0; k < n; ++k)
   {
     const auto [first, last] = chain_of(exact, k, 2 * r);
@@ -7152,7 +7183,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
   std::size_t widest = 0;
   for (const auto &[first, space] : spaces)
     widest = std::max(widest, space.basis.size());
-  std::vector<exprt> parts, coefficients;
+  std::vector<exprt> parts;
+  std::vector<exprt> coefficients;
   for (std::size_t i = 0; i < 2 * n; ++i)
     parts.push_back(lapack_value(0.0, INFINITY));
   for (std::size_t l = 0; l < widest; ++l)
@@ -7191,7 +7223,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
   std::vector<exprt> column;
   for (std::size_t i = 0; i < n; ++i)
   {
-    const exprt &re = parts[i], &im = parts[n + i];
+    const exprt &re = parts[i];
+    const exprt &im = parts[n + i];
     relations.push_back(or_exprt(
       not_exprt(equality_exprt(imag, zero)), equality_exprt(im, zero)));
     if (!previous.empty())
@@ -7226,7 +7259,8 @@ std::vector<exprt> numpy_call_expr::separated_column(
   const exprt reach =
     from_double(symmetric_value_radius(m) / far + 1e-14, double_type());
   const exprt zero = from_double(0.0, double_type());
-  std::vector<exprt> x, y;
+  std::vector<exprt> x;
+  std::vector<exprt> y;
   exprt::operandst real_vector;
   for (std::size_t i = 0; i < n; ++i)
   {
@@ -7297,10 +7331,12 @@ void numpy_call_expr::bind_complex_eigenvector(
     for (const char *part : {"real", "imag"})
       near(residual, part, relation.residual, true_exprt());
   }
-  exprt squares = nil_exprt(), products = nil_exprt();
+  exprt squares = nil_exprt();
+  exprt products = nil_exprt();
   for (const exprt &x : v)
   {
-    const exprt re = complex_part(x, "real"), im = complex_part(x, "imag");
+    const exprt re = complex_part(x, "real");
+    const exprt im = complex_part(x, "imag");
     for (const exprt &term :
          {ieee_op("ieee_mul", re, re), ieee_op("ieee_mul", im, im)})
       squares = squares.is_nil() ? term : ieee_op("ieee_add", squares, term);
@@ -7394,7 +7430,8 @@ std::vector<exprt> numpy_call_expr::spectrum_order(
   std::vector<exprt> slots;
   for (std::size_t p = 0; p < orders.front().size(); ++p)
   {
-    std::vector<std::size_t> at, flags;
+    std::vector<std::size_t> at;
+    std::vector<std::size_t> flags;
     for (const auto &order : orders)
     {
       at.push_back(order[p]);
@@ -7476,7 +7513,10 @@ exprt numpy_call_expr::spectrum_result(
   bool with_vectors,
   bool real_input)
 {
-  std::vector<double> re, im, re_radius, im_radius;
+  std::vector<double> re;
+  std::vector<double> im;
+  std::vector<double> re_radius;
+  std::vector<double> im_radius;
   std::vector<bool> is_second;
   for (std::size_t k = 0; k < system.values.size(); ++k)
   {
@@ -7549,8 +7589,11 @@ std::vector<std::vector<exprt>> numpy_call_expr::eigenvector_columns(
 {
   const std::size_t n = m.size();
   const double r = system.vector_radius;
-  std::vector<std::size_t> first, last;
-  std::vector<std::vector<double>> re(n), im(n), im_radius(n);
+  std::vector<std::size_t> first;
+  std::vector<std::size_t> last;
+  std::vector<std::vector<double>> re(n);
+  std::vector<std::vector<double>> im(n);
+  std::vector<std::vector<double>> im_radius(n);
   for (std::size_t k = 0; k < system.candidates.size(); ++k)
   {
     first.push_back(re[0].size());
@@ -7602,7 +7645,8 @@ cofactor_terms(const std::vector<std::vector<exprt>> &m)
 {
   if (m.size() == 1)
     return {m[0][0], abs_double(m[0][0])};
-  exprt value, magnitude;
+  exprt value;
+  exprt magnitude;
   for (std::size_t j = 0; j < m.size(); ++j)
   {
     std::vector<std::vector<exprt>> minor;
@@ -8016,7 +8060,10 @@ numpy_call_expr::runtime_eigenvalues(const std::vector<std::vector<exprt>> &m)
     "LinAlgError",
     "Array must not contain infs or NaNs",
     not_exprt(entries_finite(m)));
-  const exprt &a = m[0][0], &b = m[0][1], &c = m[1][0], &d = m[1][1];
+  const exprt &a = m[0][0];
+  const exprt &b = m[0][1];
+  const exprt &c = m[1][0];
+  const exprt &d = m[1][1];
   const exprt tolerance = from_double(lapack_tolerance, double_type());
   const exprt scale = entry_scale(m);
   const exprt sum_bound = within_floor(ieee_op("ieee_mul", tolerance, scale));
@@ -8034,10 +8081,10 @@ numpy_call_expr::runtime_eigenvalues(const std::vector<std::vector<exprt>> &m)
   const exprt slack =
     ieee_op("ieee_mul", from_double(16.0, double_type()), product_bound);
   const exprt real = nondet_bool();
-  const exprt re1 = lapack_value(0.0, INFINITY),
-              re2 = lapack_value(0.0, INFINITY);
-  const exprt im1 = lapack_value(0.0, INFINITY),
-              im2 = lapack_value(0.0, INFINITY);
+  const exprt re1 = lapack_value(0.0, INFINITY);
+  const exprt re2 = lapack_value(0.0, INFINITY);
+  const exprt im1 = lapack_value(0.0, INFINITY);
+  const exprt im2 = lapack_value(0.0, INFINITY);
   const exprt zero = from_double(0.0, double_type());
   code_assumet shape{if_exprt(
     real,
@@ -8125,10 +8172,10 @@ std::vector<std::pair<exprt, exprt>> numpy_call_expr::runtime_eigenvalues_3x3(
      trace,
      minors,
      product({from_double(1e3, double_type()), scale, scale, scale})});
-  const exprt re1 = lapack_value(0.0, INFINITY),
-              re2 = lapack_value(0.0, INFINITY);
-  const exprt im1 = lapack_value(0.0, INFINITY),
-              im2 = lapack_value(0.0, INFINITY);
+  const exprt re1 = lapack_value(0.0, INFINITY);
+  const exprt re2 = lapack_value(0.0, INFINITY);
+  const exprt im1 = lapack_value(0.0, INFINITY);
+  const exprt im2 = lapack_value(0.0, INFINITY);
   const exprt zero = from_double(0.0, double_type());
   const exprt reach = ieee_op("ieee_add", scale, scale);
   exprt::operandst within;
@@ -8201,11 +8248,12 @@ exprt numpy_call_expr::runtime_eigen_pairs(
     const auto &[re, im] = spectrum[k];
     values.push_back(make_complex(re, im));
     std::vector<exprt> column;
-    exprt::operandst real_vector, conjugate_vector;
+    exprt::operandst real_vector;
+    exprt::operandst conjugate_vector;
     for (std::size_t i = 0; i < n; ++i)
     {
-      const exprt x = lapack_value(0.0, INFINITY),
-                  y = lapack_value(0.0, INFINITY);
+      const exprt x = lapack_value(0.0, INFINITY);
+      const exprt y = lapack_value(0.0, INFINITY);
       column.push_back(make_complex(x, y));
       real_vector.push_back(equality_exprt(y, zero));
       if (k > 0)
@@ -8254,7 +8302,10 @@ exprt numpy_call_expr::runtime_singular_values(
 {
   raise_linalg(
     "LinAlgError", "SVD did not converge", not_exprt(entries_finite(m)));
-  const exprt &a = m[0][0], &b = m[0][1], &c = m[1][0], &d = m[1][1];
+  const exprt &a = m[0][0];
+  const exprt &b = m[0][1];
+  const exprt &c = m[1][0];
+  const exprt &d = m[1][1];
   const exprt scale = entry_scale(m);
   const exprt bound = within_floor(product(
     {from_double(4.0 * lapack_tolerance, double_type()), scale, scale}));
@@ -8281,9 +8332,11 @@ exprt numpy_call_expr::runtime_singular_values(
 static std::vector<exprt>
 minors_of(const std::vector<std::vector<exprt>> &m, std::size_t k)
 {
-  const std::size_t rows = m.size(), cols = m[0].size();
+  const std::size_t rows = m.size();
+  const std::size_t cols = m[0].size();
   std::vector<exprt> minors;
-  std::vector<bool> row_pick(rows, false), col_pick(cols, false);
+  std::vector<bool> row_pick(rows, false);
+  std::vector<bool> col_pick(cols, false);
   std::fill(row_pick.begin(), row_pick.begin() + k, true);
   do
   {
@@ -8398,7 +8451,8 @@ exprt numpy_call_expr::runtime_singular_values_of(
   exprt power = squared;
   for (std::size_t order = 1; order <= k; ++order)
   {
-    exprt target = nil_exprt(), symmetric = nil_exprt();
+    exprt target = nil_exprt();
+    exprt symmetric = nil_exprt();
     for (const exprt &minor : minors_of(m, order))
     {
       const exprt term = ieee_op("ieee_mul", minor, minor);
@@ -8464,7 +8518,8 @@ exprt numpy_call_expr::runtime_hermitian_values(
 exprt numpy_call_expr::runtime_svd_factors(
   const std::vector<std::vector<exprt>> &m)
 {
-  const std::size_t rows = m.size(), cols = m[0].size();
+  const std::size_t rows = m.size();
+  const std::size_t cols = m[0].size();
   const std::size_t k = std::min(rows, cols);
   const bool full = svd_flag("full_matrices", true);
   const exprt s = stored(runtime_singular_values_of(m));
@@ -8767,7 +8822,8 @@ exprt numpy_call_expr::runtime_solve(
   const nlohmann::json &original_a,
   const nlohmann::json &original_b)
 {
-  std::optional<std::vector<int>> a_shape, b_shape;
+  std::optional<std::vector<int>> a_shape;
+  std::optional<std::vector<int>> b_shape;
   const std::vector<std::vector<exprt>> m =
     runtime_entries(original_a, a_shape);
   const std::vector<std::vector<exprt>> v =
@@ -9484,11 +9540,16 @@ bool numpy_call_expr::svd_values_only() const
 static std::vector<singular_triple>
 singular_triples_2x2(const std::vector<std::vector<double>> &m)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
   const double largest =
     (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
   const double smallest = std::fabs(a * d - b * c) / largest;
-  const double p = a * a + c * c, q = a * b + c * d, r = b * b + d * d;
+  const double p = a * a + c * c;
+  const double q = a * b + c * d;
+  const double r = b * b + d * d;
   const double theta = std::atan2(2 * q, p - r) / 2;
   const std::vector<std::vector<double>> v = {
     {std::cos(theta), std::sin(theta)}, {-std::sin(theta), std::cos(theta)}};
@@ -9593,14 +9654,16 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     diagonal ? INFINITY : singular_gap(triples, 2 * value_radius);
   const double vector_radius = diagonal ? 0.0 : 1e-12 * (1 + norm / gap);
   std::vector<exprt> sigmas;
-  std::vector<std::vector<exprt>> us, vs;
+  std::vector<std::vector<exprt>> us;
+  std::vector<std::vector<exprt>> vs;
   for (const singular_triple &t : triples)
   {
     sigmas.push_back(lapack_value(t.sigma, value_radius));
     // A zero singular value ties no sign between its u and v.
     const exprt flip = nondet_bool();
     const exprt flip_v = t.sigma == 0.0 ? nondet_bool() : flip;
-    std::vector<exprt> u, v;
+    std::vector<exprt> u;
+    std::vector<exprt> v;
     for (std::size_t i = 0; i < n; ++i)
     {
       const exprt ui = lapack_value(t.u[i], vector_radius);
@@ -9612,7 +9675,8 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     vs.push_back(v);
   }
   assume_singular_order(sigmas);
-  std::vector<exprt> u_rows, vh_rows;
+  std::vector<exprt> u_rows;
+  std::vector<exprt> vh_rows;
   for (std::size_t i = 0; i < n; ++i)
   {
     std::vector<exprt> row;
@@ -9684,8 +9748,10 @@ void numpy_call_expr::bind_svd_relations(
   const std::pair<double, double> &radii,
   const std::array<std::vector<bool>, 2> &boxed)
 {
-  const double value_radius = radii.first, r = radii.second;
-  const std::size_t k = system.sigma.size(), rank = system.rank;
+  const double value_radius = radii.first;
+  const double r = radii.second;
+  const std::size_t k = system.sigma.size();
+  const std::size_t rank = system.rank;
   // Each reconstructed entry is a sum of k products of three results; past
   // max_reconstruction_products of them, or with a term over a vector no
   // box bounds, a solver takes minutes to find a counterexample, so the
@@ -9803,8 +9869,8 @@ space_turn numpy_call_expr::turn(std::size_t dimension, std::size_t count)
   space_turn turn;
   if (dimension == 2)
   {
-    const exprt a = lapack_value(0.0, unit_box),
-                b = lapack_value(0.0, unit_box);
+    const exprt a = lapack_value(0.0, unit_box);
+    const exprt b = lapack_value(0.0, unit_box);
     relate_near(
       ieee_op("ieee_add", ieee_op("ieee_mul", a, a), ieee_op("ieee_mul", b, b)),
       1.0,
@@ -9839,7 +9905,8 @@ std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
   double tilt,
   const space_turn &turn)
 {
-  const std::size_t d = basis.size(), length = basis.front().size();
+  const std::size_t d = basis.size();
+  const std::size_t length = basis.front().size();
   const double slack = 4 * tilt + 16 * lapack_tolerance +
                        static_cast<double>((d - 1) * (d - 1)) * 1e-15;
   std::vector<std::vector<exprt>> vectors;
@@ -10014,7 +10081,8 @@ exprt numpy_call_expr::dense_svd_factors(
 {
   const dense_spectrum::singular_system system =
     dense_spectrum::singular_system_of(m, svd_flag("full_matrices", true));
-  const std::size_t k = system.sigma.size(), rank = system.rank;
+  const std::size_t k = system.sigma.size();
+  const std::size_t rank = system.rank;
   const double norm = frobenius_norm(m);
   const double value_radius = 1e-12 * norm;
   const std::vector<bool> pairs = repeated_pairs(system, value_radius);
@@ -10023,7 +10091,8 @@ exprt numpy_call_expr::dense_svd_factors(
     throw std::runtime_error(
       "TypeError: numpy.linalg.svd of a matrix larger than 2x2 with close "
       "singular values is not supported");
-  std::vector<std::vector<exprt>> us, vs;
+  std::vector<std::vector<exprt>> us;
+  std::vector<std::vector<exprt>> vs;
   std::array<std::vector<bool>, 2> boxed;
   std::vector<std::size_t> free_columns;
   determined_vectors(system, pairs, vector_radius, us, vs, boxed, free_columns);
@@ -10040,7 +10109,8 @@ exprt numpy_call_expr::dense_svd_factors(
   for (std::size_t j = 0; j < k; ++j)
     sigmas.push_back(lapack_value(system.sigma[j], value_radius));
   assume_singular_order(sigmas);
-  std::vector<exprt> u_rows, vh_rows;
+  std::vector<exprt> u_rows;
+  std::vector<exprt> vh_rows;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
     std::vector<exprt> row;
@@ -10135,7 +10205,8 @@ exprt numpy_call_expr::bounded_binary_ufunc(const std::string &function)
       literal = from_double(to_double(number), double_type());
     operands.push_back(literal ? *literal : elementwise_operand(function, arg));
   }
-  const exprt &a = operands[0], &b = operands[1];
+  const exprt &a = operands[0];
+  const exprt &b = operands[1];
   for (const exprt &operand : operands)
     if (!type_utils::is_number_type(array_leaf_type(operand.type())))
       throw std::runtime_error(
@@ -10236,7 +10307,8 @@ exprt numpy_call_expr::integer_power(const exprt &base, const exprt &exponent)
     for (BigInt rest = known; rest > 0; rest /= 2)
       ++bits;
   }
-  exprt result = from_integer(1, type), square = base;
+  exprt result = from_integer(1, type);
+  exprt square = base;
   for (std::size_t k = 0; k < bits; ++k)
   {
     exprt shifted("lshr", type);
@@ -10357,7 +10429,8 @@ exprt numpy_call_expr::arithmetic_element(
     {"square", {"ieee_mul", "*"}},
     {"divide", {"ieee_div", "/"}},
     {"true_divide", {"ieee_div", "/"}}};
-  const exprt &a = x.front(), &b = x.back();
+  const exprt &a = x.front();
+  const exprt &b = x.back();
   if (std::optional<exprt> unary = unary_element(function, a))
     return *unary;
   if (std::optional<exprt> quotient = division_element(function, leaf, a, b))
@@ -13036,7 +13109,10 @@ exprt numpy_call_expr::create_expr_from_call()
         bool lhs_is_2d = type_handler_.is_2d_array(lhs);
         bool rhs_is_2d = type_handler_.is_2d_array(rhs);
 
-        size_t m, n, n2, p;
+        size_t m;
+        size_t n;
+        size_t n2;
+        size_t p;
         typet base_type;
         bool result_is_scalar = false;
         bool result_is_1d = false;
@@ -15394,7 +15470,8 @@ fold_double(const std::string &function, double left, double right)
 static std::optional<BigInt>
 fold_integer(const std::string &function, int64_t left, int64_t right)
 {
-  const BigInt a(left), b(right);
+  const BigInt a(left);
+  const BigInt b(right);
   if (function == "add")
     return a + b;
   if (function == "subtract")

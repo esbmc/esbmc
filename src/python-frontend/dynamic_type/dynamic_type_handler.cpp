@@ -2182,7 +2182,8 @@ exprt dynamic_type_handler::build_numeric_conversion(
     throw std::runtime_error("str conversion models not in symbol table");
 
   const exprt text = build_typecast(value, pointer_typet(char_type()));
-  std::vector<exprt> valid_args{text}, parse_args{text};
+  std::vector<exprt> valid_args{text};
+  std::vector<exprt> parse_args{text};
   if (!to_float)
   {
     const exprt base = from_integer(10, int_type());

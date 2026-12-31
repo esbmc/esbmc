@@ -2169,7 +2169,8 @@ bool make_widened_difference(
     if (!is_constant_int2t(e))
       return false;
     const BigInt &v = to_constant_int2t(e).value;
-    BigInt lo(-2147483648LL), hi(2147483647LL);
+    BigInt lo(-2147483648LL);
+    BigInt hi(2147483647LL);
     return v >= lo && v <= hi;
   };
   if (!wide_side_is_int32_constant(a) || !wide_side_is_int32_constant(b))
@@ -2186,7 +2187,8 @@ bool make_widened_difference(
 /// L = 0 or 1 depending on strict/non-strict.
 bool measure_from_relational(const expr2tc &atom, expr2tc &m, expr2tc &L)
 {
-  expr2tc a, b;
+  expr2tc a;
+  expr2tc b;
   BigInt bound;
   if (is_greaterthan2t(atom))
   {
@@ -2238,7 +2240,8 @@ bool measure_from_disequality(
   if (!is_notequal2t(atom))
     return false;
   const notequal2t &neq = to_notequal2t(atom);
-  expr2tc m_ab, m_ba;
+  expr2tc m_ab;
+  expr2tc m_ba;
   if (!make_widened_difference(neq.side_1, neq.side_2, m_ab))
     return false;
   if (!make_widened_difference(neq.side_2, neq.side_1, m_ba))
@@ -2268,7 +2271,8 @@ bool measure_candidates_from_guard(
   flatten_and(guard, atoms);
   for (const expr2tc &atom : atoms)
   {
-    expr2tc m, L;
+    expr2tc m;
+    expr2tc L;
     if (measure_from_relational(atom, m, L))
     {
       out.emplace_back(m, L);
@@ -2726,7 +2730,8 @@ expr2tc synthesize_invariant(
     }
     if (!ok)
       continue;
-    cand ge, le;
+    cand ge;
+    cand le;
     ge.atom = greaterthanequal2tc(v, c);
     le.atom = lessthanequal2tc(v, c);
     for (const auto &vp : vps)
@@ -2754,7 +2759,8 @@ expr2tc synthesize_invariant(
       !is_bv_type(lhs->type) || !is_bv_type(rhs->type) ||
       lhs->type->get_width() > 32 || rhs->type->get_width() > 32)
       continue;
-    expr2tc l = widen_arith(lhs), r = widen_arith(rhs);
+    expr2tc l = widen_arith(lhs);
+    expr2tc r = widen_arith(rhs);
     if (is_nil_expr(l) || is_nil_expr(r))
       continue;
     // Build per-path widened post-state images; skip the atom if any path
@@ -3084,7 +3090,8 @@ private:
   std::optional<std::vector<BigInt>>
   guess(const std::set<size_t> &open, const std::set<size_t> &strict, int limit)
   {
-    std::vector<expr2tc> weights, constraints;
+    std::vector<expr2tc> weights;
+    std::vector<expr2tc> constraints;
     expr2tc nonzero = gen_false_expr();
     for (size_t i = 0; i < variables.size(); i++)
     {
@@ -3459,7 +3466,8 @@ bool plain_measure(const namespacet &ns, const expr2tc &e)
     is_dereference2t(e) || is_index2t(e) || is_member2t(e) ||
     is_address_of2t(e) || is_sideeffect2t(e))
     return false;
-  bool plain = true, leaf = true;
+  bool plain = true;
+  bool leaf = true;
   e->foreach_operand([&](const expr2tc &op) {
     leaf = false;
     plain = plain && plain_measure(ns, op);
@@ -3650,7 +3658,8 @@ bool prove_self_recursion_terminates(
       // Measure from the path condition's relational atom. For a
       // conjunction we use the first relational conjunct that yields a
       // measure (the guards were collected outermost-first).
-      expr2tc m, L;
+      expr2tc m;
+      expr2tc L;
       bool got = false;
       for (const auto &g : active_guards)
         if (!touches_memory(g) && measure_from_relational(g, m, L))

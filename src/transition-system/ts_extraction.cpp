@@ -457,10 +457,17 @@ bool extract_transition_system(
   // Marker regions: [init_first, init_last] [pre_first, pre_last]
   // [post_first, post_last], then the suffix.
   const size_t none = SIZE_MAX;
-  size_t init_first = none, pre_first = none, pre_last = none,
-         post_first = none, post_last = none;
-  std::vector<expr2tc> init(n), pre(n), post(n);
-  std::vector<int> seen_init(n), seen_pre(n), seen_post(n);
+  size_t init_first = none;
+  size_t pre_first = none;
+  size_t pre_last = none;
+  size_t post_first = none;
+  size_t post_last = none;
+  std::vector<expr2tc> init(n);
+  std::vector<expr2tc> pre(n);
+  std::vector<expr2tc> post(n);
+  std::vector<int> seen_init(n);
+  std::vector<int> seen_pre(n);
+  std::vector<int> seen_post(n);
   for (size_t i = 0; i < steps.size(); i++)
   {
     const auto &s = *steps[i];
@@ -542,8 +549,10 @@ bool extract_transition_system(
   // Prefix [0, init_first), havoc region (init, pre_first), body
   // (pre_last, post_first), suffix (post_last, ...). The suffix runs in the
   // step that exits, which has no successor, so what it writes is not state.
-  std::unordered_set<expr2tc, irep2_hash> body_lhs, suffix_lhs;
-  expr2tc prefix_assumpt = gen_true_expr(), body_assumpt = gen_true_expr();
+  std::unordered_set<expr2tc, irep2_hash> body_lhs;
+  std::unordered_set<expr2tc, irep2_hash> suffix_lhs;
+  expr2tc prefix_assumpt = gen_true_expr();
+  expr2tc body_assumpt = gen_true_expr();
   for (size_t i = 0; i < steps.size(); i++)
   {
     const auto &s = *steps[i];
@@ -650,7 +659,8 @@ bool extract_transition_system(
     }
   ts.set_step_local(std::move(step_local));
 
-  std::unordered_set<std::string> before_loop, state;
+  std::unordered_set<std::string> before_loop;
+  std::unordered_set<std::string> state;
   for (const auto &d : ts.prefix_defs)
     before_loop.insert(l1_name(to_equality2t(d).side_1));
   for (const auto &e : pre)

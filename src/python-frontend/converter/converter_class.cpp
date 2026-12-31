@@ -768,7 +768,8 @@ void python_converter::refuse_misaligned_self_call(
     std::find(mro->begin(), mro->end(), own_name.as_string()) == mro->end())
     return;
 
-  std::set<irep_idt> visited{callee->id}, accessed;
+  std::set<irep_idt> visited{callee->id};
+  std::set<irep_idt> accessed;
   collect_method_self_members(*callee, symbol_table_, visited, accessed);
   for (const irep_idt &name : accessed)
     if (!same_slot(*own, *given, name))

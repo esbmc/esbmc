@@ -1290,7 +1290,9 @@ symbol_id function_call_builder::build_function_id() const
 
   const std::string &func_type = func_json["_type"];
 
-  std::string func_name, obj_name, class_name;
+  std::string func_name;
+  std::string obj_name;
+  std::string class_name;
 
   symbol_id function_id(python_file, current_class_name, current_function_name);
 

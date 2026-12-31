@@ -909,7 +909,8 @@ exprt python_converter::handle_none_comparison(
   // with forward/back migrate arms (since #3289), so migrating the operands,
   // building, and back-migrating once is the exact round-trip of the legacy
   // node. Spike-1 confirmed the operands are already resolved at this site.
-  expr2tc lhs2, rhs2;
+  expr2tc lhs2;
+  expr2tc rhs2;
   migrate_expr(lhs, lhs2);
   migrate_expr(rhs, rhs2);
   exprt isnone_expr = migrate_expr_back(isnone2tc(lhs2, rhs2));

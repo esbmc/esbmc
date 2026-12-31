@@ -296,7 +296,8 @@ exprt python_list::typed_range()
     args.push_back(from_integer(0, typed_int_type()));
   for (const auto &bound : bounds)
     args.push_back(to_value_expr(converter_.get_expr(bound), converter_.ns));
-  BigInt start, stop;
+  BigInt start;
+  BigInt stop;
   if (
     !args[0].is_constant() || !args[1].is_constant() ||
     to_integer(args[0], start) || to_integer(args[1], stop) ||

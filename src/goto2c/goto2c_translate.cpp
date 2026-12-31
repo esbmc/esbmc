@@ -179,7 +179,8 @@ static enclosablet scope_respecting_blocks(const goto_programt &goto_program)
       auto at = [&](goto_programt::const_targett it) {
         return it == end ? position.size() : position.at(&*it);
       };
-      const std::size_t a = at(first), b = at(last);
+      const std::size_t a = at(first);
+      const std::size_t b = at(last);
       for (const auto &[scope, span] : extent)
       {
         // The function scope is always open.

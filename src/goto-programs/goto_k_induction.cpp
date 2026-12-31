@@ -3460,7 +3460,8 @@ void restate_exit_claims(
 
   // The head may reach its exit test through temporaries it declares, such as
   // the result of a __VERIFIER_nondet_*() loop condition.
-  std::unordered_set<irep_idt, irep_id_hash> declared, nondet;
+  std::unordered_set<irep_idt, irep_id_hash> declared;
+  std::unordered_set<irep_idt, irep_id_hash> nondet;
   goto_programt::targett test = head;
   for (; !test->is_goto(); ++test)
   {

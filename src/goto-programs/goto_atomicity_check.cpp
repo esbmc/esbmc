@@ -289,7 +289,8 @@ void goto_atomicity_checkt::check(goto_programt &program)
 {
   // Pre-collect the iterators of all instructions we want to instrument.
   // This two-pass approach avoids re-processing the instructions we insert.
-  std::vector<goto_programt::targett> assign_instrs, guard_instrs;
+  std::vector<goto_programt::targett> assign_instrs;
+  std::vector<goto_programt::targett> guard_instrs;
 
   for (auto it = program.instructions.begin(); it != program.instructions.end();
        ++it)

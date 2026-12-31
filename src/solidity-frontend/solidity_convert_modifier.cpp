@@ -102,7 +102,8 @@ bool solidity_convertert::get_function_definition(
   get_location_from_node(ast_node, location_begin);
 
   // 7. Populate "std::string id, name"
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_function_definition_name(ast_node, name, id);
   assert(!name.empty());
   log_debug(
@@ -193,7 +194,8 @@ bool solidity_convertert::get_function_definition(
       "solidity", "\t parsing function {}'s body", current_functionName);
     bool add_reentry = is_reentry_check && !is_event_err_lib && !is_ctor;
 
-    code_blockt copy_out, copy_in;
+    code_blockt copy_out;
+    code_blockt copy_in;
     if (
       (is_event_err_lib || is_free_function) &&
       get_storage_param_copies(ast_node, c_name, name, copy_out, copy_in))

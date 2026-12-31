@@ -54,7 +54,8 @@ void solidity_convertert::get_static_contract_instance_ref(
   const std::string &c_name,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_static_contract_instance_name(c_name, name, id);
   typet t = symbol_typet(prefix + c_name);
   new_expr = exprt("symbol", t);
@@ -67,7 +68,8 @@ void solidity_convertert::add_static_contract_instance(const std::string c_name)
 {
   log_debug("solidity", "\tAdd static instance of contract {}", c_name);
 
-  std::string ctor_ins_name, ctor_ins_id;
+  std::string ctor_ins_name;
+  std::string ctor_ins_id;
   get_static_contract_instance_name(c_name, ctor_ins_name, ctor_ins_id);
 
   // inheritance instance: make a copy of the static instance
@@ -174,7 +176,8 @@ void solidity_convertert::get_inherit_ctor_definition(
   const std::string c_name,
   exprt &new_expr)
 {
-  std::string fname, fid;
+  std::string fname;
+  std::string fid;
   get_inherit_ctor_definition_name(c_name, fname, fid);
 
   if (context.find_symbol(fid) != nullptr)
@@ -315,7 +318,8 @@ void solidity_convertert::get_inherit_static_contract_instance(
   symbolt &sym)
 {
   log_debug("solidity", "get inherit_static_contract_instance");
-  std::string ctor_ins_name, ctor_ins_id;
+  std::string ctor_ins_name;
+  std::string ctor_ins_id;
   get_inherit_static_contract_instance_name(
     bs_c_name, c_name, ctor_ins_name, ctor_ins_id);
 
@@ -420,7 +424,8 @@ void solidity_convertert::get_contract_mutex_expr(
   const exprt &this_expr,
   exprt &expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   exprt _mutex;
   get_contract_mutex_name(c_name, name, id);
   if (context.find_symbol(id) == nullptr)
@@ -437,7 +442,8 @@ bool solidity_convertert::is_sol_builin_symbol(
   const std::string &cname,
   const std::string &name)
 {
-  std::string tx_name, tx_id;
+  std::string tx_name;
+  std::string tx_id;
   get_contract_mutex_name(cname, tx_name, tx_id);
   std::set<std::string> list = {
     "$address", "$codehash", "$balance", "$code", tx_name, "_ESBMC_bind_cname"};
@@ -596,7 +602,8 @@ bool solidity_convertert::multi_transaction_verification(
     "Solidity", "@@@ performs transaction verification on contract {}", c_name);
 
   // 0. initialize "sol_main" body and while-loop body
-  codet func_body, while_body;
+  codet func_body;
+  codet while_body;
   static_lifetime_init(context, func_body);
   func_body.make_block();
   static_lifetime_init(context, while_body);

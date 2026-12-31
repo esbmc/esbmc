@@ -174,7 +174,9 @@ bool esbmc_parseoptionst::process_function_contracts(
   // name that was used unusable, and would reject
   // `--enforce-contract f --replace-call-with-contract "*"`, which is how four
   // existing tests enforce one function and abstract the rest.
-  std::set<std::string> to_enforce, to_replace, annotated;
+  std::set<std::string> to_enforce;
+  std::set<std::string> to_replace;
+  std::set<std::string> annotated;
 
   if (has_enforce)
     to_enforce = process_function_list(cmdline.get_values("enforce-contract"));

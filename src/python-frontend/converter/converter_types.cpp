@@ -1028,7 +1028,8 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
   typet found_type = empty_typet();
   assert(found_type.is_empty());
 
-  bool has_bool = false, has_str = false;
+  bool has_bool = false;
+  bool has_str = false;
   for (exprt e : bool_op.operands())
   {
     // First, try to solve the underlying type...

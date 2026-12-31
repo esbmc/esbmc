@@ -554,7 +554,8 @@ void solidity_convertert::allocate_member_arrays(
     }
     else
     {
-      exprt size, size_of;
+      exprt size;
+      exprt size_of;
       get_size_expr(member, size);
       get_size_of_expr(comp.type().subtype(), size_of);
       side_effect_expr_function_callt alloc;
@@ -748,7 +749,8 @@ bool solidity_convertert::convert_array_argument(
                     arg_id.find("_storage") != std::string::npos))
   {
     // an external call and a move from storage to memory copy the array
-    exprt size, size_of;
+    exprt size;
+    exprt size_of;
     get_size_expr(arg, size);
     get_size_of_expr(t.subtype(), size_of);
     side_effect_expr_function_callt copy;
@@ -1091,7 +1093,8 @@ bool solidity_convertert::get_empty_array_ref(
   nlohmann::json callee_arg_json = expr["arguments"][0];
 
   // Get name, id;
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_aux_array_name(name, id);
 
   // Get Location
@@ -1131,7 +1134,8 @@ exprt solidity_convertert::new_aux_symbol(
   const typet &type,
   const locationt &location)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_aux_var(name, id);
   symbolt sym;
   get_default_symbol(
@@ -1149,7 +1153,8 @@ exprt solidity_convertert::make_aux_var(
   if (val.is_symbol())
     return val;
 
-  std::string aux_name, aux_id;
+  std::string aux_name;
+  std::string aux_id;
   get_aux_var(aux_name, aux_id);
 
   typet t = val.type();

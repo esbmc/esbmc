@@ -269,11 +269,14 @@ cycle_components(const goto_programt &program)
     std::vector<goto_programt::const_targett> next;
     size_t visited = 0;
   };
-  std::unordered_map<const instructiont *, size_t> index, low, component;
+  std::unordered_map<const instructiont *, size_t> index;
+  std::unordered_map<const instructiont *, size_t> low;
+  std::unordered_map<const instructiont *, size_t> component;
   std::unordered_set<const instructiont *> on_stack;
   std::vector<const instructiont *> stack;
   std::vector<framet> frames;
-  size_t counter = 0, components = 0;
+  size_t counter = 0;
+  size_t components = 0;
 
   auto enter = [&](goto_programt::const_targett it) {
     index[&*it] = low[&*it] = counter++;
@@ -1107,7 +1110,8 @@ void goto_loopst::add_loop_var(
   // pointer at loop entry — unsound if the loop never reassigns it.
   if (is_modified)
   {
-    expr2tc root, chain;
+    expr2tc root;
+    expr2tc chain;
     std::vector<expr2tc> indices;
     if (split_member_write(expr, root, chain, indices) && check_var_name(root))
     {

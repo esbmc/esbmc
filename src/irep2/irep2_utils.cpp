@@ -578,7 +578,8 @@ std::string type_to_string(const symbol_renaming_level &theval, int)
 
 std::string type_to_string(const BigInt &theint, int)
 {
-  char buffer[256], *buf;
+  char buffer[256];
+  char *buf;
 
   buf = theint.as_string(buffer, 256);
   return std::string(buf);

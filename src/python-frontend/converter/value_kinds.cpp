@@ -47,7 +47,9 @@ const nlohmann::json &params(const nlohmann::json &fn)
 const std::string &builtin_kind(const std::string &name)
 {
   static const std::string none;
-  static const std::string str = "str", num = "num", real = "float";
+  static const std::string str = "str";
+  static const std::string num = "num";
+  static const std::string real = "float";
   static const std::set<std::string> strs = {
     "str", "repr", "format", "chr", "hex", "oct", "bin"};
   static const std::set<std::string> nums = {
@@ -328,7 +330,8 @@ std::vector<value_kinds::scoped> value_kinds::returned_functions(
   std::vector<scoped> out;
   for (const auto &[fn, fn_scope] : callees(call["func"], scope, depth + 1))
   {
-    bool returns, yields;
+    bool returns;
+    bool yields;
     for (const nlohmann::json *value : return_values(*fn, returns, yields))
     {
       if (!value)
@@ -365,7 +368,8 @@ void value_kinds::call_kinds(
 
   for (const auto &[fn, fn_scope] : callees(func, scope, depth))
   {
-    bool returns, yields;
+    bool returns;
+    bool yields;
     for (const nlohmann::json *value : return_values(*fn, returns, yields))
     {
       if (value)
@@ -403,7 +407,8 @@ void value_kinds::kinds_of(
   }
   else if (t == "BinOp")
   {
-    std::set<std::string> left, right;
+    std::set<std::string> left;
+    std::set<std::string> right;
     kinds_of(expr["left"], scope, left, depth + 1);
     kinds_of(expr["right"], scope, right, depth + 1);
     if (const char *kind = binop_kind(left, right, node_type(expr["op"])))

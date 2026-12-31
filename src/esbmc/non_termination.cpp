@@ -143,7 +143,8 @@ bool extract_value_set_membership(
   out_symbol = expr2tc();
   for (const expr2tc &a : atoms)
   {
-    expr2tc lhs, rhs;
+    expr2tc lhs;
+    expr2tc rhs;
     if (atom_is_neq)
     {
       if (!is_notequal2t(a))
@@ -1174,7 +1175,8 @@ private:
     case opt::div:
     case opt::mod:
     {
-      const int64_t a = eval(n.a), b = eval(n.b);
+      const int64_t a = eval(n.a);
+      const int64_t b = eval(n.b);
       if (b == 0 || (a == INT64_MIN && b == -1))
         throw unsupportedt();
       // C11 6.5.5p6: the quotient truncates toward zero.
@@ -1656,7 +1658,8 @@ std::vector<std::pair<locationt, std::string>> assume_reachable_loop_states(
           return s0.count(to_symbol2t(w).thename);
         }))
       continue;
-    std::unordered_set<irep_idt, irep_id_hash> written, used;
+    std::unordered_set<irep_idt, irep_id_hash> written;
+    std::unordered_set<irep_idt, irep_id_hash> used;
     if (!updater_globals(
           goto_functions, f_it->first, callee_name, s0, written, used))
       continue;

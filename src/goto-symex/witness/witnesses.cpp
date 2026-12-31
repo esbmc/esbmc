@@ -1114,7 +1114,8 @@ static locationt moved_to(const locationt &call, size_t line, size_t column)
 
 std::optional<locationt> nondet_call_rparen(const locationt &call)
 {
-  size_t line, column;
+  size_t line;
+  size_t column;
   const std::vector<std::string> *lines = source_at(call, line, column);
   if (lines == nullptr)
     return std::nullopt;
@@ -1171,7 +1172,8 @@ closing_paren(const std::vector<std::string> &lines, size_t line, size_t column)
 
 std::optional<locationt> call_rparen(const locationt &call)
 {
-  size_t line, column;
+  size_t line;
+  size_t column;
   const std::vector<std::string> *lines = source_at(call, line, column);
   if (lines == nullptr)
     return std::nullopt;

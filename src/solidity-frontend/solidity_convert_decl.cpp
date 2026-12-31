@@ -311,7 +311,8 @@ bool solidity_convertert::get_var_decl(
   bool is_inherited = is_state_var && ast_node.contains("is_inherited");
 
   // 2. populate id and name
-  std::string name, id;
+  std::string name;
+  std::string id;
   // TODO: Omitted variable
   if (ast_node["name"].get<std::string>().empty())
     // Omitted variable
@@ -666,7 +667,8 @@ bool solidity_convertert::get_var_decl(
     // 2.
     // => struct mapping_t_fast test = {_ESBMC_inf_test};
     // 1. construct static infinite array
-    std::string arr_name, arr_id;
+    std::string arr_name;
+    std::string arr_id;
     get_mapping_inf_arr_name(current_contractName, name, arr_name, arr_id);
     symbolt arr_s;
     std::string mapping_struct_name = "_ESBMC_Mapping";
@@ -701,7 +703,8 @@ bool solidity_convertert::get_var_decl(
     // Use name-based component lookup to be robust against padding fields
     const struct_typet &map_struct = to_struct_type(map_t);
     const auto &comps = map_struct.components();
-    unsigned base_idx = 0, addr_idx = 1;
+    unsigned base_idx = 0;
+    unsigned addr_idx = 1;
     for (unsigned i = 0; i < comps.size(); i++)
     {
       if (comps[i].get_name() == "base")
@@ -790,7 +793,8 @@ bool solidity_convertert::bind_pushed_element(
   const nlohmann::json &push_call)
 {
   const nlohmann::json &callee = push_call["expression"];
-  exprt array, push;
+  exprt array;
+  exprt push;
   if (
     callee.value("memberName", "") != "push" ||
     !push_call["arguments"].empty() || get_expr(callee["expression"], array) ||
@@ -819,7 +823,8 @@ bool solidity_convertert::bind_pushed_element(
 bool solidity_convertert::get_struct_class(const nlohmann::json &struct_def)
 {
   // 1. populate name, id
-  std::string id, name;
+  std::string id;
+  std::string name;
   struct_typet t = struct_typet();
 
   if (struct_def["nodeType"].get<std::string>() == "ContractDefinition")
@@ -1152,7 +1157,8 @@ bool solidity_convertert::get_noncontract_decl_ref(
   }
   else if (decl["nodeType"] == "ErrorDefinition")
   {
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_error_definition_name(decl, name, id);
 
     if (context.find_symbol(id) == nullptr)
@@ -1342,7 +1348,8 @@ bool solidity_convertert::get_error_definition(const nlohmann::json &ast_node)
   get_current_contract_name(ast_node, cname);
 
   // e.g. name: errmsg; id: sol:@errmsg#12
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_error_definition_name(ast_node, name, id);
   const int id_num = ast_node["id"].get<int>();
 

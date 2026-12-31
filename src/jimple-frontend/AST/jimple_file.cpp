@@ -116,7 +116,8 @@ exprt jimple_file::to_exprt(contextt &ctx) const
 
   exprt e = code_skipt();
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   id = "tag-" + this->class_name;
   name = this->class_name;
 

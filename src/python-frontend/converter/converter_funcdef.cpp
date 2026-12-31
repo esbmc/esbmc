@@ -129,7 +129,9 @@ void collect_nested_scope(
   const nlohmann::json &node,
   std::set<std::string> &loads)
 {
-  std::set<std::string> inner_loads, inner_bound, inner_rebound;
+  std::set<std::string> inner_loads;
+  std::set<std::string> inner_bound;
+  std::set<std::string> inner_rebound;
   collect_scope_names(node, inner_loads, inner_bound, inner_rebound, true);
   for (const std::string &name : inner_loads)
     if (!inner_bound.contains(name))
@@ -173,7 +175,9 @@ void collect_scope_names(
 /// Names @p function_node reads from an enclosing scope.
 std::set<std::string> free_variables(const nlohmann::json &function_node)
 {
-  std::set<std::string> loads, bound, rebound;
+  std::set<std::string> loads;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_scope_names(function_node, loads, bound, rebound, true);
 
   std::set<std::string> free;
@@ -207,7 +211,8 @@ void count_bindings(
     return;
 
   const std::string kind = node.value("_type", "");
-  std::set<std::string> bound, rebound;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_bindings(kind, node, bound, rebound);
   for (const std::string &name : nested ? rebound : bound)
     ++writes[name];
@@ -3593,7 +3598,9 @@ static std::optional<std::size_t> forwarded_param_index(
     return std::nullopt;
 
   const std::string name = arg.value("id", "");
-  std::set<std::string> loads, bound, rebound;
+  std::set<std::string> loads;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_scope_names((*def)["body"], loads, bound, rebound);
   if (bound.contains(name) || rebound.contains(name))
     return std::nullopt;
@@ -4641,7 +4648,8 @@ static std::optional<std::set<std::string>> imported_function_names(
   const std::string &name)
 {
   std::set<std::string> names;
-  bool imports_module = false, reads_name_attribute = false;
+  bool imports_module = false;
+  bool reads_name_attribute = false;
   std::vector<const nlohmann::json *> pending = {&module};
   while (!pending.empty())
   {

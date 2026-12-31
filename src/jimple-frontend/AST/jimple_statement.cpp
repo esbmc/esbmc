@@ -274,7 +274,8 @@ expr2tc jimple_invoke::to_code2t(
   oss << base_class << ":" << method;
   expr2tc function = symbol_expr2tc(*ctx.find_symbol(oss.str()));
 
-  std::vector<expr2tc> args, ops;
+  std::vector<expr2tc> args;
+  std::vector<expr2tc> ops;
 
   // The @this / @parameterN assignments mirror to_exprt: the arguments alone
   // do not bind the callee's parameter symbols.

@@ -64,7 +64,8 @@ typet common_number_type(const typet &a, const typet &b)
   auto signed_width = [](const type2tc &t) -> unsigned {
     return is_bool_type(t) ? 2 : t->get_width() + is_unsignedbv_type(t);
   };
-  const type2tc a_kind = scalar_probe_type(a), b_kind = scalar_probe_type(b);
+  const type2tc a_kind = scalar_probe_type(a);
+  const type2tc b_kind = scalar_probe_type(b);
   if (is_floatbv_type(a_kind) || is_floatbv_type(b_kind))
     return double_type();
   return signedbv_typet(std::max(signed_width(a_kind), signed_width(b_kind)));
@@ -335,7 +336,10 @@ std::string py_percent_format(
     // Parse an optional conversion spec: %[flags][width][.precision]<conv>.
     // Cap width/precision so a pathological digit run cannot overflow int
     // (signed-overflow UB); any field this wide is rejected below.
-    bool left = false, zero = false, plus = false, space = false;
+    bool left = false;
+    bool zero = false;
+    bool plus = false;
+    bool space = false;
     for (; i + 1 < fmt.size(); ++i)
     {
       const char f = fmt[i + 1];
@@ -857,7 +861,8 @@ expr2tc python_converter::exact_int_float_relation(
   if (it == mirrored.end())
     return expr2tc();
 
-  expr2tc i, f;
+  expr2tc i;
+  expr2tc f;
   migrate_expr(*int_lhs ? lhs : rhs, i);
   migrate_expr(*int_lhs ? rhs : lhs, f);
   auto rounded = [&](ieee_floatt::rounding_modet rm) {
@@ -866,7 +871,8 @@ expr2tc python_converter::exact_int_float_relation(
   };
   const expr2tc down = rounded(ieee_floatt::ROUND_TO_MINUS_INF);
   const expr2tc up = rounded(ieee_floatt::ROUND_TO_PLUS_INF);
-  expr2tc down_value = down, up_value = up;
+  expr2tc down_value = down;
+  expr2tc up_value = up;
   simplify(down_value);
   simplify(up_value);
   if (is_constant_floatbv2t(down_value) && down_value == up_value)
@@ -895,7 +901,8 @@ static bool is_same_term(const exprt &a, const exprt &b)
     return true;
   if (a.id() != b.id())
     return false;
-  std::vector<exprt> a_tmps, b_tmps;
+  std::vector<exprt> a_tmps;
+  std::vector<exprt> b_tmps;
   collect_assigned_tmps(a, a_tmps);
   collect_assigned_tmps(b, b_tmps);
   if (a_tmps.empty() || a_tmps.size() != b_tmps.size())
@@ -904,7 +911,8 @@ static bool is_same_term(const exprt &a, const exprt &b)
   for (size_t i = 0; i < a_tmps.size(); ++i)
     rename.insert(a_tmps[i].identifier(), b_tmps[i]);
   // replace() gives an untyped node an empty type, so run it on both.
-  exprt a_renamed = a, b_renamed = b;
+  exprt a_renamed = a;
+  exprt b_renamed = b;
   rename.replace(a_renamed);
   rename.replace(b_renamed);
   return a_renamed == b_renamed;
@@ -928,7 +936,8 @@ static exprt *find_subexpr(exprt &e, const exprt &what)
 // their legacy form, so normalise both sides before matching.
 static exprt *find_normalised_subexpr(exprt &e, exprt &what)
 {
-  expr2tc e2, what2;
+  expr2tc e2;
+  expr2tc what2;
   migrate_expr(e, e2);
   migrate_expr(what, what2);
   e = migrate_expr_back(e2);
@@ -1115,7 +1124,8 @@ exprt python_converter::guard_nonfinite_float_to_int(
 // from halfway between the largest double and 2 ** 1024 on.
 static expr2tc overflows_double(const exprt &n, const exprt &divisor)
 {
-  expr2tc value, by = gen_one(int_type2());
+  expr2tc value;
+  expr2tc by = gen_one(int_type2());
   migrate_expr(n, value);
   if (divisor.is_not_nil())
     migrate_expr(divisor, by);
@@ -1727,7 +1737,8 @@ exprt python_converter::boolop_string_truthiness(
   if (
     !cond.is_boolean() || !value.type().is_pointer() || has_side_effect(value))
     return cond;
-  expr2tc value2, cond2;
+  expr2tc value2;
+  expr2tc cond2;
   migrate_expr(value, value2);
   migrate_expr(cond, cond2);
   exprt guarded = migrate_expr_back(
@@ -2159,7 +2170,9 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
       // as any_type() while the operands stay concrete (extract_type_from_
       // boolean_op's "fall back to Any" path); if2t asserts type-id equality,
       // so those reconcile post-conversion via the legacy adjuster as before.
-      expr2tc cond2, current2, result2;
+      expr2tc cond2;
+      expr2tc current2;
+      expr2tc result2;
       migrate_expr(current_cond, cond2);
       migrate_expr(current, current2);
       migrate_expr(result_expr, result2);
@@ -4356,7 +4369,8 @@ static expr2tc value_int_array_equality(const exprt &lhs, const exprt &rhs)
   for (long long i = 0; i < n; ++i)
   {
     const exprt idx = from_integer(i, index_type());
-    expr2tc li, ri;
+    expr2tc li;
+    expr2tc ri;
     migrate_expr(index_exprt(lhs, idx, long_long_int_type()), li);
     migrate_expr(index_exprt(rhs, idx, long_long_int_type()), ri);
     const expr2tc eq = equality2tc(li, ri);
@@ -5119,7 +5133,8 @@ exprt python_converter::build_guarded_binop(
   }
   else if (op == "Pow")
   {
-    expr2tc base, exponent;
+    expr2tc base;
+    expr2tc exponent;
     migrate_expr(lhs, base);
     migrate_expr(rhs, exponent);
     // 0.0 ** -inf is inf, not an error.
@@ -5340,7 +5355,8 @@ exprt python_converter::build_bytes_repeat(
   const exprt &count)
 {
   const exprt &size_expr = to_array_type(bytes.type()).size();
-  BigInt size, times;
+  BigInt size;
+  BigInt times;
   if (
     !size_expr.is_constant() || !count.is_constant() ||
     !is_integer_operand(count) || to_integer(size_expr, size) ||
@@ -5690,8 +5706,10 @@ exprt python_converter::numpy_complex_quotient(
   const auto op = [&](const char *name, const exprt &a, const exprt &b) {
     return numpy_element_op(name, a, b, dt);
   };
-  const exprt a = cast_to(real_part(x), dt), b = cast_to(imag_part(x), dt);
-  const exprt c = cast_to(real_part(y), dt), d = cast_to(imag_part(y), dt);
+  const exprt a = cast_to(real_part(x), dt);
+  const exprt b = cast_to(imag_part(x), dt);
+  const exprt c = cast_to(real_part(y), dt);
+  const exprt d = cast_to(imag_part(y), dt);
   const exprt abs_c = cast_to(math_handler_.handle_fabs(c, no_node), dt);
   const exprt abs_d = cast_to(math_handler_.handle_fabs(d, no_node), dt);
   // from_double keeps double precision whatever the type it is given.
@@ -6575,7 +6593,8 @@ bool python_converter::scalar_order(
       a = typecast_exprt(a, common);
       b = typecast_exprt(b, common);
     }
-    expr2tc a2, b2;
+    expr2tc a2;
+    expr2tc b2;
     migrate_expr(a, a2);
     migrate_expr(b, b2);
     lt = lessthan2tc(a2, b2);
@@ -6590,9 +6609,12 @@ bool python_converter::scalar_order(
   // handle_string_comparison folds the relation, or rewrites its operands to
   // strcmp(a, b) and 0 and returns nil.
   auto relation = [&](const std::string &op) -> expr2tc {
-    exprt l = a, r = b;
+    exprt l = a;
+    exprt r = b;
     exprt folded = handle_string_comparison(op, l, r, element);
-    expr2tc result, l2, r2;
+    expr2tc result;
+    expr2tc l2;
+    expr2tc r2;
     if (!folded.is_nil())
     {
       migrate_expr(folded, result);
@@ -6716,7 +6738,8 @@ exprt python_converter::handle_tuple_add(
   // V.3: build the concatenated tuple value in IREP2. Each component is the
   // exact round-trip of a member_exprt over the migrated operand; the struct
   // literal is assembled via constant_struct2tc and back-migrated once.
-  expr2tc lhs2, rhs2;
+  expr2tc lhs2;
+  expr2tc rhs2;
   migrate_expr(lhs, lhs2);
   migrate_expr(rhs, rhs2);
   std::vector<expr2tc> members;
@@ -6909,7 +6932,8 @@ expr2tc python_converter::tuple_member_equality(
     migrate_expr(equality, eq2);
     return eq2;
   }
-  expr2tc l2, r2;
+  expr2tc l2;
+  expr2tc r2;
   migrate_expr(li, l2);
   migrate_expr(ri, r2);
   return equality2tc(l2, r2);
@@ -7041,7 +7065,8 @@ exprt python_converter::handle_tuple_operations(
         exprt ai = tuple_handler_->get_tuple_element(ta, sa, k);
         exprt bi = tuple_handler_->get_tuple_element(tb, sb, k);
 
-        expr2tc lt, eq;
+        expr2tc lt;
+        expr2tc eq;
         const bool ai_tuple = tuple_handler_->is_tuple_type(ai.type());
         const bool bi_tuple = tuple_handler_->is_tuple_type(bi.type());
         if (ai_tuple && bi_tuple)

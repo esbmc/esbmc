@@ -218,7 +218,9 @@ bool configt::set(const cmdlinet &cmdline)
 #endif /* !def ESBMC_CHERI_CLANG */
 
   // this is the default
-  std::string arch = this_architecture(), os = this_operating_system(), flavor;
+  std::string arch = this_architecture();
+  std::string os = this_operating_system();
+  std::string flavor;
   int req_target = 0;
 
   if (cmdline.isset("i386-linux"))

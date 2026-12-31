@@ -714,7 +714,8 @@ expr2tc boolector_convt::get_array_elem(
   const btor_smt_ast *ast = to_solver_smt_ast<btor_smt_ast>(array);
 
   uint32_t size;
-  char **indicies = nullptr, **values = nullptr;
+  char **indicies = nullptr;
+  char **values = nullptr;
   boolector_array_assignment(btor, ast->a, &indicies, &values, &size);
 
   expr2tc ret = gen_zero(subtype);

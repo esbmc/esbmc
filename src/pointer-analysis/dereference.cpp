@@ -830,7 +830,8 @@ expr2tc dereferencet::dereference(
 
   for (const expr2tc &target : points_to_set)
   {
-    expr2tc new_value, pointer_guard;
+    expr2tc new_value;
+    expr2tc pointer_guard;
 
     new_value = build_reference_to(
       target,
@@ -1108,7 +1109,8 @@ bool dereferencet::dereference_type_compare(
 
   // check for struct prefixes
 
-  type2tc ot_base(object_type), dt_base(dereference_type);
+  type2tc ot_base(object_type);
+  type2tc dt_base(dereference_type);
 
   base_type(ot_base, ns);
   base_type(dt_base, ns);

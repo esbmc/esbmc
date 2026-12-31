@@ -469,7 +469,8 @@ bool solidity_convertert::get_new_mapping_index_access(
           map_uint_set(&array, pos, temp);  <-- move to back block
           (map_generic_set(&array, pos, temp, sizeof(temp));)
     */
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     get_aux_var(aux_name, aux_id);
     symbolt aux_sym;
     std::string debug_modulename = get_modulename_from_path(absolute_path);
@@ -516,7 +517,8 @@ bool solidity_convertert::get_new_mapping_index_access(
             DECL struct temp = map_users_get(&array, pos);
             temp.age;
         */
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     get_aux_var(aux_name, aux_id);
     symbolt aux_sym;
     std::string debug_modulename = get_modulename_from_path(absolute_path);
@@ -606,7 +608,8 @@ void solidity_convertert::get_mapping_struct_function(
   func_body.move_to_operands(label);
 
   // struct A *ap = (struct A *)map_get_generic(m, k);
-  std::string aux_name, aux_id;
+  std::string aux_name;
+  std::string aux_id;
   get_aux_var(aux_name, aux_id);
   symbolt aux_sym;
   typet aux_type = gen_pointer_type(struct_t); // struct *
@@ -630,7 +633,8 @@ void solidity_convertert::get_mapping_struct_function(
   // - return ap ? *ap : aux;
 
   // construct empty struct instance
-  std::string aux_name2, aux_id2;
+  std::string aux_name2;
+  std::string aux_id2;
   get_aux_var(aux_name2, aux_id2);
   symbolt aux_sym2;
   typet aux_type2 = struct_t; // struct *

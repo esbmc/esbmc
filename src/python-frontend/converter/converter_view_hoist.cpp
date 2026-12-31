@@ -106,15 +106,16 @@ bool collect_calls(
 
 bool starts_before(const nlohmann::json &a, const nlohmann::json &b)
 {
-  const int a_line = a.value("lineno", 0), b_line = b.value("lineno", 0);
+  const int a_line = a.value("lineno", 0);
+  const int b_line = b.value("lineno", 0);
   return a_line < b_line || (a_line == b_line && a.value("col_offset", 0) <
                                                    b.value("col_offset", 0));
 }
 
 bool ends_before_end_of(const nlohmann::json &a, const nlohmann::json &b)
 {
-  const int a_line = a.value("end_lineno", 0),
-            b_line = b.value("end_lineno", 0);
+  const int a_line = a.value("end_lineno", 0);
+  const int b_line = b.value("end_lineno", 0);
   return a_line < b_line ||
          (a_line == b_line &&
           a.value("end_col_offset", 0) < b.value("end_col_offset", 0));
@@ -401,7 +402,8 @@ bool python_converter::split_conditional_numpy_view_assignment(
   }
   if (!passes_view_expression)
     return false;
-  nlohmann::json taken = statement, other = statement;
+  nlohmann::json taken = statement;
+  nlohmann::json other = statement;
   taken["value"] = choice["body"];
   other["value"] = choice["orelse"];
   rewritten = statement;

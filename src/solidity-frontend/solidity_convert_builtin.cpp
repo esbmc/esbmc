@@ -138,7 +138,8 @@ bool solidity_convertert::add_auxiliary_members(
   if (is_reentry_check)
   {
     // populate reentry mutex flag
-    std::string tx_name, tx_id;
+    std::string tx_name;
+    std::string tx_id;
     get_contract_mutex_name(contract_name, tx_name, tx_id);
     typet _t = bool_t;
 
@@ -301,7 +302,8 @@ exprt solidity_convertert::get_unknown_property_expr(
   else
     return nondet_uint_expr;
 
-  std::string fname, fid;
+  std::string fname;
+  std::string fid;
   get_function_definition_name(*current_functionDecl, fname, fid);
   const auto get_local = [&](const std::string &suffix, const typet &t) {
     const std::string id = fid + "@$" + name + suffix + "@" + key;

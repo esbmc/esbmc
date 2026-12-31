@@ -402,7 +402,8 @@ void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
   note_heap_validity(lhs, rhs);
   // A byte store into a pointer held in an array or struct is a WITH around
   // the byte update.
-  expr2tc stored = rhs, at = lhs;
+  expr2tc stored = rhs;
+  expr2tc at = lhs;
   while (is_with2t(stored))
   {
     const with2t &with = to_with2t(stored);

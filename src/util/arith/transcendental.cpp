@@ -36,7 +36,8 @@ struct math_spec
 
 const std::map<std::string, math_spec> &specs()
 {
-  static const double pi = std::numbers::pi, half_pi = pi / 2;
+  static const double pi = std::numbers::pi;
+  static const double half_pi = pi / 2;
   static const double above_minus_one = std::nextafter(-1.0, 0.0);
   // The nearest double to where gamma, and so lgamma, is smallest.
   static const double gamma_min = 1.4616321603398799;
@@ -277,7 +278,8 @@ std::vector<piece> build_pieces(const std::string &function)
   std::vector<piece> out;
   for (std::size_t i = 0; i + 1 < points.size(); ++i)
   {
-    const double a = points[i], b = points[i + 1];
+    const double a = points[i];
+    const double b = points[i + 1];
     if (spans_pole(spec, a, b))
       continue;
     const interval left = around(function, a, false);

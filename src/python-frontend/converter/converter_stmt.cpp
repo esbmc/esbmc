@@ -8413,7 +8413,8 @@ bool python_converter::element_kinds_differ(
   const std::string &a,
   const std::string &b) const
 {
-  const std::string ka = element_kind(a), kb = element_kind(b);
+  const std::string ka = element_kind(a);
+  const std::string kb = element_kind(b);
   return !ka.empty() && !kb.empty() && ka != kb;
 }
 
@@ -10663,7 +10664,8 @@ codet python_converter::get_compound_store(
 // no common type to select between; truncating one proved #8239 wrongly.
 static const typet &common_array_type(const typet &a, const typet &b)
 {
-  BigInt a_size, b_size;
+  BigInt a_size;
+  BigInt b_size;
   if (
     a.subtype() != b.subtype() || to_integer(to_array_type(a).size(), a_size) ||
     to_integer(to_array_type(b).size(), b_size) || a_size != b_size)
@@ -11656,7 +11658,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // must run only when that branch is taken. Capture each branch's side effects
   // into its own block so they can be guarded by the condition below, instead
   // of leaking unconditionally into the enclosing block.
-  code_blockt then_side_effects, else_side_effects;
+  code_blockt then_side_effects;
+  code_blockt else_side_effects;
 
   // Skip the 'then' block when the condition evaluates to false.
   if (cond.is_constant() && cond.value() == "false" && type != "IfExp")
@@ -12632,13 +12635,16 @@ exprt python_converter::get_block(
   if (block_nesting_ >= 2)
     flow_class_map_.clear();
 
-  code_blockt block, *old_block = current_block;
+  code_blockt block;
+  code_blockt *old_block = current_block;
   current_block = &block;
 
   // Iterate over block statements
   for (auto &raw_element : ast_block)
   {
-    nlohmann::json rewritten_element, adapted_element, hoisted_element;
+    nlohmann::json rewritten_element;
+    nlohmann::json adapted_element;
+    nlohmann::json hoisted_element;
     const nlohmann::json &element = adapt_numpy_view_builtin_calls(
       hoist_unnamed_numpy_view_arguments(
         resolve_numpy_view_containers(raw_element, rewritten_element),

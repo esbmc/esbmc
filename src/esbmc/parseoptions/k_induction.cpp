@@ -213,7 +213,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   require_plain_k_step(cmdline);
 
   // Pipes for communication between processes
-  int forward_pipe[2], backward_pipe[2];
+  int forward_pipe[2];
+  int backward_pipe[2];
 
   // Process type
   PROCESS_TYPE process_type = PARENT;

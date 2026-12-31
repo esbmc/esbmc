@@ -34,7 +34,8 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
   struct_typet t = struct_typet();
 
   // get name/id:
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_tuple_name(ast_node, name, id);
 
   // get type:
@@ -110,7 +111,8 @@ bool solidity_convertert::get_tuple_instance(
   const nlohmann::json &ast_node,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_tuple_name(ast_node, name, id);
 
   if (context.find_symbol(id) == nullptr)
@@ -332,7 +334,8 @@ void solidity_convertert::get_llc_ret_tuple(symbolt &s)
   typet sym_t = struct_sym.get_type();
   set_sol_type(sym_t, SolidityGrammar::SolType::TUPLE_INSTANCE);
 
-  std::string name, id;
+  std::string name;
+  std::string id;
   name = "tuple_instance$" + std::to_string(aux_counter);
   id = "sol:@" + name;
   locationt l;
@@ -614,7 +617,8 @@ bool solidity_convertert::collect_tuple_assignments(
 
   if (!is_tuple_literal(lhs_json))
   {
-    exprt target, value;
+    exprt target;
+    exprt value;
     if (
       get_target(lhs_json, target) ||
       get_expr(rhs_json, rhs_json["typeDescriptions"], value))
@@ -650,7 +654,8 @@ bool solidity_convertert::collect_tuple_assignments(
 
   // The call fills the tuple instance of the callee, which the next call to
   // the same function overwrites.
-  exprt func_call, instance;
+  exprt func_call;
+  exprt instance;
   if (
     !rhs_json.contains("expression") ||
     get_expr(rhs_json, rhs_json["typeDescriptions"], func_call) ||
@@ -669,7 +674,8 @@ bool solidity_convertert::collect_tuple_assignments(
       members.begin(), members.end(), [&name](const exprt &member) {
         return member.name() == name;
       });
-    exprt target, member;
+    exprt target;
+    exprt member;
     if (
       comp == members.end() || get_target(lhs_comps[i], target) ||
       get_tuple_member_call(instance.identifier(), *comp, member))

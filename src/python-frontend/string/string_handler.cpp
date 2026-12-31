@@ -163,7 +163,8 @@ make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
 {
   // V.3: build the boolean binop in IREP2 (the only ids used are =/and/or),
   // back-migrated for the legacy callers.
-  expr2tc l2, r2;
+  expr2tc l2;
+  expr2tc r2;
   migrate_expr(lhs, l2);
   migrate_expr(rhs, r2);
   if (id == "=")
@@ -1381,7 +1382,8 @@ exprt string_handler::apply_format_specification(
 
   // Pad/align prefix ([[fill]align][width]). Default-align right for
   // numerics and left for strings, matching CPython.
-  char fill, align;
+  char fill;
+  char align;
   int width;
   bool zero_pad;
   std::string rest;
@@ -1741,7 +1743,8 @@ exprt string_handler::format_runtime_value(
       {build_typecast(expr, double_type()),
        from_integer(*precision, long_long_int_type())});
 
-  char fill, align;
+  char fill;
+  char align;
   int width;
   bool zero_pad;
   std::string presentation;
@@ -2145,7 +2148,8 @@ exprt string_handler::get_fstring_expr(const nlohmann::json &element)
   exprt result = parts[0];
   for (size_t i = 1; i < parts.size(); ++i)
   {
-    nlohmann::json empty_left, empty_right;
+    nlohmann::json empty_left;
+    nlohmann::json empty_right;
     result =
       handle_string_concatenation(result, parts[i], empty_left, empty_right);
   }
@@ -2294,7 +2298,9 @@ exprt string_handler::compare_str_or_none(
 
   // Nil means the operands were rewritten to strcmp(a, b) and 0.
   const exprt folded = handle_string_comparison("Eq", lhs, rhs, element);
-  expr2tc values2, lhs2, rhs2;
+  expr2tc values2;
+  expr2tc lhs2;
+  expr2tc rhs2;
   if (folded.is_nil())
   {
     migrate_expr(lhs, lhs2);
@@ -2804,7 +2810,9 @@ static bool fold_string_method_call(
 
   if (method == "replace")
   {
-    std::string subject, old_sub, new_sub;
+    std::string subject;
+    std::string old_sub;
+    std::string new_sub;
     if (
       args.size() < 2 || args.size() > 3 ||
       !fold_constant_string(func["value"], converter, subject, depth + 1) ||
@@ -2874,7 +2882,8 @@ static bool fold_constant_string(
     node["op"]["_type"] == "Add" && node.contains("left") &&
     node.contains("right"))
   {
-    std::string lhs, rhs;
+    std::string lhs;
+    std::string rhs;
     if (
       fold_constant_string(node["left"], converter, lhs, depth + 1) &&
       fold_constant_string(node["right"], converter, rhs, depth + 1))
@@ -4124,7 +4133,10 @@ exprt string_handler::handle_string_attribute_call(
       mk.contains("args") && mk["args"].is_array())
     {
       const nlohmann::json &mkargs = mk["args"];
-      std::string from_chars, to_chars, del_chars, recv;
+      std::string from_chars;
+      std::string to_chars;
+      std::string del_chars;
+      std::string recv;
       auto all_ascii = [](const std::string &s) {
         for (unsigned char ch : s)
           if (ch >= 0x80)

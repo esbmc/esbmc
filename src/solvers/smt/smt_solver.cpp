@@ -237,7 +237,8 @@ smt_astt smt_solver_baset::int_constant_bitop(
   if (!is_constant_int2t(mask))
     return nullptr;
 
-  smt_astt a = args[1 - constant], m = args[constant];
+  smt_astt a = args[1 - constant];
+  smt_astt m = args[constant];
   smt_astt both = int_and_constant(a, to_constant_int2t(mask).value);
   if (!both || is_bitand2t(expr))
     return both;
@@ -2368,8 +2369,13 @@ smt_sortt smt_solver_baset::convert_sort(const type2tc &type)
 static std::string fixed_point(const std::string &v, unsigned width)
 {
   const int precision = 1000000;
-  std::string i, f, b, result;
-  double integer, fraction, base;
+  std::string i;
+  std::string f;
+  std::string b;
+  std::string result;
+  double integer;
+  double fraction;
+  double base;
 
   i = extract_magnitude(v, width);
   f = extract_fraction(v, width);
@@ -2425,9 +2431,13 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
       "Converting fixedbv constant to"
       " SMT, too large to fit into a uint64_t");
 
-    uint64_t magnitude, fraction, fin;
+    uint64_t magnitude;
+    uint64_t fraction;
+    uint64_t fin;
     unsigned int bitwidth = thereal.type->get_width();
-    std::string m, f, c;
+    std::string m;
+    std::string f;
+    std::string c;
     std::string theval = thereal.value.to_expr().value().as_string();
 
     m = extract_magnitude(theval, bitwidth);
@@ -2495,7 +2505,8 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
           return mk_sub(get_zero_real(), sentinel);
         return sentinel;
       }
-      BigInt frac, exp;
+      BigInt frac;
+      BigInt exp;
       thereal.value.extract_base2(frac, exp);
       std::string result;
       if (exp >= 0)
@@ -2996,8 +3007,10 @@ smt_astt smt_solver_baset::round_int_to_fp(
           table_sort),
         abs_val);
     };
-    smt_astt even = rounded("even"), away = rounded("away");
-    smt_astt mag_up = rounded("up"), mag_down = rounded("down");
+    smt_astt even = rounded("even");
+    smt_astt away = rounded("away");
+    smt_astt mag_up = rounded("up");
+    smt_astt mag_down = rounded("down");
     auto within = [&](smt_astt v, smt_astt lo, smt_astt hi) {
       smt_astt scaled = mk_mul(v, scale);
       return mk_and(
@@ -3770,7 +3783,8 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
     newidx = fix_array_idx(with.update_field, with.type);
   }
 
-  smt_astt src, update;
+  smt_astt src;
+  smt_astt update;
   // A vector is encoded as an array too (convert_sort).
   const type2tc &subtype = array_or_vector_subtype(expr->type);
 
@@ -4253,7 +4267,8 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
   case type2t::floatbv_id:
     if (int_encoding)
     {
-      BigInt numerator, denominator;
+      BigInt numerator;
+      BigInt denominator;
       if (get_rational(a, numerator, denominator))
       {
         ieee_floatt ieee_val(ieee_float_spect::double_precision());

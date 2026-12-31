@@ -1675,7 +1675,8 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     }
 
-    goto_programt tmp_cases, stubs;
+    goto_programt tmp_cases;
+    goto_programt stubs;
     for (auto &it : targets.cases)
     {
       exprt guard_expr;

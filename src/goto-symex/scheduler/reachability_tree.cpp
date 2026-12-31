@@ -555,7 +555,8 @@ reachability_treet::decide_ileave_direction(execution_statet &ex_state)
     return check_thread_viable(tid, true) && dfs_explore_thread(tid);
   };
 
-  signed int tid = 0, user_tid = 0;
+  signed int tid = 0;
+  signed int user_tid = 0;
 
   get_cur_scheduler_frame().ensure_thread_count(ex_state.threads_state.size());
   tid = get_cur_state().active_thread + 1;

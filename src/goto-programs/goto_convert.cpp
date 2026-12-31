@@ -1726,7 +1726,8 @@ void goto_convertt::convert_assign(
     abort();
   }
 
-  exprt lhs = code.lhs(), rhs = code.rhs();
+  exprt lhs = code.lhs();
+  exprt rhs = code.rhs();
 
   remove_sideeffects(lhs, dest);
 
@@ -2408,7 +2409,8 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
   goto_programt tmp;
   convert(to_code_switch(code).body(), tmp);
 
-  goto_programt tmp_cases, stubs;
+  goto_programt tmp_cases;
+  goto_programt stubs;
 
   for (auto &it : targets.cases)
   {
@@ -2865,7 +2867,8 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
   if (!has_else && splits_and_condition(code.cond()))
   {
     // if(a && b) XX --> if(a) if(b) XX
-    code_ifthenelset new_if0, new_if1;
+    code_ifthenelset new_if0;
+    code_ifthenelset new_if1;
     new_if0.op0() = code.cond().op0();
     new_if1.op0() = code.cond().op1();
     new_if0.location() = new_if1.location() = short_circuit_operand(location);
@@ -3090,7 +3093,8 @@ void goto_convertt::kill_condition_temporaries(
     std::any_of(stack.begin() + stack_size, stack.end(), is_destructor_entry))
     return;
 
-  goto_programt body_dead, exit_dead;
+  goto_programt body_dead;
+  goto_programt exit_dead;
   unwind_destructor_stack(location, stack_size, body_dead);
   unwind_destructor_stack(location, stack_size, exit_dead);
   stack.resize(stack_size);

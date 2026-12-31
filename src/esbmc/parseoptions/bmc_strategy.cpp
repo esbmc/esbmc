@@ -112,7 +112,8 @@ static std::optional<goto_programt::const_targett> loop_of_marker(
     if (!b->is_backwards_goto())
       continue;
     const auto h = b->targets.front();
-    const unsigned lo = h->location_number, hi = b->location_number;
+    const unsigned lo = h->location_number;
+    const unsigned hi = b->location_number;
     bool exits = (m >= lo && m <= hi) || std::next(b) == marker;
     for (auto p = h; !exits && p != std::next(b); ++p)
       exits =

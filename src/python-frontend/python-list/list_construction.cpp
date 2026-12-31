@@ -189,7 +189,9 @@ exprt python_list::get()
   // element's own type (#8629).
   std::vector<exprt> elems;
   elems.reserve(list_value_["elts"].size());
-  bool has_int = false, has_float = false, has_other = false;
+  bool has_int = false;
+  bool has_float = false;
+  bool has_other = false;
   for (auto &e : list_value_["elts"])
   {
     // Clear current_lhs so that constructor calls inside list elements
@@ -571,7 +573,9 @@ exprt python_list::build_concrete_range(
   const std::optional<long long> &arg2)
 {
   // Determine start, stop, step based on argument count
-  long long start, stop, step;
+  long long start;
+  long long stop;
+  long long step;
 
   switch (range_args.size())
   {

@@ -65,19 +65,22 @@ static void require_arith_operands(
 {
   migrate_lookupt lookup(ns);
 
-  exprt legacy_a = a, legacy_b = b;
+  exprt legacy_a = a;
+  exprt legacy_b = b;
   REQUIRE_FALSE(c_implicit_typecast_arithmetic(legacy_a, legacy_b, ns));
   REQUIRE(legacy_a.type() == expected_a);
   REQUIRE(legacy_b.type() == expected_b);
 
-  expr2tc native_a, native_b;
+  expr2tc native_a;
+  expr2tc native_b;
   migrate_expr(a, native_a);
   migrate_expr(b, native_b);
   REQUIRE_FALSE(c_implicit_typecast_arithmetic(native_a, native_b, ns));
   REQUIRE(native_a->type == migrate_type(expected_a));
   REQUIRE(native_b->type == migrate_type(expected_b));
 
-  expr2tc legacy_a_migrated, legacy_b_migrated;
+  expr2tc legacy_a_migrated;
+  expr2tc legacy_b_migrated;
   migrate_expr(legacy_a, legacy_a_migrated);
   migrate_expr(legacy_b, legacy_b_migrated);
   REQUIRE(legacy_a_migrated == native_a);

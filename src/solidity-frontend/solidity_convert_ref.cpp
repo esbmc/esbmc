@@ -54,7 +54,8 @@ bool solidity_convertert::get_var_decl_ref(
   assert(decl["nodeType"] == "VariableDeclaration");
   if (is_unsupported_variable(decl))
     return true;
-  std::string name, id;
+  std::string name;
+  std::string id;
   if (get_var_decl_name(decl, name, id))
     return true;
 
@@ -154,7 +155,8 @@ bool solidity_convertert::get_func_decl_ref(
     decl["nodeType"] == "EventDefinition" ||
     decl["nodeType"] == "ErrorDefinition");
 
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_function_definition_name(decl, name, id);
 
   if (context.find_symbol(id) != nullptr)
@@ -216,7 +218,8 @@ bool solidity_convertert::get_func_decl_this_ref(
   assert(
     !decl.empty() &&
     !decl.is_null()); // yet we cannot detect if it's a Dangling
-  std::string func_name, func_id;
+  std::string func_name;
+  std::string func_id;
   get_function_definition_name(decl, func_name, func_id);
   std::string current_contractName;
   get_current_contract_name(decl, current_contractName);
@@ -315,7 +318,8 @@ bool solidity_convertert::get_esbmc_builtin_ref(
     return get_sol_builtin_ref(decl, new_expr);
 
   const std::string blt_name = decl["name"].get<std::string>();
-  std::string name, id;
+  std::string name;
+  std::string id;
 
   // "require" keyword is virtually identical to "assume"
   if (

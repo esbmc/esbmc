@@ -166,7 +166,8 @@ expr2tc ts_enginet::step_constraint(unsigned step) const
 
 void ts_enginet::close_step(unsigned step)
 {
-  ts_step_renamert at(ts, step), next(ts, step + 1);
+  ts_step_renamert at(ts, step);
+  ts_step_renamert next(ts, step + 1);
   solver->assert_expr(step_constraint(step));
   for (size_t i = 0; i < ts.states.size(); i++)
     solver->define(equality2tc(next(ts.states[i].pre), at(ts.states[i].post)));

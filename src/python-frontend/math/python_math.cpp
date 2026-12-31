@@ -774,7 +774,8 @@ python_math::try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const
     const std::optional<double> negated = try_resolve_constant_double(e.op0());
     return negated ? std::optional<double>(-*negated) : std::nullopt;
   };
-  const std::optional<double> x = value(lhs), y = value(rhs);
+  const std::optional<double> x = value(lhs);
+  const std::optional<double> y = value(rhs);
   if (!x || !y || *y == 0.0)
     return std::nullopt;
   return python_float_divmod(*x, *y);

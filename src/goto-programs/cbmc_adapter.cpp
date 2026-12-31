@@ -205,7 +205,8 @@ bool constant_flag(const irept &flag, bool &value)
     return true;
   }
 
-  unsigned long long lhs, rhs = 0;
+  unsigned long long lhs;
+  unsigned long long rhs = 0;
   const bool ne = flag.id() == "notequal" && flag.get_sub().size() == 2;
   if (
     !constant_uint(ne ? flag.get_sub()[0] : flag, lhs) ||
@@ -651,7 +652,8 @@ void fix_expression(irept &irep)
     // (clang_c_convert.cpp, CK_FloatingRealToComplex / CK_FloatingComplexCast).
     const irept elem = complex_elem_type(irep.find("type"));
     const irept op = irep.get_sub()[0];
-    irept re, im;
+    irept re;
+    irept im;
     if (op.find("type").id() == "complex")
     {
       re = complex_member(op, "real", complex_elem_type(op.find("type")));
@@ -746,7 +748,8 @@ void fix_expression(irept &irep)
     const irept ai = complex_member(a, "imag", elem);
     const irept br = complex_member(b, "real", elem);
     const irept bi = complex_member(b, "imag", elem);
-    irept new_real, new_imag;
+    irept new_real;
+    irept new_imag;
     const std::string op = irep.id_string();
     if (op == "+" || op == "-")
     {

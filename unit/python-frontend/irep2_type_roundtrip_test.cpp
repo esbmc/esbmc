@@ -1490,7 +1490,8 @@ TEST_CASE(
     "element_1", array_typet(char_type(), from_integer(3, size_type())));
   pair.components().emplace_back("type_id", size_type());
 
-  symbolt pair_sym, ref_sym;
+  symbolt pair_sym;
+  symbolt ref_sym;
   pair_sym.id = pair_sym.name = "p";
   pair_sym.set_type(pair);
   ref_sym.id = ref_sym.name = "r";
@@ -1508,7 +1509,8 @@ TEST_CASE(
   for (const auto &c : pair.components())
   {
     const irep_idt &name = c.get_name();
-    expr2tc member, deref_member;
+    expr2tc member;
+    expr2tc deref_member;
     migrate_expr(python_expr::build_member(base, name, c.type()), member);
     migrate_expr(
       python_expr::build_deref_member(ref, name, c.type()), deref_member);
@@ -1643,7 +1645,8 @@ TEST_CASE(
   fn_type.arguments().emplace_back(void_ptr);
   fn_type.arguments().emplace_back(size_type());
 
-  symbolt fn, ptr;
+  symbolt fn;
+  symbolt ptr;
   fn.id = fn.name = "f";
   fn.set_type(fn_type);
   ptr.id = ptr.name = "p";

@@ -72,7 +72,8 @@ SCENARIO(
     }
     THEN("asking again gives the same verdict and witness (#7326)")
     {
-      std::string first, second;
+      std::string first;
+      std::string second;
       simplification_equivalence_checkert checker(ns, options);
       REQUIRE(
         checker.check(before, x, &first) ==

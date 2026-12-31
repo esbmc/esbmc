@@ -24,7 +24,8 @@ bool python_converter::may_skip_model_function() const
 // module.
 void python_converter::compute_reachable_model_functions()
 {
-  std::vector<const nlohmann::json *> program{entry_ast_}, models;
+  std::vector<const nlohmann::json *> program{entry_ast_};
+  std::vector<const nlohmann::json *> models;
   for (const auto &[name, module] : module_ast_pool_)
     (model_path::in_models(module.value("filename", "")) ? models : program)
       .push_back(&module);

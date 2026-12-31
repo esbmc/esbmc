@@ -203,7 +203,8 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     return true;
   }
 
-  type2tc tmp1(type1), tmp2(type2);
+  type2tc tmp1(type1);
+  type2tc tmp2(type2);
 
   base_type(tmp1, ns);
   base_type(tmp2, ns);
@@ -322,7 +323,8 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     return base_type_eq_rec(type1.subtype(), type2.subtype());
   }
 
-  typet tmp1(type1), tmp2(type2);
+  typet tmp1(type1);
+  typet tmp2(type2);
 
   base_type(tmp1, ns);
   base_type(tmp2, ns);

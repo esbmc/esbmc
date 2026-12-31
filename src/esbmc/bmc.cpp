@@ -410,7 +410,8 @@ static bool model_runs_invariant_havoc(
   const symex_target_equationt &eq,
   smt_convt &smt_conv)
 {
-  bool decided = false, runs = false;
+  bool decided = false;
+  bool runs = false;
   auto visit = [&](const symex_target_equationt::SSA_stept &step, bool kept) {
     if (decided)
       return;
@@ -3015,7 +3016,8 @@ void bmct::bidirectional_search(
     if (!loops.get_loops().size())
       continue;
 
-    auto lit = loops.get_loops().begin(), lie = loops.get_loops().end();
+    auto lit = loops.get_loops().begin();
+    auto lie = loops.get_loops().end();
     while (lit != lie)
     {
       auto loop_head = lit->get_original_loop_head();
@@ -4687,7 +4689,9 @@ void bmct::report_coverage_goal_verdicts(
   const std::string YELLOW = is_color ? "\033[33m" : "";
   const std::string RESET = is_color ? "\033[0m" : "";
 
-  size_t unreached = 0, reached = 0, undecided = 0;
+  size_t unreached = 0;
+  size_t reached = 0;
+  size_t undecided = 0;
   for (const auto &[property, result] : verdicts)
   {
     const char *label = nullptr;

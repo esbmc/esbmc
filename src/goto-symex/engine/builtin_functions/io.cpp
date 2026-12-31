@@ -398,7 +398,8 @@ integer_chars(expr2tc v, char conv, bool left, bool zero, size_t width)
   const expr2tc digits_len = digits_length(mag, base, max_digits);
   const std::vector<expr2tc> digits = digit_chars(mag, base, conv, max_digits);
 
-  const expr2tc one = gen_one(pos_type), nought = gen_zero(pos_type);
+  const expr2tc one = gen_one(pos_type);
+  const expr2tc nought = gen_zero(pos_type);
   const expr2tc sign = if2tc(pos_type, neg, one, nought);
   const expr2tc core = add2tc(pos_type, sign, digits_len);
   const expr2tc w = constant_int2tc(pos_type, BigInt(width));
@@ -472,7 +473,8 @@ expr2tc goto_symext::string_length(
   std::function<expr2tc(const expr2tc &)> *chars)
 {
   expr2tc object;
-  uint64_t offset, avail;
+  uint64_t offset;
+  uint64_t avail;
   if (
     !memcmp_resolve_operand(ptr, 0, object, offset, avail) || avail == 0 ||
     max_len + avail > max_stored_output || !is_array_type(object) ||
@@ -519,7 +521,8 @@ expr2tc goto_symext::string_length(
 void goto_symext::claim_nul_terminated(const expr2tc &ptr)
 {
   expr2tc object;
-  uint64_t offset, avail;
+  uint64_t offset;
+  uint64_t avail;
   if (
     !memcmp_resolve_operand(ptr, 0, object, offset, avail) ||
     avail > max_stored_output || !is_array_type(object) ||
@@ -589,7 +592,8 @@ expr2tc goto_symext::printf_field_length(
 {
   const size_t spec = i;
   size_t width;
-  bool left, zero;
+  bool left;
+  bool zero;
   if (!parse_field_width(f, i, width, left, zero))
     return expr2tc();
   const size_t conv = i;

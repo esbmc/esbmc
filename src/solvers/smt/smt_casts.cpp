@@ -102,7 +102,8 @@ smt_astt smt_solver_baset::convert_typecast_to_fixedbv_nonint_from_fixedbv(
   unsigned to_integer_bits = fbvt.integer_bits;
   unsigned from_fraction_bits = from_fbvt.width - from_fbvt.integer_bits;
   unsigned from_integer_bits = from_fbvt.integer_bits;
-  smt_astt magnitude, fraction;
+  smt_astt magnitude;
+  smt_astt fraction;
   smt_astt a = convert_ast(cast.from);
 
   // FIXME: conversion here for to_int_bits > from_int_bits is factually
@@ -282,7 +283,8 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
   // Handle conversions from booleans
   if (is_bool_type(cast.from))
   {
-    smt_astt zero, one;
+    smt_astt zero;
+    smt_astt one;
     if (is_bv_type(cast.type))
     {
       zero = mk_smt_int(BigInt(0));
@@ -377,7 +379,8 @@ smt_solver_baset::convert_typecast_to_ints_from_bool(const typecast2t &cast)
   assert(!int_encoding);
   smt_astt a = convert_ast(cast.from);
 
-  smt_astt zero, one;
+  smt_astt zero;
+  smt_astt one;
   unsigned width = cast.type->get_width();
 
   zero = mk_smt_bv(BigInt(0), width);
@@ -474,7 +477,8 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     unsigned id = it->first;
     obj_ids[i] = convert_terminal(constant_int2tc(int_type, BigInt(id)));
 
-    std::stringstream ss1, ss2;
+    std::stringstream ss1;
+    std::stringstream ss2;
     ss1 << "__ESBMC_ptr_obj_start_" << id;
     smt_astt ptr_start = mk_smt_symbol(ss1.str(), int_sort);
     ss2 << "__ESBMC_ptr_obj_end_" << id;
@@ -514,7 +518,9 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
   }
 
   const std::vector<smt_astt> newer_holds = held_by_newer_object(is_in_range);
-  ast_vec guards, reused, names_none;
+  ast_vec guards;
+  ast_vec reused;
+  ast_vec names_none;
   for (i = 0; i < addr_space_data.back().size(); i++)
   {
     if (i == 1)

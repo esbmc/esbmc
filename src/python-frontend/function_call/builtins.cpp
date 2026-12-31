@@ -71,7 +71,8 @@ bool is_empty_literal(const nlohmann::json &node)
 exprt function_call_expr::combine_truthiness(exprt acc, exprt next, ReduceOp op)
 {
   // V.3: build the any/all reduction fold in IREP2.
-  expr2tc a2, n2;
+  expr2tc a2;
+  expr2tc n2;
   migrate_expr(acc, a2);
   migrate_expr(next, n2);
   return migrate_expr_back(
@@ -842,7 +843,8 @@ void function_call_expr::plant_untyped_isinstance_refusal(
     !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
-  expr2tc value, untyped;
+  expr2tc value;
+  expr2tc untyped;
   migrate_expr(operand, value);
   untyped = gen_zero(pointer_type2tc(get_empty_type()));
   const exprt traced = migrate_expr_back(isinstance2tc(value, untyped));
@@ -1010,7 +1012,8 @@ exprt function_call_expr::handle_isinstance() const
 
     // V.3: build the isinstance node in IREP2 (isinstance2t is a 2-operand
     // custom kind with forward/back migrate arms since #3289).
-    expr2tc obj2, t2;
+    expr2tc obj2;
+    expr2tc t2;
     migrate_expr(obj_expr, obj2);
     migrate_expr(t, t2);
     return migrate_expr_back(isinstance2tc(obj2, t2));
@@ -2167,7 +2170,9 @@ exprt function_call_expr::handle_pow() const
         return -*v;
     return std::nullopt;
   };
-  std::optional<BigInt> bb = as_int(base), eb = as_int(exp), mb = as_int(mod);
+  std::optional<BigInt> bb = as_int(base);
+  std::optional<BigInt> eb = as_int(exp);
+  std::optional<BigInt> mb = as_int(mod);
   if (!bb || !eb || !mb)
     return converter_.get_exception_handler().gen_exception_raise(
       "NotImplementedError",
@@ -2677,7 +2682,8 @@ exprt function_call_expr::handle_complex() const
     std::string text;
     if (extract_constant_string(*real_json, text))
     {
-      double real = 0.0, imag = 0.0;
+      double real = 0.0;
+      double imag = 0.0;
       if (!complex_utils::parse_complex_string(text, real, imag))
         return raise_value_error("complex() arg is a malformed string");
       return make_complex(
@@ -2718,7 +2724,8 @@ exprt function_call_expr::handle_complex() const
           auto value_opt = extract_string_from_symbol(sym);
           if (value_opt)
           {
-            double real = 0.0, imag = 0.0;
+            double real = 0.0;
+            double imag = 0.0;
             if (!complex_utils::parse_complex_string(*value_opt, real, imag))
               return raise_value_error("complex() arg is a malformed string");
             return make_complex(
@@ -2747,7 +2754,8 @@ exprt function_call_expr::handle_complex() const
               -> std::optional<std::pair<double, double>> {
               if (!text)
                 return std::nullopt;
-              double real = 0.0, imag = 0.0;
+              double real = 0.0;
+              double imag = 0.0;
               if (!complex_utils::parse_complex_string(*text, real, imag))
                 return std::nullopt;
               return std::make_pair(real, imag);
@@ -3192,13 +3200,15 @@ exprt function_call_expr::handle_min_max(
           // (min((3, 2.5)) wrongly became 2, not 2.5).
           // c_implicit_typecast_arithmetic is a no-op when the types already
           // match, so the same-type case stays byte-identical.
-          exprt elem_r = elem, result_r = result;
+          exprt elem_r = elem;
+          exprt result_r = result;
           if (elem_r.type() != result_r.type())
             c_implicit_typecast_arithmetic(elem_r, result_r, converter_.ns);
           if (elem_r.type() == result_r.type())
           {
             const type2tc rt2 = migrate_type(elem_r.type());
-            expr2tc elem2, result2;
+            expr2tc elem2;
+            expr2tc result2;
             migrate_expr(elem_r, elem2);
             migrate_expr(result_r, result2);
             expr2tc cond = comparison_op == exprt::i_lt
@@ -3295,10 +3305,12 @@ exprt function_call_expr::select_min_max(
   // `best` is a float, so once it holds a rounded int a later comparison may be
   // wrong. No float lies strictly between an int and its nearest float, so the
   // operand selected then is again an int that `exact` refuses.
-  expr2tc best, exact;
+  expr2tc best;
+  expr2tc exact;
   for (const exprt &e : exprs)
   {
-    expr2tc operand, value;
+    expr2tc operand;
+    expr2tc value;
     migrate_expr(e, operand);
     migrate_expr(
       base_type_eq(e.type(), result_type, converter_.ns)
@@ -3396,14 +3408,16 @@ std::optional<exprt> function_call_expr::select_by_len_key(
     converter_.add_instruction(assign);
     return build_symbol(tmp);
   };
-  std::vector<exprt> values, lengths;
+  std::vector<exprt> values;
+  std::vector<exprt> lengths;
   for (const exprt &e : strs)
     values.push_back(to_tmp(e));
   for (const exprt &v : values)
     lengths.push_back(
       to_tmp(converter_.get_string_handler().codepoint_length(v)));
 
-  exprt best = values[0], best_length = lengths[0];
+  exprt best = values[0];
+  exprt best_length = lengths[0];
   for (size_t i = 1; i < values.size(); ++i)
   {
     exprt better(comparison_op, bool_type());

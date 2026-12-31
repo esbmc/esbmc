@@ -219,7 +219,9 @@ exprt odd_integer(const exprt &y)
 // Whether a * b rounds to `product` exactly, by fma(a, b, -product) == 0.
 exprt exact_product(const exprt &a, const exprt &b, const exprt &product)
 {
-  expr2tc a2, b2, p2;
+  expr2tc a2;
+  expr2tc b2;
+  expr2tc p2;
   migrate_expr(a, a2);
   migrate_expr(b, b2);
   migrate_expr(product, p2);
@@ -346,7 +348,8 @@ exprt bounded_math::binary(
 {
   if (function == "pow")
     return power(a, b, module);
-  const exprt x = read_once(a), y = read_once(b);
+  const exprt x = read_once(a);
+  const exprt y = read_once(b);
   if (x.is_constant() && y.is_constant())
   {
     const double first = ieee_floatt(to_constant_expr(x)).to_double();
@@ -372,9 +375,10 @@ exprt bounded_math::binary(
 // power_magnitude bounds.
 exprt bounded_math::power(const exprt &a, const exprt &b, math_module module)
 {
-  const exprt x = read_once(a), y = read_once(b);
-  const std::optional<double> base = literal_double(x),
-                              exponent = literal_double(y);
+  const exprt x = read_once(a);
+  const exprt y = read_once(b);
+  const std::optional<double> base = literal_double(x);
+  const std::optional<double> exponent = literal_double(y);
   if (base && exponent)
     return constant_power(*base, *exponent, module);
   const exprt zero = number(0.0);
@@ -473,15 +477,16 @@ exprt bounded_math::power_magnitude(
 {
   const exprt m = fresh("$math$", nil_exprt());
   const exprt one = number(1.0);
-  const exprt down = number(1 - 0x1p-48), up = number(1 + 0x1p-48);
+  const exprt down = number(1 - 0x1p-48);
+  const exprt up = number(1 + 0x1p-48);
   const exprt above_one = or_exprt(
     and_exprt(greater(a, 1.0), greater(y, 0.0)),
     and_exprt(less(a, 1.0), less(y, 0.0)));
   const exprt below_one = or_exprt(
     and_exprt(greater(a, 1.0), less(y, 0.0)),
     and_exprt(less(a, 1.0), greater(y, 0.0)));
-  const exprt a_down = ieee_op("ieee_mul", a, down),
-              a_up = ieee_op("ieee_mul", a, up);
+  const exprt a_down = ieee_op("ieee_mul", a, down);
+  const exprt a_up = ieee_op("ieee_mul", a, up);
   const exprt beyond_a = if_exprt(
     binary_relation_exprt(a, ">=", one),
     binary_relation_exprt(m, ">=", a_down),
@@ -515,7 +520,8 @@ exprt bounded_math::power_overflow(
   const exprt &y,
   const exprt &m)
 {
-  const exprt high = binary_exponent(a, true), low = binary_exponent(a, false);
+  const exprt high = binary_exponent(a, true);
+  const exprt low = binary_exponent(a, false);
   const exprt neg_y = negated(y);
   const exprt grows =
     and_exprt(binary_relation_exprt(a, ">=", number(1.0)), greater(y, 0.0));
@@ -647,7 +653,8 @@ exprt bounded_math::constant_power(
 // and otherwise the result lies between the larger magnitude and the sum.
 exprt bounded_math::hypot(const exprt &x, const exprt &y)
 {
-  const exprt ax = abs_value(x), ay = abs_value(y);
+  const exprt ax = abs_value(x);
+  const exprt ay = abs_value(y);
   const exprt zero = number(0.0);
   const exprt regular = and_exprt(
     and_exprt(
@@ -711,8 +718,10 @@ exprt bounded_math::squares_relation(
 // then: the C library's value within the ulps bound.
 exprt bounded_math::arctan2(const exprt &y, const exprt &x)
 {
-  static const double pi = std::numbers::pi, half_pi = pi / 2,
-                      quarter_pi = pi / 4, three_quarter_pi = 3 * pi / 4;
+  static const double pi = std::numbers::pi;
+  static const double half_pi = pi / 2;
+  static const double quarter_pi = pi / 4;
+  static const double three_quarter_pi = 3 * pi / 4;
   const exprt zero = number(0.0);
   const exprt x_positive = binary_relation_exprt(x, ">", zero);
   const exprt regular = and_exprt(
@@ -851,7 +860,9 @@ static std::optional<double> constant_value(const exprt &x)
 // CPython checks the arguments before it sums their squares.
 exprt bounded_math::hypot_of(const std::vector<exprt> &args)
 {
-  bool constant = true, infinite = false, nan = false;
+  bool constant = true;
+  bool infinite = false;
+  bool nan = false;
   double value = 0.0;
   for (const exprt &x : args)
   {
@@ -878,7 +889,8 @@ exprt bounded_math::hypot_of(const std::vector<exprt> &args)
 exprt bounded_math::hypot_of_runtime(const std::vector<exprt> &args)
 {
   std::vector<exprt> operands;
-  exprt::operandst infinite, nan;
+  exprt::operandst infinite;
+  exprt::operandst nan;
   for (const exprt &x : args)
   {
     operands.push_back(read_once(x));
