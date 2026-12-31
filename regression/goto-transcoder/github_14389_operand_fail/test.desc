@@ -1,0 +1,6 @@
+CORE
+main.goto
+--binary --overflow-check --unsigned-overflow-check --multi-property
+^  FAILED .* line +7  arithmetic overflow on add$
+^\*\* 1 of \d+ properties failed
+^VERIFICATION FAILED$
