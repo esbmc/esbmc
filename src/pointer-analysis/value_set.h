@@ -781,6 +781,15 @@ protected:
     const std::string &suffix,
     const type2tc &original_type) const;
 
+  /** Value set of the union member last written. A read of one member asks for
+   *  every member, so the suffix may not fit this one: also take all that it
+   *  holds (#14423). */
+  void get_union_arm_value_set(
+    const expr2tc &arm,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
   void get_byte_extract_value_set(
     const byte_extract2t &be,
     object_mapt &dest,

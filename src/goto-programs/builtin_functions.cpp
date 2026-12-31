@@ -1031,20 +1031,27 @@ void goto_convertt::convert_cpp_new_elements(
   targets.destructor_stack.resize(stack_size);
 }
 
-void goto_convertt::cpp_new_initializer(
-  const exprt &lhs,
-  const exprt &rhs,
-  const exprt &elem_count,
-  goto_programt &dest)
+/// Turn the initializer of the new expression @p rhs into a statement that
+/// initializes its `new_object`.
+static void
+initialize_new_object(const exprt &rhs, code_expressiont &initializer)
 {
-  code_expressiont initializer =
-    static_cast<const code_expressiont &>(rhs.initializer());
-
   // The wrap below is scalar-shaped: it assigns into a `new_object` of the
   // element type. For the array form the frontend supplies an array-typed
   // temporary_object, so wrapping it assigns a T* into a T. The cpp_new[]
   // arm retargets the element constructor itself instead (github #6584).
+  const exprt &value = initializer.op0();
   if (
+    rhs.statement() == "cpp_new" && value.id() == "sideeffect" &&
+    value.statement() == "temporary_object" &&
+    value.initializer().is_not_nil() && value.initializer().id() == "code")
+  {
+    // The aggregate form `new T{...}` with an initializer that reads other
+    // members: build them in the new object, not in a copy.
+    const exprt in_place = static_cast<const exprt &>(value.initializer());
+    static_cast<exprt &>(initializer) = in_place;
+  }
+  else if (
     rhs.statement() != "cpp_new[]" &&
     !initializer.op0().get_bool("constructor"))
   {
@@ -1062,6 +1069,17 @@ void goto_convertt::cpp_new_initializer(
     assignment.move_to_operands(new_object, initializer.op0());
     initializer.expression() = assignment;
   }
+}
+
+void goto_convertt::cpp_new_initializer(
+  const exprt &lhs,
+  const exprt &rhs,
+  const exprt &elem_count,
+  goto_programt &dest)
+{
+  code_expressiont initializer =
+    static_cast<const code_expressiont &>(rhs.initializer());
+  initialize_new_object(rhs, initializer);
 
   // XXX jmorse, const-qual misery
   const_cast<exprt &>(rhs).remove("initializer");
@@ -1159,7 +1177,7 @@ void goto_convertt::cpp_new_initializer(
     }
     else if (rhs.statement() == "cpp_new")
     {
-      exprt deref_new("dereference", rhs.type().subtype());
+      exprt deref_new("dereference", ns.follow(rhs.type().subtype()));
       deref_new.copy_to_operands(lhs);
       replace_new_object(deref_new, initializer);
 

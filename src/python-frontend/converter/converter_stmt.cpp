@@ -11099,9 +11099,6 @@ codet lower_while_with_condition_prelude(
   const exprt &orelse,
   const locationt &location)
 {
-  expr2tc cond2;
-  migrate_expr(cond, cond2);
-
   code_blockt exit_block;
   if (!orelse.id_string().empty())
     exit_block.copy_to_operands(orelse);
@@ -11110,7 +11107,7 @@ codet lower_while_with_condition_prelude(
   exit_block.copy_to_operands(break_stmt);
 
   code_ifthenelset exit_if;
-  exit_if.cond() = migrate_expr_back(not2tc(cond2));
+  exit_if.cond() = python_expr::build_not(cond);
   exit_if.then_case() = exit_block;
   exit_if.location() = location;
 
@@ -11359,12 +11356,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     exprt overall_cond = cond_tmp;
     if (is_wrapped_in_unary)
-    {
-      // V.3: build the unary-not condition in IREP2.
-      expr2tc ct2;
-      migrate_expr(cond_tmp, ct2);
-      overall_cond = migrate_expr_back(not2tc(ct2));
-    }
+      overall_cond = python_expr::build_not(cond_tmp);
 
     exprt body_expr;
     if (ast_node["body"].is_array())
@@ -11518,14 +11510,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         if (is_and)
           short_circuit_if.cond() = result_expr;
         else
-        {
-          // V.1k keystone: `not result` over the bool short-circuit accumulator
-          // (a symbol) built in IREP2 (exact not2tc round-trip, matching the
-          // not2tc uses above).
-          expr2tc result2;
-          migrate_expr(result_expr, result2);
-          short_circuit_if.cond() = migrate_expr_back(not2tc(result2));
-        }
+          short_circuit_if.cond() = python_expr::build_not(result_expr);
         short_circuit_if.then_case() = next_operand_block;
         current_block->copy_to_operands(short_circuit_if);
       }
