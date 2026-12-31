@@ -518,11 +518,50 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   plant_unsupported(message);
 }
 
-/// isinstance(x, list) for a `void *` x read out of a list: the element's
-/// type_id, which record_item_type stored, is the list type's, and x is not
-/// None or a list marked as a tuple. Empty when no type_id was stored.
-std::optional<exprt>
-function_call_expr::isinstance_list_item(const exprt &obj) const
+/// The Python types whose values a list object of the model holds, tuple(x)
+/// aside.
+static bool is_list_kind(const std::string &type_name)
+{
+  return type_name == "list" || type_name == "set";
+}
+
+/// Whether @p list, which may be None, is of the kind @p type_name, list or
+/// set. The model keeps both in a list object, and tuple(x) as well (#8777).
+exprt function_call_expr::list_kind_check(
+  const exprt &list,
+  const std::string &type_name) const
+{
+  python_list model(converter_, call_);
+  const exprt is_set = model.build_is_set_call(list);
+  if (type_name == "set")
+    return is_set;
+  expr2tc list2, set2;
+  migrate_expr(list, list2);
+  migrate_expr(is_set, set2);
+  return migrate_expr_back(and2tc(
+    notequal2tc(list2, gen_zero(list2->type)),
+    and2tc(not2tc(model.build_is_tuple_call2(list)), not2tc(set2))));
+}
+
+/// @p is_type, whether @p obj points to a list object, and for a `void *`
+/// @p obj also whether that object is of the kind @p type_name.
+exprt function_call_expr::refine_list_kind(
+  const exprt &is_type,
+  const exprt &obj,
+  const std::string &type_name) const
+{
+  if (!is_list_kind(type_name) || !python_expr::is_void_pointer(obj.type()))
+    return is_type;
+  const exprt list = typecast_exprt(obj, type_handler_.get_list_type());
+  return and_exprt(is_type, list_kind_check(list, type_name));
+}
+
+/// isinstance(x, list) or isinstance(x, set) for a `void *` x read out of a
+/// list: the element's type_id, which record_item_type stored, is the list
+/// type's, and x is of that kind. Empty when no type_id was stored.
+std::optional<exprt> function_call_expr::isinstance_list_item(
+  const exprt &obj,
+  const std::string &type_name) const
 {
   const symbolt *item_type_id =
     obj.is_symbol() && python_expr::is_void_pointer(obj.type())
@@ -549,19 +588,15 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
     converter_.current_block->copy_to_operands(refusal, code_assumet(typed));
   }
   const exprt list = typecast_exprt(obj, list_type);
-  const expr2tc tuple2 =
-    python_list(converter_, call_).build_is_tuple_call2(list);
-  expr2tc list2;
-  migrate_expr(list, list2);
-  return migrate_expr_back(and2tc(
-    equality2tc(type_id2, list_id2),
-    and2tc(notequal2tc(list2, gen_zero(list2->type)), not2tc(tuple2))));
+  expr2tc kind2;
+  migrate_expr(list_kind_check(list, type_name), kind2);
+  return migrate_expr_back(and2tc(equality2tc(type_id2, list_id2), kind2));
 }
 
-/// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
-/// from the list model: a list that tuple(x) built is marked as a tuple
-/// (#8777), and None is neither. Empty for any other check, and for a
-/// parameter whose type was lost (`void *`), which may point to a list.
+/// isinstance(obj, list), isinstance(obj, set) or isinstance(obj, tuple) when
+/// the answer comes from the list model: a set and a list that tuple(x) built
+/// are marked (#8777), and None is none of them. Empty for any other check, and
+/// for a parameter whose type was lost (`void *`), which may point to a list.
 std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
@@ -582,23 +617,20 @@ std::optional<exprt> function_call_expr::list_isinstance(
       return type_handler_.is_numeric_scalar_type(obj.type())
                ? std::optional<exprt>(false_exprt())
                : std::nullopt;
-    if (type_name != "list")
+    if (!is_list_kind(type_name))
       return std::nullopt;
-    if (std::optional<exprt> item = isinstance_list_item(obj))
+    if (std::optional<exprt> item = isinstance_list_item(obj, type_name))
       return item;
-    return untyped_parameter ? std::nullopt
-                             : std::optional<exprt>(false_exprt());
+    return untyped_parameter || type_name == "set"
+             ? std::nullopt
+             : std::optional<exprt>(false_exprt());
   }
-  if (type_name != "list" && type_name != "tuple")
-    return std::nullopt;
-  const expr2tc tuple2 =
-    python_list(converter_, call_).build_is_tuple_call2(obj);
   if (type_name == "tuple")
-    return migrate_expr_back(tuple2);
-  expr2tc obj2;
-  migrate_expr(obj, obj2);
-  return migrate_expr_back(
-    and2tc(notequal2tc(obj2, gen_zero(obj2->type)), not2tc(tuple2)));
+    return migrate_expr_back(
+      python_list(converter_, call_).build_is_tuple_call2(obj));
+  return is_list_kind(type_name)
+           ? std::optional<exprt>(list_kind_check(obj, type_name))
+           : std::nullopt;
 }
 
 /// isinstance(obj, str) answered from obj's static type. get_typet("str")
@@ -1013,7 +1045,8 @@ exprt function_call_expr::handle_isinstance() const
     expr2tc obj2, t2;
     migrate_expr(obj_expr, obj2);
     migrate_expr(t, t2);
-    return migrate_expr_back(isinstance2tc(obj2, t2));
+    const exprt is_type = migrate_expr_back(isinstance2tc(obj2, t2));
+    return refine_list_kind(is_type, obj_expr, type_name);
   };
 
   if (types.empty())
