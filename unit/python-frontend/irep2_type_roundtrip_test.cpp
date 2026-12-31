@@ -1530,6 +1530,39 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "get_tuple_element2 gives what get_tuple_element migrates to",
+  "[python-frontend][irep2][tuple]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &converter.name_space();
+
+  tuple_handler &tuples = converter.get_tuple_handler();
+  const std::vector<typet> types = {
+    long_long_int_type(), double_type(), pointer_typet(char_type())};
+  const struct_typet type = tuples.create_tuple_struct_type(types);
+  struct_exprt literal(type);
+  for (const typet &t : types)
+    literal.copy_to_operands(symbol_exprt("e", t));
+
+  for (const exprt &tuple : {exprt(symbol_exprt("t", type)), exprt(literal)})
+    for (size_t i = 0; i < types.size(); i++)
+    {
+      const expr2tc built = tuples.get_tuple_element2(tuple, type, i);
+      REQUIRE(is_symbol2t(built) == (tuple.id() == "struct"));
+      REQUIRE(built == migrate_expr(tuples.get_tuple_element(tuple, type, i)));
+    }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
   "untyped_str_type2 gives the type of a str of unknown length",
   "[python-frontend][irep2][str-type]")
 {
