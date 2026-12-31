@@ -5,6 +5,7 @@
 #include <util/expr/base_type.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/type_byte_size.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
@@ -45,10 +46,20 @@ void goto_symext::symex_cpp_new(
   {
     typet t = migrate_type_back(newtype);
     t.dynamic(true);
+    // Before C++17, new ignores an extended alignment (P0035R4). A goto binary
+    // does not record the standard.
+    const cxx_stdt std_version = config.language.cpp_std;
+    if (
+      std_version != cxx_stdt::unknown && std_version < cxx_stdt::cpp17 &&
+      alignment(t, ns) > config.ansi_c.max_alignment())
+      t.set(
+        "alignment",
+        constant_exprt(config.ansi_c.max_alignment(), size_type()));
     symbol.set_type(std::move(t));
   }
 
   new_context.add(symbol);
+  declare_dynamic_object(symbol.id);
   // References rebuilt from the context carry its type, as in symex_mem.
   newtype = migrate_symbol_type(symbol);
 

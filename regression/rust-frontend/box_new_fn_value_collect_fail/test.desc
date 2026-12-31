@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: \*boxes\[0\] == \*boxes\[1\]$
+^VERIFICATION FAILED$
