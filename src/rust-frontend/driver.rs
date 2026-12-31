@@ -4659,11 +4659,10 @@ fn slice_iter_length<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'t
 // The `&str` constant a pointer was derived from, through the
 // temporaries of `str::as_ptr` and its casts.
 fn traced_str<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'tcx>) -> Option<String> {
+    let uses = count_uses(body);
     let mut op = op.clone();
-    while let Operand::Copy(p) | Operand::Move(p) = op {
-        if !p.projection.is_empty() {
-            return None;
-        }
+    while matches!(op, Operand::Copy(_) | Operand::Move(_)) {
+        let p = temporary(&uses, &op)?;
         op = match assigned(body, p)? {
             Rvalue::Use(next) | Rvalue::Cast(_, next, _) => next.clone(),
             Rvalue::RawPtr(_, q) | Rvalue::Ref(_, _, q)
@@ -4832,6 +4831,36 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
             .is_some_and(|callee| lowerable(tcx, callee.def))
     })
 }
+// The call of an inherent method of `fmt::Arguments` that makes the one in `p`. A function of
+// the crate can have the same name.
+fn arguments_call<'a, 'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    p: Place<'tcx>,
+) -> Option<CallSite<'a, 'tcx>> {
+    assigning_call(tcx, body, p).filter(|&(_, constructor, ..)| {
+        method_owner(tcx, constructor)
+            .is_some_and(|owner| tcx.is_lang_item(owner, LangItem::FormatArguments))
+    })
+}
+// The constant `text`, of type `&str` or `&[u8]`.
+fn text_constant<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    text: &str,
+    pointee: Ty<'tcx>,
+    span: rustc_span::Span,
+) -> Operand<'tcx> {
+    let value = ConstValue::Slice {
+        alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
+        meta: text.len() as u64,
+    };
+    let t = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, pointee);
+    Operand::Constant(Box::new(ConstOperand {
+        span,
+        user_ty: None,
+        const_: Const::Val(value, t),
+    }))
+}
 // The call whose steps append the `fmt::Arguments` in `arguments` to a `String`. If it is
 // `printed`, only those with an effect beside the output. None if the runtime does not
 // format one of them.
@@ -4841,7 +4870,7 @@ fn format_call<'tcx>(
     arguments: &Operand<'tcx>,
     printed: bool,
 ) -> Option<FormatCall<'tcx>> {
-    let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
+    let (_, constructor, _, operands) = arguments_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
             let mut call = FormatCall {
@@ -5002,15 +5031,7 @@ fn write_steps<'tcx>(
             FormatStep::Text(text) => {
                 let u8s = Ty::new_slice(tcx, tcx.types.u8);
                 let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, u8s);
-                let value = ConstValue::Slice {
-                    alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
-                    meta: text.len() as u64,
-                };
-                let text = Operand::Constant(Box::new(ConstOperand {
-                    span: new.source_info.span,
-                    user_ty: None,
-                    const_: Const::Val(value, slice),
-                }));
+                let text = text_constant(tcx, text, u8s, new.source_info.span);
                 let text = new.assign(slice, Rvalue::Use(text));
                 let write = item(&["Output", "write"]);
                 new.call(write, [output.into()], vec![out, text], unit);
@@ -5447,6 +5468,117 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         let (finish, generics) = method(&builder_type, "finish", &[]);
         new.call(finish, generics, vec![this], destination);
         new.splice(body, target);
+    }
+}
+// The text of the `fmt::Arguments` in `place` if it is `format_args!` of a literal, with the
+// block whose call of `Arguments::from_str` makes it unless that was inlined.
+fn literal_arguments<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    place: Place<'tcx>,
+) -> Option<(String, Option<BasicBlock>)> {
+    if let Some(Rvalue::Aggregate(_, fields)) = assigned(body, place) {
+        return Some((traced_str(tcx, body, fields.iter().next()?)?, None));
+    }
+    let (block, constructor, _, operands) = arguments_call(tcx, body, place)?;
+    match (tcx.item_name(constructor).as_str(), &operands[..]) {
+        ("from_str" | "from_str_nonconst", [text]) => Some((constant_str(tcx, text)?, Some(block))),
+        _ => None,
+    }
+}
+// Makes each `format_args!` of a literal that is cast to `&dyn Debug` a `Literal` of the
+// runtime, whose impl writes the same text. core passes one to a builder for a borrowed
+// `RefCell` or an empty `OnceCell`. Any other `fmt::Arguments` is left, and rejected later.
+fn expand_literals<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
+    let is_arguments = |t: Ty<'tcx>| {
+        t.ty_adt_def()
+            .is_some_and(|def| tcx.is_lang_item(def.did(), LangItem::FormatArguments))
+    };
+    if !body.local_decls.iter().any(|local| is_arguments(local.ty)) {
+        return;
+    }
+    let uses = count_uses(body);
+    let erased = tcx.lifetimes.re_erased;
+    for local in body.local_decls.indices() {
+        if !debug_object(tcx, body.local_decls[local].ty) {
+            continue;
+        }
+        let Some((cast, t)) = debug_value(tcx, body, &uses, &Operand::Copy(local.into())) else {
+            continue;
+        };
+        if !is_arguments(t) {
+            continue;
+        }
+        let Some(Rvalue::Cast(_, source, _)) = assigned(body, cast) else {
+            unreachable!()
+        };
+        let Some((references, arguments)) = borrowed_temporary(body, &uses, source) else {
+            continue;
+        };
+        let Some((text, call)) = literal_arguments(tcx, body, arguments) else {
+            continue;
+        };
+        let model = runtime_item(tcx, &["format", "Literal"]).unwrap();
+        let literal = Ty::new_adt(tcx, tcx.adt_def(model), tcx.mk_args(&[erased.into()]));
+        for place in references {
+            body.local_decls[place.local].ty = Ty::new_imm_ref(tcx, erased, literal);
+        }
+        body.local_decls[arguments.local].ty = literal;
+        let source_info = body.local_decls[arguments.local].source_info;
+        let text = text_constant(tcx, &text, tcx.types.str_, source_info.span);
+        let value = Rvalue::Aggregate(
+            Box::new(AggregateKind::Adt(
+                model,
+                rustc_abi::FIRST_VARIANT,
+                tcx.mk_args(&[erased.into()]),
+                None,
+                None,
+            )),
+            std::iter::once(text).collect(),
+        );
+        let assign = StatementKind::Assign(Box::new((arguments, value)));
+        let blocks = body.basic_blocks_mut();
+        if let Some(block) = call {
+            let terminator = blocks[block].terminator_mut();
+            let TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } = terminator.kind
+            else {
+                unreachable!()
+            };
+            terminator.kind = TerminatorKind::Goto { target };
+            blocks[block]
+                .statements
+                .push(rustc_middle::mir::Statement::new(source_info, assign));
+            continue;
+        }
+        let mut statements = blocks.iter_mut().flat_map(|bb| &mut bb.statements);
+        let old = statements
+            .find(|s| matches!(&s.kind, StatementKind::Assign(pair) if pair.0 == arguments));
+        old.unwrap().kind = assign;
+    }
+}
+// Follows the reference in `op` through its reborrows to the temporary it borrows. None if
+// anything else uses one of them.
+fn borrowed_temporary<'tcx>(
+    body: &Body<'tcx>,
+    uses: &Uses,
+    op: &Operand<'tcx>,
+) -> Option<(Vec<Place<'tcx>>, Place<'tcx>)> {
+    let mut references = vec![];
+    let mut place = temporary(uses, op)?;
+    loop {
+        references.push(place);
+        let Rvalue::Ref(_, _, q) = assigned(body, place)? else {
+            return None;
+        };
+        let next = temporary(uses, &Operand::Copy(q.local.into()))?;
+        match q.projection[..] {
+            [] => return Some((references, next)),
+            [ProjectionElem::Deref] => place = next,
+            _ => return None,
+        }
     }
 }
 // How `format_args!` passes a `&dyn Debug` to `Argument::new_debug`.
@@ -9003,6 +9135,7 @@ fn lower<'tcx>(
         env,
         ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
+    expand_literals(tcx, &mut body);
     expand_debug_arguments(tcx, &mut body);
     expand_format(tcx, &mut body);
     expand_debug(tcx, &mut body);

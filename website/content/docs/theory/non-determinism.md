@@ -30,7 +30,11 @@ spelling. More generally, **any function whose body is unavailable returns a
 fresh non-deterministic value of its return type**, so an external function that
 is declared but not defined behaves like a `nondet_` call. Such a call writes no
 memory, unless `--havoc-undefined-functions` is given: then each object its
-non-const pointer arguments may point to also gets a non-deterministic value.
+non-const pointer arguments may point to also gets a non-deterministic value,
+and so does each non-const C or C++ global with external linkage and what a
+pointer global points to. Not modelled: a write through a pointer held in a
+struct, an array or another pointer, and one through a pointer that an earlier
+call kept.
 A call to a function with no body that is declared `_Noreturn`,
 `__attribute__((noreturn))` or `[[noreturn]]` ends the path instead
 ([#12247](https://github.com/esbmc/esbmc/pull/12247)); see
