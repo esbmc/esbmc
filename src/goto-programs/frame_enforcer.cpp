@@ -191,7 +191,7 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
       {
         // global_struct.field: record for per-field global compliance checking
         irep_idt struct_name = to_symbol2t(mem.source_value).thename;
-        result.struct_field_targets[struct_name].insert(mem.member);
+        result.struct_field_targets[struct_name].insert({mem.member});
       }
       else
       {
@@ -219,6 +219,8 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         // (#7055).
         else if (root_pointer_field(inner, root_ptr, root_field))
           result.ptr_field_targets[root_ptr].insert({root_field});
+        else if (is_symbol2t(src))
+          result.struct_field_targets[to_symbol2t(src).thename].insert(path);
         else
           result.direct_targets.push_back(target);
       }
@@ -565,8 +567,8 @@ void frame_enforcert::enforce_frame_rule(
     {
       const irep_idt &name = to_symbol2t(var).thename;
       var_name = id2string(name);
-      for (const irep_idt &field : classified.struct_field_targets[name])
-        excused.push_back({{field}, gen_true_expr()});
+      for (const auto &path : classified.struct_field_targets[name])
+        excused.push_back({path, gen_true_expr()});
     }
 
     // In ASSERT mode a pointer target whose pointee type matches var's excuses
