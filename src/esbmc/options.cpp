@@ -797,7 +797,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "unwinding beyond its productive iterations"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
-     "Limit number of context switches for each thread"},
+     "Limit number of context switches for each thread; implies --no-por"},
     {"incremental-context-bound",
      NULL,
      "Re-explore with the context bound raised by one each round, stopping at "
