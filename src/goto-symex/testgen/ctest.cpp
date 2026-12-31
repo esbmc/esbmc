@@ -363,7 +363,7 @@ std::string ctest_generator::fingerprint(const std::vector<test_variable> &tc)
 
 void ctest_generator::clear()
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   test_cases.clear();
   function_name.clear();
   source_files.clear();
@@ -387,7 +387,7 @@ void ctest_generator::collect(
   // Store collected data if we found any nondet values
   if (!current_test.empty())
   {
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
 
     // Store function name if we found one
     if (!extracted_func_name.empty() && function_name.empty())
@@ -406,7 +406,7 @@ void ctest_generator::collect(
 
 bool ctest_generator::has_tests() const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   return !test_cases.empty();
 }
 
@@ -627,7 +627,7 @@ static void write_cmake(
 
 void ctest_generator::generate(const std::string &output_dir) const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
 
   if (test_cases.empty())
   {

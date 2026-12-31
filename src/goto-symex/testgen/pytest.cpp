@@ -842,7 +842,7 @@ void pytest_generator::write_test_function(
 
 void pytest_generator::clear()
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   test_cases.clear();
   param_names.clear();
   function_name.clear();
@@ -852,7 +852,7 @@ void pytest_generator::clear()
 void pytest_generator::record_input_names(const symex_target_equationt &eq)
 {
   const auto names = input_source_names(eq);
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   input_names.insert(names.begin(), names.end());
 }
 
@@ -929,7 +929,7 @@ void pytest_generator::collect(
   {
     // Slicing for one goal may drop the step that copies an input, so the
     // whole equation's names fill the gaps.
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
     source_names.insert(input_names.begin(), input_names.end());
   }
 
@@ -1152,7 +1152,7 @@ void pytest_generator::collect(
   // Store collected data if we found any nondet values
   if (!current_params.empty())
   {
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
 
     // Build a map from parameter name to value
     std::map<std::string, std::string> param_map;
@@ -1238,7 +1238,7 @@ void pytest_generator::generate(
   const std::string &output_dir,
   const std::string &file_name) const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
 
   if (test_cases.empty())
   {
@@ -1292,7 +1292,7 @@ void pytest_generator::generate(
 
 bool pytest_generator::has_tests() const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   return !test_cases.empty();
 }
 

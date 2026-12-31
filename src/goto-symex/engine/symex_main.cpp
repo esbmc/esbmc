@@ -74,7 +74,7 @@ bool goto_symext::is_settled_violation(const std::string &msg) const
     options.get_bool_option("keep-verified-claims"))
     return false;
 
-  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  std::scoped_lock lock(goto_functionst::reached_claims_mutex);
   return !goto_functionst::reached_claims.empty() &&
          goto_functionst::reached_claims.count(
            property_key(*cur_state->source.pc, msg, claim_pointer));

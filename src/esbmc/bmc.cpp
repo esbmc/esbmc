@@ -130,14 +130,14 @@ static std::atomic<bool> cov_block_reported{false};
 // percentage can be qualified rather than silently understated.
 void note_cov_incomplete(const std::string &reason)
 {
-  std::lock_guard lock(cov_report_mutex);
+  std::scoped_lock lock(cov_report_mutex);
   cov_incomplete_reasons.insert(reason);
 }
 
 // Record a claim a coverage run proved violated but does not report.
 static void note_cov_suppressed_violation(const std::string &claim)
 {
-  std::lock_guard lock(cov_report_mutex);
+  std::scoped_lock lock(cov_report_mutex);
   cov_suppressed_violations.insert(claim);
 }
 
@@ -1072,7 +1072,7 @@ void bmct::clear_verified_claims_in_goto(
   const claim_slicer &claim,
   const bool &is_goto_cov)
 {
-  std::lock_guard lock(goto_functionst::clear_claims_mutex);
+  std::scoped_lock lock(goto_functionst::clear_claims_mutex);
   for (auto &func : symex->goto_functions.function_map)
   {
     for (auto &instr : func.second.body.instructions)
@@ -1119,14 +1119,14 @@ public:
   /// An instance about to be solved.
   void open(const claim_slicer &claim)
   {
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(mutex);
     ++unproved[key(claim)];
   }
 
   /// An instance the solver, or the proof cache, proved.
   void close(const claim_slicer &claim)
   {
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(mutex);
     --unproved[key(claim)];
     proved.push_back(claim);
   }
@@ -1176,7 +1176,7 @@ void run_job_guarded(
   {
     log_error("{}", error_str);
     report_incomplete = true;
-    std::lock_guard lock(result_mutex);
+    std::scoped_lock lock(result_mutex);
     if (final_result != P_SATISFIABLE)
       final_result = P_ERROR;
   }
@@ -1828,7 +1828,7 @@ static void report_branch_coverage(
 
 static void report_truncated_coverage(const optionst &options)
 {
-  std::lock_guard lk(goto_functionst::truncated_loops_mutex);
+  std::scoped_lock lk(goto_functionst::truncated_loops_mutex);
   if (
     !goto_functionst::truncated_loops.empty() &&
     options.get_bool_option("no-unwinding-assertions"))
@@ -2279,7 +2279,7 @@ void report_coverage_completeness()
   if (!cov_block_reported)
     return;
 
-  std::lock_guard lock(cov_report_mutex);
+  std::scoped_lock lock(cov_report_mutex);
 
   // A coverage run reports no violations. Anything it did refute would be
   // lost without this, so name it: the user asked for a measurement, not for
@@ -2484,7 +2484,7 @@ bool bmct::probe_vacuity(
     is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
   const bool vacuous = result == P_UNSATISFIABLE;
 
-  std::lock_guard lock(vacuity_mutex);
+  std::scoped_lock lock(vacuity_mutex);
   vacuity_probet &probe =
     vacuity_probes[{claim.claim_key, claim.claim_instance}];
   probe.claim = claim.claim_cstr;
@@ -2501,7 +2501,7 @@ void bmct::note_live_claims(const symex_target_equationt &eq)
 {
   if (!options.get_bool_option("check-vacuity"))
     return;
-  std::lock_guard lock(vacuity_mutex);
+  std::scoped_lock lock(vacuity_mutex);
   for (const auto &step : eq.SSA_steps)
     if (step.is_assert() && !step.instance.empty())
       live_claims.insert(
@@ -2680,7 +2680,7 @@ void bmct::record_sarif_violations(const goto_tracet &trace, bool is_goto_cov)
 {
   if (is_goto_cov || options.get_option("sarif-output").empty())
     return;
-  std::lock_guard lock(sarif_violation_mutex);
+  std::scoped_lock lock(sarif_violation_mutex);
   for (auto &v : sarif_violations(trace))
     if (
       std::find(sarif_violation_list.begin(), sarif_violation_list.end(), v) ==
@@ -3480,7 +3480,7 @@ static void proof_cache_store(
   {
     log_error(
       "Proof cache: stored proof of '{}' contradicted by the solver", claim);
-    std::lock_guard lock(result_mutex);
+    std::scoped_lock lock(result_mutex);
     final_result = P_ERROR;
     return;
   }
@@ -3594,7 +3594,7 @@ static void dump_claim_fingerprint(
     msg);
 
   static std::mutex dump_mutex;
-  std::lock_guard<std::mutex> lock(dump_mutex);
+  std::scoped_lock lock(dump_mutex);
   if (path == "-")
   {
     log_status("CLAIM-FP {}", line);
@@ -3762,7 +3762,7 @@ smt_resultt bmct::multi_property_check(
     // Per pass, not cumulative: under --k-induction / --incremental-bmc this
     // runs once per phase per k step, and a goal left undecided at k=1 may
     // well be decided at k=2.
-    std::lock_guard lock(cov_report_mutex);
+    std::scoped_lock lock(cov_report_mutex);
     undecided_cov_goals = 0;
     cov_incomplete_reasons.clear();
   }
@@ -3964,18 +3964,18 @@ smt_resultt bmct::multi_property_check(
     if (is_assert_cov)
     {
       // C++20 reached_mul_claims.contains
-      std::lock_guard lock(reached_mul_claims_mutex);
+      std::scoped_lock lock(reached_mul_claims_mutex);
       is_verified = reached_mul_claims.count(claim_sig) ? true : false;
     }
     else
     {
-      std::lock_guard lock(reached_claims_mutex);
+      std::scoped_lock lock(reached_claims_mutex);
       is_verified = reached_claims.count(claim.claim_key) ? true : false;
     }
     if (is_assert_cov && is_verified)
     {
       // insert to the multiset before skipping the verification process
-      std::lock_guard lock(reached_mul_claims_mutex);
+      std::scoped_lock lock(reached_mul_claims_mutex);
       reached_mul_claims.emplace(claim_sig);
     }
 
@@ -4193,7 +4193,7 @@ smt_resultt bmct::multi_property_check(
       // that case, but the summary is still short a claim and nothing else
       // would say so.
       report_incomplete = true;
-      std::lock_guard lock(result_mutex);
+      std::scoped_lock lock(result_mutex);
       if (final_result != P_SATISFIABLE)
         final_result = solver_result;
     }
@@ -4207,7 +4207,7 @@ smt_resultt bmct::multi_property_check(
       {
         if (!is_goto_cov)
         {
-          std::lock_guard lock(result_mutex);
+          std::scoped_lock lock(result_mutex);
           final_result = solver_result;
         }
         return;
@@ -4387,12 +4387,12 @@ smt_resultt bmct::multi_property_check(
       // Store claim signature (once — multiple witnesses are still one claim)
       if (is_assert_cov)
       {
-        std::lock_guard lock(reached_mul_claims_mutex);
+        std::scoped_lock lock(reached_mul_claims_mutex);
         reached_mul_claims.emplace(claim_sig);
       }
       else
       {
-        std::lock_guard lock(reached_claims_mutex);
+        std::scoped_lock lock(reached_claims_mutex);
         if (is_goto_cov)
           reached_claims.emplace(claim_sig);
         else
@@ -4427,7 +4427,7 @@ smt_resultt bmct::multi_property_check(
       // checked against the assertions the instrumentation replaced.
       if (!is_goto_cov)
       {
-        std::lock_guard lock(result_mutex);
+        std::scoped_lock lock(result_mutex);
         final_result = solver_result;
       }
 

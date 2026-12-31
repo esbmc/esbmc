@@ -141,7 +141,7 @@ const BigInt &binary2bigint(irep_idt binary, bool is_signed)
   threads_mutex<std::mutex> &ref_mutex =
     (is_signed) ? bin2int_map_signed_mutex : bin2int_map_unsigned_mutex;
 
-  std::lock_guard lock(ref_mutex);
+  std::scoped_lock lock(ref_mutex);
 
   std::map<irep_idt, BigInt>::iterator it = ref.find(binary);
   if (it != ref.end())

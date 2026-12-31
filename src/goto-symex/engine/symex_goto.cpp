@@ -933,7 +933,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
     {
       std::ostringstream oss;
       oss << "loop " << loop_number << " at " << cur_state->source.pc->location;
-      std::lock_guard<std::mutex> lk(goto_functionst::truncated_loops_mutex);
+      std::scoped_lock lk(goto_functionst::truncated_loops_mutex);
       goto_functionst::truncated_loops.insert(oss.str());
     }
   }

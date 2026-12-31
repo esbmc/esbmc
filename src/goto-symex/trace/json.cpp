@@ -445,7 +445,7 @@ void add_coverage_to_json(
   // Parallel solving reports from several threads; serialise the
   // read-append-write cycle on report.json.
   static std::mutex report_mutex;
-  const std::lock_guard<std::mutex> lock(report_mutex);
+  const std::scoped_lock lock(report_mutex);
 
   // Read existing JSON and append new test
   json all_tests = []() {

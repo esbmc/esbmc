@@ -400,7 +400,7 @@ smt_convt &simplification_equivalence_checkert::solver()
 {
   // create_solver() simplifies, but detail::run()'s reentrancy flag is
   // thread-local and already set for this thread, so it cannot recurse back in.
-  std::lock_guard<std::mutex> lock(solvers_mutex);
+  std::scoped_lock lock(solvers_mutex);
   std::unique_ptr<smt_convt> &c = solvers[std::this_thread::get_id()];
   if (!c)
     c.reset(create_solver("", ns, options));
@@ -409,7 +409,7 @@ smt_convt &simplification_equivalence_checkert::solver()
 
 void simplification_equivalence_checkert::drop_solver()
 {
-  std::lock_guard<std::mutex> lock(solvers_mutex);
+  std::scoped_lock lock(solvers_mutex);
   solvers.erase(std::this_thread::get_id());
 }
 
@@ -428,7 +428,7 @@ simplification_equivalencet simplification_equivalence_checkert::check(
     return decide(before, after, witness);
   const std::pair<expr2tc, expr2tc> key{before, after};
   {
-    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    std::scoped_lock lock(verdicts_mutex);
     if (auto it = verdicts.find(key); it != verdicts.end())
     {
       if (it->second.first == simplification_equivalencet::equivalent)
@@ -443,7 +443,7 @@ simplification_equivalencet simplification_equivalence_checkert::check(
   const simplification_equivalencet verdict = decide(before, after, &found);
   if (verdict != simplification_equivalencet::skipped)
   {
-    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    std::scoped_lock lock(verdicts_mutex);
     verdicts.emplace(key, std::make_pair(verdict, found));
   }
   if (witness)
