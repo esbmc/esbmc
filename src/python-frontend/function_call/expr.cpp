@@ -5583,7 +5583,7 @@ exprt function_call_expr::handle_math_log()
     "log_base",
     [this](const expr2tc &value, const locationt &loc) {
       converter_.emit_guarded_raise(
-        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        equality2tc(value, gen_zero(value->type)),
         "ZeroDivisionError",
         "float division by zero",
         loc);
