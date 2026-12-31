@@ -692,10 +692,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("floatbv", true);
 
-  if (cmdline.isset("context-bound"))
-    options.set_option("context-bound", cmdline.getval("context-bound"));
-  else
-    options.set_option("context-bound", -1);
+  options.set_option("context-bound", cmdline.getval("context-bound"));
 
   // The schedule that MPOR keeps can need more context switches than an
   // equivalent one it prunes, so a bound could cut both (#14415). The
@@ -709,11 +706,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   if (cmdline.isset("incremental-context-bound"))
     options.set_option("incremental-context-bound", true);
 
-  if (cmdline.isset("max-context-bound"))
-    options.set_option(
-      "max-context-bound", cmdline.getval("max-context-bound"));
-  else
-    options.set_option("max-context-bound", 20);
+  options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
   {
