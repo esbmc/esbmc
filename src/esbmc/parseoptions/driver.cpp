@@ -725,28 +725,27 @@ int esbmc_parseoptionst::do_partial_order(
   return do_bmc(bmc);
 }
 
-bool esbmc_parseoptionst::k_step_strategy_requested() const
+bool esbmc_parseoptionst::strategy_requested() const
 {
   return cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
          cmdline.isset("falsification") || cmdline.isset("k-induction") ||
          cmdline.isset("k-induction-parallel") ||
-         cmdline.isset("loop-invariant");
+         cmdline.isset("loop-invariant") || ts_strategy_requested();
 }
 
 int esbmc_parseoptionst::run_chosen_strategy(
   optionst &options,
   goto_functionst &goto_functions)
 {
-  const bool k_step =
-    k_step_strategy_requested() ||
+  const bool strategy =
+    strategy_requested() ||
     // --sv-comp switches a program that starts a thread to incremental BMC.
     options.get_bool_option("incremental-bmc");
 
   // Only a single BMC run keeps a reported check out of its verdict (#10875).
   if (
     cmdline.isset("report-property-class") &&
-    (k_step || ts_strategy_requested() ||
-     cmdline.isset("incremental-context-bound")))
+    (strategy || cmdline.isset("incremental-context-bound")))
   {
     log_error(
       "{} needs a single BMC run, not a verification strategy",
@@ -764,7 +763,7 @@ int esbmc_parseoptionst::run_chosen_strategy(
   if (ts_strategy_requested())
     return do_ts_strategy(options, goto_functions);
 
-  if (k_step)
+  if (strategy)
     return do_bmc_strategy(options, goto_functions);
 
   // No strategy chosen: rely on the simplifier and the flags set through CMD.

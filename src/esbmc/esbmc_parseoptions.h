@@ -109,8 +109,8 @@ protected:
     goto_functionst &goto_functions,
     const std::string &reason);
   bool ts_strategy_requested() const;
-  /// Whether the command line selects a strategy that raises the bound k.
-  bool k_step_strategy_requested() const;
+  /// Whether the command line selects a strategy rather than a single BMC run.
+  bool strategy_requested() const;
 
   int do_context_bound_deepening(
     optionst &options,

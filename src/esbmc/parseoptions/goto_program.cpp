@@ -246,7 +246,7 @@ void esbmc_parseoptionst::configure_sv_comp_threads(
   if (!cmdline.isset("validate-correctness-witness"))
   {
     // Conversion has already dropped the assertions the base case would check.
-    if (cmdline.isset("forward-condition") && !k_step_strategy_requested())
+    if (cmdline.isset("forward-condition") && !strategy_requested())
     {
       log_error(
         "--forward-condition cannot be combined with --sv-comp for a program "
