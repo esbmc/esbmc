@@ -792,7 +792,7 @@ public:
   /** Fail a write to @p object under @p guard when it is read-only. */
   void read_only_write_check(const expr2tc &object, const guard2tc &guard);
 
-  void set_block_assertions(void)
+  void set_block_assertions()
   {
     block_assertions = true;
   }

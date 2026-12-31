@@ -207,7 +207,7 @@ public:
       return themap.end();
     }
 
-    std::size_t size(void) const
+    std::size_t size() const
     {
       return themap.size();
     }
