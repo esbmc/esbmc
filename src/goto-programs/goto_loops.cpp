@@ -1011,7 +1011,7 @@ void goto_loopst::get_modified_variables(
     {
       loop->set_writes_through_pointer();
       loop->set_pointer_array_write_unresolvable();
-      loop->set_unnamed_pointer_write();
+      loop->add_indirect_callee(to_dereference2t(function_call.function).value);
       return;
     }
 

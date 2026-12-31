@@ -2548,6 +2548,15 @@ bool havoc_written_objects(const loop_writest &w, loopst::loop_varst &through)
   if (loop.unnamed_pointer_write())
     return false;
 
+  // A function pointer nothing in the program sets has no callee that could
+  // write: exit() links such a call for the atexit handlers.
+  for (const expr2tc &callee : loop.get_indirect_callees())
+  {
+    const targetst t = targets_of(w.points_to, loop, callee);
+    if (t.anything || t.heap || t.nondet || !t.named.empty())
+      return false;
+  }
+
   covert cover;
   for (const expr2tc &ptr : loop.get_written_pointers())
     if (!cover_write(w, ptr, cover))
@@ -3525,19 +3534,6 @@ void restate_exit_claims(
     std::replace(it->targets.begin(), it->targets.end(), head, first);
 }
 
-/// Whether @p name's loops count towards disabling the inductive step. The
-/// Python converter also hides the models and imported modules it converts,
-/// and those build the program's own data (nondet_dict, a user module's
-/// loops), so a hidden py: function decides like any other.
-bool decides_gate(
-  const irep_idt &name,
-  const goto_functiont &function,
-  const std::unordered_set<irep_idt, irep_id_hash> &reachable)
-{
-  return (!function.body.hide || has_prefix(name.as_string(), "py:")) &&
-         reachable.count(name) != 0;
-}
-
 bool havoc_loop(
   entry_flagst &entry_flags,
   goto_functionst &goto_functions,
@@ -3760,13 +3756,9 @@ bool goto_k_induction(
   {
     if (!it->second.body_available)
       continue;
-    // Library helpers (body.hide) write through pointers in nearly every
-    // model (memcpy, string ops, ...). Letting them set the gate would
-    // disable the inductive step for essentially every program. Their loops
-    // are never the user property's witness, so exclude them from the
-    // decision — mirrors the body.hide guard in goto_termination. So is a
-    // function nothing calls.
-    const bool decides = decides_gate(it->first, it->second, reachable);
+    // A library model's loop counts like any other: the code after the call
+    // reads what it wrote. One in a function nothing calls does not.
+    const bool decides = reachable.count(it->first) != 0;
     // An exit path laid out before the back edge runs once, after the loop,
     // so its writes need no havoc (#11364).
     goto_loopst loops(
