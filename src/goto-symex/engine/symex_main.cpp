@@ -85,8 +85,8 @@ bool goto_symext::diagnosed_unproved(const std::string &msg) const
   if (!options.get_bool_option("diagnose-unknown-properties"))
     return false;
   const goto_programt::instructiont &pc = *cur_state->source.pc;
-  return verdict_table(classified_location(options, pc, msg))
-    .is_unproved(property_key(pc, msg));
+  return verdict_table(classified_location(options, pc, msg, claim_pointer))
+    .is_unproved(property_key(pc, msg, claim_pointer));
 }
 
 void goto_symext::claim(
