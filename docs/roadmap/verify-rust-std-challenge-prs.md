@@ -5197,7 +5197,56 @@ length and a generic `T`. No challenge is solved. A submission needs contracts i
 Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
 length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
 
-### Challenge 21 (`StrSearcher`): enum tags under `--incremental-bmc` (esbmc#14367)
+### Challenge 21 (`StrSearcher`): harnesses measured, enum tags under `--incremental-bmc` (esbmc#14367)
 
-Status: in progress (this PR), `vrs/fix-14367-rust-enum-tag-incremental`. Ch21 is the last open challenge that was not measured with this
-frontend, and esbmc#14367 stops most of its crates.
+Status: in progress, draft (`vrs/fix-14367-rust-enum-tag-incremental`, esbmc#14406): the fix costs Z3 three existing
+fixtures, see below. Chosen because Ch21 is the last open challenge that was not measured with this frontend, and because one cause,
+esbmc#14367, stops most of its crates.
+
+**The obstacle fixed here.** A search in a symbolic text needs `--incremental-bmc`, as plain BMC finds no bound for its loops. That option
+(and `--k-induction`) made symex drop every constant of a struct once one field was written with a symbolic value. A Rust enum is such a
+struct, so its tag was lost, and symex unwound the loops of variants the program never has, such as core's `StrSearcherImpl::Empty`. Structs
+of Rust programs now keep their constants, as they do without the option; arrays, unions and other languages are unchanged.
+
+**Harnesses.** `scripts/vrs/ch21_harnesses.py` writes 66 crates: 16 stable `str` methods that run core's `next`, `next_match`,
+`next_reject`, `next_back`, `next_match_back` and `next_reject_back`, on three pairs of text and pattern, and 18 `_fail` twins. A crate compares
+the result with a naive search. Run natively over an alphabet of 11 bytes, each crate has the expected verdict.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `df153f9ba` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, `esbmc main.rs --incremental-bmc`, 20 s, 4 jobs, 3.5 GB:
+
+| Expected verdict (66 crates) | Master | This PR |
+|---|---|---|
+| Bitwuzla | 29 (44%) | 66 (100%), at most 3.4 s |
+| Z3 | 23 (35%) | 25 (38%) |
+
+No crate has a wrong verdict, is rejected or loses its verdict; the others run out of time. CBMC and Kani were not run on the crates.
+
+**Bounded evidence:** a text of 3 bytes, either ASCII or one 2-byte char and an ASCII byte, and the constant patterns `a`, `ab` and `\u{e9}`. For these,
+core's six methods return the matches of a naive search, all on char boundaries, without undefined behaviour that ESBMC checks.
+**What is not proved:** a text of any length, which the challenge requires, a symbolic or an empty pattern, and `StrSearcher::new` and
+`TwoWaySearcher::new`: rustc exports no MIR for them, so the driver builds a state that tries every position. The skips of core's critical
+factorization are therefore not checked. The challenge is not solved. A submission needs a type invariant and contracts in `core`, run by
+the ESBMC `--binary` workflow, as for Challenge 30.
+
+**First obstacle of the rest.** The 41 crates without a verdict under Z3 are the 33 that go through the pieces or the matches, and 8 of the 12 that
+trim.
+
+**What keeps the PR a draft.** Of the existing Rust fixtures with `--incremental-bmc` or `--k-induction`, Bitwuzla decides all as before, in less
+time. Z3 decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` in 14, 43 and 35 s on master and not
+in 110 s with this PR. For `chars_count_nondet_pass` the claims are the same and the formula has 2 assignments fewer, but Z3 needs 18.3 s instead of 1.6 s
+at the forward condition of k = 2. Rules tried, Bitwuzla on the 66 crates, and Z3 on `chars_count_nondet_*`:
+
+| Structs that keep their constants | Bitwuzla | Z3, 45 to 110 s |
+|---|---|---|
+| all (this PR) | 66 | none |
+| those that hold an enum | 46 (20 s) | none |
+| those without a pointer | 25 (8 s) | none |
+| either of the two | 66 | no verdict after k = 2 in 50 s (`_pass` only) |
+| either of the two, only constants carried, with or without addresses | 66 | none |
+
+Open question: accept the cost under Z3, carry only when another solver is used, or fold only the guards of branches with the constants, which
+leaves the formula as it is.
+
+Next: settle that question; then a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
+that copy for a text of any length.
