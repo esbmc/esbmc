@@ -26,6 +26,11 @@ bool compare_unscore_builtin(
 /// std::abs(complex) is why <complex> ships without it -- keeps its call.
 bool is_abs_builtin_name(const irep_idt &identifier);
 
+/// `signbit`, and the reserved `__inline_signbit*` that macOS's <math.h> turns
+/// it into. The latter have bodies, so they must stay out of
+/// is_name_matched_builtin. Under --ir-ieee their union read is slow in Z3.
+bool is_signbit_name(const irep_idt &identifier);
+
 /// The float library calls that have an IEEE node of their own. Both passes
 /// lower these, so the spelling set is shared; the arity each node takes is
 /// not, because legacy splices whatever arguments the call has into a
