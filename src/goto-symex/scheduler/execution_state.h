@@ -1130,9 +1130,8 @@ public:
         std::move(_target),
         context,
         options.get_bool_option("state-hashing")
-          ? std::shared_ptr<state_hashing_level2t>(
-              new state_hashing_level2t(*this))
-          : std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this)),
+          ? std::make_shared<state_hashing_level2t>(*this)
+          : std::make_shared<ex_state_level2t>(*this),
         options) {};
 
   dfs_execution_statet(const dfs_execution_statet &ref) = default;

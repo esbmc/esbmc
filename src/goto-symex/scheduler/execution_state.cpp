@@ -8,6 +8,7 @@
 #include <langapi/mode.h>
 #include <cerrno>
 #include <functional>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -3795,7 +3796,7 @@ execution_statet::ex_state_level2t::ex_state_level2t(execution_statet &ref)
 std::shared_ptr<renaming::level2t>
 execution_statet::ex_state_level2t::clone() const
 {
-  return std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this));
+  return std::make_shared<ex_state_level2t>(*this);
 }
 
 void execution_statet::ex_state_level2t::rename(
