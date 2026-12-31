@@ -1,1 +1,4 @@
+regression/esbmc-unix/partial_order_deadlock_recursion_mask_fail
+regression/esbmc-unix/unwind_truncation_warning_threads
+regression/goto-coverage/github_6387_16
 regression/incremental-smt/github_14444_fail
