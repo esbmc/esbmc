@@ -213,6 +213,15 @@ TEST_CASE(
   REQUIRE(complex_member(narrow, "imag", double_type()).id() == "typecast");
   REQUIRE(complex_member(wide, "imag", double_type()).id() == "member");
 
+  // The IREP2 part is what each legacy form migrates to.
+  for (const symbol_exprt &value : {narrow, wide})
+    for (const char *name : {"real", "imag"})
+    {
+      const expr2tc part = complex_part(migrate_expr(value), name);
+      REQUIRE(part == migrate_expr(complex_part(value, name)));
+      REQUIRE(part == migrate_expr(complex_member(value, name, double_type())));
+    }
+
   const exprt one = from_double(1.0, double_type());
   for (const struct_typet &type :
        {get_complex64_struct_type(), get_complex_struct_type()})

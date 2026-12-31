@@ -883,6 +883,12 @@ public:
    */
   void calculate_mpor_constraints();
 
+  /**
+   *  Whether the active thread has parked paths that preserve_last_paths would
+   *  drop at a switch, so that only staying on the thread explores them.
+   */
+  bool switch_would_drop_paths() const;
+
   /** Read-only accessor for mpor_says_no. */
   bool is_transition_blocked_by_mpor() const
   {
