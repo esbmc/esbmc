@@ -68,7 +68,7 @@ simple_shell_unescape(const char *s, const char *var)
     std::string arg;
     enum : char
     {
-      NONE,
+      NONE = 0,
       DQUOT = '"',
       SQUOT = '\'',
       ESC = '\\',

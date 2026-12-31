@@ -79,8 +79,8 @@ public:
     ROUND_TO_PLUS_INF = 2,
     ROUND_TO_MINUS_INF = 3,
     ROUND_TO_ZERO = 4,
-    UNKNOWN,
-    NONDETERMINISTIC
+    UNKNOWN = 5,
+    NONDETERMINISTIC = 6
   } rounding_modet;
 
   rounding_modet rounding_mode;
