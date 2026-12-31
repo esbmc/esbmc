@@ -277,6 +277,13 @@ bool tuple_handler::is_tuple_type(const typet &type)
   return type.is_struct() && is_tuple_type(migrate_type(type));
 }
 
+// Whether @p array is an inline literal holding every member of @p tuple_type.
+static bool is_tuple_literal(const exprt &array, const struct_typet &tuple_type)
+{
+  return array.id() == "struct" &&
+         array.operands().size() == tuple_type.components().size();
+}
+
 exprt tuple_handler::get_tuple_element(
   const exprt &array,
   const struct_typet &tuple_type,
@@ -292,11 +299,24 @@ exprt tuple_handler::get_tuple_element(
   // aborts (#5185). Return the operand directly; a named tuple variable is a
   // symbol, for which a member access is a proper lvalue. This mirrors the
   // identical handling in handle_tuple_membership.
-  if (array.id() == "struct" && array.operands().size() == components.size())
+  if (is_tuple_literal(array, tuple_type))
     return array.operands()[idx];
 
   return build_member(
     array, components[idx].get_name(), components[idx].type());
+}
+
+expr2tc tuple_handler::get_tuple_element2(
+  const exprt &array,
+  const struct_typet &tuple_type,
+  size_t idx) const
+{
+  if (is_tuple_literal(array, tuple_type))
+    return migrate_expr(array.operands()[idx]);
+
+  const auto &component = tuple_type.components()[idx];
+  return python_expr::build_member2(
+    array, component.get_name(), component.type());
 }
 
 exprt tuple_handler::copy_str_to_member(
@@ -372,11 +392,7 @@ exprt tuple_handler::strip_padding(const exprt &value) const
   const struct_typet tuple_type = create_tuple_struct_type(element_types);
   std::vector<expr2tc> members;
   for (size_t i : idx)
-  {
-    expr2tc e2;
-    migrate_expr(get_tuple_element(value, padded, i), e2);
-    members.push_back(std::move(e2));
-  }
+    members.push_back(get_tuple_element2(value, padded, i));
   return migrate_expr_back(
     constant_struct2tc(migrate_type(tuple_type), members));
 }
@@ -606,11 +622,7 @@ exprt tuple_handler::handle_tuple_subscript(
     std::vector<expr2tc> members;
     members.reserve(kept.size());
     for (size_t k : kept)
-    {
-      expr2tc m2;
-      migrate_expr(get_tuple_element(array, tuple_type, k), m2);
-      members.push_back(std::move(m2));
-    }
+      members.push_back(get_tuple_element2(array, tuple_type, k));
     exprt result =
       migrate_expr_back(constant_struct2tc(migrate_type(new_type), members));
 

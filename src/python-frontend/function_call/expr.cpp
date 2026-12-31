@@ -5172,13 +5172,13 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   model_call.location() = converter_.get_location_from_decl(call_);
 
   python_math &math = converter_.get_math_handler();
-  exprt zr = complex_part(z, "real");
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2;
-  migrate_expr(zr, zr2);
-  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
+  expr2tc z2;
+  migrate_expr(z, z2);
+  expr2tc fast_guard =
+    equality2tc(complex_part(z2, "real"), from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -10236,6 +10236,9 @@ exprt function_call_expr::finalize_call(
       converter_.current_block->copy_to_operands(temp_decl);
 
       call.arguments().front() = gen_address_of(build_symbol(temp_self));
+
+      converter_.coerce_dict_arguments(
+        call_, to_code_type(func_symbol->get_type()), call.arguments());
 
       // Emit the constructor call directly as a FUNCTION_CALL instruction so
       // ESBMC inlines it (codet("expression") would produce OTHER and be
