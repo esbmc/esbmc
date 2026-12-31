@@ -169,9 +169,10 @@ exprt complex_handler::complex_log(
   // byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc zr_2, zi_2;
-  migrate_expr(zr, zr_2);
-  migrate_expr(zi, zi_2);
+  expr2tc z2;
+  migrate_expr(z, z2);
+  const expr2tc zr_2 = complex_part(z2, "real");
+  const expr2tc zi_2 = complex_part(z2, "imag");
   const expr2tc zr_sq = ieee_mul2tc(dt2, zr_2, zr_2, rm);
   const expr2tc zi_sq = ieee_mul2tc(dt2, zi_2, zi_2, rm);
   const expr2tc abs2_2 = ieee_add2tc(dt2, zr_sq, zi_sq, rm);

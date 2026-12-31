@@ -1985,11 +1985,11 @@ bool python_converter::is_boolop_bound(const nlohmann::json &name)
 {
   if (name.value("_type", "") != "Name")
     return false;
-  const nlohmann::json value =
-    json_utils::find_var_decl(
-      name["id"].get<std::string>(), current_func_name_, *ast_json)
-      .value("value", nlohmann::json());
-  return value.is_object() && value.value("_type", "") == "BoolOp";
+  // Null for a parameter of a method.
+  const nlohmann::json decl = json_utils::find_var_decl(
+    name["id"].get<std::string>(), current_func_name_, *ast_json);
+  return decl.contains("value") && decl["value"].is_object() &&
+         decl["value"].value("_type", "") == "BoolOp";
 }
 
 /// Whether @p name is bound to the dict a user function's call returns, as in
@@ -2047,25 +2047,42 @@ python_converter::call_dict_value_type(const nlohmann::json &call)
   return uniform;
 }
 
-/// The def that @p call calls: a module-level function named by it, or the
+/// The def that @p call calls: a module-level function named by it, the
 /// method of a receiver that fixes its class, a constructor call `C()` or the
-/// class `C` itself (#12357). Empty otherwise.
+/// class `C` itself (#12357), or the function `f` of an imported module `m`
+/// that `m.f()` or `f()` after `from m import f` calls. Empty otherwise.
 nlohmann::json python_converter::called_def(const nlohmann::json &call) const
 {
   const nlohmann::json &func = call["func"];
   if (func.value("_type", "") == "Name")
-    return json_utils::try_find_function(
+  {
+    const nlohmann::json local = json_utils::try_find_function(
       (*ast_json)["body"], func["id"].get<std::string>());
-  if (func.value("_type", "") != "Attribute")
-    return nlohmann::json();
-  const nlohmann::json &receiver = func["value"];
-  const nlohmann::json &cls =
-    receiver.value("_type", "") == "Call" ? receiver["func"] : receiver;
-  const nlohmann::json *def =
-    cls.value("_type", "") == "Name"
-      ? sole_method_def(cls["id"].get<std::string>(), func.value("attr", ""))
-      : nullptr;
-  return def ? *def : nlohmann::json();
+    if (!local.empty())
+      return local;
+  }
+  else if (func.value("_type", "") == "Attribute")
+  {
+    const nlohmann::json &receiver = func["value"];
+    const nlohmann::json &cls =
+      receiver.value("_type", "") == "Call" ? receiver["func"] : receiver;
+    const nlohmann::json *def =
+      cls.value("_type", "") == "Name"
+        ? sole_method_def(cls["id"].get<std::string>(), func.value("attr", ""))
+        : nullptr;
+    if (def)
+      return *def;
+  }
+  const std::string callee =
+    json_utils::resolve_import(*ast_json, json_utils::dotted_name(func));
+  const size_t dot = callee.rfind('.');
+  const auto module = dot == std::string::npos
+                        ? module_ast_pool_.end()
+                        : module_ast_pool_.find(callee.substr(0, dot));
+  return module == module_ast_pool_.end()
+           ? nlohmann::json()
+           : json_utils::try_find_function(
+               module->second["body"], callee.substr(dot + 1));
 }
 
 std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(

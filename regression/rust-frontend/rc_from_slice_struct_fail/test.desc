@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: r\[0\]\.b == x && v\[1\]\.b != x$
+^VERIFICATION FAILED$
