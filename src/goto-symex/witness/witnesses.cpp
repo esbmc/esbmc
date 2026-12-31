@@ -1,4 +1,5 @@
 #include "irep2/irep2_expr.h"
+#include <goto-symex/witness/heap_reads.h>
 #include <goto-symex/witness/witnesses.h>
 #include <util/base/filesystem.h>
 #include <ac_config.h>
@@ -2009,6 +2010,7 @@ static bool track_on_trace(
 }
 
 static collected_nondet_value model_value(
+  const std::string &name,
   const expr2tc &nondet_expr,
   const symex_target_equationt &target,
   smt_convt &smt_conv)
@@ -2020,7 +2022,7 @@ static collected_nondet_value model_value(
   // unexpanded (e.g. Z3 returns `{ .c=N, .i=member(sym).i }` for a
   // struct whose nested `.i` field is itself a struct).
   collected_nondet_value val;
-  val.symbol_name = to_symbol2t(nondet_expr).thename.as_string();
+  val.symbol_name = name;
   val.symbol_expr = nondet_expr;
   val.value_expr = zero_fill_aggregate(
     nondet_expr->type,
@@ -2107,7 +2109,7 @@ static std::vector<collected_nondet_value> collect_trace_nondets(
         if (!seen_nondets.insert(name).second)
           continue;
 
-        results.push_back(model_value(nondet_expr, target, smt_conv));
+        results.push_back(model_value(name, nondet_expr, target, smt_conv));
       }
     }
   }
@@ -2248,15 +2250,17 @@ std::vector<collected_nondet_value> collect_enumeration_inputs(
   {
     const std::string &name = to_symbol2t(sym).thename.as_string();
     if (has_prefix(name, "nondet$") && seen.insert(name).second)
-      results.push_back(model_value(sym, target, smt_conv));
+      results.push_back(model_value(name, sym, target, smt_conv));
   }
-  mark_padding_read(results, target, smt_conv);
   std::stable_sort(
     results.begin(),
     results.end(),
     [](const collected_nondet_value &a, const collected_nondet_value &b) {
       return nondet_number(a.symbol_name) < nondet_number(b.symbol_name);
     });
+  for (const expr2tc &part : uninitialised_heap_reads(target, smt_conv))
+    results.push_back(model_value(from_expr(part), part, target, smt_conv));
+  mark_padding_read(results, target, smt_conv);
   return results;
 }
 

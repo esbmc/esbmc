@@ -29,7 +29,7 @@ import functools
 import itertools
 import re
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import parent_map, stored_names
 from preprocessor.function_value_lift import lift_nested_defs
 from preprocessor.function_value_methods import _always_returns, lift_bound_methods
 from preprocessor.function_value_imports import copy_imported_functions
@@ -1632,7 +1632,7 @@ class _Dispatch:
         return stmts[:i] + [ast.copy_location(ast.If(stmt.test, *branches), stmt)], total
 
     def _split(self, stmts, i, site, before):
-        end = i + _joined_from(stmts[i:], before | _assigned(stmts[:i]))
+        end = i + _joined_from(stmts[i:], before | stored_names(stmts[:i]))
         rest = stmts[i:end]
         stored = self._renamed(stmts[:end], i, before)
         group = getattr(site, _SITE)
@@ -1657,11 +1657,7 @@ class _Dispatch:
         rest = stmts[i:]
         if any(isinstance(n, _UNCOPYABLE) for s in rest for n in ast.walk(s)):
             raise _Refused
-        stored = {
-            n.id
-            for s in rest
-            for n in ast.walk(s) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-        } - self.holders
+        stored = stored_names(rest) - self.holders
         if stored & (before | _visible_names(stmts[:i])):
             raise _Refused
         return stored
@@ -1675,21 +1671,12 @@ class _Dispatch:
                     node.id = f"{_PREFIX}{self.arms}_{base}"
 
 
-def _assigned(stmts):
-    """The names that `stmts` assign, in any scope."""
-    return {
-        n.id
-        for s in stmts
-        for n in ast.walk(s) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
-
-
 def _joined_from(rest, earlier):
     """The first position of `rest`, after the call at its start, from which no statement names
     what the statements before it assign or `earlier` holds. The arms of a dispatch join there,
     so what follows is not copied. `len(rest)` when there is no such position."""
     for end in range(1, len(rest)):
-        if not (_assigned(rest[:end]) | earlier) & _bound_names(rest[end:]):
+        if not (stored_names(rest[:end]) | earlier) & _bound_names(rest[end:]):
             return end
     return len(rest)
 
