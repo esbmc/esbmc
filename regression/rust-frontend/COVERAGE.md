@@ -8178,7 +8178,10 @@ shared code.
 - GOTO (`box_new_fn_value_fail`, `Option::map`): `_5=rust::std::boxed::Box::<u8>::new(_7.0)`; in `Box::<u8>::new`: `ASSIGN
   _0.0.pointer.pointer=MALLOC(unsigned char, sizeof(unsigned char))`, `ASSUME _0.0.pointer.pointer != 0`, `ASSIGN
   alloc_align[POINTER_OBJECT(_0.0.pointer.pointer)]=1`, `ASSIGN *_0.0.pointer.pointer=_1`.
-- Rust fixtures: the 15 new ones pass under Bitwuzla 0.9.0 and Z3 4.8.12; the run of all fixtures is pending.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3691/3692, Z3 4.8.12 3670/3672; 20 are pinned to Bitwuzla. The
+  other 3 ran out of time and give the expected verdict with a longer limit: `memrchr_rfind_pass` in 52 s (Bitwuzla), and
+  `format_debug_hash_map_order_pass` in 240 s and `arc_weak_vec_pass` in 296 s (Z3), which also exceed 120 s with Z3 4.8.12 in an earlier entry.
+  Unit tests: 1026/1026. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `176cbd4a3`, or the same rejection, for the 3677 other fixtures.
 - Native oracle: 12/14 agree, and 5/7 of the `_fail` ones with Z3's counterexamples. `box_new_fn_value_uninit_fail` and `box_new_fn_value_freed_fail` are
   undefined behaviour without a panic; Miri (nightly-2026-05-01) reports both at the same read.
