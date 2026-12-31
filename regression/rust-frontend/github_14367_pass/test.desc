@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^VERIFICATION SUCCESSFUL$
+(?s)\A(?!.*nwinding loop 1 )

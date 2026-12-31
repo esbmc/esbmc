@@ -1,0 +1,4 @@
+regression/python/boolop_list_element_types
+regression/python/boolop_list_element_types_fail
+regression/python/boolop_list_element_types_store_fail
+regression/python/github_10691
