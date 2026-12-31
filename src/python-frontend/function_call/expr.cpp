@@ -5583,7 +5583,7 @@ exprt function_call_expr::handle_math_log()
     "log_base",
     [this](const expr2tc &value, const locationt &loc) {
       converter_.emit_guarded_raise(
-        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        equality2tc(value, gen_zero(value->type)),
         "ZeroDivisionError",
         "float division by zero",
         loc);
@@ -6596,22 +6596,6 @@ std::optional<exprt> function_call_expr::try_materialize_numpy_tolist()
   return std::nullopt;
 }
 
-// Literal axis= only (matches every other axis-aware reducer's own recut):
-// no positional axis, no symbolic axis. Delegates to the same
-// try_extract_numeric_constant every other reducer's own literal-axis
-// parsing (extract_literal_axis_keyword, numpy_call_expr.cpp) uses, so this
-// accepts exactly the same spellings instead of hand-rolling a narrower
-// Constant/UnaryOp(USub) check that could silently drift out of sync with
-// it.
-static std::optional<long long>
-extract_any_all_axis_literal(const nlohmann::json &node)
-{
-  numeric_value axis_value;
-  if (!try_extract_numeric_constant(node, axis_value) || !axis_value.is_int)
-    return std::nullopt;
-  return axis_value.int_value;
-}
-
 static const nlohmann::json *
 find_any_all_axis_keyword(const nlohmann::json &call)
 {
@@ -6680,13 +6664,13 @@ std::optional<exprt> function_call_expr::try_reduce_any_all_along_axis(
   // axis=None (a Constant node whose value is JSON null, not a bare JSON
   // null at this position) means "flatten", falling through to the
   // no-axis path -- axis_kw->is_null() alone never matches that shape, so
-  // an explicit axis=None fell into extract_any_all_axis_literal() and
+  // an explicit axis=None fell into the literal-axis extraction below and
   // threw "requires a literal axis" instead.
   if (
     axis_kw == nullptr || axis_kw->is_null() || is_json_none_literal(*axis_kw))
     return std::nullopt;
 
-  std::optional<long long> axis = extract_any_all_axis_literal(*axis_kw);
+  std::optional<long long> axis = try_extract_integer_constant(*axis_kw);
   if (!axis)
     throw std::runtime_error(
       "TypeError: " + qualifier + func_name + "() requires a literal axis");

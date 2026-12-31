@@ -462,6 +462,18 @@ pub mod format {
                     }
                 }
             }
+            impl Specialized for $t {
+                const MOST: usize = 1 + <$unsigned>::DECIMAL;
+                #[inline]
+                #[allow(unused_comparisons)]
+                fn capacity(&self, len: usize) -> usize {
+                    if <$t>::MIN == 0 {
+                        return len;
+                    }
+                    let digits = const { <$t>::MAX.ilog10() as usize + 1 };
+                    digits + usize::from(*self < 0)
+                }
+            }
         )*};
     }
     macro_rules! signed {
@@ -609,6 +621,19 @@ pub mod format {
         out.write_byte(b'"');
     }
 
+    pub trait Specialized: Append {
+        /// The length of the longest text.
+        const MOST: usize;
+        /// The capacity that alloc gives the `String` of this value, of `len` bytes.
+        fn capacity(&self, len: usize) -> usize;
+    }
+    impl Specialized for bool {
+        const MOST: usize = 5;
+        #[inline]
+        fn capacity(&self, len: usize) -> usize {
+            len
+        }
+    }
     impl Append for bool {
         #[inline]
         fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16, precision: u16) {
@@ -1335,6 +1360,18 @@ pub mod format {
             );
         }
     }
+    /// alloc's `to_string` of an integer or `bool`, which does not use the `Display` impl.
+    #[inline]
+    pub fn specialized_to_string<T: Specialized>(value: &T) -> String {
+        let mut text = Text {
+            room: vec![0; T::MOST],
+            len: 0,
+            capacity: 0,
+        };
+        value.append(&mut text, b'd', PLAIN, 0, 0);
+        text.capacity = value.capacity(text.len);
+        string(text)
+    }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
     #[allow(unsafe_code)]
@@ -1653,6 +1690,34 @@ pub mod rotation {
             reverse::<T, BYTES>(mid, right, len);
             reverse::<T, BYTES>(first, len, len);
         }
+    }
+}
+
+/// core's `raw_eq` of two arrays, element by element: core compares only arrays whose
+/// elements are equal exactly when their bytes are. It reads all bytes, which must be
+/// initialised, so the loop does not stop at the first difference.
+pub mod equality {
+    #[inline]
+    pub fn arrays<T: PartialEq, const N: usize>(a: &[T; N], b: &[T; N]) -> bool {
+        let mut equal = true;
+        let mut i = 0;
+        while i < N {
+            equal &= a[i] == b[i];
+            i += 1;
+        }
+        equal
+    }
+}
+
+/// `String::try_reserve`, for which rustc exports no MIR.
+pub mod strings {
+    use std::collections::TryReserveError;
+
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn try_reserve(text: &mut String, additional: usize) -> Result<(), TryReserveError> {
+        // SAFETY: the bytes stay as they are.
+        unsafe { text.as_mut_vec() }.try_reserve(additional)
     }
 }
 
