@@ -1,0 +1,5 @@
+CORE
+main.c
+--inductive-step --multi-property --unwind 3
+^The inductive step is unable to prove the property$
+\A(?![\s\S]*PASSED)[\s\S]*\Z
