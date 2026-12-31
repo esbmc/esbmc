@@ -313,8 +313,8 @@ public:
   }
 
   /// Whether a str literal in the user's files, other than a str expression
-  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
-  /// which are its code points (#11690).
+  /// statement, has a non-ASCII byte, or a chr() may make one. Without either,
+  /// a str index counts bytes, which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   /// Whether some str of the program may hold a NUL, which a `char *` str is
@@ -1243,10 +1243,13 @@ private:
   /// still be dispatched). The caller MUST fall through to the existing
   /// handling on the empty result.
   std::string get_python_type_category(const typet &t) const;
+  bool may_be_union(const exprt &value, const nlohmann::json &node) const;
   exprt char_operand_type_error(
     const std::string &op,
     const exprt &lhs,
-    const exprt &rhs);
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
 
   bool is_bytes_literal(const nlohmann::json &element);
 
@@ -4270,15 +4273,6 @@ private:
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
-
-  /// TypeError for `str + number` when the str is a char pointer (a
-  /// parameter, method result or attribute); nil otherwise (#8380).
-  exprt str_pointer_add_error(
-    const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
-    const nlohmann::json &left,
-    const nlohmann::json &right);
 
   /**
    * @brief Builds a binary expression with proper type and location.
