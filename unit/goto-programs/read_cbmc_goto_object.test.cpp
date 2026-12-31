@@ -200,7 +200,7 @@ TEST_CASE("parses a real CBMC v6 goto-binary", "[cbmc-reader]")
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
   std::ifstream file(path, std::ios::binary);
   const std::string bytes(
-    std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
   REQUIRE_FALSE(bytes.empty());
   irep_inputt in(bytes);
 
@@ -268,7 +268,7 @@ TEST_CASE(
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
   std::ifstream file(path, std::ios::binary);
   const std::string bytes(
-    std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
   REQUIRE_FALSE(bytes.empty());
   irep_inputt in(bytes);
 
@@ -321,7 +321,7 @@ TEST_CASE(
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
   std::ifstream file(path, std::ios::binary);
   const std::string bytes(
-    std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
   REQUIRE_FALSE(bytes.empty());
   irep_inputt in(bytes);
 

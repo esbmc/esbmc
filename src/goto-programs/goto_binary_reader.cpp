@@ -5,6 +5,7 @@
 #include <util/message/message.h>
 #include <boost/iostreams/device/mapped_file.hpp>
 #include <boost/iostreams/stream.hpp>
+#include <exception>
 #include <util/irep/irep_input.h>
 
 bool goto_binary_reader::read_goto_binary_array(
@@ -29,9 +30,9 @@ bool goto_binary_reader::read_goto_binary(
   {
     file.open(path);
   }
-  catch (...)
+  catch (const std::exception &e)
   {
-    log_error("Cannot map GOTO binary '{}'", path);
+    log_error("Cannot map GOTO binary '{}': {}", path, e.what());
     return true;
   }
 
