@@ -5315,3 +5315,7 @@ evidence:** the arrays have 0 or 2 elements. The clone of uninitialised memory s
 functions covered are those of the entry above, 30 of the 46 safe ones (65%; the challenge asks for 75%). No challenge is solved.
 
 Next: `ThinBox`, as in the entry above.
+
+### Challenge 29 (`Box`): `ThinBox` (PR vrs/thin-box)
+
+Status: in progress (this PR). Named next by the entries above: 9 of the 46 safe functions that Ch29 lists are those of `ThinBox` and `WithHeader`.
