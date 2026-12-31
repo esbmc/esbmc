@@ -1,0 +1,6 @@
+CORE
+main.c
+--goto-functions-only
+^ +ASSERT .*signbit\(f\)
+^ +ASSERT .*signbit\(d\)
+^ +ASSERT .*signbit\(l\)
