@@ -316,7 +316,7 @@ limitations.
 | validity of a value read through a pointer, reference or box (`*p`, `ptr::read`, `mem::replace`, `ptr::read_volatile`), of a type whose layout is not rustc's (`Result<char, String>`, `enum E<'a> { A(char), B(&'a u32) }`) | the `rust_opt::valid_value` assertion of the rows above, before the read. No irep2 extension | supported (this PR) | `validity_layout_*` | in a crate with `unsafe` code. The crate cannot cast a pointer to such a type, but one to a field reaches the value. A `HashMap` points at its entries, so moving it checks none of them (`validity_layout_map_pass`), but an entry overwritten with an invalid value is reported, a false alarm as std does not read it, where the model's `len` reads the tag of a slot, which may be a niche of the entry, and where a growing table moves its entries. A finished future that has dropped a captured box is no value either (`validity_layout_coroutine_fail`) |
 | `#[global_allocator]` | `System`, std's default, lowers like a crate without the attribute. Any other type is rejected (`own_global_allocator` in the driver finds it in the functions that the attribute expands to). No irep2 extension | supported (`System`, this PR), rejected (others) | `global_allocator_system_*`, `unsupported_global_allocator`, `unsupported_global_allocator_{in_function,named_system}` | the functions that the attribute generates are not `unsafe` or exported code of the crate (`global_allocator_system_{print,extern}_*`). alloc's allocations are lowered as `malloc` and never call the crate's allocator, so on master an assertion about what it does (a count, a refused size) read SUCCESSFUL although it fails natively. Calling it instead would not be exact either: the models of `HashMap`, `HashSet` and `format!` do not allocate as std does |
 | `to_string` of integers, `bool`, `char` and references to `&str` (`&&str`, ...), also through `T: ToString`, `ToString::to_string` as a function and `map` | alloc's own MIR for `char` and the references (`specialized_to_string` in the driver). For an integer or `bool`, whose text has a symbolic length that alloc's copy would unwind without bound, and whose digits come from core's `_fmt`, which has no MIR, `specialized_to_string` of `runtime.rs`: the text of `format!` in room for the longest one, then a `String` with alloc's capacity | supported (this PR) | `to_string_{integer,wide,limits,128,capacity,bool,char,generic,map}_*`, `unsupported_to_string_{float,dyn}` | the capacity is alloc's: the length for an unsigned integer or `bool`, the most digits (and one for the sign of a negative value) for a signed one. A loop over text of a symbolic length has no bound, as for `format!`. Rejected: floats, a `&dyn Display`, `format_args!` |
-| functions of the crate that run before `main` (`#[link_section = ".init_array"]`), and allocator functions that the crate defines (`#[no_mangle] fn malloc`) | to be rejected by the driver. No irep2 extension | in progress (this PR) | | |
+| code of the crate that runs without a call from `main`: before it or after it (`.init_array`, `.fini_array`, assembly, `Termination::report`, and `Debug` or `Drop` of an error that `main` returns), or in place of a library function (`#[no_mangle] fn malloc`) | rejected by the driver once lowering has succeeded (`runs_outside_main`). No irep2 extension | rejected (this PR); other exported symbols, sections and results of `main` supported | `unsupported_link_section_*`, `unsupported_assembly_*`, `unsupported_library_symbol_*`, `unsupported_main_result_*`, `exported_symbol_*`, `main_result_*` | each read SUCCESSFUL on master although it fails natively. A library symbol is one that a library crate declares `extern` (std's `libc` declares most of C's), that rustc or LLVM calls (`fmodf`, `bcmp`, `sincos`), or that starts with `__`. Conservative: `abs` or `time` is rejected although std may never call it, `asm!` also in a function that is not compiled, and a result of `main` also when the handwritten impl is of an unrelated type |
 
 ## Kani suite
 
@@ -1628,9 +1628,6 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
-- A function of the crate that runs before `main` (a static with `#[link_section = ".init_array"]`) is ignored, and alloc's
-  allocations do not call a `malloc`, `realloc`, `calloc` or `free` that the crate defines with `#[no_mangle]`. An assertion about
-  what either does (`N == 0` after `N.store(1)`) reads SUCCESSFUL although it fails natively. Both are false proofs.
 - Padding read through a raw pointer to a field and stepped out of that field (`(&raw const s.0).add(1)`) reads SUCCESSFUL in
   a crate without a pointer cast that turns on the check of padding. Miri reports the access itself, as an aliasing violation.
 - The conditions for the padding of nested enums grow with the number of paths through their variants: an enum that holds the
@@ -8378,3 +8375,25 @@ No construct stops more than 5 harnesses of the Kani suite, so probes chose it: 
   `--unsigned-overflow-check`, core's `saturating_sub` in the padding is reported, as for `format!`.
 - Next run: reject `#[global_allocator]` (see Open limitations). Then `==` of nested arrays of integers (`[[u8; 2]; 2]`), which stops at core's
   `raw_eq`, and `io::Write`, `io::Read` and `BufRead` of `Vec<u8>` and `&[u8]`, which with `io::Cursor` and `io::Error` stop 7 of the probes.
+
+## Start-up code and library symbols increment
+
+The false proofs that #14405 recorded, and others of the same kind found while fixing them. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 18): those in the matrix row. The 14 rejected programs lower with master's driver and fail natively, `bcmp` and `sincos` only
+  with `-O`, `unmangled` only without.
+- Beyond `.init_array` and `malloc`: `.fini_array`, assembly that writes to such a section, any function that std declares (`write`), those that rustc
+  or LLVM calls (`fmodf`, `bcmp`, `sincos`), `__gmon_start__`, names with LLVM's `\x01` prefix, and the result of `main`. The last three groups
+  were not on record. Among the undefined symbols of std's archives (`nm -u`), only `bcmp` and `rust_eh_personality` are not declared by a library crate.
+- GOTO: a rejected crate has none. `exported_symbol_pass` calls the exported function like any other: `_2=...Atomic::<u8>::fetch_add(_3, 1, _5)`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 3865/3865, Z3 3845/3845; 20 are pinned to Bitwuzla.
+  Unit tests: 1028/1028. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master, or the same rejection, for the 3851 other fixtures.
+- Native oracle: 4/4 agree, with the counterexamples of either solver, the 2 passing ones on every input. `run_oracle.py` took the exit status 1 of
+  a `main` that returns `Err` for a panic; it no longer does. Kani 0.69.0: 4/4 agree.
+- Mutation: each of 18 mutants of the check fails a fixture: 17 a new one, and checking a `main` that returns `()` fails `format_user_debug_pass`.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for all: 355
+  (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. The list of functions that LLVM calls was checked on x86_64 only.
+- Next run: `==` of nested arrays of integers (`[[u8; 2]; 2]`), which stops at core's `raw_eq`.
