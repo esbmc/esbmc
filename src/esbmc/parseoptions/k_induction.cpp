@@ -1219,6 +1219,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 
   // Name the loop: the one whose check fails on its own.
   std::vector<expr2tc> guards;
+  guards.reserve(recurrent_state_loops.size());
   for (const recurrent_state_loopt &loop : recurrent_state_loops)
     guards.push_back(loop.check->guard);
   std::optional<locationt> found;

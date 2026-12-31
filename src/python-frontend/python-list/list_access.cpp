@@ -2380,6 +2380,7 @@ exprt python_list::copy_strided_view(
       }
     }
     std::vector<std::size_t> shape;
+    shape.reserve(axes.size());
     for (const strided_axis &axis : axes)
       shape.push_back(static_cast<std::size_t>(axis.extent));
     return converter_.materialize_numpy_elements(
@@ -2399,6 +2400,7 @@ exprt python_list::copy_strided_view(
   }
   typet result_type = source.elem_type;
   std::vector<python_converter::strided_copy_axis> copy_axes;
+  copy_axes.reserve(axes.size());
   for (const strided_axis &axis : axes)
     copy_axes.push_back(
       {python_list::axis_extent(axis), python_list::axis_stride(axis)});

@@ -1413,6 +1413,7 @@ std::optional<bool> concrete_cycle_from_init(
         if (!runner.iterate(input_arg, v.to_int64()))
           continue;
         std::vector<int64_t> after;
+        after.reserve(slots.size());
         for (size_t slot : slots)
           after.push_back(runner.get(slot));
         auto [it, fresh] = index.emplace(std::move(after), states.size());
@@ -1503,6 +1504,7 @@ std::vector<statet> reachable_states(
         if (!runner.iterate(input_arg, v.to_int64()))
           continue;
         std::vector<int64_t> next;
+        next.reserve(globals.size());
         for (const auto &[name, s] : globals)
           next.push_back(runner.get(s));
         if (!seen.insert(next).second)

@@ -322,6 +322,7 @@ void sarif_dead_code(
   // Advisory findings are emitted at "note" level: the dead-code verdict never
   // flips a run to FAILED (issue #4495).
   std::vector<sarif_finding_t> all;
+  all.reserve(findings.size());
   for (const auto &f : findings)
     all.push_back(
       {rule.sarif_id,

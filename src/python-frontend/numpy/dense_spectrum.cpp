@@ -746,6 +746,7 @@ certified_groups(const matrix &m, const roots_t &z, real norm)
   for (const rational &c : p)
     approximate.push_back(c.convert_to<real>());
   std::vector<root_group> groups;
+  groups.reserve(z.size());
   for (std::size_t j = 0; j < z.size(); ++j)
     groups.push_back({{j}, z[j], 0});
   for (;;)

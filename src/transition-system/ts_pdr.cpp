@@ -39,6 +39,7 @@ ts_pdrt::ts_pdrt(
   act_trans = symbol2tc(get_bool_type(), "ts$act$trans");
   ts_step_renamert at(ts, 0);
   std::vector<expr2tc> violated;
+  violated.reserve(ts.bad.size());
   for (const auto &p : ts.bad)
     violated.push_back(at(p.violated));
   bad_expr = violated.empty() ? gen_false_expr() : disjunction(violated);

@@ -293,6 +293,7 @@ TEST_CASE(
   std::set<string_pool *> instances;
   std::mutex mutex;
 
+  threads.reserve(10);
   for (int i = 0; i < 10; ++i)
   {
     threads.emplace_back([&mutex, &instances]() {
@@ -445,6 +446,7 @@ TEST_CASE(
   std::vector<unsigned> ids(10);
   std::mutex mutex;
 
+  threads.reserve(10);
   for (int i = 0; i < 10; ++i)
   {
     threads.emplace_back([&, i]() {
@@ -479,6 +481,7 @@ TEST_CASE(
   std::vector<std::thread> threads;
   std::mutex mutex;
 
+  threads.reserve(100);
   for (int i = 0; i < 100; ++i)
   {
     threads.emplace_back([&, i]() {
@@ -515,6 +518,7 @@ TEST_CASE(
   std::set<unsigned> all_ids;
   std::mutex mutex;
 
+  threads.reserve(NUM_THREADS);
   for (int t = 0; t < NUM_THREADS; ++t)
   {
     threads.emplace_back([&, t]() {

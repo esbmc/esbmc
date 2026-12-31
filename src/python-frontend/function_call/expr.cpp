@@ -7917,6 +7917,7 @@ exprt function_call_expr::sort_mixed_numeric_literal()
   // Built from the converted elements, not as a literal, which would store
   // the ints promoted to float.
   std::vector<exprt> sorted_elems;
+  sorted_elems.reserve(elements.size());
   for (const auto &element : elements)
     sorted_elems.push_back(converter_.get_expr(element.second));
   return python_list(converter_, arg).build_list_from_exprs(sorted_elems);

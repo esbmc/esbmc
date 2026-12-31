@@ -172,6 +172,7 @@ std::unique_ptr<clang::ASTUnit> buildASTs(
 #endif
 
   std::vector<const char *> Argv;
+  Argv.reserve(compiler_args.size());
   for (const std::string &Str : compiler_args)
     Argv.push_back(Str.c_str());
   const char *const BinaryName = Argv[0];

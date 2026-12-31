@@ -942,6 +942,7 @@ python_exception_handler::derived_classes(const std::string &cls) const
       return a.first < b.first;
     });
   std::vector<std::string> names;
+  names.reserve(derived.size());
   for (const auto &[depth, name] : derived)
     names.push_back(name);
   return names;

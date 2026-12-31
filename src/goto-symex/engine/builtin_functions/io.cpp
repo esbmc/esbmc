@@ -1475,6 +1475,7 @@ static byte_positions scanf_scalar_positions(
   }
 
   std::vector<expr2tc> positions;
+  positions.reserve(store_bytes);
   for (uint64_t k = 0; k < store_bytes; ++k)
     positions.push_back(
       add2tc(offset->type, offset, gen_long(offset->type, k)));

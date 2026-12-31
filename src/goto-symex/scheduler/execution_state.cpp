@@ -1209,6 +1209,7 @@ void execution_statet::record_shared_reads(
   }
 
   std::vector<expr2tc> values;
+  values.reserve(reads.size());
   for (const auto &[sym, parts] : reads)
     values.push_back(fresh_shared_value(sym));
   // After the fresh names, so that an index reading a shared global names

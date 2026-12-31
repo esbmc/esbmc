@@ -387,10 +387,12 @@ exprt tuple_handler::strip_padding(const exprt &value) const
     return value;
 
   std::vector<typet> element_types;
+  element_types.reserve(idx.size());
   for (size_t i : idx)
     element_types.push_back(padded.components()[i].type());
   const struct_typet tuple_type = create_tuple_struct_type(element_types);
   std::vector<expr2tc> members;
+  members.reserve(idx.size());
   for (size_t i : idx)
     members.push_back(get_tuple_element2(value, padded, i));
   return migrate_expr_back(

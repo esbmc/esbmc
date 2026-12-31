@@ -505,6 +505,7 @@ function_values::parameter_arguments(const json &name)
     !local_values(*found, chain, values))
     return std::nullopt;
   std::vector<const json *> out;
+  out.reserve(values.size());
   for (const valuet &value : values)
     out.push_back(value.first);
   return out;

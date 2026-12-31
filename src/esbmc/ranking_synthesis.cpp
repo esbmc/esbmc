@@ -2824,6 +2824,7 @@ expr2tc synthesize_invariant(
   {
     changed = false;
     std::vector<expr2tc> cur;
+    cur.reserve(atoms.size());
     for (const auto &a : atoms)
       cur.push_back(a.atom);
     expr2tc inv = conjunction(cur);
@@ -2864,6 +2865,7 @@ expr2tc synthesize_invariant(
   }
 
   std::vector<expr2tc> survivors;
+  survivors.reserve(atoms.size());
   for (const auto &a : atoms)
     survivors.push_back(a.atom);
   return conjunction(survivors);

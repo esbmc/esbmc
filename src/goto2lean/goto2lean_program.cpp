@@ -328,6 +328,7 @@ std::string goto2lean_programt::translate()
   std::vector<std::string> lines;
   const code_type2t &entry_type =
     to_code_type(goto_functions.function_map.at(entry_id).type);
+  lines.reserve(entry_type.arguments.size());
   for (std::size_t k = 0; k < entry_type.arguments.size(); ++k)
     lines.push_back(
       havoc(entry_type.argument_names[k], entry_type.arguments[k]));

@@ -430,6 +430,7 @@ void read_concurrently(Setup setup, Getter getter)
     std::barrier start(threads);
     threads_scope scope;
     std::vector<std::thread> pool;
+    pool.reserve(threads);
     for (int t = 0; t < threads; ++t)
       pool.emplace_back([&, t] {
         start.arrive_and_wait();

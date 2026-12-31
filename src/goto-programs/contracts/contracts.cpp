@@ -1986,6 +1986,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   {
     const code_type2t &code_type = to_code_type(func_type);
     std::vector<expr2tc> arguments;
+    arguments.reserve(code_type.arguments.size());
     for (std::size_t i = 0; i < code_type.arguments.size(); ++i)
       arguments.push_back(
         symbol2tc(code_type.arguments[i], code_type.argument_names[i]));

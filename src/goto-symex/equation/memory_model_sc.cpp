@@ -196,6 +196,7 @@ expr2tc memory_model_sct::same_value(const expr2tc &a, const expr2tc &b)
   {
     const struct_type2t &type = to_struct_type(a->type);
     std::vector<expr2tc> fields;
+    fields.reserve(type.members.size());
     for (size_t i = 0; i < type.members.size(); ++i)
       fields.push_back(same_value(
         member2tc(type.members[i], a, type.member_names[i]),

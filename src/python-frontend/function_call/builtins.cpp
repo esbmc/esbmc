@@ -3369,6 +3369,7 @@ std::optional<exprt> function_call_expr::select_by_len_key(
   // A str folded to a constant is a char array: take its first element's
   // address, so that every operand is a str pointer of one type.
   std::vector<exprt> strs;
+  strs.reserve(exprs.size());
   for (const exprt &e : exprs)
     strs.push_back(
       e.type().is_array()

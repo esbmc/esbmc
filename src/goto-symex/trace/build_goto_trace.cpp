@@ -723,6 +723,7 @@ void order_by_clock(
     return;
   const po_positionst positions = po_positions(target, clocks);
   std::vector<po_positiont> trace_positions;
+  trace_positions.reserve(sources.size());
   for (const stept *step : sources)
     trace_positions.push_back(positions.at(step));
   merge_threads(goto_trace, trace_positions);

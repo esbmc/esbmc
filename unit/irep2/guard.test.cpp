@@ -39,6 +39,7 @@ std::vector<size_t> conjunct_crcs(const guard2tc &g)
 std::vector<size_t> crc_set(const std::vector<expr2tc> &v)
 {
   std::vector<size_t> r;
+  r.reserve(v.size());
   for (const auto &c : v)
     r.push_back(c->crc());
   std::sort(r.begin(), r.end());

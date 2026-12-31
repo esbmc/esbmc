@@ -74,6 +74,7 @@ static expr2tc struct_written_by_arms(const expr2tc &lhs)
   std::vector<expr2tc> arms;
   collect_if_arms(lhs, arms);
   std::vector<std::vector<expr2tc>> bases;
+  bases.reserve(arms.size());
   for (const expr2tc &arm : arms)
     bases.push_back(written_struct_bases(arm));
 
@@ -1555,6 +1556,7 @@ void goto_symext::symex_assign_member_arms(
   // were before the assignment, and at most one store's guard holds. Each
   // store's guard already includes the assignment's guard.
   std::vector<const member_store *> stores;
+  stores.reserve(collector.stores.size());
   for (const member_store &store : collector.stores)
     stores.push_back(&store);
   expr2tc new_rhs = merge_member_stores(base, 0, stores, true);

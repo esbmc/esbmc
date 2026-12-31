@@ -389,6 +389,7 @@ void btor2_writert::write()
     init_uses[resolve(s.init)]++;
 
   std::vector<unsigned> start;
+  start.reserve(ts.prefix_assumes.size());
   for (const auto &e : ts.prefix_assumes)
     start.push_back(convert(e));
   for (size_t i = 0; i < n; i++)

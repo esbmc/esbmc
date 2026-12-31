@@ -731,6 +731,7 @@ std::vector<json> numpy_nditer::evaluate_operands(
   const std::vector<std::vector<std::string>> &op_flags)
 {
   std::vector<json> named;
+  named.reserve(ops.size());
   for (std::size_t op = 0; op < ops.size(); ++op)
     named.push_back(named_operand(ops[op], op));
   for (std::size_t op = 0; op < ops.size(); ++op)
@@ -1441,6 +1442,7 @@ bool binds_item(const std::string &form)
 json numpy_nditer::current_values(const numpy_nditer_state &it)
 {
   std::vector<json> values;
+  values.reserve(it.operands.size());
   for (std::size_t op = 0; op < it.operands.size(); ++op)
     values.push_back(value(it, op, position(it)));
   return values.size() == 1 ? values.front() : tuple(values);
@@ -1535,6 +1537,7 @@ json numpy_nditer::layout_attribute(
   if (attr == "operands")
   {
     std::vector<json> arrays;
+    arrays.reserve(it.operands.size());
     for (const numpy_nditer_operand &o : it.operands)
       arrays.push_back(o.array);
     return tuple(arrays);
@@ -1887,6 +1890,7 @@ exprt numpy_nditer::as_list(const json &call)
     for (long long position = 0; position < it->size; ++position)
     {
       std::vector<json> values;
+      values.reserve(it->operands.size());
       for (std::size_t op = 0; op < it->operands.size(); ++op)
         values.push_back(value(*it, op, constant(position)));
       json node = values.size() == 1 ? values.front() : tuple(values);

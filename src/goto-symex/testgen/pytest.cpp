@@ -157,6 +157,7 @@ private:
     {
       // Each loop iteration of the builder drew a fresh element of one list.
       std::vector<std::string> elems;
+      elems.reserve(list_elems.size());
       for (const auto &elem : list_elems)
         elems.push_back(elem.second);
       params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
