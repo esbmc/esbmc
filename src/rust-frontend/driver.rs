@@ -402,6 +402,14 @@ struct Types<'tcx> {
     // as a fn pointer of another type.
     fn_address: bool,
     fn_address_read: Option<String>,
+    // The casts of raw pointers through which a vtable's address could be read or
+    // written as an integer: the pointee before, None if not known, the one after,
+    // and the rejection.
+    vtable_casts: Vec<(Option<Ty<'tcx>>, Ty<'tcx>, String)>,
+    // Likewise the raw pointers made to a field, and whether the crate changes the
+    // address or the pointee of any, without which one stays within its field.
+    field_pointers: Vec<(Option<Ty<'tcx>>, Ty<'tcx>, String)>,
+    pointers_change: bool,
     // The `extern` functions called, and the rejection of the first cast through
     // which one could learn the address of the crate's memory or of a function.
     extern_calls: std::collections::HashSet<DefId>,
@@ -1723,16 +1731,20 @@ fn runs_outside_main(tcx: TyCtxt<'_>) -> Option<String> {
         None
     })
 }
+// Whether a raw pointer or `NonNull` is named in the type `t`.
+fn holds_raw_pointer(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    let mut types = t.walk().filter_map(|arg| arg.as_type());
+    types.any(|t| {
+        t.is_raw_ptr()
+            || matches!(t.kind(), ty::Adt(def, _)
+                if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+    })
+}
 // Whether an expression or binding of the crate, also one that is coerced, has a
 // type with a raw pointer in it, or is a function with one in its signature. Safe
 // code can compare its address with that of another object.
 fn crate_raw_pointers(tcx: TyCtxt<'_>) -> bool {
-    let raw = |t: Ty<'_>| {
-        t.is_raw_ptr()
-            || matches!(t.kind(), ty::Adt(def, _)
-                if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
-    };
-    let holds = |t: Ty<'_>| t.walk().filter_map(|arg| arg.as_type()).any(raw);
+    let holds = |t: Ty<'_>| holds_raw_pointer(tcx, t);
     let leads = |t: Ty<'_>| {
         holds(t)
             || t.walk()
@@ -4401,6 +4413,151 @@ fn retyped<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<[Ty<
         .then_some([from, to])
 }
 
+// What the words of a type are to `retypes_vtable`: the address of a vtable, or
+// that of a value which holds or points to one.
+#[derive(PartialEq, Eq, Hash)]
+enum VtableWord<'tcx> {
+    Vtable,
+    Pointer(Ty<'tcx>),
+}
+// Those words by their byte offsets in `t`, added to `at`. None if there may be others.
+fn vtable_words<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    layout: ty::layout::TyAndLayout<'tcx>,
+    at: u64,
+    words: &mut std::collections::HashSet<(u64, VtableWord<'tcx>)>,
+) -> Option<()> {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    if let ty::Pat(base, _) = *layout.ty.kind() {
+        let base = tcx.layout_of(cx.typing_env.as_query_input(base)).ok()?;
+        return vtable_words(tcx, base, at, words);
+    }
+    if let ty::Ref(_, t, _) | ty::RawPtr(t, _) = *layout.ty.kind() {
+        if has_vtable(tcx, layout.ty) {
+            let word = tcx.data_layout.pointer_size().bytes();
+            words.insert((at + word, VtableWord::Vtable));
+        } else if leads_to_vtable(tcx, t) {
+            words.insert((at, VtableWord::Pointer(t)));
+        }
+        return Some(());
+    }
+    if let ty::Array(element, length) = *layout.ty.kind() {
+        if !leads_to_vtable(tcx, element) {
+            return Some(());
+        }
+        // Longer ones are left out to bound the walk.
+        if length.try_to_target_usize(tcx)? > 64 {
+            return None;
+        }
+    }
+    let fields = |layout: ty::layout::TyAndLayout<'tcx>, words: &mut _| {
+        (0..layout.fields.count()).try_for_each(|i| {
+            let offset = layout.fields.offset(i).bytes();
+            vtable_words(tcx, layout.field(&cx, i), at + offset, words)
+        })
+    };
+    if let rustc_abi::Variants::Multiple { variants, .. } = &layout.variants {
+        for index in variants.indices() {
+            fields(layout.for_variant(&cx, index), words)?;
+        }
+    }
+    fields(layout, words)
+}
+// Whether `t` is a pointer whose second word is the address of a vtable.
+fn has_vtable<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Ref(_, t, _) | ty::RawPtr(t, _)
+        if t.is_trait() || dyn_tail(tcx, t).is_some())
+}
+// Whether `t` is, holds or points to such a pointer, or may do so.
+fn leads_to_vtable<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    has_vtable(tcx, t) || reaches(tcx, t, |t| has_vtable(tcx, t)) != Some(false)
+}
+// Whether a raw pointer to `from`, cast to one to `to`, could access the address of
+// a vtable as another value, which would show that a tag stands for it (esbmc#14493).
+// Words of different variants are not told apart; `foreign_layout_cast` rejects casts
+// between different enums that hold pointers.
+fn retypes_vtable<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    if !leads_to_vtable(tcx, from) && !leads_to_vtable(tcx, to) {
+        return false;
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let layout = |mut t: Ty<'tcx>| {
+        while let ty::Array(element, _) | ty::Slice(element) = *t.kind() {
+            t = element;
+        }
+        let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+        let mut words = Default::default();
+        vtable_words(tcx, layout, 0, &mut words)?;
+        Some((layout.size, words))
+    };
+    let (Some(a), Some(b)) = (layout(from), layout(to)) else {
+        return true;
+    };
+    a != b
+}
+// The types that raw pointers in the crate point to, from its expressions and
+// bindings, also those that are coerced.
+fn raw_pointees<'tcx>(tcx: TyCtxt<'tcx>) -> std::collections::HashSet<Ty<'tcx>> {
+    let mut found = std::collections::HashSet::new();
+    let mut add = |t: Ty<'tcx>| {
+        let types = t.walk().filter_map(|arg| arg.as_type());
+        found.extend(types.filter_map(|t| match *t.kind() {
+            ty::RawPtr(inner, _) => Some(inner),
+            ty::Adt(def, args) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()) => {
+                Some(args.type_at(0))
+            }
+            _ => None,
+        }));
+    };
+    for id in tcx.hir_body_owners() {
+        let results = tcx.typeck(id);
+        let types = results.node_types().items_in_stable_order();
+        types.into_iter().for_each(|(_, t)| add(*t));
+        for (_, list) in results.adjustments().items_in_stable_order() {
+            list.iter().for_each(|adjustment| add(adjustment.target));
+        }
+    }
+    found
+}
+// The rejection of the first of `types.vtable_casts` that could reach a vtable.
+fn vtable_read<'tcx>(tcx: TyCtxt<'tcx>, types: &Types<'tcx>) -> Option<String> {
+    let fields = types
+        .field_pointers
+        .iter()
+        .filter(|_| types.pointers_change);
+    let mut casts = types.vtable_casts.iter().chain(fields).peekable();
+    if types.dyn_sources.is_empty() || casts.peek().is_none() {
+        return None;
+    }
+    // A generic function's pointers may lead to one in some instance.
+    let (generic, pointees): (Vec<_>, Vec<_>) = raw_pointees(tcx)
+        .into_iter()
+        .partition(ty::TypeVisitableExt::has_param);
+    let env = ty::TypingEnv::fully_monomorphized();
+    let pointees: Vec<_> = pointees
+        .into_iter()
+        .map(|t| {
+            tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+                .unwrap_or(t)
+        })
+        .collect();
+    // Behind a pointer to a `dyn` is a value of a type coerced to it.
+    let exposed = |from: Ty<'tcx>, to: Ty<'tcx>| {
+        let concrete = |object| dyn_cases(tcx, types, object).into_iter().map(|(_, t)| t);
+        if from.is_trait() {
+            return concrete(from).any(|t| retypes_vtable(tcx, t, to));
+        }
+        retypes_vtable(tcx, from, to)
+            || dyn_tail(tcx, from)
+                .is_some_and(|tail| concrete(tail).any(|t| leads_to_vtable(tcx, t)))
+    };
+    let cast = casts.find(|(from, to, _)| match *from {
+        Some(from) => exposed(from, *to),
+        None => !generic.is_empty() || pointees.iter().any(|&from| exposed(from, *to)),
+    });
+    cast.map(|(.., rejection)| rejection.clone())
+}
+
 // A raw pointer cast between pointees of different types where the layout of
 // either is not rustc's (esbmc#12851): an access through the new type could pass
 // a bounds check that Rust's layout fails.
@@ -6067,7 +6224,80 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if concrete || holds(|t| t.is_raw_ptr()) {
             self.fn_address_read(span);
         }
+        if let (ty::RawPtr(from, _), ty::RawPtr(to, _)) = (from.kind(), to.kind()) {
+            if from != to && !to.is_unit() && !to.is_trait() {
+                self.types.borrow_mut().pointers_change = true;
+                self.vtable_cast((!from.is_unit()).then_some(*from), *to, span);
+            }
+        }
         Ok(())
+    }
+    // Likewise for the `cast` methods of raw pointers and `NonNull` that the crate calls
+    // or passes on as a function: those named in `t`. Any other library function that
+    // takes a raw pointer may move it, but for those listed.
+    fn check_pointer_methods(&self, t: Ty<'tcx>, span: rustc_span::Span) -> Result<(), String> {
+        if !self.body.source.def_id().is_local() {
+            return Ok(());
+        }
+        for t in t.walk().filter_map(|arg| arg.as_type()) {
+            let ty::FnDef(id, args) = *t.kind() else {
+                continue;
+            };
+            let name = self.tcx.item_name(id);
+            let inputs = self.tcx.fn_sig(id).skip_binder().inputs().skip_binder();
+            let kept = matches!(
+                name.as_str(),
+                "read" | "write" | "is_null" | "as_ref" | "as_mut" | "cast_mut" | "cast_const"
+            );
+            let raw = inputs.iter().any(|&t| holds_raw_pointer(self.tcx, t));
+            if raw && !kept && !id.is_local() {
+                self.types.borrow_mut().pointers_change = true;
+            }
+            if self.tcx.crate_name(id.krate).as_str() == "core" && name.as_str() == "cast" {
+                if let [from, to] = args.types().collect::<Vec<_>>()[..] {
+                    let pointer = |t| Ty::new_ptr(self.tcx, t, ty::Mutability::Not);
+                    self.check_retyping(pointer(from), pointer(to), span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    // A raw pointer to a field may be moved to the other fields without a cast.
+    fn check_field_pointer(&self, place: Place<'tcx>, span: rustc_span::Span) {
+        if !self.body.source.def_id().is_local() {
+            return;
+        }
+        let deref = place
+            .projection
+            .iter()
+            .rposition(|p| p == ProjectionElem::Deref);
+        let object = &place.projection[..deref.map_or(0, |i| i + 1)];
+        let decls = &self.body.local_decls;
+        let from = Place::ty_from(place.local, object, decls, self.tcx).ty;
+        let to = place.ty(decls, self.tcx).ty;
+        if from != to {
+            let cast = self.vtable_access(Some(from), to, span);
+            self.types.borrow_mut().field_pointers.push(cast);
+        }
+    }
+    // Records a cast of a raw pointer that is rejected if a vtable's address could be
+    // accessed through it. `from` is None if its pointee is not known.
+    fn vtable_cast(&self, from: Option<Ty<'tcx>>, to: Ty<'tcx>, span: rustc_span::Span) {
+        let cast = self.vtable_access(from, to, span);
+        self.types.borrow_mut().vtable_casts.push(cast);
+    }
+    fn vtable_access(
+        &self,
+        from: Option<Ty<'tcx>>,
+        to: Ty<'tcx>,
+        span: rustc_span::Span,
+    ) -> (Option<Ty<'tcx>>, Ty<'tcx>, String) {
+        let rejection = self.fail::<()>(
+            self.entry.unwrap_or(span),
+            "raw pointer that could access the address of a vtable",
+        );
+        let erase = |t| self.tcx.erase_and_anonymize_regions(t);
+        (from.map(erase), erase(to), rejection.unwrap_err())
     }
     // Records a statement that is rejected if the crate takes the address of a
     // function anywhere.
@@ -8120,6 +8350,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 self.check_retyping(from, *to, span)?;
             }
         }
+        if let Rvalue::RawPtr(_, place) = rv {
+            self.check_field_pointer(*place, span);
+        }
+        if let Rvalue::Cast(CastKind::PointerCoercion(..), o, _) = rv {
+            self.check_pointer_methods(o.ty(&self.body.local_decls, self.tcx), span)?;
+        }
         match rv {
             // The types differ only in lifetimes.
             Rvalue::Use(o) | Rvalue::Cast(CastKind::Subtype, o, _) => {
@@ -8581,6 +8817,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 if !matches!(to.kind(), ty::RawPtr(t, _) if t.is_unit()) {
                     self.fn_address_read(span);
+                    let exposed = *kind == CastKind::PointerWithExposedProvenance;
+                    if let (true, Some(t)) = (exposed, pointee(*to)) {
+                        self.types.borrow_mut().pointers_change = true;
+                        self.vtable_cast(None, t, span);
+                    }
                 }
                 s.op = Op::IntToPtr;
                 s.lhs = self.operand(o)?;
@@ -9067,6 +9308,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
         }
     }
     types.record_dyn_sources(tcx)?;
+    if let Some(rejection) = vtable_read(tcx, &types) {
+        return Err(rejection);
+    }
     if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
         return Err(rejection);
     }
@@ -10224,16 +10468,7 @@ fn lower<'tcx>(
                 let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
-                // The `cast` methods of raw pointers and `NonNull`.
-                if body.source.def_id().is_local()
-                    && tcx.crate_name(id.krate).as_str() == "core"
-                    && tcx.item_name(id).as_str() == "cast"
-                {
-                    if let [from, to] = fn_args.types().collect::<Vec<_>>()[..] {
-                        let pointer = |t| Ty::new_ptr(tcx, t, ty::Mutability::Not);
-                        ctx.check_retyping(pointer(from), pointer(to), term.source_info.span)?;
-                    }
-                }
+                ctx.check_pointer_methods(func.ty(&body.local_decls, tcx), term.source_info.span)?;
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`, `from_mut_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
