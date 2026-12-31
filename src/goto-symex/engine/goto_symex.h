@@ -932,8 +932,8 @@ protected:
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,
    *  and the range is claimed to fit both objects (#11265). Returns false,
-   *  changing nothing, unless each pointer resolves to one byte array and the
-   *  destination is writable. */
+   *  changing nothing, unless each pointer resolves to one byte array, besides
+   *  any zero-length objects (#14370), and the destination is writable. */
   bool memcpy_dynamic(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
