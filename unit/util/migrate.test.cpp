@@ -1301,6 +1301,25 @@ TEST_CASE("migrate_type_back re-flags union padding members", "[migrate]")
   REQUIRE(comps[1].get_is_padding());
 }
 
+// `alignment` is unreflected, so operator== cannot see it: assert on it in both
+// directions.
+TEST_CASE("migrate carries the explicit alignment of a union", "[migrate]")
+{
+  config.ansi_c.set_data_model(configt::LP64); // sizes size_type()
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = union_type2tc(members, names, names, "u");
+
+  typet aligned = migrate_type_back(plain);
+  aligned.set("alignment", constant_exprt(BigInt(32), size_type()));
+  const type2tc carried = migrate_type(aligned);
+
+  REQUIRE(to_union_type(carried).alignment == 32);
+  REQUIRE(carried == plain);
+  REQUIRE(carried->crc() == plain->crc());
+  REQUIRE(migrate_type_back(carried) == aligned);
+}
+
 // A declared member cannot be mistaken for padding: every reserved pad name
 // contains '#', which no C or C++ identifier may (util/irep/pad_names.h).
 TEST_CASE("migrate_type_back leaves a look-alike member unflagged", "[migrate]")

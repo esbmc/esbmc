@@ -1530,6 +1530,39 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "get_tuple_element2 gives what get_tuple_element migrates to",
+  "[python-frontend][irep2][tuple]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &converter.name_space();
+
+  tuple_handler &tuples = converter.get_tuple_handler();
+  const std::vector<typet> types = {
+    long_long_int_type(), double_type(), pointer_typet(char_type())};
+  const struct_typet type = tuples.create_tuple_struct_type(types);
+  struct_exprt literal(type);
+  for (const typet &t : types)
+    literal.copy_to_operands(symbol_exprt("e", t));
+
+  for (const exprt &tuple : {exprt(symbol_exprt("t", type)), exprt(literal)})
+    for (size_t i = 0; i < types.size(); i++)
+    {
+      const expr2tc built = tuples.get_tuple_element2(tuple, type, i);
+      REQUIRE(is_symbol2t(built) == (tuple.id() == "struct"));
+      REQUIRE(built == migrate_expr(tuples.get_tuple_element(tuple, type, i)));
+    }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
   "untyped_str_type2 gives the type of a str of unknown length",
   "[python-frontend][irep2][str-type]")
 {
@@ -1590,6 +1623,69 @@ TEST_CASE(
       REQUIRE(built == migrated);
       REQUIRE(full_eq(migrate_expr_back(built), migrate_expr_back(migrated)));
     }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "the IREP2 call and dereference builders give what the legacy ones migrate "
+  "to",
+  "[python-frontend][irep2][call]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const pointer_typet void_ptr{empty_typet()};
+  code_typet fn_type;
+  fn_type.return_type() = bool_type();
+  fn_type.arguments().emplace_back(void_ptr);
+  fn_type.arguments().emplace_back(size_type());
+
+  symbolt fn, ptr;
+  fn.id = fn.name = "f";
+  fn.set_type(fn_type);
+  ptr.id = ptr.name = "p";
+  ptr.set_type(pointer_typet(void_ptr));
+  context.add(fn);
+  context.add(ptr);
+  const symbolt &callee = *context.find_symbol("f");
+  const exprt ref = python_expr::build_symbol(*context.find_symbol("p"));
+  const auto migrated = [](const exprt &e) {
+    expr2tc result;
+    migrate_expr(e, result);
+    return result;
+  };
+  // full_eq also compares the attributes that operator== ignores.
+  const auto same = [](const expr2tc &a, const expr2tc &b) {
+    return a == b && full_eq(migrate_expr_back(a), migrate_expr_back(b));
+  };
+
+  const expr2tc deref =
+    python_expr::build_dereference2(ref, pointer_type2tc(get_empty_type()));
+  REQUIRE(is_dereference2t(deref));
+  REQUIRE(same(deref, migrated(python_expr::build_dereference(ref, void_ptr))));
+
+  const std::vector<exprt> args = {
+    migrate_expr_back(deref), from_integer(3, size_type())};
+  const expr2tc by_symbol =
+    python_expr::build_call_expr2(callee, get_bool_type(), args);
+  REQUIRE(to_sideeffect2t(by_symbol).arguments.size() == 2);
+  REQUIRE(same(
+    by_symbol,
+    migrated(python_expr::build_call_expr(callee, bool_type(), args))));
+
+  const exprt callee_expr = python_expr::build_symbol(callee);
+  const expr2tc by_expr =
+    python_expr::build_call2(callee_expr, get_bool_type(), args);
+  REQUIRE(by_expr == by_symbol);
+  REQUIRE(same(
+    by_expr,
+    migrated(python_expr::build_call(callee_expr, bool_type(), args))));
 
   migrate_namespace_lookup = saved;
 }

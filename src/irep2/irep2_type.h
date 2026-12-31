@@ -203,13 +203,15 @@ public:
     const std::vector<irep_idt> &memb_names,
     const std::vector<irep_idt> &memb_pretty_names,
     const irep_idt &_name,
-    bool _packed = false)
+    bool _packed = false,
+    const BigInt &_alignment = 0)
     : type2t(union_id),
       members(_members),
       member_names(memb_names),
       member_pretty_names(memb_pretty_names),
       name(_name),
-      packed(_packed)
+      packed(_packed),
+      alignment(_alignment)
   {
   }
   union_type2t(const union_type2t &ref) = default;
@@ -220,6 +222,10 @@ public:
   std::vector<irep_idt> member_pretty_names;
   irep_idt name;
   bool packed;
+  /// The `alignment` attribute in bytes: an explicit `alignas`, or what
+  /// add_padding recorded; zero when absent. Unreflected, like
+  /// struct_type2t::alignment.
+  BigInt alignment;
 
   static constexpr auto fields = std::make_tuple(
     &union_type2t::members,
@@ -227,6 +233,7 @@ public:
     &union_type2t::member_pretty_names,
     &union_type2t::name,
     &union_type2t::packed);
+  static constexpr std::size_t excluded_field_bytes = sizeof(BigInt);
   static std::string field_names[esbmct::num_type_fields];
 };
 
