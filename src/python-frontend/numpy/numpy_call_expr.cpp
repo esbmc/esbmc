@@ -357,11 +357,10 @@ try_extract_scalar_constant(const nlohmann::json &node, scalar_value &out)
 
   try
   {
-    if (type == "BinOp")
-    {
-      if (try_extract_scalar_binary(node, out))
-        return true;
-    }
+    if ((type == "BinOp") && (try_extract_scalar_binary(node, out)))
+
+      return true;
+
     if (
       type == "Constant" && node.contains("value") &&
       node["value"].is_boolean())
@@ -4812,11 +4811,12 @@ static void reject_unlowered_ufunc_keywords(
   if (!ufuncs.contains(function))
     return;
   for (const char *name : {"where", "out"})
-    if (const nlohmann::json *value = keyword_value(call, name))
-      if (!is_none_literal(*value) || std::string(name) == "where")
-        throw std::runtime_error(
-          "TypeError: numpy." + function + "() keyword '" + name +
-          "' is not supported");
+    if (
+      const nlohmann::json *value = keyword_value(call, name);
+      value && (!is_none_literal(*value) || std::string(name) == "where"))
+      throw std::runtime_error(
+        "TypeError: numpy." + function + "() keyword '" + name +
+        "' is not supported");
 }
 
 // Calls answered before the general paths: the scalar functions whose
@@ -12671,13 +12671,11 @@ exprt numpy_call_expr::create_expr_from_call()
           return call;
         }
 
-        if (is_supported_numpy_unary_math(function))
+        if ((is_supported_numpy_unary_math(function)) && (allow_numpy_fold))
+
         {
-          if (allow_numpy_fold)
-          {
-            return retype_current_lhs_and_return(
-              converter_, numpy_math_list(function, list_arg));
-          }
+          return retype_current_lhs_and_return(
+            converter_, numpy_math_list(function, list_arg));
         }
 
         // Constant-fold np.ceil for concrete 1D numeric lists.
@@ -12806,70 +12804,65 @@ exprt numpy_call_expr::create_expr_from_call()
       scalar_value lhs_scalar;
       scalar_value rhs_scalar;
       if (
-        try_extract_scalar_constant(lhs, lhs_scalar) &&
-        try_extract_scalar_constant(rhs, rhs_scalar))
+        (try_extract_scalar_constant(lhs, lhs_scalar) &&
+         try_extract_scalar_constant(rhs, rhs_scalar)) &&
+        (lhs_scalar.is_complex || rhs_scalar.is_complex))
+
       {
-        if (lhs_scalar.is_complex || rhs_scalar.is_complex)
-        {
-          return converter_.get_expr(to_json_constant(
-            apply_complex_binary(function, lhs_scalar, rhs_scalar)));
-        }
+        return converter_.get_expr(to_json_constant(
+          apply_complex_binary(function, lhs_scalar, rhs_scalar)));
       }
 
       std::vector<scalar_value> lhs_1d;
       std::vector<scalar_value> rhs_1d;
       if (
-        try_extract_scalar_1d_list(lhs, lhs_1d) &&
-        try_extract_scalar_1d_list(rhs, rhs_1d))
+        (try_extract_scalar_1d_list(lhs, lhs_1d) &&
+         try_extract_scalar_1d_list(rhs, rhs_1d)) &&
+        (has_complex(lhs_1d) || has_complex(rhs_1d)))
+
       {
-        if (has_complex(lhs_1d) || has_complex(rhs_1d))
+        if (lhs_1d.size() != rhs_1d.size())
+          throw std::runtime_error("operands could not be broadcast together");
+        nlohmann::json out;
+        out["_type"] = "List";
+        out["elts"] = nlohmann::json::array();
+        for (std::size_t i = 0; i < lhs_1d.size(); ++i)
         {
-          if (lhs_1d.size() != rhs_1d.size())
-            throw std::runtime_error(
-              "operands could not be broadcast together");
-          nlohmann::json out;
-          out["_type"] = "List";
-          out["elts"] = nlohmann::json::array();
-          for (std::size_t i = 0; i < lhs_1d.size(); ++i)
-          {
-            out["elts"].push_back(to_json_constant(
-              apply_complex_binary(function, lhs_1d[i], rhs_1d[i])));
-          }
-          return converter_.get_expr(out);
+          out["elts"].push_back(to_json_constant(
+            apply_complex_binary(function, lhs_1d[i], rhs_1d[i])));
         }
+        return converter_.get_expr(out);
       }
 
       std::vector<std::vector<scalar_value>> lhs_2d;
       std::vector<std::vector<scalar_value>> rhs_2d;
       if (
-        try_extract_scalar_2d_list(lhs, lhs_2d) &&
-        try_extract_scalar_2d_list(rhs, rhs_2d))
+        (try_extract_scalar_2d_list(lhs, lhs_2d) &&
+         try_extract_scalar_2d_list(rhs, rhs_2d)) &&
+        (has_complex(lhs_2d) || has_complex(rhs_2d)))
+
       {
-        if (has_complex(lhs_2d) || has_complex(rhs_2d))
+        if (lhs_2d.size() != rhs_2d.size())
+          throw std::runtime_error("operands could not be broadcast together");
+        nlohmann::json out;
+        out["_type"] = "List";
+        out["elts"] = nlohmann::json::array();
+        for (std::size_t r = 0; r < lhs_2d.size(); ++r)
         {
-          if (lhs_2d.size() != rhs_2d.size())
+          if (lhs_2d[r].size() != rhs_2d[r].size())
             throw std::runtime_error(
               "operands could not be broadcast together");
-          nlohmann::json out;
-          out["_type"] = "List";
-          out["elts"] = nlohmann::json::array();
-          for (std::size_t r = 0; r < lhs_2d.size(); ++r)
+          nlohmann::json row;
+          row["_type"] = "List";
+          row["elts"] = nlohmann::json::array();
+          for (std::size_t c = 0; c < lhs_2d[r].size(); ++c)
           {
-            if (lhs_2d[r].size() != rhs_2d[r].size())
-              throw std::runtime_error(
-                "operands could not be broadcast together");
-            nlohmann::json row;
-            row["_type"] = "List";
-            row["elts"] = nlohmann::json::array();
-            for (std::size_t c = 0; c < lhs_2d[r].size(); ++c)
-            {
-              row["elts"].push_back(to_json_constant(
-                apply_complex_binary(function, lhs_2d[r][c], rhs_2d[r][c])));
-            }
-            out["elts"].push_back(row);
+            row["elts"].push_back(to_json_constant(
+              apply_complex_binary(function, lhs_2d[r][c], rhs_2d[r][c])));
           }
-          return converter_.get_expr(out);
+          out["elts"].push_back(row);
         }
+        return converter_.get_expr(out);
       }
 
       if (

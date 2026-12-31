@@ -1147,11 +1147,9 @@ bool solidity_convertert::get_noncontract_decl_ref(
     std::string id;
     id = prefix + "struct " + decl["canonicalName"].get<std::string>();
 
-    if (context.find_symbol(id) == nullptr)
-    {
-      if (get_struct_class(decl))
-        return true;
-    }
+    if ((context.find_symbol(id) == nullptr) && (get_struct_class(decl)))
+
+      return true;
 
     new_expr = symbol_expr(*context.find_symbol(id));
   }

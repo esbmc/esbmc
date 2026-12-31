@@ -87,25 +87,23 @@ void goto_trace_stept::output(const namespacet &ns, std::ostream &out) const
     out << "  " << identifier << " = " << from_expr(ns, identifier, value)
         << "\n";
   }
-  else if (pc->is_assert())
-  {
-    if (!guard)
-    {
-      out << "Violated property:"
-          << "\n";
-      if (pc->location.is_nil())
-        out << "  " << pc->location << "\n";
+  else if ((pc->is_assert()) && (!guard))
 
-      if (!comment.empty())
-      {
-        out << "  " << comment << "\n";
-        std::string cwes = format_cwe_list(cwe_for(comment));
-        if (!cwes.empty())
-          out << "  CWE: " << cwes << "\n";
-      }
-      out << "  " << from_expr(ns, "", pc->guard) << "\n";
-      out << "\n";
+  {
+    out << "Violated property:"
+        << "\n";
+    if (pc->location.is_nil())
+      out << "  " << pc->location << "\n";
+
+    if (!comment.empty())
+    {
+      out << "  " << comment << "\n";
+      std::string cwes = format_cwe_list(cwe_for(comment));
+      if (!cwes.empty())
+        out << "  CWE: " << cwes << "\n";
     }
+    out << "  " << from_expr(ns, "", pc->guard) << "\n";
+    out << "\n";
   }
 
   out << "\n";
@@ -1159,13 +1157,12 @@ void show_goto_trace(
         (step.pc->is_other() && is_nil_expr(step.lhs)) ||
         step.pc->is_function_call() || binds_parameter(ns, step))
       {
-        if (simplify_trace)
-        {
+        if ((simplify_trace) && (!input_file_check(step.pc->location)))
+
           // if the file is empty then it's probably internally created and
           // should not print out
-          if (!input_file_check(step.pc->location))
-            break;
-        }
+          break;
+
         if (prev_step_nr != step.step_nr || first_step)
         {
           first_step = false;

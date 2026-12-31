@@ -923,13 +923,13 @@ bool clang_c_convertert::get_function_signature(
   {
     for (const auto *attr : fd.getAttrs())
     {
-      if (const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr))
+      if (
+        const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr);
+        annot && (annot->getAnnotation().str() == "__ESBMC_contract"))
+
       {
-        if (annot->getAnnotation().str() == "__ESBMC_contract")
-        {
-          type.set("#annotated_contract", true);
-          break;
-        }
+        type.set("#annotated_contract", true);
+        break;
       }
     }
   }
@@ -948,13 +948,13 @@ bool clang_c_convertert::get_function(
   exprt &new_expr)
 {
   // If the function is not defined but this is not the definition, skip it
-  if (fd.isDefined() && !fd.isThisDeclarationADefinition())
-  {
+  if (
+    (fd.isDefined() && !fd.isThisDeclarationADefinition()) &&
+    (!is_fd_virtual_or_overriding(fd)))
+
     // Continue for virtual method as we need its type to make virtual function
     // table
-    if (!is_fd_virtual_or_overriding(fd))
-      return false;
-  }
+    return false;
 
   // per https://eel.is/c++draft/dcl.spec.auto#general-14 return types of
   // template functions are only deduced when they are instantiated (i.e. used).
@@ -1499,12 +1499,10 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     std::string name;
     get_decl_name(rd, name, id);
     symbolt *s = context.find_symbol(id);
-    if (!s)
-    {
+    if ((!s) && (get_struct_union_class(rd)))
+
       /* record in context if not already there */
-      if (get_struct_union_class(rd))
-        return true;
-    }
+      return true;
 
     /* symbolic type referring to that type */
     new_type = symbol_typet(id);
@@ -2305,9 +2303,10 @@ bool clang_c_convertert::get_array_filler(
 
   // Value-initialising a class whose default constructor is trivial zeroes it
   // ([dcl.init]/8).
-  if (const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e))
-    if (ce->getConstructor()->isTrivial())
-      return false;
+  if (
+    const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e);
+    ce && (ce->getConstructor()->isTrivial()))
+    return false;
 
   return get_expr(*e, filler);
 }
@@ -4075,16 +4074,14 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet init = code_skipt();
     const clang::Stmt *init_stmt = for_stmt.getInit();
-    if (init_stmt)
-      if (get_expr(*init_stmt, init))
-        return true;
+    if ((init_stmt) && (get_expr(*init_stmt, init)))
+      return true;
 
     convert_expression_to_code(init);
 
     exprt cond = true_exprt();
-    if (const clang::Stmt *c = for_stmt.getCond())
-      if (get_expr(*c, cond))
-        return true;
+    if (const clang::Stmt *c = for_stmt.getCond(); c && (get_expr(*c, cond)))
+      return true;
 
     codet inc = code_skipt();
     const clang::Stmt *inc_stmt = for_stmt.getInc();
@@ -4095,9 +4092,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
-    if (body_stmt)
-      if (get_scoped_body(*body_stmt, body))
-        return true;
+    if ((body_stmt) && (get_scoped_body(*body_stmt, body)))
+      return true;
 
     convert_expression_to_code(body);
 
@@ -4386,41 +4382,40 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // Check for loop unroll attributes
     for (const auto *attr : astmt.getAttrs())
     {
-      if (const auto *lha = llvm::dyn_cast<clang::LoopHintAttr>(attr))
-      {
-        if (
-          lha->getOption() == clang::LoopHintAttr::Unroll ||
-          lha->getOption() == clang::LoopHintAttr::UnrollCount)
-        {
-          unsigned unroll_count = 0;
+      if (
+        const auto *lha = llvm::dyn_cast<clang::LoopHintAttr>(attr);
+        lha && (lha->getOption() == clang::LoopHintAttr::Unroll ||
+                lha->getOption() == clang::LoopHintAttr::UnrollCount))
 
-          auto state = lha->getState();
-          if (
-            state == clang::LoopHintAttr::Full ||
-            state == clang::LoopHintAttr::Enable)
+      {
+        unsigned unroll_count = 0;
+
+        auto state = lha->getState();
+        if (
+          state == clang::LoopHintAttr::Full ||
+          state == clang::LoopHintAttr::Enable)
+        {
+          // Full unroll - use sentinel to indicate "no limit"
+          unroll_count = UINT_MAX;
+        }
+        else if (state == clang::LoopHintAttr::Numeric)
+        {
+          if (clang::Expr *val = lha->getValue())
           {
-            // Full unroll - use sentinel to indicate "no limit"
-            unroll_count = UINT_MAX;
-          }
-          else if (state == clang::LoopHintAttr::Numeric)
-          {
-            if (clang::Expr *val = lha->getValue())
+            if (const auto *lit = llvm::dyn_cast<clang::IntegerLiteral>(val))
+              unroll_count = lit->getValue().getZExtValue();
+            else
             {
-              if (const auto *lit = llvm::dyn_cast<clang::IntegerLiteral>(val))
-                unroll_count = lit->getValue().getZExtValue();
-              else
-              {
-                clang::Expr::EvalResult result;
-                if (val->EvaluateAsInt(result, *ASTContext))
-                  unroll_count = result.Val.getInt().getZExtValue();
-              }
+              clang::Expr::EvalResult result;
+              if (val->EvaluateAsInt(result, *ASTContext))
+                unroll_count = result.Val.getInt().getZExtValue();
             }
           }
-
-          if (unroll_count > 0)
-            new_expr.set(
-              "#pragma_unroll", irep_idt(std::to_string(unroll_count)));
         }
+
+        if (unroll_count > 0)
+          new_expr.set(
+            "#pragma_unroll", irep_idt(std::to_string(unroll_count)));
       }
     }
     break;
@@ -4585,9 +4580,11 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
     }
 
 #if CLANG_VERSION_MAJOR >= 12
-    if (const auto *tpo = llvm::dyn_cast<clang::TemplateParamObjectDecl>(nd))
-      if (!context.find_symbol(id) && add_template_param_object(*tpo, name, id))
-        return true;
+    if (
+      const auto *tpo = llvm::dyn_cast<clang::TemplateParamObjectDecl>(nd);
+      tpo &&
+      (!context.find_symbol(id) && add_template_param_object(*tpo, name, id)))
+      return true;
 #endif
 
     new_expr = exprt("symbol", type);
@@ -5909,11 +5906,11 @@ bool clang_c_convertert::get_member_expr(
     return true;
   size_flexible_array_member(*memb.getMemberDecl(), comp_type);
 
-  if (const auto *bitfield = memb.getSourceBitField())
-  {
-    if (wrap_bitfield_type_if_needed(*bitfield, comp_type))
-      return true;
-  }
+  if (
+    const auto *bitfield = memb.getSourceBitField();
+    bitfield && (wrap_bitfield_type_if_needed(*bitfield, comp_type)))
+
+    return true;
 
   std::string id;
   std::string name;

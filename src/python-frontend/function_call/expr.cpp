@@ -4872,14 +4872,12 @@ bool function_call_expr::is_math_comb_call() const
   const std::string &func_name = function_id_.get_function();
 
   // Check if it's the wrapper function
-  if (func_name == "comb")
+  if ((func_name == "comb") && (call_["func"]["_type"] == "Attribute"))
+
+  // Verify it's being called from the math module
   {
-    // Verify it's being called from the math module
-    if (call_["func"]["_type"] == "Attribute")
-    {
-      std::string caller = get_object_name();
-      return (caller == "math");
-    }
+    std::string caller = get_object_name();
+    return (caller == "math");
   }
 
   return false;
@@ -10127,27 +10125,26 @@ exprt function_call_expr::finalize_call(
         // Handle string default values: ensure they are properly initialized
         // Check if default value is a string array type
         if (
-          default_val.type().is_array() &&
-          type_utils::is_char_storage(default_val.type().subtype()))
-        {
-          // For constant string arrays, convert to string_constantt to ensure
-          // proper initialization
-          if (default_val.is_constant() || default_val.id() == "constant")
-          {
-            // Use existing string extraction utility
-            std::string str_content =
-              converter_.get_string_handler()
-                .extract_string_from_array_operands(default_val);
+          (default_val.type().is_array() &&
+           type_utils::is_char_storage(default_val.type().subtype())) &&
+          (default_val.is_constant() || default_val.id() == "constant"))
 
-            // Create string_constantt with proper type
-            if (!str_content.empty() || default_val.operands().empty())
-            {
-              typet string_type = default_val.type();
-              default_val = string_constantt(
-                str_content, string_type, string_constantt::k_default);
-            }
+        // For constant string arrays, convert to string_constantt to ensure
+        // proper initialization
+        {
+          // Use existing string extraction utility
+          std::string str_content =
+            converter_.get_string_handler().extract_string_from_array_operands(
+              default_val);
+
+          // Create string_constantt with proper type
+          if (!str_content.empty() || default_val.operands().empty())
+          {
+            typet string_type = default_val.type();
+            default_val = string_constantt(
+              str_content, string_type, string_constantt::k_default);
           }
-        }
+          }
 
         // Handle Optional types: wrap default in Optional if needed
         default_val =
@@ -10203,39 +10200,39 @@ exprt function_call_expr::finalize_call(
 
   // For constructors without current_lhs, create temp var and add self if
   // needed
-  if (function_type_ == FunctionType::Constructor && !converter_.current_lhs)
+  if (
+    (function_type_ == FunctionType::Constructor && !converter_.current_lhs) &&
+    (call.arguments().front().is_nil()))
+
+  // Only add self if its placeholder is still unfilled
   {
-    // Only add self if its placeholder is still unfilled
-    if (call.arguments().front().is_nil())
-    {
-      // Create temporary object as self parameter
-      const std::string requested_class = function_id_.get_class();
-      typet class_type =
-        requested_class.empty()
-          ? type_handler_.get_typet(func_symbol->name.as_string())
-          : type_handler_.get_typet(requested_class);
-      symbolt &temp_self =
-        converter_.create_tmp_symbol(call_, "$ctor_self$", class_type, exprt());
-      converter_.symbol_table().add(temp_self);
+    // Create temporary object as self parameter
+    const std::string requested_class = function_id_.get_class();
+    typet class_type =
+      requested_class.empty()
+        ? type_handler_.get_typet(func_symbol->name.as_string())
+        : type_handler_.get_typet(requested_class);
+    symbolt &temp_self =
+      converter_.create_tmp_symbol(call_, "$ctor_self$", class_type, exprt());
+    converter_.symbol_table().add(temp_self);
 
-      // Add declaration for temporary object
-      code_declt temp_decl(build_symbol(temp_self));
-      temp_decl.location() = location;
-      converter_.current_block->copy_to_operands(temp_decl);
+    // Add declaration for temporary object
+    code_declt temp_decl(build_symbol(temp_self));
+    temp_decl.location() = location;
+    converter_.current_block->copy_to_operands(temp_decl);
 
-      call.arguments().front() = gen_address_of(build_symbol(temp_self));
+    call.arguments().front() = gen_address_of(build_symbol(temp_self));
 
-      converter_.coerce_dict_arguments(
-        call_, to_code_type(func_symbol->get_type()), call.arguments());
+    converter_.coerce_dict_arguments(
+      call_, to_code_type(func_symbol->get_type()), call.arguments());
 
-      // Emit the constructor call directly as a FUNCTION_CALL instruction so
-      // ESBMC inlines it (codet("expression") would produce OTHER and be
-      // skipped).  Return the initialised temp_self symbol so callers such as
-      // list literals receive the properly constructed object.
-      call.location() = location;
-      converter_.add_instruction(call);
-      return build_symbol(temp_self);
-    }
+    // Emit the constructor call directly as a FUNCTION_CALL instruction so
+    // ESBMC inlines it (codet("expression") would produce OTHER and be
+    // skipped).  Return the initialised temp_self symbol so callers such as
+    // list literals receive the properly constructed object.
+    call.location() = location;
+    converter_.add_instruction(call);
+    return build_symbol(temp_self);
   }
 
   return call;
@@ -10656,17 +10653,15 @@ exprt function_call_expr::check_argument_types(
     // Instance methods always have 'self' as first parameter
     param_offset = 1;
   }
-  else if (function_type_ == FunctionType::ClassMethod)
+  else if ((function_type_ == FunctionType::ClassMethod) && (!params.empty()))
+
+  // For class methods, check if first parameter is actually 'self' or 'cls'
+  // Static methods are called as ClassMethod but don't have self/cls
   {
-    // For class methods, check if first parameter is actually 'self' or 'cls'
-    // Static methods are called as ClassMethod but don't have self/cls
-    if (!params.empty())
-    {
-      const std::string &first_param = params[0].get_base_name().as_string();
-      if (first_param == "self" || first_param == "cls")
-        param_offset = 1;
-      // Otherwise it's a static method, param_offset stays 0
-    }
+    const std::string &first_param = params[0].get_base_name().as_string();
+    if (first_param == "self" || first_param == "cls")
+      param_offset = 1;
+    // Otherwise it's a static method, param_offset stays 0
   }
 
   for (size_t i = 0; i < args.size(); ++i)

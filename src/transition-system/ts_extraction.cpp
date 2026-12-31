@@ -682,11 +682,12 @@ bool extract_transition_system(
   std::set<std::string> input_names;
   for (const auto &s : eq->SSA_steps)
     if (
-      s.is_assignment() && is_input_symbol(s.rhs) && body_syms.contains(s.rhs))
-      if (input_names.insert(to_symbol2t(s.rhs).thename.as_string()).second)
-        ts.inputs.emplace_back(
-          s.rhs,
-          from_expr(ns, "", s.original_lhs) + " line " +
-            s.source.pc->location.get_line().as_string());
+      (s.is_assignment() && is_input_symbol(s.rhs) &&
+       body_syms.contains(s.rhs)) &&
+      (input_names.insert(to_symbol2t(s.rhs).thename.as_string()).second))
+      ts.inputs.emplace_back(
+        s.rhs,
+        from_expr(ns, "", s.original_lhs) + " line " +
+          s.source.pc->location.get_line().as_string());
   return true;
 }

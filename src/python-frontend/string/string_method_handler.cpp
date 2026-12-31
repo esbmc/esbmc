@@ -1432,13 +1432,13 @@ std::optional<exprt> dispatch_decode_join_method(
     // through to the clean error.
     std::string s;
     if (
-      encode_utf8 &&
-      string_handler::extract_constant_string(receiver_json, converter, s))
-    {
-      if (is_ascii(s))
-        return converter.get_string_builder().build_raw_byte_array(
-          std::vector<uint8_t>(s.begin(), s.end()));
-    }
+      (encode_utf8 &&
+       string_handler::extract_constant_string(receiver_json, converter, s)) &&
+      (is_ascii(s)))
+
+      return converter.get_string_builder().build_raw_byte_array(
+        std::vector<uint8_t>(s.begin(), s.end()));
+
     return nil_exprt();
   }
 

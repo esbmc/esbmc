@@ -476,13 +476,12 @@ bool solidity_convertert::move_initializer_to_ctor(
         sym_value.operands().insert(sym_value.operands().begin(), tmp);
         continue;
       }
-      if (is_aux_ctor)
-      {
-        if (
-          comp.name().empty() ||
-          is_sol_builin_symbol(contract_name, comp.name().as_string()))
-          continue;
-      }
+      if (
+        (is_aux_ctor) &&
+        (comp.name().empty() ||
+         is_sol_builin_symbol(contract_name, comp.name().as_string())))
+
+        continue;
 
       exprt lhs = member_exprt(base, comp.name(), comp.type());
       if (context.find_symbol(comp.identifier()) == nullptr)
@@ -1017,11 +1016,11 @@ bool solidity_convertert::get_implicit_ctor_ref(
   // to obtain the type info
   std::string id;
   id = get_implict_ctor_call_id(contract_name);
-  if (context.find_symbol(id) == nullptr)
-  {
-    if (add_implicit_constructor(contract_name))
-      return true;
-  }
+  if (
+    (context.find_symbol(id) == nullptr) &&
+    (add_implicit_constructor(contract_name)))
+
+    return true;
 
   exprt ctor = symbol_expr(*context.find_symbol(id));
   code_typet type;

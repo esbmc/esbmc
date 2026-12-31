@@ -152,14 +152,13 @@ bool goto_symext::recover_va_list_args(
         std::for_each(ops.begin(), ops.end() - 1, scan);
         return;
       }
-      if (is_address_of2t(e))
+      if ((is_address_of2t(e)) && (is_symbol_named(va_list_object(e), ap_id)))
+
       {
-        if (is_symbol_named(va_list_object(e), ap_id))
-        {
-          addr_taken = true;
-          return;
-        }
+        addr_taken = true;
+        return;
       }
+
       e->foreach_operand(scan);
     };
     scan(insn.code);

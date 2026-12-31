@@ -141,21 +141,17 @@ bool solidity_convertert::check_array_push_pop_length(
 
   if (node.is_object())
   {
-    if (node.contains("nodeType") && node["nodeType"] == "MemberAccess")
+    if (
+      (node.contains("nodeType") && node["nodeType"] == "MemberAccess") &&
+      (node.contains("memberName") &&
+       (node["memberName"] == "push" || node["memberName"] == "pop" ||
+        node["memberName"] == "length")) &&
+      (node.contains("expression") &&
+       node["expression"].contains("typeDescriptions") &&
+       is_array_type_not_bytes(node["expression"]["typeDescriptions"])))
+
     {
-      if (
-        node.contains("memberName") &&
-        (node["memberName"] == "push" || node["memberName"] == "pop" ||
-         node["memberName"] == "length"))
-      {
-        if (
-          node.contains("expression") &&
-          node["expression"].contains("typeDescriptions") &&
-          is_array_type_not_bytes(node["expression"]["typeDescriptions"]))
-        {
-          return true;
-        }
-      }
+      return true;
     }
 
     for (const auto &kv : node.items())

@@ -4305,29 +4305,29 @@ exprt python_list::record_slice_elem_types(
 
   record_float_slice_type(elem_types(), array, sliced_id);
 
-  if (elem_types().size(sliced_id) == 0)
+  if (
+    (elem_types().size(sliced_id) == 0) &&
+    (list_value_.contains("value") && list_value_["value"].contains("id")))
+
   {
-    if (list_value_.contains("value") && list_value_["value"].contains("id"))
+    const std::string &param_name =
+      list_value_["value"]["id"].get<std::string>();
+
+    nlohmann::json param_node = json_utils::find_var_decl(
+      param_name, converter_.current_function_name(), converter_.ast());
+
+    // Only use annotation fallback for function parameters (arg nodes),
+    // not for local variable declarations whose element type should come
+    // from the type map populated during list construction.
+    if (!param_node.is_null() && param_node["_type"] == "arg")
     {
-      const std::string &param_name =
-        list_value_["value"]["id"].get<std::string>();
+      const typet elem_type = get_elem_type_from_annotation(
+        param_node, converter_.get_type_handler());
 
-      nlohmann::json param_node = json_utils::find_var_decl(
-        param_name, converter_.current_function_name(), converter_.ast());
-
-      // Only use annotation fallback for function parameters (arg nodes),
-      // not for local variable declarations whose element type should come
-      // from the type map populated during list construction.
-      if (!param_node.is_null() && param_node["_type"] == "arg")
-      {
-        const typet elem_type = get_elem_type_from_annotation(
-          param_node, converter_.get_type_handler());
-
-        if (elem_type != typet())
-          elem_types().record(sliced_id, std::string(), elem_type);
-      }
+      if (elem_type != typet())
+        elem_types().record(sliced_id, std::string(), elem_type);
     }
-  }
+    }
 
   return sliced;
 }

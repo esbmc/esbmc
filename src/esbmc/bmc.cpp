@@ -4443,16 +4443,15 @@ smt_resultt bmct::multi_property_check(
         clear_verified_claims_in_goto(claim, is_goto_cov);
       }
     }
-    else if (solver_result == P_UNSATISFIABLE)
-      // for kind && incr: remove verified claims
-      // when we find a property proven correct in
-      // either forward condition or inductive step; a claim whose proof is
-      // withheld stays for the next base case to solve.
-      if (clears_proved_claims)
-      {
-        clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        proof_tally.close(claim);
-      }
+    else if ((solver_result == P_UNSATISFIABLE) && (clears_proved_claims))
+    // for kind && incr: remove verified claims
+    // when we find a property proven correct in
+    // either forward condition or inductive step; a claim whose proof is
+    // withheld stays for the next base case to solve.
+    {
+      clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
+      proof_tally.close(claim);
+    }
   };
 
   // report_coverage runs after this loop, so an exception escaping a job

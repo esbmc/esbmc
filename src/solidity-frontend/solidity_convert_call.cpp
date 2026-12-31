@@ -222,11 +222,10 @@ bool solidity_convertert::get_non_library_function_call(
       if (get_func_decl_this_ref(*current_functionDecl, this_object))
         return true;
     }
-    else if (!caller.empty())
-    {
-      if (get_ctor_decl_this_ref(caller, this_object))
-        return true;
-    }
+    else if ((!caller.empty()) && (get_ctor_decl_this_ref(caller, this_object)))
+
+      return true;
+
     // otherwise, it's the auxiliary function we defined //e.g. call,
     // delegatecall...
 
@@ -299,25 +298,24 @@ void solidity_convertert::extract_new_contracts()
   process_node = [&](const nlohmann::json &node) {
     if (node.is_object())
     {
-      if (node.contains("nodeType") && node["nodeType"] == "NewExpression")
+      if (
+        (node.contains("nodeType") && node["nodeType"] == "NewExpression") &&
+        (node.contains("typeName")))
+
       {
-        if (node.contains("typeName"))
+        typet new_type;
+        if (
+          get_type_description(node["typeName"]["typeDescriptions"], new_type))
         {
-          typet new_type;
-          if (
-            get_type_description(
-              node["typeName"]["typeDescriptions"], new_type))
-          {
-            log_error("failed to obtain typeDescriptions");
-            abort();
-          }
-          if (get_sol_type(new_type) == SolidityGrammar::SolType::CONTRACT)
-          {
-            std::string contract_name = get_sol_contract(new_type);
-            newContractSet.insert(contract_name);
-          }
+          log_error("failed to obtain typeDescriptions");
+          abort();
         }
-      }
+        if (get_sol_type(new_type) == SolidityGrammar::SolType::CONTRACT)
+        {
+          std::string contract_name = get_sol_contract(new_type);
+          newContractSet.insert(contract_name);
+        }
+        }
 
       for (const auto &item : node.items())
       {
@@ -1065,20 +1063,20 @@ bool solidity_convertert::get_bound_low_level_call(
   // abi.encodeWithSignature(...) payload, we can dispatch by signature
   // directly and bypass the generic $call#0 helper. Falls through on any
   // shape we don't recognise.
-  if (mem_name == "call")
-  {
-    if (!try_get_signature_dispatched_call(expr, *func_call, base, new_expr))
-      return false;
-  }
+  if (
+    (mem_name == "call") &&
+    (!try_get_signature_dispatched_call(expr, *func_call, base, new_expr)))
+
+    return false;
 
   // Delegate-shadow fast path: .delegatecall(abi.encodeWithSignature(...))
   // with a literal signature and caller/target state-var compatibility.
   // Falls through to the generic $delegatecall#0 helper on failure.
-  if (mem_name == "delegatecall")
-  {
-    if (!try_get_delegate_shadow_call(expr, *func_call, base, new_expr))
-      return false;
-  }
+  if (
+    (mem_name == "delegatecall") &&
+    (!try_get_delegate_shadow_call(expr, *func_call, base, new_expr)))
+
+    return false;
 
   exprt arg = nil_exprt();
   assert((*func_call).contains("arguments"));

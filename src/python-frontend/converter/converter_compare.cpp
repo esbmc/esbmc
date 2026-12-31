@@ -137,26 +137,25 @@ exprt python_converter::compare_constants_internal(
   }
 
   // Array vs array comparisons (string literal comparison)
-  if (lhs.type().is_array() && rhs.type().is_array())
+  if (
+    (lhs.type().is_array() && rhs.type().is_array()) &&
+    (type_utils::is_char_storage(lhs.type().subtype()) &&
+     type_utils::is_char_storage(rhs.type().subtype())))
+
+  // Check if both are char arrays (strings)
   {
-    // Check if both are char arrays (strings)
-    if (
-      type_utils::is_char_storage(lhs.type().subtype()) &&
-      type_utils::is_char_storage(rhs.type().subtype()))
-    {
-      if (is_class_object(lhs) || is_class_object(rhs))
-        return compare_class_objects(op, lhs, rhs);
+    if (is_class_object(lhs) || is_class_object(rhs))
+      return compare_class_objects(op, lhs, rhs);
 
-      // Extract string values and compare lexicographically (Python orders
-      // strings by code point; for the char-array model this is byte-wise,
-      // matching the runtime strcmp path).
-      std::string lhs_str =
-        string_handler_.extract_string_from_array_operands(lhs);
-      std::string rhs_str =
-        string_handler_.extract_string_from_array_operands(rhs);
+    // Extract string values and compare lexicographically (Python orders
+    // strings by code point; for the char-array model this is byte-wise,
+    // matching the runtime strcmp path).
+    std::string lhs_str =
+      string_handler_.extract_string_from_array_operands(lhs);
+    std::string rhs_str =
+      string_handler_.extract_string_from_array_operands(rhs);
 
-      return resolve(lhs_str.compare(rhs_str));
-    }
+    return resolve(lhs_str.compare(rhs_str));
   }
 
   // Mixed character vs array comparisons

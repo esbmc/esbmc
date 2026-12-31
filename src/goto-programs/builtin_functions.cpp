@@ -686,14 +686,14 @@ static exprt *find_cpp_new_constructor(exprt &e)
     e.operands().size() == 2 && !e.op1().operands().empty())
     return &e;
 
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-  {
-    if (e.find("initializer").is_not_nil())
-      if (
-        exprt *c =
-          find_cpp_new_constructor(static_cast<exprt &>(e.add("initializer"))))
-        return c;
-  }
+  if (
+    (e.id() == "sideeffect" && e.statement() == "temporary_object") &&
+    (e.find("initializer").is_not_nil()))
+
+    if (
+      exprt *c =
+        find_cpp_new_constructor(static_cast<exprt &>(e.add("initializer"))))
+      return c;
 
   Forall_operands (it, e)
     if (exprt *c = find_cpp_new_constructor(*it))

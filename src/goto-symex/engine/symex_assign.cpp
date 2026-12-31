@@ -552,11 +552,11 @@ void goto_symext::symex_assign(
   // union. The rest of the model checker isn't rated for dealing with this
   // concept; perform a NOP.
   /* TODO: either we support empty classes/structs/unions, or we don't. */
-  if (is_structure_type(code.target->type))
-  {
-    if (struct_union_members(code.target->type).empty())
-      return;
-  }
+  if (
+    (is_structure_type(code.target->type)) &&
+    (struct_union_members(code.target->type).empty()))
+
+    return;
 
   expr2tc original_lhs = code.target;
   const bool through_pointer = contains_dereference(original_lhs);

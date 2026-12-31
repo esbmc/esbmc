@@ -1163,12 +1163,11 @@ bool type_handler::has_multiple_types(const nlohmann::json &container) const
   {
     // Handle nested lists recursively
     if (
-      element["_type"] == "List" && element.contains("elts") &&
-      !element["elts"].empty())
-    {
-      if (has_multiple_types(element["elts"]))
-        return true;
-    }
+      (element["_type"] == "List" && element.contains("elts") &&
+       !element["elts"].empty()) &&
+      (has_multiple_types(element["elts"])))
+
+      return true;
 
     // Check type compatibility
     typet element_type = get_canonical_string_type(get_element_type(element));
@@ -1302,25 +1301,25 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
       .return_type();
   }
 
-  if (list_value.contains("_type") && list_value["_type"] == "BinOp")
-  {
-    // Handle cases like x = [0] * 5
-    if (list_value["op"]["_type"] == "Mult")
-    {
-      exprt left_expr = get_expr_helper(list_value["left"]);
-      exprt right_expr = get_expr_helper(list_value["right"]);
+  if (
+    (list_value.contains("_type") && list_value["_type"] == "BinOp") &&
+    (list_value["op"]["_type"] == "Mult"))
 
-      typet list_type = (left_expr.is_symbol()) ? left_expr.type().subtype()
-                                                : right_expr.type().subtype();
-      exprt size = (left_expr.is_symbol()) ? right_expr : left_expr;
-      // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
-      // at the seam. Unlike build_array the size here is a runtime expression
-      // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
-      expr2tc array_size;
-      migrate_expr(size, array_size);
-      return lower_to_seam(
-        array_type2tc(migrate_type(list_type), array_size, false));
-    }
+  // Handle cases like x = [0] * 5
+  {
+    exprt left_expr = get_expr_helper(list_value["left"]);
+    exprt right_expr = get_expr_helper(list_value["right"]);
+
+    typet list_type = (left_expr.is_symbol()) ? left_expr.type().subtype()
+                                              : right_expr.type().subtype();
+    exprt size = (left_expr.is_symbol()) ? right_expr : left_expr;
+    // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
+    // at the seam. Unlike build_array the size here is a runtime expression
+    // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
+    expr2tc array_size;
+    migrate_expr(size, array_size);
+    return lower_to_seam(
+      array_type2tc(migrate_type(list_type), array_size, false));
   }
 
   return typet();

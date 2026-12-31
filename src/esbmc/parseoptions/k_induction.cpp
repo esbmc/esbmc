@@ -460,38 +460,36 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
     // Check if a solution was found by the forward condition
     if (
-      finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-      (solution[FORWARD_CONDITION] != max_k_step))
+      (finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
+       (solution[FORWARD_CONDITION] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
+
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the forward condition; "
-          "all states are reachable (k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[FORWARD_CONDITION]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the forward condition; "
+        "all states are reachable (k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[FORWARD_CONDITION]);
+      return false;
     }
 
     // Check if a solution was found by the inductive step
     if (
-      finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-      (solution[INDUCTIVE_STEP] != max_k_step))
+      (finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
+       (solution[INDUCTIVE_STEP] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
+
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the inductive step "
-          "(k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[INDUCTIVE_STEP]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the inductive step "
+        "(k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[INDUCTIVE_STEP]);
+      return false;
     }
 
     // Couldn't find a bug or a proof for the current depth

@@ -747,12 +747,12 @@ bool solidity_convertert::check_sol_ver()
                   lower_bound = ver;
                 }
               }
-              else if (current_op == "<=" || current_op == "<")
+              else if (
+                (current_op == "<=" || current_op == "<") &&
+                (!upper_bound.has_value() || ver < upper_bound.value()))
+
               {
-                if (!upper_bound.has_value() || ver < upper_bound.value())
-                {
-                  upper_bound = ver;
-                }
+                upper_bound = ver;
               }
 
               i += len - 1;

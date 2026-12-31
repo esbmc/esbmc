@@ -5301,13 +5301,12 @@ bool python_converter::handle_none_check_setup(
     (op == "Is" || op == "IsNot") && (type_utils::is_none_type(lhs.type()) ||
                                       type_utils::is_none_type(rhs.type()));
 
-  if (!is_none_check && (op == "Eq" || op == "NotEq"))
-  {
-    if (
-      type_utils::is_none_type(lhs.type()) ||
-      type_utils::is_none_type(rhs.type()))
-      is_none_check = true;
-  }
+  if (
+    (!is_none_check && (op == "Eq" || op == "NotEq")) &&
+    (type_utils::is_none_type(lhs.type()) ||
+     type_utils::is_none_type(rhs.type())))
+
+    is_none_check = true;
 
   return is_none_check;
 }

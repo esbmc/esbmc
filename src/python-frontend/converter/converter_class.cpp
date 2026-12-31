@@ -1367,9 +1367,10 @@ struct attribute_writest
 bool stores_none_into(const nlohmann::json &n, const std::string &attr_name)
 {
   if (n.is_object())
-    if (const nlohmann::json *value = attribute_store_value(n, attr_name))
-      if (literal_scalar_kind(*value).empty())
-        return true;
+    if (
+      const nlohmann::json *value = attribute_store_value(n, attr_name);
+      value && (literal_scalar_kind(*value).empty()))
+      return true;
   for (const auto &child : n)
     if (child.is_structured() && stores_none_into(child, attr_name))
       return true;

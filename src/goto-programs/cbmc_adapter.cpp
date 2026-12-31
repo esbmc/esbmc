@@ -2410,12 +2410,13 @@ irept instruction_to_esbmc_irep(
   code.get_sub().clear();
   code.add("operands") = operands;
 
-  if (code.id() != "nil" && code.find("statement").id() == "assign")
-    if (code.find("operands").get_sub().size() != 2)
-    {
-      log_error("CBMC adapter: assign must have exactly two operands");
-      abort();
-    }
+  if (
+    (code.id() != "nil" && code.find("statement").id() == "assign") &&
+    (code.find("operands").get_sub().size() != 2))
+  {
+    log_error("CBMC adapter: assign must have exactly two operands");
+    abort();
+  }
 
   result.add("code") = code;
   result.add("location") = ins.source_location;

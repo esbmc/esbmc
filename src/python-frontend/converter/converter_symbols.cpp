@@ -1416,11 +1416,11 @@ python_converter::find_nested_function_symbol(const std::string &name) const
     ::symbol_id nested_func_sid(current_python_file, "", scope + "@F@" + name);
     if (
       symbolt *nested_func_symbol =
-        symbol_table_.find_symbol(nested_func_sid.to_string()))
-    {
-      if (is_code_type(migrate_symbol_type(*nested_func_symbol)))
-        return nested_func_symbol;
-    }
+        symbol_table_.find_symbol(nested_func_sid.to_string());
+      nested_func_symbol &&
+      (is_code_type(migrate_symbol_type(*nested_func_symbol))))
+
+      return nested_func_symbol;
 
     const std::size_t sep = scope.rfind("@F@");
     if (sep == std::string::npos)

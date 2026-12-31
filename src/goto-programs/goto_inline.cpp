@@ -235,13 +235,13 @@ void goto_inlinet::expand_function_call(
   }
 
   // see if we need to inline this
-  if (!full)
+  if (
+    (!full) &&
+    (!f.body_available || (f.body.instructions.size() > smallfunc_limit)))
+
   {
-    if (!f.body_available || (f.body.instructions.size() > smallfunc_limit))
-    {
-      ++target;
-      return;
-    }
+    ++target;
+    return;
   }
 
   if (f.body_available)

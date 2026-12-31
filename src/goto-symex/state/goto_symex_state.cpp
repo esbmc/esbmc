@@ -1893,17 +1893,16 @@ void goto_symex_statet::fixup_renamed_type(
     if (!origsize || !newsize || *origsize != *newsize)
       expr = typecast2tc(orig_type, expr);
   }
-  else if (is_scalar_type(orig_type) && is_scalar_type(expr->type))
+  else if (
+    (is_scalar_type(orig_type) && is_scalar_type(expr->type)) &&
+    (orig_type->get_width() != expr->type->get_width() ||
+     (is_bv_type(orig_type) && is_bv_type(expr->type) &&
+      orig_type->type_id != expr->type->type_id)))
+
+  // A change of width, or of a bitvector's sign, is likely to cause an SMT
+  // problem later on, so cast back.
   {
-    // A change of width, or of a bitvector's sign, is likely to cause an SMT
-    // problem later on, so cast back.
-    if (
-      orig_type->get_width() != expr->type->get_width() ||
-      (is_bv_type(orig_type) && is_bv_type(expr->type) &&
-       orig_type->type_id != expr->type->type_id))
-    {
-      expr = typecast2tc(orig_type, expr);
-    }
+    expr = typecast2tc(orig_type, expr);
   }
 }
 

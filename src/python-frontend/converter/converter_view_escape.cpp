@@ -697,13 +697,12 @@ void python_converter::reject_numpy_view_argument_use(
   const nlohmann::json &params = func_node["args"]["args"];
   for (std::size_t i = 0; i < call["args"].size(); ++i)
     if (
-      passes_numpy_view(call["args"][i]) &&
-      (i >= params.size() ||
-       references_name(func_node["body"], params[i].value("arg", ""))))
-    {
-      if (!is_bound_numpy_view_param(func_name, i))
-        throw std::runtime_error(view_use_error);
-    }
+      (passes_numpy_view(call["args"][i]) &&
+       (i >= params.size() ||
+        references_name(func_node["body"], params[i].value("arg", "")))) &&
+      (!is_bound_numpy_view_param(func_name, i)))
+
+      throw std::runtime_error(view_use_error);
 }
 
 // A callee may write through a bound view parameter, which a copied view of
@@ -1232,11 +1231,12 @@ void python_converter::reject_numpy_view_comprehension(
 {
   if (!node.is_object() && !node.is_array())
     return;
-  if (is_comprehension(node))
-  {
-    if (holds_numpy_view(node.contains("elt") ? node["elt"] : node["value"]))
-      throw std::runtime_error(comprehension_error);
-  }
+  if (
+    (is_comprehension(node)) &&
+    (holds_numpy_view(node.contains("elt") ? node["elt"] : node["value"])))
+
+    throw std::runtime_error(comprehension_error);
+
   for (auto it = node.begin(); it != node.end(); ++it)
     if (!node.is_object() || !is_nested_block_key(it.key()))
       reject_numpy_view_comprehension(it.value());

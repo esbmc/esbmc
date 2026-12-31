@@ -52,12 +52,13 @@ void c_expr2stringt::get_shorthands(const exprt &expr)
     // `operator==` uses, so two distinct elements were always unequal and the
     // old test marked every clash. Two spellings of one symbol are not a
     // collision (`symbol_expr` sets `name`, `symbol_exprt` does not).
-    if (!result.second)
-      if (result.first->second.identifier() != symbol.identifier())
-      {
-        ns_collision.insert(symbol.identifier());
-        ns_collision.insert(result.first->second.identifier());
-      }
+    if (
+      (!result.second) &&
+      (result.first->second.identifier() != symbol.identifier()))
+    {
+      ns_collision.insert(symbol.identifier());
+      ns_collision.insert(result.first->second.identifier());
+    }
   }
 }
 

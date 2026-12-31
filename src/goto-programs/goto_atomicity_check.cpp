@@ -176,11 +176,11 @@ bool goto_atomicity_checkt::should_instrument_guard(const expr2tc &guard) const
     return true;
 
   // Skip guards whose first operand references a pthread symbol.
-  if (is_symbol2t(first_op))
-  {
-    if (id2string(to_symbol2t(first_op).thename).contains("pthread"))
-      return false;
-  }
+  if (
+    (is_symbol2t(first_op)) &&
+    (id2string(to_symbol2t(first_op).thename).contains("pthread")))
+
+    return false;
 
   // Skip when the first operand is itself complex (has sub-operands).
   bool first_has_ops = false;

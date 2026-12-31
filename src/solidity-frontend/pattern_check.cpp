@@ -26,29 +26,27 @@ void pattern_checker::do_pattern_check()
        ++itr, ++index)
   {
     if (
-      (*itr).contains("kind") && (*itr).contains("nodeType") &&
-      (*itr).contains("name"))
+      ((*itr).contains("kind") && (*itr).contains("nodeType") &&
+       (*itr).contains("name")) &&
+      ((*itr)["kind"].get<std::string>() == "function" &&
+       (*itr)["nodeType"].get<std::string>() == "FunctionDefinition"))
+
+    // locate the target function
     {
-      // locate the target function
-      if (
-        (*itr)["kind"].get<std::string>() == "function" &&
-        (*itr)["nodeType"].get<std::string>() == "FunctionDefinition")
+      if (!target_func.empty())
       {
-        if (!target_func.empty())
-        {
-          log_progress("Checking function {} ...", target_func.c_str());
-          start_pattern_based_check(*itr);
-        }
-        else
-        {
-          // contract mode:
-          log_progress(
-            "Checking function {} ...",
-            (*itr)["name"].get<std::string>().c_str());
-          start_pattern_based_check(*itr);
-        }
+        log_progress("Checking function {} ...", target_func.c_str());
+        start_pattern_based_check(*itr);
       }
-    }
+      else
+      {
+        // contract mode:
+        log_progress(
+          "Checking function {} ...",
+          (*itr)["name"].get<std::string>().c_str());
+        start_pattern_based_check(*itr);
+      }
+      }
   }
 }
 
@@ -75,41 +73,41 @@ void pattern_checker::check_authorization_through_tx_origin(
        ++itr, ++index)
   {
     log_status(" checking function body stmt {}", index);
-    if (itr->contains("nodeType"))
+    if (
+      (itr->contains("nodeType")) &&
+      ((*itr)["nodeType"].get<std::string>() == "ExpressionStatement"))
+
     {
-      if ((*itr)["nodeType"].get<std::string>() == "ExpressionStatement")
+      const nlohmann::json &expr = (*itr)["expression"];
+      if (
+        (expr["nodeType"] == "FunctionCall") &&
+        (expr["kind"] == "functionCall"))
+
       {
-        const nlohmann::json &expr = (*itr)["expression"];
-        if (expr["nodeType"] == "FunctionCall")
-        {
-          if (expr["kind"] == "functionCall")
-          {
-            check_require_call(expr);
-          }
-        }
+        check_require_call(expr);
       }
-    }
+      }
   }
 }
 
 void pattern_checker::check_require_call(const nlohmann::json &expr)
 {
   // Checking the authorization argument of require() function
-  if (expr["expression"]["nodeType"].get<std::string>() == "Identifier")
+  if (
+    (expr["expression"]["nodeType"].get<std::string>() == "Identifier") &&
+    (expr["expression"]["name"].get<std::string>() == "require"))
+
   {
-    if (expr["expression"]["name"].get<std::string>() == "require")
+    const nlohmann::json &call_args = expr["arguments"];
+    // Search for tx.origin in BinaryOperation (==) as used in
+    // require(tx.origin == <VarDeclReference>) There should be just one
+    // argument, the BinaryOperation expression. Checking 1 argument as in
+    // require(<leftExpr> == <rightExpr>)
+    if (call_args.size() == 1)
     {
-      const nlohmann::json &call_args = expr["arguments"];
-      // Search for tx.origin in BinaryOperation (==) as used in
-      // require(tx.origin == <VarDeclReference>) There should be just one
-      // argument, the BinaryOperation expression. Checking 1 argument as in
-      // require(<leftExpr> == <rightExpr>)
-      if (call_args.size() == 1)
-      {
-        check_require_argument(call_args);
-      }
+      check_require_argument(call_args);
     }
-  }
+    }
 }
 
 void pattern_checker::check_require_argument(const nlohmann::json &call_args)
@@ -119,38 +117,36 @@ void pattern_checker::check_require_argument(const nlohmann::json &call_args)
   const nlohmann::json &arg_expr = call_args[0];
 
   // look for BinaryOperation "=="
-  if (arg_expr["nodeType"].get<std::string>() == "BinaryOperation")
+  if (
+    (arg_expr["nodeType"].get<std::string>() == "BinaryOperation") &&
+    (arg_expr["operator"].get<std::string>() == "=="))
+
   {
-    if (arg_expr["operator"].get<std::string>() == "==")
+    const nlohmann::json &left_expr = arg_expr["leftExpression"];
+    // Search for "tx", "." and "origin". First, confirm the nodeType is
+    // MemberAccess If the nodeType was NOT MemberAccess, accessing
+    // "memberName" would throw an exception !
+    if (
+      left_expr["nodeType"].get<std::string>() ==
+      "MemberAccess") // tx.origin is of the type MemberAccess expression
     {
-      const nlohmann::json &left_expr = arg_expr["leftExpression"];
-      // Search for "tx", "." and "origin". First, confirm the nodeType is
-      // MemberAccess If the nodeType was NOT MemberAccess, accessing
-      // "memberName" would throw an exception !
-      if (
-        left_expr["nodeType"].get<std::string>() ==
-        "MemberAccess") // tx.origin is of the type MemberAccess expression
-      {
-        check_tx_origin(left_expr);
-      }
+      check_tx_origin(left_expr);
+    }
     } // end of "=="
-  } // end of "BinaryOperation"
+    // end of "BinaryOperation"
 }
 
 void pattern_checker::check_tx_origin(const nlohmann::json &left_expr)
 {
   // This function is used to check the Tx.origin pattern used in BinOp expr
-  if (left_expr["memberName"].get<std::string>() == "origin")
+  if (
+    (left_expr["memberName"].get<std::string>() == "origin") &&
+    (left_expr["expression"]["nodeType"].get<std::string>() == "Identifier") &&
+    (left_expr["expression"]["name"].get<std::string>() == "tx"))
+
   {
-    if (left_expr["expression"]["nodeType"].get<std::string>() == "Identifier")
-    {
-      if (left_expr["expression"]["name"].get<std::string>() == "tx")
-      {
-        log_error(
-          "Found vulnerability SWC-115 Authorization through tx.origin");
-        log_fail("VERIFICATION FAILED");
-        exit(EXIT_SUCCESS);
-      }
-    }
+    log_error("Found vulnerability SWC-115 Authorization through tx.origin");
+    log_fail("VERIFICATION FAILED");
+    exit(EXIT_SUCCESS);
   }
 }

@@ -1716,20 +1716,20 @@ symbol_id function_call_builder::build_function_id() const
       };
 
       // Check if this is a tuple by looking up the variable's type
-      if (var_type == "tuple" || var_type.empty())
+      if (
+        (var_type == "tuple" || var_type.empty()) &&
+        (var_symbol &&
+         tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol))))
+
       {
-        if (
-          var_symbol &&
-          tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol)))
-        {
-          // Mark this as a tuple len() call
-          func_name = "__ESBMC_len_tuple";
-          function_id.clear();
-          function_id.set_prefix("esbmc:");
-          function_id.set_function(func_name);
-          return function_id;
-        }
+        // Mark this as a tuple len() call
+        func_name = "__ESBMC_len_tuple";
+        function_id.clear();
+        function_id.set_prefix("esbmc:");
+        function_id.set_function(func_name);
+        return function_id;
       }
+
       if (var_type == "dict" || var_symbol_is_dict)
       {
         // Mark this as a dict len() call

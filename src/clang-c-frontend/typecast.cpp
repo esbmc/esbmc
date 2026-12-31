@@ -58,11 +58,11 @@ union_init_component(const struct_union_typet::componentst &u, const typet &t)
     const typet &s = c.type();
     if (s == t)
       return c;
-    if (s.get_bool("#bitfield") && s.subtype() == t)
-      if (
-        max == u.size() ||
-        atoi(s.width().c_str()) > atoi(u[max].type().width().c_str()))
-        max = i;
+    if (
+      (s.get_bool("#bitfield") && s.subtype() == t) &&
+      (max == u.size() ||
+       atoi(s.width().c_str()) > atoi(u[max].type().width().c_str())))
+      max = i;
   }
   if (max == u.size())
   {

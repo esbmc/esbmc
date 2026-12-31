@@ -289,12 +289,14 @@ static bool body_has_stmt_kind(
     for (const char *k : kinds)
       if (t == k)
         return true;
-    if (stmt.contains("body") && stmt["body"].is_array())
-      if (body_has_stmt_kind(stmt["body"], kinds))
-        return true;
-    if (stmt.contains("orelse") && stmt["orelse"].is_array())
-      if (body_has_stmt_kind(stmt["orelse"], kinds))
-        return true;
+    if (
+      (stmt.contains("body") && stmt["body"].is_array()) &&
+      (body_has_stmt_kind(stmt["body"], kinds)))
+      return true;
+    if (
+      (stmt.contains("orelse") && stmt["orelse"].is_array()) &&
+      (body_has_stmt_kind(stmt["orelse"], kinds)))
+      return true;
   }
   return false;
 }

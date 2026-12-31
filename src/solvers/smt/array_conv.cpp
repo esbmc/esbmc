@@ -282,11 +282,9 @@ smt_astt array_convt::mk_unbounded_select(
   // use that piece of AST. This simplifies things later.
   const array_with &w =
     get_array_update(ma->base_array_id, ma->array_update_num);
-  if (ma->array_update_num != 0 && !w.is_ite)
-  {
-    if (real_idx == w.idx)
-      return w.u.w.val;
-  }
+  if ((ma->array_update_num != 0 && !w.is_ite) && (real_idx == w.idx))
+
+    return w.u.w.val;
 
   // If the index has /already/ been selected for this particular array ast,
   // then we should return the fresh variable representing that select,
@@ -740,22 +738,20 @@ void array_convt::join_array_indexes()
 
     for (auto const &update : array_updates[arrid])
     {
-      if (update.is_ite)
+      if (
+        (update.is_ite) && (update.u.i.true_arr_ast->base_array_id !=
+                            update.u.i.false_arr_ast->base_array_id))
+
       {
-        if (
-          update.u.i.true_arr_ast->base_array_id !=
-          update.u.i.false_arr_ast->base_array_id)
-        {
-          touched_arrayt t;
+        touched_arrayt t;
 
-          t.array_id = update.u.i.true_arr_ast->base_array_id;
-          t.ctx_level = ctx->ctx_level;
-          joined_array_ids.insert(t);
+        t.array_id = update.u.i.true_arr_ast->base_array_id;
+        t.ctx_level = ctx->ctx_level;
+        joined_array_ids.insert(t);
 
-          t.array_id = update.u.i.false_arr_ast->base_array_id;
-          t.ctx_level = ctx->ctx_level;
-          joined_array_ids.insert(t);
-        }
+        t.array_id = update.u.i.false_arr_ast->base_array_id;
+        t.ctx_level = ctx->ctx_level;
+        joined_array_ids.insert(t);
       }
     }
   }

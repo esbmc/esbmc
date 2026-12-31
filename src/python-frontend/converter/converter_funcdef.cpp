@@ -1098,11 +1098,11 @@ static bool param_is_mutated_in_body(
     // Recurse into nested blocks (if/while/for bodies, else branches)
     for (const char *key : {"body", "orelse", "handlers", "finalbody"})
     {
-      if (stmt.contains(key) && stmt[key].is_array())
-      {
-        if (param_is_mutated_in_body(param_name, stmt[key]))
-          return true;
-      }
+      if (
+        (stmt.contains(key) && stmt[key].is_array()) &&
+        (param_is_mutated_in_body(param_name, stmt[key])))
+
+        return true;
     }
   }
   return false;

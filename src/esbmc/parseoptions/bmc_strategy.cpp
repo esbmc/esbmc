@@ -858,22 +858,20 @@ int esbmc_parseoptionst::do_bmc_strategy(
       }
 
       // Don't run inductive step for k_step == 1
-      if (k_step > 1)
+      if (
+        (k_step > 1) && (may_prove && is_inductive_step_violated(
+                                        options, goto_functions, k_step)
+                                        .is_false()))
+
       {
-        if (
-          may_prove &&
-          is_inductive_step_violated(options, goto_functions, k_step)
-            .is_false())
-        {
-          if (is_coverage)
-            report_coverage(
-              options,
-              goto_functions.reached_claims,
-              goto_functions.reached_mul_claims,
-              pytest_gen,
-              ctest_gen);
-          return conclude();
-        }
+        if (is_coverage)
+          report_coverage(
+            options,
+            goto_functions.reached_claims,
+            goto_functions.reached_mul_claims,
+            pytest_gen,
+            ctest_gen);
+        return conclude();
       }
     }
     // termination

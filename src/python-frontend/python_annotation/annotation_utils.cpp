@@ -47,16 +47,17 @@ bool has_return_none(const nlohmann::json &body)
         stmt["value"]["value"].is_null())
         return true; // 'return None'
     }
-    if (stmt.contains("body") && stmt["body"].is_array())
-    {
-      if (has_return_none(stmt["body"]))
-        return true;
-    }
-    if (stmt.contains("orelse") && stmt["orelse"].is_array())
-    {
-      if (has_return_none(stmt["orelse"]))
-        return true;
-    }
+    if (
+      (stmt.contains("body") && stmt["body"].is_array()) &&
+      (has_return_none(stmt["body"])))
+
+      return true;
+
+    if (
+      (stmt.contains("orelse") && stmt["orelse"].is_array()) &&
+      (has_return_none(stmt["orelse"])))
+
+      return true;
   }
   return false;
 }

@@ -4093,19 +4093,19 @@ void python_converter::record_numpy_view_copy(
     return;
 
   nlohmann::json view_node = rhs_node;
-  if (!is_numpy_view_copy_expr(view_node))
+  if (
+    (!is_numpy_view_copy_expr(view_node)) &&
+    (rhs_node.value("_type", "") == "Call"))
+
   {
-    if (rhs_node.value("_type", "") == "Call")
+    std::optional<nlohmann::json> ret_val =
+      select_return_value_for_call(rhs_node);
+    if (!ret_val || !return_value_uses_call_argument(*ret_val, rhs_node))
     {
-      std::optional<nlohmann::json> ret_val =
-        select_return_value_for_call(rhs_node);
-      if (!ret_val || !return_value_uses_call_argument(*ret_val, rhs_node))
-      {
-        clear_numpy_view_copy(lhs);
-        return;
-      }
-      view_node = substitute_call_arguments(*ret_val, rhs_node);
+      clear_numpy_view_copy(lhs);
+      return;
     }
+    view_node = substitute_call_arguments(*ret_val, rhs_node);
   }
 
   if (!is_numpy_view_copy_expr(view_node))
@@ -9446,32 +9446,31 @@ void python_converter::get_var_assign(
       module_scope_rhs_needs_type_probe(ast_node))
     {
       is_right = true;
-      if (!ast_node["value"].is_null())
+      if (
+        (!ast_node["value"].is_null()) &&
+        (!rhs_skips_type_probe(ast_node["value"])) &&
+        (ast_node["value"].value("_type", std::string()) != "Call"))
+
+      // This RHS build only exists to probe rhs.type() for the Any/char*
+      // string adjustment below; the value is discarded and the real RHS is
+      // built again later. Skip it for kinds whose type is statically known
+      // and never a char* string, otherwise get_expr emits the whole
+      // construction a second time as dead code. Dict literals were already
+      // skipped (handled specially later); list literals and comprehensions
+      // matter most — eliding their dead duplicate roughly halves
+      // list-construction cost on construction-heavy programs (#5121). Calls
+      // are skipped too, to avoid re-running their side effects (e.g. a
+      // second list.pop()).
+
       {
-        // This RHS build only exists to probe rhs.type() for the Any/char*
-        // string adjustment below; the value is discarded and the real RHS is
-        // built again later. Skip it for kinds whose type is statically known
-        // and never a char* string, otherwise get_expr emits the whole
-        // construction a second time as dead code. Dict literals were already
-        // skipped (handled specially later); list literals and comprehensions
-        // matter most — eliding their dead duplicate roughly halves
-        // list-construction cost on construction-heavy programs (#5121). Calls
-        // are skipped too, to avoid re-running their side effects (e.g. a
-        // second list.pop()).
-        if (!rhs_skips_type_probe(ast_node["value"]))
-        {
-          if (ast_node["value"].value("_type", std::string()) != "Call")
-          {
-            // Discarded probe: suppress the ZeroDivisionError guard so a
-            // division here is not emitted (and its divisor not evaluated) an
-            // extra time; the real RHS build below emits it once.
-            rhs = probe_rhs_type(ast_node["value"], [&] {
-              return get_rhs_with_dict_resolution(
-                ast_node, current_element_type);
-            });
-          }
-        }
+        // Discarded probe: suppress the ZeroDivisionError guard so a
+        // division here is not emitted (and its divisor not evaluated) an
+        // extra time; the real RHS build below emits it once.
+        rhs = probe_rhs_type(ast_node["value"], [&] {
+          return get_rhs_with_dict_resolution(ast_node, current_element_type);
+        });
       }
+
       is_right = false;
     }
 
@@ -10227,34 +10226,34 @@ typet python_converter::resolve_variable_type(
   std::string function = loc.get_function().as_string();
   nlohmann::json decl_node = find_var_decl(var_name, function, *ast_json);
 
-  if (!decl_node.empty())
+  if (
+    (!decl_node.empty()) &&
+    (decl_node.contains("annotation") && !decl_node["annotation"].is_null()))
+
   {
-    if (decl_node.contains("annotation") && !decl_node["annotation"].is_null())
+    const auto &annotation = decl_node["annotation"];
+
+    try
     {
-      const auto &annotation = decl_node["annotation"];
-
-      try
-      {
-        // Handle rich annotations such as Union, Optional, module attributes,
-        // etc. via the unified helper.
-        return get_type_from_annotation(annotation, decl_node);
-      }
-      catch (const std::exception &e)
-      {
-        log_warning(
-          "Failed to resolve complex annotation for '{}': {}. Falling back to "
-          "simple identifier lookup.",
-          var_name,
-          e.what());
-      }
-
-      if (annotation.contains("id"))
-      {
-        std::string type_annotation = annotation["id"].get<std::string>();
-        return type_handler_.get_typet(type_annotation);
-      }
+      // Handle rich annotations such as Union, Optional, module attributes,
+      // etc. via the unified helper.
+      return get_type_from_annotation(annotation, decl_node);
     }
-  }
+    catch (const std::exception &e)
+    {
+      log_warning(
+        "Failed to resolve complex annotation for '{}': {}. Falling back to "
+        "simple identifier lookup.",
+        var_name,
+        e.what());
+    }
+
+    if (annotation.contains("id"))
+    {
+      std::string type_annotation = annotation["id"].get<std::string>();
+      return type_handler_.get_typet(type_annotation);
+    }
+    }
 
   std::string filename = loc.get_file().as_string();
   std::string symbol_id = "py:" + filename + "@F@" + function + "@" + var_name;

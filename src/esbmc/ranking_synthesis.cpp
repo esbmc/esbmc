@@ -883,14 +883,15 @@ bool collect_straight_line(
     // its own, no memory writes) — inline the callee body's assigns
     // here, after prepending formal := actual binding assigns. See
     // `try_inline_pure_helper`.
-    if (it->is_function_call() && goto_functions != nullptr)
+    if (
+      (it->is_function_call() && goto_functions != nullptr) &&
+      (try_inline_pure_helper(*it, *goto_functions, exempt_derefs, out)))
+
     {
-      if (try_inline_pure_helper(*it, *goto_functions, exempt_derefs, out))
-      {
-        ++it;
-        continue;
-      }
+      ++it;
+      continue;
     }
+
     return false;
   }
   return true;

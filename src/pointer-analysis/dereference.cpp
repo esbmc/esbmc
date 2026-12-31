@@ -1095,13 +1095,13 @@ bool dereferencet::dereference_type_compare(
     return true;
 
   // Check for C++ subclasses; we can cast derived up to base safely.
-  if (is_struct_type(object) && is_struct_type(dereference_type))
+  if (
+    (is_struct_type(object) && is_struct_type(dereference_type)) &&
+    (is_subclass_of(object->type, dereference_type, ns)))
+
   {
-    if (is_subclass_of(object->type, dereference_type, ns))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true;
-    }
+    object = typecast2tc(dereference_type, object);
+    return true;
   }
 
   if (is_code_type(object) && is_code_type(dereference_type))
@@ -1115,13 +1115,13 @@ bool dereferencet::dereference_type_compare(
   base_type(ot_base, ns);
   base_type(dt_base, ns);
 
-  if (is_struct_type(ot_base) && is_struct_type(dt_base))
+  if (
+    (is_struct_type(ot_base) && is_struct_type(dt_base)) &&
+    (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base))))
+
   {
-    if (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base)))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true; // ok, dt is a prefix of ot
-    }
+    object = typecast2tc(dereference_type, object);
+    return true; // ok, dt is a prefix of ot
   }
 
   // really different
@@ -4307,11 +4307,11 @@ void dereferencet::check_alignment(
   if (minwidth % 8 != 0)
     return;
 
-  if (is_constant_int2t(offset_bits))
-  {
-    if (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0)
-      return;
-  }
+  if (
+    (is_constant_int2t(offset_bits)) &&
+    (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0))
+
+    return;
 
   // Perform conversion to bytes here
   minwidth = access_alignment(minwidth / 8);

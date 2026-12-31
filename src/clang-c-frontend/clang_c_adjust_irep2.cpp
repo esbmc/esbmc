@@ -1150,15 +1150,15 @@ void clang_c_adjust_irep2::adjust_compound_assignment(expr2tc &expr)
   // with "cannot remove side effect (assign_shr)" otherwise. clang_c_adjust
   // keeps the same rewrite for the same reason; the C converter picks the kind
   // itself.
-  if (a.op == "assign_shr" && is_number_type(a.rhs->type))
+  if (
+    (a.op == "assign_shr" && is_number_type(a.rhs->type)) &&
+    (is_unsignedbv_type(a.lhs->type) || is_signedbv_type(a.lhs->type)))
+
   {
-    if (is_unsignedbv_type(a.lhs->type) || is_signedbv_type(a.lhs->type))
-    {
-      const irep_idt kind =
-        is_unsignedbv_type(a.lhs->type) ? "assign_lshr" : "assign_ashr";
-      expr = sideeffect_assign2tc(expr->type, kind, a.lhs, a.rhs, a.location);
-      return;
-    }
+    const irep_idt kind =
+      is_unsignedbv_type(a.lhs->type) ? "assign_lshr" : "assign_ashr";
+    expr = sideeffect_assign2tc(expr->type, kind, a.lhs, a.rhs, a.location);
+    return;
   }
 
   if (a.op == "assign" || is_nil_expr(a.lhs) || is_nil_expr(a.rhs))

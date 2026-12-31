@@ -706,21 +706,22 @@ bool solidity_convertert::get_statement(
     // condition is true.
     exprt cond = true_exprt();
     code_blockt check;
-    if (!stmt.value("condition", nlohmann::json()).empty())
-      if (get_loop_condition(stmt["condition"], cond, check))
-        return true;
+    if (
+      (!stmt.value("condition", nlohmann::json()).empty()) &&
+      (get_loop_condition(stmt["condition"], cond, check)))
+      return true;
 
     // 3. annotate increment
     codet inc = code_skipt();
-    if (stmt.contains("loopExpression"))
-      if (get_nested_statement(stmt["loopExpression"], inc))
-        return true;
+    if (
+      (stmt.contains("loopExpression")) &&
+      (get_nested_statement(stmt["loopExpression"], inc)))
+      return true;
 
     // 4. annotate body
     codet body = code_skipt();
-    if (stmt.contains("body"))
-      if (get_nested_statement(stmt["body"], body))
-        return true;
+    if ((stmt.contains("body")) && (get_nested_statement(stmt["body"], body)))
+      return true;
 
     if (!check.operands().empty())
     {

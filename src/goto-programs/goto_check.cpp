@@ -1665,32 +1665,32 @@ void goto_checkt::goto_check(goto_programt &goto_program)
           loc.get("#sol_unchecked") != "1")
         {
           const std::string &file = loc.get_file().as_string();
-          if (file.size() >= 4 && file.substr(file.size() - 4) == ".sol")
+          if (
+            (file.size() >= 4 && file.substr(file.size() - 4) == ".sol") &&
+            (is_typecast2t(assign.target)))
+
+          // Check if the target is a typecast wrapping a narrower variable
           {
-            // Check if the target is a typecast wrapping a narrower variable
-            if (is_typecast2t(assign.target))
+            const typecast2t &tc = to_typecast2t(assign.target);
+            const type2tc &inner_type = ns.follow(tc.from->type);
+            const type2tc &outer_type = ns.follow(assign.target->type);
+            if (
+              (is_unsignedbv_type(inner_type) ||
+               is_signedbv_type(inner_type)) &&
+              inner_type->get_width() < outer_type->get_width())
             {
-              const typecast2t &tc = to_typecast2t(assign.target);
-              const type2tc &inner_type = ns.follow(tc.from->type);
-              const type2tc &outer_type = ns.follow(assign.target->type);
-              if (
-                (is_unsignedbv_type(inner_type) ||
-                 is_signedbv_type(inner_type)) &&
-                inner_type->get_width() < outer_type->get_width())
-              {
-                expr2tc cast_overflow =
-                  narrowing_overflow(assign.source, inner_type);
-                make_not(cast_overflow);
-                guard2tc guard;
-                add_guarded_claim(
-                  cast_overflow,
-                  "Narrowing assignment overflow",
-                  "overflow",
-                  loc,
-                  guard);
-              }
+              expr2tc cast_overflow =
+                narrowing_overflow(assign.source, inner_type);
+              make_not(cast_overflow);
+              guard2tc guard;
+              add_guarded_claim(
+                cast_overflow,
+                "Narrowing assignment overflow",
+                "overflow",
+                loc,
+                guard);
             }
-          }
+            }
         }
       }
     }

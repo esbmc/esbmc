@@ -547,12 +547,13 @@ static expr2tc reconstruct_conditional_value(
   for (goto_programt::const_targett it = use; it != body.instructions.begin();)
   {
     --it;
-    if (it->is_decl() && is_code_decl2t(it->code))
-      if (to_code_decl2t(it->code).value == var_name)
-      {
-        start = it;
-        break;
-      }
+    if (
+      (it->is_decl() && is_code_decl2t(it->code)) &&
+      (to_code_decl2t(it->code).value == var_name))
+    {
+      start = it;
+      break;
+    }
   }
 
   // Index the region so branch targets can be ordered against it.
@@ -2251,26 +2252,25 @@ expr2tc code_contractst::replace_return_value_in_expr(
           std::string sym_name = id2string(sym.get_symbol_name());
 
           if (
-            sym_name.contains("__ESBMC_return_value") ||
-            sym_name == "return_value")
+            (sym_name.contains("__ESBMC_return_value") ||
+             sym_name == "return_value") &&
+            (is_pointer_type(ret_val->type)))
+
+          // ret_val holds the actual return value; for pointer-return
+          // functions it has type T*. Generate: (*ret_val).member
           {
-            // ret_val holds the actual return value; for pointer-return
-            // functions it has type T*. Generate: (*ret_val).member
-            if (is_pointer_type(ret_val->type))
+            const pointer_type2t &ptr_type = to_pointer_type(ret_val->type);
+            // The subtype may be a symbol_type2t — resolve it so that
+            // member2tc's assertion (source must be struct/union) passes.
+            type2tc pointee = ptr_type.subtype;
+            if (is_symbol_type(pointee))
+              pointee = ns.follow(pointee);
+            if (is_struct_type(pointee) || is_union_type(pointee))
             {
-              const pointer_type2t &ptr_type = to_pointer_type(ret_val->type);
-              // The subtype may be a symbol_type2t — resolve it so that
-              // member2tc's assertion (source must be struct/union) passes.
-              type2tc pointee = ptr_type.subtype;
-              if (is_symbol_type(pointee))
-                pointee = ns.follow(pointee);
-              if (is_struct_type(pointee) || is_union_type(pointee))
-              {
-                return member2tc(
-                  member.type, dereference2tc(pointee, ret_val), member.member);
-              }
+              return member2tc(
+                member.type, dereference2tc(pointee, ret_val), member.member);
             }
-          }
+            }
         }
       }
     }

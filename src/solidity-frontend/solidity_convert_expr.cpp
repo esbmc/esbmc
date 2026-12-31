@@ -804,11 +804,9 @@ bool solidity_convertert::get_decl_ref_expr(
           if (get_func_decl_this_ref(*current_functionDecl, new_expr))
             return true;
         }
-        else if (!expr.empty())
-        {
-          if (get_ctor_decl_this_ref(expr, new_expr))
-            return true;
-        }
+        else if ((!expr.empty()) && (get_ctor_decl_this_ref(expr, new_expr)))
+
+          return true;
       }
       else
       {
@@ -1358,14 +1356,13 @@ bool solidity_convertert::get_call_expr(
         const nlohmann::json &owner =
           find_node_by_id(src_ast_json, fdecl["scope"].get<int>());
         if (
-          !owner.empty() && !owner.is_null() &&
-          owner.value("nodeType", "") == "ContractDefinition" &&
-          owner.value("name", "") == delegate_shadow_target_cname)
-        {
-          if (!try_inline_delegate_shadow_helper_call(expr, fdecl, new_expr))
-            return false;
-          // Fall through on failure — normal call path will take over.
-        }
+          (!owner.empty() && !owner.is_null() &&
+           owner.value("nodeType", "") == "ContractDefinition" &&
+           owner.value("name", "") == delegate_shadow_target_cname) &&
+          (!try_inline_delegate_shadow_helper_call(expr, fdecl, new_expr)))
+
+          return false;
+        // Fall through on failure — normal call path will take over.
       }
     }
   }
@@ -2954,11 +2951,11 @@ bool solidity_convertert::get_binary_operator_expr(
     return true;
 
   typet common_type;
-  if (expr.contains("commonType"))
-  {
-    if (get_type_description(expr["commonType"], common_type))
-      return true;
-  }
+  if (
+    (expr.contains("commonType")) &&
+    (get_type_description(expr["commonType"], common_type)))
+
+    return true;
 
   typet lt = lhs.type();
   typet rt = rhs.type();

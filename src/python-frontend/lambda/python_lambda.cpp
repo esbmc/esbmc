@@ -94,14 +94,12 @@ static bool is_param_used_as_string(
              node.contains("id") && node["id"] == param_name;
     };
 
-    if (body_node.contains("left") && body_node.contains("right"))
-    {
-      if (
-        (is_param(body_node["left"]) &&
-         is_string_literal(body_node["right"])) ||
-        (is_string_literal(body_node["left"]) && is_param(body_node["right"])))
-        return true;
-    }
+    if (
+      (body_node.contains("left") && body_node.contains("right")) &&
+      ((is_param(body_node["left"]) && is_string_literal(body_node["right"])) ||
+       (is_string_literal(body_node["left"]) && is_param(body_node["right"]))))
+
+      return true;
   }
 
   // Check IfExp branches recursively
@@ -178,18 +176,17 @@ typet python_lambda::infer_lambda_return_type(
 
     // String concatenation (BinOp with Add and string constant)
     if (
-      body_type == "BinOp" && body_node.contains("op") &&
-      body_node["op"].contains("_type") && body_node["op"]["_type"] == "Add")
+      (body_type == "BinOp" && body_node.contains("op") &&
+       body_node["op"].contains("_type") &&
+       body_node["op"]["_type"] == "Add") &&
+      (body_node.contains("right") && body_node["right"].contains("_type") &&
+       body_node["right"]["_type"] == "Constant" &&
+       body_node["right"].contains("value") &&
+       body_node["right"]["value"].is_string()))
+
+    // Check if the right operand is a string constant
     {
-      // Check if the right operand is a string constant
-      if (
-        body_node.contains("right") && body_node["right"].contains("_type") &&
-        body_node["right"]["_type"] == "Constant" &&
-        body_node["right"].contains("value") &&
-        body_node["right"]["value"].is_string())
-      {
-        return gen_pointer_type(signed_char_type());
-      }
+      return gen_pointer_type(signed_char_type());
     }
 
     // Handle IfExp (ternary expressions)

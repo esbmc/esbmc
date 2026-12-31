@@ -1984,9 +1984,11 @@ static bool is_subclass(
 
   const std::string abc = target.substr(abc_prefix.size());
   for (const std::string &c : ancestors)
-    if (const auto *supers = abc_supers(c))
-      if (std::find(supers->begin(), supers->end(), abc) != supers->end())
-        return true;
+    if (
+      const auto *supers = abc_supers(c);
+      supers &&
+      (std::find(supers->begin(), supers->end(), abc) != supers->end()))
+      return true;
 
   const auto *methods = abc_hook_methods(target);
   return methods &&

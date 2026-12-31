@@ -406,11 +406,11 @@ static void add_padding(union_typet &type, const namespacet &ns)
 
   // Record the union's effective alignment for base-address constraints, as
   // for structs above (see the comment there).
-  if (!type.get_bool("packed") && type.find("alignment").is_nil())
-  {
-    if (union_alignment > 1)
-      type.set("alignment", constant_exprt(union_alignment, size_type()));
-  }
+  if (
+    (!type.get_bool("packed") && type.find("alignment").is_nil()) &&
+    (union_alignment > 1))
+
+    type.set("alignment", constant_exprt(union_alignment, size_type()));
 }
 
 void add_padding(typet &type, const namespacet &ns)

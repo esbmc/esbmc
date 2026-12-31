@@ -394,9 +394,10 @@ importDecl(clang::ASTImporter &Importer, clang::Decl *FromDecl)
   auto *ToLS = llvm::dyn_cast_or_null<clang::LinkageSpecDecl>(Imported);
   if (FromLS && ToLS)
     for (clang::Decl *Child : FromLS->decls())
-      if (clang::Decl *ImportedChild = importDecl(Importer, Child))
-        if (ImportedChild->getLexicalDeclContext() != ToLS)
-          ToLS->addDecl(ImportedChild);
+      if (
+        clang::Decl *ImportedChild = importDecl(Importer, Child);
+        ImportedChild && (ImportedChild->getLexicalDeclContext() != ToLS))
+        ToLS->addDecl(ImportedChild);
 
   return Imported;
 }
