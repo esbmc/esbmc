@@ -3311,17 +3311,20 @@ fn zero_sized<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     tcx.layout_of(env.as_query_input(t))
         .is_ok_and(|layout| layout.is_zst() && !layout.is_uninhabited())
 }
-// The size and alignment a box passes to `dealloc` when dropped. None for a
-// pointee that is zero-sized (never allocated) or whose size in the
-// frontend is not rustc's: that drop is not checked.
-fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+// The size and alignment with which a box of `t` is allocated and freed: those
+// of std's type, also if a model replaces it. None for a zero-sized `t`, which
+// is never allocated.
+fn heap_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
-    let inner = freed_globally(tcx, t)?;
-    let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
-    (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (!layout.is_zst()).then(|| {
         [layout.size.bytes(), layout.align.abi.bytes()]
             .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
     })
+}
+// The size and alignment a box passes to `dealloc` when dropped.
+fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+    heap_layout(tcx, freed_globally(tcx, t)?)
 }
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
 // that the pointer is the start of a heap object of `T`'s size and alignment.
@@ -10957,6 +10960,7 @@ fn lower<'tcx>(
                         projection.extend(BOX_POINTER);
                         t.op = Op::BoxNew;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = ctx.slot(dst, projection);
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
@@ -10972,6 +10976,7 @@ fn lower<'tcx>(
                         t.op = Op::BoxNew;
                         t.expected = 1;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = ctx.slot(dst, projection);
                         t.target = target.as_usize();
                     }
@@ -10996,6 +11001,7 @@ fn lower<'tcx>(
                         });
                         t.op = Op::BoxNew;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = field(&BOX_POINTER);
                         t.target = target.as_usize();
                     }
@@ -11140,16 +11146,20 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "memory allocation failed".into();
                     }
-                    // `Box::drop` of an unsized pointee, or a node of a `BTreeMap`. The
-                    // layout is not checked: it has rustc's size, which the
-                    // frontend's type may not have.
-                    ("core", _, [_, pointer, _], Some(target))
+                    // `Box::drop` of an unsized pointee, or a node of a `BTreeMap`.
+                    ("core", _, [_, pointer, layout], Some(target))
                         if tcx.item_name(id).as_str() == "deallocate"
                             && (box_drop_method(tcx, body.source.def_id())
                                 || btree_item(tcx, body.source.def_id())) =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
+                        let (layout, projection) = ctx.operand_place(&layout.node)?;
+                        // The size and the alignment.
+                        call_args.extend([0, 1].map(|field| {
+                            let field = [Projection::Field(field)];
+                            ctx.slot(layout, [&projection[..], &field].concat())
+                        }));
                         t.target = target.as_usize();
                     }
                     // The global allocator's symbols, which `alloc::alloc`
