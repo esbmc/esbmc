@@ -9,11 +9,10 @@ namespace
 exprt build_key_found(const symbolt &index_var)
 {
   const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-  const constant_exprt size_max(size_max_val, size_type());
-  expr2tc max2;
-  migrate_expr(size_max, max2);
-  return migrate_expr_back(
-    not2tc(equality2tc(symbol_expr2tc(index_var), max2)));
+  return migrate_expr_back(not2tc(equality2tc(
+    symbol_expr2tc(index_var),
+    constant_int2tc(
+      size_type2(), size_max_val, integer2string(size_max_val)))));
 }
 
 /// The Python name of @p t when it is None, a str or a number, else "".
