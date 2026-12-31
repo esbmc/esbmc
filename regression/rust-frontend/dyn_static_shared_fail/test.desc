@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 23 
+^  assertion failed: COUNT\.load\(SeqCst\) == x$
+^VERIFICATION FAILED$

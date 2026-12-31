@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 29 
+^  assertion failed: LEVEL\.get\(\) == 7$
+^VERIFICATION FAILED$
