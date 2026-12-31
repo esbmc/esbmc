@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion t\.element_1 == 3$
+^VERIFICATION FAILED$
