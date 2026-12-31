@@ -1,4 +1,5 @@
 THOROUGH
 main.c
 --k-induction --boolector
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$

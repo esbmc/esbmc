@@ -1,0 +1,4 @@
+CORE
+main.c
+--inductive-step --parallel-solving --unwind 3
+^The inductive step is unable to prove the property$
