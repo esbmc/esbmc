@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: text\.is_ok\(\)$
+^VERIFICATION FAILED$

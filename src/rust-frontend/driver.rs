@@ -2200,13 +2200,19 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
         || once_model(tcx, def).is_some()
+        || errno_kind(tcx, def)
         || tcx.is_diagnostic_item(rustc_span::sym::box_new, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
                 "esbmc" => runtime_model(tcx, def),
-                "std" => float_method() || sync_item(tcx, def) || thread_local_item(tcx, def),
+                "std" => {
+                    float_method()
+                        || sync_item(tcx, def)
+                        || thread_local_item(tcx, def)
+                        || io_item(tcx, def)
+                }
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
                     tcx.trait_item_of(def)
@@ -2280,6 +2286,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::rotation::",
         "::equality::",
         "::boxed_str::",
+        "::strings::",
         "::locks::",
         "::once::",
     ]
@@ -2288,8 +2295,8 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
 }
 // The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
 // MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, `clone` or `default` of a `Box<str>`, or the layout of
-// the allocation of an `Rc` or `Arc`.
+// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`, or
+// the layout of the allocation of an `Rc` or `Arc`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
     match path.as_str() {
@@ -2311,6 +2318,9 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         }
         "<std::boxed::Box<str> as std::default::Default>::default" => {
             return runtime_item(tcx, &["boxed_str", "default"]);
+        }
+        "std::string::String::try_reserve" => {
+            return runtime_item(tcx, &["strings", "try_reserve"]);
         }
         _ => {}
     }
@@ -2730,6 +2740,7 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if let Some(model) = once_model(tcx, id) => {
             once_body(tcx, id, model)
         }
+        ty::InstanceKind::Item(id) if errno_kind(tcx, id) => errno_kind_body(tcx, id),
         ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
             tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
         }
@@ -4059,6 +4070,52 @@ fn pthread_mutex_of<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 fn thread_local_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
     path.starts_with("::thread::local::") || path.starts_with("::sys::thread_local::native::")
+}
+// An item of std's `io` that needs no operating system: `io::Error`, the impls of `Read`,
+// `BufRead` and `Write` for types in memory, and the methods that these traits provide.
+fn io_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    let of_std = tcx.crate_name(def.krate).as_str() == "std";
+    let items = [
+        "::io::error::",
+        "::io::impls::",
+        "::io::Read::",
+        "::io::BufRead::",
+        "::io::Write::",
+        "::io::default_read_exact",
+        "::io::read_until",
+        "::sys::io::error::unix::is_interrupted",
+    ];
+    of_std && items.iter().any(|item| path.starts_with(item))
+}
+// The function behind `io::Error::kind` that maps an `errno`, without exported MIR.
+fn errno_kind(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "std"
+        && tcx.def_path(def).to_string_no_crate_verbose()
+            == "::sys::io::error::unix::decode_error_kind"
+}
+// A `match` with an arm for each `errno` to which the driver's own std, that of the pinned
+// toolchain on the same host, gives a kind.
+fn errno_kind_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let kind = |errno| std::io::Error::from_raw_os_error(errno).kind();
+    let other = kind(0);
+    let errnos: Vec<i32> = (1..4096).filter(|&errno| kind(errno) != other).collect();
+    let mut body = BodyBuilder::new(tcx, def);
+    let block = |index: usize| BasicBlock::from_usize(index + 1);
+    let arms = errnos.iter().enumerate();
+    let arms = arms.map(|(index, &errno)| (errno as u128, block(index)));
+    let errno = rustc_middle::mir::Local::from_usize(1).into();
+    body.terminate(TerminatorKind::SwitchInt {
+        discr: Operand::Copy(errno),
+        targets: SwitchTargets::new(arms, block(errnos.len())),
+    });
+    let target = block(errnos.len() + 1);
+    for errno in errnos.into_iter().chain([0]) {
+        let value = body.aggregate(body.sig.output(), &format!("{:?}", kind(errno)), &[]);
+        body.assign_to(RETURN_PLACE.into(), value);
+        body.terminate(TerminatorKind::Goto { target });
+    }
+    body.finish()
 }
 // Whether `t` is the storage of a thread-local whose drop glue std registers to
 // run at thread exit: `EagerStorage<T>` or `LazyStorage<T, ()>`. One without
@@ -6375,6 +6432,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if is_type_id(self.tcx, t) {
             return self.type_id_constant(value, t);
         }
+        // The `NonNull<()>` in an `io::Error` of std points to a `SimpleMessage`
+        // (`io::Error::READ_EXACT_EOF`), or its address encodes an `ErrorKind`.
+        if t.ty_adt_def()
+            .is_some_and(|def| is_std_item(self.tcx, def.did(), "std::io::Error"))
+        {
+            if let Some(address) = self.materialize(value, self.tcx.types.usize) {
+                return self.wrap_pointer(Op::IntToPtr, address, t);
+            }
+            let constructor = inherent_method(self.tcx, t, "from_static_message");
+            let sig = self.tcx.fn_sig(constructor).instantiate_identity();
+            let sig = sig.skip_normalization().skip_binder();
+            let message = self.tcx.erase_and_anonymize_regions(sig.inputs()[0]);
+            let message = self.borrow_constant(value, message.peel_refs(), message)?;
+            return self.wrap_pointer(Op::Cast, message, t);
+        }
         // A closure constant has no data: each upvar is itself a closure
         // constant (`map_fold`'s closure holds two).
         if t.is_closure() {
@@ -6424,6 +6496,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.push_unwritten(temp.value as usize, vec![value, Projection::Field(0)]);
         }
         Some(temp)
+    }
+    // The struct `t` whose only data is the pointer that `op` makes of `value`.
+    fn wrap_pointer(&self, op: Op, value: FfiOperand, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Adt(def, args) = t.kind() else {
+            return self.build(t, 0, op, value);
+        };
+        let fields = def.non_enum_variant().fields.iter();
+        let wrap = |field: &ty::FieldDef| match field.ty(self.tcx, args) {
+            marker if marker.is_phantom_data() => self.materialize(ConstValue::ZeroSized, marker),
+            field => self.wrap_pointer(op, value, field),
+        };
+        let operands = fields.map(wrap).collect::<Option<Vec<_>>>()?;
+        self.build_aggregate(t, operands.into())
     }
     // A `TypeId` constant: each pointer it holds has the offset that is half
     // of the type's hash, the integer codegen emits.
@@ -6859,10 +6944,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let def = self.body.source.def_id();
         !def.is_local() && self.tcx.def_path_str(def) == "std::cell::Cell::<T>::swap"
     }
-    // Whether core's sorts called this `wrapping_*` method. They step at most one
-    // element out of the slice, and symex folds their pointers only if it sees
-    // whole addresses.
-    fn offset_in_sort(&self) -> bool {
+    // Whether core's sorts or `io::Error` called this `wrapping_*` method. The former step
+    // at most one element out of the slice, the latter takes a tag off an address that has
+    // it, and symex folds their pointers only if it sees whole addresses.
+    fn offset_near_object(&self) -> bool {
         let ids = self.ids.borrow();
         let mut caller = self.index;
         while ids[caller].2.is_some()
@@ -6873,7 +6958,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         {
             caller = ids[caller].1;
         }
-        core_sort_item(self.tcx, ids[caller].0.def_id())
+        let caller = ids[caller].0.def_id();
+        core_sort_item(self.tcx, caller) || io_item(self.tcx, caller)
     }
     // A static is one object, whose address every borrow shares: a global
     // assigned its immutable initializer before each borrow.
@@ -8140,6 +8226,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.dst = self.slot(id, projection);
                 s.op = Op::Dangling;
                 s.lhs = self.operand(o)?;
+            }
+            // `NonNull::without_provenance` inlined in `io::Error`, which encodes an
+            // `ErrorKind` or an `errno` in the address and never reads through it.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if io_item(self.tcx, self.body.source.def_id()) && to.is_adt() =>
+            {
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                let Some(depth) = wrapped(self.tcx, from, self.tcx.types.usize, false) else {
+                    return self.fail(span, "expression");
+                };
+                let (id, mut address) = self.operand_place(o)?;
+                address.extend(std::iter::repeat_n(Projection::Field(0), depth));
+                s.lhs = self.slot(id, address);
+                let (id, mut pointer) = self.place(dst)?;
+                pointer.push(Projection::Field(0));
+                s.dst = self.slot(id, pointer);
+                s.op = Op::IntToPtr;
             }
             // `NonNull::from_ref` after erasing the pointee: a thin raw
             // pointer becomes the `NonNull`'s own pointer field, cast to
@@ -11247,7 +11350,7 @@ fn lower<'tcx>(
                         };
                         // The ieee_floatt::rounding_modet of a rounding intrinsic.
                         let variant = match name.as_str() {
-                            "arith_offset" if ctx.offset_in_sort() => 2,
+                            "arith_offset" if ctx.offset_near_object() => 2,
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
                             // FloatEnclosure: numbered as in rust_ffi.h.
