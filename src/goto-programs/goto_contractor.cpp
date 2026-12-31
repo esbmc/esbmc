@@ -480,9 +480,7 @@ const expr2tc &vart::getSymbol() const
   return symbol;
 }
 
-vart::vart()
-{
-}
+vart::vart() = default;
 
 void vart::dump() const
 {

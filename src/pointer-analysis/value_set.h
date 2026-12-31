@@ -167,9 +167,7 @@ public:
         value_sett::obj_numbering_deref(it.first);
     }
 
-    object_map_dt()
-    {
-    }
+    object_map_dt() = default;
 
     object_map_dt &operator=(const object_map_dt &other) = default;
 
