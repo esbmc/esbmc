@@ -1,2 +1,3 @@
 regression/k-induction/kind_heap_list_deep_node
 regression/k-induction/kind_heap_list_deep_node_fail
+regression/k-induction/kind_heap_list_member_cursor_fail
