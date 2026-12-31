@@ -364,7 +364,7 @@ const expr2tc &object_descriptor2t::get_root_object() const
       tmp = &to_index2t(*tmp).source_value;
     else
       return *tmp;
-  } while (1);
+  } while (true);
 }
 
 printf_kindt printf_kind_from_name(const irep_idt &name)

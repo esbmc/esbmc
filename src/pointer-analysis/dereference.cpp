@@ -3753,7 +3753,7 @@ std::vector<expr2tc> dereferencet::extract_bytes(
   std::vector<std::pair<type2tc, expr2tc>> subtypes_sizes;
   type2tc base = object->type;
   const type2tc &bytetype = get_uint8_type();
-  while (1)
+  while (true)
   {
     if (is_array_type(base))
       base = to_array_type(base).subtype;
