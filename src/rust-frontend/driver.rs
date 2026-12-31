@@ -8214,13 +8214,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(o)?;
             }
             // `Box::assume_init`: the box keeps its pointer, retyped from
-            // `MaybeUninit<T>` to `T`.
+            // `MaybeUninit<T>` to `T`. So does the box that `downcast` of a
+            // `dyn Error + Send` gives back, retyped from `dyn Error`.
             Rvalue::Cast(CastKind::Transmute, o, to)
                 if matches!(
                     (boxed(self.tcx, o.ty(&self.body.local_decls, self.tcx)), boxed(self.tcx, *to)),
                     (Some(from), Some(to))
                         if maybe_uninit(self.tcx, from)
                             && matches!(from.kind(), ty::Adt(_, args) if args.type_at(0) == to)
+                            || from.is_trait() && to.is_trait() && same_vtable(self.tcx, from, to)
                 ) =>
             {
                 let (id, mut projection) = self.place(dst)?;
