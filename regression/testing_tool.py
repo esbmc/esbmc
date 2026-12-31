@@ -317,6 +317,9 @@ STATIC_CAPABILITIES = {
     # The cvc5 backend is built in, for tests that select it with --cvc5. It is
     # off on aarch64 Linux and macOS (scripts/build.sh).
     "cvc5",
+    # The Boolector backend is built in, for tests that select it with
+    # --boolector.
+    "boolector",
 }
 
 # Capabilities of the frontend itself, which the build system cannot answer:

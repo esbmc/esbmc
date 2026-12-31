@@ -176,6 +176,11 @@ if(ENABLE_CVC5)
     list(APPEND ESBMC_TEST_CAPABILITIES cvc5)
 endif()
 
+# A test that selects the backend with --boolector.
+if(ENABLE_BOOLECTOR)
+    list(APPEND ESBMC_TEST_CAPABILITIES boolector)
+endif()
+
 string(REPLACE ";" "," ESBMC_TEST_CAPABILITIES_ARG "${ESBMC_TEST_CAPABILITIES}")
 message(STATUS "Regression capabilities: ${ESBMC_TEST_CAPABILITIES_ARG}")
 
