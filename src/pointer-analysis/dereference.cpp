@@ -358,8 +358,6 @@ void dereferencet::dereference_guard_expr(
     dereference_expr(ifref.false_value, guard, mode);
     guard = std::move(old_guards);
   }
-
-  return;
 }
 
 /* \p ptr_obj's address as \p base plus its byte offset: essentially pointer

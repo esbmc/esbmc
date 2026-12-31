@@ -51,7 +51,6 @@ public:
     const T &ref = vec[num];
     numbers.erase(ref);
     vec.erase(num);
-    return;
   }
 
 protected:

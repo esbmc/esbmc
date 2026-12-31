@@ -26,7 +26,6 @@ void goto_symext::bump_call(
   mutable_funccall.function = symbol2tc(get_empty_type(), symname);
   // Execute call
   symex_function_call(newcall);
-  return;
 }
 
 // Copied from

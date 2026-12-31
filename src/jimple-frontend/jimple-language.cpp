@@ -162,6 +162,4 @@ void jimple_languaget::setup_main(contextt &context)
     log_error("main already defined by another language module");
     return;
   }
-
-  return;
 }
