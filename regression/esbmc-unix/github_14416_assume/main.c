@@ -1,10 +1,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdlib.h>
-struct S
-{
-  int x, y;
-} *s;
+struct S { int x, y; } *s;
 void *work(void *arg)
 {
   __ESBMC_assume(s->y == 1);
@@ -15,8 +12,7 @@ void *work(void *arg)
 int main(void)
 {
   s = calloc(1, sizeof *s);
-  if (!s)
-    return 0;
+  if (!s) return 0;
   pthread_t t;
   pthread_create(&t, 0, work, 0);
   s->y = 1;
