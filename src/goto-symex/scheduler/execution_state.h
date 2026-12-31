@@ -414,6 +414,19 @@ public:
   void cull_all_paths();
   void restore_last_paths();
 
+  /**
+   *  Drop the path that the active thread's last transition took, and go on
+   *  with the paths the thread parked before it. MPOR justifies pruning only
+   *  that transition: a switch drops the other paths, so a schedule that ends
+   *  here may be the only one that runs them (#14333).
+   *  @return False, with nothing changed, if no such path is parked.
+   */
+  bool continue_on_parked_paths();
+
+  /** Add to the active thread's footprint what continue_on_parked_paths carried
+   *  over. Call it once the transition is complete. */
+  void complete_transition_footprint();
+
   void record_parked_path(
     goto_programt::const_targett target,
     statet::merge_state_listt::iterator parked) override;
@@ -1040,6 +1053,12 @@ protected:
   /** Whether a context switch must occur, e.g. after an atomic_end instruction
    *  or __ESBMC_yield(). */
   bool cswitch_forced;
+  /** Accesses of the paths continue_on_parked_paths dropped from the present
+   *  transition. */
+  transition_footprintt carried_footprint;
+  /** Hash of the conditions continue_on_parked_paths assumed. A state they
+   *  restrict must not match, and so prune, one that they don't. */
+  std::size_t dropped_paths_hash = 0;
 
   /** Whether to print each instruction symex executes. */
   bool symex_trace;

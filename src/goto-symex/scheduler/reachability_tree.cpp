@@ -790,6 +790,7 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
             get_cur_state().check_if_ileaves_blocked()) &&
            get_cur_state().can_execution_continue())
       get_cur_state().symex_step(*this);
+    get_cur_state().complete_transition_footprint();
 
     if (state_hashing)
     {
@@ -818,6 +819,8 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
         if (state_hashing)
           remove_hash_collision_entry();
         mark_search_truncated();
+        if (get_cur_state().continue_on_parked_paths())
+          continue;
         break;
       }
     }

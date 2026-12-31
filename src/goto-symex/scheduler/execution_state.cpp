@@ -6,6 +6,7 @@
 #include <langapi/language_ui.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <algorithm>
 #include <cerrno>
 #include <functional>
 #include <set>
@@ -199,6 +200,8 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   transition_ordinal = ex.transition_ordinal;
   mpor_says_no = ex.mpor_says_no;
   cswitch_forced = ex.cswitch_forced;
+  carried_footprint = ex.carried_footprint;
+  dropped_paths_hash = ex.dropped_paths_hash;
 
   state_level2->owner = this;
 }
@@ -812,6 +815,66 @@ void execution_statet::restore_last_paths()
   }
 
   list.clear();
+}
+
+bool execution_statet::continue_on_parked_paths()
+{
+  if (!can_execution_continue())
+    return false;
+
+  // The path the last step parked belongs to the transition being dropped.
+  const merge_statet *last_parked =
+    last_transition.parked ? &*last_transition.parked->snapshot : nullptr;
+
+  const bool other_path_parked = [&] {
+    for (const auto &frame : cur_state->call_stack)
+      for (const auto &[pc, paths] : frame.merge_state_map)
+        for (const merge_statet &path : paths)
+          if (&path != last_parked && !path.guard.is_false())
+            return true;
+    return false;
+  }();
+  if (!other_path_parked)
+    return false;
+
+  guard2tc dropped = cur_state->guard;
+  if (last_parked)
+  {
+    dropped |= last_parked->guard;
+    auto &map = cur_state->top().merge_state_map;
+    auto parked_it = map.find(last_transition.parked->target);
+    parked_it->second.erase(last_transition.parked->snapshot);
+    if (parked_it->second.empty())
+      map.erase(parked_it);
+    last_transition.parked.reset();
+  }
+
+  // Later claims must not see executions that took the dropped paths: the merge
+  // gives them the values of the paths that remain.
+  expr2tc not_dropped = not2tc(dropped.as_expr());
+  state_level2->rename(not_dropped);
+  do_simplify(not_dropped);
+  target->assumption(
+    guard2tc().as_expr(), not_dropped, cur_state->source, first_loop);
+  esbmct::hash_combine(
+    dropped_paths_hash, update_hash_for_assignment(not_dropped));
+  cur_state->guard.make_false();
+
+  // The parked paths share the start of the transition with the dropped one,
+  // so what it accessed there still counts as theirs.
+  carried_footprint.reads.merge(thread_last_reads[active_thread]);
+  carried_footprint.writes.merge(thread_last_writes[active_thread]);
+  thread_last_reads[active_thread].clear();
+  thread_last_writes[active_thread].clear();
+  cswitch_forced = false;
+  return true;
+}
+
+void execution_statet::complete_transition_footprint()
+{
+  thread_last_reads[active_thread].merge(carried_footprint.reads);
+  thread_last_writes[active_thread].merge(carried_footprint.writes);
+  carried_footprint = {};
 }
 
 bool execution_statet::is_cur_state_guard_false(const expr2tc &guard)
@@ -3604,6 +3667,7 @@ std::size_t execution_statet::generate_hash() const
   // so the violating schedule was never generated (#6831).
   std::size_t h = l2->generate_l2_state_hash();
   esbmct::hash_combine(h, active_thread);
+  esbmct::hash_combine(h, dropped_paths_hash);
   for (const auto &it : threads_state)
   {
     esbmct::hash_combine(h, it.source.pc->location_number);

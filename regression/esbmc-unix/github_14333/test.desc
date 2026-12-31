@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-runs
+^Number of generated interleavings: 8$
+^VERIFICATION SUCCESSFUL$
