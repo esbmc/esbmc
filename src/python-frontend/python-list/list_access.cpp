@@ -5179,8 +5179,10 @@ exprt python_list::check_mixed_element(
   const typet &elem_type,
   bool numeric)
 {
+  // A store replaces the element (build_element_replacement), and finds it by
+  // the __ESBMC_list_at call that a temporary would hide.
   if (
-    !list.is_symbol() ||
+    converter_.is_store_target(list_value_) || !list.is_symbol() ||
     !is_mixed_read(list.identifier().as_string(), elem_type) ||
     isinstance_reads_stored_type(elem_type) ||
     !converter_.can_emit_runtime_guard())
@@ -6428,16 +6430,18 @@ exprt python_list::extract_pyobject_value(
     exprt value_member = member_of("value", pointer_typet(empty_typet()));
     exprt as_int_ptr =
       build_typecast(value_member, pointer_typet(long_long_int_type()));
-    exprt int_val = build_dereference(as_int_ptr, long_long_int_type());
+    const expr2tc int_val =
+      build_dereference2(as_int_ptr, long_long_int_type2());
 
     // item->type_id == float_type_id ? float_buf[float_idx] : (double)int
     // V.3: built in IREP2 (both branches are elem_type, so the if2t types
     // agree), back-migrated at the return.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, fv2;
-    migrate_expr(member_of("type_id", size_type()), tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc fv2;
     migrate_expr(float_val, fv2);
-    const expr2tc iaf2 = build_typecast2(int_val, et2);
+    const expr2tc iaf2 = typecast2tc(et2, int_val);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
@@ -6485,21 +6489,19 @@ exprt python_list::extract_pyobject_value(
   {
     const size_t str_type_id = std::hash<std::string>{}(
       converter_.get_type_handler().type_to_string(pointer_typet(char_type())));
-    exprt type_id_member =
-      build_deref_member(pyobject_expr, "type_id", size_type());
-    // Default: cast void* to void** and dereference (the read that already
-    // works for numeric / pointer-by-value elements).
-    exprt as_default = build_dereference(
-      build_typecast(obj_value, pointer_typet(elem_type)), elem_type);
     // item->type_id == str_type_id ? obj_value : *(T*)obj_value
     // V.3: built in IREP2 (both branches are elem_type/void*, so the if2t
     // types agree), back-migrated at the return. Mirrors the float-dispatch
     // if2t above.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, ov2, def2;
-    migrate_expr(type_id_member, tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc ov2;
     migrate_expr(obj_value, ov2);
-    migrate_expr(as_default, def2);
+    // Default: cast void* to void** and dereference (the read that already
+    // works for numeric / pointer-by-value elements).
+    const expr2tc def2 =
+      dereference2tc(et2, typecast2tc(pointer_type2tc(et2), ov2));
     const expr2tc is_str =
       equality2tc(tid2, from_integer(str_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_str, ov2, def2));

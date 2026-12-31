@@ -86,6 +86,14 @@ expr2tc goto_symext::symex_alloca(
   return symex_mem(false, lhs, code, guard);
 }
 
+void goto_symext::declare_dynamic_object(const irep_idt &id)
+{
+  expr2tc l1_sym = symbol2tc(get_empty_type(), id);
+  cur_state->top().level1.get_ident_name(l1_sym);
+  cur_state->level2.declare(
+    renaming::level2t::name_record(to_symbol2t(l1_sym)));
+}
+
 expr2tc goto_symext::create_dynamic_memory_symbol(
   const type2tc &elem_type,
   const expr2tc &size_expr,
@@ -830,12 +838,7 @@ expr2tc goto_symext::symex_mem(
 
   new_context.add(symbol);
 
-  // Without a record at the branch point phi_function skips this object, so a
-  // write inside a branch would apply on both paths (#6798).
-  expr2tc dyn_l1_sym = symbol2tc(get_empty_type(), symbol.id);
-  cur_state->top().level1.get_ident_name(dyn_l1_sym);
-  cur_state->level2.declare(
-    renaming::level2t::name_record(to_symbol2t(dyn_l1_sym)));
+  declare_dynamic_object(symbol.id);
 
   type2tc new_type = migrate_symbol_type(symbol);
 
