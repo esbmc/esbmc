@@ -1693,6 +1693,22 @@ pub mod rotation {
     }
 }
 
+/// core's `raw_eq` of two arrays, element by element: core compares only arrays whose
+/// elements are equal exactly when their bytes are. It reads all bytes, which must be
+/// initialised, so the loop does not stop at the first difference.
+pub mod equality {
+    #[inline]
+    pub fn arrays<T: PartialEq, const N: usize>(a: &[T; N], b: &[T; N]) -> bool {
+        let mut equal = true;
+        let mut i = 0;
+        while i < N {
+            equal &= a[i] == b[i];
+            i += 1;
+        }
+        equal
+    }
+}
+
 /// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
 pub mod boxed_str {
     #[inline]

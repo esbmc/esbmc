@@ -2175,6 +2175,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::cow::",
         "::counted::",
         "::rotation::",
+        "::equality::",
         "::boxed_str::",
         "::locks::",
         "::once::",
@@ -2424,8 +2425,26 @@ fn slice_rotation(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
         && tcx.def_path(def).to_string_no_crate_verbose() == "::slice::rotate::ptr_rotate"
 }
+// The function of `runtime.rs` to call instead of the `raw_eq` intrinsic, under `==` of
+// arrays, for elements that `scalar_slice_eq` does not handle: arrays, `NonZero`,
+// `Option<NonZero>` and `Ordering`.
+fn array_eq_model<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    if tcx.intrinsic(def)?.name.as_str() != "raw_eq" || scalar_slice_eq(tcx, def, args) {
+        return None;
+    }
+    let &ty::Array(element, len) = args.type_at(0).kind() else {
+        return None;
+    };
+    let model = runtime_item(tcx, &["equality", "arrays"])?;
+    let args = tcx.mk_args(&[element.into(), len.into()]);
+    Some(ty::Instance::new_raw(model, args))
+}
 // The function of `runtime.rs` to call instead of `callee`: core's `ptr_rotate` of elements
-// that are not integers, or the method of std's
+// that are not integers, core's comparison of the bytes of two arrays, or the method of std's
 // `HashMap` or `HashSet` or of one of their iterators or entries to which the call
 // of `id` with `args` resolves. None if there is none, or if the keys or hasher are
 // not modelled. Any other callee is returned.
@@ -2450,6 +2469,9 @@ fn model_instance<'tcx>(
         let bytes = ty::Const::from_bool(tcx, crate_unsafe(tcx));
         let args = tcx.mk_args(&[callee.args[0], bytes.into()]);
         return Some(ty::Instance::new_raw(model, args));
+    }
+    if let Some(model) = array_eq_model(tcx, def, callee.args) {
+        return Some(model);
     }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
@@ -10822,7 +10844,7 @@ fn lower<'tcx>(
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
                     ("core", _, _, Some(target))
-                        if (tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id))
+                        if (tcx.intrinsic(id).is_some() && resolved.is_none())
                             || hint_select_unpredictable(tcx, id) =>
                     {
                         let constant = |ty| FfiOperand {
