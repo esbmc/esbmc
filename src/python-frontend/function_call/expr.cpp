@@ -2788,7 +2788,8 @@ exprt function_call_expr::handle_list_insert() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = converter_.get_expr(args[0]);
-  exprt value_to_insert = get_expr_without_lhs(args[1]);
+  exprt value_to_insert =
+    decay_function_to_pointer(get_expr_without_lhs(args[1]));
 
   if (value_to_insert.is_constant())
   {
@@ -2919,7 +2920,8 @@ exprt function_call_expr::handle_list_appendleft() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = from_integer(0, signedbv_typet(64));
-  exprt value_to_insert = get_expr_without_lhs(args[0]);
+  exprt value_to_insert =
+    decay_function_to_pointer(get_expr_without_lhs(args[0]));
 
   if (value_to_insert.is_constant())
   {
