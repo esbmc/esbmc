@@ -5316,6 +5316,42 @@ functions covered are those of the entry above, 30 of the 46 safe ones (65%; the
 
 Next: `ThinBox`, as in the entry above.
 
+### Challenge 29 (`Box`): `ThinBox` (PR vrs/thin-box)
+
+Status: done in this PR (`vrs/thin-box`, esbmc#14483). Named next by the entries above: 9 of the 46 safe functions that Ch29 lists are those of `ThinBox` and
+`WithHeader`, and rustc rejected a crate that names the first.
+
+The driver allows the feature `thin_box` and runs alloc's own bodies. A `ThinBox<[T]>` or `ThinBox<dyn Trait>` keeps the metadata of its pointer in the
+allocation, before the value. The metadata of a `dyn` is a tag here and not an address, so a `ThinBox` of a `dyn` is rejected in a crate whose `unsafe` code
+has raw pointers, which could read it. `new_unsize` of a zero-sized value aligned to more than 8 is rejected too. That a `&dyn` in memory exposes the same tag is an older false proof, found here and filed as esbmc#14493.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `816cb966a` with this PR and with that master's driver, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). `scripts/vrs/ch29_harnesses.py` gains 62 crates: 52 for `ThinBox`
+and 10 for the `downcast` forms that no crate called. Plain `esbmc main.rs`, 60 s, 3 jobs beside other work:
+
+| 352 crates | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 299 (84.9%) | 352 (100%), at most 10.5 s | 352 (100%), at most 14.5 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected, by rustc | 53 (feature `thin_box`) | 0 | 0 |
+
+The column for master joins this run of the 65 crates for `ThinBox` and `downcast` with the 287 others of the entry above.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for 64 of those 65
+crates. It fails `thin_dyn_zero_sized`, as it has no code for the vtable of a coercion made only in a constant; Miri accepts the fixture of that shape.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: `ThinBox::new`, `try_new`, `new_unsize`, `deref`, `deref_mut` and drop,
+and through them the private `meta`, `with_header`, `WithHeader::new`, `try_new`, `new_unsize_zst` and `header`, keep the value and have no undefined
+behaviour that ESBMC checks. The crates now call 44 of the 46 safe functions (96%; the challenge asks for 75%).
+**Bounded evidence:** the slices in a `ThinBox` have 0, 2 or 3 elements; the bounds of the other crates are in the entries above.
+
+**What is not.** `into_unique` and the `try_from` listed for a `Box<T>` have no crate. Of the 9 unsafe functions, 6 are called; the three `downcast_unchecked` are
+listed for `dyn Error`, which has none at the pinned commit (those of `dyn Any` are behind a feature the driver does not admit). Allocation never fails, so
+`try_new` never returns an error. The unsafe functions have no contract annotations, which the challenge requires. No challenge is solved: a submission
+needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14493, as a false proof outranks a feature. Then the feature `downcast_unchecked`, for the three functions of `dyn Any`.
+
 ### Challenge 21 (`StrSearcher`): harnesses measured, enum tags under `--incremental-bmc` (esbmc#14367)
 
 Status: done in this PR (`vrs/fix-14367-rust-enum-tag-incremental`, esbmc#14406). The fix makes Z3 slower on three existing
