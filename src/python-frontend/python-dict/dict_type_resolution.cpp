@@ -409,6 +409,37 @@ stored_literal_type(const nlohmann::json &rhs, type_handler &handler)
   return empty_typet();
 }
 
+/// The value type of the dicts @p func returns: @p annotated, the one its
+/// return annotation names, else the type of the values of the dict literals
+/// it returns, when every return is one and its values are constants of one
+/// type; else empty.
+static typet returned_value_type(
+  const typet &annotated,
+  const nlohmann::json &func,
+  type_handler &handler)
+{
+  if (!annotated.is_empty())
+    return annotated;
+  std::vector<nlohmann::json> returned;
+  json_utils::collect_return_values(func["body"], returned);
+  typet result = empty_typet();
+  for (const auto &dict : returned)
+  {
+    if (dict.value("_type", "") != "Dict")
+      return empty_typet();
+    for (const auto &value : dict["values"])
+    {
+      const typet type = value.value("_type", "") == "Constant"
+                           ? stored_literal_type(value, handler)
+                           : empty_typet();
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+  }
+  return result;
+}
+
 /// The value type that storing `rhs` in the scope `func` gives a dict: that
 /// of a literal (a list only when @p only_lists), or the scalar type a
 /// variable or a call is annotated with. Empty for any other value.
@@ -1123,7 +1154,10 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
       !func_def["returns"].is_null())
     {
       // Extract the value type from the function's return annotation
-      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
+      typet result = returned_value_type(
+        get_dict_value_type_from_annotation(func_def["returns"]),
+        func_def,
+        type_handler_);
       if (!result.is_nil())
         return result;
     }
