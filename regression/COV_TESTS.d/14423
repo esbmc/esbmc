@@ -2,3 +2,7 @@ regression/esbmc/github_14423
 regression/esbmc/github_14423_fail
 regression/esbmc/github_14423_nested
 regression/esbmc/github_14423_nested_fail
+regression/esbmc/github_14423_union
+regression/esbmc/github_14423_union_fail
+regression/esbmc/github_14423_vector
+regression/esbmc/github_14423_vector_fail

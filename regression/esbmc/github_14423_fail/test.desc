@@ -2,3 +2,4 @@ CORE
 main.c
 
 ^VERIFICATION FAILED$
+^  assertion y == 0$

@@ -1,10 +1,7 @@
 #include <assert.h>
 int nondet_int(void);
 int x, y;
-struct S
-{
-  int *p;
-};
+struct S { int *p; };
 struct S ga[2];
 int main(void)
 {
