@@ -1,0 +1,6 @@
+CORE
+main.py
+--confirm-violations --unwind 3
+^The violation cannot be replayed in Python: "unwinding assertion loop [0-9]+" does not stand for a Python exception$
+^VERIFICATION UNKNOWN$
+CHECK_EXIT 0

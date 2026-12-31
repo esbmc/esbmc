@@ -1,0 +1,6 @@
+CORE
+main.py
+--confirm-violations --incremental-bmc
+^The violation happens in Python with .*: IndexError: list index out of range \(line 4\)$
+^VERIFICATION FAILED$
+CHECK_EXIT 1

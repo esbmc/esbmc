@@ -55,6 +55,7 @@ covers only executions within the bound.
 | `--k-path-coverage[=N]` | Instrument k-path coverage with prefix length `N` (see [Coverage](/docs/coverage#k-path-coverage)). Use with `--generate-pytest-testcase` for higher-coverage test discovery. |
 | `--k-path-witness-depth=D` | Cap post-simplification guard depth for k-path witnesses (default 8). |
 | `--k-path-max-goals=M` | Per-function goal cap for k-path coverage (default 10000). |
+| `--confirm-violations` | Run the program in Python on the inputs of the counterexample, and report `VERIFICATION FAILED` only if the violation happens there too (see [Confirming violations in Python](#confirming-violations-in-python)) |
 | `--generate-pytest-testcase` | Generate pytest test cases from counterexamples (see [Pytest Test Generation](/docs/python/pytest-testgen)) |
 | `--python <path>` | Python interpreter binary to use (searched in `$PATH`; by default the first of `python3` and `python` found there). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
 | `--no-python-typed-lists` | Keep every list in one untyped cell per element. By default (`--python-typed-lists`), a list whose every element is an `int` is stored in an `int64` array ([#10611](https://github.com/esbmc/esbmc/pull/10611)) |
@@ -206,6 +207,71 @@ not mean the property fails.
   as `while nondet_bool():` is also proved at k = 2.
 
 ---
+
+## Confirming violations in Python
+
+ESBMC checks a model of the program, and the model can differ from Python: an
+`int` wraps around at 64 bits, for example. `--confirm-violations` runs the
+program in Python on the inputs of the counterexample before ESBMC reports it:
+
+```python
+# discount.py
+def discount(price: int, percent: int) -> int:
+    return price - price * percent // 100
+
+price: int = nondet_int()
+percent: int = nondet_int()
+__ESBMC_assume(price > 0 and price <= 1000)
+__ESBMC_assume(percent >= 0 and percent <= 150)
+assert discount(price, percent) >= 0
+```
+
+```bash
+esbmc discount.py --confirm-violations
+```
+
+```
+The violation happens in Python with price = 11, percent = 130: AssertionError (line 9)
+
+VERIFICATION FAILED
+```
+
+The verdict is `VERIFICATION FAILED` only if the program ends with the
+exception that the violated property stands for: `AssertionError` for an
+`assert`, `ZeroDivisionError` for a division by zero, or the uncaught exception
+ESBMC names. Otherwise it is `VERIFICATION UNKNOWN`, with the reason, and never
+`VERIFICATION SUCCESSFUL`. For `x = nondet_int()` and `assert x * x >= 0`:
+
+```
+The violation does not happen in Python with x = -4611686018427387905: the program ends normally
+
+VERIFICATION UNKNOWN
+```
+
+{{< callout type="warning" >}}
+This option executes the program, with your permissions. It is not a sandbox:
+use one for code you do not trust.
+{{< /callout >}}
+
+The replay runs in a temporary directory with a small set of environment
+variables, for at most 20 seconds and, where the system can limit it, 2 GB of
+memory. It uses the interpreter that parses the program (see `--python`).
+`nondet_int()`, `nondet_bool()`, `nondet_float()`, `nondet_str()`,
+`nondet_list()`, `nondet_dict()` and the assume intrinsics return the values of
+the counterexample. An input it leaves open is 0, `False` or empty; ESBMC does
+not record every `nondet_bool()`, so up to five of them are tried with both
+values.
+
+- A confirmed violation happens in Python. A replay cannot tell whether the
+  asserted property, a reference implementation in the program or the assumed
+  inputs are right.
+- A real bug is reported as unknown when it cannot be replayed: the program uses
+  another intrinsic, takes its inputs from `random` or from a module of its own,
+  reads a file by a relative path, depends on the order of its threads or runs
+  for too long.
+- The option cannot be combined with `--function`, `--multi-property`,
+  `--k-induction-parallel`, `--termination`, `--incremental-context-bound` or
+  the transition-system strategies.
 
 ## Examples
 

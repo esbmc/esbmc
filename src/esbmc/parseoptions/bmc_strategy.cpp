@@ -805,6 +805,8 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // Where a run ends at a violation: a single BMC run has printed its verdict,
   // while a --multi-property run has yet to print its table and verdict.
   auto end_at_violation = [&]() -> int {
+    if (options.get_bool_option("violation-unconfirmed"))
+      return 0;
     if (!options.get_bool_option("multi-property"))
       return 1;
     report_k_step_property_table(options, goto_functions, namespacet(context));
@@ -1247,9 +1249,9 @@ int esbmc_parseoptionst::falsify_with_bounded_schedules(
     log_progress("Falsifying with context bound {}", cb);
 
     const int res = do_bmc(bmc);
-    if (res == P_SATISFIABLE)
+    if (res == P_SATISFIABLE || bmc.violation_unconfirmed)
     {
-      result = 1;
+      result = bmc.violation_unconfirmed ? 0 : 1;
       break;
     }
     // A solver failure says nothing about deeper bounds, and the strategy is

@@ -255,7 +255,8 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
         "loop-invariant-check",
         "generate-testcase",
         "generate-ctest-testcase",
-        "generate-pytest-testcase"})
+        "generate-pytest-testcase",
+        "confirm-violations"})
     if (cmdline.isset(opt))
       return true;
   return false;

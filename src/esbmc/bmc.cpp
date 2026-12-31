@@ -44,6 +44,9 @@
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <pointer-analysis/dereference.h>
+#ifdef ENABLE_PYTHON_FRONTEND
+#  include <python-frontend/python_language.h>
+#endif
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
 #include <util/base/filesystem.h>
@@ -487,6 +490,31 @@ smt_convt &bmct::record_satisfiable_claim(
   return *entry_solver;
 }
 
+bool bmct::confirms_violation(
+  [[maybe_unused]] const std::string &claim,
+  [[maybe_unused]] const symex_target_equationt &eq,
+  [[maybe_unused]] smt_convt &smt_conv)
+{
+  if (!options.get_bool_option("confirm-violations"))
+    return true;
+#ifdef ENABLE_PYTHON_FRONTEND
+  if (!replayed)
+  {
+    log_progress("Replaying the counterexample in Python");
+    const auto dir =
+      file_operations::create_tmp_dir("esbmc-replay-%%%%-%%%%-%%%%");
+    const std::string values_file = dir.path() + "/values.py";
+    pytest_generator inputs;
+    inputs.collect(eq, smt_conv);
+    inputs.write_values(values_file);
+    replay_confirmed = python_languaget::replay(
+      claim, config.args.front(), values_file, dir.path(), replay_report);
+    replayed = true;
+  }
+#endif
+  return replay_confirmed;
+}
+
 void bmct::record_violated_properties(
   smt_convt &smt_conv,
   const symex_target_equationt &eq,
@@ -528,11 +556,15 @@ void bmct::record_violated_properties(
       abstraction_derived && !invariant_refutes(eq, claim_index);
     if (weak_invariant)
       weak_invariant_detected = true;
+    const bool unknown =
+      weak_invariant || !confirms_violation(description, eq, smt_conv);
     goto_functionst::property_verdicts.record(
       property_key(*step.source.pc, description, step.pointer),
-      weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
+      unknown ? property_verdictt::Unknown : property_verdictt::Failed,
       property_location(*step.source.pc, description, step.pointer),
-      weak_invariant ? weak_invariant_note : "");
+      weak_invariant ? weak_invariant_note
+      : unknown      ? replay_report
+                     : "");
   }
 }
 
@@ -819,6 +851,17 @@ void bmct::report_violation()
   // is "cannot prove", not "the program is wrong" (issue #7480).
   if (!violates_only_the_abstraction())
   {
+    if (options.get_bool_option("confirm-violations"))
+    {
+      log_status("\nThe violation {}", replay_report);
+      if (!replay_confirmed)
+      {
+        violation_unconfirmed = true;
+        verdict_is_unknown = true;
+        report_unknown();
+        return;
+      }
+    }
     // A k-step strategy that owns the property table goes on past a
     // base-case violation and prints the run's one verdict where it ends.
     if (!strategy_owns_property_table(options))
@@ -5016,8 +5059,11 @@ void bmct::report_property_verdicts(smt_resultt res) const
   // under --result-only). Saying so beats a table that reads as contradicting
   // the verdict below it. A violation downgraded to unknown because it lies
   // downstream of a loop-invariant havoc is attributed to its own row, so it
-  // is not this case (issue #7480).
-  if (res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected)
+  // is not this case (issue #7480), nor is one that --confirm-violations could
+  // not repeat.
+  if (
+    res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected &&
+    !replayed)
     log_result(
       "   (a violation exists, but this solver produced no model, so which "
       "property it violates could not be determined)");

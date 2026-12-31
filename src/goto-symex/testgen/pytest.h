@@ -127,6 +127,9 @@ public:
   /// mode)
   void collect(const symex_target_equationt &target, smt_convt &smt_conv);
 
+  /// Write the collected values alone, as a `witness` list, to @p path.
+  void write_values(const std::string &path) const;
+
   /// Generate pytest file from collected data (called at end of coverage
   /// mode). `file_name` is the bare filename (e.g. "test_foo.py"); the file
   /// is written to output_dir/file_name (github #6220).

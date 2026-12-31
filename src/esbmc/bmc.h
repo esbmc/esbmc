@@ -90,6 +90,10 @@ public:
   /// abstraction, so the run neither refutes nor proves the program (#7480).
   bool violates_only_the_abstraction() const;
 
+  /// Set when --confirm-violations could not repeat the violation in Python, so
+  /// the run neither refutes nor proves the program.
+  bool violation_unconfirmed = false;
+
 protected:
   const contextt &context;
   namespacet ns;
@@ -161,6 +165,18 @@ protected:
   // with no concrete violation from FAILED to UNKNOWN (issue #7480). Atomic
   // because multi_property_check writes from parallel job threads.
   std::atomic<bool> weak_invariant_detected{false};
+
+  /// What the Python replay of the violation showed (--confirm-violations).
+  std::string replay_report =
+    "cannot be replayed in Python: the solver gave no model";
+  bool replayed = false;
+  bool replay_confirmed = false;
+  /// Whether the model's violation of \p claim counts as one: always, or under
+  /// --confirm-violations if it happens in Python too. Replays once per run.
+  bool confirms_violation(
+    const std::string &claim,
+    const symex_target_equationt &eq,
+    smt_convt &smt_conv);
 
   virtual void show_program(const symex_target_equationt &eq);
   virtual void report_success();

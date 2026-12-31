@@ -805,10 +805,41 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
+/// --confirm-violations runs the whole Python program on the inputs of the one
+/// counterexample a run ends at.
+static bool confirm_violations_conflicts(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("confirm-violations"))
+    return false;
+  if (cmdline.args.empty() || !has_suffix(cmdline.args.front(), ".py"))
+  {
+    log_error("--confirm-violations needs a Python program");
+    return true;
+  }
+  for (const char *incompatible :
+       {"function",
+        "multi-property",
+        "report-property-class",
+        "k-induction-parallel",
+        "termination",
+        "incremental-context-bound",
+        "ts-bmc",
+        "ts-pdr",
+        "ts-check",
+        "ts-btor2"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error(
+        "--confirm-violations cannot be combined with --{}", incompatible);
+      return true;
+    }
+  return false;
+}
+
 static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
   return select_loop_synthesiser(cmdline, ts_strategy) ||
-         incompatible_flags(cmdline);
+         confirm_violations_conflicts(cmdline) || incompatible_flags(cmdline);
 }
 
 // The Rust frontend assumes each allocation's result is not NULL; taking the

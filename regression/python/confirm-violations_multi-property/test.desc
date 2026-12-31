@@ -1,0 +1,5 @@
+CORE
+main.py
+--confirm-violations --multi-property
+^ERROR: --confirm-violations cannot be combined with --multi-property$
+CHECK_EXIT 1

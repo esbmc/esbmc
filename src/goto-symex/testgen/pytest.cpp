@@ -763,6 +763,12 @@ void pytest_generator::write_witness(
   file << "]\n";
 }
 
+void pytest_generator::write_values(const std::string &path) const
+{
+  std::ofstream file(path);
+  write_witness(file, param_names, test_cases);
+}
+
 /// Writes the body of a generated file: either the counterexample values on
 /// their own, or the importing test that calls back into the program.
 void pytest_generator::write_test_body(
