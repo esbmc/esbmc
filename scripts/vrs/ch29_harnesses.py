@@ -61,6 +61,7 @@ fn main() {{
 }}
 ''')
     case(f"from_non_null_{t}", f'''
+#![feature(box_vec_non_null)]
 use std::ptr::NonNull;
 fn main() {{
     let x = esbmc::any_{t}();
@@ -147,6 +148,12 @@ fn main() {{
     assert!(*b == x);
 }}
 ''')
+    case(f"new_uninit_unwritten_{t}_fail", f'''
+fn main() {{
+    let b = Box::<{t}>::new_uninit();
+    let _b = unsafe {{ b.assume_init() }};
+}}
+''')
     case(f"new_zeroed_{t}", f'''
 fn main() {{
     let b = Box::<{t}>::new_zeroed();
@@ -155,9 +162,10 @@ fn main() {{
 }}
 ''')
     case(f"into_boxed_slice_{t}", f'''
+#![feature(box_into_boxed_slice)]
 fn main() {{
     let x = esbmc::any_{t}();
-    let s: Box<[{t}]> = Box::new(x).into_boxed_slice();
+    let s: Box<[{t}]> = Box::into_boxed_slice(Box::new(x));
     assert!(s.len() == 1 && s[0] == x);
 }}
 ''')
@@ -171,6 +179,14 @@ fn main() {{
     s[1].write(7);
     let s = unsafe {{ s.assume_init() }};
     assert!(s.len() == 2 && s[0] == x && s[1] == 7);
+}}
+''')
+    case(f"new_uninit_slice_partial_{t}_fail", f'''
+fn main() {{
+    let mut s = Box::<[{t}]>::new_uninit_slice(2);
+    s[0].write(esbmc::any_{t}());
+    let s = unsafe {{ s.assume_init() }};
+    assert!(s.len() == 2);
 }}
 ''')
     case(f"new_zeroed_slice_{t}", f'''
@@ -272,6 +288,122 @@ fn main() {
     assert!(*b == x);
 }
 ''')
+
+# The functions behind unstable features, with the allocator `Global`. A crate
+# names only the features it uses, as Kani's rustc no longer has some of them.
+FEATURES = {
+    "allocator_api": ("Global", "try_new", "_with_allocator"),
+    "alloc_slice_into_array": ("into_array",),
+    "box_into_boxed_slice": ("into_boxed_slice",),
+    "box_vec_non_null": ("into_non_null(", "from_non_null("),
+}
+
+
+def unstable(name, body):
+    features = [f for f, uses in FEATURES.items() if any(use in body for use in uses)]
+    imports = [i for i in ("std::alloc::Global", "std::ptr::NonNull")
+               if i.rsplit("::", 1)[1] in body]
+    head = f"#![feature({', '.join(features)})]\n" + "".join(f"use {i};\n" for i in imports)
+    case(name, f"{head}fn main() {{\n{body}}}\n")
+
+
+def pair(name, steps, holds, fails):
+    """A crate that asserts `holds` after `steps`, and its twin that asserts `fails`."""
+    for suffix, claim in (("", holds), ("_fail", fails)):
+        unstable(name + suffix, f"{steps}    assert!({claim});\n")
+
+
+def undefined(name, steps):
+    """A crate that violates a safety contract."""
+    unstable(name + "_fail", steps)
+
+
+for t in ("u8", "u32", "i64"):
+    any_x = f"    let x = esbmc::any_{t}();\n"
+    length = f"""    let n = esbmc::any_usize();
+    let i = esbmc::any_usize();
+    esbmc::assume(n <= isize::MAX as usize / size_of::<{t}>() && i < n);
+"""
+    for name, value in {
+        "new_in": "Box::new_in(x, Global)",
+        "try_new": "Box::try_new(x).unwrap()",
+        "try_new_in": "Box::try_new_in(x, Global).unwrap()",
+        "pin_in": "Box::pin_in(x, Global)",
+    }.items():
+        pair(f"{name}_{t}", f"{any_x}    let b = {value};\n", "*b == x", "*b != x")
+    for name, value in {
+        "new_uninit_in": f"Box::<{t}>::new_uninit_in(Global)",
+        "try_new_uninit": f"Box::<{t}>::try_new_uninit().unwrap()",
+        "try_new_uninit_in": f"Box::<{t}>::try_new_uninit_in(Global).unwrap()",
+    }.items():
+        pair(f"{name}_{t}", f"""{any_x}    let mut b = {value};
+    b.write(x);
+    let b = unsafe {{ b.assume_init() }};
+""", "*b == x", "*b != x")
+        undefined(f"{name}_unwritten_{t}", f"""    let b = {value};
+    let _b = unsafe {{ b.assume_init() }};
+""")
+    for name, value in {
+        "new_zeroed_in": f"Box::<{t}>::new_zeroed_in(Global)",
+        "try_new_zeroed": f"Box::<{t}>::try_new_zeroed().unwrap()",
+        "try_new_zeroed_in": f"Box::<{t}>::try_new_zeroed_in(Global).unwrap()",
+    }.items():
+        pair(f"{name}_{t}", f"    let b = unsafe {{ {value}.assume_init() }};\n",
+             "*b == 0", "*b != 0")
+    for name, value in {
+        "new_uninit_slice_in": f"Box::<[{t}]>::new_uninit_slice_in(n, Global)",
+        "try_new_uninit_slice": f"Box::<[{t}]>::try_new_uninit_slice(n).unwrap()",
+        "try_new_uninit_slice_in": f"Box::<[{t}]>::try_new_uninit_slice_in(n, Global).unwrap()",
+    }.items():
+        pair(f"{name}_{t}", f"""{length}{any_x}    let mut b = {value};
+    b[i].write(x);
+""", "b.len() == n && unsafe { b[i].assume_init() } == x", "b.len() != n")
+        undefined(f"{name}_unwritten_{t}", f"""{length}    let b = {value};
+    let _b = unsafe {{ b.assume_init() }};
+""")
+    for name, value in {
+        "new_zeroed_slice_in": f"Box::<[{t}]>::new_zeroed_slice_in(n, Global)",
+        "try_new_zeroed_slice": f"Box::<[{t}]>::try_new_zeroed_slice(n).unwrap()",
+        "try_new_zeroed_slice_in": f"Box::<[{t}]>::try_new_zeroed_slice_in(n, Global).unwrap()",
+    }.items():
+        pair(f"{name}_{t}", f"{length}    let b = unsafe {{ {value}.assume_init() }};\n",
+             "b.len() == n && b[i] == 0", "b[i] != 0")
+    pair(f"try_slice_overflow_{t}", f"""    let n = esbmc::any_usize();
+    esbmc::assume(n > isize::MAX as usize / size_of::<{t}>());
+    let a = Box::<[{t}]>::try_new_uninit_slice(n);
+    let b = Box::<[{t}]>::try_new_zeroed_slice_in(n, Global);
+""", "a.is_err() && b.is_err()", "a.is_ok() || b.is_ok()")
+    pair(f"into_boxed_slice_in_{t}", f"""{any_x}    let b = Box::into_boxed_slice(Box::new_in(x, Global));
+""", "b.len() == 1 && b[0] == x", "b.len() != 1 || b[0] != x")
+    pair(f"into_array_method_{t}", f"""{any_x}    let b: Box<[{t}]> = Box::new([1, x, 3]);
+    let a: Box<[{t}; 3]> = b.into_array::<3>().unwrap();
+""", "a[1] == x && a[2] == 3", "a[1] != x")
+    pair(f"into_array_length_{t}", f"""{any_x}    let b: Box<[{t}]> = Box::new([1, x, 3]);
+    let a = b.into_array::<2>();
+""", "a.is_none()", "a.is_some()")
+    for name, into, back in (
+        ("from_raw_in", "Box::into_raw_with_allocator(b)", "Box::from_raw_in(p, a)"),
+        ("from_non_null_in", "Box::into_non_null_with_allocator(b)", "Box::from_non_null_in(p, a)"),
+        ("into_non_null", "(Box::into_non_null(b), ())", "Box::from_non_null(p)"),
+    ):
+        unused = "    let _ = a;\n" if name == "into_non_null" else ""
+        setup = f"    let b = Box::new(x);\n    let (p, a) = {into};\n{unused}"
+        pair(f"{name}_{t}", f"{any_x}{setup}    let b = unsafe {{ {back} }};\n",
+             "*b == x", "*b != x")
+        undefined(f"{name}_twice_{t}", f"""{any_x}{setup}    let b = unsafe {{ {back} }};
+    drop(b);
+    let _b = unsafe {{ {back} }};
+""")
+        stack = "&raw mut v" if name == "from_raw_in" else "NonNull::from(&mut v)"
+        owner = "" if name == "into_non_null" else "    let a = Global;\n"
+        undefined(f"{name}_stack_{t}", f"""    let mut v = esbmc::any_{t}();
+    let p = {stack};
+{owner}    std::mem::forget(unsafe {{ {back} }});
+""")
+        inner = "p as *mut u16" if name == "from_raw_in" else "p.cast::<u16>()"
+        undefined(f"{name}_layout_{t}", f"""{any_x}{setup}    let p = {inner};
+    std::mem::forget(unsafe {{ {back} }});
+""")
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])

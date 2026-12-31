@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -14,6 +15,8 @@
 #  undef feof
 #  undef ferror
 #endif
+
+void __VERIFIER_nondet_memory(void *mem, size_t size);
 
 /* True when ESBMC runs in SV-COMP mode (--sv-comp). Lowered to a constant by
  * symex from the runtime option, so fopen/fclose can skip malloc/free for
@@ -26,7 +29,13 @@ _Bool __ESBMC_sv_comp(void);
 #undef feof
 #undef ferror
 #undef fileno
+#undef getc_unlocked
+#undef getchar_unlocked
+#undef putc_unlocked
+#undef putchar_unlocked
 #undef getchar
+#undef putc
+#undef ungetc
 #undef clearerr
 #undef ferror_unlocked
 #undef fputs_unlocked
@@ -46,8 +55,28 @@ enum
 __attribute__((annotate(
   "__ESBMC_inf_size"))) static _Atomic unsigned char __esbmc_mem_stream[1];
 static int __esbmc_currently_reading = 0; // 0=not reading, 1=currently reading
-static int __esbmc_errno = 0;
-static int __esbmc_pipe_fds[2] = {-1, -1}; // track pipe file descriptors
+static _Thread_local int __esbmc_errno = 0; // C11 7.5p2
+static int __esbmc_pipe_fds[2] = {-1, -1};  // track pipe file descriptors
+
+// Called by the models of failing POSIX functions. POSIX.1-2017 XSH 2.3 lets
+// an implementation report errors it does not list, and errno values are
+// positive (C11 7.5p2).
+void __ESBMC_fail_errno(void)
+{
+__ESBMC_HIDE:;
+  int error = nondet_int();
+  __ESBMC_assume(error > 0);
+  __esbmc_errno = error;
+}
+
+static void __esbmc_fail_fd(int fd)
+{
+__ESBMC_HIDE:;
+  if (fd < 0)
+    __esbmc_errno = 9; // EBADF
+  else
+    __ESBMC_fail_errno();
+}
 
 static void __esbmc_set_stream_error(FILE *stream)
 {
@@ -131,6 +160,8 @@ __ESBMC_HIDE:;
     f == NULL || (__ESBMC_POINTER_OBJECT(f) != __ESBMC_POINTER_OBJECT(stdin) &&
                   __ESBMC_POINTER_OBJECT(f) != __ESBMC_POINTER_OBJECT(stdout) &&
                   __ESBMC_POINTER_OBJECT(f) != __ESBMC_POINTER_OBJECT(stderr)));
+  if (f == NULL)
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -147,13 +178,43 @@ __ESBMC_HIDE:;
   // detectable as a double free (the flag stays set after free()).
   if (!__ESBMC_sv_comp() && __ESBMC_is_dynamic[__ESBMC_POINTER_OBJECT(stream)])
     free(stream);
-  return nondet_int();
+  int result = nondet_int();
+  if (result != 0)
+    __ESBMC_fail_errno();
+  return result;
+}
+
+FILE *tmpfile(void)
+{
+__ESBMC_HIDE:;
+  return fopen("", "w+b");
+}
+
+/* C17 7.21.5.4: a failure to close the old file is ignored, and the error
+ * indicator is cleared. */
+FILE *freopen(
+  const char *__restrict filename,
+  const char *__restrict mode,
+  FILE *__restrict stream)
+{
+__ESBMC_HIDE:;
+  clearerr(stream);
+  __esbmc_mem_stream[__ESBMC_POINTER_OBJECT(stream)] = 0;
+  if (nondet_bool())
+  {
+    fclose(stream);
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  return stream;
 }
 
 FILE *fdopen(int handle, const char *m)
 {
 __ESBMC_HIDE:;
   FILE *f = malloc(sizeof(FILE));
+  if (f == NULL)
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -197,7 +258,7 @@ __ESBMC_HIDE:;
   return str;
 }
 
-ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
@@ -246,8 +307,16 @@ __ESBMC_HIDE:;
   *lineptr = buf;
   *n = cap;
 
+  /* Only the last byte may be the delimiter. That it is none of the others is
+   * not modelled. */
   buf[len] = '\0';
   return (ssize_t)len;
+}
+
+ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return getdelim(lineptr, n, '\n', stream);
 }
 
 size_t fread(void *ptr, size_t size, size_t nitems, FILE *stream)
@@ -306,6 +375,7 @@ __ESBMC_HIDE:;
   if (mem == __ESBMC_MEM_READ_ONLY || (!mem && nondet_bool()))
   {
     __esbmc_set_stream_error(stream);
+    __ESBMC_fail_errno();
     return EOF;
   }
 
@@ -319,6 +389,62 @@ __ESBMC_HIDE:;
   return ret;
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+FILE *popen(const char *command, const char *mode)
+{
+__ESBMC_HIDE:;
+  return fopen(command, mode);
+}
+
+/* The exit status of the command is any number. */
+int pclose(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fclose(stream);
+}
+
+int getc_unlocked(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return getc(stream);
+}
+
+int getchar_unlocked(void)
+{
+__ESBMC_HIDE:;
+  return getchar();
+}
+
+int putc_unlocked(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc(c, stream);
+}
+
+int putchar_unlocked(int c)
+{
+__ESBMC_HIDE:;
+  return putchar(c);
+}
+
+/* The other models do not lock a stream, so no thread waits for one. */
+void flockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+}
+
+int ftrylockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return nondet_int();
+}
+
+void funlockfile(FILE *stream)
+{
+__ESBMC_HIDE:;
+}
+#endif
+
 int fflush(FILE *stream)
 {
 __ESBMC_HIDE:;
@@ -326,7 +452,10 @@ __ESBMC_HIDE:;
   __esbmc_buffer_pending = 0;
   int ret = nondet_int();
   if (ret != 0)
+  {
     __esbmc_set_stream_error(stream);
+    __ESBMC_fail_errno();
+  }
   return ret;
 }
 
@@ -337,12 +466,22 @@ __ESBMC_HIDE:;
   return nondet_int();
 }
 
+/* What a failed system call returns, setting errno. */
+static int __ESBMC_io_error(void)
+{
+__ESBMC_HIDE:;
+  __ESBMC_fail_errno();
+  return -1;
+}
+
 ssize_t read(int fildes, void *buf, size_t nbyte)
 {
 __ESBMC_HIDE:;
   // A valid read returns 0 at end-of-file or up to nbyte bytes (POSIX read())
   if (fildes >= 0 && buf != NULL && nbyte > 0)
   {
+    if (nondet_bool())
+      return __ESBMC_io_error();
     ssize_t nread = nondet_long();
     __ESBMC_assume(nread >= 0 && (size_t)nread <= nbyte);
 
@@ -354,6 +493,7 @@ __ESBMC_HIDE:;
   }
   else
   {
+    __esbmc_fail_fd(fildes);
     return -1; // error case for invalid parameters
   }
 }
@@ -385,19 +525,67 @@ __ESBMC_HIDE:;
 int fseek(FILE *stream, long offset, int whence)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  int result = nondet_int();
+  if (result != 0)
+    __ESBMC_fail_errno();
+  return result;
 }
 
 int fseeko(FILE *stream, off_t offset, int whence)
 {
 __ESBMC_HIDE:;
-  return nondet_bool() ? 0 : -1;
+  if (nondet_bool())
+    return 0;
+  __ESBMC_fail_errno();
+  return -1;
 }
 
 long ftell(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  long position = nondet_long();
+  __ESBMC_assume(position >= -1);
+  if (position == -1)
+    __ESBMC_fail_errno();
+  return position;
+}
+
+int fgetpos(FILE *__restrict stream, fpos_t *__restrict pos)
+{
+__ESBMC_HIDE:;
+  int result = nondet_int();
+  if (result != 0)
+  {
+    __ESBMC_fail_errno();
+    return result;
+  }
+  fpos_t any;
+  *pos = any;
+  return 0;
+}
+
+int fsetpos(FILE *stream, const fpos_t *pos)
+{
+__ESBMC_HIDE:;
+  return fseek(stream, 0, SEEK_SET);
+}
+
+int setvbuf(
+  FILE *__restrict stream,
+  char *__restrict buf,
+  int mode,
+  size_t size)
+{
+__ESBMC_HIDE:;
+  // C17 7.21.5.6p3: nonzero if the mode is none of these.
+  if (mode != _IOFBF && mode != _IOLBF && mode != _IONBF)
+    return EOF;
+  return nondet_bool() ? 0 : EOF;
+}
+
+void setbuf(FILE *__restrict stream, char *__restrict buf)
+{
+__ESBMC_HIDE:;
 }
 
 void rewind(FILE *stream)
@@ -465,6 +653,8 @@ __ESBMC_HIDE:;
   FILE *f = malloc(sizeof(FILE));
   if (f != NULL)
     __esbmc_mem_stream[__ESBMC_POINTER_OBJECT(f)] = mem;
+  else
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -489,9 +679,25 @@ __ESBMC_HIDE:;
     nondet_bool())
   {
     __esbmc_set_stream_error(stream);
+    __ESBMC_fail_errno();
     return EOF;
   }
   // C11 7.21.7.3p3: returns the character written, i.e. (unsigned char)c.
+  return (unsigned char)c;
+}
+
+int putc(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc(c, stream);
+}
+
+int ungetc(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  // C17 7.21.7.10p3: one character can be pushed back, more may fail.
+  if (c == EOF || nondet_bool())
+    return EOF;
   return (unsigned char)c;
 }
 
@@ -510,6 +716,12 @@ __ESBMC_HIDE:;
     return -1;
   }
 
+  if (fd < 0)
+  {
+    __esbmc_errno = 9; // EBADF
+    return -1;
+  }
+
   // Check if this is a pipe file descriptor
   if (fd == __esbmc_pipe_fds[0] || fd == __esbmc_pipe_fds[1])
   {
@@ -517,63 +729,263 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  // For regular valid file descriptors
-  if (fd >= 0)
+  if (whence == SEEK_SET)
   {
-    if (whence == SEEK_SET)
+    if (offset < 0)
     {
-      if (offset < 0)
-      {
-        __esbmc_errno = 22; // EINVAL - Invalid argument
-        return -1;
-      }
-      return offset; // return the requested offset for valid SEEK_SET
+      __esbmc_errno = 22; // EINVAL - Invalid argument
+      return -1;
     }
-    else
-    {
-      off_t new_offset = nondet_long();
-      __ESBMC_assume(new_offset >= 0);
-      return new_offset;
-    }
+    return offset; // return the requested offset for valid SEEK_SET
   }
-  else
+
+  // The position it is relative to is unknown, so it may fall before the start
+  // of the file
+  if (offset < 0 && nondet_bool())
+  {
+    __esbmc_errno = 22; // EINVAL
     return -1;
+  }
+  off_t new_offset = nondet_long();
+  __ESBMC_assume(new_offset >= 0);
+  return new_offset;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int dup(int fd)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd);
+    return -1;
+  }
+  int copy = nondet_int();
+  // The lowest descriptor that is not in use, and FD is.
+  __ESBMC_assume(copy >= 0 && copy != fd);
+  return copy;
+}
+
+int dup2(int fd, int copy)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || copy < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd < 0 ? fd : copy);
+    return -1;
+  }
+  return copy;
+}
+#endif
 
 int open(const char *pathname, int flags, ...)
 {
 __ESBMC_HIDE:;
+  // open returns non-negative fd on success
+  if (nondet_bool())
+    return __ESBMC_io_error();
   int fd = nondet_int();
-  __ESBMC_assume(fd >= 0); // open returns non-negative fd on success
+  __ESBMC_assume(fd >= 0);
   return fd;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int fcntl(int fd, int command, ...)
+{
+__ESBMC_HIDE:;
+  if (fd < 0 || nondet_bool())
+  {
+    __esbmc_fail_fd(fd);
+    return -1;
+  }
+  va_list arguments;
+  va_start(arguments, command);
+  int result = nondet_int();
+  __ESBMC_assume(result >= 0);
+  if (command == F_GETLK)
+  {
+    struct flock any;
+    *va_arg(arguments, struct flock *) = any;
+  }
+  else if (command == F_DUPFD || command == F_DUPFD_CLOEXEC)
+    // The lowest descriptor not in use from the given one on.
+    __ESBMC_assume(result >= va_arg(arguments, int) && result != fd);
+  else if (command == F_SETFD || command == F_SETFL)
+    result = 0;
+  va_end(arguments);
+  return result;
+}
+#endif
+
+int remove(const char *pathname)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? 0 : __ESBMC_io_error();
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? 0 : __ESBMC_io_error();
+}
+
+/* Any name that fits in L_tmpnam bytes. */
+char *tmpnam(char *str)
+{
+__ESBMC_HIDE:;
+  static char name[L_tmpnam];
+  if (nondet_bool())
+    return NULL;
+  if (!str)
+    str = name;
+  size_t len = nondet_ulong();
+  __ESBMC_assume(len >= 1 && len < L_tmpnam);
+  __VERIFIER_nondet_memory(str, len);
+  __ESBMC_assume(str[0] != '\0');
+  str[len] = '\0';
+  return str;
+}
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+static char __esbmc_name_char(void)
+{
+__ESBMC_HIDE:;
+  char c = nondet_char();
+  __ESBMC_assume(
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+  return c;
+}
+
+/* POSIX.1-2017 mkstemp: replaces the six X before the last SUFFIX characters of
+ * NAME. */
+static _Bool __esbmc_fill_name(char *name, int suffix)
+{
+__ESBMC_HIDE:;
+  size_t len = strlen(name);
+  char *x = name + len - suffix - 6;
+  if (
+    suffix < 0 || len < 6 || len - 6 < (size_t)suffix || x[0] != 'X' ||
+    x[1] != 'X' || x[2] != 'X' || x[3] != 'X' || x[4] != 'X' || x[5] != 'X')
+  {
+    __esbmc_errno = 22; // EINVAL
+    return 0;
+  }
+  x[0] = __esbmc_name_char();
+  x[1] = __esbmc_name_char();
+  x[2] = __esbmc_name_char();
+  x[3] = __esbmc_name_char();
+  x[4] = __esbmc_name_char();
+  x[5] = __esbmc_name_char();
+  return 1;
+}
+
+int mkstemps(char *name, int suffix)
+{
+__ESBMC_HIDE:;
+  return __esbmc_fill_name(name, suffix) ? open(name, 0) : -1;
+}
+
+int mkstemp(char *name)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, 0);
+}
+
+int mkostemp(char *name, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, 0);
+}
+
+int mkostemps(char *name, int suffix, int flags)
+{
+__ESBMC_HIDE:;
+  return mkstemps(name, suffix);
+}
+
+/* On failure, glibc returns an empty name. */
+char *mktemp(char *name)
+{
+__ESBMC_HIDE:;
+  if (!__esbmc_fill_name(name, 0) || nondet_bool())
+    name[0] = 0;
+  return name;
+}
+
+char *mkdtemp(char *name)
+{
+__ESBMC_HIDE:;
+  if (!__esbmc_fill_name(name, 0))
+    return NULL;
+  if (nondet_bool())
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  return name;
+}
+#endif
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
 __ESBMC_HIDE:;
-  // For valid file descriptors, always succeed
-  if (fd >= 0 && buf != NULL)
+  if (fd < 0 || buf == NULL)
   {
-    // All count bytes are read; as in fwrite, the first and the last suffice.
-    if (count > 0)
-    {
-      // A larger count would wrap p + count - 1 back into the object.
-      __ESBMC_assert(
-        count <= PTRDIFF_MAX, "write: count exceeds the size of any object");
-      const unsigned char *p = buf;
-      (void)p[0];
-      (void)p[count - 1];
-    }
-    return count; // success case - write all requested bytes
-  }
-  else
+    __esbmc_fail_fd(fd);
     return -1; // error case for invalid parameters
+  }
+  // All count bytes are read; as in fwrite, the first and the last suffice.
+  if (count > 0)
+  {
+    // A larger count would wrap p + count - 1 back into the object.
+    __ESBMC_assert(
+      count <= PTRDIFF_MAX, "write: count exceeds the size of any object");
+    const unsigned char *p = buf;
+    (void)p[0];
+    (void)p[count - 1];
+  }
+  // Even a valid write may fail, or write fewer bytes than requested
+  if (nondet_bool())
+    return __ESBMC_io_error();
+  ssize_t written = nondet_long();
+  __ESBMC_assume(written >= 0 && (size_t)written <= count);
+  return written;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+/* POSIX.1-2017 pread, pwrite: neither works on a pipe or before the start. */
+static _Bool __esbmc_bad_position(int fd, off_t offset)
+{
+__ESBMC_HIDE:;
+  if (offset < 0)
+    __esbmc_errno = 22; // EINVAL
+  else if (fd >= 0 && (fd == __esbmc_pipe_fds[0] || fd == __esbmc_pipe_fds[1]))
+    __esbmc_errno = 29; // ESPIPE
+  else
+    return 0;
+  return 1;
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+__ESBMC_HIDE:;
+  return __esbmc_bad_position(fd, offset) ? -1 : read(fd, buf, count);
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+{
+__ESBMC_HIDE:;
+  return __esbmc_bad_position(fd, offset) ? -1 : write(fd, buf, count);
+}
+#endif
 
 int close(int fd)
 {
 __ESBMC_HIDE:;
-  return nondet_int(); // can succeed (0) or fail (-1)
+  int result = nondet_int(); // can succeed (0) or fail (-1)
+  if (result != 0)
+    __esbmc_fail_fd(fd);
+  return result;
 }
 
 int *__errno_location(void)
@@ -595,8 +1007,8 @@ __ESBMC_HIDE:;
 int pipe(int pipefd[2])
 {
 __ESBMC_HIDE:;
-  // Always succeed for valid input
-  if (pipefd != NULL)
+  // May fail even for valid input, as when no descriptor is free
+  if (pipefd != NULL && nondet_bool())
   {
     // Success - assign positive file descriptors for pipes
     pipefd[0] = nondet_int();
@@ -610,10 +1022,30 @@ __ESBMC_HIDE:;
   }
   else
   {
-    __esbmc_errno = nondet_int();
+    __ESBMC_fail_errno();
     return -1;
   }
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+int pipe2(int pipefd[2], int flags)
+{
+__ESBMC_HIDE:;
+  return pipe(pipefd);
+}
+
+int dup3(int fd, int copy, int flags)
+{
+__ESBMC_HIDE:;
+  // Unlike dup2, it does not accept two equal descriptors.
+  if (fd == copy)
+  {
+    __esbmc_errno = 22; // EINVAL
+    return -1;
+  }
+  return dup2(fd, copy);
+}
+#endif
 
 // Windows-specific errno functions
 #if defined(_WIN32) || defined(_MSVC)

@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-pointer-check --no-bounds-check --static-reachability-check
+^Static reachability check: unknown, a claim that may fail is reached at .* function reach_error$

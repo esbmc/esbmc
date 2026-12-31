@@ -217,9 +217,7 @@ void reads_and_assigns(
     add_reads(target);
 }
 
-/// The instructions that can follow \p from. A run may go on past a failed
-/// assertion (--multi-property, #7900).
-static std::vector<goto_programt::const_targett>
+std::vector<goto_programt::const_targett>
 successors_of(const goto_programt &program, goto_programt::const_targett from)
 {
   goto_programt::const_targetst successors;
@@ -882,7 +880,14 @@ bool goto_loopst::compute_function_summary(
   }
   if (!it->second.body_available)
   {
-    function_summary_cache[fname] = function_summaryt{};
+    // Under this option symex lets the call write globals and what pointers
+    // reach (#12005); an ESBMC intrinsic has its own model.
+    function_summaryt &summary = function_summary_cache[fname];
+    summary.writes_through_pointer = summary.pointer_write_unresolvable =
+      summary.unnamed_write =
+        config.options.get_bool_option("havoc-undefined-functions") &&
+        !has_prefix(id2string(fname), "c:@F@__ESBMC_");
+    merge_summary(summary, out);
     return true;
   }
 

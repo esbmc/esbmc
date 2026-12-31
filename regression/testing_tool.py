@@ -279,6 +279,8 @@ REQUIRES_KEYWORD = "REQUIRES"
 STATIC_CAPABILITIES = {
     # <uchar.h> is present. Not in the C standard library on macOS.
     "uchar_h",
+    # <error.h> is present. A glibc extension, not on macOS or Windows.
+    "error_h",
     # The 32-bit target (--32) is usable: multi-arch headers exist and the
     # frontend's type model matches them. See issue #1400.
     "arch32",
@@ -293,6 +295,9 @@ STATIC_CAPABILITIES = {
     # The bundled musl libm is reached rather than shadowed by the host's own
     # <math.h>. Not so on Windows, where the UCRT declares cosf/pow itself.
     "bundled_libm",
+    # Clang's own resource headers are embedded in the binary rather than read
+    # from the LLVM installation (ESBMC_CLANG_HEADERS_BUNDLED).
+    "bundled_clang_headers",
     # The host's `unsigned long` is 64 bits. Value-set descriptor offsets are
     # materialised through it, so a negative offset is a different constant --
     # and draws the opposite out-of-bounds verdict -- on LLP64 hosts.
@@ -312,6 +317,9 @@ STATIC_CAPABILITIES = {
     # The cvc5 backend is built in, for tests that select it with --cvc5. It is
     # off on aarch64 Linux and macOS (scripts/build.sh).
     "cvc5",
+    # The Boolector backend is built in, for tests that select it with
+    # --boolector.
+    "boolector",
 }
 
 # Capabilities of the frontend itself, which the build system cannot answer:
@@ -381,6 +389,11 @@ DYNAMIC_CAPABILITY_PROBES = {
         "source": "#include <cassert>\nint main() { return 0; }\n",
         "suffix": ".cpp",
         "args": ["--no-abstracted-cpp-includes"],
+    },
+    # Boost is on clang's default search path; Homebrew installs it elsewhere.
+    "boost_headers": {
+        "source": "#include <boost/version.hpp>\nint main() { return 0; }\n",
+        "suffix": ".cpp",
     },
 }
 

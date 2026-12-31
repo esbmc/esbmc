@@ -1407,6 +1407,18 @@ TEST_CASE(
   REQUIRE(to_constant_int2t(result).value == 5);
 }
 
+TEST_CASE("Casting true to a 1-bit type wraps", "[typecast]")
+{
+  const auto cast = [](const type2tc &type) {
+    const expr2tc result = typecast2tc(type, gen_true_expr())->simplify();
+    REQUIRE(is_constant_int2t(result));
+    return to_constant_int2t(result).value;
+  };
+  REQUIRE(cast(signedbv_type2tc(1)) == -1);
+  REQUIRE(cast(unsignedbv_type2tc(1)) == 1);
+  REQUIRE(cast(signedbv_type2tc(2)) == 1);
+}
+
 TEST_CASE("Not-equal constant folding: 5 != 3 = true", "[relational][notequal]")
 {
   const expr2tc five = constant_int2tc(get_int_type(32), BigInt(5));

@@ -1,0 +1,5 @@
+regression/esbmc-cpp11/cpp/mutex_lock_functions
+regression/esbmc-cpp11/cpp/mutex_call_once
+regression/esbmc-cpp11/cpp/mutex_call_once_fail
+regression/esbmc-cpp17/cpp/mutex_scoped_lock
+regression/esbmc-cpp17/cpp/mutex_scoped_lock_fail

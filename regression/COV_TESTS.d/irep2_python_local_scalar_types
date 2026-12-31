@@ -1,0 +1,4 @@
+regression/numpy/irep2_slice_far_bound_step
+regression/numpy/irep2_slice_far_bound_step_fail
+regression/python/irep2_bytes_slice_far_bound
+regression/python/irep2_bytes_slice_far_bound_fail

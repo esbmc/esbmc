@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+assertion out\[2\] == 6
+^VERIFICATION FAILED$

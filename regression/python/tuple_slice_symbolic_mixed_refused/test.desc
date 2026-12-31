@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: Tuple slice with non-constant lower is not supported$

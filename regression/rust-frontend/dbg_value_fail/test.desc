@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: twice != 7
+^VERIFICATION FAILED$

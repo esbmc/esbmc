@@ -32,7 +32,7 @@ import copy
 import itertools
 import re
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, mentions
 from preprocessor.function_value_dispatch import _NESTED, _UNCOPYABLE, _visible_names
 from preprocessor.function_value_types import _REFLECTIVE
 from preprocessor.receiver_classes import (_module_classes, _own_nodes, _scope_blocks,
@@ -117,12 +117,12 @@ def _stored(arm):
 def _bound_first(arm, name):
     """Whether `arm` assigns `name` before it reads it."""
     for stmt in arm:
-        if not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt)):
+        if not mentions(stmt, name):
             continue
         target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
             stmt.target if isinstance(stmt, ast.AnnAssign) else None)
         return (isinstance(target, ast.Name) and target.id == name and stmt.value is not None
-                and not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt.value)))
+                and not mentions(stmt.value, name))
     return True
 
 

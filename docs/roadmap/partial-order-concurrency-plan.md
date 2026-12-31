@@ -1,7 +1,9 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-28):** phases 1 to 3 merged; #10990 is closed, and what
-remains of phase 4 is tracked in #13865; phase 5
+**Status (2026-12-29):** phases 1 to 3 merged; #10990 is closed, and what
+remains of phase 4 is tracked in #13865, where the SV-COMP wrapper now
+tries `--partial-order` on threaded `unreach-call` tasks by default, and on
+`no-data-race` ones once a benchexec run confirms it; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5 is
 a no-go (2026-12-28); `--lock-order-check`, `--k-induction`,
@@ -79,7 +81,7 @@ Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
-raise its unwinding bound, and the SV-COMP wrapper runs it on request. The
+raise its unwinding bound, and the SV-COMP wrapper runs it by default. The
 effort figures are estimates.
 Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
 SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
@@ -90,7 +92,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-28.
+**Last updated:** 2026-12-29.
 
 ## 1. Goal
 
@@ -103,8 +105,8 @@ read, and a total order on the writes to each object. This is the approach of
 CBMC's `partial_order_concurrency.cpp` and `memory_model_sc.cpp`, under
 sequential consistency.
 
-`--schedule` is left as it is. Whether it is removed is decided in phase 4
-(§4), once there are measurements.
+`--schedule` stayed until phase 4 (§4) had measurements; it is now removed
+(#13865).
 
 ## 2. Baseline
 
@@ -382,6 +384,10 @@ step first, so the YAML waypoints carry thread ids in clock order.
 - Decide whether the SV-COMP wrapper uses `--partial-order` in any category
   and whether `--schedule` is removed.
 
+`--schedule` is removed, as #13865 decided: the option, its execution state
+and formula, and the guard that tied each step to its interleaving. Its own
+tests go with it; tests that only passed it now run the default mode.
+
 Done: `scripts/dev/partial_order_compare.py` runs each pthread test of a suite
 with and without `--partial-order` and lists the disagreements. On
 `esbmc-unix` and `esbmc-unix2` (564 tests, Z3, 20 s each, 2026-11-25), the
@@ -557,14 +563,12 @@ the program they build; a rejected program ends as `VERIFICATION UNKNOWN`, as
 a frontend error does there (`partial_order_k_induction_parallel*`).
 
 The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
-task as `--partial-order --incremental-bmc`, and falls back
+or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
 to the default command when that run reaches no verdict within half the time
 budget and 4 GB; `--sv-comp` no longer adds
 falsification rounds under `--partial-order` (`partial_order_sv_comp*`).
-`no-data-race` is left out: a 900 s run found false races on heap objects
-(#11730), and it has not been re-measured since the fixes that followed. No run
-definition here passes it; a benchmark branch adds them to
-`ConcurrencySafety.xml`.
+`no-data-race` was left out at first: a 900 s run found false races on heap
+objects (#11730), which the fixes that followed address.
 
 That run's first attempt gave 689 wrong `false` verdicts, all from
 `--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
@@ -599,6 +603,13 @@ a task it did not decide never reached the default command. It now takes
 half of the run's limit, which the wrapper's `--time-limit` gives, 900 s
 unless set; `scripts/benchexec.sh` passes its `TIMEOUT` there, since
 benchexec's `-T` changes the limit without telling the tool.
+
+The wrapper's flag is on by default, and `--no-partial-order` turns it off.
+A flag in one category's run definition would hold only for the run
+definitions that carry it, and SV-COMP's own benchmark definition for ESBMC
+would need the same change; the wrapper already limits the attempt to
+threaded `unreach-call` and `no-data-race` tasks. The `no-data-race` part is
+measured by a benchexec run before it is merged.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints

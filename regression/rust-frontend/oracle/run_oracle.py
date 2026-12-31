@@ -41,6 +41,8 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
+A `main` that returns `Err` has not failed: std prints the error and exits with status 1.
+
 A loop invariant is evaluated natively on entry to the loop only, and becomes
 Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
 `esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
@@ -94,11 +96,192 @@ PROPERTY = re.compile(
     r"^Violated property:\n\s+file (?P<file>\S+) line (?P<line>\d+)[^\n]*\n"
     r"\s+(?P<msg>[^\n]*)", re.M)
 
-PRINT = re.compile(r"\be?print(?:ln)?!")
+PRINT = re.compile(r"\b(?:e?print(?:ln)?|dbg)!")
 # Enough for the formatting loops of the fixtures that print.
 KANI_PRINT_UNWIND = 20
+# Kani replaces `eprintln!` but not `dbg!`, whose write to stderr it does not support. Unlike
+# std's, this one prints each value before it evaluates the next.
+KANI_DBG = ("macro_rules! dbg { () => { eprintln!() }; "
+            "($v:expr) => { match $v { v => { eprintln!(\"{:#?}\", &&v); v } } }; "
+            "($($v:expr),+) => { ($(dbg!($v)),+,) }; } ")
+# std's `Once` retries a weak compare-exchange, which Kani does not let fail.
+ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
+KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "box_new_fn_value_collect_fail": 4,
+    "box_new_fn_value_collect_pass": 4,
+    "format_debug_lazy_cell_fail": 34,
+    "format_debug_lazy_cell_pass": 34,
+    "format_debug_lazy_lock_fail": 34,
+    "format_debug_lazy_lock_pass": 34,
+    "format_debug_literal_fail": 34,
+    "format_debug_literal_lines_fail": 34,
+    "format_debug_literal_lines_pass": 34,
+    "format_debug_literal_options_pass": 34,
+    "format_debug_literal_pass": 44,
+    "format_debug_once_cell_fail": 34,
+    "format_debug_once_cell_pass": 34,
+    "format_debug_once_lock_fail": 34,
+    "format_debug_once_lock_pass": 34,
+    "format_debug_ref_cell_fail": 34,
+    "format_debug_ref_cell_nested_pass": 60,
+    "format_debug_ref_cell_pass": 34,
+    "format_debug_ref_cell_pretty_fail": 60,
+    "format_debug_ref_cell_pretty_pass": 60,
+    "format_debug_ref_cell_symbolic_fail": 34,
+    "format_debug_ref_cell_symbolic_pass": 34,
+    "vecdeque_append_box_pass": 6,
+    "vecdeque_box_grow_fail": 6,
+    "vecdeque_box_grow_pass": 6,
+    "vecdeque_drain_box_fail": 6,
+    "vecdeque_drain_box_pass": 6,
+    "vecdeque_drop_order_fail": 6,
+    "vecdeque_drop_order_pass": 6,
+    "vecdeque_insert_box_fail": 6,
+    "vecdeque_insert_box_pass": 6,
+    "vecdeque_into_iter_box_pass": 6,
+    "vecdeque_leak_pass": 6,
+    "vecdeque_overlap_fail": 9,
+    "vecdeque_overlap_pass": 9,
+    "vecdeque_padding_fail": 9,
+    "vecdeque_padding_pass": 9,
+    "vecdeque_rc_fail": 6,
+    "vecdeque_rc_pass": 6,
+    "vecdeque_rotate_box_pass": 6,
+    "vecdeque_shrink_box_pass": 6,
+    "vecdeque_string_fail": 6,
+    "vecdeque_string_pass": 6,
+    "vecdeque_tuple_fail": 6,
+    "vecdeque_tuple_pass": 6,
+    "vecdeque_uninit_fail": 6,
+    "arc_make_mut_weak_fail": 3,
+    "arc_make_mut_weak_pass": 3,
+    "arc_weak_count_fail": 3,
+    "arc_weak_dyn_fail": 3,
+    "arc_weak_dyn_pass": 3,
+    "arc_weak_fail": 3,
+    "arc_weak_free_pass": 3,
+    "arc_weak_get_mut_fail": 3,
+    "arc_weak_get_mut_pass": 3,
+    "arc_weak_macro_exchange_fail": 3,
+    "arc_weak_new_cyclic_fail": 3,
+    "arc_weak_new_cyclic_pass": 3,
+    "arc_weak_no_std_fail": 3,
+    "arc_weak_no_std_pass": 3,
+    "arc_weak_parent_fail": 3,
+    "arc_weak_parent_pass": 3,
+    "arc_weak_pass": 3,
+    "arc_weak_slice_pass": 3,
+    "arc_weak_upgrade_keeps_pass": 3,
+    "arc_weak_user_drop_fail": 3,
+    "arc_weak_user_drop_pass": 3,
+    "arc_weak_user_exchange_fail": 3,
+    "arc_weak_vec_pass": 4,
+    "write_copy_of_slice_pass": 5,
+    "write_copy_of_slice_types_pass": 5,
+    "write_copy_of_slice_vec_pass": 5,
+    "write_copy_of_slice_symbolic_pass": 5,
+    "write_copy_of_slice_symbolic_fail": 5,
+    "write_copy_of_slice_bool_fail": 5,
+    "write_copy_of_slice_partial_fail": 5,
+    "write_slice_empty_pass": 5,
+    "write_clone_of_slice_pass": 5,
+    "write_clone_of_slice_impl_pass": 5,
+    "write_clone_of_slice_impl_fail": 5,
+    "write_clone_of_slice_panic_fail": 5,
+    "write_clone_of_slice_len_fail": 5,
+    "once_call_pass": 4,
+    "lazy_lock_static_pass": 4,
+    "lazy_lock_static_fail": 4,
+    "lazy_lock_map_pass": 20,
+    "lazy_lock_map_fail": 20,
+    "once_lock_vec_loop_pass": 5,
+    "once_lock_vec_loop_fail": 5,
+    "lazy_lock_mutex_string_pass": 4,
+    "assume_init_slice_symbolic_fail": 5,
+    "assume_init_slice_symbolic_pass": 5,
+    "assume_init_slice_drop_pass": 4,
+    "assume_init_slice_drop_count_fail": 4,
+    "hash_map_cow_key_pass": 20,
+    "hash_map_cow_key_fail": 20,
+    "btree_set_union_pass": 12,
+    "btree_set_union_fail": 12,
+    "cow_str_pass": 6,
+    "cow_str_fail": 7,
+    "cow_to_mut_pass": 4,
+    "cow_to_mut_fail": 4,
+    "cow_add_pass": 6,
+    "cow_add_fail": 4,
+    "cow_convert_pass": 4,
+    "cow_convert_fail": 4,
+    "cow_slice_pass": 8,
+    "cow_format_pass": 20,
+    "cow_format_fail": 20,
+    "cow_leak_pass": 5,
+    "cow_unsafe_pass": 5,
+    "cow_dangling_fail": 4,
+    "cow_print_effect_fail": 8,
+    "box_error_from_cow_pass": 6,
+    "box_error_from_cow_fail": 6,
+    "cow_user_owned_pass": 3,
+    "str_replace_pass": 8,
+    "str_replace_fail": 6,
+    "str_replace_branch_pass": 6,
+    "str_replace_ascii_fail": 5,
+    "str_replace_char_pass": 5,
+    "str_replace_char_fail": 5,
+    "str_replace_pattern_pass": 8,
+    "str_replacen_pass": 7,
+    "str_replacen_fail": 7,
+    "str_repeat_pass": 12,
+    "str_repeat_fail": 8,
+    "slice_repeat_pass": 8,
+    "slice_repeat_fail": 8,
+    "slice_repeat_symbolic_pass": 12,
+    "str_to_ascii_case_pass": 10,
+    "str_to_ascii_case_fail": 5,
+    "slice_to_ascii_case_pass": 4,
+    "slice_to_ascii_case_fail": 4,
+    "align_offset_loop_pass": 18,
+    "align_offset_loop_fail": 18,
+    "align_to_loop_pass": 34,
+    "align_to_loop_fail": 34,
+    "format_derived_precision_fail": 45,
+    "format_derived_precision_pass": 45,
+    "format_count_order_fail": 20,
+    "format_count_range_fail": 20,
+    "format_count_range_pass": 20,
+    "format_precision_argument_fail": 20,
+    "format_precision_argument_pass": 20,
+    "format_user_count_fail": 20,
+    "format_user_count_pass": 20,
+    "format_width_argument_fail": 20,
+    "format_width_argument_pass": 20,
+    "format_width_choice_fail": 20,
+    "format_width_choice_pass": 20,
+    "string_write_count_fail": 20,
+    "string_write_count_pass": 20,
+    "format_precision_capacity_fail": 20,
+    "format_precision_capacity_pass": 20,
+    "format_precision_fail": 20,
+    "format_precision_pass": 20,
+    "format_precision_scalar_fail": 20,
+    "format_precision_scalar_pass": 20,
+    "format_precision_symbolic_fail": 20,
+    "format_precision_symbolic_pass": 20,
+    "format_precision_width_fail": 20,
+    "format_user_precision_fail": 20,
+    "format_user_precision_pass": 20,
+    "print_count_fail": 20,
+    "print_count_pass": 20,
+    "print_count_user_fail": 20,
+    "print_user_precision_fail": 20,
+    "print_user_precision_pass": 20,
+    "string_write_precision_fail": 20,
+    "string_write_precision_pass": 20,
+    "string_write_precision_symbolic_fail": 20,
+    "string_write_precision_symbolic_pass": 20,
     "slice_concat_str_pass": 6,
     "slice_concat_str_fail": 5,
     "slice_concat_vec_pass": 6,
@@ -120,6 +303,19 @@ KANI_UNWIND = {
     "slice_join_dangling_fail": 5,
     "box_error_from_send_sync_pass": 3,
     "box_error_from_send_sync_fail": 3,
+    "slice_rotate_box_fail": 4,
+    "slice_rotate_box_pass": 4,
+    "slice_rotate_drop_pass": 4,
+    "slice_rotate_padding_pass": 9,
+    "slice_rotate_range_fail": 5,
+    "slice_rotate_length_pass": 5,
+    "slice_rotate_length_fail": 5,
+    "slice_rotate_unsafe_box_pass": 4,
+    "slice_rotate_subslice_pass": 6,
+    "slice_rotate_symbolic_fail": 5,
+    "slice_rotate_symbolic_pass": 5,
+    "slice_rotate_tuple_pass": 5,
+    "slice_rotate_vec_string_pass": 4,
     "slice_sort_runs_fail": 4098,
     "slice_sort_pass": 4,
     "slice_sort_fail": 4,
@@ -294,6 +490,24 @@ KANI_UNWIND = {
     "tuple_clone_value_pass": 4,
     "vec_macro_tuple_pass": 4,
     "vec_macro_tuple_fail": 4,
+    "to_string_128_fail": 42,
+    "to_string_128_pass": 42,
+    "to_string_bool_fail": 7,
+    "to_string_bool_pass": 7,
+    "to_string_capacity_fail": 22,
+    "to_string_capacity_pass": 22,
+    "to_string_char_fail": 6,
+    "to_string_char_pass": 6,
+    "to_string_generic_fail": 8,
+    "to_string_generic_pass": 8,
+    "to_string_integer_fail": 8,
+    "to_string_integer_pass": 8,
+    "to_string_limits_fail": 22,
+    "to_string_limits_pass": 22,
+    "to_string_map_fail": 8,
+    "to_string_map_pass": 8,
+    "to_string_wide_fail": 8,
+    "to_string_wide_pass": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -477,7 +691,10 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
                           timeout=timeout)
     if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
         raise RuntimeError(f"oracle harness error: {proc.stderr}")
-    return proc.returncode, proc.stderr
+    # A `main` that returns `Err` exits with status 1, which is no panic.
+    returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
+                    and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
+    return 0 if returned_err else proc.returncode, proc.stderr
 
 
 class Fixture:
@@ -566,15 +783,18 @@ class Fixture:
         out.write_text(text + defs)
         return out
 
+    def edition(self):
+        """The Rust edition ESBMC compiles the fixture for."""
+        if "--rust-edition" in self.flags:
+            return self.flags[self.flags.index("--rust-edition") + 1]
+        return "2021"
+
     def compile(self, workdir):
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
-        edition = "2021"
-        if "--rust-edition" in self.flags:
-            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            self.args.rustc, *RUSTFLAGS, f"--edition={self.edition()}", *sanitizer, "--extern",
             f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
@@ -766,14 +986,20 @@ class Fixture:
         text = LOOP_INVARIANT.sub(
             r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else None)
+        if unwind is None and ONCE.search(text):
+            unwind = KANI_ONCE_UNWIND
         attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
+        if "dbg!" in text:
+            text = KANI_DBG + text
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
+        env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}
         proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *flags],
                               cwd=workdir,
+                              env=env,
                               capture_output=True,
                               text=True,
                               check=False,

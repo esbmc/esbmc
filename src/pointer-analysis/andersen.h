@@ -19,24 +19,22 @@
 /// A *points-to* analysis answers the question "which objects can this
 /// pointer refer to?".  Andersen's analysis computes a single,
 /// **flow-insensitive**, **context-insensitive**, **whole-program**
-/// answer: for every abstract location it gives one points-to set that is
-/// valid at *every* program point.  It ignores statement order (flow
-/// insensitivity) and merges all call sites of a function (context
-/// insensitivity).  That makes it far cheaper than the flow-sensitive
-/// value-set analysis, at the price of precision.
+/// answer: one points-to set per abstract location, valid at *every* program
+/// point.  It ignores statement order and merges all call sites of a
+/// function, which makes it far cheaper than the flow-sensitive value-set
+/// analysis, but less precise.
 ///
 /// It is *sound*: the real target of any pointer at run time is always
-/// contained in the computed set (assuming the constraint frontend models
-/// every assignment).  It may be *imprecise*: the set can contain objects a
+/// contained in the computed set, assuming the constraint frontend models
+/// every assignment.  It may be *imprecise*: the set can contain objects a
 /// pointer never actually refers to.
 ///
 /// \section andersen_model The abstraction: nodes
 ///
 /// Every variable and every allocation site in the program is abstracted to
 /// a single **node** (see \ref andersent::node_id).  A heap allocation inside
-/// a loop is one node no matter how many concrete objects it creates at run
-/// time — that is the source of most of Andersen's imprecision, and it is what
-/// keeps the analysis finite and fast.
+/// a loop is one node however many objects it creates at run time.  This keeps
+/// the analysis finite and fast, but causes most of its imprecision.
 ///
 /// The result is a map `pts : node_id -> set<node_id>` where `n' in pts[n]`
 /// means "the pointer abstracted by `n` may hold the address of the object
@@ -64,26 +62,23 @@
 ///
 /// \section andersen_soundness Soundness contract (why the TOP node exists)
 ///
-/// This analysis is deliberately the *coarsest, quickest* one: it exists only
-/// to authorise **safe** GOTO rewrites, while symbolic execution provides the
-/// real precision.  For that role correctness needs exactly one property: the
-/// points-to set must be a sound **over-approximation** — a superset of what a
-/// pointer can really hold.  Every consumer is built to degrade safely when
-/// the set grows: it abstains from the optimisation (k-induction disables the
-/// inductive step; GCSE havocs more).  Coarseness therefore costs
-/// *optimisation opportunity*, never soundness.
+/// This analysis exists only to authorise **safe** GOTO rewrites; symbolic
+/// execution provides the real precision.  For that role the points-to set must
+/// be a sound **over-approximation**: a superset of what a pointer can really
+/// hold.  When the set grows, every consumer abstains from the optimisation
+/// (k-induction disables the inductive step; GCSE havocs more), so coarseness
+/// costs *optimisation opportunity*, never soundness.
 ///
-/// The real risk is the opposite — **under**-approximation.  If the frontend
-/// fails to model some way a pointer gets a value (external call, inline asm,
-/// int->ptr cast, union type-pun, varargs), an empty set would let a consumer
-/// wrongly conclude "nothing to invalidate" and apply an unsafe rewrite.
+/// The risk is **under**-approximation.  If the frontend fails to model some
+/// way a pointer gets a value (external call, inline asm, int->ptr cast, union
+/// type-pun, varargs), an empty set would let a consumer wrongly conclude
+/// "nothing to invalidate" and apply an unsafe rewrite.
 ///
-/// \ref andersent::TOP closes that hole.  It is the reserved node "may point
-/// anywhere".  Any assignment \ref andersent::collect_constraints cannot
-/// classify must route its LHS to TOP (see \ref andersent::points_to_top).
-/// The query layer then reports an unnameable (`unknown`) target, which every
-/// consumer already treats as "abstain / be maximally conservative".
-/// Model-less code stays sound.
+/// \ref andersent::TOP, the reserved node "may point anywhere", closes that
+/// hole.  Any assignment \ref andersent::collect_constraints cannot classify
+/// must route its LHS to TOP (see \ref andersent::points_to_top).  The query
+/// layer then reports an unnameable (`unknown`) target, which every consumer
+/// already treats as "abstain / be maximally conservative".
 ///
 /// One statement cannot even be routed per object: inline asm, whose operands
 /// IREP2 does not keep.  It sets \ref andersent::everything_escapes, and every

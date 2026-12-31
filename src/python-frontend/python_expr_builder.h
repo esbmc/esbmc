@@ -56,6 +56,9 @@ void set_symbol_type_if_carried(symbolt &sym, const typet &t);
 // Symbol reference `sym`.
 exprt build_symbol(const symbolt &sym);
 
+// Typecast `from` to type `t`, in IREP2.
+expr2tc build_typecast2(const exprt &from, const type2tc &t);
+
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
 
@@ -75,6 +78,10 @@ exprt build_address_of(const exprt &obj);
 // expressions are returned unchanged.
 exprt decay_function_to_pointer(const exprt &value);
 
+// Dereference `ptr` to a value of type `t`, in IREP2. Unlike
+// build_dereference, it does not take a type with a dyn-sized array.
+expr2tc build_dereference2(const exprt &ptr, const type2tc &t);
+
 // Dereference `ptr` to a value of type `t`.
 exprt build_dereference(const exprt &ptr, const typet &t);
 
@@ -82,7 +89,15 @@ exprt build_dereference(const exprt &ptr, const typet &t);
 // when the source is not a struct/union/symbol value.
 exprt build_member(const exprt &base, const irep_idt &name, const typet &t);
 
+// `base.name : t` in IREP2, nil when the source is not a struct/union/symbol
+// value.
+expr2tc build_member2(const exprt &base, const irep_idt &name, const typet &t);
+
 // `(*obj).field : field_type`, where `obj` is a pointer to a struct.
+expr2tc build_deref_member2(
+  const exprt &obj,
+  const irep_idt &field,
+  const type2tc &field_type);
 exprt build_deref_member(
   const exprt &obj,
   const irep_idt &field,
@@ -158,6 +173,13 @@ exprt build_notequal(const exprt &a, const exprt &b);
 // round-trip.
 exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_);
 
+// Expression-context call `fn(args...) : return_type`, in IREP2. Unlike
+// build_call_expr, it does not take a type with a dyn-sized array.
+expr2tc build_call_expr2(
+  const symbolt &fn,
+  const type2tc &return_type,
+  const std::vector<exprt> &args);
+
 // Expression-context call `fn(args...) : return_type`, fn a function symbol.
 exprt build_call_expr(
   const symbolt &fn,
@@ -169,6 +191,12 @@ exprt build_call_expr(
 exprt build_call_expr(
   const irep_idt &fn_id,
   const typet &return_type,
+  const std::vector<exprt> &args);
+
+// As build_call_expr2, for a callee that is already built.
+expr2tc build_call2(
+  const exprt &callee,
+  const type2tc &return_type,
   const std::vector<exprt> &args);
 
 // Expression-context call `callee(args...) : return_type`, callee an already

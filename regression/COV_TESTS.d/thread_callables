@@ -1,0 +1,5 @@
+regression/esbmc-cpp11/cpp/thread_callables
+regression/esbmc-cpp11/cpp/thread_callables_fail
+regression/esbmc-cpp11/cpp/thread_move_only_argument
+regression/esbmc-cpp11/cpp/thread_exception
+regression/esbmc-cpp11/cpp/thread_exception_fail

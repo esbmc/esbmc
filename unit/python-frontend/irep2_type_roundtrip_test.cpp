@@ -143,6 +143,78 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "python_int_type2 is the IREP2 form of the Python int type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const bool int_encoding = GENERATE(false, true);
+  CAPTURE(int_encoding);
+  config.options.set_option("int-encoding", int_encoding);
+  const typet expected =
+    int_encoding ? typet(signedbv_typet(512)) : long_long_int_type();
+
+  CHECK(type_handler::python_int_type2() == migrate_type(expected));
+  CHECK(full_eq(type_handler::python_int_typet(), expected));
+
+  config.options.set_option("int-encoding", false);
+}
+
+TEST_CASE(
+  "get_list_type2 is the IREP2 form of the pointer to the list model",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const irep_idt list_model = "tag-struct __ESBMC_PyListObj";
+  contextt context;
+  symbolt model;
+  model.id = list_model;
+  model.name = list_model;
+  model.is_type = true;
+  REQUIRE_FALSE(context.add(model));
+
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"filename", "test.py"}, {"body", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const type_handler &th = converter.get_type_handler();
+  const typet expected = pointer_typet(symbol_typet(list_model));
+
+  CHECK(th.get_list_type2() == migrate_type(expected));
+  CHECK(full_eq(th.get_list_type(), expected));
+}
+
+TEST_CASE(
+  "get_complex_struct_type2 is the IREP2 form of the complex struct",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet &legacy = get_complex_struct_type();
+
+  CHECK(get_complex_struct_type2() == migrate_type(legacy));
+  // Type equality ignores some fields; the lowered struct shows them.
+  CHECK(full_eq(
+    migrate_type_back(get_complex_struct_type2()),
+    migrate_type_back(migrate_type(legacy))));
+}
+
+TEST_CASE(
+  "None and Any are pointers to bool and to the empty type",
+  "[python-frontend][irep2][migrate]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  CHECK(pointer_type2tc(get_bool_type()) == migrate_type(none_type()));
+  CHECK(pointer_type2tc(get_empty_type()) == migrate_type(any_type()));
+}
+
+TEST_CASE(
   "complex struct components survive the boundary (Q-P5)",
   "[python-frontend][irep2][migrate]")
 {
@@ -313,7 +385,7 @@ TEST_CASE(
   REQUIRE(th.get_typet(std::string("NoneType")) == pointer_type());
   REQUIRE(th.get_typet(std::string("Optional")) == pointer_type());
 
-  // The list/annotation pointer sites (get_list_type) build pointer_type2tc and
+  // The annotation pointer sites build pointer_type2tc and
   // lower at the seam, but require a populated symbol table to reach directly;
   // the full regression suite exercises them. Here we pin the *pattern* those
   // sites use is byte-identical to the pointer_typet constructor it replaced:
@@ -427,8 +499,9 @@ TEST_CASE(
 
   REQUIRE(type_utils::is_string_type(migrate_type(char_array)));
   REQUIRE(type_utils::is_string_type(migrate_type(pointer_typet(char_array))));
-  REQUIRE_FALSE(type_utils::is_string_type(
-    migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
+  REQUIRE_FALSE(
+    type_utils::is_string_type(
+      migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
   REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
 }
 
@@ -1357,4 +1430,262 @@ TEST_CASE(
     INFO(t.pretty());
     REQUIRE(struct_name_of(t).empty());
   }
+}
+
+TEST_CASE(
+  "function_type2 gives the type of a migrated code_typet",
+  "[python-frontend][irep2][function-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto same = [](const type2tc &built, const code_typet &legacy) {
+    const type2tc migrated = migrate_type(legacy);
+    REQUIRE(built == migrated);
+    REQUIRE(full_eq(migrate_type_back(built), migrate_type_back(migrated)));
+  };
+
+  code_typet no_arguments;
+  no_arguments.return_type() = empty_typet();
+  same(function_type2(get_empty_type()), no_arguments);
+
+  code_typet scalars;
+  scalars.return_type() = gen_pointer_type(char_type());
+  for (const typet &t : std::vector<typet>{
+         gen_pointer_type(char_type()),
+         int_type(),
+         long_long_int_type(),
+         signedbv_typet(64),
+         size_type()})
+    scalars.arguments().push_back(code_typet::argumentt(t));
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  same(
+    function_type2(
+      char_ptr,
+      {char_ptr,
+       int_type2(),
+       long_long_int_type2(),
+       get_int64_type(),
+       size_type2()}),
+    scalars);
+
+  code_typet returns_bool;
+  returns_bool.return_type() = bool_type();
+  same(function_type2(get_bool_type()), returns_bool);
+}
+
+TEST_CASE(
+  "build_member2 gives the member that build_member migrates to",
+  "[python-frontend][irep2][member]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  struct_typet pair;
+  pair.tag("pair");
+  pair.components().emplace_back("element_0", long_long_int_type());
+  pair.components().emplace_back(
+    "element_1", array_typet(char_type(), from_integer(3, size_type())));
+  pair.components().emplace_back("type_id", size_type());
+
+  symbolt pair_sym, ref_sym;
+  pair_sym.id = pair_sym.name = "p";
+  pair_sym.set_type(pair);
+  ref_sym.id = ref_sym.name = "r";
+  ref_sym.set_type(pointer_typet(pair));
+  context.add(pair_sym);
+  context.add(ref_sym);
+  const exprt base = python_expr::build_symbol(*context.find_symbol("p"));
+  const exprt ref = python_expr::build_symbol(*context.find_symbol("r"));
+
+  REQUIRE(is_nil_expr(python_expr::build_member2(ref, "type_id", size_type())));
+  REQUIRE(
+    python_expr::build_member(ref, "type_id", size_type()) ==
+    member_exprt(ref, "type_id", size_type()));
+
+  for (const auto &c : pair.components())
+  {
+    const irep_idt &name = c.get_name();
+    expr2tc member, deref_member;
+    migrate_expr(python_expr::build_member(base, name, c.type()), member);
+    migrate_expr(
+      python_expr::build_deref_member(ref, name, c.type()), deref_member);
+
+    const expr2tc member2 = python_expr::build_member2(base, name, c.type());
+    REQUIRE(to_member2t(member2).member == name);
+    REQUIRE(member2 == member);
+
+    const expr2tc deref_member2 =
+      python_expr::build_deref_member2(ref, name, migrate_type(c.type()));
+    REQUIRE(is_dereference2t(to_member2t(deref_member2).source_value));
+    REQUIRE(deref_member2 == deref_member);
+  }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "get_tuple_element2 gives what get_tuple_element migrates to",
+  "[python-frontend][irep2][tuple]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &converter.name_space();
+
+  tuple_handler &tuples = converter.get_tuple_handler();
+  const std::vector<typet> types = {
+    long_long_int_type(), double_type(), pointer_typet(char_type())};
+  const struct_typet type = tuples.create_tuple_struct_type(types);
+  struct_exprt literal(type);
+  for (const typet &t : types)
+    literal.copy_to_operands(symbol_exprt("e", t));
+
+  for (const exprt &tuple : {exprt(symbol_exprt("t", type)), exprt(literal)})
+    for (size_t i = 0; i < types.size(); i++)
+    {
+      const expr2tc built = tuples.get_tuple_element2(tuple, type, i);
+      REQUIRE(is_symbol2t(built) == (tuple.id() == "struct"));
+      REQUIRE(built == migrate_expr(tuples.get_tuple_element(tuple, type, i)));
+    }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "untyped_str_type2 gives the type of a str of unknown length",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+
+  const type2tc migrated =
+    migrate_type(converter.get_type_handler().get_typet("str", 0));
+  REQUIRE(untyped_str_type2() == migrated);
+  REQUIRE(full_eq(
+    migrate_type_back(untyped_str_type2()), migrate_type_back(migrated)));
+}
+
+TEST_CASE(
+  "the subtype of a char migrates to the empty type",
+  "[python-frontend][irep2][str-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  REQUIRE(migrate_type(char_type().subtype()) == get_empty_type());
+}
+
+TEST_CASE(
+  "build_typecast2 gives the cast that build_typecast migrates to",
+  "[python-frontend][irep2][typecast]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const std::vector<exprt> operands = {
+    from_integer(-1, int_type()),
+    symbol_exprt("i", long_long_int_type()),
+    symbol_exprt("n", size_type()),
+    symbol_exprt("b", bool_type()),
+    symbol_exprt("d", double_type())};
+  const std::vector<std::pair<typet, type2tc>> types = {
+    {signed_size_type(), signed_size_type2()},
+    {signedbv_typet(64), get_int64_type()},
+    {double_type(), double_type2()}};
+
+  for (const exprt &from : operands)
+    for (const auto &[legacy, native] : types)
+    {
+      expr2tc migrated;
+      migrate_expr(python_expr::build_typecast(from, legacy), migrated);
+      const expr2tc built = python_expr::build_typecast2(from, native);
+      REQUIRE(built == migrated);
+      REQUIRE(full_eq(migrate_expr_back(built), migrate_expr_back(migrated)));
+    }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "the IREP2 call and dereference builders give what the legacy ones migrate "
+  "to",
+  "[python-frontend][irep2][call]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const pointer_typet void_ptr{empty_typet()};
+  code_typet fn_type;
+  fn_type.return_type() = bool_type();
+  fn_type.arguments().emplace_back(void_ptr);
+  fn_type.arguments().emplace_back(size_type());
+
+  symbolt fn, ptr;
+  fn.id = fn.name = "f";
+  fn.set_type(fn_type);
+  ptr.id = ptr.name = "p";
+  ptr.set_type(pointer_typet(void_ptr));
+  context.add(fn);
+  context.add(ptr);
+  const symbolt &callee = *context.find_symbol("f");
+  const exprt ref = python_expr::build_symbol(*context.find_symbol("p"));
+  const auto migrated = [](const exprt &e) {
+    expr2tc result;
+    migrate_expr(e, result);
+    return result;
+  };
+  // full_eq also compares the attributes that operator== ignores.
+  const auto same = [](const expr2tc &a, const expr2tc &b) {
+    return a == b && full_eq(migrate_expr_back(a), migrate_expr_back(b));
+  };
+
+  const expr2tc deref =
+    python_expr::build_dereference2(ref, pointer_type2tc(get_empty_type()));
+  REQUIRE(is_dereference2t(deref));
+  REQUIRE(same(deref, migrated(python_expr::build_dereference(ref, void_ptr))));
+
+  const std::vector<exprt> args = {
+    migrate_expr_back(deref), from_integer(3, size_type())};
+  const expr2tc by_symbol =
+    python_expr::build_call_expr2(callee, get_bool_type(), args);
+  REQUIRE(to_sideeffect2t(by_symbol).arguments.size() == 2);
+  REQUIRE(same(
+    by_symbol,
+    migrated(python_expr::build_call_expr(callee, bool_type(), args))));
+
+  const exprt callee_expr = python_expr::build_symbol(callee);
+  const expr2tc by_expr =
+    python_expr::build_call2(callee_expr, get_bool_type(), args);
+  REQUIRE(by_expr == by_symbol);
+  REQUIRE(same(
+    by_expr,
+    migrated(python_expr::build_call(callee_expr, bool_type(), args))));
+
+  migrate_namespace_lookup = saved;
 }

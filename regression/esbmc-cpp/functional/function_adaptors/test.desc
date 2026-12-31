@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--std c++98 --unwind 4
+^VERIFICATION SUCCESSFUL$

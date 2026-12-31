@@ -101,6 +101,11 @@ if(ESBMC_HAVE_UCHAR_H)
     list(APPEND ESBMC_TEST_CAPABILITIES uchar_h)
 endif()
 
+check_include_file(error.h ESBMC_HAVE_ERROR_H)
+if(ESBMC_HAVE_ERROR_H)
+    list(APPEND ESBMC_TEST_CAPABILITIES error_h)
+endif()
+
 # --32 reads the bundled 32-bit libc that c2goto builds, not the host's own
 # headers, so the capability follows that build option rather than the host
 # CPU. Apple Silicon keeps it on and runs the --32 tests; the aarch64 Linux
@@ -118,6 +123,10 @@ endif()
 
 if(ESBMC_BUNDLE_LIBC)
     list(APPEND ESBMC_TEST_CAPABILITIES bundled_libc)
+endif()
+
+if(ESBMC_CLANG_HEADERS_BUNDLED)
+    list(APPEND ESBMC_TEST_CAPABILITIES bundled_clang_headers)
 endif()
 
 # The bundled musl libm is only reached where the host's own <math.h> does not
@@ -165,6 +174,11 @@ endif()
 # A test outside regression/cvc that selects the backend with --cvc5.
 if(ENABLE_CVC5)
     list(APPEND ESBMC_TEST_CAPABILITIES cvc5)
+endif()
+
+# A test that selects the backend with --boolector.
+if(ENABLE_BOOLECTOR)
+    list(APPEND ESBMC_TEST_CAPABILITIES boolector)
 endif()
 
 string(REPLACE ";" "," ESBMC_TEST_CAPABILITIES_ARG "${ESBMC_TEST_CAPABILITIES}")
@@ -867,6 +881,17 @@ set(_very_slow_regression_tests
     "regression/python-intensive/problem1_fail"
 )
 
+# KNOWNBUG tests that only ever end by timeout. Waiting for the whole budget
+# tells nothing more; the bug counts as fixed once the test ends in a quarter.
+math(EXPR ESBMC_REGRESS_TIMEOUT_SHORT "${ESBMC_REGRESS_TIMEOUT} / 4")
+math(EXPR ESBMC_REGRESS_CTEST_TIMEOUT_SHORT
+     "${ESBMC_REGRESS_TIMEOUT_SHORT} + ${ESBMC_REGRESS_TIMEOUT_GRACE}")
+set(_timeout_only_knownbug_tests
+    # Even a graph with one edge takes minutes (#4802).
+    "regression/quixbugs/shortest_paths"
+    "regression/quixbugs/shortest_paths_fail"
+)
+
 foreach(_t IN LISTS _slow_regression_tests)
     if(TEST ${_t})
         # Three coupled budgets to keep aligned:
@@ -884,6 +909,14 @@ foreach(_t IN LISTS _slow_regression_tests)
           TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_SLOW}
         )
         esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_SLOW})
+    endif()
+endforeach()
+foreach(_t IN LISTS _timeout_only_knownbug_tests)
+    if(TEST ${_t})
+        set_tests_properties(${_t} PROPERTIES
+          TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_SHORT}
+        )
+        esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_SHORT})
     endif()
 endforeach()
 foreach(_t IN LISTS _very_slow_regression_tests)

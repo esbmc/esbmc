@@ -40,8 +40,10 @@ typedef int32_t __clockid_t;
 
 typedef unsigned long int pthread_t;
 
+/* The size of glibc's, which library/pthread_lib.c relies on. */
 typedef union pthread_attr_t
 {
+  char __size[sizeof(long int) == 8 ? 56 : 36];
   long int __align;
 } pthread_attr_t;
 
@@ -59,12 +61,17 @@ typedef struct
   /* The owner's nesting depth, which only a recursive mutex takes above 1. */
   unsigned int __depth;
 } pthread_mutex_t;
+#ifdef __APPLE__
+/* <dirent.h> has a member of this type. */
+typedef pthread_mutex_t __darwin_pthread_mutex_t;
+#endif
 
 /* Mutex initializer. PTHREAD_MUTEX_NORMAL is 0, so a statically initialised
    mutex gets the default kind. */
 #define PTHREAD_MUTEX_INITIALIZER { 0, 0, 0, 0, 0, }
 
-/* __align holds the mutex kind; see __ESBMC_mutexattr_kind. */
+/* __align holds the mutex kind and the other attributes; see
+   __ESBMC_mutexattr_get. */
 typedef union
 {
   int __align;
@@ -114,8 +121,9 @@ typedef union
 //#endif
 
 
-/* Always exposed: ESBMC never defines __USE_XOPEN2K, so guarding these made
-   barriers and spinlocks unusable outright (#6478). */
+/* ESBMC never defines __USE_XOPEN2K or __USE_UNIX98, so guarding these made
+   barriers and spinlocks unusable outright (#6478). What is still guarded below
+   writes memory and has no model. */
 /* POSIX spinlock data type. Both fields are ESBMC bookkeeping: __lock holds
    the state and __waiters the blocked-thread count, as for pthread_mutex_t. */
 typedef struct
@@ -141,11 +149,6 @@ typedef union
 {
   int __align;
 } pthread_barrierattr_t;
-
-struct sched_param
-{
-   int __sched_priority;
-};
 
 #if __WORDSIZE == 32
 /* Extra attributes for the cleanup functions.  */
@@ -177,7 +180,6 @@ enum
 };
 
 
-#ifdef __USE_XOPEN2K
 /* Robust mutex or not flags.  */
 enum
 {
@@ -186,10 +188,8 @@ enum
   PTHREAD_MUTEX_ROBUST,
   PTHREAD_MUTEX_ROBUST_NP = PTHREAD_MUTEX_ROBUST
 };
-#endif
 
 
-#ifdef __USE_UNIX98
 /* Mutex protocols.  */
 enum
 {
@@ -197,10 +197,8 @@ enum
   PTHREAD_PRIO_INHERIT,
   PTHREAD_PRIO_PROTECT
 };
-#endif
 
 /* Read-write lock types.  */
-#if defined __USE_UNIX98 || defined __USE_XOPEN2K
 enum
 {
   PTHREAD_RWLOCK_PREFER_READER_NP,
@@ -208,7 +206,6 @@ enum
   PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP,
   PTHREAD_RWLOCK_DEFAULT_NP = PTHREAD_RWLOCK_PREFER_READER_NP
 };
-#endif  /* Unix98 or XOpen2K */
 
 
 /* Scheduler inheritance.  */
@@ -401,7 +398,6 @@ extern int pthread_attr_getstacksize (__const pthread_attr_t *__restrict
 extern int pthread_attr_setstacksize (pthread_attr_t *__attr,
 				      size_t __stacksize);
 
-#ifdef __USE_XOPEN2K
 /* Return the previously set address for the stack.  */
 extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
 				  void **__restrict __stackaddr,
@@ -412,7 +408,6 @@ extern int pthread_attr_getstack (__const pthread_attr_t *__restrict __attr,
    address will make the implementation on some architectures impossible.  */
 extern int pthread_attr_setstack (pthread_attr_t *__attr, void *__stackaddr,
 				  size_t __stacksize);
-#endif
 
 /* Functions for scheduling control.  */
 
@@ -429,13 +424,11 @@ extern int pthread_getschedparam (pthread_t __target_thread,
 /* Set the scheduling priority for TARGET_THREAD.  */
 extern int pthread_setschedprio (pthread_t __target_thread, int __prio);
 
-#ifdef __USE_UNIX98
 /* Determine level of concurrency.  */
 extern int pthread_getconcurrency (void);
 
 /* Set new concurrency level to LEVEL.  */
 extern int pthread_setconcurrency (int __level);
-#endif
 
 /* Functions for handling initialization.  */
 
@@ -492,12 +485,10 @@ extern int pthread_mutex_trylock (pthread_mutex_t *__mutex);
 /* Lock a mutex.  */
 extern int pthread_mutex_lock (pthread_mutex_t *__mutex);
 
-#ifdef __USE_XOPEN2K
 /* Wait until lock becomes available, or specified time passes. */
 extern int pthread_mutex_timedlock (pthread_mutex_t *__restrict __mutex,
 				    __const struct timespec *__restrict
 				    __abstime);
-#endif
 
 /* Unlock a mutex.  */
 extern int pthread_mutex_unlock (pthread_mutex_t *__mutex);
@@ -515,10 +506,8 @@ extern int pthread_mutex_setprioceiling (pthread_mutex_t *__restrict __mutex,
 					 int *__restrict __old_ceiling);
 
 
-#ifdef __USE_XOPEN2K8
 /* Declare the state protected by MUTEX as consistent.  */
 extern int pthread_mutex_consistent (pthread_mutex_t *__mutex);
-#endif
 
 
 /* Functions for handling mutex attributes.  */
@@ -570,7 +559,6 @@ extern int pthread_mutexattr_getprioceiling (__const pthread_mutexattr_t *
 extern int pthread_mutexattr_setprioceiling (pthread_mutexattr_t *__attr,
 					     int __prioceiling);
 
-#ifdef __USE_XOPEN2K
 /* Get the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 					int *__robustness);
@@ -578,7 +566,6 @@ extern int pthread_mutexattr_getrobust (__const pthread_mutexattr_t *__attr,
 /* Set the robustness flag of the mutex attribute ATTR.  */
 extern int pthread_mutexattr_setrobust (pthread_mutexattr_t *__attr,
 					int __robustness);
-#endif
 
 
 /* Functions for handling read-write locks. Unguarded because ESBMC defines
@@ -600,12 +587,10 @@ extern int pthread_rwlock_rdlock (pthread_rwlock_t *__rwlock);
 /* Try to acquire read lock for RWLOCK.  */
 extern int pthread_rwlock_tryrdlock (pthread_rwlock_t *__rwlock);
 
-# ifdef __USE_XOPEN2K
 /* Try to acquire read lock for RWLOCK or return after specfied time.  */
 extern int pthread_rwlock_timedrdlock (pthread_rwlock_t *__restrict __rwlock,
 				       __const struct timespec *__restrict
 				       __abstime);
-# endif
 
 /* Acquire write lock for RWLOCK.  */
 extern int pthread_rwlock_wrlock (pthread_rwlock_t *__rwlock);
@@ -613,12 +598,10 @@ extern int pthread_rwlock_wrlock (pthread_rwlock_t *__rwlock);
 /* Try to acquire write lock for RWLOCK.  */
 extern int pthread_rwlock_trywrlock (pthread_rwlock_t *__rwlock);
 
-# ifdef __USE_XOPEN2K
 /* Try to acquire write lock for RWLOCK or return after specfied time.  */
 extern int pthread_rwlock_timedwrlock (pthread_rwlock_t *__restrict __rwlock,
 				       __const struct timespec *__restrict
 				       __abstime);
-# endif
 
 /* Unlock RWLOCK.  */
 extern int pthread_rwlock_unlock (pthread_rwlock_t *__rwlock);
@@ -705,7 +688,6 @@ extern int pthread_condattr_getpshared (__const pthread_condattr_t *
 extern int pthread_condattr_setpshared (pthread_condattr_t *__attr,
 					int __pshared);
 
-#ifdef __USE_XOPEN2K
 /* Get the clock selected for the conditon variable attribute ATTR.  */
 extern int pthread_condattr_getclock (__const pthread_condattr_t *
 				      __restrict __attr,
@@ -714,10 +696,8 @@ extern int pthread_condattr_getclock (__const pthread_condattr_t *
 /* Set the clock selected for the conditon variable attribute ATTR.  */
 extern int pthread_condattr_setclock (pthread_condattr_t *__attr,
 				      __clockid_t __clock_id);
-#endif
 
 
-/* Always exposed; see the type definitions above. */
 /* Functions to handle spinlocks.  */
 
 /* Initialize the spinlock LOCK.  If PSHARED is nonzero the spinlock can

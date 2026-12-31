@@ -108,12 +108,6 @@ class _QualifyImportedNestedClasses(ast.NodeTransformer):
         return node
 
 
-def _has_star_import(tree: ast.AST) -> bool:
-    return any(
-        isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
-        for node in ast.walk(tree))
-
-
 def _identifiers(tree: ast.AST) -> set[str]:
     names = set()
     for node in ast.walk(tree):
@@ -167,6 +161,8 @@ def qualify_imported_nested_classes(hoisted: dict[str, dict],
     ``hoisted`` maps a module to its ``(outer, inner) -> name`` renames.
     Returns the hoisted names each module must now export, per module.
     """
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.binding_sites import has_star_import
     exported: dict[str, set[str]] = {}
     importers = list(importers)
     for module_name, renames in _safe_renames(hoisted, importers).items():
@@ -174,7 +170,7 @@ def qualify_imported_nested_classes(hoisted: dict[str, dict],
             continue
         outers = {outer for outer, _inner in renames}
         for importer_name, tree in importers:
-            if importer_name == module_name or _has_star_import(tree):
+            if importer_name == module_name or has_star_import(tree):
                 continue
             paths = _module_paths(tree, module_name)
             from_imported = _from_imported(tree, module_name, outers)

@@ -1,0 +1,2 @@
+regression/esbmc-cpp/cpp/map_iterator_writes
+regression/esbmc-cpp/cpp/map_iterator_writes_fail

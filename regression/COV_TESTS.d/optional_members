@@ -1,0 +1,5 @@
+regression/esbmc-cpp17/cpp/optional_members
+regression/esbmc-cpp17/cpp/optional_move_only
+regression/esbmc-cpp17/cpp/optional_convert_value
+regression/esbmc-cpp17/cpp/optional_members_fail
+regression/esbmc-cpp23/cpp/optional_monadic

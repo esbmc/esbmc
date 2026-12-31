@@ -1,0 +1,5 @@
+CORE
+main.c
+--scalarize-structs
+^\s+padding byte$
+^VERIFICATION FAILED$

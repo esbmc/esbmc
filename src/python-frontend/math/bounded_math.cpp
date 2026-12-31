@@ -272,7 +272,7 @@ exprt binary_exponent(const exprt &a, bool high)
     equality2tc(biased, constant_int2tc(get_int64_type(), 0)),
     subnormal,
     normal);
-  return migrate_expr_back(typecast2tc(migrate_type(double_type()), exponent));
+  return migrate_expr_back(typecast2tc(double_type2(), exponent));
 }
 } // namespace
 

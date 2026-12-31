@@ -48,13 +48,14 @@ public:
   void get_entries_rec(
     const std::string &identifier,
     const std::string &suffix,
-    const typet &type,
+    const type2tc &type,
     std::list<value_sett::entryt> &dest);
 
 protected:
   const bool integers;
 
-  bool check_type(const typet &type);
+  /// Whether an entry is needed for a scalar of type \p type.
+  bool check_type(const type2tc &type) const;
   void add_vars(const goto_functionst &goto_functions);
   void add_vars(const goto_programt &goto_programa);
 

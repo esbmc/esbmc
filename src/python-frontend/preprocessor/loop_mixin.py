@@ -12,6 +12,8 @@ import copy
 import sys
 from typing import Dict, Optional, Set
 
+from preprocessor.binding_sites import mentions
+
 __all__ = ["LoopMixin"]
 
 
@@ -217,11 +219,30 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        self._inline_generator_iterable(node)
         prefix = self._lower_nested_comprehensions(node)
         result = self._visit_for(node)
         if not prefix:
             return result
         return prefix + (result if isinstance(result, list) else [result])
+
+    def _inline_generator_iterable(self, node):
+        """Rewrite `for x in (E for v in I if C)` to `for v in I: if C: x = E`,
+        with v renamed. A generator evaluates one item per iteration, so C and
+        E run as often there, and in the same order (#13718)."""
+        while isinstance(node.iter, ast.GeneratorExp) and len(node.iter.generators) == 1:
+            element, clause = node.iter.elt, node.iter.generators[0]
+            for old in sorted(self._bound_target_names(clause.target)):
+                new = f"ESBMC_gen_{self.listcomp_counter}_{old}"
+                self.listcomp_counter += 1
+                for scope in [clause.target, element] + clause.ifs:
+                    self._rename_free_name(scope, old, new)
+            node.body.insert(0, ast.Assign(targets=[node.target], value=element))
+            for condition in reversed(clause.ifs):
+                node.body = [ast.If(test=condition, body=node.body, orelse=[])]
+            node.target, node.iter = clause.target, clause.iter
+            node.esbmc_unread_target = False
+            ast.fix_missing_locations(node)
 
     def _lower_nested_comprehensions(self, node):
         """Lower a list comprehension nested in the loop's iterable, such as an
@@ -238,7 +259,9 @@ class LoopMixin:
         """Lower a for loop once comprehensions nested in its iterable are."""
         node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
-        self._forget_literals_changed_in_loop(node)
+        # A statement late in the body runs before the early ones on the next
+        # iteration, so a literal it changes is not known anywhere in it (#8506).
+        self._forget_literals_changed_in(node)
         node.iter = self._unwrap_list_of_str(self._unwrap_nditer_iter(node.iter))
         lowered = self._lower_iterator_protocol_for(node)
         if lowered is not None:
@@ -266,9 +289,9 @@ class LoopMixin:
         return for_else_pre + result + for_else_post
 
     def _enum_members(self, iterable):
-        """The members of the Enum class that `iterable` names, as a tuple, so
-        the loop runs once per member (#13044); the class reads as its name,
-        a str, and the loop ran once for its one character.
+        """The members of the Enum class that `iterable` names, as a tuple, so a
+        loop, len(), list() or tuple() reads each member (#13044, #13737); the
+        class reads as its name, a str of one character.
 
         A member bound to the same constant as an earlier one is an alias of
         it, and CPython leaves it out of the iteration. So is one bound to the
@@ -390,29 +413,6 @@ class LoopMixin:
                     and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name):
                 return stmt.value
         return None
-
-    def _forget_literals_changed_in_loop(self, loop):
-        """Drop the tracked literals that @p loop rebinds or mutates anywhere.
-
-        A statement late in the body runs before the early ones on the next
-        iteration, so a literal it changes is not known anywhere in the loop
-        (#8506).
-        """
-        for n in ast.walk(loop):
-            if isinstance(n, ast.Call):
-                self._invalidate_list_literals_for_call(n)
-                continue
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Name):
-                base = n.value
-            elif isinstance(n, (ast.Name, ast.Subscript)) and not isinstance(n.ctx, ast.Load):
-                base = n
-                while isinstance(base, ast.Subscript):
-                    base = base.value
-            else:
-                continue
-            if isinstance(base, ast.Name):
-                self.list_literal_values.pop(base.id, None)
-                self.dict_literal_values.pop(base.id, None)
 
     def _lower_iterator_protocol_for(self, node):
         """Lower `for x in Obj(...)` over a class with `__iter__`.
@@ -744,7 +744,7 @@ class LoopMixin:
         # stay a literal for the converter, so element sub-expressions are not
         # snapshotted -- a tuple element naming a body-mutated variable would read
         # the mutated value (evaluate-once divergence). Constant tuples are exact.
-        if (isinstance(node.iter, ast.List) and isinstance(node.target, (ast.Tuple, ast.List))
+        if (isinstance(node.iter, ast.List) and self._unrolls_inline_list_literal(node)
                 and self._can_safely_unroll_list_literal_for(node, node.iter)):
             self.is_range_loop = False
             return self._unroll_list_literal_for(node, node.iter)
@@ -782,6 +782,16 @@ class LoopMixin:
         self.is_range_loop = False
         return self._transform_iterable_for(node)
 
+    @staticmethod
+    def _unrolls_inline_list_literal(node):
+        """Whether a `for` over a list literal is unrolled as a name-bound one is:
+        an unpacking target needs each element's shape, and so does a name bound
+        to tuples of more than one size, whose len() no one tuple type gives."""
+        if isinstance(node.target, (ast.Tuple, ast.List)):
+            return True
+        elts = node.iter.elts
+        return all(isinstance(e, ast.Tuple) for e in elts) and len({len(e.elts) for e in elts}) > 1
+
     def _can_safely_unroll_list_literal_for(self, node, list_literal):
         """Decide whether a `for` over a tracked list literal is safe to unroll.
 
@@ -811,6 +821,10 @@ class LoopMixin:
         if all_constants and len(const_types) > 1:
             return False
         return True
+
+    # An element with one of these is an object of its own each time it is evaluated.
+    _EVALUATED_ONCE = (ast.Call, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp,
+                       ast.SetComp)
 
     @staticmethod
     def _is_constant_element(elt):
@@ -894,13 +908,14 @@ class LoopMixin:
             for idx, elt in enumerate(list_literal.elts):
                 temp_name = f"__esbmc_unrolled_item_{counter}_{idx}"
                 temp_names.append(temp_name)
-                if not any(isinstance(n, ast.Call) for n in ast.walk(elt)):
+                if not any(isinstance(n, self._EVALUATED_ONCE) for n in ast.walk(elt)):
                     snap_assign = self._bind(temp_name, copy.deepcopy(elt),
                                              self._tuple_literal_annotation(elt))
                 else:
                     # Read the bound list: re-evaluating the element would
-                    # repeat its calls (#8416). Inference types `xs[i]` as it
-                    # would a user-written read, but refuses a literal mixing
+                    # repeat its calls (#8416) and give a new object in place
+                    # of one that may have changed. Inference types `xs[i]` as
+                    # it would a user-written read, but refuses a literal mixing
                     # constants with other elements, so annotate that one Any,
                     # as the generic iteration path does.
                     mixed = any(map(self._is_constant_element, list_literal.elts))
@@ -909,7 +924,8 @@ class LoopMixin:
                         ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
                                       slice=ast.Constant(value=idx),
                                       ctx=ast.Load()),
-                        ast.Name(id="Any", ctx=ast.Load()) if mixed else None)
+                        ast.Name(id="Any", ctx=ast.Load())
+                        if mixed else self._tuple_literal_annotation(elt))
                 self.ensure_all_locations(snap_assign, node)
                 unrolled.append(snap_assign)
 
@@ -2106,18 +2122,15 @@ class LoopMixin:
                 return self.known_variable_types.get(operand.id) == "float"
             return False
 
-        def mentions_var(operand):
-            return any(isinstance(n, ast.Name) and n.id == var_name for n in ast.walk(operand))
-
         module = ast.Module(body=list(body), type_ignores=[])
         for node in ast.walk(module):
             if (isinstance(node, ast.AugAssign) and isinstance(node.op, arith_ops)
-                    and is_float_operand(node.target) and mentions_var(node.value)):
+                    and is_float_operand(node.target) and mentions(node.value, var_name)):
                 return True
             if isinstance(node, ast.BinOp) and isinstance(node.op, arith_ops):
                 left, right = node.left, node.right
-                if ((mentions_var(left) and is_float_operand(right))
-                        or (mentions_var(right) and is_float_operand(left))):
+                if ((mentions(left, var_name) and is_float_operand(right))
+                        or (mentions(right, var_name) and is_float_operand(left))):
                     return True
         return False
 
@@ -3989,16 +4002,9 @@ class LoopMixin:
         return None
 
     def _once_bound_value(self, name):
-        """The value of the one binding of `name`, when it is a top-level
-        assignment, else None."""
-        if name not in self.once_bound_names:
-            return None
-        for stmt in self.module_statements.values():
-            target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                      else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id == name:
-                return stmt.value
-        return None
+        """The value of the one binding of `name`, when it is an assignment,
+        else None."""
+        return self.once_bound_values.get(name)
 
     def _once_bound_literal_type(self, name):
         """Type of the number or str that the module binds `name` to, else None."""
