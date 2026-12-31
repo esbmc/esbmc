@@ -3470,6 +3470,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           std::string name, id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
+          gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
         }
       }
     }
@@ -3649,6 +3650,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
           std::string name, id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
+          gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
         }
       }
     }
