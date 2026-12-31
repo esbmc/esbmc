@@ -12,11 +12,12 @@ extern crate rustc_span;
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{DefId, LocalDefId, LOCAL_CRATE};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::LangItem;
 use rustc_interface::interface::Compiler;
 use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir::*,
     ty::{self, adjustment, Ty, TyCtxt},
 };
@@ -29,6 +30,10 @@ struct Driver {
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         self.crate_unsafe = crate_unsafe(tcx);
+        if let Some(at) = own_global_allocator(tcx) {
+            self.result = Some(Err(format!("unsupported Rust global allocator at {at}")));
+            return Compilation::Stop;
+        }
         self.result = Some(match tcx.entry_fn(()) {
             Some((id, _)) if tcx.generics_of(id).count() == 0 => lower_program(tcx, id),
             _ => Err("unsupported Rust missing or generic entry point".into()),
@@ -1515,10 +1520,44 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     visitor.visit_body(body);
     visitor.found
 }
+// Whether `#[global_allocator]` generated the function: only the standard library may
+// write the attribute behind this flag.
+fn allocator_shim(tcx: TyCtxt<'_>, id: LocalDefId) -> bool {
+    tcx.def_kind(id) == DefKind::Fn
+        && tcx
+            .codegen_fn_attrs(id)
+            .flags
+            .contains(CodegenFnAttrFlags::RUSTC_STD_INTERNAL_SYMBOL)
+}
 // Whether the crate has `unsafe` code.
 fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()))
+        .any(|id| !allocator_shim(tcx, id) && user_unsafe(tcx, id.to_def_id()))
+}
+// Where the crate declares a `#[global_allocator]` that is not `System`, the default.
+// Library allocations are lowered as `malloc` and never call the crate's allocator.
+fn own_global_allocator(tcx: TyCtxt<'_>) -> Option<String> {
+    if !tcx.has_global_allocator(LOCAL_CRATE) {
+        return None;
+    }
+    // The attribute expands to functions that call the methods of `GlobalAlloc`.
+    let shim = tcx.hir_body_owners().find(|&id| allocator_shim(tcx, id));
+    let Some(shim) = shim else {
+        return Some("an unknown place".into());
+    };
+    let calls = tcx.optimized_mir(shim).basic_blocks.iter();
+    let system = calls
+        .filter_map(|b| match &b.terminator().kind {
+            TerminatorKind::Call { func, .. } => func.const_fn_def(),
+            _ => None,
+        })
+        .filter_map(|(_, args)| args.types().next())
+        .any(|t| {
+            t.ty_adt_def()
+                .is_some_and(|a| !a.did().is_local() && tcx.item_name(a.did()).as_str() == "System")
+        });
+    let span = tcx.def_span(shim).source_callsite();
+    (!system).then(|| tcx.sess.source_map().span_to_diagnostic_string(span))
 }
 // Whether other code can name a function or static of the crate: by its symbol,
 // by the bounds of its section, or through assembly, which may define symbols and
@@ -1538,7 +1577,7 @@ fn exports_symbol(tcx: TyCtxt<'_>) -> bool {
         .definitions()
         .any(|id| match tcx.def_kind(id) {
             DefKind::GlobalAsm => true,
-            _ if tcx.is_foreign_item(id) => false,
+            _ if tcx.is_foreign_item(id) || allocator_shim(tcx, id) => false,
             DefKind::Fn | DefKind::AssocFn if !tcx.is_mir_available(id) => false,
             DefKind::Fn | DefKind::AssocFn => exported(id) || assembly(id.to_def_id()),
             DefKind::Static { .. } => exported(id),
