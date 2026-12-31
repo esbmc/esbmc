@@ -1041,24 +1041,36 @@ void python_converter::collect_attribute_stores(
 {
   auto &module = attribute_functions_[ast_json];
   if (!module || names_attribute_hook(node))
-    return module.reset();
+  {
+    module.reset();
+    return;
+  }
   const std::string type = node.is_object() ? node.value("_type", "") : "";
   if (type == "Attribute" && may_store(node))
     (*module)[node["attr"].get<std::string>()].reset();
 
   if (type == "ClassDef")
-    return collect_attribute_stores(
+  {
+    collect_attribute_stores(
       node["body"], node["name"].get<std::string>(), nullptr);
+    return;
+  }
   // A def nested in a method sees the method's own `self`.
   if (type == "FunctionDef" && !method)
-    return collect_attribute_stores(node["body"], owner, &node);
+  {
+    collect_attribute_stores(node["body"], owner, &node);
+    return;
+  }
 
   if (const nlohmann::json *target = attribute_store_target(node, type))
     if (
       const auto stored =
         stored_function(*target, node["value"], owner, method))
-      return record_function_store(
+    {
+      record_function_store(
         (*target)["attr"].get<std::string>(), *stored, owner, method);
+      return;
+    }
 
   if (node.is_structured())
     for (const auto &child : node)

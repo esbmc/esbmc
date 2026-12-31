@@ -632,7 +632,10 @@ void python_list::assign_slice(
   const nlohmann::json &value)
 {
   if (!is_typed(list_value_))
-    return handle_slice_assignment(list, slice, value);
+  {
+    handle_slice_assignment(list, slice, value);
+    return;
+  }
   typed_slice_assign(
     list.type().is_pointer() ? list : build_address_of(list), slice, value);
 }

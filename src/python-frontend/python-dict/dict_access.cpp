@@ -341,9 +341,12 @@ void python_dict_handler::refuse_untyped_aggregate_read(
     if (
       (key.empty() || e.first.empty() || e.first == key) &&
       !scalar_kind(e.second) && !type_handler_.is_tagged_scalar_type(e.second))
-      return refuse(
+    {
+      refuse(
         "Unsupported: a dict read of a value whose type is not known",
         location);
+      return;
+    }
 }
 
 /// The classes of the instances stored in the dict @p dict_id under @p key,

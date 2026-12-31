@@ -89,17 +89,26 @@ static void collect_write_targets(
   }
 
   if (is_index2t(e))
-    return collect_write_targets(
-      to_index2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_index2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_member2t(e))
-    return collect_write_targets(
-      to_member2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_member2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_write_targets(
-      to_typecast2t(e).from, ns, out, indirect_write);
+  {
+    collect_write_targets(to_typecast2t(e).from, ns, out, indirect_write);
+    return;
+  }
 
   if (is_symbol2t(e))
-    return add_if_global(to_symbol2t(e).thename, ns, out);
+  {
+    add_if_global(to_symbol2t(e).thename, ns, out);
+    return;
+  }
 
   e->foreach_operand([&](const expr2tc &sub) {
     collect_write_targets(sub, ns, out, indirect_write);
@@ -118,12 +127,20 @@ static void collect_object_root(
   if (is_nil_expr(e) || is_dereference2t(e))
     return;
   if (is_index2t(e))
-    return collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_member2t(e))
-    return collect_object_root(
-      to_member2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_member2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+  {
+    collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+    return;
+  }
   if (!is_symbol2t(e))
     return;
   const symbolt *s = ns.lookup(to_symbol2t(e).thename);

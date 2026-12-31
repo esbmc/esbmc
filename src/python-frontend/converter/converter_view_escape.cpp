@@ -592,7 +592,10 @@ void python_converter::get_folded_var_assign(
     ast_node.contains("value") ? fold_numpy_view_call(ast_node["value"])
                                : std::nullopt;
   if (!folded)
-    return get_var_assign(ast_node, target_block);
+  {
+    get_var_assign(ast_node, target_block);
+    return;
+  }
   nlohmann::json folded_assign = ast_node;
   folded_assign["value"] = std::move(*folded);
   get_var_assign(folded_assign, target_block);
@@ -1370,10 +1373,16 @@ void python_converter::reject_numpy_view_callee(const nlohmann::json &call)
   if (!passes_numpy_view_anywhere(call))
     return;
   if (binds_every_numpy_view_argument(call))
-    return reject_unbound_runtime_numpy_view_call(call);
+  {
+    reject_unbound_runtime_numpy_view_call(call);
+    return;
+  }
   const nlohmann::json &func = call["func"];
   if (func.value("_type", "") == "Attribute")
-    return reject_numpy_view_method_call(func);
+  {
+    reject_numpy_view_method_call(func);
+    return;
+  }
   if (!is_name(func))
     return;
   const std::string name = func["id"].get<std::string>();

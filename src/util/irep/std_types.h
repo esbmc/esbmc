@@ -114,7 +114,7 @@ public:
 
     void set_name(const irep_idt &name)
     {
-      return set(a_name, name);
+      set(a_name, name);
     }
 
     const irep_idt &get_base_name() const
@@ -124,12 +124,12 @@ public:
 
     void set_base_name(const irep_idt &base_name)
     {
-      return set("base_name", base_name);
+      set("base_name", base_name);
     }
 
     void set_access(const irep_idt &access)
     {
-      return set("access", access);
+      set("access", access);
     }
 
     const irep_idt &get_pretty_name() const
@@ -139,7 +139,7 @@ public:
 
     void set_pretty_name(const irep_idt &name)
     {
-      return set("pretty_name", name);
+      set("pretty_name", name);
     }
 
     bool get_is_padding() const
@@ -149,7 +149,7 @@ public:
 
     void set_is_padding(bool is_padding)
     {
-      return set("is_padding", is_padding);
+      set("is_padding", is_padding);
     }
 
     bool get_is_unnamed_bitfield() const
@@ -159,7 +159,7 @@ public:
 
     void set_is_unnamed_bitfield(bool is_unnamed_bitfield)
     {
-      return set("is_unnamed_bitfield", is_unnamed_bitfield);
+      set("is_unnamed_bitfield", is_unnamed_bitfield);
     }
   };
 

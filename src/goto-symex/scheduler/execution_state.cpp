@@ -1102,18 +1102,23 @@ void partial_order_reads(
     if (is_nil_expr(e))
       return;
     if (is_address_of2t(e))
-      return walk_lvalue(to_address_of2t(e).ptr_obj);
+    {
+      walk_lvalue(to_address_of2t(e).ptr_obj);
+      return;
+    }
     if (is_dereference2t(whole_object(e)))
     {
       dereferences.emplace_back(to_dereference2t(whole_object(e)).value, e);
-      return walk_lvalue(e);
+      walk_lvalue(e);
+      return;
     }
     if (
       is_part_of(e) &&
       is_partial_order_event_symbol(whole_object(e), ns, shared_locals))
     {
       reads[whole_object(e)].insert(e);
-      return walk_lvalue(e);
+      walk_lvalue(e);
+      return;
     }
     if (is_partial_order_event_symbol(e, ns, shared_locals))
       reads[e].insert(e);

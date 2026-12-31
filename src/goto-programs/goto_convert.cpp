@@ -2776,8 +2776,11 @@ void goto_convertt::generate_ifthenelse(
 
   // Flip around if no 'true' case code.
   if (true_case.instructions.empty())
-    return generate_ifthenelse(
+  {
+    generate_ifthenelse(
       boolean_negate(guard), false_case, true_case, location, dest);
+    return;
+  }
 
   bool has_else = !false_case.instructions.empty();
 
@@ -2876,7 +2879,8 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
     new_if1.set("#short_circuit", true);
     new_if1.op1() = code.then_case();
     new_if0.op1() = std::move(new_if1);
-    return convert_ifthenelse(to_code(new_if0), dest);
+    convert_ifthenelse(to_code(new_if0), dest);
+    return;
   }
 
   exprt tmp_guard = code.op0();

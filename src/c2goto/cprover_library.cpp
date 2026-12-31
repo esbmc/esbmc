@@ -753,7 +753,8 @@ void add_cprover_library(contextt &context, const languaget *language)
       // C library sources must be parsed with C frontend, not the current
       // language
       std::unique_ptr<languaget> c_lang(new_language(language_idt::C));
-      return add_bundled_library_sources(context, *c_lang);
+      add_bundled_library_sources(context, *c_lang);
+      return;
     }
     log_error("Zero-lengthed internal C library");
     abort();

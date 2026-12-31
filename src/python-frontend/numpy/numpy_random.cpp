@@ -540,7 +540,10 @@ void numpy_random::reject_unpacked() const
 void numpy_random::bind_positional()
 {
   if (takes_dimensions())
-    return bind_dimensions();
+  {
+    bind_dimensions();
+    return;
+  }
   const std::vector<std::string> &params = signatures().at(name_);
   const auto &args = call_["args"];
   for (std::size_t i = 0; i < args.size(); ++i)
@@ -763,8 +766,11 @@ void numpy_random::check_shape()
   for (long long dimension : shape_)
   {
     if (dimension < 0)
-      return raise_if(
+    {
+      raise_if(
         true_exprt(), "ValueError", "negative dimensions are not allowed");
+      return;
+    }
     samples *= dimension;
     if (samples > max_samples)
       throw std::runtime_error(
@@ -881,9 +887,15 @@ exprt numpy_random::value(const std::string &param) const
 void numpy_random::validate()
 {
   if (name_ == "randint" || name_ == "integers")
-    return validate_randint();
+  {
+    validate_randint();
+    return;
+  }
   if (name_ == "choice")
-    return validate_choice();
+  {
+    validate_choice();
+    return;
+  }
   // NumPy's constraints (numpy/random/_common.pyx): a non-negative parameter
   // rejects a set sign bit, -0.0 included, and lets NaN through; a positive
   // one rejects `x <= 0`, which NaN is not.
@@ -980,10 +992,13 @@ void numpy_random::validate_integer_dtype(
   if (dtype_.empty() || dtype_ == "int64")
     return;
   if (dtype_.starts_with("float") || dtype_.starts_with("complex"))
-    return raise_if(
+  {
+    raise_if(
       true_exprt(),
       "TypeError",
       "Unsupported dtype dtype('" + dtype_ + "') for randint");
+    return;
+  }
   if (!dtype_.contains("int") || dtype_ == "uint64")
     throw std::runtime_error(
       "TypeError: numpy.random.randint() dtype " + dtype_ +
@@ -1021,27 +1036,39 @@ void numpy_random::validate_choice()
 {
   const typet &element = population_.type().subtype();
   if (element.is_array() && !type_utils::is_char_integer(element.subtype()))
-    return raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+  {
+    raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+    return;
+  }
   const long long samples = sample_count();
   if (population_size() == 0 && samples != 0)
-    return raise_if(
+  {
+    raise_if(
       true_exprt(),
       "ValueError",
       "a cannot be empty unless no samples are taken");
+    return;
+  }
   if (has_probabilities_)
   {
     if (probabilities_.size() != static_cast<std::size_t>(population_size()))
-      return raise_if(
+    {
+      raise_if(
         true_exprt(),
         "ValueError",
         "numpy.random.choice() probabilities do not match population");
+      return;
+    }
     const double total =
       std::accumulate(probabilities_.begin(), probabilities_.end(), 0.0);
     if (std::fabs(total - 1.0) > 1e-8)
-      return raise_if(
+    {
+      raise_if(
         true_exprt(),
         "ValueError",
         "numpy.random.choice() probabilities do not sum to 1");
+      return;
+    }
   }
   if (!replace_ && samples > population_size())
     raise_if(

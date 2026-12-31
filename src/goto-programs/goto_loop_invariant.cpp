@@ -1530,7 +1530,10 @@ void goto_loop_invariantt::havoc_pointees(
   goto_programt &dest)
 {
   if (!targets)
-    return havoc_declared(loop_assigns, loc, dest);
+  {
+    havoc_declared(loop_assigns, loc, dest);
+    return;
+  }
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : *targets)

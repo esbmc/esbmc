@@ -249,13 +249,19 @@ public:
     if (program_throws_or_catches(goto_functions))
     {
       if (thread_entry_unresolved)
-        return report_unsupported(
+      {
+        report_unsupported(
           goto_functions, "a thread with an unresolved start routine");
+        return;
+      }
       for (const irep_idt &e : thread_entries)
         if (direct_call_targets.contains(e))
-          return report_unsupported(
+        {
+          report_unsupported(
             goto_functions,
             "a thread start routine that is also called directly");
+          return;
+        }
     }
 
     // Whole-program, all-or-nothing: every participating function must be in
@@ -263,8 +269,10 @@ public:
     // (there is no longer a partial-lowering or imperative-dispatch fallback).
     for (auto &fn : goto_functions.function_map)
       if (fn.second.body_available && !program_supported(fn.second.body))
-        return report_unsupported(
-          goto_functions, unsupported_reason_, fn.first);
+      {
+        report_unsupported(goto_functions, unsupported_reason_, fn.first);
+        return;
+      }
 
     // The uncaught-exception check is anchored at the program entry's epilogue.
     // __ESBMC_main is the universal whole-program entry (it runs static init,
@@ -277,8 +285,11 @@ public:
       if (fn.first == "__ESBMC_main")
         has_entry = true;
     if (!has_entry)
-      return report_unsupported(
+    {
+      report_unsupported(
         goto_functions, "no whole-program entry (--function verification)");
+      return;
+    }
 
     for (auto &fn : goto_functions.function_map)
       if (fn.second.body_available)

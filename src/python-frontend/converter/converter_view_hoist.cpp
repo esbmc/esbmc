@@ -68,8 +68,11 @@ void collect_subscript_arguments(
   if (is_deferred_scope(type))
     return;
   if (type == "BoolOp")
-    return collect_subscript_arguments(
+  {
+    collect_subscript_arguments(
       node["values"][0], json_pointer(path.to_string() + "/values/0"), out);
+    return;
+  }
   if (is_call_with_arguments(node))
     for (std::size_t i = 0; i < node["args"].size(); ++i)
       if (

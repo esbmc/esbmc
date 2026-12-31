@@ -5551,7 +5551,10 @@ bool python_converter::unpack_unresolved(
     [&](const nlohmann::json &elt) {
       const std::string kind = elt["_type"];
       if (kind == "Starred")
-        return declare_target(elt["value"]);
+      {
+        declare_target(elt["value"]);
+        return;
+      }
       if (kind == "Tuple" || kind == "List")
       {
         for (const auto &sub : elt["elts"])

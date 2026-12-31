@@ -2559,7 +2559,8 @@ void dereferencet::construct_from_dyn_struct_offset(
   {
     uint64_t struct_bits = type_byte_size_bits(value->type, &ns).to_uint64();
     value = bitcast2tc(get_uint_type(struct_bits), value);
-    return construct_from_dyn_offset(value, offset, type);
+    construct_from_dyn_offset(value, offset, type);
+    return;
   }
 
   // For each element of the struct, look at the alignment, and produce an

@@ -1816,7 +1816,7 @@ void goto_symext::symex_assign_bitfield(
   new_rhs = bitor2tc(new_rhs->type, new_rhs, rhs_shft);
   new_rhs = typecast2tc(val->type, new_rhs);
 
-  return symex_assign_rec(val, full_lhs, new_rhs, full_rhs, guard, hidden);
+  symex_assign_rec(val, full_lhs, new_rhs, full_rhs, guard, hidden);
 }
 
 void goto_symext::replace_nondet(expr2tc &expr)

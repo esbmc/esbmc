@@ -665,7 +665,7 @@ public:
 
   void set_default(bool value)
   {
-    return dfault(value);
+    dfault(value);
   }
 
   const exprt &case_op() const
@@ -812,7 +812,7 @@ public:
 
   void set_statement(const irep_idt &statement)
   {
-    return this->statement(statement);
+    this->statement(statement);
   }
 };
 

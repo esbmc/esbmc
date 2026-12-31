@@ -1599,10 +1599,16 @@ void interval_domaint::assume_rec(
   }
 
   if (id == expr2t::greaterthanequal_id)
-    return assume_rec(rhs, expr2t::lessthanequal_id, lhs);
+  {
+    assume_rec(rhs, expr2t::lessthanequal_id, lhs);
+    return;
+  }
 
   if (id == expr2t::greaterthan_id)
-    return assume_rec(rhs, expr2t::lessthan_id, lhs);
+  {
+    assume_rec(rhs, expr2t::lessthan_id, lhs);
+    return;
+  }
 
   if (id == expr2t::lessthan_id)
   {
@@ -1615,7 +1621,10 @@ void interval_domaint::assume_rec(
         auto new_lhs =
           add2tc(lhs->type, lhs, constant_int2tc(lhs->type, BigInt(1)));
         if (simplify(new_lhs))
-          return assume_rec(new_lhs, expr2t::lessthanequal_id, rhs);
+        {
+          assume_rec(new_lhs, expr2t::lessthanequal_id, rhs);
+          return;
+        }
       }
       else if (!is_symbol2t(rhs))
       {
@@ -1623,10 +1632,14 @@ void interval_domaint::assume_rec(
         auto new_rhs =
           sub2tc(rhs->type, rhs, constant_int2tc(rhs->type, BigInt(1)));
         if (simplify(new_rhs))
-          return assume_rec(lhs, expr2t::lessthanequal_id, new_rhs);
+        {
+          assume_rec(lhs, expr2t::lessthanequal_id, new_rhs);
+          return;
+        }
       }
     }
-    return assume_rec(lhs, expr2t::lessthanequal_id, rhs);
+    assume_rec(lhs, expr2t::lessthanequal_id, rhs);
+    return;
   }
 
   // we now have lhs <= rhs
