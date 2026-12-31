@@ -156,7 +156,9 @@ list_elem_info python_list::get_list_element_info(
   elem = cast_to(elem, type_handler::int_storage_type(elem.type()));
   locationt location = converter_.get_location_from_decl(op);
 
-  const std::string elem_type_name = type_handler_.type_to_string(elem.type());
+  const std::string elem_type_name =
+    type_handler_.element_type_name(elem.type());
+  converter_.note_stored_tuple(elem.type());
 
   // Create type name as null-terminated char array
   const typet type_name_type =

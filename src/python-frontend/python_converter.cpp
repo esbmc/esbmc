@@ -1190,6 +1190,7 @@ void python_converter::convert()
     return;
 
   define_tagged_callee();
+  define_tuple_equality();
 
   // Create python_user_main function containing only user code
   symbolt user_main_symbol;
