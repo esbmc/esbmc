@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  FAILED .* dereference failure: memcpy length exceeds object bounds$
+^VERIFICATION FAILED$
