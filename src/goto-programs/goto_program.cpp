@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <goto-programs/goto_program.h>
 #include <iomanip>
 #include <langapi/language_util.h>
@@ -208,7 +209,7 @@ void goto_programt::instructiont::output_instruction(
   }
 
   default:
-    throw "unknown statement";
+    throw std::runtime_error("unknown statement");
   }
 }
 
@@ -402,7 +403,7 @@ void goto_programt::copy_from(const goto_programt &src)
       targets_mappingt::iterator m_target_it = targets_mapping.find(target);
 
       if (m_target_it == targets_mapping.end())
-        throw "copy_from: target not found";
+        throw std::runtime_error("copy_from: target not found");
 
       target = m_target_it->second;
     }

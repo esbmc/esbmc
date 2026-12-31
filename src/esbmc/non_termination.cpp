@@ -348,8 +348,11 @@ using statet = std::unordered_map<irep_idt, expr2tc, irep_id_hash>;
 using pathst = std::vector<std::pair<expr2tc, statet>>;
 
 /// Thrown when the updater does something the run below does not model.
-struct unsupportedt
+struct unsupportedt : std::runtime_error
 {
+  unsupportedt() : std::runtime_error("unsupported")
+  {
+  }
 };
 
 /// @p e with every symbol read from @p s.

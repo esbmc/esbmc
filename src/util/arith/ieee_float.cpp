@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cassert>
 #include <limits>
 #include <util/arith/arith_tools.h>
@@ -1288,7 +1289,8 @@ float ieee_floatt::to_float() const
 {
   if (sizeof(unsigned) != sizeof(float))
   {
-    throw "ieee_floatt::to_float not supported on this architecture";
+    throw std::runtime_error(
+      "ieee_floatt::to_float not supported on this architecture");
   }
 
   union

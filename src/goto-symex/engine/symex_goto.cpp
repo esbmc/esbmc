@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cassert>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/scheduler/reachability_tree.h>
@@ -429,7 +430,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   assert(!instruction.targets.empty());
 
   if (instruction.targets.size() != 1)
-    throw "no support for non-deterministic gotos";
+    throw std::runtime_error("no support for non-deterministic gotos");
 
   if (!forward)
   {

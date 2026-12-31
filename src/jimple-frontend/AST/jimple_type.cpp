@@ -1,4 +1,5 @@
 #include <jimple-frontend/AST/jimple_type.h>
+#include <stdexcept>
 
 void jimple_type::from_json(const json &j)
 {
@@ -24,7 +25,7 @@ typet jimple_type::get_base_type(const contextt &ctx) const
   default:
     auto symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
-      throw "Type not found: " + name;
+      throw std::runtime_error("Type not found: " + name);
     return pointer_typet(symbol->get_type());
   }
 }
@@ -53,7 +54,7 @@ type2tc jimple_type::get_base_type2(const contextt &ctx) const
   default:
     auto symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
-      throw "Type not found: " + name;
+      throw std::runtime_error("Type not found: " + name);
     return pointer_type2tc(migrate_symbol_type(*symbol));
   }
 }

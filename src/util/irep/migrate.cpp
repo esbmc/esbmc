@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "goto-programs/goto_binary_reader.h"
 #include <util/base/stack_budget.h>
 #include <util/base/threads.h>
@@ -556,7 +557,7 @@ static type2tc migrate_type0(const typet &type)
   // carries the full recursive dump because a bare id is not enough to
   // identify struct_tag/c_bit_field, whose identity lives in namedSub.
   log_error("Unexpected type: {}", type);
-  throw std::string("Unexpected type: ") + id2string(type.id());
+  throw std::runtime_error("Unexpected type: " + id2string(type.id()));
 }
 
 type2tc migrate_type(const typet &type)
@@ -1258,8 +1259,9 @@ static bool migrate_before_dispatch(const exprt &expr, expr2tc &new_expr_ref)
   // A CBMC node the --binary adapter does not convert keeps its operands as
   // positional subs, where op0() would read past an empty operand list.
   if (!expr.has_operands() && !expr.get_sub().empty())
-    throw "migrate expr failed: " + id2string(expr.id()) +
-      " has unconverted operands";
+    throw std::runtime_error(
+      "migrate expr failed: " + id2string(expr.id()) +
+      " has unconverted operands");
 
   const irep_idt base = expr.get("#derived_to_base");
   if (base.empty() || expr.id() == exprt::typecast)
@@ -1521,7 +1523,7 @@ static expr2tc byte_update_bytes(
   if (width == 8 && is_bv_type(update))
     return byte_update2tc(type, result, offs, update, big_endian);
   if (width % 8 != 0)
-    throw std::string(
+    throw std::runtime_error(
       "byte_update of a value that is not a whole number of bytes");
 
   for (unsigned i = 0; i < width / 8; ++i)
@@ -2771,8 +2773,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     else
     {
       log_error("Unexpected side-effect statement: {}", expr.statement());
-      throw std::string("Unexpected side-effect statement: ") +
-        id2string(expr.statement());
+      throw std::runtime_error(
+        "Unexpected side-effect statement: " + id2string(expr.statement()));
     }
 
     new_expr_ref = sideeffect2tc(
@@ -3458,7 +3460,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   // create_goto_program's handler turns a throw into a graceful error exit
   // (roadmap 4.7), where an abort is indistinguishable from an ESBMC crash.
   log_error("{}\nmigrate expr failed", expr);
-  throw std::string("migrate expr failed: ") + id2string(expr.id());
+  throw std::runtime_error("migrate expr failed: " + id2string(expr.id()));
 }
 
 /// Legacy forms of migrated aggregate types, keyed on node identity.
@@ -5450,10 +5452,10 @@ void migrate_census(const contextt &context)
         if (!is_nil_expr(s.get_value2()))
           ++values;
       }
-      catch (const std::string &e)
+      catch (const std::exception &e)
       {
         ++failures;
-        log_error("IREP2 migrate census: {} on symbol {}", e, s.id);
+        log_error("IREP2 migrate census: {} on symbol {}", e.what(), s.id);
       }
     });
   log_status(

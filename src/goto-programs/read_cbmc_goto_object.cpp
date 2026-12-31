@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <utility>
 
 bool is_cbmc_goto_magic(const unsigned char header[4])
@@ -397,9 +398,9 @@ static bool build_invariant_marker(
     {
       migrate_expr(static_cast<const exprt &>(clause), clause2);
     }
-    catch (const std::string &e)
+    catch (const std::exception &e)
     {
-      log_warning("CBMC goto-binary: ignoring a loop invariant: {}", e);
+      log_warning("CBMC goto-binary: ignoring a loop invariant: {}", e.what());
       return false;
     }
     if (has_unliftable_side_effect(clause2))
@@ -426,9 +427,10 @@ build_assigns_targets(const irept &assigns, goto_programt::instructiont &marker)
     {
       migrate_expr(static_cast<const exprt &>(target), target2);
     }
-    catch (const std::string &e)
+    catch (const std::exception &e)
     {
-      log_warning("CBMC goto-binary: ignoring a loop assigns clause: {}", e);
+      log_warning(
+        "CBMC goto-binary: ignoring a loop assigns clause: {}", e.what());
       return;
     }
     if (has_unliftable_side_effect(target2))

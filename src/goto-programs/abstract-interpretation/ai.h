@@ -4,6 +4,7 @@
 #ifndef CPROVER_ANALYSES_AI_H
 #define CPROVER_ANALYSES_AI_H
 
+#include <stdexcept>
 #include <iosfwd>
 #include <map>
 #include <memory>
@@ -262,7 +263,7 @@ public:
   {
     typename state_mapt::iterator it = state_map.find(l);
     if (it == state_map.end())
-      throw "failed to find state";
+      throw std::runtime_error("failed to find state");
 
     return it->second;
   }
@@ -276,7 +277,7 @@ public:
   {
     typename state_mapt::const_iterator it = state_map.find(l);
     if (it == state_map.end())
-      throw "failed to find state";
+      throw std::runtime_error("failed to find state");
 
     return it->second;
   }

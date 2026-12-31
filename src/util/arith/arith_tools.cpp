@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cassert>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
@@ -152,7 +153,7 @@ exprt from_double(double val, const typet &type)
   if (type.is_floatbv())
     f.change_spec(ieee_float_spect(to_floatbv_type(type)));
   else
-    throw "from_double: unsupported type";
+    throw std::runtime_error("from_double: unsupported type");
 
   f.from_double(val);
   return f.to_expr();
@@ -161,7 +162,7 @@ exprt from_double(double val, const typet &type)
 expr2tc from_double(double val, const type2tc &type)
 {
   if (!is_floatbv_type(type))
-    throw "from_double: unsupported type";
+    throw std::runtime_error("from_double: unsupported type");
 
   ieee_floatt f;
   f.from_double(val);

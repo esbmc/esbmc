@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <exception>
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
@@ -1221,21 +1222,15 @@ bool esbmc_parseoptionst::process_goto_program(
       options, cmdline, goto_functions, context, checks_past_violation);
   }
 
-  catch (const char *e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-    return true;
-  }
-
   catch (std::bad_alloc &)
   {
     log_error("Out of memory");
+    return true;
+  }
+
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
     return true;
   }
 

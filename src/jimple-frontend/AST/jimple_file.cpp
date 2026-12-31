@@ -1,6 +1,7 @@
 #include <map>
 #include <fstream>
 #include <jimple-frontend/AST/jimple_file.h>
+#include <stdexcept>
 
 #include <util/irep/std_code.h>
 #include <util/expr/expr_util.h>
@@ -122,7 +123,7 @@ exprt jimple_file::to_exprt(contextt &ctx) const
 
   // Check if class already exists
   if (ctx.find_symbol(id) != nullptr)
-    throw "Duplicated class name";
+    throw std::runtime_error("Duplicated class name");
 
   struct_typet t;
   t.tag(name);

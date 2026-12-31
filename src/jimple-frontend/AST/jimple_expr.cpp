@@ -7,6 +7,7 @@
 #include <util/expr/expr_util.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
+#include <stdexcept>
 
 void jimple_constant::from_json(const json &j)
 {
@@ -267,7 +268,7 @@ expr2tc jimple_binop::to_expr2t(
   // (scope-jimple-irep2.md §38.1). Rejecting the rest here rather than letting
   // migrate_expr reject them names the operator instead of the irep id, and it
   // is what leaves no caller for any expression to_exprt.
-  throw "Unsupported Jimple operator: " + binop;
+  throw std::runtime_error("Unsupported Jimple operator: " + binop);
 }
 
 void jimple_cast::from_json(const json &j)

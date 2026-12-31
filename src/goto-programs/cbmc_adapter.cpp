@@ -3,6 +3,7 @@
 // goto_program_irep convert() directly. Function/struct names and control flow
 // mirror the Rust to keep the two implementations easy to diff.
 
+#include <stdexcept>
 #include <goto-programs/cbmc_adapter.h>
 #include <goto-programs/goto_convert_class.h>
 #include <util/config/config.h>
@@ -816,7 +817,7 @@ void fix_expression(irept &irep)
     // recovery of roadmap §4.7) rather than crashing; correct <stdarg.h>
     // support on the --binary path needs a contiguous vararg layout and is
     // future work (roadmap §4.4).
-    throw std::string(
+    throw std::runtime_error(
       "CBMC adapter: variadic functions (va_start/va_arg) are not yet "
       "supported on the --binary path");
   }
@@ -830,11 +831,11 @@ void fix_expression(irept &irep)
     // assumes the allocation succeeds; lift_call_expressions hoists the call.
     const irept::subt ops = irep.get_sub();
     if (ops.size() != 2)
-      throw std::string(
+      throw std::runtime_error(
         "CBMC adapter: 'allocate' expects a size and a zero-init flag");
     bool zero;
     if (!constant_flag(ops[1], zero))
-      throw std::string(
+      throw std::runtime_error(
         "CBMC adapter: 'allocate' with a zero-init flag that is not a literal "
         "of at most 64 bits is not yet supported on the --binary path");
 
@@ -871,7 +872,7 @@ void fix_expression(irept &irep)
     const irept elem = complex_elem_type(irep.find("type"));
     std::size_t bytes = 0;
     if (!element_bytes(elem, bytes))
-      throw std::string(
+      throw std::runtime_error(
         "CBMC adapter: java_new_array_data element type has no usable width");
 
     const irept count = irep.find("size");
@@ -1811,9 +1812,8 @@ bool fix_builtin_call(irept &code)
   // CBMC's third argument is the memory map it threads through to state
   // separation between two is_fresh'd pointers; the bridge does not model that
   // yet, so it is dropped.
-  if (
-    const char *bridge = is_fresh_bridge(callee);
-    bridge && sub[2].get_sub().size() == 3)
+  if (const char *bridge = is_fresh_bridge(callee);
+      bridge && sub[2].get_sub().size() == 3)
   {
     code.get_sub()[1].set("identifier", bridge);
     code.get_sub()[2].get_sub().resize(2);
@@ -2282,7 +2282,7 @@ const char *rewrite_whole_object_codet(
   else
     return nullptr;
 
-  throw std::string(
+  throw std::runtime_error(
     "CBMC adapter: '" + stmt.as_string() +
     "' whole-object operations are not yet supported on the --binary path");
 }
@@ -2343,9 +2343,9 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
   {
     fix_expression(fixed);
   }
-  catch (const std::string &e)
+  catch (const std::exception &e)
   {
-    log_warning("CBMC adapter: ignoring a loop invariant: {}", e);
+    log_warning("CBMC adapter: ignoring a loop invariant: {}", e.what());
     return;
   }
   instruction.add("loop_invariant") = fixed;
@@ -2379,9 +2379,9 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
       targets.get_sub().push_back(target);
     }
   }
-  catch (const std::string &e)
+  catch (const std::exception &e)
   {
-    log_warning("CBMC adapter: ignoring a loop assigns clause: {}", e);
+    log_warning("CBMC adapter: ignoring a loop assigns clause: {}", e.what());
     return;
   }
   instruction.add("loop_assigns") = targets;

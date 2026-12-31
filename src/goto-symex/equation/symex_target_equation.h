@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <goto-programs/goto_program.h>
 #include <goto-symex/equation/symex_target.h>
@@ -436,7 +437,7 @@ private:
 class runtime_encoded_equationt : public symex_target_equationt
 {
 public:
-  class dual_unsat_exception
+  class dual_unsat_exception : public std::exception
   {
   };
 

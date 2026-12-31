@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <cstdlib>
 #include <util/base/i2string.h>
 #include <util/base/xml.h>
@@ -153,7 +154,7 @@ std::string xmlt::unescape(const std::string &str)
         result += c;
       }
       else
-        throw "XML escape code not implemented";
+        throw std::runtime_error("XML escape code not implemented");
     }
     else
       result += *it;

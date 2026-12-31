@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <functional>
 #include <goto-programs/remove_exceptions.h>
 #include <goto-programs/exception_typeid.h>
@@ -426,7 +427,7 @@ public:
     std::string msg = "exception lowering: cannot lower " + why;
     if (!fn.empty())
       msg += " in '" + id2string(fn) + "'";
-    throw msg;
+    throw std::runtime_error(msg);
   }
 
   void init_globals(goto_programt &body)

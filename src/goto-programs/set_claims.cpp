@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <goto-programs/set_claims.h>
 #include <goto-programs/property_verdict.h>
 #include <util/base/i2string.h>
@@ -55,7 +56,7 @@ void set_claims(
   unsigned largest = *(--unsigned_claims.end());
 
   if (count < largest)
-    throw "claim " + i2string(largest) + " not found";
+    throw std::runtime_error("claim " + i2string(largest) + " not found");
 }
 
 void set_claims(
@@ -78,5 +79,5 @@ void set_claims(
   unsigned largest = *(--unsigned_claims.end());
 
   if (count < largest)
-    throw "claim " + i2string(largest) + " not found";
+    throw std::runtime_error("claim " + i2string(largest) + " not found");
 }

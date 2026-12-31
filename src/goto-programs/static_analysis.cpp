@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "irep2/irep2_expr.h"
 #include <cassert>
 #include <goto-programs/static_analysis.h>
@@ -317,7 +318,8 @@ void static_analysis_baset::do_function_call_rec(
       goto_functions.function_map.find(identifier);
 
     if (it == goto_functions.function_map.end())
-      throw "failed to find function " + id2string(identifier);
+      throw std::runtime_error(
+        "failed to find function " + id2string(identifier));
 
     do_function_call(l_call, goto_functions, it, arguments, new_state);
 
