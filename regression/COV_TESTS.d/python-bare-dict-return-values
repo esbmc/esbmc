@@ -1,0 +1,6 @@
+regression/python/dict_bare_return_sum
+regression/python/dict_bare_return_in_func
+regression/python/dict_bare_return_module
+regression/python/dict_bare_return_sum_fail
+regression/python/dict_bare_return_in_func_fail
+regression/python/dict_bare_return_module_fail

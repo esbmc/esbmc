@@ -25,9 +25,7 @@ namespace std
 {
 namespace __thread_detail
 {
-// A callable and its arguments, decay-copied ([thread.thread.constr]). Each has
-// its own base, so that one with a deleted move constructor is copied when a
-// __call is moved, and the others are still moved.
+// A callable and its arguments, decay-copied ([thread.thread.constr]).
 template <class _Slots, class F, class... Args>
 struct __call;
 
@@ -35,9 +33,8 @@ template <int... _Is, class F, class... Args>
 struct __call<__bind_slots<_Is...>, F, Args...>
   : __bind_slot<_Is, Args>..., __bind_slot<sizeof...(Args), F>
 {
-  // The int keeps this constructor out of the copy of a __call.
   template <class G, class... As>
-  explicit __call(int, G &&g, As &&...as)
+  explicit __call(G &&g, As &&...as)
     : __bind_slot<_Is, Args>(std::forward<As>(as), 0)...,
       __bind_slot<sizeof...(Args), F>(std::forward<G>(g), 0)
   {
@@ -57,16 +54,14 @@ inline void *__run_function(void *f)
   return OM_NULLPTR;
 }
 
-// Taking the call off the heap is one step, as no other thread knows of it.
+// The call runs on the heap: moving it off would construct the callable and the
+// arguments a second time.
 template <class Call>
 void *__run(void *p)
 {
-  __ESBMC_atomic_begin();
-  Call *heap = (Call *)p;
-  Call call(std::move(*heap));
-  delete heap;
-  __ESBMC_atomic_end();
-  call.run();
+  Call *call = (Call *)p;
+  call->run();
+  delete call;
   return OM_NULLPTR;
 }
 } // namespace __thread_detail
@@ -131,7 +126,7 @@ public:
       &__t,
       OM_NULLPTR,
       &__thread_detail::__run<call>,
-      new call(0, std::forward<F>(f), std::forward<Args>(args)...));
+      new call(std::forward<F>(f), std::forward<Args>(args)...));
   }
 
   thread(thread &&o) OM_NOEXCEPT : __t(o.__t), __joinable(o.__joinable)

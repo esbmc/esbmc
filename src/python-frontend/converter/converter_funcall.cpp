@@ -2192,6 +2192,47 @@ static void reject_unknown_keyword(
       "' to the modelled method " + name);
 }
 
+/// \p arg for a parameter of the dict type \p dict_type, which holds None as a
+/// dict with no lists: None, or what an Optional[dict] holds.
+exprt python_converter::dict_argument(
+  const nlohmann::json &element,
+  const typet &dict_type,
+  const exprt &arg)
+{
+  if (type_utils::is_none_type(arg.type()))
+    return gen_zero(dict_type);
+  if (!is_optional_dict(arg.type()))
+    return arg;
+  if (!arg.type().is_pointer())
+  {
+    const exprt optional = materialize_optional(arg, element);
+    return if_exprt(
+      member_exprt(optional, "is_none", bool_type()),
+      gen_zero(dict_type),
+      unwrap_optional_if_needed(optional, element));
+  }
+  const typet pointee = nullable_dict_pointee(arg.type());
+  const exprt dict = hoist_side_effecting_operand(arg, element, "$dict_arg$");
+  return if_exprt(
+    equality_exprt(dict, gen_zero(dict.type())),
+    gen_zero(dict_type),
+    python_expr::build_dereference(dict, pointee));
+}
+
+void python_converter::coerce_dict_arguments(
+  const nlohmann::json &element,
+  const code_typet &type,
+  exprt::operandst &args)
+{
+  const code_typet::argumentst &params = type.arguments();
+  for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
+  {
+    const typet held_type = ns.follow(params[i].type());
+    if (dict_handler_->is_dict_type(held_type))
+      args[i] = dict_argument(element, held_type, args[i]);
+  }
+}
+
 /// Passes a struct argument to a pointer parameter by address. An rvalue
 /// struct is first materialised in a temporary.
 void python_converter::coerce_struct_argument(
@@ -2200,6 +2241,10 @@ void python_converter::coerce_struct_argument(
   const typet &arg_actual_type,
   exprt &arg)
 {
+  const typet held_type = ns.follow(param_type);
+  if (dict_handler_->is_dict_type(held_type))
+    arg = dict_argument(element, held_type, arg);
+
   // Handle union types: if param is pointer and arg is struct (or
   // symbol to struct), take address. This is the post-processing pass
   // for general pointer-to-struct coercion. NOTE:
