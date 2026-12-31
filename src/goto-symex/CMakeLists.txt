@@ -46,6 +46,7 @@ add_library(symex
   trace/json.cpp
   trace/sarif.cpp
 
+  witness/heap_reads.cpp
   witness/witnesses.cpp
 
   testgen/pytest.cpp

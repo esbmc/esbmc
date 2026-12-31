@@ -2058,6 +2058,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
         || once_model(tcx, def).is_some()
+        || tcx.is_diagnostic_item(rustc_span::sym::box_new, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -2539,6 +2540,9 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
+        ty::InstanceKind::Item(id) if tcx.is_diagnostic_item(rustc_span::sym::box_new, id) => {
+            box_new_body(tcx, id)
+        }
         ty::InstanceKind::Item(id) if let Some(model) = once_model(tcx, id) => {
             once_body(tcx, id, model)
         }
@@ -2759,6 +2763,14 @@ impl<'tcx> BodyBuilder<'tcx> {
             None,
         )
     }
+}
+// `Box::new` called as a function value: a direct call of it, which `lower` replaces.
+fn box_new_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let value = rustc_middle::mir::Local::from_usize(1).into();
+    let generics = ty::GenericArgs::identity_for_item(tcx, def);
+    body.call(def, generics, vec![value], RETURN_PLACE.into());
+    body.finish()
 }
 // A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
 // the parameters' own type (`String::clone`) is built from that field.
@@ -3311,17 +3323,21 @@ fn zero_sized<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     tcx.layout_of(env.as_query_input(t))
         .is_ok_and(|layout| layout.is_zst() && !layout.is_uninhabited())
 }
+// The size and alignment with which a box of `t` is allocated and freed: those
+// of std's type, also if a model replaces it.
+fn heap_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    let bytes = [layout.size.bytes(), layout.align.abi.bytes()];
+    Some(bytes.map(|bytes| FfiOperand::bits(Type::U64, bytes.into())))
+}
 // The size and alignment a box passes to `dealloc` when dropped. None for a
-// pointee that is zero-sized (never allocated) or whose size in the
-// frontend is not rustc's: that drop is not checked.
+// pointee without a size, which is never allocated.
 fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
     let inner = freed_globally(tcx, t)?;
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
-    (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
-        [layout.size.bytes(), layout.align.abi.bytes()]
-            .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
-    })
+    heap_layout(tcx, inner).filter(|_| !layout.is_zst())
 }
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
 // that the pointer is the start of a heap object of `T`'s size and alignment.
@@ -10957,6 +10973,7 @@ fn lower<'tcx>(
                         projection.extend(BOX_POINTER);
                         t.op = Op::BoxNew;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = ctx.slot(dst, projection);
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
@@ -10972,6 +10989,7 @@ fn lower<'tcx>(
                         t.op = Op::BoxNew;
                         t.expected = 1;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = ctx.slot(dst, projection);
                         t.target = target.as_usize();
                     }
@@ -10996,6 +11014,7 @@ fn lower<'tcx>(
                         });
                         t.op = Op::BoxNew;
                         t.otherwise = extent(tcx, fn_args.type_at(0));
+                        call_args.extend(heap_layout(tcx, fn_args.type_at(0)).into_iter().flatten());
                         t.dst = field(&BOX_POINTER);
                         t.target = target.as_usize();
                     }
@@ -11140,16 +11159,20 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "memory allocation failed".into();
                     }
-                    // `Box::drop` of an unsized pointee, or a node of a `BTreeMap`. The
-                    // layout is not checked: it has rustc's size, which the
-                    // frontend's type may not have.
-                    ("core", _, [_, pointer, _], Some(target))
+                    // `Box::drop` of an unsized pointee, or a node of a `BTreeMap`.
+                    ("core", _, [_, pointer, layout], Some(target))
                         if tcx.item_name(id).as_str() == "deallocate"
                             && (box_drop_method(tcx, body.source.def_id())
                                 || btree_item(tcx, body.source.def_id())) =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
+                        let (layout, projection) = ctx.operand_place(&layout.node)?;
+                        // The size and the alignment.
+                        call_args.extend([0, 1].map(|field| {
+                            let field = [Projection::Field(field)];
+                            ctx.slot(layout, [&projection[..], &field].concat())
+                        }));
                         t.target = target.as_usize();
                     }
                     // The global allocator's symbols, which `alloc::alloc`
