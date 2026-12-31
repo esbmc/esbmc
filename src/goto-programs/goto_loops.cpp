@@ -817,16 +817,16 @@ bool goto_loopst::summarise_call(
   std::vector<expr2tc> &written_ptrs,
   const std::unordered_set<irep_idt, irep_id_hash> &locals)
 {
+  note_pointer_write(call.ret, local, written_ptrs);
+  local.pointer_stores.add(call.ret, locals);
+  collect_loop_symbols(call.ret, local.modified);
+
   if (is_dereference2t(call.function))
   {
     local.writes_through_pointer = true;
     local.pointer_write_unresolvable = true;
     return true;
   }
-
-  note_pointer_write(call.ret, local, written_ptrs);
-  local.pointer_stores.add(call.ret, locals);
-  collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
   if (is_loop_region_marker(callee))
@@ -999,6 +999,11 @@ void goto_loopst::get_modified_variables(
     code_function_call2t &function_call =
       to_code_function_call2t(instruction->code);
 
+    // First, add its return
+    if (writes_through_pointer(function_call.ret))
+      record_pointer_write(*loop, function_call.ret);
+    add_loop_var(*loop, function_call.ret, true);
+
     // A call through a function pointer hides the callee's writes from the
     // summary, so a pointer write inside it would leave the loop looking
     // havoc-covered when it is not (issue #7478).
@@ -1009,11 +1014,6 @@ void goto_loopst::get_modified_variables(
       loop->set_unnamed_pointer_write();
       return;
     }
-
-    // First, add its return
-    if (writes_through_pointer(function_call.ret))
-      record_pointer_write(*loop, function_call.ret);
-    add_loop_var(*loop, function_call.ret, true);
 
     const irep_idt &identifier = to_symbol2t(function_call.function).thename;
     if (is_loop_region_marker(identifier))
