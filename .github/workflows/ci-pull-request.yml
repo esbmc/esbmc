@@ -27,11 +27,12 @@ jobs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.12'
-    # Pinned: an unpinned formatter or parser is an unpinned check.
+    # Pinned: an unpinned formatter or parser is an unpinned check. Keep the
+    # clang-format version in sync with scripts/install-format-hook.sh.
     - name: Install the check tools
       run: |
         python3 -m pip install PyYAML==6.0.4 cmakelint==1.4.3 yapf==0.43.0 lizard==1.23.0 \
-          "clang-format==$(cat scripts/clang-tools-version)"
+          clang-format==23.1.1
     - name: Run the testing tool unit test
       if: ${{ !cancelled() }}
       run: cd regression && python3 testing_tool_test.py
