@@ -2548,15 +2548,6 @@ bool havoc_written_objects(const loop_writest &w, loopst::loop_varst &through)
   if (loop.unnamed_pointer_write())
     return false;
 
-  // A function pointer nothing in the program sets has no callee that could
-  // write: exit() links such a call for the atexit handlers.
-  for (const expr2tc &callee : loop.get_indirect_callees())
-  {
-    const targetst t = targets_of(w.points_to, loop, callee);
-    if (t.anything || t.heap || t.nondet || !t.named.empty())
-      return false;
-  }
-
   covert cover;
   for (const expr2tc &ptr : loop.get_written_pointers())
     if (!cover_write(w, ptr, cover))
@@ -3262,6 +3253,14 @@ bool covers_pointer_writes(
   loopst::loop_varst &through,
   havocst &lists)
 {
+  // A function pointer nothing in the program sets has no callee that could
+  // write: exit() links such a call for the atexit handlers.
+  value_setst::valuest callees;
+  for (const expr2tc &function : w.loop.get_indirect_callees())
+    w.points_to.get_values(w.loop.get_original_loop_head(), function, callees);
+  if (!callees.empty())
+    return false;
+
   const bool scalar_only =
     config.language.lid == language_idt::C && w.drops_unresolved;
   return !w.loop.writes_through_pointer() ||
