@@ -3,7 +3,7 @@ import copy
 import keyword
 from collections import Counter
 
-from preprocessor.binding_sites import has_yield
+from preprocessor.binding_sites import has_yield, mentions
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
@@ -387,7 +387,7 @@ class CoreVisitorsMixin:
         """Rename up to the generator whose target rebinds @p old."""
         for gen in node.generators:
             self._rename_free_name(gen.iter, old, new)
-            if any(isinstance(n, ast.Name) and n.id == old for n in ast.walk(gen.target)):
+            if mentions(gen.target, old):
                 return
             for cond in gen.ifs:
                 self._rename_free_name(cond, old, new)
@@ -746,8 +746,7 @@ class CoreVisitorsMixin:
 
     def _track_literal_binding(self, name, value):
         # `axis = [axis]`: replaying the literal would read the new binding.
-        reads_self = isinstance(value, (ast.List, ast.Dict)) and any(
-            isinstance(n, ast.Name) and n.id == name for n in ast.walk(value))
+        reads_self = isinstance(value, (ast.List, ast.Dict)) and mentions(value, name)
         # A list that value holds may change through name unseen
         if value is not None:
             self._forget_literals_changed_in(value)
