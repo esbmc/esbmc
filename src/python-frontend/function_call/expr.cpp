@@ -8401,6 +8401,78 @@ exprt function_call_expr::forward_constant_return(
   return converter_.get_function_constant_return(converter_.get_block(body));
 }
 
+/// The list under @p key of @p node, empty when there is none.
+static nlohmann::json list_at(const nlohmann::json &node, const char *key)
+{
+  return node.value(key, nlohmann::json::array());
+}
+
+/// The value that @p call passes by keyword for parameter @p name, else the
+/// constant @p fallback, or null when it is neither.
+static nlohmann::json keyword_or_default(
+  const nlohmann::json &call,
+  const std::string &name,
+  const nlohmann::json &fallback)
+{
+  for (const auto &keyword : list_at(call, "keywords"))
+    if (keyword["arg"] == name)
+      return keyword["value"];
+  return fallback.is_object() && node_type_of(fallback) == "Constant"
+           ? fallback
+           : nlohmann::json();
+}
+
+/// Whether @p call or the signature @p params packs or unpacks arguments.
+static bool
+packs_arguments(const nlohmann::json &call, const nlohmann::json &params)
+{
+  const nlohmann::json args = list_at(call, "args");
+  const nlohmann::json keywords = list_at(call, "keywords");
+  return !params.value("vararg", nlohmann::json()).is_null() ||
+         !params.value("kwarg", nlohmann::json()).is_null() ||
+         std::any_of(
+           args.begin(),
+           args.end(),
+           [](const auto &arg) { return node_type_of(arg) == "Starred"; }) ||
+         std::any_of(keywords.begin(), keywords.end(), [](const auto &keyword) {
+           return keyword["arg"].is_null();
+         });
+}
+
+/// The arguments of @p call in the order of the parameters of @p def, a method
+/// that is not converted yet, without the receiver. Only the positional ones
+/// when a parameter is left without a value.
+static nlohmann::json
+forward_arguments(const nlohmann::json &call, const nlohmann::json &def)
+{
+  const nlohmann::json passed = list_at(call, "args");
+  if (def.empty() || packs_arguments(call, def["args"]))
+    return passed;
+
+  nlohmann::json params = list_at(def["args"], "posonlyargs");
+  for (const auto &param : list_at(def["args"], "args"))
+    params.push_back(param);
+  if (passed.size() >= params.size())
+    return passed;
+
+  const nlohmann::json tail = list_at(def["args"], "defaults");
+  nlohmann::json defaults(params.size() - tail.size(), nullptr);
+  defaults.insert(defaults.end(), tail.begin(), tail.end());
+  for (const auto &fallback : list_at(def["args"], "kw_defaults"))
+    defaults.push_back(fallback);
+  for (const auto &param : list_at(def["args"], "kwonlyargs"))
+    params.push_back(param);
+
+  nlohmann::json args = passed;
+  for (std::size_t i = args.size() + 1; i < params.size(); ++i)
+  {
+    args.push_back(keyword_or_default(call, params[i]["arg"], defaults[i]));
+    if (args.back().is_null())
+      return passed;
+  }
+  return args;
+}
+
 /// What the argument @p arg passes: a call is a statement, not a value, so its
 /// result (#13288). A constructor call keeps its form.
 static exprt passed_value(const exprt &arg, const namespacet &ns)
@@ -8562,11 +8634,10 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
         // `d[k] = self.m()` needs the type before m is converted (#10960)
-        call.type() = forward_annotated_return_type(
-          json_utils::find_function_by_path(
-            converter_.ast(), {class_name + CLASS_MARKER + method_name}),
-          converter_,
-          type_handler_);
+        const nlohmann::json def = json_utils::find_function_by_path(
+          converter_.ast(), {class_name + CLASS_MARKER + method_name});
+        call.type() =
+          forward_annotated_return_type(def, converter_, type_handler_);
 
         if (obj_symbol)
         {
@@ -8575,7 +8646,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
             receiver.type().is_pointer() ? receiver : gen_address_of(receiver));
         }
 
-        for (const auto &arg_node : call_["args"])
+        for (const auto &arg_node : forward_arguments(call_, def))
         {
           exprt arg = passed_value(
             converter_.convert_argument(
