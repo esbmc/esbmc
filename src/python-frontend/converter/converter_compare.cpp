@@ -197,7 +197,7 @@ bool python_converter::is_foldable_constant_index(const exprt &expr) const
     return false;
   const exprt &base = expr.op0();
   return !base.is_symbol() ||
-         numpy_array_symbols_.count(base.identifier().as_string()) == 0;
+         !numpy_array_symbols_.contains(base.identifier().as_string());
 }
 
 exprt python_converter::handle_indexed_comparison_internal(
@@ -564,7 +564,7 @@ static bool raises_on_none_operand(const std::string &op)
     "Gt",
     "GtE"};
 
-  return raising.count(op) != 0;
+  return raising.contains(op);
 }
 
 /// Python source spelling of an AST operator name, for diagnostics that quote
@@ -604,7 +604,7 @@ exprt python_converter::none_flag_of_attribute(const exprt &operand) const
     return nil_exprt();
   const member_exprt &member = to_member_expr(*read);
   const std::string attr = member.get_component_name().as_string();
-  if (!none_flagged_attributes_.count(attr))
+  if (!none_flagged_attributes_.contains(attr))
     return nil_exprt();
   // The set is keyed by name, and a class copy may keep `attr` Optional.
   const typet &owner = ns.follow(member.struct_op().type());
@@ -636,8 +636,8 @@ void python_converter::guard_none_attribute_operands(
         ? operand->value("attr", "")
         : "";
     if (
-      untyped_none_attributes_.count(attr) ||
-      (none_flagged_attributes_.count(attr) && !can_emit_runtime_guard()))
+      untyped_none_attributes_.contains(attr) ||
+      (none_flagged_attributes_.contains(attr) && !can_emit_runtime_guard()))
       throw std::runtime_error(
         "arithmetic on '" + attr +
         "', which may hold None or a value whose type is not known, is not "
@@ -715,7 +715,7 @@ bool python_converter::lacks_list_operator(
   static const std::set<std::string> set_operators = {
     "BitAnd", "BitOr", "BitXor", "Sub"};
   if (
-    set_operators.count(op) &&
+    set_operators.contains(op) &&
     (is_set_like_view(left, current_function_name(), ast()) ||
      is_set_like_view(right, current_function_name(), ast())))
     return false;
@@ -723,8 +723,8 @@ bool python_converter::lacks_list_operator(
   const auto lacks = [&](const nlohmann::json &node) {
     const std::string kind = node.value("_type", "");
     if (kind == "List" || kind == "ListComp")
-      return set_operators.count(op) != 0;
-    return kind == "Call" && (op == "Add" || set_operators.count(op)) &&
+      return set_operators.contains(op);
+    return kind == "Call" && (op == "Add" || set_operators.contains(op)) &&
            node["func"].value("_type", "") == "Name" &&
            node["func"]["id"] == "range" && names_python_builtin("range");
   };
@@ -767,11 +767,11 @@ exprt python_converter::operator_type_error(
               type_handler_.get_python_type_name(lhs.type());
   else if (kind != other)
     return nil_exprt();
-  else if (kind == "dict" && ordering.count(op))
+  else if (kind == "dict" && ordering.contains(op))
     message = "'" + python_operator_symbol(op) +
               "' not supported between instances of 'dict' and 'dict'";
   else if (
-    (kind == "numeric" && bitwise.count(op) &&
+    (kind == "numeric" && bitwise.contains(op) &&
      (is_always_float(left) || is_always_float(right))) ||
     (kind == "list" && lacks_list_operator(op, left, right)))
     message = "unsupported operand type(s) for " + python_operator_symbol(op);
@@ -1425,7 +1425,7 @@ exprt python_converter::handle_erased_type_comparison(
 
   static const std::set<std::string> scalars = {"int", "float", "bool", "str"};
   auto scalar_name = [](const nlohmann::json &n) -> std::string {
-    return n["_type"] == "Name" && scalars.count(n["id"].get<std::string>())
+    return n["_type"] == "Name" && scalars.contains(n["id"].get<std::string>())
              ? n["id"].get<std::string>()
              : "";
   };

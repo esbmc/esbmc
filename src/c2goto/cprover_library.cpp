@@ -476,7 +476,7 @@ static bool store_library_symbol(
 
   if (
     s.is_type || !is_code_type(migrate_symbol_type(s)) ||
-    referenced.find(id2string(s.id)) != referenced.end())
+    referenced.contains(id2string(s.id)))
     return true;
 
   if (s.get_value().is_nil())
@@ -649,7 +649,7 @@ void prune_unreferenced_library_functions(
    * live only by being reached from one of them. */
   std::list<irep_idt> worklist;
   context.foreach_operand([&worklist](const symbolt &s) {
-    if (library_ids.find(s.id) == library_ids.end())
+    if (!library_ids.contains(s.id))
       worklist.push_back(s.id);
   });
 
@@ -669,8 +669,7 @@ void prune_unreferenced_library_functions(
   context.foreach_operand([&doomed, &live](const symbolt &s) {
     if (
       !s.is_type && is_code_type(migrate_symbol_type(s)) &&
-      library_ids.find(s.id) != library_ids.end() &&
-      live.find(s.id) == live.end())
+      library_ids.contains(s.id) && !live.contains(s.id))
       doomed.push_back(s.id);
   });
 
@@ -702,7 +701,7 @@ void assert_no_pruned_calls(const goto_functionst &functions)
       if (!is_symbol2t(callee))
         continue;
       const irep_idt &id = to_symbol2t(callee).thename;
-      if (pruned_ids.find(id) == pruned_ids.end())
+      if (!pruned_ids.contains(id))
         continue;
       log_error(
         "library prune removed '{}', but {} calls it. The reference was "

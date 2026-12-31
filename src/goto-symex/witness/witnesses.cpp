@@ -1384,8 +1384,7 @@ static bool is_nondet_symbol_name(const std::string &name)
   // Internal sideeffect::nondet assignments (e.g. from fscanf) are excluded:
   // those model I/O, not formal nondeterminism, and must not appear as
   // assumption waypoints in the witness.
-  return name.find("return_value$") != std::string::npos &&
-         name.find("nondet") != std::string::npos;
+  return name.contains("return_value$") && name.contains("nondet");
 }
 
 bool find_nondet_in_expr(const expr2tc &expr)

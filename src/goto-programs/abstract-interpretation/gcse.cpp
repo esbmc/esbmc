@@ -154,7 +154,7 @@ bool cse_domaint::merge(
   for (auto it = available_expressions.begin();
        it != available_expressions.end();)
   {
-    if (b.available_expressions.count(*it))
+    if (b.available_expressions.contains(*it))
       ++it;
     else
       it = available_expressions.erase(it);
@@ -440,7 +440,7 @@ goto_cse::obtain_max_sub_expr(const expr2tc &e, const cse_domaint &state) const
   if (is_array_type(e->type))
     return expr2tc();
 
-  if (state.available_expressions.count(e))
+  if (state.available_expressions.contains(e))
     return e;
 
   expr2tc result = expr2tc();
@@ -531,7 +531,7 @@ static void forget_stale_symbols(
     initialized.clear();
   else
     std::erase_if(initialized, [&state](const expr2tc &e) {
-      return !state.available_expressions.count(e);
+      return !state.available_expressions.contains(e);
     });
 }
 
@@ -567,7 +567,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     symbolt *symbol_in_context = context.move_symbol_to_context(symbol);
     const expr2tc &symbol_as_expr = symbol2tc(e->type, symbol_in_context->id);
 
-    if (state.available_expressions.count(e))
+    if (state.available_expressions.contains(e))
     {
       // TMP_SYMBOL = e;
       goto_programt::instructiont init;
@@ -656,7 +656,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     std::unordered_set<expr2tc, irep2_hash> local_initialized;
     for (auto &x : matched_pre_expressions)
     {
-      if (!state.available_expressions.count(x) || !initialized.count(x))
+      if (!state.available_expressions.contains(x) || !initialized.contains(x))
       {
         goto_programt::instructiont instruction;
         instruction.make_assignment();
@@ -676,7 +676,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     for (auto &x : matched_post_expressions)
     {
       // First time seeing the expr
-      if (!state.available_expressions.count(x) || !initialized.count(x))
+      if (!state.available_expressions.contains(x) || !initialized.contains(x))
       {
         goto_programt::instructiont instruction;
         instruction.make_assignment();
@@ -684,7 +684,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
         instruction.location = it->location;
         instruction.function = it->function;
 
-        if (!local_initialized.count(x))
+        if (!local_initialized.contains(x))
         {
           F.second.body.insert_swap(it, instruction);
           initialized.insert(x);

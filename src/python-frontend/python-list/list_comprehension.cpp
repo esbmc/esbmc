@@ -594,7 +594,7 @@ exprt python_list::checked_element(
   codet &target_block)
 {
   if (
-    !converter_.checked_lists_.count(list_id) &&
+    !converter_.checked_lists_.contains(list_id) &&
     !is_mixed_read(list_id, elem_type))
     return list_at;
   symbolt &at = converter_.create_tmp_symbol(

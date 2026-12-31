@@ -122,7 +122,7 @@ std::set<std::string> targets_of(const value_sett &vs, const std::string &id)
 bool points_to(const std::set<std::string> &targets, const std::string &object)
 {
   for (const std::string &t : targets)
-    if (t.find(object) != std::string::npos)
+    if (t.contains(object))
       return true;
   return false;
 }

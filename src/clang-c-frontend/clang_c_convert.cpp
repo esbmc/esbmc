@@ -666,7 +666,7 @@ bool clang_c_convertert::snapshot_vla_sizes(
 
     const auto *vla = llvm::dyn_cast<clang::VariableArrayType>(arr);
     const clang::Expr *size = vla ? vla->getSizeExpr() : nullptr;
-    if (!size || vla_size_snapshots.count(size))
+    if (!size || vla_size_snapshots.contains(size))
       continue;
 
     exprt value;

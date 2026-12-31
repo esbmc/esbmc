@@ -520,7 +520,7 @@ static bool names_set_type(const std::string &name, const nlohmann::json &body)
 {
   static const std::set<std::string> names = {
     "set", "frozenset", "Set", "FrozenSet"};
-  return names.count(name) != 0 &&
+  return names.contains(name) &&
          (std::islower(static_cast<unsigned char>(name[0])) ||
           json_utils::find_class(body, name).is_null());
 }
@@ -540,7 +540,7 @@ static void throw_if_unmodelled_builtin_result(const std::string &ast_type)
 
   if (
     producers.empty() &&
-    !python_annotation_intrinsics::builtin_functions().count(ast_type))
+    !python_annotation_intrinsics::builtin_functions().contains(ast_type))
     return;
 
   std::string msg = "the result of ";
@@ -572,7 +572,7 @@ typet type_handler::get_generic_typet(
   const std::string base_type = ast_type.substr(0, bracket_pos);
   const std::string inner =
     ast_type.substr(bracket_pos + 1, ast_type.size() - bracket_pos - 2);
-  if (base_type == "Optional" && inner.find('[') == std::string::npos)
+  if (base_type == "Optional" && !inner.contains('['))
     if (const typet t = get_typet(inner); type_utils::is_optional_scalar(t))
       return build_optional_type(t);
   return get_typet(base_type, type_size);

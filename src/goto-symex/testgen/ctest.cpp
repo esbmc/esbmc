@@ -127,9 +127,7 @@ std::string ctest_generator::clean_variable_name(const std::string &name) const
 
   // Names referencing __VERIFIER_ helpers are internal temporaries;
   // return empty to trigger fallback naming
-  if (
-    var_name.find("__VERIFIER_") != std::string::npos ||
-    var_name.find("___VERIFIER_") != std::string::npos)
+  if (var_name.contains("__VERIFIER_") || var_name.contains("___VERIFIER_"))
   {
     return "";
   }

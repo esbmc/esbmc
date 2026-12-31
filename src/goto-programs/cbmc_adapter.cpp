@@ -32,7 +32,7 @@ bool has_sub(const irept &i, const irep_idt &k)
   const std::string &ks = k.as_string();
   const irept::named_subt &m =
     (!ks.empty() && ks[0] == '#') ? i.get_comments() : i.get_named_sub();
-  return m.find(k) != m.end();
+  return m.contains(k);
 }
 
 // CBMC stores constant values (integer and floating-point alike) as hex;
@@ -1093,7 +1093,7 @@ void fix_expression(irept &irep)
   copy_code_location(irep);
 
   if (
-    expressions.count(cur) != 0 || array_has_operand ||
+    expressions.contains(cur) || array_has_operand ||
     has_positional_operands(irep))
   {
     irept operands;
@@ -1276,7 +1276,7 @@ void fix_type(
       has_sub(*pointee, "identifier"))
     {
       const std::string ident = pointee->find("identifier").id_string();
-      if (!is_anon_tag(ident) && cache.count(ident) != 0)
+      if (!is_anon_tag(ident) && cache.contains(ident))
       {
         irept ref = mk("symbol");
         ref.identifier(ident);

@@ -355,7 +355,7 @@ bool touches_memory(const expr2tc &e, const std::set<expr2tc> &exempt_derefs)
 {
   if (is_nil_expr(e))
     return false;
-  if (is_dereference2t(e) && exempt_derefs.count(e))
+  if (is_dereference2t(e) && exempt_derefs.contains(e))
     return false;
   if (
     is_dereference2t(e) || is_index2t(e) || is_member2t(e) ||
@@ -500,7 +500,7 @@ prefix_defst scan_prefix_defs(
         }
       }
     }
-    if (it->is_target() && !justified_targets.count(it->location_number))
+    if (it->is_target() && !justified_targets.contains(it->location_number))
     {
       // Reached a merge point we didn't justify by an accepted IF jump:
       // some other edge can land here, so the dominator-path assumption
@@ -722,7 +722,7 @@ bool try_emit_inner_summary_assigns(
     }
     if (step == 0)
       return false;
-    if (steps.count(lname))
+    if (steps.contains(lname))
       return false;
     steps[lname] = step;
     var_orig[lname] = a.target;
@@ -839,7 +839,7 @@ bool collect_straight_line(
       // can't influence whether the loop terminates.
       if (
         elidable_write_targets != nullptr && is_dereference2t(a.target) &&
-        elidable_write_targets->count(a.target))
+        elidable_write_targets->contains(a.target))
       {
         ++it;
         continue;
@@ -1019,7 +1019,7 @@ bool compute_safe_derefs(
   // write-only -- the read constrains the rank/guard. Promote it back
   // to read_derefs.
   std::erase_if(write_only_targets, [&](const expr2tc &d) {
-    return read_derefs.count(d) != 0;
+    return read_derefs.contains(d);
   });
 
   if (read_derefs.empty() && write_only_targets.empty())
@@ -1045,7 +1045,7 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    if (changed.assigned.count(p))
+    if (changed.assigned.contains(p))
       return false;
     std::string cell = pointer_cell_identity(p, defs);
     if (cell.empty())
@@ -1065,10 +1065,10 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    const std::string cell = changed.repointed.count(p)
+    const std::string cell = changed.repointed.contains(p)
                                ? std::string()
                                : pointer_cell_identity(p, defs);
-    if (cell.empty() ? !seen_cells.empty() : seen_cells.count(cell) != 0)
+    if (cell.empty() ? !seen_cells.empty() : seen_cells.contains(cell))
       return false;
     if (cell.empty())
       rl.unresolved_write = true;
@@ -1522,7 +1522,7 @@ bool recognize_loop(
               break;
             }
             // Exactly one update per scalar on the body path.
-            if (steps.count(lname))
+            if (steps.contains(lname))
             {
               ok = false;
               break;
@@ -2431,7 +2431,7 @@ prefix_seedst collect_seeds(
         pending.end(),
         [&](const pending_atom &p) {
           for (const irep_idt &n : names)
-            if (p.free_vars.count(n))
+            if (p.free_vars.contains(n))
               return true;
           return false;
         }),
@@ -2515,7 +2515,7 @@ prefix_seedst collect_seeds(
         }
       }
     }
-    if (it->is_target() && !justified_targets.count(it->location_number))
+    if (it->is_target() && !justified_targets.contains(it->location_number))
       return {};
     if (it->is_skip() || it->is_location() || it->type == DECL)
     {
@@ -2569,7 +2569,7 @@ prefix_seedst collect_seeds(
       invalidate_cells([&](const expr2tc &d) {
         std::set<irep_idt> names = rl.pointees;
         collect_symbol_names(d, names);
-        return names.count(name) != 0;
+        return names.contains(name);
       });
       if (is_constant_int2t(a.source))
         seeds.constants[name] = to_constant_int2t(a.source).value;
@@ -3056,7 +3056,7 @@ private:
       {
         const expr2tc m = weighted_sum(*weights);
         if (std::all_of(open.begin(), open.end(), [&](size_t p) {
-              return holds(m, p, strict.count(p) != 0);
+              return holds(m, p, strict.contains(p));
             }))
           return m;
         if (queries >= max_queries)
@@ -3103,7 +3103,7 @@ private:
           drop =
             add2tc(wide, drop, mul2tc(wide, constant(sample[i]), weights[i]));
         constraints.push_back(
-          greaterthanequal2tc(drop, constant(strict.count(p) ? 1 : 0)));
+          greaterthanequal2tc(drop, constant(strict.contains(p) ? 1 : 0)));
       }
     return model(conjunction(constraints), weights);
   }
@@ -3428,8 +3428,8 @@ bool names_a_pointee(
     }
   }
   return std::any_of(names.begin(), names.end(), [&](const irep_idt &n) {
-    return rl.pointees.count(n) ||
-           (rl.unresolved_write && address_taken.count(n));
+    return rl.pointees.contains(n) ||
+           (rl.unresolved_write && address_taken.contains(n));
   });
 }
 
@@ -3562,7 +3562,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
         const int c = color[g];
         if (c == 1)
           mutual = true; // back-edge across functions
-        else if (c == 0 && callees.count(g))
+        else if (c == 0 && callees.contains(g))
           dfs(g);
       }
     }
@@ -3570,7 +3570,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
   };
 
   for (const auto &fn : callees)
-    if (color.count(fn.first) == 0)
+    if (!color.contains(fn.first))
       dfs(fn.first);
 
   if (mutual)

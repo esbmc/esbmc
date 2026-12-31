@@ -634,7 +634,7 @@ bool returns_divergent_operand(
             arg, function_node, scope_body, module_body, forwarded);
         });
     const std::string name = kind == "Name" ? leaf.value("id", "") : "";
-    return forwarded.count(name) > 0 ||
+    return forwarded.contains(name) ||
            returns_divergent_name(name, function_node, scope_body, module_body);
   });
 }
@@ -794,7 +794,7 @@ bool dynamic_type_handler::joins_divergent_kinds(
     return false;
   // `C.v` is tagged only at module level, where its store is a global one.
   if (
-    name.find('.') != std::string::npos &&
+    name.contains('.') &&
     (!existing || !converter_.current_function_name().empty()))
     return false;
 
@@ -986,11 +986,11 @@ symbol_id dynamic_type_handler::bound_symbol_id(const std::string &name) const
 
 bool dynamic_type_handler::is_tagged(const std::string &name) const
 {
-  if (tagged_names_.count(name) > 0)
+  if (tagged_names_.contains(name))
     return true;
 
   const std::string tag_id = bound_symbol_id(name).to_string();
-  if (aliases_.count(tag_id) > 0)
+  if (aliases_.contains(tag_id))
     return true;
 
   const symbolt *sym = converter_.symbol_table().find_symbol(tag_id);
@@ -1560,7 +1560,7 @@ bool dynamic_type_handler::is_tagged_arithmetic(const std::string &op)
 {
   static const std::unordered_set<std::string> ops = {
     "Add", "Sub", "Div", "FloorDiv", "Mult", "Mod"};
-  return ops.count(op) != 0;
+  return ops.contains(op);
 }
 
 /// Where `*` or `%` on @p lhs and @p rhs is valid in CPython but not on
@@ -1948,7 +1948,7 @@ exprt dynamic_type_handler::build_isinstance_check(
     "set",
     "tuple",
     "type"};
-  if (type_is_user_class || unholdable.count(type_name))
+  if (type_is_user_class || unholdable.contains(type_name))
     return false_exprt();
 
   throw std::runtime_error(

@@ -2138,7 +2138,7 @@ smt_solver_baset::convert_modulus(const modulus2t &m, smt_astt a, smt_astt b)
     return mk_bvsub(
       a, mk_bvand(sdiv_pow2_biased(*this, a, k), mk_smt_bv(mask, a->sort)));
   }
-  if (divided_operand_pairs.count({m.side_1, m.side_2}))
+  if (divided_operand_pairs.contains({m.side_1, m.side_2}))
   {
     smt_astt quot = both_unsigned ? mk_bvudiv(a, b) : mk_bvsdiv(a, b);
     return mk_bvsub(a, mk_bvmul(quot, b));

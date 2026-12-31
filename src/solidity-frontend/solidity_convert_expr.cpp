@@ -2829,7 +2829,7 @@ bool solidity_convertert::get_binary_operator_expr(
     const nlohmann::json &call = strip_parentheses(expr["leftHandSide"]);
     if (
       call.value("nodeType", "") == "Identifier" &&
-      storage_ref_elements.count(call["referencedDeclaration"].get<int>()))
+      storage_ref_elements.contains(call["referencedDeclaration"].get<int>()))
     {
       log_error("Reassigning a storage array reference is not supported");
       return true;

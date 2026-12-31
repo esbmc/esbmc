@@ -96,7 +96,7 @@ bool read_bin_goto_object(
       const auto &fname = symbol.get_function_name();
 
       // Symbol is not in the function set
-      if (function_set.find(id2string(fname)) == function_set.end())
+      if (!function_set.contains(id2string(fname)))
       {
         // Keep this symbol in case we end up needing it as a dependency later
         // on

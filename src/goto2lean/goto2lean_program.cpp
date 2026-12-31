@@ -17,7 +17,7 @@ void goto2lean_programt::check_call(const instructiont &i) const
     unsupported("indirect function call", i.location);
   const irep_idt &id = to_symbol2t(f).thename;
   const std::string name = shorthand(id.as_string());
-  if (fn_names.count(id.as_string()))
+  if (fn_names.contains(id.as_string()))
   {
     if (goto_functions.function_map.at(id).exception_spec.is_restrictive())
       unsupported("call to noexcept function " + name, i.location);

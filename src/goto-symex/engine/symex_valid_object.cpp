@@ -304,7 +304,7 @@ void goto_symext::replace_rust_tracked_object(expr2tc &expr)
   if (
     collect_named_objects(object, names) && !names.empty() &&
     std::none_of(names.begin(), names.end(), [this](const std::string &name) {
-      return rust_tracked_objects.count(name) != 0;
+      return rust_tracked_objects.contains(name);
     }))
     expr = gen_false_expr();
 }

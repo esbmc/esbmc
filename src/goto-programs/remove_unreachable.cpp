@@ -53,9 +53,7 @@ void remove_unreachable(
     goto_programt::const_targett t = working.top();
     working.pop();
 
-    if (
-      reachable.find(t) == reachable.end() &&
-      t != goto_program.instructions.end())
+    if (!reachable.contains(t) && t != goto_program.instructions.end())
     {
       reachable.insert(t);
       goto_programt::const_targetst successors;
@@ -77,7 +75,7 @@ void remove_unreachable(
   auto it = goto_program.instructions.begin();
   while (it != goto_program.instructions.end())
   {
-    if (reachable.find(it) == reachable.end() && !it->is_end_function())
+    if (!reachable.contains(it) && !it->is_end_function())
     {
       if (
         !continue_past_failed_assertions &&

@@ -132,7 +132,7 @@ public:
       return "";
 
     const std::string cname = id.substr(prefix.size());
-    return linearizedBaseList.count(cname) ? cname : "";
+    return linearizedBaseList.contains(cname) ? cname : "";
   }
   bool has_sol_contract(const typet &t) const
   {
@@ -178,7 +178,7 @@ public:
   }
   bool get_sol_state_var(const irep_idt &symbol_id) const
   {
-    return sol_state_vars.count(symbol_id) != 0;
+    return sol_state_vars.contains(symbol_id);
   }
 
   // json nodes that always empty
@@ -1192,10 +1192,10 @@ protected:
   {
     if (passes_mappings)
       return true;
-    if (!newContractSet.count(contract_name))
+    if (!newContractSet.contains(contract_name))
       return false;
     if (
-      !is_bound && tgt_cnt_set.count(contract_name) > 0 &&
+      !is_bound && tgt_cnt_set.contains(contract_name) &&
       tgt_cnt_set.size() == 1)
       return false;
     return true;

@@ -4503,9 +4503,9 @@ static void skip_excluded(
   bool have_lo,
   bool have_hi)
 {
-  while (have_hi && excluded.count(hi))
+  while (have_hi && excluded.contains(hi))
     --hi;
-  while (have_lo && excluded.count(lo))
+  while (have_lo && excluded.contains(lo))
     ++lo;
 }
 

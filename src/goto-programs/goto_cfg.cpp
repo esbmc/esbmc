@@ -60,7 +60,7 @@ goto_cfg::goto_cfg(goto_functionst &goto_functions)
       start++;
       bb->end = start;
 
-      while (start != end && leaders.find(start) == leaders.end())
+      while (start != end && !leaders.contains(start))
       {
         start++;
         bb->end = start;

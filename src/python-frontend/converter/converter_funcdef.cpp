@@ -100,7 +100,7 @@ void collect_bindings(
     for (const auto &target : field(node, "targets"))
       collect_bound_target(target, bound);
   }
-  else if (target_kinds.count(kind))
+  else if (target_kinds.contains(kind))
     collect_bound_target(field(node, "target"), bound);
   else if (kind == "ExceptHandler")
     collect_bound_target(field(node, "name"), bound);
@@ -132,7 +132,7 @@ void collect_nested_scope(
   std::set<std::string> inner_loads, inner_bound, inner_rebound;
   collect_scope_names(node, inner_loads, inner_bound, inner_rebound, true);
   for (const std::string &name : inner_loads)
-    if (inner_bound.count(name) == 0)
+    if (!inner_bound.contains(name))
       loads.insert(name);
 }
 
@@ -154,7 +154,7 @@ void collect_scope_names(
 
   const std::string kind = node.value("_type", "");
 
-  if (!is_scope_root && scope_kinds.count(kind))
+  if (!is_scope_root && scope_kinds.contains(kind))
   {
     insert_name(field(node, "name"), bound);
     collect_nested_scope(node, loads);
@@ -181,7 +181,7 @@ std::set<std::string> free_variables(const nlohmann::json &function_node)
   {
     // A `global`/`nonlocal` name writes through to the outer binding; a
     // capture cell would fork it, so those keep the existing scope walk.
-    if (bound.count(name) == 0 && rebound.count(name) == 0)
+    if (!bound.contains(name) && !rebound.contains(name))
       free.insert(name);
   }
   return free;
@@ -212,7 +212,7 @@ void count_bindings(
   for (const std::string &name : nested ? rebound : bound)
     ++writes[name];
 
-  const bool enters_scope = scope_kinds.count(kind) != 0;
+  const bool enters_scope = scope_kinds.contains(kind);
   for (const auto &child : node.items())
     count_bindings(child.value(), writes, nested || enters_scope);
 }
@@ -238,7 +238,7 @@ bool only_called_in_frame(
   const bool calls_name = !nested && kind == "Call" && func.is_object() &&
                           func.value("_type", "") == "Name" &&
                           func.value("id", "") == name;
-  const bool enters_scope = nested || scope_kinds.count(kind) != 0;
+  const bool enters_scope = nested || scope_kinds.contains(kind);
   for (const auto &child : node.items())
     if (
       !(calls_name && child.key() == "func") &&
@@ -283,7 +283,7 @@ bool returned_by(const nlohmann::json &node, const nlohmann::json &lambda)
            value.value("lineno", -1) == lambda.value("lineno", -2) &&
            value.value("col_offset", -1) == lambda.value("col_offset", -2);
   }
-  if (scope_kinds.count(kind))
+  if (scope_kinds.contains(kind))
     return false;
 
   for (const auto &child : node.items())
@@ -302,9 +302,7 @@ code_blockt python_converter::create_capture_cells(
   // to capture from. A top-level function would cut back to the module scope
   // (its globals need no cell), and a method's id carries an @C@ component the
   // cut would mis-split.
-  if (
-    current_func_name_.find("@F@") == std::string::npos ||
-    !current_class_name_.empty())
+  if (!current_func_name_.contains("@F@") || !current_class_name_.empty())
     return code_blockt();
   // Called only within its frame, it reads the live enclosing local, which a
   // cell would poison once two calls of the frame bind different values.
@@ -630,7 +628,7 @@ static bool is_bitwise_binop(const nlohmann::json &value)
   static const std::set<std::string> bitwise{
     "BitOr", "BitAnd", "BitXor", "LShift", "RShift"};
   return value["_type"] == "BinOp" &&
-         bitwise.count(value["op"].value("_type", "")) != 0;
+         bitwise.contains(value["op"].value("_type", ""));
 }
 
 /// An arithmetic return is taken for a double, a bit operation or a sign on an
@@ -841,7 +839,7 @@ bool return_value_is_list(
   if (t == "List" || t == "ListComp")
     return true;
   if (t == "Name")
-    return list_names.count(val.value("id", std::string())) > 0;
+    return list_names.contains(val.value("id", std::string()));
   if (
     t == "Subscript" && val.contains("slice") && val["slice"].is_object() &&
     val["slice"].value("_type", std::string()) == "Slice" &&
@@ -1389,7 +1387,7 @@ static bool is_numpy_literal_constructor(const nlohmann::json &node)
   if (
     func.value("_type", "") != "Attribute" ||
     func["value"].value("id", "") != "np" ||
-    constructors.count(func.value("attr", "")) == 0)
+    !constructors.contains(func.value("attr", "")))
     return false;
   for (const auto &arg : node.value("args", nlohmann::json::array()))
     if (!is_literal_node(arg))
@@ -1638,7 +1636,7 @@ static bool is_integer_valued(const nlohmann::json &value)
     "nondet_int", "int", "len"};
   return value.value("_type", "") == "Call" &&
          value["func"].value("_type", "") == "Name" &&
-         integer_calls.count(value["func"].value("id", "")) != 0;
+         integer_calls.contains(value["func"].value("id", ""));
 }
 
 // True when this single node binds `name` to a visibly integer value: an
@@ -2984,7 +2982,7 @@ static bool is_numpy_static_shape_attribute_of(
 
   static const std::set<std::string> shape_attrs = {
     "shape", "ndim", "size", "T"};
-  return shape_attrs.count(node.value("attr", "")) != 0;
+  return shape_attrs.contains(node.value("attr", ""));
 }
 
 // `numpy.transpose(param_name)`/`numpy.sort(param_name)`/
@@ -3004,7 +3002,7 @@ static bool is_numpy_static_shape_call_on(
 
   static const std::set<std::string> shape_ops = {
     "transpose", "sort", "argsort"};
-  if (shape_ops.count(func.value("attr", "")) == 0)
+  if (!shape_ops.contains(func.value("attr", "")))
     return false;
 
   if (
@@ -3400,7 +3398,7 @@ count_scope_stores(const nlohmann::json &node, const std::string &name)
   if (!node.is_object() && !node.is_array())
     return 0;
   const std::string kind = node.is_object() ? node.value("_type", "") : "";
-  if (scope_kinds.count(kind) != 0)
+  if (scope_kinds.contains(kind))
     return node.value("name", "") == name ? 1 : 0;
   if (kind == "Name")
   {
@@ -3522,7 +3520,7 @@ static void collect_assigned_values(
 {
   if (!node.is_object() && !node.is_array())
     return;
-  if (node.is_object() && scope_kinds.count(node.value("_type", "")) != 0)
+  if (node.is_object() && scope_kinds.contains(node.value("_type", "")))
     return;
   if (
     node.is_object() && assignment_target_name(node) == name &&
@@ -3597,7 +3595,7 @@ static std::optional<std::size_t> forwarded_param_index(
   const std::string name = arg.value("id", "");
   std::set<std::string> loads, bound, rebound;
   collect_scope_names((*def)["body"], loads, bound, rebound);
-  if (bound.count(name) != 0 || rebound.count(name) != 0)
+  if (bound.contains(name) || rebound.contains(name))
     return std::nullopt;
 
   const nlohmann::json &params = (*def)["args"]["args"];
@@ -3923,7 +3921,7 @@ static bool forwards_param_being_inferred(
   const std::optional<std::size_t> forwarded =
     forwarded_param_index(arg, module_body, enclosing_function);
   return forwarded &&
-         visiting.count(view_param_key(enclosing_function, *forwarded)) != 0;
+         visiting.contains(view_param_key(enclosing_function, *forwarded));
 }
 
 // Element kind ("int" or "float") of the array a numpy constructor with
@@ -3944,7 +3942,7 @@ filled_array_dtype(const std::string &ctor, const nlohmann::json &call)
     return "";
   for (const auto &kw : call.value("keywords", nlohmann::json::array()))
   {
-    if (allowed->second.count(kw.value("arg", "")) == 0)
+    if (!allowed->second.contains(kw.value("arg", "")))
       return "";
     // `dtype=np.int64` and the like are not read here.
     if (kw.value("arg", "") == "dtype")
@@ -4024,7 +4022,7 @@ python_converter::numpy_filled_array_shape(const nlohmann::json &value) const
     return std::nullopt;
   const std::string ctor = value["func"].value("attr", "");
   if (
-    filled.count(ctor) == 0 ||
+    !filled.contains(ctor) ||
     ((ctor == "zeros" || ctor == "ones") && value["args"].size() != 1))
     return std::nullopt;
   const std::optional<std::vector<std::size_t>> shape =
@@ -4652,7 +4650,7 @@ static std::optional<std::set<std::string>> imported_function_names(
     const std::string kind = node.is_object() ? node.value("_type", "") : "";
     if (
       kind == "ImportFrom" && node["module"].is_string() &&
-      spellings.count(node["module"].get<std::string>()))
+      spellings.contains(node["module"].get<std::string>()))
       for (const auto &alias : node["names"])
       {
         if (alias["name"] == "*")
@@ -4664,7 +4662,7 @@ static std::optional<std::set<std::string>> imported_function_names(
       }
     if (kind == "Import")
       for (const auto &alias : node["names"])
-        imports_module |= spellings.count(alias["name"].get<std::string>()) > 0;
+        imports_module |= spellings.contains(alias["name"].get<std::string>());
     reads_name_attribute |=
       kind == "Attribute" && node.value("attr", "") == name;
     if (node.is_structured())
@@ -4690,7 +4688,7 @@ bool python_converter::imported_results_only_called(const std::string &name)
     return false;
   std::vector<const nlohmann::json *> importers = {entry_ast_};
   for (const auto &[module, ast] : module_ast_pool_)
-    if (!spellings.count(module))
+    if (!spellings.contains(module))
       importers.push_back(&ast);
   std::size_t calls = count_calls(*ast_json, name).second;
   for (const nlohmann::json *importer : importers)
@@ -4768,7 +4766,7 @@ static bool binds(const nlohmann::json &node, const std::string &name)
   const auto names = [&](const char *key) {
     return node.contains(key) && node[key].is_string() && node[key] == name;
   };
-  if (named_binders.count(kind))
+  if (named_binders.contains(kind))
     return names("name");
   if (kind == "Name")
     return names("id") && node["ctx"].value("_type", "") != "Load";
@@ -5254,11 +5252,11 @@ static std::vector<std::string> constructor_callees(
     {
       const std::string name = stmt.value("name", "");
       if (
-        stmt.value("_type", "") != "ClassDef" || reached.count(name) ||
+        stmt.value("_type", "") != "ClassDef" || reached.contains(name) ||
         find_method_def(module_body, name, "__init__") != nullptr)
         continue;
       for (const auto &base : stmt["bases"])
-        if (base.value("_type", "") == "Name" && reached.count(base["id"]))
+        if (base.value("_type", "") == "Name" && reached.contains(base["id"]))
         {
           reached.insert(name);
           callees.push_back(name + suffix);
@@ -5432,9 +5430,7 @@ bool python_converter::entry_module_passes_tagged(
   const std::string &callee,
   size_t param_index) const
 {
-  if (
-    entry_ast_ == nullptr || entry_ast_ == ast_json ||
-    callee.find('.') != std::string::npos)
+  if (entry_ast_ == nullptr || entry_ast_ == ast_json || callee.contains('.'))
     return false;
   const nlohmann::json &body = (*entry_ast_)["body"];
   if (!imports_by_own_name(body, callee, current_python_file, imported_modules))
@@ -5537,7 +5533,7 @@ bool python_converter::try_infer_dynamic_param_type(
   const std::string &param_name,
   size_t param_index) const
 {
-  if (callee.find("@F@") != std::string::npos)
+  if (callee.contains("@F@"))
     return infer_nested_dynamic_param(callee, param_name, param_index);
   std::set<std::string> visiting;
   return infer_dynamic_param_forwarded(
@@ -5721,8 +5717,8 @@ bool python_converter::is_bound_numpy_view_param(
   std::size_t param_index)
 {
   const std::string key = func_name + "#" + std::to_string(param_index);
-  if (numpy_view_params_decided_.count(key) != 0)
-    return numpy_view_params_.count(key) != 0;
+  if (numpy_view_params_decided_.contains(key))
+    return numpy_view_params_.contains(key);
   const auto &layout = inferred_numpy_view_param(func_name, param_index);
   return numpy_view_params_assumed_.emplace(key, layout.has_value())
     .first->second;
@@ -5854,7 +5850,7 @@ static void hoist_nested_declarations(
     const bool declares =
       !outermost && operand.id() == "code" && operand.statement() == "decl" &&
       operand.operands().size() == 1 && operand.op0().is_symbol() &&
-      ids.count(operand.op0().identifier().as_string()) != 0;
+      ids.contains(operand.op0().identifier().as_string());
     if (declares)
       out.push_back(operand);
     else
@@ -7188,7 +7184,7 @@ static bool is_dynamic_lookup(const nlohmann::json &node)
     "globals", "locals", "vars", "eval", "exec"};
   const std::string type = node.value("_type", "");
   if (type == "Name")
-    return lookups.count(node.value("id", "")) != 0;
+    return lookups.contains(node.value("id", ""));
   if (type != "Call" || node["func"].value("id", "") != "getattr")
     return false;
   const nlohmann::json &args = node["args"];
@@ -7288,8 +7284,8 @@ static void collect_nested_local_decls(
     const exprt &var = stmt.op0();
     if (
       !nested || !var.is_symbol() ||
-      (id2string(var.identifier()).find('$') != std::string::npos &&
-       !kept.count(id2string(var.identifier()))))
+      (id2string(var.identifier()).contains('$') &&
+       !kept.contains(id2string(var.identifier()))))
       continue;
     if (seen.insert(var.identifier()).second)
     {

@@ -350,12 +350,12 @@ mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
   if (func["_type"] == "Attribute")
   {
     const std::string attr = func["attr"].get<std::string>();
-    if (pure_methods.count(attr))
+    if (pure_methods.contains(attr))
       mark_if_list_name(func["value"], scan);
     args_safe = attr == "join";
   }
   else if (func["_type"] == "Name")
-    args_safe = pure_builtins.count(func["id"].get<std::string>()) > 0;
+    args_safe = pure_builtins.contains(func["id"].get<std::string>());
 
   if (args_safe)
     for (const auto &arg : call["args"])
@@ -413,7 +413,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
-    return scan.safe_reads.count(&node) == 0;
+    return !scan.safe_reads.contains(&node);
   }
   if (declares_list_name_outer(node, scan.var_name))
     return true;
@@ -1540,7 +1540,7 @@ exprt string_handler::apply_format_specification(
   }
 
   // Handle float formatting with precision
-  else if (format.find('.') != std::string::npos && format.back() == 'f')
+  else if (format.contains('.') && format.back() == 'f')
   {
     // Extract precision from format string (e.g., ".2f" -> 2)
     size_t dot_pos = format.find('.');
@@ -1749,7 +1749,7 @@ exprt string_handler::format_runtime_value(
   symbolt *to_base = find_cached_c_function_symbol("c:@F@__python_int_to_base");
   if (
     to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
-    std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
+    std::string_view("xXob").contains(presentation[0]) &&
     is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()))
   {
     const int shift = presentation[0] == 'o'   ? 3
@@ -4152,7 +4152,7 @@ exprt string_handler::handle_string_attribute_call(
         result.reserve(recv.size());
         for (char c : recv)
         {
-          if (del_chars.find(c) != std::string::npos)
+          if (del_chars.contains(c))
             continue;
           const std::size_t pos = from_chars.find(c);
           result.push_back(pos == std::string::npos ? c : to_chars[pos]);

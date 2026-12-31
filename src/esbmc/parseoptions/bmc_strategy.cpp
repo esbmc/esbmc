@@ -156,7 +156,7 @@ static goto_programt::const_targetst live_successors(
 {
   goto_programt::const_targetst next;
   const auto *callee = callee_of(goto_functions, *it);
-  if (!callee || returns.count(callee->first))
+  if (!callee || returns.contains(callee->first))
     body.get_successors(it, next);
   return next;
 }
@@ -200,7 +200,7 @@ static function_sett returning_functions(const goto_functionst &goto_functions)
     for (const auto &[id, fn] : goto_functions.function_map)
       if (
         fn.body_available && !fn.body.instructions.empty() &&
-        !returns.count(id) &&
+        !returns.contains(id) &&
         live_path(
           goto_functions,
           returns,
@@ -260,7 +260,7 @@ static instruction_sett loops_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
     {
-      if (!b->is_backwards_goto() || !live.count(&*b))
+      if (!b->is_backwards_goto() || !live.contains(&*b))
         continue;
       const auto head = b->targets.front();
       const std::string at = head->location.as_string();
@@ -306,7 +306,7 @@ static bool cycle_on_loop_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
       if (
-        forever.count(&*b) &&
+        forever.contains(&*b) &&
         std::all_of(lines.begin(), lines.end(), [&](const irep_idt &line) {
           return std::any_of(
             goto_programt::const_targett(b->targets.front()),
@@ -352,7 +352,7 @@ static std::optional<goto_programt::const_targett> find_termination_marker(
     loops_that_may_run_forever(goto_functions, terminating_loops);
   const auto may_run_forever = [&](goto_programt::const_targett marker) {
     const auto back_edge = loop_of_marker(goto_functions, marker);
-    return back_edge && forever.count(&**back_edge);
+    return back_edge && forever.contains(&**back_edge);
   };
 
   goto_programt::const_targett marker;

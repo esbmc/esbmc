@@ -342,7 +342,7 @@ bool solidity_languaget::typecheck(contextt &context, const std::string &module)
   // adjusted by c2goto's clang_c_adjust).
   std::unordered_map<std::string, exprt> saved_values;
   new_context.Foreach_operand([&](symbolt &s) {
-    if (lib_symbols.count(s.id.as_string()) && s.get_value().is_not_nil())
+    if (lib_symbols.contains(s.id.as_string()) && s.get_value().is_not_nil())
       saved_values[s.id.as_string()] = s.get_value();
   });
 

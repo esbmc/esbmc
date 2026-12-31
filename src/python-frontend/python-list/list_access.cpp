@@ -1981,8 +1981,7 @@ std::optional<exprt> python_list::try_build_1d_pointer_view(
     step_val == 0 || needs_null_term || ns.follow(elem_type).is_array() ||
     !array.is_symbol() || !converter_.current_lhs ||
     !converter_.current_lhs->is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) ==
-      0 ||
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()) ||
     // literal_start < 0 only happens for an out-of-range negative-step
     // slice that resolves to zero elements (e.g. a[-10:1:-1]):
     // literal_slice_length clamps start to -1 as its "no elements" sentinel
@@ -2161,8 +2160,7 @@ exprt python_list::build_symbolic_step_slice(
   const typet array_type = ns.follow(array.type());
   if (
     !array.is_symbol() || !array_type.is_array() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) ==
-      0 ||
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()) ||
     !to_array_type(array_type).size().is_constant())
     throw std::runtime_error(rejection);
 
@@ -2175,8 +2173,8 @@ exprt python_list::build_symbolic_step_slice(
                        pointer_typet(innermost_element_type(array_type, ns)))
                    : array;
   if (
-    as_view && converter_.numpy_pointer_view_info_.count(
-                 lhs->identifier().as_string()) != 0)
+    as_view &&
+    converter_.numpy_pointer_view_info_.contains(lhs->identifier().as_string()))
     throw std::runtime_error(rejection);
 
   if (
@@ -2443,8 +2441,8 @@ bool python_list::strided_basic_view_declines(
   // handling unless the result is bound to a name; rank <= 2 keeps its
   // dedicated row/column views.
   if (as_view)
-    return converter_.numpy_pointer_view_info_.count(
-             lhs->identifier().as_string()) != 0;
+    return converter_.numpy_pointer_view_info_.contains(
+      lhs->identifier().as_string());
   return !allow_plain_array && array.type().is_array() &&
          all_literal_indices(idx_nodes);
 }
@@ -2671,8 +2669,8 @@ python_list::try_build_strided_view_index(const nlohmann::json &element)
     src->axes.begin() + indices.size(), src->axes.end());
   if (
     lhs && lhs->is_symbol() &&
-    converter_.numpy_pointer_view_info_.count(lhs->identifier().as_string()) ==
-      0)
+    !converter_.numpy_pointer_view_info_.contains(
+      lhs->identifier().as_string()))
     return register_strided_view(*src, offset, rest);
   return copy_strided_view(*src, offset, rest);
 }
@@ -2686,7 +2684,7 @@ std::optional<exprt> python_list::try_build_row_pointer_view(
     slice_node,
     converter_.symbol_table(),
     converter_.current_lhs,
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) != 0);
+    converter_.numpy_array_symbols_.contains(array.identifier().as_string()));
   if (!info)
     return std::nullopt;
 
@@ -2768,8 +2766,8 @@ std::optional<exprt> python_list::try_build_nd_subarray_pointer_view(
   if (!can_build_scalar_pointer_view(
         array,
         converter_.current_lhs,
-        converter_.numpy_array_symbols_.count(array.identifier().as_string()) !=
-          0))
+        converter_.numpy_array_symbols_.contains(
+          array.identifier().as_string())))
     return std::nullopt;
 
   BigInt literal_index;
@@ -2873,8 +2871,8 @@ std::optional<exprt> python_list::try_build_chained_subarray_pointer_view()
   if (!can_build_scalar_pointer_view(
         root,
         converter_.current_lhs,
-        converter_.numpy_array_symbols_.count(root.identifier().as_string()) !=
-          0))
+        converter_.numpy_array_symbols_.contains(
+          root.identifier().as_string())))
     return std::nullopt;
 
   const namespacet ns(converter_.symbol_table());
@@ -2965,7 +2963,7 @@ std::optional<exprt> python_list::try_build_column_pointer_view(
     col_index_node,
     converter_.symbol_table(),
     converter_.current_lhs,
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) != 0);
+    converter_.numpy_array_symbols_.contains(array.identifier().as_string()));
   if (!info)
     return std::nullopt;
 
@@ -2988,7 +2986,7 @@ python_list::try_build_diagonal_pointer_view(const exprt &array, long long k)
 {
   if (
     !array.is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) == 0)
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()))
     return std::nullopt;
 
   std::optional<diagonal_pointer_view_info> info =
@@ -3037,7 +3035,7 @@ python_list::build_trace_reduction(const exprt &array, long long k)
 {
   if (
     !array.is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) == 0)
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()))
     return std::nullopt;
 
   std::optional<fixed_2d_shape_info> shape =
@@ -3138,7 +3136,7 @@ bool python_list::try_build_fill_diagonal_mutation(
 {
   if (
     !array.is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) == 0)
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()))
     return false;
 
   std::optional<fixed_2d_shape_info> shape =
@@ -3234,7 +3232,7 @@ python_list::try_build_ravel_pointer_view(const exprt &array)
 {
   if (
     !array.is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) == 0)
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()))
     return std::nullopt;
 
   std::optional<flat_array_shape_info> shape = flat_shape_info_of(array);
@@ -3263,8 +3261,8 @@ std::optional<exprt> python_list::try_build_numpy_view_subview(
   const nlohmann::json &slice_node)
 {
   if (
-    !array.is_symbol() || converter_.numpy_pointer_view_info_.count(
-                            array.identifier().as_string()) == 0)
+    !array.is_symbol() || !converter_.numpy_pointer_view_info_.contains(
+                            array.identifier().as_string()))
     return std::nullopt;
   return try_build_strided_basic_view(
     array, {slice_node}, /*allow_plain_array=*/true);
@@ -3552,7 +3550,7 @@ std::optional<exprt> python_list::try_build_flat_index_assignment_target(
 {
   if (
     !array.is_symbol() ||
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) == 0)
+    !converter_.numpy_array_symbols_.contains(array.identifier().as_string()))
     return std::nullopt;
 
   std::optional<flat_array_shape_info> shape = flat_shape_info_of(array);
@@ -3640,8 +3638,8 @@ std::optional<exprt> python_list::try_build_numpy_param_slice_view(
     return std::nullopt;
   const std::string id = array.identifier().as_string();
   if (
-    converter_.numpy_param_shapes_.count(id) == 0 ||
-    converter_.numpy_pointer_view_info_.count(id) != 0)
+    !converter_.numpy_param_shapes_.contains(id) ||
+    converter_.numpy_pointer_view_info_.contains(id))
     return std::nullopt;
   return try_build_strided_basic_view(
     array, {slice_node}, /*allow_plain_array=*/true);
@@ -3661,7 +3659,7 @@ bool python_list::is_runtime_numpy_slice(
   const bool bound_to_name =
     converter_.current_lhs && converter_.current_lhs->is_symbol() &&
     array.is_symbol() &&
-    converter_.numpy_array_symbols_.count(array.identifier().as_string()) != 0;
+    converter_.numpy_array_symbols_.contains(array.identifier().as_string());
   return bound_to_name && (has_nonliteral_slice_bound(slice_node) ||
                            converter_.ns.follow(elem_type).is_array());
 }
@@ -4710,7 +4708,7 @@ typet python_list::bare_list_param_elem_type(
 {
   if (
     mixes_list_and_other(param_id) ||
-    converter_.positional_list_params_.count(param_id))
+    converter_.positional_list_params_.contains(param_id))
     return elem_types().element_type(param_id, index);
 
   if (
@@ -5019,7 +5017,7 @@ typet python_list::tagged_elem_type_or(
   if (
     !array.is_symbol() ||
     (constant_index &&
-     (literal_backed || converter_.positional_list_params_.count(
+     (literal_backed || converter_.positional_list_params_.contains(
                           array.identifier().as_string()))))
     return fallback;
   // A list mixing strings and numbers has no single static element type
@@ -5143,8 +5141,8 @@ exprt python_list::check_mixed_element(
 bool python_list::is_numpy_param_negative_index_target(const exprt &array) const
 {
   return array.type().is_pointer() && array.is_symbol() &&
-         converter_.numpy_param_shapes_.count(array.identifier().as_string()) !=
-           0;
+         converter_.numpy_param_shapes_.contains(
+           array.identifier().as_string());
 }
 
 // True when a negative index over `array` must be normalized against the

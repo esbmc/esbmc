@@ -329,7 +329,7 @@ smt_solver_baset::provenance_tagt smt_solver_baset::symbol_provenance_tag(
   auto def = provenance_definitions.find(name);
   if (
     def == provenance_definitions.end() || is_nil_expr(def->second) ||
-    memo.open.count(name))
+    memo.open.contains(name))
     // No single definition to follow: what the static pass recorded.
     return {yes, cls->second == int_provenancet::offset ? yes : no, {}};
   memo.open.insert(name);
@@ -729,7 +729,7 @@ smt_astt smt_solver_baset::convert_identifier_pointer(
   // If this object hasn't yet been put in the address space record, we need to
   // assert that the symbol has the object ID we've allocated, and then fill out
   // the address space record.
-  if (addr_space_data.back().find(obj_num) == addr_space_data.back().end())
+  if (!addr_space_data.back().contains(obj_num))
   {
     // Fetch a size.
     type2tc ptr_loc_type = size_type2();
@@ -1024,10 +1024,10 @@ void smt_solver_baset::finalize_pointer_chain(
      *   (__ESBMC_alloc[j] == true) => (i_end < j_start || i_start > j_end)
      * __ESBMC_alloc is never set for a stack or static object, so those stay
      * disjoint from every other object unconditionally. */
-    if (valid_objects && registered.count(j) && addr_space_data.back().at(j))
+    if (valid_objects && registered.contains(j) && addr_space_data.back().at(j))
       e = implies2tc(index2tc(get_bool_type(), valid_objects, gen_ulong(j)), e);
 
-    if (lazy.count(objnum) || lazy.count(j))
+    if (lazy.contains(objnum) || lazy.contains(j))
     {
       lazy_layouts.push_back({objnum, j, e, ctx_level, std::nullopt});
       ++deferred;

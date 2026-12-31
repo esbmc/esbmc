@@ -262,7 +262,7 @@ void reject_str_operand(
     throw percent_type_error(
       "%c requires an int or a unicode character, not a string of length " +
       std::to_string(*n));
-  if (std::string("diuxXofFeEgG").find(c) != std::string::npos)
+  if (std::string("diuxXofFeEgG").contains(c))
     throw percent_type_error(
       std::string("%") + c + " format: a real number is required, not str");
 }
@@ -881,8 +881,7 @@ static void collect_assigned_tmps(const exprt &e, std::vector<exprt> &found)
   if (
     e.is_code() &&
     (e.statement() == "assign" || e.statement() == "function_call") &&
-    e.op0().is_symbol() &&
-    id2string(e.op0().identifier()).find('$') != std::string::npos)
+    e.op0().is_symbol() && id2string(e.op0().identifier()).contains('$'))
     found.push_back(e.op0());
   forall_operands (it, e)
     collect_assigned_tmps(*it, found);
@@ -1866,7 +1865,7 @@ bool python_converter::may_write(
     code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
     (mentions_symbol(read, {code.op0().identifier()}) ||
      (has_side_effect(read) &&
-      id2string(code.op0().identifier()).find('$') == std::string::npos)))
+      !id2string(code.op0().identifier()).contains('$'))))
     return true;
   return std::any_of(
     code.operands().begin(), code.operands().end(), [&](const exprt &op) {
@@ -3754,9 +3753,9 @@ void python_converter::forgive_retypable_int_read(
   static const std::set<std::string> arithmetic = {"Add", "Sub", "Mult", "Div"};
   const bool own_target = element.value("_type", "") == "AugAssign" &&
                           operand == element["target"] &&
-                          arithmetic.count(op) != 0;
+                          arithmetic.contains(op);
   const bool compared =
-    operand.value("_type", "") == "Name" && comparisons.count(op) != 0;
+    operand.value("_type", "") == "Name" && comparisons.contains(op);
   if (
     !read.is_symbol() || !(own_target || compared) ||
     !(op == "Div" || is_exact_as_double(other)))
@@ -5507,7 +5506,7 @@ static bool is_elementwise_op(const std::string &op)
 {
   static const std::set<std::string> ops = {
     "Add", "Sub", "Mult", "Div", "FloorDiv", "Mod", "Pow"};
-  return ops.count(op) != 0 || bitwise_ops().count(op) != 0;
+  return ops.contains(op) || bitwise_ops().contains(op);
 }
 
 // The shape of a numeric operand: its array shape, or no axes for a number;
@@ -5864,8 +5863,8 @@ bool python_converter::is_numpy_valued_node(const nlohmann::json &node) const
     while (base->value("_type", "") == "Subscript")
       base = &(*base)["value"];
     return base->value("_type", "") == "Name" &&
-           numpy_array_symbols_.count(
-             resolve_name_symbol_id(base->value("id", ""))) != 0;
+           numpy_array_symbols_.contains(
+             resolve_name_symbol_id(base->value("id", "")));
   }
   if (kind == "Call")
   {
@@ -5875,8 +5874,8 @@ bool python_converter::is_numpy_valued_node(const nlohmann::json &node) const
             (func["value"].value("_type", "") == "Name" &&
              (is_imported_numpy_module_alias(
                 *ast_json, func["value"].value("id", "")) ||
-              numpy_array_symbols_.count(
-                resolve_name_symbol_id(func["value"].value("id", ""))) != 0)));
+              numpy_array_symbols_.contains(
+                resolve_name_symbol_id(func["value"].value("id", ""))))));
   }
   if (kind == "BinOp")
     return is_numpy_valued_node(node["left"]) ||
@@ -5948,7 +5947,7 @@ void python_converter::cast_weak_float_compare(
 {
   static const std::set<std::string> comparisons = {
     "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
-  if (comparisons.count(op) == 0)
+  if (!comparisons.contains(op))
     return;
   if (!is_float_operand(lhs) || !is_float_operand(rhs))
     return;
@@ -6008,7 +6007,9 @@ exprt python_converter::numpy_array_arithmetic(
   const bool float_result = is_floatbv_type(scalar_probe_type(result_leaf));
   if (op == "Pow" && !float_result)
     guard_negative_exponents(rhs, location);
-  if (bitwise_ops().count(op) && (float_result || is_complex_type(result_leaf)))
+  if (
+    bitwise_ops().contains(op) &&
+    (float_result || is_complex_type(result_leaf)))
     return raise_in_expression(
       "TypeError",
       "ufunc '" + bitwise_ufunc(op) + "' not supported for the input types",
@@ -6054,7 +6055,7 @@ static void reject_opaque_array_operator(
                        type_utils::is_numpy_string_array(rhs);
   const bool complex = type_utils::is_numpy_complex_array(lhs) ||
                        type_utils::is_numpy_complex_array(rhs);
-  if (strings || (complex && comparisons.count(op)))
+  if (strings || (complex && comparisons.contains(op)))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op + "' over a " +
       (strings ? "string" : "complex") + " array is not supported");
@@ -6113,7 +6114,8 @@ static void reject_unmodelled_numeric_operator(
   if (
     is_bool_type(scalar_probe_type(leaf_of(lhs.type()))) &&
     is_bool_type(scalar_probe_type(leaf_of(rhs.type()))) &&
-    no_bool_form.count(op) && (lhs.type().is_array() || rhs.type().is_array()))
+    no_bool_form.contains(op) &&
+    (lhs.type().is_array() || rhs.type().is_array()))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op +
       "' over two bool arrays is not supported");
@@ -6160,7 +6162,7 @@ void python_converter::reject_narrow_method_result_operands(
       !value.type().is_array() || operand->value("_type", "") != "Call" ||
       (*operand)["func"].value("_type", "") != "Attribute" ||
       (*operand)["func"]["value"].value("_type", "") != "Name" ||
-      !numpy_array_symbols_.count(
+      !numpy_array_symbols_.contains(
         resolve_name_symbol_id((*operand)["func"]["value"].value("id", ""))))
       continue;
     const auto dtype = numpy_array_dtype((*operand)["func"]["value"]);
@@ -6262,7 +6264,7 @@ exprt python_converter::str_arithmetic_type_error(
     {"RShift", ">>"}};
   const auto arith_it = arith_symbols.find(op);
   static const std::set<std::string> ordering_ops = {"Lt", "LtE", "Gt", "GtE"};
-  const bool is_ordering = ordering_ops.count(op) != 0;
+  const bool is_ordering = ordering_ops.contains(op);
   if (arith_it == arith_symbols.end() && !is_ordering)
     return nil_exprt();
 
@@ -6819,7 +6821,8 @@ std::optional<exprt> python_converter::cross_type_comparison(
   const std::string lc = get_python_type_category(lhs.type());
   const std::string rc = get_python_type_category(rhs.type());
   if (
-    (!equality && !ordering.count(op)) || lc.empty() || rc.empty() || lc == rc)
+    (!equality && !ordering.contains(op)) || lc.empty() || rc.empty() ||
+    lc == rc)
     return std::nullopt;
   if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
     return compare_tuple_with_list(op, lhs, rhs, element);

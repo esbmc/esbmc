@@ -24,7 +24,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 {
   std::set<std::string> llc_set = {
     "call", "delegatecall", "staticcall", "callcode", "transfer", "send"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -33,7 +33,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 bool solidity_convertert::is_low_level_property(const std::string &name)
 {
   std::set<std::string> llc_set = {"code", "codehash", "balance"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -443,7 +443,7 @@ void solidity_convertert::get_aux_property_function(
       abort();
     }
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     // param

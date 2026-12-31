@@ -107,7 +107,7 @@ bool mentions_modified_var(
   const expr2tc &expr,
   const loopst::loop_varst &modified)
 {
-  if (modified.find(expr) != modified.end())
+  if (modified.contains(expr))
     return true;
 
   bool found = false;
@@ -648,7 +648,7 @@ bool match_counter_and_bound(
   if (!split_bound(out.cond, out.counter, out.bound, out.inclusive))
     return false;
 
-  if (!is_symbol2t(out.counter) || modified.find(out.counter) == modified.end())
+  if (!is_symbol2t(out.counter) || !modified.contains(out.counter))
     return false;
   if (!is_integer(out.counter) || !is_integer(out.bound))
     return false;
@@ -877,7 +877,7 @@ void goto_synthesise_loop_invariants(
     if (!it->second.body_available || it->second.body.hide)
       continue;
 
-    if (deps.functions.count(it->first))
+    if (deps.functions.contains(it->first))
       continue;
 
     goto_loopst loops(it->first, goto_functions, it->second);

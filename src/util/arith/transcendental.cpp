@@ -160,8 +160,8 @@ bool exact_everywhere(const std::string &function, double x, double value)
   return function == "sqrt" || function == "rint" || !std::isfinite(value) ||
          !std::isfinite(x) ||
          (x == 0.0 &&
-          (keeps_signed_zero(function) || one_at_zero.count(function) != 0)) ||
-         (x == 1.0 && zero_at_one.count(function) != 0) ||
+          (keeps_signed_zero(function) || one_at_zero.contains(function))) ||
+         (x == 1.0 && zero_at_one.contains(function)) ||
          (function == "log2" && power_of_two);
 }
 
@@ -305,7 +305,7 @@ std::vector<piece> build_pieces(const std::string &function)
 
 bool transcendental::is_bounded(const std::string &function)
 {
-  return specs().count(function) != 0;
+  return specs().contains(function);
 }
 
 double transcendental::max_ulps()
@@ -331,7 +331,7 @@ bool transcendental::is_odd(const std::string &function)
     "arctanh",
     "cbrt",
     "erf"};
-  return odd.count(function) != 0;
+  return odd.contains(function);
 }
 
 bool transcendental::keeps_signed_zero(const std::string &function)

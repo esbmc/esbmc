@@ -831,18 +831,18 @@ bool updater_globals(
   }
   std::unordered_set<irep_idt, irep_id_hash> elsewhere;
   for (const auto &[name, fn] : goto_functions.function_map)
-    if (!closure.count(name) && name != fname && name != "__ESBMC_main")
+    if (!closure.contains(name) && name != fname && name != "__ESBMC_main")
       collect_writes(fn, elsewhere);
   for (const auto &[name, e] : touched)
   {
-    if (!s0.count(name))
+    if (!s0.contains(name))
       continue;
-    if (elsewhere.count(name))
+    if (elsewhere.contains(name))
       return false;
     used.insert(name);
   }
   for (auto it = written.begin(); it != written.end();)
-    it = s0.count(*it) ? std::next(it) : written.erase(it);
+    it = s0.contains(*it) ? std::next(it) : written.erase(it);
   return true;
 }
 
@@ -1683,7 +1683,7 @@ std::vector<std::pair<locationt, std::string>> assume_reachable_loop_states(
     {
       std::vector<expr2tc> eqs;
       for (const auto &[name, value] : s)
-        if (written.count(name))
+        if (written.contains(name))
           eqs.push_back(equality2tc(symbol2tc(value->type, name), value));
       disjuncts.push_back(conjunction(eqs));
     }

@@ -195,7 +195,7 @@ void goto_inlinet::expand_function_call(
   }
 
   // see if we are already expanding it
-  if (recursion_set.find(identifier) != recursion_set.end())
+  if (recursion_set.contains(identifier))
   {
     if (!full)
     {

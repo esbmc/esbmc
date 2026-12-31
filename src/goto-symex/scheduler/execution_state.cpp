@@ -216,18 +216,15 @@ static bool is_pthread_sync_type(type2tc t)
   if (is_struct_type(t))
   {
     const std::string &n = to_struct_type(t).name.as_string();
-    return n.find("pthread_mutex_t") != std::string::npos ||
-           n.find("pthread_cond_t") != std::string::npos ||
-           n.find("pthread_rwlock_t") != std::string::npos ||
-           n.find("pthread_barrier_t") != std::string::npos ||
-           n.find("pthread_spinlock_t") != std::string::npos;
+    return n.contains("pthread_mutex_t") || n.contains("pthread_cond_t") ||
+           n.contains("pthread_rwlock_t") || n.contains("pthread_barrier_t") ||
+           n.contains("pthread_spinlock_t");
   }
   if (is_union_type(t))
   {
     const std::string &n = to_union_type(t).name.as_string();
-    return n.find("pthread_mutex_t") != std::string::npos ||
-           n.find("pthread_cond_t") != std::string::npos ||
-           n.find("pthread_rwlock_t") != std::string::npos;
+    return n.contains("pthread_mutex_t") || n.contains("pthread_cond_t") ||
+           n.contains("pthread_rwlock_t");
   }
 
   return false;
@@ -1010,7 +1007,7 @@ bool is_partial_order_event_symbol(
 {
   return is_symbol2t(e) && is_partial_order_global_type(e->type) &&
          (is_partial_order_global(ns, to_symbol2t(e).thename) ||
-          shared_locals.count(to_symbol2t(e).thename));
+          shared_locals.contains(to_symbol2t(e).thename));
 }
 
 /// The object an assignment to \p lhs writes. A compound assignment to an
@@ -1200,7 +1197,7 @@ void execution_statet::record_shared_reads(
     const std::set<expr2tc> pointees = shared_pointees(ptr);
     for (const expr2tc &sym : pointees)
     {
-      if (!reads.count(sym))
+      if (!reads.contains(sym))
         widen_pointer_value_set(sym);
       reads[sym].insert(is_nil_expr(access) ? sym : access);
       live_claims.emplace_back(ptr, sym);
@@ -1293,7 +1290,7 @@ execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
     return expr2tc();
   const std::vector<std::string> paths =
     member_paths_at_offset(pointee->type, *offset, root->type, ns);
-  if (paths.size() != 1 || paths[0].find('[') != std::string::npos)
+  if (paths.size() != 1 || paths[0].contains('['))
     return expr2tc();
   expr2tc field = pointee;
   std::istringstream names(paths[0].substr(1));
@@ -1486,7 +1483,8 @@ static expr2tc pointer_to(
   // A local's events and liveness are named by its level-1 instance, and a
   // reader in another frame must not rename it again.
   const expr2tc obj =
-    is_symbol2t(d.object) && !shared_locals.count(to_symbol2t(d.object).thename)
+    is_symbol2t(d.object) &&
+        !shared_locals.contains(to_symbol2t(d.object).thename)
       ? symbol2tc(d.object->type, to_symbol2t(d.object).thename)
       : d.object;
   const expr2tc address = address_of2tc(obj->type, obj);
@@ -1563,7 +1561,8 @@ bool execution_statet::add_pointer_target(
 void execution_statet::add_target(const irep_idt &name, const expr2tc &value)
 {
   auto &pointers = art1->partial_order_pointers;
-  if (pointers.targets[name].insert(value).second && pointers.read.count(name))
+  if (
+    pointers.targets[name].insert(value).second && pointers.read.contains(name))
     pointers.stale = true;
 }
 
@@ -1650,11 +1649,11 @@ void execution_statet::share_thread_arg_targets(
 
 bool execution_statet::is_event_object(const expr2tc &e) const
 {
-  if (is_symbol2t(e) && constant_globals.count(to_symbol2t(e).thename))
+  if (is_symbol2t(e) && constant_globals.contains(to_symbol2t(e).thename))
     return false;
   return is_partial_order_event_symbol(e, ns, shared_locals) ||
          (is_symbol2t(e) &&
-          art1->partial_order_pointers.heap.count(to_symbol2t(e).thename));
+          art1->partial_order_pointers.heap.contains(to_symbol2t(e).thename));
 }
 
 expr2tc execution_statet::hidden_object(
@@ -1711,7 +1710,7 @@ void execution_statet::record_allocations(size_t before)
     find(it->obj);
     assert(!is_nil_expr(object));
     pointers.heap_objects[id] = object;
-    if (!pointers.heap.count(id))
+    if (!pointers.heap.contains(id))
       continue;
     pointers.allocated.emplace(id, active_thread);
     // A thread that symex ran earlier reads the size from this write; the
@@ -1780,7 +1779,7 @@ expr2tc execution_statet::shared_heap_size(const expr2tc &object)
 {
   if (
     !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
-    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    !art1->partial_order_pointers.heap.contains(to_symbol2t(object).thename))
     return expr2tc();
   // Only the allocating thread's state holds the operational model's size:
   // another thread sees the state its predecessor ended in, which lacks the
@@ -1803,7 +1802,7 @@ expr2tc execution_statet::shared_heap_live(const expr2tc &object)
 {
   if (
     !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
-    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    !art1->partial_order_pointers.heap.contains(to_symbol2t(object).thename))
     return expr2tc();
   const expr2tc live =
     fresh_shared_value(live_object(to_symbol2t(object).thename));
@@ -1824,10 +1823,10 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
   for (const expr2tc &sym : shared_pointees(ptr))
   {
     const irep_idt &id = to_symbol2t(sym).thename;
-    if (!pointers.heap.count(id))
+    if (!pointers.heap.contains(id))
       continue;
     if (
-      memory_leak_check && !pointers.allocated.count(id) &&
+      memory_leak_check && !pointers.allocated.contains(id) &&
       pointers.free_before_allocation.empty())
       pointers.free_before_allocation =
         cur_state->source.pc->location.as_string();
@@ -1891,7 +1890,7 @@ std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
       continue;
     const expr2tc sym = symbol2tc(root->type, to_symbol2t(root).thename);
     // A local keeps the frame of the thread that owns it.
-    if (shared_locals.count(to_symbol2t(sym).thename))
+    if (shared_locals.contains(to_symbol2t(sym).thename))
       pointees.insert(root);
     else if (is_event_object(sym))
       pointees.insert(sym);
@@ -2044,7 +2043,7 @@ void execution_statet::record_local_lifetime(const irep_idt &name, bool live)
 {
   if (!partial_order || cur_state->guard.is_false())
     return;
-  if (!shared_locals.count(name))
+  if (!shared_locals.contains(name))
     return;
   expr2tc local = symbol2tc(get_empty_type(), name);
   cur_state->top().level1.get_ident_name(local);
@@ -2097,7 +2096,7 @@ void execution_statet::claim_local_live(
 
 bool execution_statet::is_foreign_shared_local(const expr2tc &sym) const
 {
-  return partial_order && shared_locals.count(to_symbol2t(sym).thename) &&
+  return partial_order && shared_locals.contains(to_symbol2t(sym).thename) &&
          to_symbol2t(sym).thread_num != active_thread;
 }
 
@@ -2145,7 +2144,7 @@ void execution_statet::record_atomic_event(
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
        instruction.location.get_file().as_string()) &&
-     user_object_models.count(instruction.function) == 0))
+     !user_object_models.contains(instruction.function)))
     return;
   target->event(cur_state->guard.as_expr(), type, expr2tc(), cur_state->source);
 }

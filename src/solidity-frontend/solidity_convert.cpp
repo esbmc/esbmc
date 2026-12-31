@@ -250,7 +250,7 @@ bool solidity_convertert::convert()
 
     std::set<std::string> verifiable;
     for (const auto &cn : contractNamesList)
-      if (nonContractNamesList.find(cn) == nonContractNamesList.end())
+      if (!nonContractNamesList.contains(cn))
         verifiable.insert(cn);
 
     if (tgt_cnt_set.empty())
@@ -532,7 +532,7 @@ void solidity_convertert::topological_sort(
   // relationships Calculate the in-degree for each node
   for (const auto &pair : graph)
   {
-    if (in_degree.find(pair.first) == in_degree.end())
+    if (!in_degree.contains(pair.first))
     {
       in_degree[pair.first] = 0;
     }
@@ -920,7 +920,7 @@ bool solidity_convertert::populate_auxiliary_vars()
   {
     for (const auto &base : contractNamesList)
     {
-      if (structureTypingMap[derived].count(base) > 0)
+      if (structureTypingMap[derived].contains(base))
         continue;
 
       // if derived implements all base functions by name+type
@@ -980,7 +980,7 @@ bool solidity_convertert::populate_auxiliary_vars()
         if (non_cname == _cname)
           // we don't remove itself
           continue;
-        if (cname_set.count(non_cname) != 0)
+        if (cname_set.contains(non_cname))
           cname_set.erase(non_cname);
       }
       // update length

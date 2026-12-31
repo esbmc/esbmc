@@ -606,8 +606,7 @@ void goto_symext::symex_assign(
     if (is_symbol2t(maybe_symbol))
     {
       auto const s = to_symbol2t(maybe_symbol).thename.as_string();
-      hidden_ssa |= (s.find('$') != std::string::npos) ||
-                    (s.find("__ESBMC_") != std::string::npos);
+      hidden_ssa |= (s.contains('$')) || (s.contains("__ESBMC_"));
     }
   }
 
@@ -620,7 +619,7 @@ void goto_symext::symex_assign(
   if (validate_witness && is_symbol2t(original_lhs))
   {
     const std::string nm = to_symbol2t(original_lhs).thename.as_string();
-    if (nm.find("$tmp::return_value$_") != std::string::npos)
+    if (nm.contains("$tmp::return_value$_"))
     {
       irep_idt call_line;
       if (cur_state->source.pc->is_return())

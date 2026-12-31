@@ -133,7 +133,7 @@ bool modified_vars_die_immediately(
     collect_symbol_names(it->code, read_names);
     collect_symbol_names(it->guard, read_names);
     for (const irep_idt &n : read_names)
-      if (alive.count(n))
+      if (alive.contains(n))
         return false;
 
     // The instruction is not LOCATION / SKIP / DEAD, so the narrow-shape

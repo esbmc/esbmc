@@ -410,7 +410,7 @@ value_sources(const exprt &value, const goto_programt &sideeffects)
       continue;
     const code_assign2t &assign = to_code_assign2t(it->code);
     const expr2tc &target = get_base_object(assign.target);
-    if (!is_symbol2t(target) || !sources.count(to_symbol2t(target).thename))
+    if (!is_symbol2t(target) || !sources.contains(to_symbol2t(target).thename))
       continue;
     collect_whole_reads(assign.source, sources);
   }
@@ -879,7 +879,7 @@ bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
   // We have to replace the symbol by a temporary, because it might
   // change its value in the future
   // Don't create a symbol for temporary symbols
-  if (size.identifier().as_string().find("__ESBMC_tmp_") == std::string::npos)
+  if (!size.identifier().as_string().contains("__ESBMC_tmp_"))
   {
     // Old size symbol
     exprt old_size = size;
@@ -1356,12 +1356,12 @@ void goto_convertt::destroy_unextended_temporaries(
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
       const irep_idt id = destructor_entry_symbol(entry);
-      return comma_operand_temporaries.count(id) == 0 &&
-             (extends_all || call_temporaries.count(id) == 0);
+      return !comma_operand_temporaries.contains(id) &&
+             (extends_all || !call_temporaries.contains(id));
     });
   const bool ends_call_temporary =
     std::any_of(kept, stack.end(), [&](const codet &entry) {
-      return call_temporaries.count(destructor_entry_symbol(entry)) != 0;
+      return call_temporaries.contains(destructor_entry_symbol(entry));
     });
   const std::size_t size = kept - stack.begin();
   if (
@@ -1414,7 +1414,7 @@ std::size_t goto_convertt::keep_reference_member_temporaries(
   auto &stack = targets.destructor_stack;
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
-      return temporaries.count(destructor_entry_symbol(entry)) != 0;
+      return temporaries.contains(destructor_entry_symbol(entry));
     });
   return kept - stack.begin();
 }
@@ -2516,7 +2516,7 @@ void goto_convertt::remove_return_value_sideeffects(
         stack.end(),
         [&sources](const codet &entry) {
           const irep_idt id = destructor_entry_symbol(entry);
-          return id.empty() || sources.count(id);
+          return id.empty() || sources.contains(id);
         }),
       stack.end());
   }

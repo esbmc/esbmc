@@ -945,16 +945,16 @@ BigInt goto_symext::loop_unwind_bound(unsigned id)
 {
   BigInt bound = max_unwind;
 
-  if (loop_id_to_func_index.count(id) != 0)
+  if (loop_id_to_func_index.contains(id))
   {
     const auto &[func_name, loop_index] = loop_id_to_func_index[id];
     auto unwind_key = std::make_pair(func_name, loop_index);
-    if (unwind_func_set.count(unwind_key) != 0)
+    if (unwind_func_set.contains(unwind_key))
       bound = unwind_func_set[unwind_key];
   }
 
   // A loop's own bound overrides that of its function.
-  if (unwind_set.count(id) != 0)
+  if (unwind_set.contains(id))
     bound = unwind_set[id];
 
   return bound;

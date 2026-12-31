@@ -2745,7 +2745,7 @@ static bool is_numpy_constructor_call_by_name(const nlohmann::json &call_node)
 
   static const std::set<std::string> constructors = {
     "zeros", "ones", "full", "eye", "identity", "linspace", "arange"};
-  return constructors.count(call_node["func"]["attr"].get<std::string>()) != 0;
+  return constructors.contains(call_node["func"]["attr"].get<std::string>());
 }
 
 // resolve_var()/resolve_numpy_var() copies only resolve a Name argument to
@@ -2798,7 +2798,7 @@ static bool is_numpy_logical_comparison_call(
     "logical_or",
     "logical_not",
     "where"};
-  return functions.count(call_node["func"]["attr"].get<std::string>()) != 0;
+  return functions.contains(call_node["func"]["attr"].get<std::string>());
 }
 
 static nlohmann::json make_bool_constant_node(bool value)
@@ -3143,8 +3143,8 @@ is_dynamic_list_backed_numpy_constructor(const nlohmann::json &call_node)
 
   static const std::set<std::string> dynamic_list_ctors = {
     "full", "eye", "identity", "linspace"};
-  return dynamic_list_ctors.count(
-           call_node["func"]["attr"].get<std::string>()) != 0;
+  return dynamic_list_ctors.contains(
+    call_node["func"]["attr"].get<std::string>());
 }
 
 static bool numeric_2d_list_is_rectangular(
@@ -4006,8 +4006,7 @@ std::optional<exprt> numpy_call_expr::try_build_reshape_pointer_view()
 
   const std::string source_id =
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
-  if (
-    source_id.empty() || converter_.numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !converter_.numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   // The operand is not the assignment's bound value.
@@ -4060,10 +4059,9 @@ bool numpy_call_expr::describe_view_operand(
   const std::string source_id =
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
   if (
-    source_id.empty() ||
-    converter_.numpy_array_symbols_.count(source_id) == 0 ||
-    (as_view && converter_.numpy_pointer_view_info_.count(
-                  lhs->identifier().as_string()) != 0))
+    source_id.empty() || !converter_.numpy_array_symbols_.contains(source_id) ||
+    (as_view && converter_.numpy_pointer_view_info_.contains(
+                  lhs->identifier().as_string())))
     return false;
 
   converter_.current_lhs = nullptr;
@@ -4104,7 +4102,7 @@ std::optional<exprt> numpy_call_expr::try_build_view_flatten_copy()
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
   if (
     source_id.empty() ||
-    converter_.numpy_pointer_view_info_.count(source_id) == 0)
+    !converter_.numpy_pointer_view_info_.contains(source_id))
     return std::nullopt;
 
   exprt *lhs = converter_.current_lhs;
@@ -4805,7 +4803,7 @@ static void reject_unlowered_ufunc_keywords(
     "trunc",
     "vecdot",
     "vecmat"};
-  if (!ufuncs.count(function))
+  if (!ufuncs.contains(function))
     return;
   for (const char *name : {"where", "out"})
     if (const nlohmann::json *value = keyword_value(call, name))
@@ -4838,7 +4836,7 @@ numpy_call_expr::try_early_result(const std::string &function)
   if (std::optional<exprt> arithmetic = try_arithmetic_ufunc(function))
     return arithmetic;
   reject_unlowered_ufunc_keywords(call_, function);
-  if (!model_only.count(function))
+  if (!model_only.contains(function))
     return try_any_all_result(function);
   for (const nlohmann::json &arg : call_["args"])
   {
@@ -4846,7 +4844,7 @@ numpy_call_expr::try_early_result(const std::string &function)
     const bool array =
       type == "List" || type == "Tuple" ||
       (type == "Name" &&
-       converter_.numpy_array_symbols_.count(
+       converter_.numpy_array_symbols_.contains(
          converter_.resolve_name_symbol_id(arg["id"].get<std::string>())));
     if (array)
       throw std::runtime_error(
@@ -5276,7 +5274,7 @@ static bool is_named_numpy_dtype(const std::string &dtype)
     "complex128",
     "str",
     "object"};
-  return names.count(dtype) != 0;
+  return names.contains(dtype);
 }
 
 // A dtype= spelled as a call: np.dtype(...) builds a dtype object, which is
@@ -5807,7 +5805,7 @@ exprt numpy_call_expr::full_of_literal_array(
     throw std::runtime_error(
       "TypeError: numpy.full() with an array fill value is not supported");
   const nlohmann::json list = broadcast_full_fill(dims, *fill_shape, fill);
-  const bool any_float = list.dump().find('.') != std::string::npos;
+  const bool any_float = list.dump().contains('.');
   return literal_constructor_expr(apply_constructor_dtype(
     get_dtype().empty() && any_float
       ? cast_numpy_literal_to_dtype(list, "float64")
@@ -5914,7 +5912,7 @@ bool numpy_call_expr::is_math_function() const
     "det",       "matmul",   "inv",      "solve",   "norm",  "eig",
     "eigvals",   "svd",      "real",     "imag",    "conj",  "conjugate",
     "angle",     "abs"};
-  return functions.count(function_id_.get_function()) != 0;
+  return functions.contains(function_id_.get_function());
 }
 
 std::string numpy_call_expr::get_dtype() const
@@ -8811,12 +8809,12 @@ exprt numpy_call_expr::symbolic_norm(
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
   static const std::set<norm_order> vector_orders = {
     norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
-  if (rank == 2 && spectral_norm_orders.count(order))
+  if (rank == 2 && spectral_norm_orders.contains(order))
     return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
     order == (rank == 1 ? norm_order::l2 : norm_order::frobenius);
-  const bool vector_order = vector_orders.count(order) > 0;
+  const bool vector_order = vector_orders.contains(order);
   if (m.empty() || !(sum_of_squares || (rank == 1 && vector_order)))
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm currently supports only constant "
@@ -9081,7 +9079,7 @@ exprt numpy_call_expr::constant_matrix_norm(
   const std::vector<std::vector<double>> &m,
   norm_order order)
 {
-  if (spectral_norm_orders.count(order))
+  if (spectral_norm_orders.contains(order))
     return spectral_norm(
       stored(singular_values(m)), std::min(m.size(), m[0].size()), order);
   return bounded_norm(matrix_norm(m, order));
@@ -10101,7 +10099,7 @@ numpy_call_expr::try_bounded_ufunc(const std::string &function)
     "cbrt",
     "hypot",
     "arctan2"};
-  if (!ufuncs.count(function))
+  if (!ufuncs.contains(function))
     return std::nullopt;
   const std::size_t arity = bounded_math::is_bounded_binary(function) ? 2 : 1;
   reject_ufunc_keywords_and_arity(call_, function, arity);
@@ -10397,7 +10395,9 @@ numpy_call_expr::try_arithmetic_ufunc(const std::string &function)
     "reciprocal",
     "fabs"};
   const std::optional<std::size_t> arity = arithmetic_arity(function);
-  if (!arity || (!own_route.count(function) && !masks_or_writes(call_, *arity)))
+  if (
+    !arity ||
+    (!own_route.contains(function) && !masks_or_writes(call_, *arity)))
     return std::nullopt;
   reject_ufunc_keywords_and_arity(call_, function, *arity);
   // float_power is power computed in float64, as the bounded route does.
@@ -10511,11 +10511,11 @@ named_ufunc_output(const nlohmann::json &ast, const nlohmann::json &call)
     call.value("_type", "") != "Call" || module.value("_type", "") != "Name" ||
     !is_imported_numpy_module_alias(ast, module.value("id", "")) ||
     !(bounded_math::has_runtime_model(name) ||
-      bounded_math::is_float_predicate(name) || aliases.count(name) ||
+      bounded_math::is_float_predicate(name) || aliases.contains(name) ||
       arithmetic_arity(name)))
     return std::nullopt;
   const std::size_t arity =
-    arithmetic_arity(name).value_or(binary.count(name) ? 2 : 1);
+    arithmetic_arity(name).value_or(binary.contains(name) ? 2 : 1);
   std::optional<nlohmann::json> out;
   try
   {
@@ -10929,12 +10929,12 @@ exprt numpy_call_expr::mask_operand(
     type == "Compare" && node["ops"].size() == 1
       ? node["ops"][0].value("_type", "")
       : node.value("op", nlohmann::json::object()).value("_type", "");
-  if (type == "Compare" && relations.count(op))
+  if (type == "Compare" && relations.contains(op))
     return elementwise_relation(
       relations.at(op),
       {elementwise_operand(function, node["left"]),
        elementwise_operand(function, node["comparators"][0])});
-  if (type == "BinOp" && connectives.count(op))
+  if (type == "BinOp" && connectives.contains(op))
     return elementwise_relation(
       connectives.at(op),
       {boolean_mask(function, node["left"]),
@@ -12177,7 +12177,7 @@ exprt numpy_call_expr::create_expr_from_call()
     const std::string &function = function_id_.get_function();
     static const std::set<std::string> matrix_functions = {
       "det", "inv", "eig", "eigvals", "svd"};
-    if (matrix_functions.count(function) != 0)
+    if (matrix_functions.contains(function))
       return linalg_unary(function, resolve_var);
 
     if (function == "norm")
@@ -13510,7 +13510,7 @@ bool numpy_call_expr::binds_static_array(const nlohmann::json &list) const
   if (allowed == keywords.end())
     return false;
   for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
-    if (allowed->second.count(kw.value("arg", "")) == 0)
+    if (!allowed->second.contains(kw.value("arg", "")))
       return false;
   return converter_.current_lhs != nullptr &&
          converter_.current_lhs->is_symbol() && list.contains("elts") &&
@@ -14954,7 +14954,7 @@ numpy_call_expr::try_hoist_call_arg_for_view_method(const std::string &function)
   // form` marker it stamps) -- a genuine module-form call (`np.sum(f())`)
   // is already handled correctly by that dispatch's own inline-call
   // resolution and must not be touched.
-  const bool is_method_form = always_allowed_functions.count(function) != 0 ||
+  const bool is_method_form = always_allowed_functions.contains(function) ||
                               call_.value("_numpy_method_form", false);
   if (!is_method_form)
     return std::nullopt;
@@ -14998,8 +14998,8 @@ numpy_call_expr::try_hoist_call_arg_for_view_method(const std::string &function)
   static const std::set<std::string> method_form_only_functions = {
     "sum", "mean", "min", "max", "argsort", "searchsorted"};
   if (
-    always_allowed_functions.count(function) == 0 &&
-    method_form_only_functions.count(function) == 0)
+    !always_allowed_functions.contains(function) &&
+    !method_form_only_functions.contains(function))
   {
     // Every other dispatch_rewrite_methods name (reshape, prod/std/var,
     // argmin/argmax, diagonal) resolves its Name argument by re-walking
@@ -15111,7 +15111,7 @@ std::optional<exprt> numpy_call_expr::try_hoist_array_arg()
     "any",
     "all"};
   if (
-    !reducers.count(function_id_.get_function()) || call_["args"].empty() ||
+    !reducers.contains(function_id_.get_function()) || call_["args"].empty() ||
     !converter_.current_block || converter_.converting_lambda_body_ ||
     converter_.in_contract_clause_ || !is_hoistable_array_arg(call_))
     return std::nullopt;
@@ -15158,8 +15158,8 @@ void numpy_call_expr::reject_array_copy_with_dtype(
     function == "array" && !args.empty() &&
     args[0].value("_type", "") == "Name" &&
     !constructor_dtype_name(call_, converter_.ast()).empty() &&
-    converter_.numpy_array_symbols_.count(
-      converter_.resolve_name_symbol_id(args[0].value("id", ""))) != 0)
+    converter_.numpy_array_symbols_.contains(
+      converter_.resolve_name_symbol_id(args[0].value("id", ""))))
     throw std::runtime_error(
       "TypeError: numpy.array() of an array with dtype= is not supported");
 }
@@ -15280,7 +15280,7 @@ void numpy_call_expr::reject_unmodelled_operands(
     if (
       is_complex_operand(arg) &&
       (array ? !numpy_consumer_is_modelled(kindt::complex, function)
-             : over_complex_numbers.count(function) != 0))
+             : over_complex_numbers.contains(function)))
       reject(kindt::complex);
   }
 }
@@ -15680,7 +15680,7 @@ std::optional<exprt> numpy_call_expr::call_with_narrow_constructors_bound(
     "argmax",
     "searchsorted",
     "trace"};
-  if (yields_scalar.count(function) || converter_.in_rhs_type_probe_)
+  if (yields_scalar.contains(function) || converter_.in_rhs_type_probe_)
     return std::nullopt;
   nlohmann::json bound = call_;
   bool rebound = false;
@@ -15808,7 +15808,7 @@ numpy_call_expr::try_complex_reducer(const std::string &function)
 {
   static const std::set<std::string> reducers = {
     "sum", "prod", "mean", "any", "all"};
-  if (reducers.count(function) == 0)
+  if (!reducers.contains(function))
     return std::nullopt;
   std::optional<nlohmann::json> reduced = complex_reducer_operand(function);
   if (!reduced)
@@ -15862,7 +15862,7 @@ numpy_call_expr::try_narrow_operand_call(const std::string &function)
     return std::nullopt;
   if (std::optional<exprt> binop = narrow_ufunc_as_operator(function))
     return binop;
-  if (reads_element_type.count(function) == 0)
+  if (!reads_element_type.contains(function))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() over a dtype narrower than 64 bits is not supported");
@@ -15915,7 +15915,7 @@ exprt numpy_call_expr::get()
   if (
     static const std::set<std::string> reductions =
       {"sum", "mean", "min", "max", "any", "all", "argmin", "argmax"};
-    reductions.count(function) && call_["args"].size() == 1 &&
+    reductions.contains(function) && call_["args"].size() == 1 &&
     !(call_.contains("keywords") && !call_["keywords"].empty()))
     if (
       std::optional<exprt> runtime_result =
@@ -15928,7 +15928,7 @@ exprt numpy_call_expr::get()
 
   static const std::set<std::string> reducer_and_arange_functions = {
     "sum", "prod", "min", "max", "mean", "argmin", "argmax", "arange"};
-  if (reducer_and_arange_functions.count(function))
+  if (reducer_and_arange_functions.contains(function))
   {
     if (std::optional<exprt> descriptor = try_reduce_descriptor_call(function))
       return *descriptor;

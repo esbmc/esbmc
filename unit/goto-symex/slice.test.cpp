@@ -114,9 +114,9 @@ slice_result slice_and_audit(symex_run::equation &run)
     // *all* sliced is a closure violation.
     for (const std::string &name : reads)
     {
-      if (retained_definitions.count(name))
+      if (retained_definitions.contains(name))
         out.live_reads++;
-      else if (sliced_definitions.count(name))
+      else if (sliced_definitions.contains(name))
         out.dangling_reads.push_back(name);
     }
   }

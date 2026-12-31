@@ -633,7 +633,7 @@ smt_astt smt_solver_baset::decode_pointer_repr(
   for (auto it = ptr_flatten_history.rbegin(); it != ptr_flatten_history.rend();
        ++it)
   {
-    if (!step_sources.count(it->id))
+    if (!step_sources.contains(it->id))
       continue;
     const std::pair key{it->address, it->pointer};
     auto found = group_of.find(key);

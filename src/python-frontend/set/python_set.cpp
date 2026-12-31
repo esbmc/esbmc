@@ -1167,7 +1167,7 @@ python_set::in_place_target(const std::string &op, const exprt &lhs)
 {
   static const std::set<std::string> set_ops = {
     "BitOr", "BitAnd", "Sub", "BitXor"};
-  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.count(op))
+  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.contains(op))
     return nullptr;
   // A frozenset has no in-place operators: `fs |= t` binds fs to a new
   // frozenset and leaves an alias of the old one unchanged.

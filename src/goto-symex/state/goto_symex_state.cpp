@@ -640,7 +640,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
     // Propagating nondet symbols would be somewhat faster, but the
     // counterexample would miss a lot of information.
-    if (s.thename.as_string().find("nondet$symex::nondet") != std::string::npos)
+    if (s.thename.as_string().contains("nondet$symex::nondet"))
       return false;
   }
 
@@ -1662,7 +1662,7 @@ void goto_symex_statet::rename_quantified(
 
   if (is_symbol2t(expr))
   {
-    if (!bound.count(to_symbol2t(expr).thename))
+    if (!bound.contains(to_symbol2t(expr).thename))
     {
       rename(expr);
       return;
@@ -1800,7 +1800,7 @@ void goto_symex_statet::rename_address(
     // a pointer, so that l2 renaming still points at the same piece of data,
     // but so that the address compares differently to previous address-of's.
     // Do this by bumping the l2 number in the l1 name, if it's been realloc'd.
-    if (realloc_map.find(expr) != realloc_map.end())
+    if (realloc_map.contains(expr))
     {
       symbol2t &sym = to_symbol2t(expr);
       sym.level2_num = realloc_map[expr];

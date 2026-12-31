@@ -205,7 +205,7 @@ unsigned btor2_writert::convert_expr(const expr2tc &e)
     if (d != defs.end())
       return convert(d->second);
     unsigned id;
-    if (ts.get_step_local().count(e))
+    if (ts.get_step_local().contains(e))
       id = op("input", w, {});
     else
     {
@@ -395,8 +395,8 @@ void btor2_writert::write()
   for (size_t i = 0; i < n; i++)
   {
     const expr2tc &v = resolve(ts.states[i].init);
-    const bool free_init = is_symbol2t(v) && !ts.get_step_local().count(v) &&
-                           !used.count(v) && init_uses[v] == 1;
+    const bool free_init = is_symbol2t(v) && !ts.get_step_local().contains(v) &&
+                           !used.contains(v) && init_uses[v] == 1;
     if (!init_value[i] && !free_init)
       start.push_back(
         op("eq", 1, {state[i], convert_as(v, ts.states[i].pre->type)}));

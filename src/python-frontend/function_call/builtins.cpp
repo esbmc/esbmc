@@ -509,8 +509,8 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   if (
     call.value("_type", "") != "Call" ||
     call["func"].value("_type", "") != "Name" ||
-    converter_.guessed_return_functions_.count(
-      call["func"]["id"].get<std::string>()) == 0)
+    !converter_.guessed_return_functions_.contains(
+      call["func"]["id"].get<std::string>()))
     return;
   const std::string message =
     "Unsupported: the type of a value returned by a function whose return "
@@ -751,7 +751,7 @@ static exprt tagged_isinstance_operand(
   if (types.is_tagged_scalar_type(obj.type()))
     return obj;
   static const std::set<std::string> scalars = {"bool", "int", "float", "str"};
-  if (!scalars.count(type_name))
+  if (!scalars.contains(type_name))
     return nil_exprt();
   return list_item_of_scalar_read(obj, types.get_tagged_object_type(), ns);
 }
@@ -1122,8 +1122,7 @@ static bool is_plain_identifier(const std::string &name)
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
   return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
-         std::all_of(name.begin(), name.end(), word) &&
-         name.find("__") == std::string::npos;
+         std::all_of(name.begin(), name.end(), word) && !name.contains("__");
 }
 
 /// Whether @p node, a single AST node, could bind @p name: an attribute or
@@ -1137,15 +1136,15 @@ static bool binds_name(const nlohmann::json &node, const std::string &name)
   const bool stores =
     node.contains("ctx") && node["ctx"].value("_type", "") != "Load";
   if (type == "Attribute")
-    return hooks.count(node["attr"].get<std::string>()) ||
+    return hooks.contains(node["attr"].get<std::string>()) ||
            (stores && node["attr"] == name);
   if (type == "Name")
-    return hooks.count(node["id"].get<std::string>()) ||
+    return hooks.contains(node["id"].get<std::string>()) ||
            (stores && node["id"] == name);
   for (const char *key : {"name", "asname", "rest"})
     if (
       node.contains(key) && node[key].is_string() &&
-      (node[key] == name || hooks.count(node[key].get<std::string>())))
+      (node[key] == name || hooks.contains(node[key].get<std::string>())))
       return true;
   return false;
 }
@@ -1360,7 +1359,7 @@ static bool runs_call(const nlohmann::json &node, const nlohmann::json &call)
   if (node.is_object())
   {
     const std::string type = node.value("_type", "");
-    if (deferred.count(type))
+    if (deferred.contains(type))
       return false;
     if (
       type == "Call" && node.value("lineno", -1) == call.value("lineno", -2) &&
@@ -1417,7 +1416,7 @@ static bool may_intercept(const nlohmann::json &node, const std::string &attr)
     const std::string name = type == "Name"        ? node.value("id", "")
                              : type == "Attribute" ? node.value("attr", "")
                                                    : node.value("name", "");
-    if (hooks.count(name) || (type == "FunctionDef" && name == attr))
+    if (hooks.contains(name) || (type == "FunctionDef" && name == attr))
       return true;
   }
   if (!node.is_object() && !node.is_array())
@@ -2052,7 +2051,7 @@ bool function_call_expr::is_callable_name(const std::string &name) const
   // A builtin function such as len or print, unless the program may rebind
   // its name (a star import can too).
   if (
-    python_annotation_intrinsics::builtin_functions().count(name) &&
+    python_annotation_intrinsics::builtin_functions().contains(name) &&
     json_utils::count_name_bindings(ast, name) == 0 &&
     json_utils::count_name_bindings(ast, "*") == 0)
     return true;

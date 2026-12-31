@@ -62,7 +62,7 @@ bool is_terminating_call(const irep_idt &identifier)
     "__assert",
     "_wassert",
     "__builtin_unreachable"};
-  return terminators.count(trailing_symbol_name(identifier)) != 0;
+  return terminators.contains(trailing_symbol_name(identifier));
 }
 
 // Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
@@ -93,7 +93,7 @@ bool never_returns(const namespacet &ns, const irep_idt &identifier)
     "thrd_exit"};
   const symbolt *s = ns.lookup(identifier);
   return s && s->get_type().get_bool("#noreturn") &&
-         resume_elsewhere.count(trailing_symbol_name(identifier)) == 0;
+         !resume_elsewhere.contains(trailing_symbol_name(identifier));
 }
 
 // The interval domain never sees a callee's parameter bindings (#8055).
@@ -180,7 +180,7 @@ bool is_external_object(const symbolt &s)
          !s.get_type().is_code() && !is_reference(s.get_type()) &&
          has_prefix(s.id.as_string(), "c:@") &&
          !has_prefix(s.id.as_string(), "c:@N@std@") &&
-         s.id.as_string().find("__ESBMC_") == std::string::npos;
+         !s.id.as_string().contains("__ESBMC_");
 }
 
 // A nondet value for @p object that keeps its vtable pointers: they are set
@@ -912,7 +912,7 @@ static bool has_call_target(const expr2tc &expr)
 
   const std::string &name = to_symbol2t(expr).thename.as_string();
   return !has_prefix(name, "symex::invalid_object") &&
-         name.find("$object") == std::string::npos;
+         !name.contains("$object");
 }
 
 static std::list<std::pair<guard2tc, expr2tc>>
@@ -1027,8 +1027,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     is_symbol2t(func_ptr) &&
     (has_prefix(
        to_symbol2t(func_ptr).thename.as_string(), "symex::invalid_object") ||
-     to_symbol2t(func_ptr).thename.as_string().find("$object") !=
-       std::string::npos))
+     to_symbol2t(func_ptr).thename.as_string().contains("$object")))
   {
     // XXX jmorse - no location information any more.
     log_status(

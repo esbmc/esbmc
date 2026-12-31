@@ -522,7 +522,7 @@ static void collect_scope_bindings(
     "GeneratorExp"};
   // A bare annotation (`m: int`) records a type and binds nothing.
   if (
-    own_scopes.count(type) ||
+    own_scopes.contains(type) ||
     (type == "AnnAssign" && node.value("value", nlohmann::json()).is_null()))
     return;
   for (const auto &child : node)
@@ -566,7 +566,7 @@ static bool deferred_at(const nlohmann::json &node, std::pair<int, int> at)
   static const std::set<std::string> deferring = {
     "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda", "GeneratorExp"};
   if (
-    node.is_object() && deferring.count(node.value("_type", "")) &&
+    node.is_object() && deferring.contains(node.value("_type", "")) &&
     source_position(node, false) <= at && at <= source_position(node, true))
     return true;
   return node.is_structured() &&
@@ -846,7 +846,7 @@ python_converter::subclasses(const std::string &class_name) const
     grew = false;
     for (const nlohmann::json *cls : classes)
       for (const auto &base : (*cls)["bases"])
-        grew |= family.count(base.value("id", "")) &&
+        grew |= family.contains(base.value("id", "")) &&
                 family.insert((*cls)["name"].get<std::string>()).second;
   }
   return family;
@@ -970,7 +970,7 @@ static bool names_attribute_hook(const nlohmann::json &node)
     for (const char *key : {"id", "attr", "name"})
       if (
         node.contains(key) && node[key].is_string() &&
-        hooks.count(node[key].get<std::string>()))
+        hooks.contains(node[key].get<std::string>()))
         return true;
   return false;
 }
@@ -1582,7 +1582,7 @@ symbolt *python_converter::find_symbol_in_global_scope(
 
 bool python_converter::is_imported_module(const std::string &module_name) const
 {
-  if (imported_modules.find(module_name) != imported_modules.end())
+  if (imported_modules.contains(module_name))
     return true;
 
   // A module never imports itself, so its own name is not a module reference
@@ -1645,7 +1645,7 @@ std::string python_converter::current_ast_scope() const
 {
   if (
     current_class_name_.empty() || current_func_name_.empty() ||
-    current_func_name_.find("@C@") != std::string::npos)
+    current_func_name_.contains("@C@"))
     return current_func_name_;
 
   const std::string outer =

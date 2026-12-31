@@ -82,7 +82,7 @@ static std::string first_builtin_solver()
     // must configure, so they are never picked implicitly.
     if (
       name == "smtlib" || name == "bitwuzllob" || name == "neurosym" ||
-      !esbmc_solvers.count(name))
+      !esbmc_solvers.contains(name))
       continue;
     return name;
   }
@@ -127,7 +127,7 @@ static std::string resolve_user_solver_choice(const optionst &options)
 
 bool solver_built_in(const std::string &name)
 {
-  return esbmc_solvers.count(name) > 0;
+  return esbmc_solvers.contains(name);
 }
 
 std::string effective_solver_name(const optionst &options)
@@ -136,7 +136,7 @@ std::string effective_solver_name(const optionst &options)
 #ifdef Z3
   if (
     name.empty() && options.get_bool_option("int-encoding") &&
-    esbmc_solvers.count("z3"))
+    esbmc_solvers.contains("z3"))
     return "z3";
 #endif
   return name.empty() ? first_builtin_solver() : name;
@@ -164,7 +164,7 @@ void check_solver_availability(const optionst &options)
   // in when the solver is actually needed.
   if (solver_name.empty())
     return;
-  if (esbmc_solvers.count(solver_name))
+  if (esbmc_solvers.contains(solver_name))
     return;
   log_error(
     "The {} solver has not been built into this version of ESBMC, sorry",
@@ -185,7 +185,7 @@ pick_solver(std::string &solver_name, const optionst &options)
   if (solver_name == "" && options.get_bool_option("int-encoding"))
   {
 #ifdef Z3
-    if (esbmc_solvers.count("z3"))
+    if (esbmc_solvers.contains("z3"))
     {
       log_status("Using integer/real arithmetic mode; defaulting to Z3");
       solver_name = "z3";

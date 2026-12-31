@@ -285,8 +285,8 @@ bool mixes_scalar_and_container(const std::set<std::string> &names)
   bool has_container = false;
   for (const std::string &name : names)
   {
-    has_scalar = has_scalar || scalars.count(name);
-    has_container = has_container || containers.count(name);
+    has_scalar = has_scalar || scalars.contains(name);
+    has_container = has_container || containers.contains(name);
   }
   return has_scalar && has_container;
 }
@@ -471,7 +471,7 @@ static bool names_list_annotation(const std::string &name)
 {
   static const std::set<std::string> names = {
     "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
-  return names.count(name) != 0;
+  return names.contains(name);
 }
 
 /// The type an annotation spelling class \p name stands for. A class of a
@@ -820,7 +820,7 @@ typet python_converter::get_type_from_annotation(
     std::string type_string = annotation_node["value"].get<std::string>();
     type_string = type_utils::remove_quotes(type_string);
     // Support PEP 604 unions inside string annotations: "T | None"
-    if (type_string.find('|') != std::string::npos)
+    if (type_string.contains('|'))
     {
       // Split by '|' and trim whitespace
       auto trim_ws = [](std::string s) -> std::string {

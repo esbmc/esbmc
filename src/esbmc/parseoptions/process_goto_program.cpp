@@ -579,7 +579,7 @@ bool esbmc_parseoptionst::process_goto_program(
         Forall_goto_functions (f_it, goto_functions)
         {
           std::string fname = f_it->first.as_string();
-          if (fname.find("_ESBMC_Main") == std::string::npos)
+          if (!fname.contains("_ESBMC_Main"))
             continue;
           Forall_goto_program_instructions (it, f_it->second.body)
           {

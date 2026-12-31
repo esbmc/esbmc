@@ -59,7 +59,7 @@ void collect_shared(
     return;
   if (is_symbol2t(e))
   {
-    if (!ts.get_step_local().count(e))
+    if (!ts.get_step_local().contains(e))
       out.emplace(to_symbol2t(e).get_symbol_name(), e);
     return;
   }

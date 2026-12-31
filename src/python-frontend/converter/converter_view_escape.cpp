@@ -189,7 +189,7 @@ std::optional<std::size_t> returned_param_index(const nlohmann::json &func_node)
 bool is_value_builtin(const std::string &name)
 {
   static const std::set<std::string> builtins = {"len", "bool", "int", "float"};
-  return builtins.count(name) != 0;
+  return builtins.contains(name);
 }
 
 // `v.shape`, `v.ndim`, `v.size` and `len(v)` over a bare name: metadata
@@ -210,7 +210,7 @@ bool is_shape_query(const nlohmann::json &node)
   {
     static const std::set<std::string> attrs = {
       "shape", "ndim", "size", "itemsize", "nbytes", "dtype"};
-    return attrs.count(node.value("attr", "")) != 0 && is_name(node["value"]);
+    return attrs.contains(node.value("attr", "")) && is_name(node["value"]);
   }
   return is_named_call(node) && node["func"]["id"] == "len" &&
          node["args"].size() == 1 && is_name(node["args"][0]);
@@ -222,7 +222,7 @@ bool is_nested_block_key(const std::string &key)
 {
   static const std::set<std::string> keys = {
     "body", "orelse", "finalbody", "handlers"};
-  return keys.count(key) != 0;
+  return keys.contains(key);
 }
 
 // The indices of a subscript chain, outermost axis first, and its root.
@@ -266,7 +266,7 @@ std::size_t count_effectful_calls(
     const nlohmann::json &func = node["func"];
     const bool module_function =
       func.value("_type", "") == "Attribute" && is_name(func["value"]) &&
-      modules.count(func["value"]["id"].get<std::string>()) != 0;
+      modules.contains(func["value"]["id"].get<std::string>());
     count = module_function ? 0 : 1;
   }
   for (const auto &child : node)
@@ -355,7 +355,7 @@ std::optional<nlohmann::json> straight_line_return_value(
     }
     // A name bound twice would lose what it was first bound to.
     const nlohmann::json *target = alias_target(stmt);
-    if (!target || inliner.aliases.count((*target)["id"].get<std::string>()))
+    if (!target || inliner.aliases.contains((*target)["id"].get<std::string>()))
       return std::nullopt;
     inliner.aliases[(*target)["id"].get<std::string>()] =
       inliner.inlined(stmt["value"]);
@@ -416,7 +416,7 @@ bool python_converter::is_numpy_storage_escaped(
   if (id.empty())
     return false;
   for (const std::string &root : numpy_view_storage_roots(id))
-    if (numpy_escaped_storage_.count(root) != 0)
+    if (numpy_escaped_storage_.contains(root))
       return true;
   return false;
 }
@@ -445,8 +445,8 @@ bool python_converter::is_closed_return_expression(
     bool is_param = false;
     for (const auto &param : params)
       is_param = is_param || param.value("arg", "") == name;
-    closed = closed && (is_param || imported_modules.count(name) != 0 ||
-                        callees.count(name) != 0);
+    closed = closed && (is_param || imported_modules.contains(name) ||
+                        callees.contains(name));
   });
   return closed;
 }
@@ -644,9 +644,9 @@ void python_converter::reject_unfoldable_numpy_view_call(
   const nlohmann::json &call)
 {
   const std::string func_name = call["func"]["id"].get<std::string>();
-  if (numpy_view_return_functions_.count(func_name) != 0)
+  if (numpy_view_return_functions_.contains(func_name))
     throw std::runtime_error(returned_view_error);
-  if (numpy_fold_only_functions_.count(func_name) != 0)
+  if (numpy_fold_only_functions_.contains(func_name))
     throw std::runtime_error(unfolded_call_error);
   if (&call != numpy_discarded_call_ && returned_numpy_view_argument(call))
     throw std::runtime_error(returned_view_error);
@@ -714,13 +714,13 @@ void python_converter::reject_live_numpy_view_copies_of(
   for_each_name(args, [&](const nlohmann::json &name) {
     const std::string id =
       resolve_name_symbol_id(name["id"].get<std::string>());
-    if (id.empty() || numpy_pointer_view_info_.count(id) == 0)
+    if (id.empty() || !numpy_pointer_view_info_.contains(id))
       return;
     const std::set<std::string> roots = numpy_view_storage_roots(id);
     for (const auto &copy : numpy_view_copy_sources_)
       if (
-        (copy.second == id || roots.count(copy.second) != 0) &&
-        numpy_pointer_view_info_.count(copy.first) == 0)
+        (copy.second == id || roots.contains(copy.second)) &&
+        !numpy_pointer_view_info_.contains(copy.first))
         throw std::runtime_error(live_copy_call_error);
   });
 }
@@ -808,8 +808,8 @@ void python_converter::track_numpy_view_call_escape(const nlohmann::json &call)
       resolve_name_symbol_id(name["id"].get<std::string>());
     if (
       !id.empty() &&
-      (numpy_array_symbols_.count(id) != 0 ||
-       numpy_pointer_view_info_.count(id) != 0 || is_tracked_numpy_view_id(id)))
+      (numpy_array_symbols_.contains(id) ||
+       numpy_pointer_view_info_.contains(id) || is_tracked_numpy_view_id(id)))
     {
       const std::set<std::string> roots = numpy_view_storage_roots(id);
       numpy_escaped_storage_.insert(roots.begin(), roots.end());
@@ -874,7 +874,7 @@ namespace
 bool is_container_literal(const nlohmann::json &node)
 {
   static const std::set<std::string> kinds = {"List", "Tuple", "Dict", "Set"};
-  return node.is_object() && kinds.count(node.value("_type", "")) != 0;
+  return node.is_object() && kinds.contains(node.value("_type", ""));
 }
 
 // The literal a container is indexed with, as a lookup key; nullopt for a
@@ -909,7 +909,7 @@ bool is_container_mutator(const std::string &method)
     "update",
     "setdefault",
     "popitem"};
-  return mutators.count(method) != 0;
+  return mutators.contains(method);
 }
 
 bool is_store_context(const nlohmann::json &node)
@@ -1115,7 +1115,7 @@ bool is_comprehension(const nlohmann::json &node)
 {
   static const std::set<std::string> kinds = {
     "ListComp", "SetComp", "DictComp", "GeneratorExp"};
-  return node.is_object() && kinds.count(node.value("_type", "")) != 0;
+  return node.is_object() && kinds.contains(node.value("_type", ""));
 }
 
 bool is_literal_bound(const nlohmann::json &slice, const char *key)
@@ -1146,8 +1146,8 @@ bool python_converter::numpy_subscript_yields_view(
   if (id.empty())
     return false;
   if (std::any_of(indices.begin(), indices.end(), is_slice))
-    return numpy_array_symbols_.count(id) != 0 ||
-           numpy_pointer_view_info_.count(id) != 0 ||
+    return numpy_array_symbols_.contains(id) ||
+           numpy_pointer_view_info_.contains(id) ||
            is_tracked_numpy_view_id(id);
 
   // Indices only: a view is left when fewer axes are indexed than exist.
@@ -1155,7 +1155,7 @@ bool python_converter::numpy_subscript_yields_view(
   const auto view = numpy_pointer_view_info_.find(id);
   if (view != numpy_pointer_view_info_.end())
     rank = view->second.shape.empty() ? 1 : view->second.shape.size();
-  else if (numpy_array_symbols_.count(id) != 0)
+  else if (numpy_array_symbols_.contains(id))
   {
     const std::optional<std::vector<std::size_t>> shape =
       get_numpy_nditer_logical_shape(id);
@@ -1186,7 +1186,7 @@ bool python_converter::holds_numpy_view(const nlohmann::json &node) const
     const namespacet ns(symbol_table_);
     const typet type = ns.follow(symbol->get_type());
     return (type.is_pointer() || type.is_array()) &&
-           (numpy_pointer_view_info_.count(id) != 0 ||
+           (numpy_pointer_view_info_.contains(id) ||
             is_tracked_numpy_view_id(id));
   }
   // A subscript is judged as a whole: `a[0][0]` of a 2-D array is a scalar
@@ -1221,8 +1221,8 @@ bool python_converter::is_numpy_view_value(const nlohmann::json &node) const
   const std::string root = root_name_from_numpy_view_copy_expr(node);
   const std::string id =
     root.empty() ? std::string() : resolve_name_symbol_id(root);
-  return !id.empty() && (numpy_array_symbols_.count(id) != 0 ||
-                         numpy_pointer_view_info_.count(id) != 0);
+  return !id.empty() && (numpy_array_symbols_.contains(id) ||
+                         numpy_pointer_view_info_.contains(id));
 }
 
 // A comprehension or generator builds its elements one by one into a plain
@@ -1265,15 +1265,14 @@ void python_converter::reject_numpy_view_method_call(
   // Another module's function reads the view through its own model of the
   // argument, a list.
   if (
-    imported_modules.count(receiver) != 0 &&
+    imported_modules.contains(receiver) &&
     !is_imported_numpy_module_alias(*ast_json, receiver))
     throw std::runtime_error(
       "TypeError: passing a numpy view to a function of module '" + receiver +
       "' is not supported");
   if (
-    receiver.empty() || imported_modules.count(receiver) != 0 ||
-    numpy_array_symbols_.count(id) != 0 ||
-    numpy_pointer_view_info_.count(id) != 0)
+    receiver.empty() || imported_modules.contains(receiver) ||
+    numpy_array_symbols_.contains(id) || numpy_pointer_view_info_.contains(id))
     return;
   throw std::runtime_error(
     is_container_mutator(func.value("attr", "")) ? container_store_error
@@ -1409,7 +1408,7 @@ void python_converter::reject_inline_runtime_numpy_slice(
     const std::string id =
       resolve_name_symbol_id((*root)["id"].get<std::string>());
     const std::optional<std::vector<std::size_t>> shape =
-      id.empty() || numpy_array_symbols_.count(id) == 0
+      id.empty() || !numpy_array_symbols_.contains(id)
         ? std::nullopt
         : get_numpy_nditer_logical_shape(id);
     if (shape && shape->size() > 1)
@@ -1433,8 +1432,8 @@ void python_converter::reject_numpy_view_container_store(
     const std::string id =
       root.empty() ? std::string() : resolve_name_symbol_id(root);
     if (
-      !id.empty() && numpy_array_symbols_.count(id) == 0 &&
-      numpy_pointer_view_info_.count(id) == 0)
+      !id.empty() && !numpy_array_symbols_.contains(id) &&
+      !numpy_pointer_view_info_.contains(id))
       throw std::runtime_error(container_store_error);
   }
 }
@@ -1670,7 +1669,7 @@ bool python_converter::can_merge_numpy_view_layouts(
           *ast_json,
           json_utils::split_function_path(current_func_name_))["body"];
   return numpy_loop_depth_ == 0 && symbol != nullptr &&
-         numpy_view_layout_vars_.count(view_id) != 0 &&
+         numpy_view_layout_vars_.contains(view_id) &&
          !read_in_nested_function(scope, symbol->name.as_string());
 }
 
@@ -1736,7 +1735,7 @@ void python_converter::record_numpy_view_layout(
       symbol_expr(*symbol_table_.find_symbol(vars.strides[axis])),
       numpy_view_stride(info, axis)));
   }
-  if (numpy_merged_views_.count(view_id) == 0)
+  if (!numpy_merged_views_.contains(view_id))
     return;
   const std::string root = numpy_view_storage_root(view_id);
   for (const std::string &other : numpy_view_other_sources_[view_id])

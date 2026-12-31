@@ -220,7 +220,7 @@ std::string invalid_op_flags(const std::vector<std::string> &flags)
   int modes = 0;
   for (const std::string &flag : flags)
   {
-    if (!numpy_op_flags().count(flag))
+    if (!numpy_op_flags().contains(flag))
       return "Unexpected per-op iterator flag \"" + flag + "\"";
     if (flag != "readonly" && flag != "readwrite" && flag != "writeonly")
       throw std::runtime_error(
@@ -454,7 +454,7 @@ numpy_nditer_operand numpy_nditer::operand(const json &node, std::size_t index)
   const std::string id =
     converter_.resolve_name_symbol_id(result.array["id"].get<std::string>());
   const bool array =
-    !id.empty() && converter_.numpy_array_symbols_.count(id) != 0;
+    !id.empty() && converter_.numpy_array_symbols_.contains(id);
   const symbolt *symbol =
     id.empty() ? nullptr : converter_.symbol_table_.find_symbol(id);
   if (
@@ -647,9 +647,9 @@ std::string numpy_nditer::invalid_setup(
 {
   for (const std::string &flag : flag_list)
   {
-    if (!numpy_flags().count(flag))
+    if (!numpy_flags().contains(flag))
       return "Unexpected iterator global flag \"" + flag + "\"";
-    if (!modelled_flags().count(flag))
+    if (!modelled_flags().contains(flag))
       throw std::runtime_error(
         "TypeError: numpy.nditer() flag '" + flag + "' is not supported");
   }

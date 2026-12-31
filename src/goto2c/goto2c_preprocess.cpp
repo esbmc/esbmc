@@ -105,7 +105,7 @@ void goto2ct::sort_compound_types_rec(
   typet base_type = get_base_type(type, ns);
 
   // The compound type have not been seen before by now
-  if (observed_types.count(base_type) == 0)
+  if (!observed_types.contains(base_type))
   {
     observed_types.insert(base_type);
     // If "base_type" is struct/union, then iterate through its members.
@@ -202,7 +202,7 @@ void goto2ct::simplify_initializers()
     if (init.second.id() == "symbol")
     {
       std::string init_sym = init.second.identifier().as_string();
-      if (initializers.count(init_sym) > 0)
+      if (initializers.contains(init_sym))
         initializers[init.first] = initializers[init_sym];
     }
   }
@@ -221,7 +221,7 @@ void goto2ct::simplify_initializers()
 void goto2ct::extract_initializers_from_esbmc_main()
 {
   // The program does not feature a goto function "__ESBMC_main"
-  if (goto_functions.function_map.count("__ESBMC_main") == 0)
+  if (!goto_functions.function_map.contains("__ESBMC_main"))
     return;
 
   for (auto instr :

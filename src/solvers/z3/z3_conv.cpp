@@ -228,7 +228,7 @@ smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
 
 bool z3_convt::is_unsat_assumption(smt_astt a)
 {
-  return unsat_core_ids.count(to_solver_smt_ast<z3_smt_ast>(a)->a.id());
+  return unsat_core_ids.contains(to_solver_smt_ast<z3_smt_ast>(a)->a.id());
 }
 
 void z3_convt::assert_ast_in_solver(smt_astt a)

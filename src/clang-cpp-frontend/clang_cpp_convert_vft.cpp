@@ -888,7 +888,7 @@ void clang_cpp_convertert::get_overriden_methods(
     get_decl_name(*md_overriden, method_name, method_id);
 
     // avoid adding the same overriden method, e.g. in case of diamond problem
-    if (map.find(method_id) != map.end())
+    if (map.contains(method_id))
       continue;
 
     auto status = map.insert({method_id, *md_overriden});

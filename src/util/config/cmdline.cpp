@@ -170,7 +170,7 @@ void cmdlinet::clear()
 
 bool cmdlinet::isset(const char *option) const
 {
-  return vm.count(option) > 0;
+  return vm.contains(option);
 }
 
 void cmdlinet::set(
@@ -409,7 +409,7 @@ bool cmdlinet::parse(
     return true;
   }
 
-  if (vm.count("input-file"))
+  if (vm.contains("input-file"))
     args = vm["input-file"].as<std::vector<std::string>>();
 
   for (auto &it : vm)
@@ -448,7 +448,7 @@ bool cmdlinet::parse(
        it != hidden_group_options.end() && it->optstring[0] != '\0';
        ++it)
   {
-    if (it->description[0] != '\0' && vm.count(it->description))
+    if (it->description[0] != '\0' && vm.contains(it->description))
     {
       std::list<std::string> value = get_values(it->description);
       std::pair<options_mapt::iterator, bool> result =

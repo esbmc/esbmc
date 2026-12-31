@@ -96,7 +96,7 @@ l1_activations(const symex_target_equationt &eq, const std::string &base_name)
     if (!step.is_assignment() || !is_symbol2t(step.lhs))
       continue;
     const symbol2t &sym = to_symbol2t(step.lhs);
-    if (sym.thename.as_string().find(base_name) != std::string::npos)
+    if (sym.thename.as_string().contains(base_name))
       seen.insert(sym.level1_num);
   }
   return seen;

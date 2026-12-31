@@ -261,7 +261,7 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
     return reduce_view_argextreme(function, arg);
   static const std::set<std::string> reducers = {
     "sum", "mean", "min", "max", "any", "all"};
-  if (reducers.count(function) == 0)
+  if (!reducers.contains(function))
     return std::nullopt;
   std::optional<strided_view_desc> view = symbolic_view_operand(arg);
   if (!view)

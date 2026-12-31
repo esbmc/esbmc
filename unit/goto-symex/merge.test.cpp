@@ -93,8 +93,7 @@ private:
 bool defines(const symex_target_equationt::SSA_stept &step, const char *var)
 {
   return step.is_assignment() && is_ssa_symbol(step.lhs) &&
-         to_symbol2t(step.lhs).thename.as_string().find(var) !=
-           std::string::npos;
+         to_symbol2t(step.lhs).thename.as_string().contains(var);
 }
 
 /** `func@var` for a phi `phi_function` synthesised over a *program* variable,
@@ -118,9 +117,9 @@ std::string phi_target(const symex_target_equationt::SSA_stept &step)
     return "";
   const std::string target = name.substr(at + 3, name.find('?') - at - 3);
   // A program variable is `@F@<func>@<var>`; a temporary, `@F@<func>::$tmp::…`.
-  if (target.find("::") != std::string::npos)
+  if (target.contains("::"))
     return "";
-  return target.find('@') == std::string::npos ? "" : target;
+  return !target.contains('@') ? "" : target;
 }
 
 /** Every `func@var` that received a phi, and how many each got. */

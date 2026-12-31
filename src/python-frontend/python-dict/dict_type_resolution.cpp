@@ -282,7 +282,7 @@ static nlohmann::json stored_value_annotation(
     return nlohmann::json();
   if (callee == "len")
     return {{"_type", "Name"}, {"id", "int"}};
-  return builtins.count(callee) ? rhs["func"] : nlohmann::json();
+  return builtins.contains(callee) ? rhs["func"] : nlohmann::json();
 }
 
 /// The scalar type the annotation `node` names: `int`, `float`, `bool`,

@@ -1310,8 +1310,7 @@ bool ascii_report(const optionst &options)
     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
       return std::tolower(c);
     });
-    return v.find("utf-8") == std::string::npos &&
-           v.find("utf8") == std::string::npos;
+    return !v.contains("utf-8") && !v.contains("utf8");
   }
   return false;
 #endif
@@ -1678,8 +1677,8 @@ static bool is_kpath_maximal(const std::string &claim_sig)
   // claim_sig = "msg\tloc"; loc has no tabs, so rfind is robust if a
   // future emission path puts a tab in msg.
   const auto tab = claim_sig.rfind('\t');
-  return redundant.count(
-           {claim_sig.substr(0, tab), claim_sig.substr(tab + 1)}) == 0;
+  return !redundant.contains(
+    {claim_sig.substr(0, tab), claim_sig.substr(tab + 1)});
 }
 
 // Advisory dead-code reporter for --dead-code-check (CWE-561, issue #4495).
@@ -1703,7 +1702,7 @@ static void report_dead_code(
   for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
   {
     const auto &[comment, loc] = claim;
-    if (reached_claims.count(comment + "\t" + loc))
+    if (reached_claims.contains(comment + "\t" + loc))
       continue; // reachable branch direction — live code
 
     nlohmann::json parsed = parse_claim_location(loc);
@@ -1757,7 +1756,7 @@ count_reached_goals(const std::unordered_set<std::string> &reached_claims)
 {
   size_t reached = 0;
   for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
-    if (reached_claims.count(claim.first + "\t" + claim.second))
+    if (reached_claims.contains(claim.first + "\t" + claim.second))
       ++reached;
   return reached;
 }
@@ -1777,8 +1776,8 @@ static void report_branch_coverage(
     tracked_instance = 0;
     for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
       if (
-        goto_coveraget::covered_set.count(claim) ||
-        reached_claims.count(claim.first + "\t" + claim.second))
+        goto_coveraget::covered_set.contains(claim) ||
+        reached_claims.contains(claim.first + "\t" + claim.second))
         ++tracked_instance;
   }
   log_success("\n[Coverage]\n");
@@ -1817,7 +1816,7 @@ static void report_branch_coverage(
   if (cov_set_active)
   {
     for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
-      if (reached_claims.count(claim.first + "\t" + claim.second))
+      if (reached_claims.contains(claim.first + "\t" + claim.second))
         goto_coveraget::covered_set.insert(claim);
     goto_coveraget::write_covered_set_atomic();
     log_success(
@@ -1916,7 +1915,7 @@ void report_coverage(
     for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
     {
       const std::string claim_sig = claim.first + "\t" + claim.second;
-      if (reached_mul_claims.count(claim_sig) == 0)
+      if (!reached_mul_claims.contains(claim_sig))
         unreached_claims.push_back(claim_sig);
     }
 
@@ -1999,7 +1998,7 @@ void report_coverage(
       std::string claim_msg = claim_pair.first;
       std::string claim_loc = claim_pair.second;
       std::string claim_sig = claim_msg + "\t" + claim_loc;
-      if (reached_claims_local.count(claim_sig))
+      if (reached_claims_local.contains(claim_sig))
       {
         // show sat claims
         if (cond_show_claims)
@@ -2025,7 +2024,7 @@ void report_coverage(
           claim_msg = "!(" + claim_msg + ")";
         std::string r_claim_sig = claim_msg + "\t" + claim_loc;
 
-        if (reached_claims_local.count(r_claim_sig))
+        if (reached_claims_local.contains(r_claim_sig))
         {
           ++sat_instance;
           if (cond_show_claims)
@@ -2167,11 +2166,11 @@ void report_coverage(
     {
       const auto &[claim_msg, claim_loc] = claim;
       std::string claim_sig = claim_msg + "\t" + claim_loc;
-      bool covered = reached_claims.count(claim_sig) > 0;
+      bool covered = reached_claims.contains(claim_sig);
 
       // For assertion coverage, check reached_mul_claims instead
       if (is_assert_cov)
-        covered = reached_mul_claims.count(claim_sig) > 0;
+        covered = reached_mul_claims.contains(claim_sig);
 
       json loc = parse_claim_location(claim_loc);
       std::string file = loc["file"];
@@ -2193,7 +2192,7 @@ void report_coverage(
       if (is_k_path_cov)
       {
         const auto &redundant = goto_coveraget::k_path_spanning_redundant;
-        claim_entry["feasibility"] = redundant.count({claim_msg, claim_loc}) > 0
+        claim_entry["feasibility"] = redundant.contains({claim_msg, claim_loc})
                                        ? "spanning-set-redundant"
                                        : "feasible";
       }
@@ -2341,7 +2340,7 @@ void bmct::report_coverage_verbose(
   {
     auto total_cond = goto_coveraget::total_cond;
 
-    if (total_cond.count(current_pair))
+    if (total_cond.contains(current_pair))
     {
       if (
         options.get_bool_option("condition-coverage-claims") ||
@@ -2526,7 +2525,7 @@ void bmct::report_vacuous_claims()
     const std::string &key = id.first;
     if (
       !probe.vacuous || probe.reached ||
-      (id.second.empty() && live_claims.count(key)) ||
+      (id.second.empty() && live_claims.contains(key)) ||
       !reported.insert(key).second)
       continue;
 
@@ -3056,7 +3055,7 @@ void bmct::bidirectional_search(
       renaming::renaming_levelt::get_original_name(
         new_lhs, symbol_renaming_level::level0);
 
-      if (all_loop_vars.find(new_lhs) == all_loop_vars.end())
+      if (!all_loop_vars.contains(new_lhs))
         continue;
 
       var_ssa_list[to_symbol2t(new_lhs).thename] = {
@@ -3965,12 +3964,12 @@ smt_resultt bmct::multi_property_check(
     {
       // C++20 reached_mul_claims.contains
       std::scoped_lock lock(reached_mul_claims_mutex);
-      is_verified = reached_mul_claims.count(claim_sig) ? true : false;
+      is_verified = reached_mul_claims.contains(claim_sig) ? true : false;
     }
     else
     {
       std::scoped_lock lock(reached_claims_mutex);
-      is_verified = reached_claims.count(claim.claim_key) ? true : false;
+      is_verified = reached_claims.contains(claim.claim_key) ? true : false;
     }
     if (is_assert_cov && is_verified)
     {
@@ -4538,7 +4537,7 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
     if (
       skip_unwinding_assertions &&
-      id2string(step.comment).find("unwinding assertion") != std::string::npos)
+      id2string(step.comment).contains("unwinding assertion"))
       continue;
 
     const std::string description = id2string(step.comment);
@@ -4587,7 +4586,7 @@ void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
 
   for (const auto &[name, function] : program.function_map)
     for (const auto &instruction : function.body.instructions)
-      if (instruction.is_assert() && !reached.count(&instruction))
+      if (instruction.is_assert() && !reached.contains(&instruction))
       {
         const std::string description =
           goto_symext::assertion_message(ns, instruction);
@@ -4876,7 +4875,7 @@ bool bmct::search_stopped_short() const
        goto_functionst::property_verdicts.snapshot())
     if (
       result.verdict != property_verdictt::Passed &&
-      result.loc.description.find("unwinding assertion") != std::string::npos)
+      result.loc.description.contains("unwinding assertion"))
       return true;
   return false;
 }

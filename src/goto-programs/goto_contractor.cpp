@@ -63,7 +63,7 @@ void goto_contractort::get_intervals(
 
           // Check if the variable exists in the intervals map before accessing
           auto intervals_map = interval_analysis[i_it].intervals;
-          if (intervals_map->find(var_name) == intervals_map->end())
+          if (!intervals_map->contains(var_name))
           {
             // Variable not found in interval analysis for this location
             log_debug(

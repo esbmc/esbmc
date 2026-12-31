@@ -1104,7 +1104,7 @@ static bool may_alias(
   for (const auto &[field, child] : node.items())
     if (
       child.is_structured() &&
-      may_alias(child, name, safe_fields.count({role, field}) != 0))
+      may_alias(child, name, safe_fields.contains({role, field})))
       return true;
   return false;
 }

@@ -46,7 +46,7 @@ bool assigns(const goto_programt &body, const membert &members, char var)
 {
   const std::string suffix = std::string("@") + var;
   for (const auto &instr : body.instructions)
-    if (instr.is_assign() && members.count(&instr))
+    if (instr.is_assign() && members.contains(&instr))
     {
       const expr2tc &target = to_code_assign2t(instr.code).target;
       if (!is_symbol2t(target))

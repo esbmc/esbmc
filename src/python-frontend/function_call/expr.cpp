@@ -233,7 +233,7 @@ exprt function_call_expr::build_temporary_receiver(
   const nlohmann::json &ctor_call) const
 {
   const std::string &class_name = ctor_call["func"]["id"].get<std::string>();
-  if (converter_.unmodelled_base_classes_.count(class_name))
+  if (converter_.unmodelled_base_classes_.contains(class_name))
     refuse_unmodelled_base_instance(class_name);
   const bool is_abstract = !unimplemented_abstract_method(ctor_call).empty();
   if (is_abstract)
@@ -631,7 +631,7 @@ bool function_call_expr::is_abstract_instantiation() const
 bool function_call_expr::is_unmodelled_base_instantiation() const
 {
   return function_type_ == FunctionType::Constructor &&
-         converter_.unmodelled_base_classes_.count(function_id_.get_class());
+         converter_.unmodelled_base_classes_.contains(function_id_.get_class());
 }
 
 bool function_call_expr::is_module_object_call() const
@@ -1170,7 +1170,7 @@ exprt function_call_expr::build_exception_from_message()
 /// C__esbmc_shadowed), which CPython would not print.
 static bool is_plain_class(const std::string &name, const nlohmann::json &ast)
 {
-  if (name.find("__") != std::string::npos || count_bindings(ast, name) != 1)
+  if (name.contains("__") || count_bindings(ast, name) != 1)
     return false;
   const nlohmann::json cls = find_class(ast["body"], name);
   if (
@@ -2702,9 +2702,8 @@ void function_call_expr::materialize_list_symbol(const symbolt *sym) const
   // guard prevents re-declaring them.
   const std::string &name = sym->name.as_string();
   if (
-    name.find("$attr_list$") == std::string::npos &&
-    name.find("$call_list$") == std::string::npos &&
-    name.find("$dict_list$") == std::string::npos)
+    !name.contains("$attr_list$") && !name.contains("$call_list$") &&
+    !name.contains("$dict_list$"))
     return;
   code_declt decl(build_symbol(*sym));
   decl.location() = sym->location;
@@ -3735,7 +3734,7 @@ static bool is_list_method(const std::string &name)
     "sort",
     "reverse",
     "copy"};
-  return names.count(name) > 0 || name.starts_with("__");
+  return names.contains(name) || name.starts_with("__");
 }
 
 bool function_call_expr::is_unknown_method_on_list_attribute() const
@@ -3810,7 +3809,7 @@ std::string function_call_expr::display_missing_method_type() const
   const auto display = methods.find(type);
   if (
     display == methods.end() || name.starts_with("__") ||
-    display->second.count(name))
+    display->second.contains(name))
     return "";
   return type;
 }
@@ -3833,8 +3832,8 @@ bool function_call_expr::is_set_method_call() const
     "difference"};
   static const std::set<std::string> in_place_methods = {
     "difference_update", "intersection_update", "symmetric_difference_update"};
-  const bool in_place = in_place_methods.count(function_id_.get_function());
-  if (!in_place && !set_methods.count(function_id_.get_function()))
+  const bool in_place = in_place_methods.contains(function_id_.get_function());
+  if (!in_place && !set_methods.contains(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3880,7 +3879,7 @@ exprt function_call_expr::handle_set_method() const
   // (#4805).
   static const std::set<std::string> relation_methods = {
     "issubset", "issuperset", "isdisjoint"};
-  if (relation_methods.count(method_name))
+  if (relation_methods.contains(method_name))
   {
     const auto &receiver = call_["func"]["value"];
     const bool is_set_literal = receiver["_type"] == "Set";
@@ -3965,7 +3964,7 @@ bool function_call_expr::receiver_is_tracked_numpy_view(
     call_["func"]["value"]["id"].get<std::string>());
   return !root_id.empty() &&
          (converter_.is_tracked_numpy_view_id(root_id) ||
-          converter_.numpy_pointer_view_info_.count(root_id) != 0);
+          converter_.numpy_pointer_view_info_.contains(root_id));
 }
 
 // pop()/copy()/clear() are each shared between list and dict; disambiguate
@@ -4042,7 +4041,7 @@ bool function_call_expr::receiver_is_literal() const
     "ListComp",
     "SetComp",
     "DictComp"};
-  return literal_kinds.count(call_["func"]["value"].value("_type", "")) != 0;
+  return literal_kinds.contains(call_["func"]["value"].value("_type", ""));
 }
 
 /// Whether the function being converted is a method of one of @p classes.
@@ -4064,7 +4063,7 @@ bool function_call_expr::caller_is_method_of(
       std::string(CLASS_MARKER) + check_class + std::string(FUNCTION_MARKER);
     if (
       current_func_sym &&
-      current_func_sym->id.as_string().find(class_marker) != std::string::npos)
+      current_func_sym->id.as_string().contains(class_marker))
       return true;
   }
   return false;
@@ -4134,7 +4133,7 @@ bool function_call_expr::is_list_method_call() const
     "index"};
 
   const std::string &method_name = function_id_.get_function();
-  if (!list_methods.count(method_name))
+  if (!list_methods.contains(method_name))
     return false;
 
   // A user class's own method of the same name (`e.remove(1)`) wins.
@@ -4273,7 +4272,7 @@ exprt function_call_expr::none_if_assigned(exprt call) const
     "update"};
   if (
     !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
-    !in_place.count(function_id_.get_function()))
+    !in_place.contains(function_id_.get_function()))
     return call;
   code_blockt block;
   block.copy_to_operands(converter_.convert_expression_to_code(call));
@@ -5383,7 +5382,7 @@ keeps_library_value(const std::string &function, const nlohmann::json &args)
   static const std::set<std::string> approximated = {
     "cbrt", "erf", "erfc", "gamma", "lgamma", "pow"};
   if (
-    approximated.count(function) ||
+    approximated.contains(function) ||
     !std::all_of(args.begin(), args.end(), is_number_literal) ||
     (function == "hypot" && args.size() != 2))
     return false;
@@ -5837,7 +5836,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     return converter_.get_math_handler().handle_acos(arg_expr, call_);
   }
   else if (
-    math_guard_utils::math_guard_real_general_functions().count(func_name) != 0)
+    math_guard_utils::math_guard_real_general_functions().contains(func_name))
   {
     exprt arg_expr = require_one_arg();
     if (
@@ -5848,7 +5847,7 @@ exprt function_call_expr::handle_math_function_dispatch()
     return handle_general_function_call();
   }
   else if (
-    math_guard_utils::math_guard_int_general_functions().count(func_name) != 0)
+    math_guard_utils::math_guard_int_general_functions().contains(func_name))
   {
     exprt throw_expr;
     if (
@@ -5860,8 +5859,8 @@ exprt function_call_expr::handle_math_function_dispatch()
     return handle_general_function_call();
   }
   else if (
-    math_guard_utils::math_guard_real_general_twoarg_functions().count(
-      func_name) != 0)
+    math_guard_utils::math_guard_real_general_twoarg_functions().contains(
+      func_name))
   {
     exprt throw_expr;
     if (
@@ -7779,7 +7778,7 @@ bool passes_list_to_reader(const nlohmann::json &node, const std::string &name)
 {
   static const std::set<std::string> readers = {"sorted", "min", "max", "len"};
   return json_utils::is_named_call(node) &&
-         readers.count(node["func"]["id"].get<std::string>()) &&
+         readers.contains(node["func"]["id"].get<std::string>()) &&
          node["args"].size() == 1 && json_utils::is_name(node["args"][0], name);
 }
 
@@ -8329,7 +8328,7 @@ std::optional<exprt> function_call_expr::build_post_init_forward_call(
 static nlohmann::json
 forward_function_node(const nlohmann::json &ast, const std::string &name)
 {
-  if (name.find("@F@") == std::string::npos)
+  if (!name.contains("@F@"))
     return json_utils::try_find_function(ast["body"], name);
   return json_utils::find_function_by_path(
     ast, json_utils::split_function_path(name));
@@ -8412,7 +8411,7 @@ static exprt passed_value(const exprt &arg, const namespacet &ns)
 
 static bool defines_function(const nlohmann::json &ast, const std::string &name)
 {
-  if (name.find("@F@") == std::string::npos)
+  if (!name.contains("@F@"))
     return json_utils::search_function_in_ast(ast, name);
   return !forward_function_node(ast, name).empty();
 }
@@ -8713,7 +8712,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         static const std::set<std::string> introspection{
           "dir", "globals", "locals", "vars"};
         if (
-          introspection.count(func_name) && call_.contains("func") &&
+          introspection.contains(func_name) && call_.contains("func") &&
           call_["func"].value("_type", "") == "Name")
           throw std::runtime_error(func_name + "() is not supported");
 
@@ -9179,7 +9178,7 @@ void function_call_expr::guard_math_arguments(
   // CPython computes these on the int itself.
   static const std::set<std::string> exact = {
     "ceil", "floor", "log", "log10", "log2", "trunc"};
-  if (exact.count(function) == 0)
+  if (!exact.contains(function))
     converter_.guard_ints_to_float(args, converted, call_);
 }
 
@@ -10248,7 +10247,7 @@ function_call_expr::strip_ctor_self_parameters(const exprt::operandst &args)
     if (arg.is_address_of() && !arg.operands().empty() && arg.op0().is_symbol())
     {
       const std::string &arg_id = arg.op0().identifier().as_string();
-      if (arg_id.find("$ctor_self$") != std::string::npos)
+      if (arg_id.contains("$ctor_self$"))
       {
         is_ctor_self = true;
       }

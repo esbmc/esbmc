@@ -662,7 +662,7 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const std::string source_id =
     resolve_name_symbol_id(arg["value"]["id"].get<std::string>());
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
@@ -944,7 +944,7 @@ std::optional<bool> python_converter::import_binds_before(
 static bool
 may_name_non_callable(const nlohmann::json &module, const std::string &name)
 {
-  return python_annotation_intrinsics::builtin_functions().count(name) ||
+  return python_annotation_intrinsics::builtin_functions().contains(name) ||
          binds_constant_result(module, name);
 }
 
@@ -1510,7 +1510,7 @@ static bool
 reads_only(const nlohmann::json &node, const std::set<std::string> &params)
 {
   if (node.is_object() && node.value("_type", "") == "Name")
-    return params.count(node.value("id", "")) != 0;
+    return params.contains(node.value("id", ""));
   for (const auto &child : node)
     if (child.is_structured() && !reads_only(child, params))
       return false;
@@ -1767,7 +1767,7 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
                            ? resolve_name_symbol_id(arg.value("id", ""))
                            : std::string();
   const symbolt *symbol = id.empty() ? nullptr : symbol_table_.find_symbol(id);
-  if (symbol == nullptr || numpy_array_symbols_.count(id) == 0)
+  if (symbol == nullptr || !numpy_array_symbols_.contains(id))
     return get_expr(arg);
   const typet type = ns.follow(symbol->get_type());
   std::optional<exprt> elements;
@@ -1950,7 +1950,7 @@ static bool is_data_syntax(const nlohmann::json &value)
     "BinOp",
     "UnaryOp",
     "Compare"};
-  return kinds.count(value.value("_type", "")) > 0;
+  return kinds.contains(value.value("_type", ""));
 }
 
 // The code type of the function a stored value names, or nil.
@@ -2184,7 +2184,7 @@ static void reject_unknown_keyword(
   if (search_function_in_ast(ast, name))
     throw std::runtime_error(
       "Unknown keyword argument: " + arg_name + " in function " + name);
-  if (func.id.as_string().find("@C@") != std::string::npos)
+  if (func.id.as_string().contains("@C@"))
     throw std::runtime_error(
       "Unsupported: keyword argument '" + arg_name +
       "' to the modelled method " + name);

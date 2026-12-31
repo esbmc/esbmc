@@ -1748,7 +1748,7 @@ static bool is_popcount_builtin(const irep_idt &identifier)
     "__builtin_popcountl",
     "__builtin_popcountll",
     "__builtin_popcountg"};
-  return names.count(identifier.as_string()) != 0;
+  return names.contains(identifier.as_string());
 }
 
 void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)

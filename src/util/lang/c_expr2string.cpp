@@ -1056,7 +1056,7 @@ std::string c_expr2stringt::convert_symbol(const exprt &src, unsigned &)
   const irep_idt &id = src.identifier();
   std::string dest;
 
-  if (ns_collision.find(id) == ns_collision.end())
+  if (!ns_collision.contains(id))
     dest = id_shorthand(src);
   else
     dest = id2string(id);

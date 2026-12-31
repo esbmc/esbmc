@@ -282,7 +282,7 @@ bool has_side_effect(const exprt &expr)
 bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
 {
   if (e.is_symbol())
-    return ids.count(e.identifier()) != 0;
+    return ids.contains(e.identifier());
   forall_operands (it, e)
     if (mentions_symbol(*it, ids))
       return true;

@@ -79,10 +79,10 @@ bool check_var_name(const expr2tc &expr)
   {
     for (const char *internal :
          {"::$", "$@", "$init_guard", "array_init$", "subobjects_built$"})
-      if (identifier.find(internal) != std::string::npos)
+      if (identifier.contains(internal))
         return false;
   }
-  else if (identifier.find('$') != std::string::npos)
+  else if (identifier.contains('$'))
     return false;
 
   if (identifier == "__func__")
@@ -286,7 +286,7 @@ cycle_components(const goto_programt &program)
        root != program.instructions.end();
        ++root)
   {
-    if (index.count(&*root))
+    if (index.contains(&*root))
       continue;
     enter(root);
     while (!frames.empty())
@@ -295,9 +295,9 @@ cycle_components(const goto_programt &program)
       if (top.visited < top.next.size())
       {
         const goto_programt::const_targett to = top.next[top.visited++];
-        if (!index.count(&*to))
+        if (!index.contains(&*to))
           enter(to);
-        else if (on_stack.count(&*to))
+        else if (on_stack.contains(&*to))
           low[top.node] = std::min(low[top.node], index[&*to]);
         continue;
       }
@@ -426,7 +426,7 @@ void goto_loopst::create_function_loop(
     for (auto i = goto_function.body.instructions.begin();
          i != goto_function.body.instructions.end();
          ++i)
-      if (members.count(&*i))
+      if (members.contains(&*i))
         get_modified_variables(i, it1, function_names);
   }
   else if (writes == loop_walkt::cycling)
@@ -573,7 +573,7 @@ void goto_loopst::function_summaryt::bind_arguments(
   for (std::size_t i = 0; i < n; ++i)
     if (
       !is_nil_expr(arguments[i]) && !type.argument_names[i].empty() &&
-      !reassigned.count(type.argument_names[i]) &&
+      !reassigned.contains(type.argument_names[i]) &&
       check_var_name(symbol2tc(type.arguments[i], type.argument_names[i])))
       actual.emplace(type.argument_names[i], arguments[i]);
   if (actual.empty())
@@ -613,7 +613,7 @@ writes_callee_local(const expr2tc &target, const local_namest &locals)
   if (!is_address_of2t(ptr))
     return false;
   const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
-  return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename);
+  return is_symbol2t(obj) && locals.contains(to_symbol2t(obj).thename);
 }
 
 void goto_loopst::function_summaryt::drop_callee_locals(
@@ -623,7 +623,7 @@ void goto_loopst::function_summaryt::drop_callee_locals(
 
   for (loopst::loop_varst *vars : {&modified, &unmodified})
     for (auto it = vars->begin(); it != vars->end();)
-      it = is_symbol2t(*it) && locals.count(to_symbol2t(*it).thename)
+      it = is_symbol2t(*it) && locals.contains(to_symbol2t(*it).thename)
              ? vars->erase(it)
              : std::next(it);
 }
@@ -735,7 +735,7 @@ static bool is_unassigned_parameter(
   return !is_nil_expr(ptr) && is_symbol2t(ptr) &&
          std::find(params.begin(), params.end(), to_symbol2t(ptr).thename) !=
            params.end() &&
-         !modified.count(ptr);
+         !modified.contains(ptr);
 }
 
 /// Whether \p ptr is, or is cast from, a pointer to storage that can hold a
@@ -786,7 +786,7 @@ void pointer_storest::add(
   const expr2tc object = whole_object(target);
   if (!is_symbol2t(object))
     reached = true;
-  else if (!unaliased.count(to_symbol2t(object).thename))
+  else if (!unaliased.contains(to_symbol2t(object).thename))
     named = true;
 }
 

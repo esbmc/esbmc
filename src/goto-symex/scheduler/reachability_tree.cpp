@@ -235,8 +235,7 @@ instructions_after_spawn(
   std::vector<goto_programt::const_targett> work;
 
   for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
-    if (
-      it->is_function_call() && spawners.count(called_function_name(*it)) != 0)
+    if (it->is_function_call() && spawners.contains(called_function_name(*it)))
       work.push_back(it);
 
   while (!work.empty())
@@ -293,7 +292,7 @@ void reachability_treet::scan_program_writes()
       if (is_nil_expr(ins.code))
         continue;
 
-      if (filter_entry && concurrent.count(&ins) == 0)
+      if (filter_entry && !concurrent.contains(&ins))
         continue;
 
       if (ins.is_assign())
@@ -429,7 +428,7 @@ void reachability_treet::scheduler_framet::mark_explored(unsigned int tid)
 
 bool reachability_treet::scheduler_framet::is_sleeping(unsigned int tid) const
 {
-  return sleeping.count(tid) != 0;
+  return sleeping.contains(tid);
 }
 
 void reachability_treet::mark_search_truncated()

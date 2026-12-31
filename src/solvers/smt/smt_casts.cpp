@@ -655,7 +655,7 @@ smt_solver_baset::registered_object(const expr2tc &address)
   const expr2tc base = get_base_object(to_address_of2t(address).ptr_obj);
   if (
     !is_symbol2t(base) ||
-    renumber_map.back().count(to_symbol2t(base).get_symbol_name()))
+    renumber_map.back().contains(to_symbol2t(base).get_symbol_name()))
     return std::nullopt;
 
   // Converting the address registers the object; add_object() then names it.

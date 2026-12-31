@@ -185,8 +185,8 @@ attribute_writes(const nlohmann::json &node, const std::string &attr)
       "__new__",
       "vars"};
     if (
-      (kind == "Name" && reflective.count(node.value("id", ""))) ||
-      (kind == "Attribute" && reflective.count(node.value("attr", ""))))
+      (kind == "Name" && reflective.contains(node.value("id", ""))) ||
+      (kind == "Attribute" && reflective.contains(node.value("attr", ""))))
       ++n;
   }
   if (node.is_structured())
@@ -725,7 +725,7 @@ exprt python_converter::refuse_mixed_constructor_arg(
 {
   static const std::set<std::string> unary = {"USub", "UAdd", "Invert"};
   if (
-    (rhs.is_nil() ? !unary.count(op) : type_utils::is_relational_op(op)) ||
+    (rhs.is_nil() ? !unary.contains(op) : type_utils::is_relational_op(op)) ||
     (op == "Mod" && type_utils::is_string_type(lhs.type())) ||
     !(holds_mixed_constructor_arg(lhs) || holds_mixed_constructor_arg(rhs)))
     return nil_exprt();
@@ -765,7 +765,7 @@ std::string python_converter::new_instance_class(const exprt &operand) const
 {
   if (
     !operand.is_symbol() ||
-    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    !operand.identifier().as_string().contains("$ctor_self$"))
     return "";
   const std::string class_name = class_name_of(ns.follow(operand.type()));
   return class_mro(class_name) ? class_name : "";

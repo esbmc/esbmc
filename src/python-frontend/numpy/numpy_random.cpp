@@ -98,7 +98,7 @@ bool has_optional_random_parameter(
     return true;
   if ((name == "default_rng" || name == "seed") && param == "seed")
     return true;
-  return defaults().count(name) != 0 && defaults().at(name).count(param) != 0;
+  return defaults().contains(name) && defaults().at(name).contains(param);
 }
 
 /// The distribution an alias names: legacy spellings of the same sampler.
@@ -309,7 +309,7 @@ void collect_generator_assignment(
   if (
     value.is_object() && value.value("_type", "") == "Name" &&
     value.contains("id") && value["id"].is_string() &&
-    names.count(value["id"].get<std::string>()) != 0)
+    names.contains(value["id"].get<std::string>()))
     insert_generator_targets(node, names);
 }
 
@@ -360,7 +360,7 @@ bool numpy_random::is_generator_call(
     !call["func"]["value"]["id"].is_string())
     return false;
   const auto &names = generator_names_for_ast(ast);
-  return names.count(call["func"]["value"]["id"].get<std::string>()) != 0;
+  return names.contains(call["func"]["value"]["id"].get<std::string>());
 }
 
 bool numpy_random::is_random_call(
@@ -418,14 +418,14 @@ exprt numpy_random::get()
 {
   code_blockt *const saved_block = converter_.current_block;
   converter_.current_block = &block_;
-  if (!signatures().count(name_))
+  if (!signatures().contains(name_))
   {
     const exprt result = reject_unmodelled();
     converter_.current_block = saved_block;
     return finish(result);
   }
   bind_arguments();
-  if ((name_ == "default_rng" || name_ == "seed") && values_.count("seed") != 0)
+  if ((name_ == "default_rng" || name_ == "seed") && values_.contains("seed"))
     raise_if(
       rel(value("seed"), "<", gen_zero(long_long_int_type())),
       "ValueError",
@@ -574,7 +574,7 @@ void numpy_random::bind_keywords()
     const std::string param = kw["arg"].get<std::string>();
     const bool known =
       std::find(params.begin(), params.end(), param) != params.end();
-    if (known && !bound_.count(param))
+    if (known && !bound_.contains(param))
     {
       bind(param, kw["value"]);
       continue;
@@ -668,8 +668,8 @@ bool numpy_random::holds_numpy_array(const nlohmann::json &arg) const
   if (arg.value("_type", "") != "Name")
     return false;
   const std::string id = converter_.resolve_name_symbol_id(arg["id"]);
-  return converter_.numpy_array_symbols_.count(id) != 0 ||
-         converter_.numpy_pointer_view_info_.count(id) != 0;
+  return converter_.numpy_array_symbols_.contains(id) ||
+         converter_.numpy_pointer_view_info_.contains(id);
 }
 
 bool numpy_random::read_replace(const nlohmann::json &arg) const
@@ -813,7 +813,7 @@ std::string numpy_random::missing_argument() const
 {
   for (const std::string &param : signatures().at(name_))
   {
-    if (!bound_.count(param) && !has_optional_random_parameter(name_, param))
+    if (!bound_.contains(param) && !has_optional_random_parameter(name_, param))
       return function_ + "() missing required argument '" + param + "'";
   }
   return {};
@@ -952,8 +952,8 @@ void numpy_random::validate_randint()
 {
   const exprt zero = gen_zero(long_long_int_type());
   const bool integers = name_ == "integers";
-  const bool has_high = values_.count("high") != 0;
-  if (!values_.count("high"))
+  const bool has_high = values_.contains("high");
+  if (!values_.contains("high"))
     raise_if(rel(value("low"), "<=", zero), "ValueError", "high <= 0");
   else
   {
@@ -984,7 +984,7 @@ void numpy_random::validate_integer_dtype(
       true_exprt(),
       "TypeError",
       "Unsupported dtype dtype('" + dtype_ + "') for randint");
-  if (dtype_.find("int") == std::string::npos || dtype_ == "uint64")
+  if (!dtype_.contains("int") || dtype_ == "uint64")
     throw std::runtime_error(
       "TypeError: numpy.random.randint() dtype " + dtype_ +
       " is not supported");
@@ -1146,7 +1146,7 @@ exprt numpy_random::sample_integer()
   const exprt zero = gen_zero(type);
   if (name_ == "randint")
   {
-    const bool has_high = values_.count("high");
+    const bool has_high = values_.contains("high");
     exprt high = has_high ? value("high") : value("low");
     assume(and_exprt(
       rel(k, ">=", has_high ? value("low") : zero), rel(k, "<", high)));
@@ -1155,7 +1155,7 @@ exprt numpy_random::sample_integer()
   }
   if (name_ == "integers")
   {
-    const bool has_high = values_.count("high");
+    const bool has_high = values_.contains("high");
     exprt high = has_high ? value("high") : value("low");
     if (endpoint_)
       high = plus_exprt(high, gen_one(high.type()));

@@ -57,7 +57,7 @@ callerst find_callers(const goto_functionst &functions, const loop_mapt &outer)
       const expr2tc &callee = to_code_function_call2t(i.code).function;
       if (is_symbol2t(callee))
         callers[to_symbol2t(callee).thename].push_back(
-          outer.count(&i) ? irep_idt() : name);
+          outer.contains(&i) ? irep_idt() : name);
     }
   return callers;
 }
@@ -94,7 +94,7 @@ std::set<unsigned> find_single_instance_loops(
       continue;
     for (const auto &i : function.body.instructions)
       if (
-        i.is_backwards_goto() && outermost.count(&i) &&
+        i.is_backwards_goto() && outermost.contains(&i) &&
         outermost.at(&i) == i.loop_number)
         loops.insert(i.loop_number);
   }
@@ -192,7 +192,7 @@ bool goto_symext::claim_is_induction_hypothesis()
       loop = it->second;
   }
 
-  if (loop == 0 || !single_instance_loops->count(loop))
+  if (loop == 0 || !single_instance_loops->contains(loop))
     return false;
   for (unsigned cut : *base_case_cut_loops)
     if (cut != loop)

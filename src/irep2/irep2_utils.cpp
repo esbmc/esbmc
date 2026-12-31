@@ -400,7 +400,7 @@ void get_symbols(
   if (is_symbol2t(expr))
   {
     symbol2t s = to_symbol2t(expr);
-    if (s.thename.as_string().find("__ESBMC_") != std::string::npos)
+    if (s.thename.as_string().contains("__ESBMC_"))
       return;
     symbols.insert(expr);
   }

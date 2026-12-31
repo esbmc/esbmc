@@ -100,7 +100,7 @@ std::string py_str_from_double(double d)
   // it when the strip above removed the fractional part entirely. Guard on a
   // trailing digit so non-numeric spellings (inf/nan) are left untouched.
   if (
-    str_val.find('.') == std::string::npos && !str_val.empty() &&
+    !str_val.contains('.') && !str_val.empty() &&
     std::isdigit(static_cast<unsigned char>(str_val.back())))
     str_val += ".0";
 
@@ -751,10 +751,7 @@ exprt function_call_expr::handle_ascii() const
 
     // CPython prefers single quotes, switching to double quotes only when the
     // string contains ' but not ".
-    const char quote =
-      (s.find('\'') != std::string::npos && s.find('"') == std::string::npos)
-        ? '"'
-        : '\'';
+    const char quote = (s.contains('\'') && !s.contains('"')) ? '"' : '\'';
 
     // cp is a Unicode code point (<= 0x10FFFF), so an unsigned int holds it
     // and the widest escape is \U + 8 hex digits; using %08x (not %08lx) keeps

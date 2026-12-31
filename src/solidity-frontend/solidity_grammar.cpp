@@ -278,8 +278,8 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
       return AddressTypeName;
     }
     else if (
-      uint_string_to_type_map.count(typeString) ||
-      int_string_to_type_map.count(typeString) || typeString == "bool" ||
+      uint_string_to_type_map.contains(typeString) ||
+      int_string_to_type_map.contains(typeString) || typeString == "bool" ||
       typeString == "string" || typeString.starts_with("literal_string") ||
       typeString == "string storage ref" ||
       typeString == "string storage pointer" || typeString == "string memory" ||
@@ -325,7 +325,7 @@ TypeNameT get_type_name_t(const nlohmann::json &type_name)
     {
       return ErrorTypeName;
     }
-    else if (solidity_convertert::UserDefinedVarMap.count(typeString) > 0)
+    else if (solidity_convertert::UserDefinedVarMap.contains(typeString))
     {
       return UserDefinedTypeName;
     }
@@ -396,11 +396,11 @@ ElementaryTypeNameT get_elementary_type_name_t(const nlohmann::json &type_name)
   std::string typeString = type_name["typeString"].get<std::string>();
   // rule unsigned-integer-type
 
-  if (uint_string_to_type_map.count(typeString))
+  if (uint_string_to_type_map.contains(typeString))
   {
     return uint_string_to_type_map.at(typeString);
   }
-  if (int_string_to_type_map.count(typeString))
+  if (int_string_to_type_map.contains(typeString))
   {
     return int_string_to_type_map.at(typeString);
   }
@@ -441,7 +441,7 @@ ElementaryTypeNameT get_elementary_type_name_t(const nlohmann::json &type_name)
   {
     return ADDRESS_PAYABLE;
   }
-  if (bytesn_to_type_map.count(typeString))
+  if (bytesn_to_type_map.contains(typeString))
   {
     // fixed-size arrays bytesN, where N is a number between 1 and 32
     return bytesn_to_type_map.at(typeString);

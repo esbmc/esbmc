@@ -76,7 +76,7 @@ bool goto_symext::is_settled_violation(const std::string &msg) const
 
   std::scoped_lock lock(goto_functionst::reached_claims_mutex);
   return !goto_functionst::reached_claims.empty() &&
-         goto_functionst::reached_claims.count(
+         goto_functionst::reached_claims.contains(
            property_key(*cur_state->source.pc, msg, claim_pointer));
 }
 
@@ -1897,7 +1897,7 @@ void goto_symext::add_memory_leak_checks()
          * symbols. Skipping a real root can only report a block that is still
          * reachable. */
         const std::string &lname = lv.base_name.as_string();
-        if (lname.find('$') != std::string::npos)
+        if (lname.contains('$'))
           continue;
 
         type2tc lsym_type = migrate_symbol_type(*lsym);

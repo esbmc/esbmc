@@ -2126,7 +2126,7 @@ void clang_cpp_convertert::build_member_from_component(
   std::size_t address = reinterpret_cast<std::size_t>(fd.getFirstDecl());
 
   this_mapt::iterator it = this_map.find(address);
-  if (this_map.find(address) == this_map.end())
+  if (!this_map.contains(address))
   {
     log_error(
       "Pointer `this' for method {} was not added to scope",

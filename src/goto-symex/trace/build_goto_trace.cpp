@@ -395,7 +395,7 @@ struct input_trackert
       return true;
     if (is_symbol2t(e))
       return find_nondet_in_expr(e) ||
-             !computed.count(to_symbol2t(e).get_symbol_name());
+             !computed.contains(to_symbol2t(e).get_symbol_name());
 
     bool found = false;
     e->foreach_operand(
@@ -587,7 +587,7 @@ next_events(const symex_target_equationt &target, const clockst &clocks)
   std::map<unsigned, const stept *> next;
   for (auto it = target.SSA_steps.rbegin(); it != target.SSA_steps.rend(); ++it)
   {
-    if (clocks.count(&*it))
+    if (clocks.contains(&*it))
       next[it->source.thread_nr] = &*it;
     else if (auto n = next.find(it->source.thread_nr); n != next.end())
       next_event[&*it] = n->second;
@@ -850,7 +850,7 @@ void build_goto_trace(
       if (fresh)
         it->second = condition_operand_gotos(*SSA_step.source.prog);
       goto_trace_step.condition_operand =
-        it->second.count(&*SSA_step.source.pc);
+        it->second.contains(&*SSA_step.source.pc);
     }
     goto_trace_step.nondet_returns.swap(nondet_returns);
     goto_trace_step.spawns.swap(spawns);

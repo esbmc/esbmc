@@ -1349,7 +1349,7 @@ void python_converter::retype_resized_str(
   // the array.
   if (
     (may_join && rhs.type() != symbol.get_type() &&
-     str_assigned_symbols_.count(symbol.id.as_string())) ||
+     str_assigned_symbols_.contains(symbol.id.as_string())) ||
     (rebound_across_scopes(symbol) &&
      !binds_only_literals(
        scope_statements(symbol), symbol.name.as_string(), rhs.type())))
@@ -2249,7 +2249,7 @@ python_converter::resolve_name_symbol_id(const std::string &name) const
   const auto live_id = [this](const std::string &id) {
     const auto alias = retype_aliases_.find(id);
     return alias != retype_aliases_.end() &&
-               numpy_array_symbols_.count(alias->second) != 0
+               numpy_array_symbols_.contains(alias->second)
              ? alias->second
              : id;
   };
@@ -2279,7 +2279,7 @@ bool python_converter::is_numpy_random_generator_call(
     return false;
   const std::string id =
     resolve_name_symbol_id(call["func"]["value"]["id"].get<std::string>());
-  return numpy_random_generator_states_.count(id) != 0;
+  return numpy_random_generator_states_.contains(id);
 }
 
 std::string
@@ -2490,7 +2490,7 @@ bool python_converter::is_numpy_array_constructor_expr(
     "eye",
     "identity",
     "linspace"};
-  return constructors.count(node["func"].value("attr", "")) != 0;
+  return constructors.contains(node["func"].value("attr", ""));
 }
 
 // a.<method>(...) on a tracked numpy array is only ever resolved as numpy
@@ -2526,7 +2526,7 @@ bool python_converter::method_base_is_tracked_numpy_array(
     return false;
   const std::string method_base_id = resolve_name_symbol_id(method_base_name);
   return !method_base_id.empty() &&
-         numpy_array_symbols_.count(method_base_id) != 0;
+         numpy_array_symbols_.contains(method_base_id);
 }
 
 // `v[1].sum()`: a reducer over a subscript of a numpy array or view, read
@@ -2540,7 +2540,7 @@ bool python_converter::is_numpy_subscript_reducer_receiver(
     "sum", "mean", "min", "max", "prod", "std", "var", "argmin", "argmax"};
   if (
     method_base.value("_type", "") != "Subscript" ||
-    reducers.count(method_name) == 0)
+    !reducers.contains(method_name))
     return false;
   const std::string root = root_name_from_subscript(method_base);
   return method_base_is_tracked_numpy_array(root) ||
@@ -2620,7 +2620,7 @@ python_converter::classify_numpy_method_call(
   const bool receiver_is_raw_call_view_method =
     method_base.value("_type", "") == "Call" &&
     !receiver_is_call_to_known_class &&
-    dispatch_rewrite_methods.count(method_name) != 0;
+    dispatch_rewrite_methods.contains(method_name);
 
   const bool receiver_is_rewritable =
     !method_base_is_imported_module(method_base_name) &&
@@ -2629,7 +2629,7 @@ python_converter::classify_numpy_method_call(
      is_numpy_subscript_reducer_receiver(method_base, method_name));
 
   const bool supported_dispatch_rewrite_method =
-    receiver_is_rewritable && dispatch_rewrite_methods.count(method_name) != 0;
+    receiver_is_rewritable && dispatch_rewrite_methods.contains(method_name);
   const bool supported_copy_method =
     receiver_is_rewritable && method_name == "copy";
 
@@ -2736,7 +2736,7 @@ bool python_converter::is_numpy_view_copy_call_node(
     "squeeze",
     "expand_dims",
     "broadcast_to"};
-  return view_functions.count(node["func"].value("attr", "")) != 0;
+  return view_functions.contains(node["func"].value("attr", ""));
 }
 
 bool python_converter::is_numpy_view_copy_expr(const nlohmann::json &node) const
@@ -2802,7 +2802,7 @@ bool python_converter::is_tracked_numpy_view_name_node(
   // numpy_pointer_view_info_ here too, or `row = a[0]; consume(row)` escapes
   // undetected.
   return !id.empty() && (is_tracked_numpy_view_id(id) ||
-                         numpy_pointer_view_info_.count(id) != 0);
+                         numpy_pointer_view_info_.contains(id));
 }
 
 bool python_converter::is_basic_numpy_view_subscript_escape(
@@ -2819,8 +2819,8 @@ bool python_converter::is_basic_numpy_view_subscript_escape(
   if (root_id.empty())
     return false;
 
-  bool root_is_numpy_view_source = numpy_array_symbols_.count(root_id) != 0 ||
-                                   is_tracked_numpy_view_id(root_id);
+  bool root_is_numpy_view_source =
+    numpy_array_symbols_.contains(root_id) || is_tracked_numpy_view_id(root_id);
   if (!root_is_numpy_view_source)
   {
     const symbolt *root_symbol = symbol_table_.find_symbol(root_id);
@@ -3013,7 +3013,7 @@ void python_converter::reject_numpy_view_mutating_method_call(
     return;
 
   static const std::set<std::string> mutating_methods = {"fill", "sort"};
-  if (mutating_methods.count(node["func"].value("attr", "")) == 0)
+  if (!mutating_methods.contains(node["func"].value("attr", "")))
     return;
 
   const std::string root_name = root_name_from_subscript(node["func"]["value"]);
@@ -3025,8 +3025,8 @@ void python_converter::reject_numpy_view_mutating_method_call(
     return;
 
   if (
-    numpy_view_copy_sources_.count(root_id) != 0 ||
-    numpy_pointer_view_info_.count(root_id) != 0)
+    numpy_view_copy_sources_.contains(root_id) ||
+    numpy_pointer_view_info_.contains(root_id))
     throw std::runtime_error(
       "TypeError: writing through a copied numpy view is not supported");
 }
@@ -3034,7 +3034,7 @@ void python_converter::reject_numpy_view_mutating_method_call(
 bool python_converter::is_tracked_numpy_view_id(
   const std::string &symbol_id) const
 {
-  return numpy_view_copy_sources_.count(symbol_id) != 0;
+  return numpy_view_copy_sources_.contains(symbol_id);
 }
 
 // The first target of an Assign node, or a null node when it has none.
@@ -3074,7 +3074,7 @@ python_converter::get_empty_numpy_literal_slice_shape(
     return std::nullopt;
 
   const std::string source_id = resolve_name_symbol_id(source->first);
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   std::optional<std::vector<std::size_t>> source_shape =
@@ -3444,7 +3444,7 @@ python_converter::get_numpy_nditer_logical_shape(
   // view branch above eventually does for its source. This is what lets
   // .tolist()/.any()/.all() reuse the exact same descriptor materialization
   // path for a bare `np.array(...)` instead of needing one of their own.
-  if (numpy_array_symbols_.count(root_id) == 0)
+  if (!numpy_array_symbols_.contains(root_id))
     return std::nullopt;
 
   const symbolt *plain = symbol_table_.find_symbol(root_id);
@@ -3515,7 +3515,7 @@ void python_converter::reject_numpy_view_identity_query(
       const std::string root_id =
         root_name.empty() ? std::string() : resolve_name_symbol_id(root_name);
       if (
-        !root_id.empty() && (numpy_array_symbols_.count(root_id) != 0 ||
+        !root_id.empty() && (numpy_array_symbols_.contains(root_id) ||
                              is_tracked_numpy_view_id(root_id)))
       {
         throw std::runtime_error(
@@ -3563,7 +3563,7 @@ void python_converter::reject_copied_numpy_view_in_container(
 
   const nlohmann::json &value_node = ast_node["value"];
   if (
-    container_types.count(value_node.value("_type", "")) == 0 ||
+    !container_types.contains(value_node.value("_type", "")) ||
     !contains_tracked_numpy_view_name(value_node))
     return;
 
@@ -3841,8 +3841,8 @@ bool python_converter::call_passes_numpy_array(
     if (
       is_numpy_array_constructor_expr(arg) ||
       (arg.value("_type", "") == "Name" &&
-       numpy_array_symbols_.count(
-         resolve_name_symbol_id(arg.value("id", ""))) != 0))
+       numpy_array_symbols_.contains(
+         resolve_name_symbol_id(arg.value("id", "")))))
       return true;
   return false;
 }
@@ -3945,7 +3945,7 @@ bool python_converter::return_call_only_references_params_or_modules(
   // caller's own scope).
   auto name_is_safe = [&](const std::string &name) {
     if (
-      imported_modules.find(name) != imported_modules.end() &&
+      imported_modules.contains(name) &&
       is_module_level_import_alias((*ast_json)["body"], name))
       return true;
     for (const auto &param : params)
@@ -4021,7 +4021,7 @@ void python_converter::reject_unsafe_numpy_view_write_to(
   {
     auto it = numpy_pointer_view_info_.find(root_id);
     if (
-      numpy_readonly_arrays_.count(root_id) != 0 ||
+      numpy_readonly_arrays_.contains(root_id) ||
       (it != numpy_pointer_view_info_.end() && it->second.readonly))
       throw std::runtime_error(
         "ValueError: assignment destination is read-only");
@@ -4036,10 +4036,10 @@ void python_converter::reject_unsafe_numpy_view_write_to(
   // (rather than just "is this symbol's type a pointer") avoids misreading
   // some other, unrelated pointer-typed symbol as one of these views.
   auto is_pointer_backed = [this](const std::string &id) {
-    return numpy_pointer_view_info_.count(id) != 0;
+    return numpy_pointer_view_info_.contains(id);
   };
 
-  if (numpy_view_copy_sources_.count(root_id) != 0)
+  if (numpy_view_copy_sources_.contains(root_id))
   {
     if (is_pointer_backed(root_id))
       return;
@@ -4066,8 +4066,8 @@ void python_converter::reject_numpy_view_slice_assignment(
     return;
 
   if (
-    numpy_pointer_view_info_.count(root_id) != 0 ||
-    numpy_view_copy_sources_.count(root_id) != 0)
+    numpy_pointer_view_info_.contains(root_id) ||
+    numpy_view_copy_sources_.contains(root_id))
     throw std::runtime_error(
       "TypeError: slice assignment through a numpy view is not supported");
 }
@@ -4079,9 +4079,9 @@ bool python_converter::is_scalar_read_of_numpy_view_param(
   const std::string &storage_id) const
 {
   const bool operand_temporary =
-    lhs.identifier().as_string().find("$numpy_view_tmp$") != std::string::npos;
+    lhs.identifier().as_string().contains("$numpy_view_tmp$");
   return (operand_temporary ||
-          numpy_view_param_symbols_.count(storage_id) != 0) &&
+          numpy_view_param_symbols_.contains(storage_id)) &&
          type_utils::is_number_type(scalar_probe_type(lhs.type()));
 }
 
@@ -4133,8 +4133,8 @@ void python_converter::record_numpy_view_copy(
 
   if (
     is_scalar_read_of_numpy_view_param(lhs, storage_id) ||
-    (numpy_array_symbols_.count(storage_id) == 0 &&
-     numpy_param_shapes_.count(storage_id) == 0))
+    (!numpy_array_symbols_.contains(storage_id) &&
+     !numpy_param_shapes_.contains(storage_id)))
   {
     clear_numpy_view_copy(lhs);
     return;
@@ -4559,8 +4559,8 @@ bool python_converter::preserve_conditional_numpy_alias_shape(
     return false;
 
   if (
-    numpy_ambiguous_shape_symbols_.count(rhs_id) != 0 ||
-    numpy_param_shapes_.count(rhs_id) != 0)
+    numpy_ambiguous_shape_symbols_.contains(rhs_id) ||
+    numpy_param_shapes_.contains(rhs_id))
     numpy_ambiguous_shape_symbols_.insert(lhs_id);
   else
     numpy_ambiguous_shape_symbols_.erase(lhs_id);
@@ -4572,7 +4572,7 @@ void python_converter::copy_numpy_alias_shape_state(
   const std::string &lhs_id,
   const std::string &rhs_id)
 {
-  if (numpy_ambiguous_shape_symbols_.count(rhs_id) != 0)
+  if (numpy_ambiguous_shape_symbols_.contains(rhs_id))
     numpy_ambiguous_shape_symbols_.insert(lhs_id);
   else
     numpy_ambiguous_shape_symbols_.erase(lhs_id);
@@ -4600,7 +4600,7 @@ void python_converter::reject_conditional_numpy_alias_rebind(
 
   const std::string rhs_id =
     resolve_name_symbol_id(rhs_node["id"].get<std::string>());
-  if (numpy_array_symbols_.count(rhs_id) != 0)
+  if (numpy_array_symbols_.contains(rhs_id))
     throw std::runtime_error(
       "TypeError: numpy array shape is ambiguous across control-flow "
       "branches");
@@ -4649,7 +4649,7 @@ bool python_converter::update_numpy_array_binding_from_name(
 
   if (bind_numpy_pointer_view_alias(lhs, lhs_id, rhs_id))
     return true;
-  if (numpy_array_symbols_.count(rhs_id) == 0)
+  if (!numpy_array_symbols_.contains(rhs_id))
     return false;
 
   clear_numpy_view_copy(lhs);
@@ -4667,7 +4667,7 @@ bool python_converter::update_numpy_array_binding_from_name(
 // pointer-view entry left from an earlier binding is dropped.
 bool python_converter::keep_numpy_result_view(const std::string &lhs_id)
 {
-  if (numpy_pointer_view_info_.count(lhs_id) == 0)
+  if (!numpy_pointer_view_info_.contains(lhs_id))
     return false;
   numpy_array_symbols_.insert(lhs_id);
   // A numpy call that is not view-shaped (np.copy of a view with run-time
@@ -4703,7 +4703,7 @@ bool python_converter::is_readonly_numpy_view_expr(
     return false;
   const std::string source_id =
     resolve_name_symbol_id(root_name_from_numpy_view_copy_expr(node));
-  return numpy_readonly_arrays_.count(source_id) != 0;
+  return numpy_readonly_arrays_.contains(source_id);
 }
 
 void python_converter::update_numpy_array_binding(
@@ -4744,7 +4744,7 @@ void python_converter::update_numpy_array_binding(
   }
 
   if (
-    numpy_pointer_view_info_.count(lhs_id) == 0 &&
+    !numpy_pointer_view_info_.contains(lhs_id) &&
     (is_numpy_transpose_view_call_node(rhs_node) ||
      is_numpy_shape_only_view_call_node(rhs_node)))
     clear_numpy_view_copy(lhs);
@@ -4758,7 +4758,7 @@ void python_converter::update_numpy_array_binding(
   if (keep_numpy_result_view(lhs_id))
     return;
 
-  if (unconditional_assignment || numpy_view_copy_sources_.count(lhs_id) == 0)
+  if (unconditional_assignment || !numpy_view_copy_sources_.contains(lhs_id))
     clear_numpy_view_copy(lhs);
 
   record_numpy_constructor_binding(
@@ -4871,7 +4871,7 @@ bool python_converter::record_numpy_view_copy_from_returned_argument(
     return false;
 
   record_numpy_view_copy(lhs, substituted);
-  return numpy_view_copy_sources_.count(lhs_id) != 0;
+  return numpy_view_copy_sources_.contains(lhs_id);
 }
 
 void python_converter::clear_numpy_array_storage_aliases_for(
@@ -4943,7 +4943,7 @@ bool python_converter::should_rebuild_cached_numpy_row_subscript_rhs(
   {
     const std::string source_id = resolve_name_symbol_id(*root_name);
     const symbolt *source = symbol_table_.find_symbol(source_id);
-    return source && numpy_array_symbols_.count(source_id) != 0 &&
+    return source && numpy_array_symbols_.contains(source_id) &&
            fixed_array_depth(source->get_type(), ns) > 2;
   }
 
@@ -4970,7 +4970,7 @@ bool python_converter::should_rebuild_cached_numpy_row_subscript_rhs(
 bool python_converter::is_tracked_2d_numpy_array_symbol(
   const std::string &source_id) const
 {
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return false;
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
@@ -5093,8 +5093,8 @@ bool python_converter::is_numpy_param_slice(
        }));
   const std::string id =
     resolve_name_symbol_id(subscript["value"].value("id", ""));
-  return has_slice_axis && (numpy_param_shapes_.count(id) != 0 ||
-                            numpy_pointer_view_info_.count(id) != 0);
+  return has_slice_axis && (numpy_param_shapes_.contains(id) ||
+                            numpy_pointer_view_info_.contains(id));
 }
 
 typet python_converter::resolve_any_subscript_array_type(
@@ -5145,7 +5145,7 @@ typet python_converter::resolve_any_subscript_array_type(
     const bool root_is_nd_view = root_view != numpy_pointer_view_info_.end() &&
                                  root_view->second.shape.size() >= 2;
     if (
-      root_symbol && numpy_array_symbols_.count(root_id) != 0 &&
+      root_symbol && numpy_array_symbols_.contains(root_id) &&
       (fixed_array_depth(root_symbol->get_type(), ns) > 2 || root_is_nd_view))
     {
       any_subscript_array_needs_copy_ = false;
@@ -5336,7 +5336,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
   // so it is safe to always trust a probe of the real call over the guess.
   static const std::set<std::string> axis_aware_reducers = {
     "sum", "prod", "mean", "min", "max", "argmin", "argmax"};
-  if (axis_aware_reducers.count(call_node["func"].value("attr", "")) == 0)
+  if (!axis_aware_reducers.contains(call_node["func"].value("attr", "")))
     return current_type;
 
   bool has_axis_keyword = false;
@@ -6781,7 +6781,7 @@ void python_converter::handle_function_call_rhs(
   {
     std::string func_name = ast_node_name(ast_node["value"]["func"]);
 
-    if (base_ctor_called.count(func_name))
+    if (base_ctor_called.contains(func_name))
     {
       auto class_node = json_utils::find_class((*ast_json)["body"], func_name);
       func_name = ast_node_name(class_node["bases"][0], func_name);
@@ -7141,8 +7141,8 @@ bool python_converter::is_numpy_ravel_receiver(
 
   const std::string receiver_id = resolve_name_symbol_id(receiver_name);
   return !receiver_id.empty() &&
-         (numpy_array_symbols_.count(receiver_id) != 0 ||
-          numpy_view_copy_sources_.count(receiver_id) != 0);
+         (numpy_array_symbols_.contains(receiver_id) ||
+          numpy_view_copy_sources_.contains(receiver_id));
 }
 
 namespace
@@ -7722,7 +7722,7 @@ static const nlohmann::json *if_arm_holding(
       for (const char *arm : {"body", "orelse"})
         if (const nlohmann::json *block = if_arm_holding(s[arm], stmt, spine))
           return block;
-    if (s.value("_type", "") == "Try" && spine.count(&s["body"]))
+    if (s.value("_type", "") == "Try" && spine.contains(&s["body"]))
       if (const nlohmann::json *block = if_arm_holding(s["body"], stmt, spine))
         return block;
   }
@@ -7751,7 +7751,7 @@ bool python_converter::is_local_number_to_list_rebind(
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
   const nlohmann::json *block = if_arm_holding(body, stmt, spine_arms_);
   return block &&
-         (block == &body || spine_arms_.count(block) ||
+         (block == &body || spine_arms_.contains(block) ||
           python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
@@ -7845,7 +7845,7 @@ void python_converter::reject_numpy_array_retype(
 {
   if (
     is_array_type(migrate_symbol_type(symbol)) &&
-    numpy_array_symbols_.count(symbol.id.as_string()) != 0 &&
+    numpy_array_symbols_.contains(symbol.id.as_string()) &&
     migrate_type(symbol.get_type()) != migrate_type(type))
     throw std::runtime_error(
       "TypeError: rebinding a numpy array to another shape or dtype inside a "
@@ -7968,7 +7968,7 @@ bool python_converter::is_numpy_array_reshape_rebind(
   if (
     block_nesting_ != function_body_depth_ + 1 || !lhs.type().is_array() ||
     !rhs.type().is_array() || lhs.type() == rhs.type() ||
-    numpy_array_symbols_.count(lhs_id) == 0)
+    !numpy_array_symbols_.contains(lhs_id))
     return false;
   const symbolt *symbol = symbol_table_.find_symbol(lhs_id);
   return symbol &&
@@ -8017,7 +8017,7 @@ bool python_converter::is_numpy_array_to_view_rebind(
   const std::string &lhs_id) const
 {
   return block_nesting_ == function_body_depth_ + 1 && lhs.type().is_array() &&
-         rhs.type().is_pointer() && numpy_array_symbols_.count(lhs_id) != 0;
+         rhs.type().is_pointer() && numpy_array_symbols_.contains(lhs_id);
 }
 
 // The class of this module @p type points to, or "".
@@ -8214,7 +8214,7 @@ bool python_converter::try_tagged_var_assign(
   if (name.empty())
     return false;
 
-  const bool is_attribute = name.find('.') != std::string::npos;
+  const bool is_attribute = name.contains('.');
   symbol_id tag_sid = dynamic_type_handler_.bound_symbol_id(name);
   const std::string tag_key = tag_sid.to_string();
   bool is_tagged_already = dynamic_type_handler_.is_tagged(name);
@@ -8226,7 +8226,8 @@ bool python_converter::try_tagged_var_assign(
   // A rebind that already retyped the name away from its tagged slot wins: the
   // live value is in the retype target, so this is an ordinary assignment to
   // that symbol (#7075).
-  if (retype_aliases_.count(tag_key) || (!is_tagged_already && !value_may_tag))
+  if (
+    retype_aliases_.contains(tag_key) || (!is_tagged_already && !value_may_tag))
     return false;
 
   if (ast_node.contains("value") && !ast_node["value"].is_null())
@@ -8958,7 +8959,7 @@ python_converter::numpy_slice_copy_source(const nlohmann::json &value) const
     return nullptr;
   const std::string base = (*source)["value"].value("id", "");
   const bool numpy_base =
-    numpy_array_symbols_.count(resolve_name_symbol_id(base)) != 0 ||
+    numpy_array_symbols_.contains(resolve_name_symbol_id(base)) ||
     find_numpy_pointer_view_info(base) != nullptr;
   return numpy_base ? source : nullptr;
 }
@@ -9301,7 +9302,7 @@ void python_converter::get_var_assign(
       // Rebinding a bare variable `v` makes its previously-tracked attributes
       // (`v.attr`) refer to the old object; drop them so a later `v.attr` read
       // can't reuse a stale class.
-      if (path.find('.') == std::string::npos)
+      if (!path.contains('.'))
       {
         const std::string prefix = path + ".";
         for (auto it = flow_class_map_.begin(); it != flow_class_map_.end();)
@@ -9440,8 +9441,7 @@ void python_converter::get_var_assign(
     // return type (needs checking against the actual RHS type).
     exprt rhs;
     if (
-      (sid.to_string().find("@F") != std::string::npos &&
-       sid.to_string().find("@C") == std::string::npos) ||
+      (sid.to_string().contains("@F") && !sid.to_string().contains("@C")) ||
       module_scope_rhs_needs_type_probe(ast_node))
     {
       is_right = true;
@@ -10375,7 +10375,7 @@ void python_converter::get_compound_assign(
   {
     static const std::set<std::string> tagged_ops = {"Add", "Sub", "Div"};
     std::string op_type = ast_node["op"]["_type"].get<std::string>();
-    if (is_tagged && !tagged_ops.count(op_type))
+    if (is_tagged && !tagged_ops.contains(op_type))
       throw std::runtime_error(
         "operator '" + op_type +
         "' on a dynamically-typed variable is not yet supported");
@@ -10511,7 +10511,7 @@ static bool contains_scope_or_declaration(const nlohmann::json &node)
     "Lambda",
     "Global",
     "Nonlocal"};
-  return (node.is_object() && kinds.count(node.value("_type", "")) != 0) ||
+  return (node.is_object() && kinds.contains(node.value("_type", ""))) ||
          std::any_of(node.begin(), node.end(), [](const auto &child) {
            return child.is_structured() && contains_scope_or_declaration(child);
          });
@@ -10748,7 +10748,7 @@ bool python_converter::contains_nested_scope_named_expr(
 {
   static const std::set<std::string> scopes = {
     "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"};
-  if (node.is_object() && scopes.count(node.value("_type", "")))
+  if (node.is_object() && scopes.contains(node.value("_type", "")))
     return contains_named_expr(node);
   if (node.is_object() || node.is_array())
     for (const auto &child : node)
@@ -12008,11 +12008,11 @@ bool python_converter::is_copied_numpy_view_local(const std::string &name) const
     root_name_from_numpy_view_copy_expr(decl["value"]);
   const std::string root_id =
     root_name.empty() ? std::string() : resolve_name_symbol_id(root_name);
-  if (!root_id.empty() && numpy_pointer_view_info_.count(root_id) != 0)
+  if (!root_id.empty() && numpy_pointer_view_info_.contains(root_id))
     return false;
   const bool root_is_tracked_numpy =
-    !root_id.empty() && (numpy_array_symbols_.count(root_id) != 0 ||
-                         numpy_view_copy_sources_.count(root_id) != 0);
+    !root_id.empty() && (numpy_array_symbols_.contains(root_id) ||
+                         numpy_view_copy_sources_.contains(root_id));
   return root_is_tracked_numpy || is_numpy_module_param(root_name);
 }
 

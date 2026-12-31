@@ -178,9 +178,7 @@ bool goto_atomicity_checkt::should_instrument_guard(const expr2tc &guard) const
   // Skip guards whose first operand references a pthread symbol.
   if (is_symbol2t(first_op))
   {
-    if (
-      id2string(to_symbol2t(first_op).thename).find("pthread") !=
-      std::string::npos)
+    if (id2string(to_symbol2t(first_op).thename).contains("pthread"))
       return false;
   }
 
@@ -211,8 +209,7 @@ void goto_atomicity_checkt::instrument_assign(
   // Skip compiler-generated temporaries.
   if (
     is_symbol2t(assign.target) &&
-    id2string(to_symbol2t(assign.target).thename).find("tmp$") !=
-      std::string::npos)
+    id2string(to_symbol2t(assign.target).thename).contains("tmp$"))
     return;
 
   unsigned lhs_globals = count_globals(assign.target);

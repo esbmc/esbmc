@@ -364,7 +364,7 @@ bool opens_binding_scope(const std::string &kind)
     "SetComp",
     "DictComp",
     "GeneratorExp"};
-  return kinds.count(kind) != 0;
+  return kinds.contains(kind);
 }
 
 // Argument `index` of every call to `name` under `node`; with `chained`, of
@@ -488,7 +488,7 @@ bool bound_opaquely(const nlohmann::json &node, const std::string &name)
   if (!node.is_object())
     return false;
 
-  if (opaque_kinds.count(node.value("_type", "")) && stores_name(node, name))
+  if (opaque_kinds.contains(node.value("_type", "")) && stores_name(node, name))
     return true;
 
   for (const auto &child : node.items())
@@ -669,7 +669,7 @@ const nlohmann::json *enclosing_scope(
     const std::string kind = node.value("_type", "");
     if (kind == "Lambda" && same_position(node, lambda))
       return root;
-    if (scope_kinds.count(kind))
+    if (scope_kinds.contains(kind))
       root = &node;
   }
   for (const auto &child : node)

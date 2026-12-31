@@ -115,7 +115,7 @@ bool is_supported_thread_call(const std::string &name)
   // The operational model ignores thread, barrier, condition variable and
   // rwlock attributes, and a mutex's sharing and priority, so these calls only
   // set or read the caller's attribute object.
-  return supported.count(name) != 0 || name.starts_with("pthread_attr_") ||
+  return supported.contains(name) || name.starts_with("pthread_attr_") ||
          name.starts_with("pthread_barrierattr_") ||
          name.starts_with("pthread_condattr_") ||
          name.starts_with("pthread_rwlockattr_");
@@ -179,7 +179,7 @@ bool is_unsupported_call(const std::string &name)
     "__ESBMC_switch_from_monitor",
     "__ESBMC_register_monitor",
     "__ESBMC_kill_monitor"};
-  return scheduler_intrinsics.count(name) != 0;
+  return scheduler_intrinsics.contains(name);
 }
 
 /// The operational model's thread counters, which symex renames sequentially
@@ -192,7 +192,7 @@ std::string scheduler_state_name(const symbol2t &sym)
     "__ESBMC_blocked_threads_count"};
   const std::string name = sym.thename.as_string();
   const std::string bare = name.starts_with("c:@") ? name.substr(3) : name;
-  return counters.count(bare) != 0 ? bare : "";
+  return counters.contains(bare) ? bare : "";
 }
 
 bool is_null(const expr2tc &e)
@@ -417,8 +417,8 @@ private:
       // shared with, so the address it holds is shared too. So is one stored
       // through a pointer, which may point into a shared global.
       if (
-        (is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
-                               shared.count(to_symbol2t(root).thename))) ||
+        (is_symbol2t(root) && (carriers.contains(to_symbol2t(root).thename) ||
+                               shared.contains(to_symbol2t(root).thename))) ||
         (is_dereference2t(root) && is_pointer_type(target->type)))
         reach(assign.source);
       return;
@@ -437,7 +437,7 @@ private:
       return;
     const auto &params = to_code_type(callee->second.type).argument_names;
     for (size_t i = 0; i < params.size() && i < call.operands.size(); i++)
-      if (carriers.count(params[i]))
+      if (carriers.contains(params[i]))
         reach(call.operands[i]);
   }
 };
@@ -530,7 +530,9 @@ private:
       // symex_input stores through symex_assign, which records them.
       static const std::set<std::string> input_calls{
         "scanf", "sscanf", "fscanf"};
-      if (is_shared_address(arg) && !has_body(call) && !input_calls.count(name))
+      if (
+        is_shared_address(arg) && !has_body(call) &&
+        !input_calls.contains(name))
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;
@@ -604,7 +606,7 @@ private:
     // The model's key count, and the lock field its mutex destroy check
     // reads, are renamed in symex's thread order, so a thread that symex runs
     // first would not see another thread's change.
-    if (!in_main && main_only.count(name))
+    if (!in_main && main_only.contains(name))
       return reject("a call to " + name + " outside main");
     // Symex ends a thread at pthread_exit, or at a cancellation, without the
     // model's destructor run.
@@ -680,7 +682,7 @@ private:
     if (is_address_of2t(arg))
     {
       const expr2tc obj = whole_object(to_address_of2t(arg).ptr_obj);
-      if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
+      if (is_symbol2t(obj) && shared_locals.contains(to_symbol2t(obj).thename))
         return true;
       // A part of a pointer's target: symex checks the targets at the spawn.
       return is_dereference2t(obj) || is_shared_address(arg);
@@ -821,17 +823,16 @@ bool is_mutex_type(const type2tc &t)
   const std::string name = is_struct_type(t) || is_union_type(t)
                              ? struct_union_name(t).as_string()
                              : "";
-  return name.find("pthread_mutex_t") != std::string::npos ||
-         name.find("pthread_spinlock_t") != std::string::npos ||
-         name.find("pthread_rwlock_t") != std::string::npos;
+  return name.contains("pthread_mutex_t") ||
+         name.contains("pthread_spinlock_t") ||
+         name.contains("pthread_rwlock_t");
 }
 
 /// glibc's pthread_cond_t is a union, the operational model's a struct.
 static bool is_cond_type(const type2tc &t)
 {
   return (is_struct_type(t) || is_union_type(t)) &&
-         struct_union_name(t).as_string().find("pthread_cond_t") !=
-           std::string::npos;
+         struct_union_name(t).as_string().contains("pthread_cond_t");
 }
 
 static bool is_lock_type(const type2tc &t)
@@ -857,8 +858,7 @@ bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
   {
     const std::string name = struct_union_name(t).as_string();
     const std::vector<type2tc> members = struct_union_members(t);
-    return (name.find("pthread_") == std::string::npos ||
-            name.find("pthread_barrier_t") != std::string::npos) &&
+    return (!name.contains("pthread_") || name.contains("pthread_barrier_t")) &&
            std::all_of(
              members.begin(),
              members.end(),
@@ -996,9 +996,7 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
   // argc' is never written after the entry point and sizes argv's type, so a
   // fresh name per read would give argv' one type, and one object, per read
   // (#11409).
-  if (
-    id.find("__ESBMC") != std::string::npos ||
-    id.find("pthread_lib") != std::string::npos || id == "argc'")
+  if (id.contains("__ESBMC") || id.contains("pthread_lib") || id == "argc'")
     return false;
   // argc' and envp_size' are never assigned; argv' and envp' are excluded by
   // type and unreachable from other threads under the scope check (#11409).
@@ -1024,7 +1022,7 @@ bool is_partial_order_user_function(
   const goto_functiont &fn)
 {
   return fn.body_available && !fn.body.hide &&
-         name.as_string().find("__ESBMC") == std::string::npos &&
+         !name.as_string().contains("__ESBMC") &&
          !fn.body.instructions.empty() &&
          !file_operations::is_bundled_source(
            fn.body.instructions.front().location.get_file().as_string());

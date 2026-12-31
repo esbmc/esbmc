@@ -204,14 +204,14 @@ bool python_math::is_math_dispatch_target(
   const auto &math_wrapper_names =
     math_guard_utils::math_wrapper_function_names();
   if (caller != "math")
-    return math_wrapper_names.count(func_name) != 0;
+    return math_wrapper_names.contains(func_name);
 
-  if (math_module_names.count(func_name) != 0)
+  if (math_module_names.contains(func_name))
   {
     return true;
   }
 
-  return math_wrapper_names.count(func_name) != 0;
+  return math_wrapper_names.contains(func_name);
 }
 
 bool python_math::is_math_dispatch_target_cached(

@@ -100,7 +100,7 @@ boost::program_options::basic_parsed_options<char> parse_toml_file(
       {
       case toml::node_type::string:
       {
-        if (bool_flag_options.count(key_name))
+        if (bool_flag_options.contains(key_name))
         {
           log_error(
             "config: key '{}' is a boolean flag but got string value \"{}\""
@@ -128,7 +128,7 @@ boost::program_options::basic_parsed_options<char> parse_toml_file(
       }
       case toml::node_type::boolean:
       {
-        if (!bool_flag_options.count(key_name))
+        if (!bool_flag_options.contains(key_name))
         {
           log_error(
             "config: key '{}' expects a value (e.g. {} = \"...\") but got"

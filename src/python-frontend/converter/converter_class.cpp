@@ -198,9 +198,7 @@ bool python_converter::is_instance_attribute(
 {
   // Check regular per-symbol lookup
   auto it = instance_attr_map.find(symbol_id);
-  if (
-    it != instance_attr_map.end() &&
-    it->second.find(attr_name) != it->second.end())
+  if (it != instance_attr_map.end() && it->second.contains(attr_name))
     return true;
 
   // For 'self' parameters, check normalized key for cross-method access
@@ -209,7 +207,7 @@ bool python_converter::is_instance_attribute(
     std::string normalized_key = create_normalized_self_key(class_tag);
     auto self_it = instance_attr_map.find(normalized_key);
     if (self_it != instance_attr_map.end())
-      return self_it->second.find(attr_name) != self_it->second.end();
+      return self_it->second.contains(attr_name);
   }
 
   return false;
@@ -356,7 +354,7 @@ void python_converter::reject_maybe_unset_instance_attr(
   auto certain = certain_instance_attrs_.find(symbol.id.as_string());
   if (
     certain != certain_instance_attrs_.end() &&
-    certain->second.count(attr_name))
+    certain->second.contains(attr_name))
     return;
 
   const std::string class_name = extract_class_name_from_tag(obj_type_name);
@@ -445,7 +443,7 @@ static bool has_plain_attributes(const nlohmann::json &class_node)
   {
     if (stmt.value("_type", "") != "FunctionDef")
       continue;
-    if (hooks.count(stmt["name"].get<std::string>()))
+    if (hooks.contains(stmt["name"].get<std::string>()))
       return false;
     const auto &params = stmt["args"]["args"];
     if (
@@ -526,17 +524,17 @@ static bool may_set_attr(
   static const std::set<std::string> reflective_attrs = {
     "__dict__", "__class__", "__setattr__"};
   if (node.is_object() && node.value("_type", "") == "Name")
-    return reflective_names.count(node.value("id", "")) > 0;
+    return reflective_names.contains(node.value("id", ""));
   if (node.is_object() && node.value("_type", "") == "Attribute")
   {
     const std::string name = node.value("attr", "");
-    if (reflective_attrs.count(name))
+    if (reflective_attrs.contains(name))
       return true;
     const nlohmann::json &object = node["value"];
     if (
       name == attr && !is_load(node) &&
       (object.value("_type", "") != "Name" ||
-       risky.count(object["id"].get<std::string>())))
+       risky.contains(object["id"].get<std::string>())))
       return true;
   }
   for (const auto &child : node)
@@ -899,7 +897,7 @@ typet python_converter::infer_attr_type_from_usage(
   std::unordered_map<std::string, std::string> var_to_class;
   std::unordered_set<std::string> conflicted_vars;
   auto record_var = [&](const std::string &name, const std::string &cls) {
-    if (conflicted_vars.count(name))
+    if (conflicted_vars.contains(name))
       return;
     auto it = var_to_class.find(name);
     if (it == var_to_class.end())
@@ -1344,7 +1342,7 @@ struct attribute_writest
   {
     if (n.is_object())
     {
-      in_copy |= copies.count(&n) != 0;
+      in_copy |= copies.contains(&n);
       if (in_copy && is_self_store(n, attr_name))
         return;
       visit(n, attr_name);
@@ -1432,7 +1430,8 @@ void python_converter::add_none_flag_component(
   const std::string &attr_name) const
 {
   const std::string flag = attr_name + "$none";
-  if (none_flagged_attributes_.count(attr_name) && !clazz.has_component(flag))
+  if (
+    none_flagged_attributes_.contains(attr_name) && !clazz.has_component(flag))
     clazz.components().push_back(
       python_frontend::build_component(current_class_name_, flag, bool_type()));
 }
@@ -1555,7 +1554,7 @@ void python_converter::tag_none_flagged_attributes(
   {
     const std::string attr = component.get_name().as_string();
     if (
-      !none_flagged_attributes_.count(attr) ||
+      !none_flagged_attributes_.contains(attr) ||
       !python_expr::is_void_pointer(component.type()))
       continue;
     attribute_writest all;
@@ -1674,7 +1673,7 @@ void python_converter::get_attributes_from_self(
   auto push_attr_component = [&](const std::string &attr_name, typet type) {
     if (clazz.has_component(attr_name))
       return;
-    if (dynamic_type_attrs.count(attr_name))
+    if (dynamic_type_attrs.contains(attr_name))
       type = type_handler_.get_tagged_object_type();
     struct_typet::componentt comp =
       python_frontend::build_component(current_class_name_, attr_name, type);

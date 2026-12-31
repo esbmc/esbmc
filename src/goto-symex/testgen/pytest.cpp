@@ -869,7 +869,7 @@ static bool is_generic_input_name(const std::string &name)
     "nondet_int",
     "nondet_float",
     "nondet_bool"};
-  return generic.count(name) != 0;
+  return generic.contains(name);
 }
 
 /// The name of the first variable or parameter each nondet symbol is copied
@@ -1029,10 +1029,10 @@ void pytest_generator::collect(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
       {
         seen_nondets.insert(sym.thename.as_string());
         found_nondets++;
@@ -1427,10 +1427,10 @@ void pytest_generator::generate_single(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
         seen_nondets.insert(sym.thename.as_string());
 
       // Get the concrete value from the solver

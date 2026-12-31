@@ -490,7 +490,7 @@ bool solidity_convertert::construct_tuple_assigments(
   for (size_t i = 0; i < lhs.operands().size(); i++)
   {
     exprt lop = lhs.operands().at(i);
-    if (lop.is_nil() || assigned_symbol.count(lop))
+    if (lop.is_nil() || assigned_symbol.contains(lop))
       continue;
 
     // Try positional name "mem{i}" first (generated tuple structs),

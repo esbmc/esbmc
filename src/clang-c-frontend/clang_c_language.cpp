@@ -579,7 +579,7 @@ private:
     {
       const size_t line = source_manager.getSpellingLineNumber(begin);
       if (
-        pending.count(line) &&
+        pending.contains(line) &&
         !llvm::isa<clang::LabelStmt, clang::SwitchCase, clang::AttributedStmt>(
           statement))
         record_site(statement, parent, line);

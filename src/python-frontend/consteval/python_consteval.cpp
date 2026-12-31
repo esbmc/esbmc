@@ -584,7 +584,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
 
       if (
         t == "Attribute" && node.contains("value") &&
-        !pure_methods.count(node.value("attr", "")))
+        !pure_methods.contains(node.value("attr", "")))
         poison(node["value"]);
       else if (
         t == "Subscript" && node.contains("value") && node.contains("ctx") &&
@@ -596,7 +596,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
         const bool pure_callee =
           node.contains("func") && node["func"].is_object() &&
           node["func"].value("_type", "") == "Name" &&
-          pure_builtins.count(node["func"].value("id", ""));
+          pure_builtins.contains(node["func"].value("id", ""));
         // A pure builtin neither mutates nor returns an alias of a bare Name
         // argument (min(l) yields an element, unaliasable by the immutable-
         // element seed gate), so those are exempt. A container-literal
@@ -732,7 +732,7 @@ void python_consteval::seed_globals(Env &env)
       if (!target.contains("_type") || target["_type"] != "Name")
         return;
       const std::string name = target["id"].get<std::string>();
-      if (write_count[name] != 1 || global_rebound.count(name))
+      if (write_count[name] != 1 || global_rebound.contains(name))
         return;
       auto val = eval_expr(value, env);
       if (!val)
@@ -744,7 +744,7 @@ void python_consteval::seed_globals(Env &env)
       // above are sufficient.
       if (val->kind == PyConstValue::LIST || val->kind == PyConstValue::TUPLE)
       {
-        if (container_unsafe.count(name))
+        if (container_unsafe.contains(name))
           return;
         for (const auto &e : val->tuple_val)
           if (!is_recursively_immutable(e))
@@ -1938,7 +1938,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     const std::string &func_name = node["func"]["id"].get<std::string>();
 
     // A name bound to a value is not the builtin or the function of that name.
-    if (env.count(func_name))
+    if (env.contains(func_name))
       return std::nullopt;
 
     // Built-in: len()

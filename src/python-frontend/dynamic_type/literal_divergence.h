@@ -176,7 +176,8 @@ inline std::string binop_kind(
     "Add", "Sub", "Mult", "Mod", "FloorDiv"};
   if (left == "str" && right == "str" && op == "Add")
     return "str";
-  return left == "num" && right == "num" && integer_ops.count(op) ? "num" : "";
+  return left == "num" && right == "num" && integer_ops.contains(op) ? "num"
+                                                                     : "";
 }
 
 // The kind of `op operand`: `not` gives a bool, `-`, `+` and `~` keep a
@@ -390,7 +391,7 @@ inline nlohmann::json substitute_arguments(
   std::function<void(nlohmann::json &)> substitute = [&](nlohmann::json &node) {
     if (node.is_object())
     {
-      opens_scope |= scopes.count(node.value("_type", "")) > 0;
+      opens_scope |= scopes.contains(node.value("_type", ""));
       const auto it = node.value("_type", "") == "Name"
                         ? argument.find(node.value("id", ""))
                         : argument.end();
@@ -683,9 +684,9 @@ inline bool &float_tags_possible()
 inline bool kinds_diverge(const std::unordered_set<std::string> &kinds)
 {
   const bool int_float_only =
-    kinds.size() == 2 && kinds.count("num") && kinds.count("float");
+    kinds.size() == 2 && kinds.contains("num") && kinds.contains("float");
   const bool diverge = kinds.size() >= 2 && !int_float_only;
-  if (diverge && kinds.count("float"))
+  if (diverge && kinds.contains("float"))
     float_tags_possible() = true;
   return diverge;
 }
@@ -948,7 +949,7 @@ inline bool name_reads_divergent_literal(
   std::unordered_set<std::string> kinds;
   for (const auto &elt : (*list)["elts"])
     kinds.insert(classify_literal_value_kind(elt, scope_body));
-  return !kinds.count("") && kinds_diverge(kinds);
+  return !kinds.contains("") && kinds_diverge(kinds);
 }
 
 // True if some top-level `If` in `scope_body`, a conditional expression bound

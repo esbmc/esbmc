@@ -51,8 +51,8 @@ bool python_converter::skips_unreachable_model_function(
     compute_reachable_model_functions();
   const std::string name = function_node.value("name", "");
   if (
-    reachable_model_functions_->count(name) ||
-    !model_function_names_.count(name))
+    reachable_model_functions_->contains(name) ||
+    !model_function_names_.contains(name))
     return false;
   skipped_model_functions_.insert(
     symbol_id(current_python_file, "", name).to_string());
@@ -62,7 +62,7 @@ bool python_converter::skips_unreachable_model_function(
 void python_converter::refuse_unconverted_model_function(
   const std::string &id) const
 {
-  if (skipped_model_functions_.count(id))
+  if (skipped_model_functions_.contains(id))
     throw std::runtime_error(
       "internal error: the model function " + id +
       " was left unconverted as unreachable, yet the program calls it; "

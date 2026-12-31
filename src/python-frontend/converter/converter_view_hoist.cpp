@@ -27,7 +27,7 @@ std::string statement_expression_key(const nlohmann::json &statement)
   const std::string kind = statement.value("_type", "");
   // An `if` test runs once, before either branch.
   const std::string key = kind == "Assert" || kind == "If" ? "test"
-                          : with_value.count(kind) != 0    ? "value"
+                          : with_value.contains(kind)      ? "value"
                                                            : "";
   return !key.empty() && statement.contains(key) && statement[key].is_object()
            ? key
@@ -39,7 +39,7 @@ bool is_deferred_scope(const std::string &type)
 {
   static const std::set<std::string> types = {
     "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"};
-  return types.count(type) != 0;
+  return types.contains(type);
 }
 
 // Whether `key` of a node of `type` holds operands that may not be evaluated.
@@ -156,7 +156,7 @@ std::string first_evaluated_child(
   const nlohmann::json &func = node["func"];
   const bool module_function =
     func.value("_type", "") == "Attribute" && is_name(func["value"]) &&
-    modules.count(func["value"]["id"].get<std::string>()) != 0;
+    modules.contains(func["value"]["id"].get<std::string>());
   if (is_name(func) || module_function)
     return node["args"].empty() ? "" : "/args/0";
   return "/func";
@@ -245,7 +245,7 @@ bool python_converter::takes_numpy_view_argument(
     return false;
   const std::string func = call["func"]["id"].get<std::string>();
   return is_bound_numpy_view_param(func, index) ||
-         numpy_inlined_lambdas_.count(func) != 0 ||
+         numpy_inlined_lambdas_.contains(func) ||
          (index == 0 && consumes_numpy_view_as_list(call));
 }
 
@@ -430,7 +430,7 @@ const nlohmann::json &python_converter::hoist_unnamed_numpy_view_arguments(
   // or returned where the statement is converted.
   static const std::set<std::string> handles_root = {
     "Assign", "AnnAssign", "Expr", "Return"};
-  const bool skip_root = handles_root.count(statement.value("_type", "")) != 0;
+  const bool skip_root = handles_root.contains(statement.value("_type", ""));
   nlohmann::json work = statement;
   // Each round moves one thing before the statement, which may let the
   // next one follow.

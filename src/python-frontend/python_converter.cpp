@@ -517,7 +517,7 @@ void python_converter::pre_collect_import(
     node.value("module_unmodelled", false))
     return;
   const std::string module_name = import_module_name(node);
-  if (module_ast_pool_.count(module_name))
+  if (module_ast_pool_.contains(module_name))
     return;
   std::ifstream f = locator.open_module_file(module_name);
   if (!f.is_open())
@@ -856,7 +856,7 @@ void python_converter::build_models_block(
     if (pos != std::string::npos)
     {
       std::string filename = file.substr(pos + 1);
-      if (imported_modules.find(filename) != imported_modules.end())
+      if (imported_modules.contains(filename))
       {
         current_python_file = imported_modules[filename];
         imported = true;

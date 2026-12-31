@@ -2463,7 +2463,7 @@ void goto_convert_functionst::wallop_type_impl(
     return;
 
   // Check if we're already processing this type (cycle detection)
-  if (in_progress.find(name) != in_progress.end())
+  if (in_progress.contains(name))
   {
     // We have a cycle - just return without processing to break the cycle
     // Don't clear dependencies as the original type processing will handle that
@@ -2524,7 +2524,7 @@ void goto_convert_functionst::thrash_type_symbols()
 
   typename_mapt typenames;
   context.foreach_operand([this, &names, &typenames](const symbolt &s) {
-    if (names.find(s.id) != names.end())
+    if (names.contains(s.id))
     {
       typename_sett list;
       collect_expr(s.get_value(), list);

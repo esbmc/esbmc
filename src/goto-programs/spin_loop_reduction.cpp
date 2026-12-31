@@ -102,7 +102,7 @@ bool record_assignment(
     return false;
   const irep_idt &name = to_symbol2t(lhs).thename;
   const symbolt *symbol = ns.lookup(name);
-  if (!symbol || escaped.count(name))
+  if (!symbol || escaped.contains(name))
     return false;
   if (symbol->static_lifetime)
   {
@@ -110,7 +110,7 @@ bool record_assignment(
       return false;
     loop.shared_writes.push_back(it);
   }
-  else if (!declared.count(name) && assigned.insert(name).second)
+  else if (!declared.contains(name) && assigned.insert(name).second)
     loop.locals.push_back(lhs);
   return true;
 }

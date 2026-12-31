@@ -125,7 +125,7 @@ public:
       "rpartition",   "rsplit",       "rstrip",    "split",     "splitlines",
       "startswith",   "strip",        "swapcase",  "title",     "translate",
       "upper",        "zfill"};
-    return str_only_methods.count(name) > 0;
+    return str_only_methods.contains(name);
   }
 
   static bool is_consensus_type(const std::string &name)
@@ -153,8 +153,7 @@ public:
 
   static bool is_consensus_func(const std::string &name)
   {
-    return consensus_func_to_type().find(name) !=
-           consensus_func_to_type().end();
+    return consensus_func_to_type().contains(name);
   }
 
   static std::string get_type_from_consensus_func(const std::string &name)
@@ -198,7 +197,7 @@ public:
       "EOFError",          "UnboundLocalError",
       "ArithmeticError",   "FloatingPointError",
       "LookupError",       "LinAlgError"};
-    return exceptions.count(name) != 0;
+    return exceptions.contains(name);
   }
 
   static bool is_c_model_func(const std::string &func_name)
@@ -667,7 +666,7 @@ public:
       "complex",
       "frozenset",
       "NoneType"};
-    return type_identifiers.find(name) != type_identifiers.end();
+    return type_identifiers.contains(name);
   }
 
   /// Copies @p s to @p out with PEP 515 underscore separators removed.

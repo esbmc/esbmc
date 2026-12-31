@@ -701,7 +701,7 @@ void memory_model_sct::mutexes()
   for (const auto &[mutex, lock_ids] : locks)
   {
     const std::vector<size_t> &unlock_ids = unlocks[mutex];
-    const bool rwlock = rwlocks.count(mutex) != 0;
+    const bool rwlock = rwlocks.contains(mutex);
     auto is_read = [this](size_t id) {
       return events[id].step->type == symex_targett::RDLOCK;
     };
@@ -807,7 +807,7 @@ void memory_model_sct::data_races()
           !(is_atomic_access(object, events[w].step->original_lhs) &&
             is_atomic_access(object, events[other].step->original_lhs)) &&
           !same_thread(w, other) &&
-          !(in_atomic.count(w) && in_atomic.count(other)) &&
+          !(in_atomic.contains(w) && in_atomic.contains(other)) &&
           (w < other ||
            events[other].step->type != symex_targett::SHARED_WRITE))
           claim_no_race(w, other);
@@ -939,7 +939,7 @@ expr2tc memory_model_sct::waits(size_t id) const
   }
   if (
     (step.type != symex_targett::LOCK && step.type != symex_targett::RDLOCK) ||
-    trylocks.count(id))
+    trylocks.contains(id))
     return gen_false_expr();
   return held(
     object_of(step),
@@ -960,7 +960,7 @@ expr2tc memory_model_sct::held(
   if (lock_it == locks.end())
     return gen_false_expr();
   auto unlock_it = unlocks.find(mutex);
-  const bool rwlock = rwlocks.count(mutex) != 0;
+  const bool rwlock = rwlocks.contains(mutex);
   // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
   for (size_t taken : lock_it->second)
@@ -1080,8 +1080,8 @@ bool memory_model_sct::is_barrier_object(const irep_idt &object) const
   if (!symbol)
     return false;
   const type2tc t = ns->follow(migrate_symbol_type(*symbol));
-  return is_structure_type(t) && struct_union_name(t).as_string().find(
-                                   "pthread_barrier_t") != std::string::npos;
+  return is_structure_type(t) &&
+         struct_union_name(t).as_string().contains("pthread_barrier_t");
 }
 
 /// Whether \p footprint names an _Atomic field or element of \p object.

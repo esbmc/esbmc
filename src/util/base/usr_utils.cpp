@@ -10,8 +10,7 @@ namespace
 bool is_usr_format(std::string_view str)
 {
   // All USRs start with "c:" and contain "@F@" (function marker)
-  return str.length() >= 3 && str.starts_with("c:") &&
-         str.find("@F@") != std::string_view::npos;
+  return str.length() >= 3 && str.starts_with("c:") && str.contains("@F@");
 }
 
 /**
@@ -56,9 +55,7 @@ std::string user_name_to_usr(std::string_view user_name)
   size_t i = 0;
 
   // Check if first part is a file (contains . or /)
-  if (
-    parts[0].find('.') != std::string::npos ||
-    parts[0].find('/') != std::string::npos)
+  if (parts[0].contains('.') || parts[0].contains('/'))
   {
     usr += parts[0];
     i = 1;

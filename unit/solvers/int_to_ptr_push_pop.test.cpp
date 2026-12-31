@@ -66,9 +66,9 @@ SCENARIO(
     address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "g"));
   const expr2tc p = symbol2tc(int_ptr, "p");
   const auto ties = [&](const std::string &obj) {
-    return solver->dump_smt().find(
-             "(select __ESBMC_addrspace_start_1 #b" + std::string(62, '0') +
-             obj + ")") != std::string::npos;
+    return solver->dump_smt().contains(
+      "(select __ESBMC_addrspace_start_1 #b" + std::string(62, '0') + obj +
+      ")");
   };
   // g is object 2, after NULL and INVALID.
   const auto ties_g = [&] { return ties("10"); };

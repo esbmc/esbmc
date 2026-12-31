@@ -917,7 +917,7 @@ std::optional<exprt> dispatch_split_method(
       if (
         string_handler::extract_constant_string(
           binop["left"], converter, left_const))
-        safe_boundary = left_const.find(parsed.separator) == std::string::npos;
+        safe_boundary = !left_const.contains(parsed.separator);
 
       if (safe_boundary)
       {
@@ -3527,7 +3527,7 @@ unknown_format_code(const nlohmann::json &value, const std::string &spec)
     codes = "s";
   }
   const std::string code = match[3];
-  if (kind.empty() || codes.find(code) != std::string::npos)
+  if (kind.empty() || codes.contains(code))
     return "";
   return "Unknown format code '" + code + "' for object of type '" + kind + "'";
 }

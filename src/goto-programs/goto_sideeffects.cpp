@@ -591,7 +591,7 @@ bool summary_mux_pushable(const irep_idt &id)
     "bitand",
     "bitor",
     "bitxor"};
-  return ids.count(id) != 0;
+  return ids.contains(id);
 }
 
 /// Identity element of @p id over integer bitvector type @p t, or nil.
@@ -750,7 +750,7 @@ static bool summary_apply_effect(const exprt &e, summary_statet &st)
   if (e.id() != "sideeffect" || e.operands().empty() || !e.op0().is_symbol())
     return false;
   const irep_idt &id = e.op0().identifier();
-  if (!st.locals.count(id))
+  if (!st.locals.contains(id))
     return false;
   const typet &t = e.op0().type();
   const irep_idt &s = e.statement();
@@ -888,10 +888,10 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
     // declared inside a branch drop out of scope with the restore above.
     std::set<irep_idt> keys;
     for (const auto &kv : then_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const auto &kv : else_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const irep_idt &k : keys)
     {

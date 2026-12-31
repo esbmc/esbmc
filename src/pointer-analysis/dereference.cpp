@@ -205,7 +205,7 @@ bool dereferencet::mentions_bound_var(const expr2tc &expr) const
   if (quantifier_bound_vars.empty() || is_nil_expr(expr))
     return false;
   if (is_symbol2t(expr))
-    return quantifier_bound_vars.count(to_symbol2t(expr).thename) != 0;
+    return quantifier_bound_vars.contains(to_symbol2t(expr).thename);
   bool found = false;
   expr->foreach_operand([this, &found](const expr2tc &e) {
     if (!found)

@@ -184,7 +184,7 @@ smt_astt ir_ieee_convt::neg_zero_sentinel() const
 
 smt_astt ir_ieee_convt::carry_nan_in_value(const expr2tc &expr, smt_astt a)
 {
-  if (!ctx->ir_ieee || !is_floatbv_type(expr->type) || nan_payload.count(a))
+  if (!ctx->ir_ieee || !is_floatbv_type(expr->type) || nan_payload.contains(a))
     return a;
 
   smt_astt nan_p = get_nan_pred(a);

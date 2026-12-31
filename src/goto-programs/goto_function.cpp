@@ -271,7 +271,7 @@ static void collect_taken_functions(
     const expr2tc &obj = to_address_of2t(e).ptr_obj;
     if (
       is_symbol2t(obj) &&
-      goto_functions.function_map.count(to_symbol2t(obj).thename))
+      goto_functions.function_map.contains(to_symbol2t(obj).thename))
       out.push_back(to_symbol2t(obj).thename);
   }
 

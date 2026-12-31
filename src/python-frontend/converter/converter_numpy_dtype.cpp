@@ -48,7 +48,7 @@ python_converter::numpy_array_dtype(const nlohmann::json &base)
   const typet type = ns.follow(array.type());
   const bool is_view =
     type.is_pointer() && array.is_symbol() &&
-    numpy_pointer_view_info_.count(array.identifier().as_string()) != 0;
+    numpy_pointer_view_info_.contains(array.identifier().as_string());
   if (!type.is_array() && !is_view)
     return std::nullopt;
   const typet &storage = is_view ? type.subtype() : type;
@@ -104,7 +104,7 @@ static bool
 names_one_of(const nlohmann::json &node, const std::set<std::string> &names)
 {
   return node.value("_type", "") == "Name" &&
-         names.count(node.value("id", "")) != 0;
+         names.contains(node.value("id", ""));
 }
 
 static bool stores_or_aliases(
@@ -128,7 +128,7 @@ passes_to_callee(const nlohmann::json &call, const std::set<std::string> &names)
   static const std::set<std::string> readers = {
     "len", "list", "tuple", "print"};
   const auto &args = call.value("args", nlohmann::json::array());
-  return readers.count(call["func"].value("id", "")) == 0 &&
+  return !readers.contains(call["func"].value("id", "")) &&
          call["func"].value("attr", "") != "choice" &&
          std::any_of(
            args.begin(), args.end(), [&names](const nlohmann::json &arg) {
@@ -146,7 +146,7 @@ static bool string_slice_may_diverge(
   if (
     ((kind == "Assign" || kind == "AugAssign" || kind == "AnnAssign") &&
      stores_or_aliases(node, names)) ||
-    (kind == "arg" && names.count(node.value("arg", "")) != 0) ||
+    (kind == "arg" && names.contains(node.value("arg", ""))) ||
     (kind == "Call" && passes_to_callee(node, names)))
     return true;
   return std::any_of(
@@ -206,7 +206,7 @@ passes_string_slice_to_callee(const nlohmann::json &node, const std::string &id)
     static const std::set<std::string> readers = {
       "len", "list", "tuple", "print"};
     if (
-      readers.count(node["func"].value("id", "")) == 0 &&
+      !readers.contains(node["func"].value("id", "")) &&
       node["func"].value("attr", "") != "choice")
       for (const auto &arg : node.value("args", nlohmann::json::array()))
         if (
@@ -920,7 +920,8 @@ void python_converter::reject_unmodelled_array_method(
   if (
     root.value("_type", "") != "Name" ||
     json_utils::ast_contains_call(func["value"]) ||
-    !numpy_array_symbols_.count(resolve_name_symbol_id(root.value("id", ""))))
+    !numpy_array_symbols_.contains(
+      resolve_name_symbol_id(root.value("id", ""))))
     return;
   const std::string method = func.value("attr", "");
   if (func["value"].value("_type", "") == "Subscript")
@@ -1267,8 +1268,8 @@ python_converter::try_numpy_string_membership(const nlohmann::json &element)
                            ? resolve_name_symbol_id(root.value("id", ""))
                            : std::string();
   if (
-    numpy_array_symbols_.count(id) == 0 &&
-    numpy_param_array_types_.count(id) == 0)
+    !numpy_array_symbols_.contains(id) &&
+    !numpy_param_array_types_.contains(id))
     return std::nullopt;
   const auto dtype = numpy_array_dtype(array);
   if (!dtype || dtype->kind != numpy_dtypet::kindt::string)

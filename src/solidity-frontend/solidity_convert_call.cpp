@@ -395,7 +395,7 @@ bool solidity_convertert::assign_nondet_contract_name(
       if (non_cname == _cname)
         // we don't remove itself
         continue;
-      if (cname_set.count(non_cname) != 0)
+      if (cname_set.contains(non_cname))
         cname_set.erase(non_cname);
     }
     // update length
@@ -695,7 +695,7 @@ bool solidity_convertert::get_high_level_member_access(
       if (non_cname == _cname)
         // we don't remove itself
         continue;
-      if (cname_set.count(non_cname) != 0)
+      if (cname_set.contains(non_cname))
         cname_set.erase(non_cname);
     }
   }
@@ -918,7 +918,7 @@ bool solidity_convertert::get_high_level_member_access(
     {
       assert(!member.name().empty());
 
-      if (inheritanceMap[_cname].count(str))
+      if (inheritanceMap[_cname].contains(str))
         memcall = member_exprt(_base, member.name(), member.type());
       else
       {
@@ -1646,7 +1646,7 @@ bool solidity_convertert::get_typed_call_definition(
   // signature, emit a dispatch arm.
   for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != caller_cname)
+    if (nonContractNamesList.contains(str) && str != caller_cname)
       continue;
     const nlohmann::json &decl_ref =
       find_function_by_signature(str, target_sig);
@@ -2057,7 +2057,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
   for (const auto &str : contractNamesList)
   {
     // Skip interface/abstract unless it's the caller itself.
-    if (nonContractNamesList.count(str) != 0 && str != caller_cname)
+    if (nonContractNamesList.contains(str) && str != caller_cname)
       continue;
     const nlohmann::json &decl_ref =
       find_function_by_signature(str, target_sig);
@@ -2457,7 +2457,7 @@ bool solidity_convertert::get_call_definition(
   for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))
@@ -2782,7 +2782,7 @@ bool solidity_convertert::get_call_value_definition(
   for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Here, we only consider if there is receive and fallback function
     // as the call with signature should be directly modelled.
@@ -3007,7 +3007,7 @@ bool solidity_convertert::get_transfer_definition(
   for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Check if this contract has a payable receive or fallback function.
     // Balance updates always happen; the receive/fallback call is optional.
@@ -3249,7 +3249,7 @@ bool solidity_convertert::get_send_definition(
   for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Check if this contract has a payable receive or fallback function.
     // Balance updates always happen; the receive/fallback call is optional.
@@ -3446,7 +3446,7 @@ bool solidity_convertert::get_staticcall_definition(
 
   for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))
@@ -3588,7 +3588,7 @@ bool solidity_convertert::get_delegatecall_definition(
 
   for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))

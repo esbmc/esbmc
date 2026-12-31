@@ -91,7 +91,7 @@ bool is_reserved(const std::string &name)
 std::string escape(const std::string &name)
 {
   static const std::regex plain("[A-Za-z_][A-Za-z0-9_']*");
-  return std::regex_match(name, plain) && !lean_keywords.count(name)
+  return std::regex_match(name, plain) && !lean_keywords.contains(name)
            ? name
            : "«" + name + "»";
 }
@@ -104,7 +104,7 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
   for (unsigned n = 1;; ++n)
   {
     std::string candidate = escape(name);
-    if (!is_reserved(name) && !pool.count(candidate))
+    if (!is_reserved(name) && !pool.contains(candidate))
     {
       pool.insert(candidate);
       return candidate;
@@ -749,7 +749,7 @@ std::string goto2leant::trans(
     return p + on_end;
   }
   assert(pc < end);
-  if (!(loop && loop->head == pc) && cur->loop_last.count(pc))
+  if (!(loop && loop->head == pc) && cur->loop_last.contains(pc))
     return trans_loop(pc, end, scope, loop, on_end, ind);
 
   const instructiont &I = *cur->insts[pc];
@@ -1028,7 +1028,7 @@ bool goto2leant::assigned_before_use(
 
 void goto2leant::collect(const std::string &id, std::set<std::string> &on_stack)
 {
-  if (fn_names.count(id))
+  if (fn_names.contains(id))
     return;
   auto it = goto_functions.function_map.find(id);
   if (it == goto_functions.function_map.end() || !it->second.body_available)

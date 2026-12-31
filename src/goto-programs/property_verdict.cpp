@@ -141,7 +141,7 @@ void property_verdict_tablet::promote_unchecked_to_passed(bool whole_run)
   for (auto &[property, result] : results)
     if (
       result.verdict == property_verdictt::NotChecked &&
-      (whole_run || recorded_this_round.count(property)))
+      (whole_run || recorded_this_round.contains(property)))
       result.verdict = property_verdictt::Passed;
 }
 

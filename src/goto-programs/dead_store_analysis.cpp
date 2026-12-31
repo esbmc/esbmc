@@ -166,7 +166,7 @@ bool goto_check_dead_store::runOnFunction(
 
   std::map<irep_idt, size_t> track; // tracked name -> bit index
   for (const irep_idt &c : candidates)
-    if (!address_taken.count(c))
+    if (!address_taken.contains(c))
       track.emplace(c, track.size());
   const size_t bits = track.size();
   if (bits == 0)

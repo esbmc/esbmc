@@ -1518,7 +1518,7 @@ void solidity_convertert::get_local_var_decl_name(
     //! Assume it is a variable inside struct/error which can be declared
     //! outside the contract
     int scp = ast_node["scope"].get<int>();
-    if (member_entity_scope.count(scp) == 0)
+    if (!member_entity_scope.contains(scp))
     {
       log_error("cannot find struct/error name");
       abort();

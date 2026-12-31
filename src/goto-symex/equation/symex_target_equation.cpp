@@ -1072,7 +1072,7 @@ bool runtime_encoded_equationt::ask_scratch_solver(
   {
     if (!it->is_assignment() || it->ignore)
       continue;
-    if (!needed.count(to_symbol2t(it->lhs).get_symbol_name()))
+    if (!needed.contains(to_symbol2t(it->lhs).get_symbol_name()))
       continue;
     if (needs_memory_model(it->cond, seen))
       return false;

@@ -241,7 +241,7 @@ bool esbmc_parseoptionst::process_function_contracts(
   {
     const auto reached = called_from(goto_functions, entry_sym->id);
     for (const auto &[name, id] : enforce_ids)
-      if (reached && !reached->count(id))
+      if (reached && !reached->contains(id))
         log_warning(
           "--enforce-contract: '{}' is never called from '{}', so its "
           "contract is checked nowhere and this run verifies it vacuously; "

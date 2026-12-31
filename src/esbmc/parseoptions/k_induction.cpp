@@ -1156,7 +1156,7 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
     if (result == P_SATISFIABLE && claim.starts_with(prefix))
       if (
         const std::size_t n = std::stoul(claim.substr(prefix.size()));
-        open.count(n))
+        open.contains(n))
       {
         drop(n);
         continue;

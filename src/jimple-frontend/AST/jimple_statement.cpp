@@ -265,7 +265,7 @@ expr2tc jimple_invoke::to_code2t(
     "java.lang.String",
     "java.lang.AssertionError"};
 
-  if (modelled_elsewhere.count(base_class))
+  if (modelled_elsewhere.contains(base_class))
     return code_skip2tc(get_empty_type(), loc);
 
   const locationt &nil = static_cast<const locationt &>(get_nil_irep());

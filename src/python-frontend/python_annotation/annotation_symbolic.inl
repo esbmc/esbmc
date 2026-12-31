@@ -120,7 +120,7 @@ bool python_annotation<Json>::retype_base_annotated_param(
     annotation.is_object() ? annotation.value("id", std::string()) : "";
   const std::string base = param.value("_annotated_base", declared);
   types.erase("NoneType");
-  if (base.empty() || types.count(""))
+  if (base.empty() || types.contains(""))
     return false;
   for (const std::string &type : types)
   {
@@ -244,7 +244,7 @@ bool python_annotation<Json>::are_scalar_list_types(
   static const std::set<std::string> scalar_lists = {
     "list[int]", "list[float]", "list[str]", "list[bool]"};
   return std::all_of(types.begin(), types.end(), [](const std::string &t) {
-    return scalar_lists.count(t) != 0;
+    return scalar_lists.contains(t);
   });
 }
 
@@ -536,7 +536,7 @@ void python_annotation<Json>::apply_pending_specializations()
     rewrite_specialized_calls(
       func_name, param_index, specialized_names, ast_, caller_scopet());
 
-    if (deferred_none_functions_.count(func_name) != 0)
+    if (deferred_none_functions_.contains(func_name))
       for (Json &node : ast_["body"])
       {
         const std::string name = node.value("name", "");
@@ -611,7 +611,7 @@ python_annotation<Json>::get_class_ancestors(const std::string &class_name)
   while (idx < worklist.size())
   {
     std::string cur = worklist[idx++];
-    if (cur.empty() || cur == "object" || visited.count(cur))
+    if (cur.empty() || cur == "object" || visited.contains(cur))
       continue;
     visited.insert(cur);
     ancestors.push_back(cur);
@@ -636,7 +636,7 @@ std::string python_annotation<Json>::find_common_ancestor(
   for (const auto &anc : get_class_ancestors(type_b))
     ancestors_b_set.insert(anc);
   for (const auto &anc : ancestors_a)
-    if (ancestors_b_set.count(anc))
+    if (ancestors_b_set.contains(anc))
       return anc;
   return "";
 }

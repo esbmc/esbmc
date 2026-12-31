@@ -5,7 +5,7 @@ void jimple_type::from_json(const json &j)
   j.at("identifier").get_to(name);
   j.at("dimensions").get_to(dimensions);
 
-  bt = from_map.count(name) != 0 ? from_map[name] : BASE_TYPES::OTHER;
+  bt = from_map.contains(name) ? from_map[name] : BASE_TYPES::OTHER;
 }
 
 typet jimple_type::get_base_type(const contextt &ctx) const

@@ -2119,7 +2119,7 @@ void value_sett::do_free(const expr2tc &op)
       {
         const expr2tc &instance = to_dynamic_object2t(object).instance;
 
-        if (to_mark.count(instance) == 0)
+        if (!to_mark.contains(instance))
           set(new_object_map, o_it);
         else
         {
@@ -2514,7 +2514,7 @@ void value_sett::carry(
     carry(id, to_array_type(t).subtype, suffix + "[]");
   else if (
     is_bv_type(t) || is_vector_type(t) ||
-    (is_pointer_type(t) && suffix.find("[]") != std::string::npos))
+    (is_pointer_type(t) && suffix.contains("[]")))
     carried.insert(id + suffix);
 }
 

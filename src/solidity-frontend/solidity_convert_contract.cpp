@@ -441,7 +441,7 @@ bool solidity_convertert::is_sol_builin_symbol(
   get_contract_mutex_name(cname, tx_name, tx_id);
   std::set<std::string> list = {
     "$address", "$codehash", "$balance", "$code", tx_name, "_ESBMC_bind_cname"};
-  if (list.count(name) != 0)
+  if (list.contains(name))
     return true;
 
   return false;

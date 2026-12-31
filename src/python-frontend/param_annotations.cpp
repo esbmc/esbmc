@@ -397,7 +397,7 @@ protected:
       json_utils::count_name_bindings(ast, name) != 1)
       return name;
     const std::string def = (*value)["id"];
-    return find_function(ast["body"], def) && !shadowing_names_.count(def) &&
+    return find_function(ast["body"], def) && !shadowing_names_.contains(def) &&
                json_utils::count_name_bindings(ast, def) == 1
              ? def
              : name;
@@ -529,7 +529,7 @@ protected:
   resolve_callee(const nlohmann::json &func, size_t caller) const
   {
     const std::string name = callee_key(func, caller);
-    if (name.empty() || shadowing_names_.count(name))
+    if (name.empty() || shadowing_names_.contains(name))
       return std::nullopt;
 
     // m.f(...): only the named module can define the callee.
@@ -922,7 +922,7 @@ private:
     if (is_node(node, "FunctionDef"))
     {
       const std::string &name = node["name"].get<std::string>();
-      if (live_names_.count(name))
+      if (live_names_.contains(name))
         visit(
           node["body"],
           func.empty() ? name : func + "@F@" + name,
@@ -987,7 +987,7 @@ std::string arithmetic_type(const nlohmann::json &node)
   const auto numeric = [](const std::string &t) {
     return t == "int" || t == "float";
   };
-  if (!arithmetic.count(op) || !numeric(lhs) || !numeric(rhs))
+  if (!arithmetic.contains(op) || !numeric(lhs) || !numeric(rhs))
     return "";
   return op == "Div" || lhs == "float" || rhs == "float" ? "float" : "int";
 }
@@ -1355,7 +1355,8 @@ private:
       is_node(func, "Name") ? import_of(func["id"], caller) : std::nullopt;
     for (size_t i = 0; import && i < modules_.size(); ++i)
       if (modules_[i].name == import->module)
-        return !defines(i, import->name) && !imports_[i].count(import->name) &&
+        return !defines(i, import->name) &&
+               !imports_[i].contains(import->name) &&
                !has_star_import(modules_[i].read->at("body")) &&
                json_utils::count_name_bindings(*modules_[i].read, import->name);
     return false;
@@ -1383,7 +1384,7 @@ private:
     const size_t skipped = target->skipped;
     if (
       !binds_by_position_only(call, *def) ||
-      (target->constructor && base_names_.count(name)))
+      (target->constructor && base_names_.contains(name)))
     {
       poison(name);
       return;
@@ -1552,9 +1553,9 @@ private:
     const std::string &param,
     const std::set<std::string> &kinds)
   {
-    const bool has_float = kinds.count("float") != 0;
+    const bool has_float = kinds.contains("float");
     if (
-      kinds.size() < 2 || (!has_float && !kinds.count("str")) ||
+      kinds.size() < 2 || (!has_float && !kinds.contains("str")) ||
       read_only_opaquely(def["body"], param, !has_float))
       return;
     std::string spelled;
@@ -1713,7 +1714,7 @@ private:
     for (const std::string &kind : entry.kinds)
       names[kind] = name + "__esbmc_poly_" + kind;
     if (
-      !def || names.size() < 2 || poisoned_.count(name) ||
+      !def || names.size() < 2 || poisoned_.contains(name) ||
       entry.sites.size() != calls_.at({module, name}) ||
       reads_name((*def)["body"], name) ||
       std::count_if(bound_.begin(), bound_.end(), disagrees) != 1 ||
@@ -1772,7 +1773,7 @@ private:
         refuse_mixed_kinds(key_name, def, arg["arg"], entry.kinds);
         continue;
       }
-      if (poisoned_.count(key_member(key_name)))
+      if (poisoned_.contains(key_member(key_name)))
         continue;
       annotate(arg, *entry.type);
       annotated = true;

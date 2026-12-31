@@ -264,9 +264,9 @@ std::string boolop_numeric_type(const std::set<std::string> &types)
   static const std::set<std::string> numbers = {"bool", "int"};
   const bool all_numbers =
     std::all_of(types.begin(), types.end(), [](const std::string &t) {
-      return numbers.count(t) != 0;
+      return numbers.contains(t);
     });
-  return all_numbers && types.count("int") ? "int" : "bool";
+  return all_numbers && types.contains("int") ? "int" : "bool";
 }
 
 } // namespace python_annotation_utils

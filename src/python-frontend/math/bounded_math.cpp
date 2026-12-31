@@ -71,7 +71,7 @@ exprt at_zero(const std::string &function, const exprt &x)
 {
   static const std::set<std::string> one = {
     "exp", "exp2", "cos", "cosh", "erfc"};
-  if (one.count(function) != 0)
+  if (one.contains(function))
     return from_double(1.0, double_type());
   if (transcendental::keeps_signed_zero(function))
     return x;

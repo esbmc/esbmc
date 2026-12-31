@@ -355,7 +355,7 @@ static exprt cbmc_static_init_value(const symbolt &sym, const namespacet &ns)
   if (
     !sym.static_lifetime || sym.is_type || sym.is_macro ||
     sym.get_type().is_code() || sym.get_type().is_empty() ||
-    special.count(id) || has_prefix(id, "__CPROVER_architecture_"))
+    special.contains(id) || has_prefix(id, "__CPROVER_architecture_"))
     return nil_exprt();
 
   if (sym.get_value().is_not_nil())
@@ -390,7 +390,7 @@ static goto_programt cbmc_static_init(
   code_blockt block;
   std::set<std::string> constructors;
   context.foreach_operand_in_order([&](const symbolt &sym) {
-    if (preexisting.count(sym.id))
+    if (preexisting.contains(sym.id))
       return;
     if (is_cbmc_constructor(sym))
       constructors.insert(sym.id.as_string());
@@ -444,8 +444,8 @@ static bool bridge_binary_entry_point(
       // ESBMC names a C function by its clang USR, a CBMC binary plainly.
       const irep_idt usr = "c:@F@" + id2string(target);
       if (
-        !goto_functions.function_map.count(target) &&
-        goto_functions.function_map.count(usr))
+        !goto_functions.function_map.contains(target) &&
+        goto_functions.function_map.contains(usr))
         target = usr;
       if (target == "c:@F@main")
         return false;
@@ -453,7 +453,8 @@ static bool bridge_binary_entry_point(
     return retarget_esbmc_main(goto_functions, target, init);
   }
 
-  if (cbmc_additions && goto_functions.function_map.count("__CPROVER__start"))
+  if (
+    cbmc_additions && goto_functions.function_map.contains("__CPROVER__start"))
     retarget_esbmc_main(goto_functions, "__CPROVER__start");
   else if (cbmc_additions)
   {
@@ -667,7 +668,7 @@ cbmc_binary_mentions(const std::string &path, std::string_view marker)
   while (in.read(buf, sizeof(buf)) || in.gcount() > 0) // Flawfinder: ignore
   {
     window.append(buf, in.gcount());
-    if (window.find(marker) != std::string::npos)
+    if (window.contains(marker))
       return true;
     // Keep a tail so a marker split across two reads is still found.
     window.erase(0, window.size() - std::min(window.size(), marker.size() - 1));
@@ -736,7 +737,7 @@ skip_property_classes(const cmdlinet &cmdline, goto_functionst &goto_functions)
     for (auto &instruction : function.body.instructions)
       if (
         instruction.is_assert() &&
-        ignored.count(instruction.location.get("property_class")))
+        ignored.contains(instruction.location.get("property_class")))
         instruction.make_skip();
 }
 
@@ -841,7 +842,7 @@ static void assign_vla_sizes(
   const namespacet ns(context);
   for (auto &[name, fn] : goto_functions.function_map)
   {
-    if (preexisting.count(name))
+    if (preexisting.contains(name))
       continue;
     Forall_goto_program_instructions (it, fn.body)
     {

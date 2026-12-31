@@ -57,7 +57,7 @@ std::string goto2ct::translate()
   out << "//////////////// GLOBAL VARIABLE DEFINITIONS ///////////////////\n";
   for (const auto &s : global_vars)
   {
-    if (initializers.count(s.id.as_string()) > 0)
+    if (initializers.contains(s.id.as_string()))
     {
       out << expr2c(
                code_declt(symbol_expr(s), initializers[s.id.as_string()]), ns)

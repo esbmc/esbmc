@@ -164,7 +164,7 @@ bool calls_are_supported(
 irep_idt loop_function(const goto_functionst &fns)
 {
   const irep_idt c_main = "c:@F@main";
-  return fns.function_map.count(c_main) ? c_main : irep_idt(ld_scan_loop_id);
+  return fns.function_map.contains(c_main) ? c_main : irep_idt(ld_scan_loop_id);
 }
 
 bool recognise(const goto_functionst &fns, loop_shapet &shape)
@@ -641,7 +641,7 @@ bool extract_transition_system(
   for (const auto &e : init)
     collect_symbols(e, prefix_syms, prefix_seen);
   for (const auto &e : step_local)
-    if (prefix_syms.count(e))
+    if (prefix_syms.contains(e))
     {
       log_warning(
         "step variable {} is also defined before the loop",
@@ -657,7 +657,7 @@ bool extract_transition_system(
     state.insert(l1_name(e));
   for (const auto &e : body_lhs)
     if (
-      before_loop.count(l1_name(e)) && !state.count(l1_name(e)) &&
+      before_loop.contains(l1_name(e)) && !state.contains(l1_name(e)) &&
       !has_prefix(to_symbol2t(e).thename, "goto_symex::"))
     {
       log_warning(
@@ -671,7 +671,8 @@ bool extract_transition_system(
 
   std::set<std::string> input_names;
   for (const auto &s : eq->SSA_steps)
-    if (s.is_assignment() && is_input_symbol(s.rhs) && body_syms.count(s.rhs))
+    if (
+      s.is_assignment() && is_input_symbol(s.rhs) && body_syms.contains(s.rhs))
       if (input_names.insert(to_symbol2t(s.rhs).thename.as_string()).second)
         ts.inputs.emplace_back(
           s.rhs,

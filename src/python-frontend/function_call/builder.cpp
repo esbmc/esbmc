@@ -186,7 +186,7 @@ static bool is_pure_clause_node(const std::string &node_type)
     "Div",   "FloorDiv",  "Mod",    "Pow",     "LShift", "RShift",
     "BitOr", "BitXor",    "BitAnd", "Eq",      "NotEq",  "Lt",
     "LtE",   "Gt",        "GtE",    "Is",      "IsNot"};
-  return pure.count(node_type) != 0;
+  return pure.contains(node_type);
 }
 
 /// Names the Python construct rather than the AST spelling where they differ.

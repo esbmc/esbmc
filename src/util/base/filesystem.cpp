@@ -246,8 +246,7 @@ bool file_operations::is_bundled_source(std::string_view file)
 
 bool file_operations::is_model_source(std::string_view file)
 {
-  return is_bundled_source(file) ||
-         file.find("c2goto/library") != std::string_view::npos;
+  return is_bundled_source(file) || file.contains("c2goto/library");
 }
 
 filesystemt &filesystemt::get()
@@ -294,12 +293,12 @@ std::optional<file_data> filesystemt::read(const std::string &path) const
 
 bool filesystemt::exists(const std::string &path) const
 {
-  return _bundled.count(path) || boost::filesystem::exists(path);
+  return _bundled.contains(path) || boost::filesystem::exists(path);
 }
 
 bool filesystemt::readable(const std::string &path) const
 {
-  return _bundled.count(path) || std::ifstream(path);
+  return _bundled.contains(path) || std::ifstream(path);
 }
 
 size_t filesystemt::bundled_count() const noexcept

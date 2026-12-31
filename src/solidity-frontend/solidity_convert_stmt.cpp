@@ -1119,7 +1119,7 @@ bool solidity_convertert::get_statement(
           continue;
 
         int decl_id = ref["declaration"].get<int>();
-        if (seen_decls.count(decl_id))
+        if (seen_decls.contains(decl_id))
           continue; // already havoc'd above
         seen_decls.insert(decl_id);
 

@@ -122,7 +122,7 @@ bool reads_only_parameters(
   if (node.is_object() && node.value("_type", "") == "Name")
   {
     const std::string id = node.value("id", "");
-    if (params.count(id) != 0)
+    if (params.contains(id))
       return true;
     for (const auto &stmt : body)
       if (assigned_name(stmt) == id)
@@ -226,7 +226,7 @@ python_converter::inline_numpy_view_lambda_call(const nlohmann::json &call)
   if (
     !passes_view ||
     (!*passes_view &&
-     numpy_inlined_lambdas_.count(call["func"].value("id", "")) == 0) ||
+     !numpy_inlined_lambdas_.contains(call["func"].value("id", ""))) ||
     !reads_only_parameters((*lambda)["body"], names, body))
     return std::nullopt;
   return substitute_names((*lambda)["body"], values);
@@ -342,7 +342,7 @@ bool python_converter::consumes_numpy_view_as_list(
   if (
     !node.is_object() || node.value("_type", "") != "Call" ||
     !node.contains("func") || node["func"].value("_type", "") != "Name" ||
-    list_consuming_builtins().count(node["func"].value("id", "")) == 0 ||
+    !list_consuming_builtins().contains(node["func"].value("id", "")) ||
     node["args"].empty() ||
     !names_python_builtin(node["func"]["id"].get<std::string>()))
     return false;
@@ -361,7 +361,7 @@ bool python_converter::is_builtin_over_numpy_view(
 {
   return node.is_object() && node.value("_type", "") == "Call" &&
          node.contains("func") && node["func"].value("_type", "") == "Name" &&
-         list_consuming_builtins().count(node["func"].value("id", "")) != 0 &&
+         list_consuming_builtins().contains(node["func"].value("id", "")) &&
          !node["args"].empty() &&
          names_python_builtin(node["func"]["id"].get<std::string>()) &&
          (is_rank1_numpy_view(node["args"][0]) ||
@@ -390,7 +390,7 @@ bool python_converter::is_rank1_numpy_array_name(
 {
   const std::string id = resolve_name_symbol_id(node.value("id", ""));
   const symbolt *symbol = id.empty() ? nullptr : symbol_table_.find_symbol(id);
-  if (symbol == nullptr || numpy_array_symbols_.count(id) == 0)
+  if (symbol == nullptr || !numpy_array_symbols_.contains(id))
     return false;
   const typet type = ns.follow(symbol->get_type());
   if (!type.is_array())

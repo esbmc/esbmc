@@ -182,7 +182,7 @@ public:
 
     objectt &operator[](unsigned i)
     {
-      if (themap.find(i) == themap.end())
+      if (!themap.contains(i))
         value_sett::obj_numbering_ref(i);
       return themap[i];
     }
@@ -421,7 +421,7 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return !carried.count(name) && values.erase(name);
+    return !carried.contains(name) && values.erase(name);
   }
 
   /** Record the current set of @p sym under the SSA name @p generation too,
@@ -531,7 +531,7 @@ public:
     }
     // Don't copy the old object_map off `cur` unless it is merged into.
     entryt upd(cur->identifier, cur->suffix);
-    if (merge || carried.count(id2string(key)))
+    if (merge || carried.contains(id2string(key)))
     {
       upd.object_map = cur->object_map;
       if (!make_union(upd.object_map, om))

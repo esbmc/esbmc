@@ -67,7 +67,7 @@ void element_type_registry::record(
 
 bool element_type_registry::is_mixed(const std::string &id) const
 {
-  return mixed_.count(id) != 0;
+  return mixed_.contains(id);
 }
 
 void element_type_registry::mark_mixed(const std::string &id)

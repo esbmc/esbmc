@@ -79,7 +79,7 @@ void esbmc_parseoptionst::add_property_monitors(
   context.foreach_operand([this, &monitors](const symbolt &s) {
     if (
       !has_prefix(s.name, "__ESBMC_property_") ||
-      s.name.as_string().find("$type") != std::string::npos)
+      s.name.as_string().contains("$type"))
       return;
 
     // strip prefix "__ESBMC_property_"
@@ -111,7 +111,7 @@ void esbmc_parseoptionst::add_property_monitors(
     {
       const std::string &name = f_it->first.as_string();
       std::string prop_name = name.substr(5, name.length() - 5 - 7);
-      if (monitors.find(prop_name) != monitors.end())
+      if (monitors.contains(prop_name))
         continue;
     }
 
