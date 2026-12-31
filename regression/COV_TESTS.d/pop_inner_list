@@ -1,0 +1,5 @@
+regression/python/pop_inner_list
+regression/python/pop_inner_list_fail
+regression/python/pop_inner_list_float_fail
+regression/python/pop_inner_list_slice_fail
+regression/python/pop_inner_list_str_fail

@@ -4028,6 +4028,27 @@ exprt string_handler::handle_string_isidentifier(
   return from_integer(1, bool_type());
 }
 
+static std::string repeated(const std::string &text, long long times)
+{
+  std::string result;
+  for (long long i = 0; i < times; ++i)
+    result += text;
+  return result;
+}
+
+/// The character that center(), ljust() or rjust() pads with: \p fill_arg, or
+/// a space without one.
+std::string
+string_handler::fill_character(const exprt &fill_arg, const std::string &method)
+{
+  std::string fill = " ";
+  if (
+    !fill_arg.is_nil() && (!try_extract_const_string_expr(fill_arg, fill) ||
+                           character_count(fill) != 1))
+    throw std::runtime_error(method + "() fillchar must be a single character");
+  return fill;
+}
+
 exprt string_handler::handle_string_center(
   const exprt &string_obj,
   const exprt &width_arg,
@@ -4055,18 +4076,7 @@ exprt string_handler::handle_string_center(
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for center()");
 
-  char fill = ' ';
-  if (!fill_arg.is_nil())
-  {
-    std::string fill_str;
-    if (
-      !try_extract_const_string_expr(fill_arg, fill_str) ||
-      fill_str.size() != 1)
-    {
-      throw std::runtime_error("center() fillchar must be a single character");
-    }
-    fill = fill_str[0];
-  }
+  const std::string fill = fill_character(fill_arg, "center");
 
   if (width <= length)
     return string_builder_->build_string_literal(input);
@@ -4077,9 +4087,8 @@ exprt string_handler::handle_string_center(
   long long pad = width - length;
   long long left = pad / 2 + (pad & width & 1);
   long long right = pad - left;
-  std::string result(static_cast<size_t>(left), fill);
-  result += input;
-  result.append(static_cast<size_t>(right), fill);
+  const std::string result =
+    repeated(fill, left) + input + repeated(fill, right);
 
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
@@ -4113,24 +4122,12 @@ exprt string_handler::handle_string_ljust(
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for ljust()");
 
-  char fill = ' ';
-  if (!fill_arg.is_nil())
-  {
-    std::string fill_str;
-    if (
-      !try_extract_const_string_expr(fill_arg, fill_str) ||
-      fill_str.size() != 1)
-    {
-      throw std::runtime_error("ljust() fillchar must be a single character");
-    }
-    fill = fill_str[0];
-  }
+  const std::string fill = fill_character(fill_arg, "ljust");
 
   if (width <= length)
     return string_builder_->build_string_literal(input);
 
-  std::string result = input;
-  result.append(static_cast<size_t>(width - length), fill);
+  const std::string result = input + repeated(fill, width - length);
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
   return out;
@@ -4163,24 +4160,12 @@ exprt string_handler::handle_string_rjust(
   if (!string_builder_)
     throw std::runtime_error("string_builder not set for rjust()");
 
-  char fill = ' ';
-  if (!fill_arg.is_nil())
-  {
-    std::string fill_str;
-    if (
-      !try_extract_const_string_expr(fill_arg, fill_str) ||
-      fill_str.size() != 1)
-    {
-      throw std::runtime_error("rjust() fillchar must be a single character");
-    }
-    fill = fill_str[0];
-  }
+  const std::string fill = fill_character(fill_arg, "rjust");
 
   if (width <= length)
     return string_builder_->build_string_literal(input);
 
-  std::string result(static_cast<size_t>(width - length), fill);
-  result += input;
+  const std::string result = repeated(fill, width - length) + input;
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
   return out;

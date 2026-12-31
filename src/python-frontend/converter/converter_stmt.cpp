@@ -8428,36 +8428,50 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
-/// Gives @p to the element types of `then if c else else_expr`: those of
-/// then when the arms record alike, else a type per index that reads either
-/// arm's element. With no such type (a str and a number) it takes both arms'
+/// Gives @p to the element types of a value that is one of @p arms: those of
+/// the first when the arms record alike, else a type per index that reads any
+/// arm's element. With no such type (a str and a number) it takes every arm's
 /// entries, so a read sees the mix and is refused.
 static void join_list_arms(
   element_type_registry &registry,
-  const exprt &then,
-  const exprt &else_expr,
+  const exprt::operandst &arms,
   const std::string &to)
 {
-  if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), to);
-  else if (
-    then.is_symbol() && else_expr.is_symbol() &&
-    !registry.assign_join(
-      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  std::vector<std::string> ids;
+  for (const exprt &arm : arms)
   {
-    const std::string a = then.identifier().as_string();
-    const std::string b = else_expr.identifier().as_string();
+    if (!arm.is_symbol())
+      return;
+    ids.push_back(arm.identifier().as_string());
+  }
+  if (std::all_of(arms.begin() + 1, arms.end(), [&](const exprt &arm) {
+        return list_arms_record_alike(registry, arms.front(), arm);
+      }))
+    registry.assign_from(ids.front(), to);
+  else if (!registry.assign_join(ids, to))
+  {
     std::vector<typet> types;
-    for (const std::string &id : {a, b})
+    for (const std::string &id : ids)
       if (const auto *entries = registry.find(id))
         for (const auto &e : *entries)
           types.push_back(e.second);
-    if (element_type_registry::mixes_str_and_number(types))
-    {
-      registry.assign_from(a, to);
-      registry.append_from(b, to);
-    }
+    if (!element_type_registry::mixes_str_and_number(types))
+      return;
+    registry.assign_from(ids.front(), to);
+    for (size_t i = 1; i < ids.size(); ++i)
+      registry.append_from(ids[i], to);
   }
+}
+
+/// Gives \p result, a list that holds the value of an and/or, the element types
+/// of the \p operands, one of which it is.
+void python_converter::record_boolop_list(
+  const exprt &result,
+  const exprt::operandst &operands)
+{
+  if (type_handler::is_list_type(result.type()))
+    join_list_arms(
+      element_type_registry_, operands, result.identifier().as_string());
 }
 
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
@@ -8524,8 +8538,7 @@ void python_converter::propagate_list_type_info(
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
-      to_if_expr(rhs).true_case(),
-      to_if_expr(rhs).false_case(),
+      {to_if_expr(rhs).true_case(), to_if_expr(rhs).false_case()},
       lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
@@ -9129,6 +9142,18 @@ static exprt indexed_char_to_string(
   return strings.char_to_string(rhs);
 }
 
+/// The variable that an assignment to @p sid binds: @p found, or the module's
+/// one, which `global s` makes `s = s.upper()` bind.
+static symbolt *bound_symbol(
+  contextt &symbols,
+  const symbol_id &sid,
+  symbolt *found,
+  bool is_global)
+{
+  return found || !is_global ? found
+                             : symbols.find_symbol(sid.global_to_string());
+}
+
 void python_converter::get_var_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9634,6 +9659,7 @@ void python_converter::get_var_assign(
       target, name, symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
+    lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);
 
     reject_copied_numpy_view_in_container(ast_node, {"Dict"});
 
@@ -11099,9 +11125,6 @@ codet lower_while_with_condition_prelude(
   const exprt &orelse,
   const locationt &location)
 {
-  expr2tc cond2;
-  migrate_expr(cond, cond2);
-
   code_blockt exit_block;
   if (!orelse.id_string().empty())
     exit_block.copy_to_operands(orelse);
@@ -11110,7 +11133,7 @@ codet lower_while_with_condition_prelude(
   exit_block.copy_to_operands(break_stmt);
 
   code_ifthenelset exit_if;
-  exit_if.cond() = migrate_expr_back(not2tc(cond2));
+  exit_if.cond() = python_expr::build_not(cond);
   exit_if.then_case() = exit_block;
   exit_if.location() = location;
 
@@ -11254,7 +11277,7 @@ static void copy_list_arm_types(
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
   else
-    join_list_arms(registry, then, else_expr, result_id);
+    join_list_arms(registry, {then, else_expr}, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
@@ -11276,6 +11299,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   const loop_depth_guard loop_guard(numpy_loop_depth_, is_while);
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
+
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_by(ast_node["test"]));
 
   // Copy current type
   typet t = current_element_type;
@@ -11359,12 +11385,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     exprt overall_cond = cond_tmp;
     if (is_wrapped_in_unary)
-    {
-      // V.3: build the unary-not condition in IREP2.
-      expr2tc ct2;
-      migrate_expr(cond_tmp, ct2);
-      overall_cond = migrate_expr_back(not2tc(ct2));
-    }
+      overall_cond = python_expr::build_not(cond_tmp);
 
     exprt body_expr;
     if (ast_node["body"].is_array())
@@ -11518,14 +11539,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         if (is_and)
           short_circuit_if.cond() = result_expr;
         else
-        {
-          // V.1k keystone: `not result` over the bool short-circuit accumulator
-          // (a symbol) built in IREP2 (exact not2tc round-trip, matching the
-          // not2tc uses above).
-          expr2tc result2;
-          migrate_expr(result_expr, result2);
-          short_circuit_if.cond() = migrate_expr_back(not2tc(result2));
-        }
+          short_circuit_if.cond() = python_expr::build_not(result_expr);
         short_circuit_if.then_case() = next_operand_block;
         current_block->copy_to_operands(short_circuit_if);
       }
@@ -12715,6 +12729,7 @@ exprt python_converter::get_block(
 
       current_element_type = bool_type();
       asserted_test_ = &element["test"];
+      tested_boolops_ = boolops_tested_by(element["test"]);
       exprt test = get_expr(element["test"]);
       asserted_test_ = nullptr;
       // An object asserted directly is truth-tested like any condition, so a
