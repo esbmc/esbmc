@@ -12,9 +12,9 @@ times are indicative only.
 
 | step | content | state |
 |---|---|---|
-| A | this document and `scripts/om_loop_inventory.py` | in review |
-| 0 | library loops decide the inductive step (soundness) | #14480, open |
-| 1 | no property checks on the entry condition k-induction assumes | not started; needs A and 0 merged |
+| A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
+| 0 | library loops decide the inductive step (soundness) | merged, #14480 |
+| 1 | no property checks on the entry condition k-induction assumes | not started; ready |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
@@ -172,25 +172,63 @@ With `--interval-analysis` added, master gives the same verdicts. The `strcpy` t
 
 ## 3. Paper
 
-M. A. A. Pirzada, G. Reger, A. Bhayat and L. C. Cordeiro, "LLM-Generated
+M. A. A. Pirzada, A. Bhayat, L. C. Cordeiro and G. Reger, "LLM-Generated
 Invariants for Bounded Model Checking Without Loop Unrolling", ASE 2024,
-<https://dl.acm.org/doi/10.1145/3691620.3695512>.
+<https://doi.org/10.1145/3691620.3695512>. Read in full as the accepted
+manuscript, from which the citation is taken; DBLP and Crossref were not
+reachable.
 
-**Only search-engine excerpts were read.** The publisher's page and the author
-copy on `ssvlab.github.io` were both unreachable from the environment that
-produced this document, as were DBLP and Crossref, so the citation is taken from
-the task description and not verified. According to the excerpts, the method
-replaces a loop by a node that asserts its invariants, an LLM proposes them, and a
-first-order theorem prover checks them, because the proposals carry no guarantee.
+**Method (its section 3).** A loop is replaced by a node that assumes the
+invariants proved for it and the negated loop condition. ESBMC gives each
+candidate to the first-order prover Vampire twice: it must follow from the program
+before the loop, and one iteration from a havoced state must preserve it.
+Invariants already proved are premises for the next ones, and the candidates are
+tried again until none is added. If none is proved, the run aborts. The candidates
+come from GPT-3.5, which is asked again when verification does not succeed.
 
-- Carries over: a proposal is untrusted until a solver has checked it. ESBMC
-  already works this way (`--llm-invariants`, `--check-interval-bounds`).
-- Does not carry over: replacing the loop. It gives up the counterexamples that
-  unwinding finds (`website/content/docs/loop-invariants.md`).
-- Not needed for the classes in §2 so far: a model. The missing facts can be read
-  off the loop body.
+**Claims.** The transformation is sound for proofs. It is incomplete, and a
+counterexample after a replaced loop may be spurious, so the paper restricts
+itself to proving correctness.
 
-A later run with access should read the paper and correct this section.
+**Results (its section 5).** 133 Code2Inv programs, each with one loop and at most
+53 lines, 600 s. The 101 are those solved by at least one of six configurations;
+the best single one solves 79.
+
+| tool | solved |
+|---|---|
+| ESBMC v7.1, BMC | 16 |
+| ESBMC v7.1, k-induction with intervals | 46 |
+| VeriAbs | 73 |
+| the paper's tool, best of six configurations | 101 |
+| SeaHorn | 115 |
+
+The two older ESBMC modes together solve 5 programs that the paper's tool does not.
+None of these numbers is about library code, pointers or memory safety.
+
+**What carries over**
+
+- A candidate is untrusted until a solver has proved both obligations.
+- Proving candidates one after another from those already proved is sound. It
+  misses candidates that are inductive only together; dropping the refuted ones
+  from the whole set and checking again, as in step 2, finds those too.
+- The study it cites (Furia et al.) sorts invariants into bounds and variations of
+  the postcondition. The bound conjunct of §5 is of the first kind. Candidates
+  built from the caller's claim are a source to try if lockstep is not enough.
+- Quantified invariants such as `forall x < i: res[x] == a[x] + b[x]` (its section
+  6.2) are what the contents of a copy or fill loop need. The paper shows two
+  examples and calls this ongoing work.
+- Run the cheap modes first.
+
+**What does not**
+
+- Replacing the loop: the paper itself gives up bug-finding there. Here the base
+  case stays.
+- Aborting when nothing is proved. Here the run falls back to plain k-induction.
+- The prover. Vampire has no bit-vectors, and the paper names machine integers and
+  pointer-based data as open. OM loops are about both, and §6 requires
+  machine arithmetic, so the obligations stay with the SMT solver.
+- The model. The facts missing in §2 can be read off the loop body, and a model
+  makes runs costly and hard to repeat.
 
 ## 4. Recent changes
 
@@ -209,7 +247,9 @@ Merged since 2026-11-01, with what each means here:
   needs the same rule.
 - #11220 adds `scripts/loop_invariant_sweep.py`, a gate for steps 1 to 4.
 
-Open: #14480 (step 0). #12335 is the lost pointer target of §5. #13877 and #13930
+#14480 makes library loops decide the inductive step (step 0).
+
+Open: #12335 is the lost pointer target of §5. #13877 and #13930
 are about a callee that copies its pointer parameter. #4210, a draft, adds a
 linear-equality domain; see §5.
 
