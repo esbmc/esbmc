@@ -1,0 +1,5 @@
+CORE
+main.c
+--forward-condition --multi-property --unwind 3
+^The forward condition is unable to prove the property$
+\A(?![\s\S]*FAILED)[\s\S]*\Z

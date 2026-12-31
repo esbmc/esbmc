@@ -1249,18 +1249,43 @@ range_fits(const expr2tc &off, const expr2tc &size, const expr2tc &n)
     lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
 }
 
+static bool is_zero_length_array(const expr2tc &object)
+{
+  if (!is_array_type(object) || to_array_type(object->type).size_is_infinite)
+    return false;
+  const expr2tc &size = to_array_type(object->type).array_size;
+  return is_constant_int2t(size) && to_constant_int2t(size).value.is_zero();
+}
+
 bool goto_symext::memcpy_dynamic(
   const expr2tc &dst_arg,
   const expr2tc &src_arg,
   const expr2tc &n)
 {
+  const bool check_bounds = !options.get_bool_option("no-bounds-check") &&
+                            !options.get_bool_option("no-pointer-check");
   dereference_callbackt::internal_item items[2];
+  expr2tc sizes[2];
   const expr2tc *ptrs[2] = {&dst_arg, &src_arg};
   for (int i = 0; i < 2; ++i)
   {
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), *ptrs[i]);
     dereference(deref, dereferencet::INTERNAL);
+
+    // A zero-length object has no byte to copy, so beside another object it
+    // only bounds n: the claim below sees size 0 where the pointer refers to
+    // it. Without that claim, leave the access to the C loop.
+    expr2tc in_zero_length = gen_false_expr();
+    if (check_bounds && internal_deref_items.size() > 1)
+      internal_deref_items.remove_if(
+        [&in_zero_length](const dereference_callbackt::internal_item &item) {
+          if (!is_zero_length_array(item.object))
+            return false;
+          in_zero_length = or2tc(in_zero_length, item.guard);
+          return true;
+        });
+
     if (
       internal_deref_items.size() != 1 ||
       !is_sized_byte_array(internal_deref_items.front().object))
@@ -1269,6 +1294,11 @@ bool goto_symext::memcpy_dynamic(
     cur_state->rename(items[i].offset);
     cur_state->rename(items[i].guard);
     simplify(items[i].offset);
+
+    const expr2tc &size = to_array_type(items[i].object->type).array_size;
+    cur_state->rename(in_zero_length);
+    sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
+    simplify(sizes[i]);
   }
   const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
   if (is_read_only(dst.object))
@@ -1277,17 +1307,15 @@ bool goto_symext::memcpy_dynamic(
   const array_type2t &dst_arr = to_array_type(dst.object->type);
   const array_type2t &src_arr = to_array_type(src.object->type);
   const type2tc &n_t = n->type;
-  if (
-    !options.get_bool_option("no-bounds-check") &&
-    !options.get_bool_option("no-pointer-check"))
+  if (check_bounds)
     claim(
       implies2tc(
         cur_state->guard.as_expr(),
         or2tc(
           equality2tc(n, gen_zero(n_t)),
           and2tc(
-            range_fits(src.offset, src_arr.array_size, n),
-            range_fits(dst.offset, dst_arr.array_size, n)))),
+            range_fits(src.offset, sizes[1], n),
+            range_fits(dst.offset, sizes[0], n)))),
       "dereference failure: memcpy length exceeds object bounds");
 
   // A source of constant size bounds the copy, and that many stores solve
