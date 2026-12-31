@@ -787,7 +787,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     options.set_option("forward-condition", true);
     options.set_option("no-unwinding-assertions", false);
     options.set_option("partial-loops", false);
-    options.set_option("no-assertions", true);
+    // A strategy also runs phases that must check the assertions (#14403).
+    if (!k_step_strategy_requested() && !ts_strategy_requested())
+      options.set_option("no-assertions", true);
   }
 
   if (cmdline.isset("inductive-step"))

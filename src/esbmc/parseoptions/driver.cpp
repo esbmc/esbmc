@@ -725,14 +725,20 @@ int esbmc_parseoptionst::do_partial_order(
   return do_bmc(bmc);
 }
 
+bool esbmc_parseoptionst::k_step_strategy_requested() const
+{
+  return cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
+         cmdline.isset("falsification") || cmdline.isset("k-induction") ||
+         cmdline.isset("k-induction-parallel") ||
+         cmdline.isset("loop-invariant");
+}
+
 int esbmc_parseoptionst::run_chosen_strategy(
   optionst &options,
   goto_functionst &goto_functions)
 {
   const bool k_step =
-    cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
-    cmdline.isset("falsification") || cmdline.isset("k-induction") ||
-    cmdline.isset("loop-invariant") ||
+    k_step_strategy_requested() ||
     // --sv-comp switches a program that starts a thread to incremental BMC.
     options.get_bool_option("incremental-bmc");
 

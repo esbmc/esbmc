@@ -245,6 +245,14 @@ void esbmc_parseoptionst::configure_sv_comp_threads(
   // k-induction to check the invariants.
   if (!cmdline.isset("validate-correctness-witness"))
   {
+    // Conversion has already dropped the assertions the base case would check.
+    if (cmdline.isset("forward-condition") && !k_step_strategy_requested())
+    {
+      log_error(
+        "--forward-condition cannot be combined with --sv-comp for a program "
+        "that starts a thread");
+      exit(1);
+    }
     cmdline.vm.erase("k-induction");
     options.set_option("k-induction", false);
     options.set_option("incremental-bmc", true);
