@@ -1,0 +1,5 @@
+CORE
+main.c
+--havoc-undefined-functions
+^  assertion g == 1$
+^VERIFICATION FAILED$

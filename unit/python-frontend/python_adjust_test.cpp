@@ -606,6 +606,40 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "python_adjust S1 adjust_type keeps a rebuilt union's alignment",
+  "[python-adjust]")
+{
+  // Expanding the macro member rebuilds the union, which must still be padded
+  // to its explicit alignment rather than to the member's own.
+  config.ansi_c.set_data_model(configt::LP64);
+
+  contextt ctx;
+  symbolt alias;
+  alias.id = alias.name = "py_field_alias";
+  alias.mode = "Python";
+  alias.is_type = true;
+  alias.is_macro = true;
+  alias.set_type(get_int32_type());
+  ctx.add(alias);
+
+  type2tc t = union_type2tc(
+    std::vector<type2tc>{symbol_type2tc("py_field_alias")},
+    std::vector<irep_idt>{"i"},
+    std::vector<irep_idt>{"i"},
+    "U2",
+    false,
+    16);
+
+  python_adjust adjuster(ctx);
+  adjuster.adjust_type(t);
+
+  const union_type2t &ut = to_union_type(t);
+  REQUIRE(ut.members.front() == get_int32_type());
+  REQUIRE(ut.members.back()->get_width() == 128);
+  REQUIRE(ut.alignment == 16);
+}
+
+TEST_CASE(
   "python_adjust S1 adjust_type completes a struct member's macro type",
   "[python-adjust]")
 {
