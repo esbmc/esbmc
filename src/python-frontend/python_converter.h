@@ -4547,6 +4547,10 @@ private:
     const std::string &cls,
     std::initializer_list<const char *> names);
   exprt str_dunder_call(const exprt &value, const locationt &loc);
+  exprt read_property(
+    const exprt &object,
+    const std::string &name,
+    const nlohmann::json &node);
   const symbolt *exact_repr_method(const nlohmann::json &node);
   void run_element_reprs(const exprt &list, const nlohmann::json &node);
   bool try_dispatch_dunder_setitem(
