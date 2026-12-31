@@ -1,3 +1,8 @@
 regression/esbmc/github_12005_fnptr
 regression/esbmc/github_12005_fnptr_fail
 regression/esbmc/github_12005_fnptr_mixed_fail
+regression/esbmc/github_12005_global_fail
+regression/esbmc/github_12005_global_pointee_fail
+regression/esbmc/github_12005_global_interval_fail
+regression/esbmc-cpp/cpp/github_12005_global_fail
+regression/esbmc/github_12005_global_kind_fail

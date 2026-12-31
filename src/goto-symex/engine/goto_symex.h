@@ -635,7 +635,8 @@ protected:
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
-   *  value in each object its pointer arguments may reach (#12005). */
+   *  value in each object its pointer arguments may reach, each global with
+   *  external linkage and what a pointer global points to (#12005). */
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
