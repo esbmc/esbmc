@@ -8310,6 +8310,21 @@ const symbolt *function_call_expr::find_inherited_classmethod(
     function_id_.get_class(), func_symbol_id, method, false);
 }
 
+const symbolt *function_call_expr::find_inherited_method(
+  const std::string &func_symbol_id) const
+{
+  const std::string &cls = function_id_.get_class();
+  const std::string &method = function_id_.get_function();
+  const bool is_ctor = function_type_ == FunctionType::Constructor;
+  if (
+    !is_ctor &&
+    find_method_def(
+      json_utils::find_class(converter_.ast()["body"], cls), method))
+    return nullptr;
+  return converter_.find_function_in_base_classes(
+    cls, func_symbol_id, method, is_ctor);
+}
+
 /// A forward-reference call for `Class.__post_init__(...)`, which a dataclass's
 /// synthesized constructor may issue before the method symbol is registered.
 /// Keeping class scope here stops the lookup falling back to global scope.
@@ -8456,11 +8471,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
     function_type_ == FunctionType::InstanceMethod)
   {
     // Get method from a base class when it is not defined in the current class
-    func_symbol = converter_.find_function_in_base_classes(
-      function_id_.get_class(),
-      func_symbol_id,
-      function_id_.get_function(),
-      function_type_ == FunctionType::Constructor);
+    func_symbol = find_inherited_method(func_symbol_id);
 
     if (function_type_ == FunctionType::Constructor)
     {
