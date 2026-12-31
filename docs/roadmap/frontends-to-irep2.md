@@ -8562,3 +8562,25 @@ the `while not f()` condition and two steps of the string search after `irep2_wh
 
 Unit tests 1159/1159. A selection of 153 tests that reach a changed place passes under Bitwuzla or the solver their flags name, and under Z3. Not run:
 the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 286. List elements are read and compared in IREP2 (2026-12-31)
+
+`extract_pyobject_value` and `int_or_whole_float_element` built the parts of a list element read in IREP2, lowered each one, and migrated it back for the
+next step. They now build the read in IREP2 and lower it once: a float from `__ESBMC_float_buf` (`read_float_buf`), an element that may be an int or a
+float, a float read through a `list[int]` annotation with its assertion, and an element of erased type. The two comparisons of list elements,
+`fast_elem_equality` and the one for nested lists, cast to double in IREP2. The last steps of `extract_pyobject_value`, which cast or dereference to
+the element type, stay legacy: they restore type attributes that `migrate_type` drops.
+
+The `migrate_census.sh` total for `src/python-frontend` falls from 449 to 448. The gain is in the round trips inside the builders, which it does not
+count.
+
+Evidence, measured on `d4e19d8751`: the `--goto-functions-only` output of 676 `regression/python`, `numpy`, `humaneval`, `python-intensive`,
+`python-contracts` and `python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 40 of them print no
+function. Together they reach every changed place. One value was then replaced by a wrong one at 12 places, one at a time. A test changes result for
+all of them, three after `irep2_list_eq_uint64{,_fail}` (two integer types), `irep2_list_param_float_element{,_fail}` (the assertion) and
+`irep2_erased_key_read{,_fail}` (a string of erased type) were added.
+
+Unit tests 1159/1159. The 208 tests selected for the changed code pass under Bitwuzla or the solver their flags name, and under Z3. Not run: the full
+python and numpy labels, SV-COMP, an instrumented coverage build.
+
+`[uint256(5)] == [5]` is a false alarm, on master too: the 256-bit read of the element is reported as misaligned.

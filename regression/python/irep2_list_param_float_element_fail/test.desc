@@ -1,0 +1,5 @@
+CORE
+main.py
+
+FAILED .*Unsupported: a float element read through a list\[int\] annotation$
+^VERIFICATION FAILED$
