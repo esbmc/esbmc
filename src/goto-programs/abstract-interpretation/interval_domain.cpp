@@ -1077,9 +1077,9 @@ void interval_domaint::transform(
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
     havoc_written_arguments(call, &ai);
-    on_call_cycle = to != std::next(from) &&
-                    ai.reentered_locals(
-                      ai.function_of(from), to_symbol2t(call.function).thename);
+    on_call_cycle =
+      to != std::next(from) &&
+      ai.reentered_locals(ai.function_of(from), ai.callee_of(call));
     break;
   }
 
