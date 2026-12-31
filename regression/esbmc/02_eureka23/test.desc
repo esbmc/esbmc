@@ -1,4 +1,5 @@
 THOROUGH
 main.c
  -Wno-error=implicit-function-declaration --boolector
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$
