@@ -131,7 +131,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(index_map_rect, expr2tc, idx)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(index_map_rect, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     index_map_containert;
 
   array_convt(smt_solver_baset *_ctx);
@@ -284,7 +284,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(idx_record, expr2tc, idx)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(idx_record, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     idx_record_containert;
   std::vector<idx_record_containert> array_indexes;
 
@@ -317,10 +317,10 @@ public:
           array_selectt,
           unsigned int,
           src_array_update_num),
-        std::greater<unsigned int>>,
+        std::greater<>>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(array_selectt, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     array_select_containert;
 
   std::vector<array_select_containert> array_selects;
@@ -389,10 +389,10 @@ public:
     boost::multi_index::indexed_by<
       boost::multi_index::ordered_unique<
         BOOST_MULTI_INDEX_MEMBER(array_witht, unsigned int, update_level),
-        std::greater<unsigned int>>,
+        std::greater<>>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(array_witht, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     array_update_containert;
 
   std::vector<array_update_containert> array_updates;
@@ -421,10 +421,10 @@ public:
     boost::multi_index::indexed_by<
       boost::multi_index::ordered_unique<
         BOOST_MULTI_INDEX_MEMBER(array_of_val_rect, unsigned int, array_id),
-        std::greater<unsigned int>>,
+        std::greater<>>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(array_of_val_rect, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     array_of_val_containert;
 
   array_of_val_containert array_of_vals;
@@ -451,10 +451,10 @@ public:
     boost::multi_index::indexed_by<
       boost::multi_index::ordered_unique<
         BOOST_MULTI_INDEX_MEMBER(touched_arrayt, unsigned int, array_id),
-        std::greater<unsigned int>>,
+        std::greater<>>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(touched_arrayt, unsigned int, ctx_level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     touched_array_sett;
   std::vector<touched_array_sett> array_relations;
 

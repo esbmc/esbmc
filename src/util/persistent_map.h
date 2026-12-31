@@ -33,7 +33,7 @@ class persistent_map
     immer::default_heap_policy,
     immer::unsafe_refcount_policy,
     immer::no_lock_policy>;
-  using map_t = immer::map<K, V, Hash, std::equal_to<K>, memory_policy>;
+  using map_t = immer::map<K, V, Hash, std::equal_to<>, memory_policy>;
 
   map_t m_;
 
@@ -147,7 +147,7 @@ class persistent_set
     immer::default_heap_policy,
     immer::unsafe_refcount_policy,
     immer::no_lock_policy>;
-  using set_t = immer::set<K, Hash, std::equal_to<K>, memory_policy>;
+  using set_t = immer::set<K, Hash, std::equal_to<>, memory_policy>;
 
   set_t s_;
 

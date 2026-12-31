@@ -135,7 +135,7 @@ class goto_tracet
 {
 public:
   typedef std::list<goto_trace_stept> stepst;
-  typedef std::map<std::string, std::string, std::less<std::string>> mid;
+  typedef std::map<std::string, std::string, std::less<>> mid;
   stepst steps;
   std::string mode;
 
