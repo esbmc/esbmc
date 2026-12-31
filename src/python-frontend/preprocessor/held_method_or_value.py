@@ -10,7 +10,7 @@ of `x.a` with a constant tests the second attribute first. Any other use of `a` 
 import ast
 import copy
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import binding_sites, parent_map
 from preprocessor.held_method_tags import _plain_methods, _reflective, _self_method, _unsubclassed
 
 _CONDITIONAL = (ast.BoolOp, ast.IfExp, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
@@ -47,16 +47,26 @@ def _method_and_constant(values):
     return next(iter(held.values())), constants[0]
 
 
-def _mixed_attributes(module, methods):
+def _class_level_names(cls):
+    """The names that the body of `cls` binds. An instance that stores no such attribute reads
+    the one of the class."""
+    return binding_sites(
+        cls,
+        [n for s in cls.body for n in ([s] if isinstance(s, ast.FunctionDef) else ast.walk(s))])
+
+
+def _mixed_attributes(module, cls):
     """`attr -> (method, constant)` for each attribute that every store in `module` binds to that
-    method or to a constant of the type of that one."""
+    method of `cls` or to a constant of the type of that one."""
+    methods = _plain_methods(cls) or {}
+    names = _class_level_names(cls)
     parents = parent_map(module)
     owner = {id(n): m for m in methods.values() for n in ast.walk(m)}
     stores = {}
     for node in ast.walk(module):
         if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             stores.setdefault(node.attr, []).append(_stored(node, parents, owner, methods))
-    mixed = {a: _method_and_constant(values) for a, values in stores.items() if a not in methods}
+    mixed = {a: _method_and_constant(values) for a, values in stores.items() if not names[a]}
     return {attr: pair for attr, pair in mixed.items() if pair}
 
 
@@ -165,8 +175,7 @@ def lower_method_or_value_attributes(module):
     if _reflective(module):
         return
     for cls in _unsubclassed([s for s in module.body if isinstance(s, ast.ClassDef)]):
-        for attr, (method, constant) in _mixed_attributes(module,
-                                                          _plain_methods(cls) or {}).items():
+        for attr, (method, constant) in _mixed_attributes(module, cls).items():
             reads = _Reads(module, attr)
             if reads.supported():
                 _Lowering(attr, method, constant, reads).visit(module)
