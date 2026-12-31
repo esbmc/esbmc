@@ -8339,9 +8339,11 @@ No construct stops more than 5 harnesses of the Kani suite, so probes chose it: 
 - GOTO (`to_string_integer_fail`, `specialized_to_string::<i8>`): `_3=rust::std::vec::from_elem::<u8>(0, 4)`, `ASSIGN text={ .room=_3, .len=0,
   .capacity=0 }`, `rust::<i8 as esbmc::format::Append>::append::<esbmc::format::Text>(value, _5, 100, 1610612768, 0, 0)`,
   `_6=rust::<i8 as esbmc::format::Specialized>::capacity(value, _7)`, `ASSIGN text.capacity=_6`, `_0=rust::esbmc::format::string(_8)`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): full run pending.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3838/3838, Z3 4.13.3 3818/3818; 20 are pinned to
+  Bitwuzla. 3 of these runs ran out of time beside other jobs and pass with fewer in 56 to 79 s: `memrchr_rfind_pass` (both) and `float_log_pass`
+  (Z3). 6 started while `esbmc` was being linked again and passed when repeated. Unit tests: 1027/1027. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `df153f9ba`, or the same rejection, for the 3818 other fixtures.
-- Native oracle: full run pending for the passing ones, and 9/9 of the `_fail` ones with Z3's counterexamples.
+- Native oracle: 18/18 agree, 7 of the 9 passing ones on every input (not `to_string_char_pass` and `to_string_wide_pass`), and 9/9 of the `_fail` ones with Z3's counterexamples.
 - Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`, at most 150 s): 18/18 agree.
 - Mutation (Bitwuzla): master's driver fails all 18 that have a verdict. Each of 8 mutants fails a fixture: the sign not counted in the capacity 5, or
   in the room 4, a signed capacity of the length 2, an unsigned one of the most digits 1, a `bool` capacity of 5 1, or room of 4 2, a `+` 7, hexadecimal 7.
