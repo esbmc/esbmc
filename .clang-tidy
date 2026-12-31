@@ -1,6 +1,4 @@
-# clang-tidy configuration, read by scripts/clang-tidy.sh, CI, the
-# ENABLE_CLANG_TIDY build option and editors (clangd). Every enabled check
-# fails CI, so a check that is not worth fixing is disabled here instead.
+# Shared by clang-tidy, clangd and the ENABLE_CLANG_TIDY build option.
 Checks: >-
   -*,
   bugprone-*,
