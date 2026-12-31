@@ -888,6 +888,22 @@ bool reachability_treet::setup_next_formula()
   return reset_to_unexplored_state();
 }
 
+bool reachability_treet::has_unexplored_schedule()
+{
+  // The current frame ends the schedule just explored, so only an earlier one
+  // can still branch. dfs_explore_thread would count a sleeping thread as
+  // pruned a second time.
+  const auto last = cur_frame_it;
+  bool found = false;
+  for (cur_frame_it = exploration_frames.begin(); cur_frame_it != last;
+       ++cur_frame_it)
+    for (unsigned tid = 0; tid < get_cur_state().threads_state.size(); ++tid)
+      found |= check_thread_viable(tid, true) &&
+               !get_cur_scheduler_frame().is_sleeping(tid);
+  cur_frame_it = last;
+  return found;
+}
+
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
 {
   // Above zero when an earlier run on this context, such as the previous k of

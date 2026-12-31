@@ -341,13 +341,17 @@ void goto_symext::recursion_bound(
       halt_thread_at_bound(gen_true_expr()))
       cur_state->guard.make_false();
   }
-  else if (halt_thread_at_bound(gen_true_expr()))
-    cur_state->guard.make_false();
   else
   {
-    expr2tc now_guard = cur_state->guard.as_expr();
-    expr2tc not_now = not2tc(now_guard);
-    target->assumption(now_guard, not_now, cur_state->source, first_loop);
+    note_bounded_loop_truncation();
+    if (halt_thread_at_bound(gen_true_expr()))
+      cur_state->guard.make_false();
+    else
+    {
+      expr2tc now_guard = cur_state->guard.as_expr();
+      expr2tc not_now = not2tc(now_guard);
+      target->assumption(now_guard, not_now, cur_state->source, first_loop);
+    }
   }
 }
 

@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --smt-symex-assert
+^\s+PASSED\s+\[f\.assertion\.1\]\s+line\s+\d+\s+n is not 5
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+\d+\s+f\(n\) is not 4
+^VERIFICATION SUCCESSFUL$
