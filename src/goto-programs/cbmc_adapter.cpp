@@ -235,8 +235,8 @@ static std::string swar_mask_hex(std::size_t width, std::size_t k)
   for (std::size_t nibble = 0; nibble * 4 < width; ++nibble)
   {
     unsigned d = 0;
-    for (std::size_t b = 0; b < 4 && nibble * 4 + b < width; ++b)
-      if ((nibble * 4 + b) % (2 * k) < k)
+    for (std::size_t b = 0; b < 4 && (nibble * 4) + b < width; ++b)
+      if (((nibble * 4) + b) % (2 * k) < k)
         d |= 1u << b;
     s.push_back(digits[d]);
   }

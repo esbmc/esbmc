@@ -291,7 +291,7 @@ static bool parse_field_width(
     (f[i++] == '-' ? left : zero) = true;
   width = 0;
   while (i < f.size() && std::isdigit((unsigned char)f[i]))
-    if ((width = width * 10 + (f[i++] - '0')) > max_stored_output)
+    if ((width = (width * 10) + (f[i++] - '0')) > max_stored_output)
       return false;
   return true;
 }
@@ -1392,7 +1392,7 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
     {
       if (isdigit(fmt[i]))
         field_width =
-          std::min<uint64_t>(field_width * 10 + (fmt[i] - '0'), 1 << 20);
+          std::min<uint64_t>((field_width * 10) + (fmt[i] - '0'), 1 << 20);
       else if (std::string("hlLzjt").contains(fmt[i]))
         length += fmt[i];
       allocates |= fmt[i] == 'm';

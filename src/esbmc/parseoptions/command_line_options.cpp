@@ -120,7 +120,7 @@ struct sigbuf
     size_t t = 0;
     do
     {
-      tmp[t++] = static_cast<char>('0' + v % 10);
+      tmp[t++] = static_cast<char>('0' + (v % 10));
       v /= 10;
     } while (v && t < sizeof(tmp));
     while (t && n < sizeof(buf))

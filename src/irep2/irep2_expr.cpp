@@ -150,11 +150,11 @@ std::string symbol2t::get_symbol_name() const
     std::size_t operator()(const keyt &k) const
     {
       std::size_t h = k.name_no;
-      h = h * 1000003u + k.l1;
-      h = h * 1000003u + k.thr;
-      h = h * 1000003u + k.node;
-      h = h * 1000003u + k.l2;
-      h = h * 1000003u + (unsigned)k.lvl;
+      h = (h * 1000003u) + k.l1;
+      h = (h * 1000003u) + k.thr;
+      h = (h * 1000003u) + k.node;
+      h = (h * 1000003u) + k.l2;
+      h = (h * 1000003u) + (unsigned)k.lvl;
       return h;
     }
   };
@@ -255,7 +255,8 @@ struct constant_string_access
     uint32_t c = 0;
     if (i < m) /* not the '\0' element */
       for (unsigned j = 0; j < w; j++)
-        c |= (uint32_t)(unsigned char)s[w * i + j] << 8 * (le ? j : w - 1 - j);
+        c |= (uint32_t)(unsigned char)s[(w * i) + j]
+             << 8 * (le ? j : w - 1 - j);
     return from_integer(c, arr.subtype);
   }
 };

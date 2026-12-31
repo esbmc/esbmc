@@ -609,7 +609,7 @@ exprt bounded_math::relative_to(
   std::size_t steps)
 {
   const double tolerance =
-    (2.0 * steps + 2.0 * transcendental::max_ulps() + 4.0) * 0x1p-53;
+    ((2.0 * steps) + (2.0 * transcendental::max_ulps()) + 4.0) * 0x1p-53;
   const exprt normal = and_exprt(
     binary_relation_exprt(product, ">=", number(0x1p-1000)),
     binary_relation_exprt(product, "<=", number(0x1p1000)));
@@ -702,7 +702,7 @@ exprt bounded_math::squares_relation(
   const exprt radius = ieee_op(
     "ieee_mul",
     sum,
-    number((2 * transcendental::max_ulps() + 16) * DBL_EPSILON));
+    number(((2 * transcendental::max_ulps()) + 16) * DBL_EPSILON));
   const exprt square = ieee_op("ieee_mul", r, r);
   return or_exprt(
     not_exprt(normal),

@@ -43,7 +43,7 @@ static expr2tc concat_tree(size_t start, size_t n, const Extract &extract)
    * dynamic allocations `extract` usually performs dwarf the size computation.
    */
   expr2tc a = concat_tree(start, n / 2, extract);
-  expr2tc b = concat_tree(start + n / 2, n - n / 2, extract);
+  expr2tc b = concat_tree(start + (n / 2), n - (n / 2), extract);
   size_t sz = type_byte_size_bits(a->type).to_uint64() +
               type_byte_size_bits(b->type).to_uint64();
   return concat2tc(get_uint_type(sz), a, b);
@@ -466,7 +466,7 @@ flattened_past_byte_update(const byte_update2t &bu, unsigned lo, unsigned width)
     const BigInt offset = to_constant_int2t(bu.source_offset).value;
     if (offset < 0 || offset >= src_width / 8)
       return {};
-    const BigInt byte = bu.big_endian ? src_width / 8 - 1 - offset : offset;
+    const BigInt byte = bu.big_endian ? (src_width / 8) - 1 - offset : offset;
     if (byte * 8 >= lo + width || byte * 8 + 8 <= lo)
       return pointer_flattened_at(bu.source_value, lo, width);
     return {};
@@ -829,7 +829,10 @@ static expr2tc from_object_bits(const expr2tc &bits, const type2tc &type)
   for (size_t i = 0; i < lanes; i++)
     members.push_back(from_memory_order(
       extract2tc(
-        get_uint_type(lane_bits), bits, (i + 1) * lane_bits - 1, i * lane_bits),
+        get_uint_type(lane_bits),
+        bits,
+        ((i + 1) * lane_bits) - 1,
+        i * lane_bits),
       vec.subtype));
   return constant_vector2tc(type, members);
 }

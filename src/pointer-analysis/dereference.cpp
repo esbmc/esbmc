@@ -4382,7 +4382,7 @@ unsigned int dereferencet::compute_num_bytes_to_extract(
     // Again, adding 7 here to make sure that we do not "cut off"
     // any bits from the last byte.
     num_bytes =
-      (bits_in_first_byte + num_bits + 7) / 8 - (bits_in_first_byte / 8);
+      ((bits_in_first_byte + num_bits + 7) / 8) - (bits_in_first_byte / 8);
   }
   return num_bytes;
 }

@@ -275,7 +275,7 @@ int percent_digits(const std::string &fmt, size_t &i, int limit)
   int value = 0;
   while (i + 1 < fmt.size() &&
          std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
-    value = std::min(limit, value * 10 + (fmt[++i] - '0'));
+    value = std::min(limit, (value * 10) + (fmt[++i] - '0'));
   return value;
 }
 
@@ -1217,7 +1217,7 @@ exprt python_converter::guard_int_fits_bytes(
       if (length >= type->get_width() / 8)
         return;
       const BigInt limit =
-        BigInt::power2(8 * length - (is_signed && length != 0));
+        BigInt::power2((8 * length) - (is_signed && length != 0));
       const BigInt least = is_signed && length != 0 ? -limit : BigInt(0);
       emit_guarded_raise(
         or2tc(

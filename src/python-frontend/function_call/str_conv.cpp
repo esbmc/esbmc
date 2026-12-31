@@ -970,7 +970,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
   int width = 0;
   while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
   {
-    width = width * 10 + (s[i++] - '0');
+    width = (width * 10) + (s[i++] - '0');
     if (width > 1000000)
       return std::nullopt;
   }
@@ -986,7 +986,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
     prec = 0;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
     {
-      prec = prec * 10 + (s[i++] - '0');
+      prec = (prec * 10) + (s[i++] - '0');
       if (prec > 1000000)
         return std::nullopt;
     }

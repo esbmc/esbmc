@@ -7465,7 +7465,7 @@ static bool returns_sum_of_tagged_params(
       if (
         node.value("_type", std::string()) == "Name" &&
         node.value("id", std::string()) == arg.get_base_name().as_string())
-        return 2 * types.is_tagged_scalar_type(arg.type()) +
+        return (2 * types.is_tagged_scalar_type(arg.type())) +
                types.is_string_type(arg.type());
     return 0;
   };

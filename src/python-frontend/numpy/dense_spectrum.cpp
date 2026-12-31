@@ -196,7 +196,7 @@ real residual(const mat &a, real lambda, const vec &v)
   real sum = 0;
   for (std::size_t i = 0; i < a.size(); ++i)
   {
-    const real r = dot(a[i], v) - lambda * v[i];
+    const real r = dot(a[i], v) - (lambda * v[i]);
     sum += r * r;
   }
   return std::sqrt(sum);
@@ -267,7 +267,7 @@ eigen_system real_eigen_system(const std::string &function, const matrix &m)
     system.value_radius.push_back(
       static_cast<double>(2 * backward_error * kappa * norm));
   const real vector_radius =
-    2 * backward_error * conditions / gap + backward_error;
+    (2 * backward_error * conditions / gap) + backward_error;
   if (function == "eig" && vector_radius > 1e-6L)
     reject_spectrum(function, "ill-conditioned eigenvectors");
   system.vector_radius = static_cast<double>(vector_radius);
@@ -472,23 +472,23 @@ void jacobi_rotation(mat &a, mat &q, std::size_t p, std::size_t r)
 {
   const real theta = (a[r][r] - a[p][p]) / (2 * a[p][r]);
   const real t =
-    (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(1 + theta * theta));
-  const real c = 1 / std::sqrt(1 + t * t);
+    (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(1 + (theta * theta)));
+  const real c = 1 / std::sqrt(1 + (t * t));
   const real s = c * t;
   for (mat *columns : {&a, &q})
     for (vec &row : *columns)
     {
       const real kp = row[p];
       const real kr = row[r];
-      row[p] = c * kp - s * kr;
-      row[r] = s * kp + c * kr;
+      row[p] = (c * kp) - (s * kr);
+      row[r] = (s * kp) + (c * kr);
     }
   for (std::size_t k = 0; k < a.size(); ++k)
   {
     const real pk = a[p][k];
     const real rk = a[r][k];
-    a[p][k] = c * pk - s * rk;
-    a[r][k] = s * pk + c * rk;
+    a[p][k] = (c * pk) - (s * rk);
+    a[r][k] = (s * pk) + (c * rk);
   }
 }
 
@@ -871,8 +871,8 @@ complex_eigen_system bounded_eigen_system(
   // into at most r (1 + sqrt(n)) more, as that component is at least
   // 1 / sqrt(n).
   const real vector_radius =
-    (2 * backward_error * conditions / gap + backward_error) *
-    (2 + 2 * std::sqrt(static_cast<real>(a.size())));
+    ((2 * backward_error * conditions / gap) + backward_error) *
+    (2 + (2 * std::sqrt(static_cast<real>(a.size()))));
   if (function == "eig" && vector_radius > 1e-6L)
     reject_spectrum(function, "ill-conditioned eigenvectors");
   complex_eigen_system system;
@@ -952,16 +952,16 @@ eigenvector_space eigenvector_space_of(
   // |lambda - c|, so v is within that over sigma of the right singular
   // vectors of A - c below sigma; Jacobi's error tilts them by err / gap.
   const real residual =
-    (2 * backward_error * norm + 1.5L * half) * (1 + 1e-12L);
+    ((2 * backward_error * norm) + (1.5L * half)) * (1 + 1e-12L);
   const real err = 1e-12L * frobenius(gram);
   eigenvector_space space{{}, 1 + 1e-12, 0};
   for (std::size_t d = 2; d <= 2 * multiplicity && d < 2 * n; d += 2)
   {
     const real lower = s.values[d] - err;
-    const real gap = s.values[d] - s.values[d - 1] - 2 * err;
+    const real gap = s.values[d] - s.values[d - 1] - (2 * err);
     if (lower <= 0 || gap <= 0)
       continue;
-    const real radius = residual / std::sqrt(lower) + err / gap + 1e-13L;
+    const real radius = (residual / std::sqrt(lower)) + (err / gap) + 1e-13L;
     if (radius >= space.radius)
       continue;
     space.basis.assign(s.vectors.begin(), s.vectors.begin() + d);
@@ -1034,17 +1034,17 @@ void orthogonalise_columns(mat &w, mat &v)
           continue;
         rotated = true;
         const real zeta = (beta - alpha) / (2 * gamma);
-        const real t =
-          (zeta >= 0 ? 1 : -1) / (std::fabs(zeta) + std::sqrt(1 + zeta * zeta));
-        const real c = 1 / std::sqrt(1 + t * t);
+        const real t = (zeta >= 0 ? 1 : -1) /
+                       (std::fabs(zeta) + std::sqrt(1 + (zeta * zeta)));
+        const real c = 1 / std::sqrt(1 + (t * t));
         const real s = c * t;
         for (mat *x : {&w, &v})
           for (vec &row : *x)
           {
             const real xp = row[p];
             const real xq = row[q];
-            row[p] = c * xp - s * xq;
-            row[q] = s * xp + c * xq;
+            row[p] = (c * xp) - (s * xq);
+            row[q] = (s * xp) + (c * xq);
           }
       }
     if (!rotated)

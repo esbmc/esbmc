@@ -2891,7 +2891,7 @@ std::optional<exprt> python_list::try_build_chained_subarray_pointer_view()
   for (std::size_t axis = 2; axis < shape->size(); ++axis)
     inner_block *= (*shape)[axis];
   const long long offset =
-    (normalized->first * static_cast<long long>((*shape)[1]) +
+    ((normalized->first * static_cast<long long>((*shape)[1])) +
      normalized->second) *
     static_cast<long long>(inner_block);
 

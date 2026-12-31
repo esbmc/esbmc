@@ -706,7 +706,7 @@ det_radius(const std::vector<std::vector<double>> &m, double determinant)
   const double scale = permanent_of_magnitudes(m);
   const double magnitude = std::fabs(determinant);
   const double logarithm = magnitude > 0 ? std::fabs(std::log(magnitude)) : 0;
-  return lapack_tolerance * (scale + magnitude * (1.0 + logarithm));
+  return lapack_tolerance * (scale + (magnitude * (1.0 + logarithm)));
 }
 
 // A solve with A rounds each entry of its result by about
@@ -820,13 +820,13 @@ static std::vector<std::vector<double>> gauss_jordan(
       const double factor = m[i][k] / m[k][k];
       const bool exact_factor = std::fma(factor, m[k][k], -m[i][k]) == 0.0;
       const double factor_error =
-        std::fabs(factor) *
-        (error[i][k] / std::fabs(m[i][k]) + error[k][k] / std::fabs(m[k][k]) +
-         (exact_factor ? 0.0 : DBL_EPSILON));
+        std::fabs(factor) * ((error[i][k] / std::fabs(m[i][k])) +
+                             (error[k][k] / std::fabs(m[k][k])) +
+                             (exact_factor ? 0.0 : DBL_EPSILON));
       for (std::size_t j = k; j < n; ++j)
         error[i][j] += eliminate(m[i][j], factor, m[k][j]) +
-                       std::fabs(factor) * error[k][j] +
-                       std::fabs(m[k][j]) * factor_error;
+                       (std::fabs(factor) * error[k][j]) +
+                       (std::fabs(m[k][j]) * factor_error);
       for (std::size_t j = 0; j < rhs[i].size(); ++j)
         rhs[i][j] -= factor * rhs[k][j];
     }
@@ -2330,7 +2330,7 @@ linspace_points(double start, double stop, std::size_t num, bool endpoint)
   std::vector<double> points;
   points.reserve(num);
   for (std::size_t i = 0; i < num; ++i)
-    points.push_back(static_cast<double>(i) * step + start);
+    points.push_back((static_cast<double>(i) * step) + start);
   if (endpoint && num > 1)
     points.back() = stop;
   return points;
@@ -2440,7 +2440,7 @@ materialize_arange_float(double start, double stop, double step)
   const auto count = static_cast<std::size_t>(count_d);
   for (std::size_t i = 0; i < count; ++i)
     node["elts"].push_back(build_constant_node(
-      make_float_value(start + static_cast<double>(i) * delta)));
+      make_float_value(start + (static_cast<double>(i) * delta))));
   return node;
 }
 
@@ -2592,14 +2592,14 @@ static nlohmann::json arange_in_dtype(
       const auto delta = static_cast<uint64_t>(next["value"].get<int64_t>()) -
                          static_cast<uint64_t>(v0);
       list["elts"].push_back(
-        wrap_to_numpy_integer(static_cast<uint64_t>(v0) + i * delta, dtype));
+        wrap_to_numpy_integer(static_cast<uint64_t>(v0) + (i * delta), dtype));
     }
     else
     {
       const double v0 = head["value"].get<double>();
       const double delta = next["value"].get<double>() - v0;
       list["elts"].push_back(build_constant_node(
-        make_float_value(v0 + static_cast<double>(i) * delta)));
+        make_float_value(v0 + (static_cast<double>(i) * delta))));
     }
   }
   return list;
@@ -6189,7 +6189,8 @@ implied_bound(const std::vector<std::vector<box_factor>> &terms, double target)
     magnitude += high;
   }
   return static_cast<double>(
-    2 * (std::fabs(residual) + spread + 8 * DBL_EPSILON * magnitude) + 1e-300L);
+    (2 * (std::fabs(residual) + spread + (8 * DBL_EPSILON * magnitude))) +
+    1e-300L);
 }
 
 static eigen_bounds widest(const eigen_bounds &a, const eigen_bounds &b)
@@ -6282,7 +6283,7 @@ eigenvalue_radius(const std::vector<std::vector<double>> &m, double square)
   const double separation = 2 * std::sqrt(std::fabs(square));
   if (separation == 0)
     return 1e-6 * norm;
-  return std::min(1e-12 * norm * (1 + norm / separation), 1e-6 * norm);
+  return std::min(1e-12 * norm * (1 + (norm / separation)), 1e-6 * norm);
 }
 
 // `values` in an order chosen nondeterministically: LAPACK's balancing may
@@ -6315,7 +6316,7 @@ numpy_call_expr::eigenvalue_pair(const std::vector<std::vector<double>> &m)
   const bool triangular = b == 0.0 || c == 0.0;
   const double mid = (a + d) / 2;
   const double half = (a - d) / 2;
-  const double square = half * half + b * c;
+  const double square = (half * half) + (b * c);
   const double radius = eigenvalue_radius(m, square);
   const double imag_radius = b == c ? 0.0 : radius;
   std::vector<std::pair<double, double>> pair;
@@ -6495,7 +6496,7 @@ void numpy_call_expr::eigen_pair_2x2(
   const double d = m[1][1];
   const double mid = (a + d) / 2;
   const double half = (a - d) / 2;
-  const double square = half * half + b * c;
+  const double square = (half * half) + (b * c);
   if (square < 0)
     throw std::runtime_error(
       "TypeError: numpy.linalg.eig of a matrix with complex eigenvalues is "
@@ -6511,7 +6512,7 @@ void numpy_call_expr::eigen_pair_2x2(
       : std::vector<double>{mid + std::sqrt(square), mid - std::sqrt(square)};
   const double norm = frobenius_norm(m);
   const double gap = std::fabs(lambdas[0] - lambdas[1]);
-  const double vector_radius = 1e-12 * (1 + norm / gap);
+  const double vector_radius = 1e-12 * (1 + (norm / gap));
   std::vector<exprt> found_values;
   std::vector<std::vector<exprt>> found_columns;
   const double value_radius = eigenvalue_radius(m, square);
@@ -6927,7 +6928,7 @@ exprt numpy_call_expr::singular_values(
     const double largest =
       (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
     sigma = {
-      largest, largest == 0.0 ? 0.0 : std::fabs(a * d - b * c) / largest};
+      largest, largest == 0.0 ? 0.0 : std::fabs((a * d) - (b * c)) / largest};
   }
   else if (is_diagonal(m))
   {
@@ -7257,7 +7258,7 @@ std::vector<exprt> numpy_call_expr::separated_column(
   const double far = close_width(m) / 2;
   // The computed eigenvectors and the rounding of u.v err by far less.
   const exprt reach =
-    from_double(symmetric_value_radius(m) / far + 1e-14, double_type());
+    from_double((symmetric_value_radius(m) / far) + 1e-14, double_type());
   const exprt zero = from_double(0.0, double_type());
   std::vector<exprt> x;
   std::vector<exprt> y;
@@ -9048,8 +9049,8 @@ static norm_value power_norm(const std::vector<double> &v, double p)
     return {0.0, true};
   const double value = std::pow(sum, 1.0 / p);
   const double error =
-    (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
-      (DBL_EPSILON / 2) / std::fabs(p) +
+    ((static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
+     (DBL_EPSILON / 2) / std::fabs(p)) +
     DBL_EPSILON / 2;
   if (
     !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
@@ -9546,10 +9547,10 @@ singular_triples_2x2(const std::vector<std::vector<double>> &m)
   const double d = m[1][1];
   const double largest =
     (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
-  const double smallest = std::fabs(a * d - b * c) / largest;
-  const double p = a * a + c * c;
-  const double q = a * b + c * d;
-  const double r = b * b + d * d;
+  const double smallest = std::fabs((a * d) - (b * c)) / largest;
+  const double p = (a * a) + (c * c);
+  const double q = (a * b) + (c * d);
+  const double r = (b * b) + (d * d);
   const double theta = std::atan2(2 * q, p - r) / 2;
   const std::vector<std::vector<double>> v = {
     {std::cos(theta), std::sin(theta)}, {-std::sin(theta), std::cos(theta)}};
@@ -9558,14 +9559,14 @@ singular_triples_2x2(const std::vector<std::vector<double>> &m)
   {
     const double sigma = k == 0 ? largest : smallest;
     const std::vector<double> image = {
-      a * v[k][0] + b * v[k][1], c * v[k][0] + d * v[k][1]};
+      (a * v[k][0]) + (b * v[k][1]), (c * v[k][0]) + (d * v[k][1])};
     std::vector<double> u = {image[0] / sigma, image[1] / sigma};
     // A v / sigma amplifies rounding by sigma1 / sigma2: u2 is the unit
     // vector orthogonal to u1, on the side A v2 points to.
     if (k == 1)
     {
       const double side =
-        image[1] * triples[0].u[0] - image[0] * triples[0].u[1];
+        (image[1] * triples[0].u[0]) - (image[0] * triples[0].u[1]);
       u = {-triples[0].u[1], triples[0].u[0]};
       if (side < 0)
         u = {-u[0], -u[1]};
@@ -9652,7 +9653,7 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
   const double value_radius = diagonal ? 0.0 : 1e-12 * norm;
   const double gap =
     diagonal ? INFINITY : singular_gap(triples, 2 * value_radius);
-  const double vector_radius = diagonal ? 0.0 : 1e-12 * (1 + norm / gap);
+  const double vector_radius = diagonal ? 0.0 : 1e-12 * (1 + (norm / gap));
   std::vector<exprt> sigmas;
   std::vector<std::vector<exprt>> us;
   std::vector<std::vector<exprt>> vs;
@@ -9803,8 +9804,8 @@ void numpy_call_expr::relate_free_vectors(
   const double norm = frobenius_norm(m);
   const double k = static_cast<double>(std::min(length, others));
   const double image =
-    1e-12 * norm * (2 + 2 * static_cast<double>(rank) + 4 * k) +
-    1e-14 * (1 + norm);
+    (1e-12 * norm * (2 + (2 * static_cast<double>(rank)) + (4 * k))) +
+    (1e-14 * (1 + norm));
   for (std::size_t a = rank; a < count; ++a)
     for (std::size_t o = 0; o < others; ++o)
     {
@@ -9831,7 +9832,7 @@ void numpy_call_expr::relate_singular_vectors(
 {
   const double norm = frobenius_norm(m);
   const double k = static_cast<double>(std::min(m.size(), m[0].size()));
-  const double bound = 1e-12 * norm * (2 + 6 * k) + 1e-14 * (1 + norm);
+  const double bound = (1e-12 * norm * (2 + (6 * k))) + (1e-14 * (1 + norm));
   for (std::size_t c : columns)
     for (std::size_t i = 0; i < m.size(); ++i)
     {
@@ -9907,8 +9908,8 @@ std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
 {
   const std::size_t d = basis.size();
   const std::size_t length = basis.front().size();
-  const double slack = 4 * tilt + 16 * lapack_tolerance +
-                       static_cast<double>((d - 1) * (d - 1)) * 1e-15;
+  const double slack = (4 * tilt) + (16 * lapack_tolerance) +
+                       (static_cast<double>((d - 1) * (d - 1)) * 1e-15);
   std::vector<std::vector<exprt>> vectors;
   for (std::size_t c = 0; c < count; ++c)
   {
@@ -9954,8 +9955,8 @@ std::vector<std::vector<exprt>> numpy_call_expr::vectors_past_rank(
   // their computed ones, to which it is orthogonal.
   const double tilt =
     1.01 * std::sqrt(static_cast<double>(rank)) *
-    (std::sqrt(static_cast<double>(vectors.front().size())) * radius +
-     2 * lapack_tolerance);
+    ((std::sqrt(static_cast<double>(vectors.front().size())) * radius) +
+     (2 * lapack_tolerance));
   if (rest.size() >= 2 && count > 0)
     return space_vectors(rest, count, tilt, turn(rest.size(), count));
   std::vector<std::vector<exprt>> out;
@@ -10003,7 +10004,7 @@ static double determined_vector_radius(
       gap,
       system.sigma[rank - 1] -
         (rank < system.sigma.size() ? system.sigma[rank] : 0.0));
-  return 1e-12 * (1 + norm / gap);
+  return 1e-12 * (1 + (norm / gap));
 }
 
 // The singular vectors of the values above rounding: each pair within
@@ -10047,7 +10048,7 @@ void numpy_call_expr::determined_vectors(
     // The computed space of a repeated value is as far from LAPACK's as
     // each of its vectors may be.
     const double tilt = 1.01 * std::sqrt(static_cast<double>(d)) *
-                        (std::sqrt(length) * radius + 2 * lapack_tolerance);
+                        ((std::sqrt(length) * radius) + (2 * lapack_tolerance));
     const space_turn shared = turn(d, d);
     if (d > 2)
       for (std::size_t c = j; c < j + d; ++c)
@@ -11607,7 +11608,7 @@ typet numpy_call_expr::string_element_type(std::size_t literal_width) const
   const auto parsed = numpy_dtype_from_name(get_dtype());
   const bool is_string = parsed && parsed->kind == numpy_dtypet::kindt::string;
   if (is_string && parsed->bits)
-    return type_handler_.build_array(char_type(), parsed->bits / 32 + 1);
+    return type_handler_.build_array(char_type(), (parsed->bits / 32) + 1);
   const bool full_without_width =
     is_string && call_["func"].value("attr", "") == "full";
   return type_handler_.build_array(

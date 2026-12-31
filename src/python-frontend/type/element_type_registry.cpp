@@ -269,7 +269,7 @@ void element_type_registry::append_from(
   if (slot == type_slot::elements && is_mixed(from))
     mixed_.insert(to);
   entries &target = map_for(slot)[to];
-  target.reserve(target.size() + copied.size() * times);
+  target.reserve(target.size() + (copied.size() * times));
   for (size_t i = 0; i < times; ++i)
     target.insert(target.end(), copied.begin(), copied.end());
 }

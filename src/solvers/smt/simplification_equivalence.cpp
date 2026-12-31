@@ -416,7 +416,7 @@ void simplification_equivalence_checkert::drop_solver()
 std::size_t simplification_equivalence_checkert::pair_hasht::operator()(
   const std::pair<expr2tc, expr2tc> &p) const
 {
-  return irep2_hash()(p.first) * 31 + irep2_hash()(p.second);
+  return (irep2_hash()(p.first) * 31) + irep2_hash()(p.second);
 }
 
 simplification_equivalencet simplification_equivalence_checkert::check(

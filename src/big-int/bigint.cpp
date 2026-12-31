@@ -159,7 +159,7 @@ static void digit_mul(
     twodig_t p = 0;
     for (unsigned j = 0; j < lb; j++)
     {
-      p += r[j] + twodig_t(d) * b[j];
+      p += r[j] + (twodig_t(d) * b[j]);
       r[j] = onedig_t(p);
       p >>= single_bits;
     }
@@ -516,7 +516,7 @@ unsigned BigInt::digits(onedig_t b) const
   int bits = -1;
   while (b)
     ++bits, b >>= 1;
-  return (single_bits * length + bits - 1) / bits;
+  return ((single_bits * length) + bits - 1) / bits;
 }
 
 char *BigInt::as_string(char *p, unsigned l, onedig_t b) const
@@ -577,7 +577,7 @@ bool BigInt::dump(unsigned char *p, unsigned n) const
   while (--i && (d >> i * CHAR_BIT) == 0)
     ;
 
-  unsigned m = ++i + (t - digit) * sizeof(onedig_t);
+  unsigned m = ++i + ((t - digit) * sizeof(onedig_t));
 
   // Fill in leading zeroes.
   if (m > n)

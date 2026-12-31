@@ -166,7 +166,7 @@ smt_astt fp_convt::mk_smt_nearbyint_from_float(smt_astt x, smt_astt rm)
     ctx->mk_zero_ext(a_exp, sbits - ebits));
   smt_astt shifted_sig = ctx->mk_bvlshr(
     ctx->mk_concat(a_sig, zero_s), ctx->mk_concat(zero_s, shift));
-  smt_astt div = ctx->mk_extract(shifted_sig, 2 * sbits - 1, sbits);
+  smt_astt div = ctx->mk_extract(shifted_sig, (2 * sbits) - 1, sbits);
   smt_astt rem = ctx->mk_extract(shifted_sig, sbits - 1, 0);
 
   assert(shift->sort->get_data_width() == sbits);
@@ -507,7 +507,7 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
 
   // cap the delta
 
-  smt_astt cap = ctx->mk_smt_bv(BigInt(2 * sbits + 3), ebits + 2);
+  smt_astt cap = ctx->mk_smt_bv(BigInt((2 * sbits) + 3), ebits + 2);
   smt_astt cap_le_delta = ctx->mk_bvule(cap, exp_delta);
   exp_delta = ctx->mk_ite(cap_le_delta, cap, exp_delta);
   assert(exp_delta->sort->get_data_width() == ebits + 2);
@@ -515,8 +515,8 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   // Alignment shift with sticky bit computation.
   smt_astt shifted_big = ctx->mk_bvlshr(
     ctx->mk_concat(f_sig, ctx->mk_smt_bv(BigInt(0), sbits)),
-    ctx->mk_zero_ext(exp_delta, (3 * sbits + 3) - (ebits + 2)));
-  smt_astt shifted_f_sig = ctx->mk_extract(shifted_big, 3 * sbits + 2, sbits);
+    ctx->mk_zero_ext(exp_delta, ((3 * sbits) + 3) - (ebits + 2)));
+  smt_astt shifted_f_sig = ctx->mk_extract(shifted_big, (3 * sbits) + 2, sbits);
   smt_astt alignment_sticky_raw = ctx->mk_extract(shifted_big, sbits - 1, 0);
   smt_astt alignment_sticky = ctx->mk_bvredor(alignment_sticky_raw);
   assert(shifted_f_sig->sort->get_data_width() == 2 * sbits + 3);
@@ -531,7 +531,7 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   assert(e_sig->sort->get_data_width() == 2 * sbits + 5);
   assert(shifted_f_sig->sort->get_data_width() == 2 * sbits + 5);
 
-  smt_astt sticky_wide = ctx->mk_zero_ext(alignment_sticky, 2 * sbits + 4);
+  smt_astt sticky_wide = ctx->mk_zero_ext(alignment_sticky, (2 * sbits) + 4);
   smt_astt e_plus_f = ctx->mk_bvadd(e_sig, shifted_f_sig);
   e_plus_f = ctx->mk_ite(
     ctx->mk_eq(ctx->mk_extract(e_plus_f, 0, 0), zero_1),
@@ -546,7 +546,7 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   smt_astt sum = ctx->mk_ite(eq_sgn, e_plus_f, e_minus_f);
   assert(sum->sort->get_data_width() == 2 * sbits + 5);
 
-  smt_astt sign_bv = ctx->mk_extract(sum, 2 * sbits + 4, 2 * sbits + 4);
+  smt_astt sign_bv = ctx->mk_extract(sum, (2 * sbits) + 4, (2 * sbits) + 4);
   smt_astt n_sum = ctx->mk_bvneg(sum);
 
   smt_astt res_sig_eq = ctx->mk_eq(sign_bv, one_1);
@@ -563,13 +563,13 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   smt_astt res_sgn =
     ctx->mk_bvor(ctx->mk_bvor(res_sgn_c1, res_sgn_c2), res_sgn_c3);
 
-  smt_astt is_sig_neg =
-    ctx->mk_eq(one_1, ctx->mk_extract(sig_abs, 2 * sbits + 4, 2 * sbits + 4));
+  smt_astt is_sig_neg = ctx->mk_eq(
+    one_1, ctx->mk_extract(sig_abs, (2 * sbits) + 4, (2 * sbits) + 4));
   sig_abs = ctx->mk_ite(is_sig_neg, ctx->mk_bvneg(sig_abs), sig_abs);
 
   // Result could have overflown into 4.xxx.
   assert(sig_abs->sort->get_data_width() == 2 * sbits + 5);
-  smt_astt extra = ctx->mk_extract(sig_abs, 2 * sbits + 4, 2 * sbits + 3);
+  smt_astt extra = ctx->mk_extract(sig_abs, (2 * sbits) + 4, (2 * sbits) + 3);
   smt_astt extra_is_zero = ctx->mk_eq(extra, ctx->mk_smt_bv(BigInt(0), 2));
 
   smt_astt res_exp = ctx->mk_ite(
@@ -590,7 +590,7 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
     ctx->mk_ite(ctx->mk_bvsle(zero_e2, sig_lz_capped), sig_lz_capped, zero_e2);
   res_exp = ctx->mk_bvsub(res_exp, renorm_delta);
   sig_abs = ctx->mk_bvshl(
-    sig_abs, ctx->mk_zero_ext(renorm_delta, 2 * sbits + 3 - ebits));
+    sig_abs, ctx->mk_zero_ext(renorm_delta, (2 * sbits) + 3 - ebits));
 
   unsigned too_short = 0;
   if (sbits < 5)
@@ -600,8 +600,8 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   }
 
   smt_astt sticky_h1 = ctx->mk_extract(sig_abs, sbits + too_short - 2, 0);
-  smt_astt sig_abs_h1 =
-    ctx->mk_extract(sig_abs, 2 * sbits + too_short + 4, sbits - 1 + too_short);
+  smt_astt sig_abs_h1 = ctx->mk_extract(
+    sig_abs, (2 * sbits) + too_short + 4, sbits - 1 + too_short);
   smt_astt sticky_h1_red =
     ctx->mk_zero_ext(ctx->mk_bvredor(sticky_h1), sbits + 5);
   smt_astt sig_abs_h1_f = ctx->mk_bvor(sig_abs_h1, sticky_h1_red);
@@ -613,7 +613,7 @@ fp_convt::mk_smt_fpbv_fma(smt_astt x, smt_astt y, smt_astt z, smt_astt rm)
   assert(res_sig_1->sort->get_data_width() == sbits + 4);
 
   smt_astt sig_abs_h2 =
-    ctx->mk_extract(sig_abs, 2 * sbits + too_short + 4, sbits + too_short);
+    ctx->mk_extract(sig_abs, (2 * sbits) + too_short + 4, sbits + too_short);
   smt_astt sticky_h2_red =
     ctx->mk_zero_ext(ctx->mk_bvredor(sticky_h1), sbits + 4);
   smt_astt sig_abs_h2_f =
@@ -1274,7 +1274,7 @@ static void add_core(
     ctx->mk_concat(
       ctx->mk_smt_bv(BigInt(0), (2 * (sbits + 3)) - ebits), exp_delta));
   smt_astt shifted_d_sig =
-    ctx->mk_extract(shifted_big, (2 * (sbits + 3) - 1), (sbits + 3));
+    ctx->mk_extract(shifted_big, ((2 * (sbits + 3)) - 1), (sbits + 3));
 
   smt_astt sticky_raw = ctx->mk_extract(shifted_big, sbits + 2, 0);
   smt_astt nil_sbit3 = ctx->mk_smt_bv(BigInt(0), sbits + 3);
@@ -1514,7 +1514,7 @@ smt_astt fp_convt::mk_smt_fpbv_mul(smt_astt x, smt_astt y, smt_astt rm)
 
   assert(product->sort->get_data_width() == 2 * sbits);
 
-  smt_astt h_p = ctx->mk_extract(product, 2 * sbits - 1, sbits);
+  smt_astt h_p = ctx->mk_extract(product, (2 * sbits) - 1, sbits);
   smt_astt l_p = ctx->mk_extract(product, sbits - 1, 0);
 
   smt_astt rbits;
@@ -2105,7 +2105,7 @@ smt_astt fp_convt::mk_leading_zeros(smt_astt &src, std::size_t max_bits)
   }
 
   smt_astt H = ctx->mk_extract(src, bv_sz - 1, bv_sz / 2);
-  smt_astt L = ctx->mk_extract(src, bv_sz / 2 - 1, 0);
+  smt_astt L = ctx->mk_extract(src, (bv_sz / 2) - 1, 0);
 
   unsigned H_size = H->sort->get_data_width();
 
@@ -2194,14 +2194,14 @@ void fp_convt::round(
 
   smt_astt sig_ext = ctx->mk_concat(sig, ctx->mk_smt_bv(BigInt(0), sig_size));
   smt_astt rs_sig = ctx->mk_bvlshr(
-    sig_ext, ctx->mk_zero_ext(sigma_neg_capped, 2 * sig_size - sigma_size));
-  smt_astt ls_sig =
-    ctx->mk_bvshl(sig_ext, ctx->mk_zero_ext(sigma, 2 * sig_size - sigma_size));
+    sig_ext, ctx->mk_zero_ext(sigma_neg_capped, (2 * sig_size) - sigma_size));
+  smt_astt ls_sig = ctx->mk_bvshl(
+    sig_ext, ctx->mk_zero_ext(sigma, (2 * sig_size) - sigma_size));
   smt_astt big_sh_sig = ctx->mk_ite(sigma_lt_zero, rs_sig, ls_sig);
   assert(big_sh_sig->sort->get_data_width() == 2 * sig_size);
 
-  std::size_t sig_extract_low_bit = (2 * sig_size - 1) - (sbits + 2) + 1;
-  sig = ctx->mk_extract(big_sh_sig, 2 * sig_size - 1, sig_extract_low_bit);
+  std::size_t sig_extract_low_bit = ((2 * sig_size) - 1) - (sbits + 2) + 1;
+  sig = ctx->mk_extract(big_sh_sig, (2 * sig_size) - 1, sig_extract_low_bit);
   assert(sig->sort->get_data_width() == sbits + 2);
 
   smt_astt sticky =

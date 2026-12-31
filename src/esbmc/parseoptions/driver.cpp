@@ -1155,7 +1155,7 @@ void esbmc_parseoptionst::help()
     80 - static_cast<ptrdiff_t>(
            title_start.length() + title_end.length() + esbmc_string.length()));
   auto const left_pad = std::string(inner / 2, '=');
-  auto const right_pad = std::string(inner - inner / 2, '=');
+  auto const right_pad = std::string(inner - (inner / 2), '=');
   log_status(
     "\n{}{}{}{}{}", title_start, left_pad, esbmc_string, right_pad, title_end);
 

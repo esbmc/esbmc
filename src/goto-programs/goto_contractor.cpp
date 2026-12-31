@@ -141,7 +141,8 @@ void goto_contractort::parse_intervals(const expr2tc &orig_expr)
   if (!is_constant_int2t(side2))
     return;
 
-  value = to_constant_int2t(side2).as_long() * (neg ? -1 : 1) + (neg ? -1 : 1);
+  value =
+    (to_constant_int2t(side2).as_long() * (neg ? -1 : 1)) + (neg ? -1 : 1);
 
   std::string symbol_name = to_symbol2t(obj).get_symbol_name();
   if (map.find(symbol_name) == CspMap::NOT_FOUND)

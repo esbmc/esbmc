@@ -225,7 +225,7 @@ TEST_CASE(
     uint64_t bits = rng();
     // Most values get a small exponent, so they have a fractional part.
     if (rng() % 4 != 0)
-      bits = (bits & 0x800fffffffffffffULL) | ((1013 + rng() % 40) << 52);
+      bits = (bits & 0x800fffffffffffffULL) | ((1013 + (rng() % 40)) << 52);
     double d;
     std::memcpy(&d, &bits, sizeof d);
     if (!std::isnan(d))

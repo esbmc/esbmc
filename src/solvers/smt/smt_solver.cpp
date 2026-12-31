@@ -2396,7 +2396,7 @@ static std::string fixed_point(const std::string &v, unsigned width)
     result = double2string(integer);
   else
   {
-    int64_t numerator = (integer * precision + fraction);
+    int64_t numerator = ((integer * precision) + fraction);
     result = itos(numerator) + "/" + double2string(precision);
   }
 
@@ -2762,7 +2762,7 @@ smt_astt smt_solver_baset::convert_bswap(const expr2tc &expr)
     thebytes.emplace_back(extract2tc(
       get_uint8_type(),
       op,
-      (byte * bits_per_byte + (bits_per_byte - 1)),
+      ((byte * bits_per_byte) + (bits_per_byte - 1)),
       (byte * bits_per_byte)));
   }
 
@@ -2825,7 +2825,7 @@ smt_astt smt_solver_baset::convert_member(const expr2tc &expr)
         raw_bytes.reserve(elem_bytes);
         for (unsigned int j = 0; j < elem_bytes; j++)
           raw_bytes.push_back(byte_extract2tc(
-            bytetype, to_bv, gen_ulong(i * elem_bytes + j), big_endian));
+            bytetype, to_bv, gen_ulong((i * elem_bytes) + j), big_endian));
 
         // Stitch bytes into one value.  big-endian: byte 0 at MSB (forward
         // accumulation); little-endian: byte 0 at LSB (reverse accumulation).
@@ -4879,7 +4879,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
         {
           expr2tc elem = constant_index_into_array(e, i);
           if (is_array_type(t.subtype))
-            store(elem, base + i * stride);
+            store(elem, base + (i * stride));
           else
           {
             if (

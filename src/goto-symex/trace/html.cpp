@@ -768,7 +768,7 @@ std::string html_report::code_steps::to_html(size_t last) const
     return fmt::format(
       end_format,
       step,
-      margin * step + 1,
+      (margin * step) + 1,
       previous_step_str,
       msg,
       next_step_str);
@@ -777,7 +777,7 @@ std::string html_report::code_steps::to_html(size_t last) const
     return fmt::format(
       jump_format,
       step,
-      margin * step + 1,
+      (margin * step) + 1,
       previous_step_str,
       msg,
       next_step_str);
@@ -785,7 +785,7 @@ std::string html_report::code_steps::to_html(size_t last) const
   return fmt::format(
     step_format,
     step,
-    margin * step + 1,
+    (margin * step) + 1,
     previous_step_str,
     msg,
     next_step_str);

@@ -175,7 +175,7 @@ static void add_padding(struct_typet &type, const namespacet &ns)
         if ((bit_field_bits % config.ansi_c.char_width) != 0)
         {
           const std::size_t pad = config.ansi_c.char_width -
-                                  bit_field_bits % config.ansi_c.char_width;
+                                  (bit_field_bits % config.ansi_c.char_width);
           it = pad_bit_field(components, it, pad);
         }
 
@@ -203,7 +203,7 @@ static void add_padding(struct_typet &type, const namespacet &ns)
     if ((bit_field_bits % config.ansi_c.char_width) != 0)
     {
       const std::size_t pad =
-        config.ansi_c.char_width - bit_field_bits % config.ansi_c.char_width;
+        config.ansi_c.char_width - (bit_field_bits % config.ansi_c.char_width);
       pad_bit_field(components, components.end(), pad);
     }
   }

@@ -88,7 +88,7 @@ static expr2tc update_object_bytes(
  * the @p n bytes at byte @p offset of a scalar of @p type. */
 static size_t byte_shift(const type2tc &type, size_t offset, size_t n)
 {
-  return lowest_address_high() ? type->get_width() / 8 - offset - n : offset;
+  return lowest_address_high() ? (type->get_width() / 8) - offset - n : offset;
 }
 
 // Computes the equivalent object value when considering a memset operation on

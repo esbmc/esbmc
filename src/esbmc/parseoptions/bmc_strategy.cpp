@@ -526,7 +526,7 @@ static uint64_t next_k_step(
 {
   auto advance = [k](uint64_t by, uint64_t add) {
     constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
-    return k > (top - add) / by ? top : k * by + add;
+    return k > (top - add) / by ? top : (k * by) + add;
   };
   uint64_t next = advance(factor, inc);
   if (max_jump > 0)

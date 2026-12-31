@@ -113,7 +113,8 @@ timest at(const std::vector<std::pair<unsigned, unsigned>> &round_thread)
   {
     const auto [round, thread] = round_thread[id];
     t["__ESBMC_po_round$" + std::to_string(id)] = round;
-    t["__ESBMC_po_clock$" + std::to_string(id)] = (round * 2 + thread) * n + id;
+    t["__ESBMC_po_clock$" + std::to_string(id)] =
+      (((round * 2) + thread) * n) + id;
   }
   return t;
 }

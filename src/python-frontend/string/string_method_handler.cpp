@@ -375,7 +375,7 @@ std::string apply_format_spec(
   }
   int width = 0;
   while (p < spec.size() && std::isdigit(static_cast<unsigned char>(spec[p])))
-    width = width * 10 + (spec[p++] - '0');
+    width = (width * 10) + (spec[p++] - '0');
   char grouping = '\0';
   if (p < spec.size() && (spec[p] == ',' || spec[p] == '_'))
     grouping = spec[p++];
@@ -385,7 +385,7 @@ std::string apply_format_spec(
     ++p;
     prec = 0;
     while (p < spec.size() && std::isdigit(static_cast<unsigned char>(spec[p])))
-      prec = prec * 10 + (spec[p++] - '0');
+      prec = (prec * 10) + (spec[p++] - '0');
   }
   char type = (p < spec.size()) ? spec[p++] : '\0';
   if (p != spec.size())
@@ -4077,7 +4077,7 @@ exprt string_handler::handle_string_center(
   // the width are odd (Objects/unicodeobject.c unicode_center_impl:
   // left = marg/2 + (marg & width & 1)), e.g. "ab".center(7) == "---ab--".
   long long pad = width - length;
-  long long left = pad / 2 + (pad & width & 1);
+  long long left = (pad / 2) + (pad & width & 1);
   long long right = pad - left;
   std::string result(static_cast<size_t>(left), fill);
   result += input;

@@ -770,7 +770,7 @@ ieee_floatt &ieee_floatt::operator/=(const ieee_floatt &other)
   // Scale so the quotient keeps at least two bits below the f+1 that align()
   // keeps, even for a subnormal dividend, then fold any remainder into a
   // sticky bit: a truncated quotient on a halfway point would round as a tie.
-  const unsigned shift = 2 * spec.f + 3;
+  const unsigned shift = (2 * spec.f) + 3;
   exponent -= other.exponent;
   exponent += spec.f;
   exponent -= shift;
