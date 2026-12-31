@@ -353,8 +353,14 @@ protected:
    * This recomputes the interval of the LHS to be of RHS, i.e. LHS == RHS.
    *
    * @param assignment
+   * @param recursive Join the interval with the one the LHS has
+   * @param ai The analysis, if a LHS that is no symbol may keep what
+   *           havoc_target keeps
    */
-  void assign(const expr2tc &assignment, const bool recursive = false);
+  void assign(
+    const expr2tc &assignment,
+    const bool recursive = false,
+    const ai_baset *ai = nullptr);
 
   /**
    * @brief Applies LHS <= RHS and RHS <= LHS from assignment instructions
