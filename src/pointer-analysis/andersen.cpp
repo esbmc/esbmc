@@ -4,6 +4,8 @@
 #include <util/base/prefix.h>
 #include <util/lang/c_types.h>
 
+#include <deque>
+
 namespace
 {
 expr2tc strip_casts(const expr2tc &e)
@@ -488,7 +490,9 @@ void andersent::solve()
     }
 
   std::vector<bool> queued(pts.size(), false);
-  std::vector<node_id> worklist;
+  // First in, first out: a set gathers what its predecessors add before it is
+  // propagated, rather than being propagated again for each addition.
+  std::deque<node_id> worklist;
   const auto enqueue = [&queued, &worklist](node_id n) {
     if (!queued[n])
     {
@@ -508,8 +512,8 @@ void andersent::solve()
 
   while (!worklist.empty())
   {
-    const node_id n = worklist.back();
-    worklist.pop_back();
+    const node_id n = worklist.front();
+    worklist.pop_front();
     queued[n] = false;
 
     // Snapshot: resolving a dereference through n can grow pts[n] itself.
