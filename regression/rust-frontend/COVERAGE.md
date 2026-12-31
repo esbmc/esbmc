@@ -222,6 +222,7 @@ limitations.
 | `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*` | a read of an element between the old and new length that was never written is esbmc#12850's row |
 | `<[T; N]>::try_from(Vec<T>)` and `try_into` of a `Vec` to an array | alloc's own body: `set_len(0)`, `ptr::read` of the buffer as `*const [T; N]` (an `array_type2t` read through `dereference2t`) and the drop of the emptied vector | supported (#13563) | `vec_try_into_array_*` | a length other than `N` gives the vector back in `Err`; elements move without being dropped twice. Elements may hold pointers (`vec_try_into_array_ref_*`, `vec_try_into_array_box_pass`; esbmc#13564) |
 | arrays of pointers inside a struct or tuple, copied through a `Vec` buffer or out of the function that built them (`vec![([&a, &b], 0)]`, `W { p: t[i], .. }`) | no lowering of their own; the value set (`value_set.cpp`) follows the addresses through the bytes of the store and of the read, and keeps those of an array member that a propagated value still names | supported (esbmc#13564) | `github_13564_*`, `struct_pointer_array_copy_*` | before this, a read through such a pointer was nondeterministic and unchecked: an out-of-bounds read passed (`github_13564_oob_fail`, `struct_pointer_array_copy_oob_fail`), and valid programs failed |
+| an enum, struct or `Option` that holds a pointer, assigned to an element of an array built with `[x; N]`, then read at a symbolic index (`let mut p = [None; 2]; p[1] = Some(&a); p[i]`) | no lowering of its own; the value set (`value_set.cpp`) looks the member up in the assigned value | supported (esbmc#14317) | `github_14317_*` | before this the pointer had no object: a write through it was lost (`github_14317_fail` was proved) and a read gave any value |
 | `Vec::from_raw_parts` called from the crate's `unsafe` code, of any lowered `T` | alloc's own body, preceded by a `vec_raw` statement (three `code_assert2t`): unless the size of `T` or the capacity is zero, `capacity <= isize::MAX / size` and the pointer is at offset zero of a live dynamic object (`__ESBMC_is_dynamic`, `valid_object2t`) with `dynamic_size2t == capacity * size`; `__ESBMC_alloc_align` equals `T`'s alignment; the address is a multiple of that alignment. alloc's body asserts `length <= capacity` and that the pointer is not null | supported (PR vrs/vec-from-raw-parts) | `unsafe_vec_from_raw_parts_*`, `unsupported_string_from_raw_parts` | the contract is "Memory layout" in `std::vec`; that the first `length` elements hold valid values is not asserted, as for `Vec::set_len`: only a read of one that does not is reported (`_uninit_fail`); two vectors of one buffer fail when the second is dropped (`_twice_fail`); `String::from_raw_parts` stays rejected, as its UTF-8 contract is not checked |
 | `compare_bytes` intrinsic (core's bytewise slice equality and `Ord::cmp` on `[u8]`: `Vec<u8> == Vec<u8>`, equality of slices of byte arrays) | one `u8` dereference loop: `result = 0`; for `i < count`, the first pair `left[i] != right[i]` sets `result = -1 or 1` (unsigned compare) and leaves the loop; `code_ifthenelse2t`, `code_goto2t`, `dereference2t` | supported (this PR) | `compare_bytes_{nested,vec_eq,cmp}_{pass,fail}` | each byte is read through a dereference symex checks, none when the count is zero (a dangling pointer is valid); only the sign of the result is meaningful (memcmp's magnitude is unspecified); needs `--incremental-bmc` when the length comes from a `Vec` |
 | lexicographic `<`, `<=`, `>`, `>=` of arrays, slices and `&str` | core's `chaining_*` bodies; a one-byte niche-tagged enum (`ControlFlow<bool>`) transmuted to `u8` is `Op::EnumBits` | supported | `array_lex_cmp_*`, `slice_lex_cmp_*`, `str_lex_cmp_*` | the byte of a niche variant is `niche_start + (index - niche_variants.start)`; any other enum transmute stays rejected |
@@ -319,6 +320,7 @@ limitations.
 | `#[global_allocator]` | `System`, std's default, lowers like a crate without the attribute. Any other type is rejected (`own_global_allocator` in the driver finds it in the functions that the attribute expands to). No irep2 extension | supported (`System`, this PR), rejected (others) | `global_allocator_system_*`, `unsupported_global_allocator`, `unsupported_global_allocator_{in_function,named_system}` | the functions that the attribute generates are not `unsafe` or exported code of the crate (`global_allocator_system_{print,extern}_*`). alloc's allocations are lowered as `malloc` and never call the crate's allocator, so on master an assertion about what it does (a count, a refused size) read SUCCESSFUL although it fails natively. Calling it instead would not be exact either: the models of `HashMap`, `HashSet` and `format!` do not allocate as std does |
 | `to_string` of integers, `bool`, `char` and references to `&str` (`&&str`, ...), also through `T: ToString`, `ToString::to_string` as a function and `map` | alloc's own MIR for `char` and the references (`specialized_to_string` in the driver). For an integer or `bool`, whose text has a symbolic length that alloc's copy would unwind without bound, and whose digits come from core's `_fmt`, which has no MIR, `specialized_to_string` of `runtime.rs`: the text of `format!` in room for the longest one, then a `String` with alloc's capacity | supported (this PR) | `to_string_{integer,wide,limits,128,capacity,bool,char,generic,map}_*`, `unsupported_to_string_{float,dyn}` | the capacity is alloc's: the length for an unsigned integer or `bool`, the most digits (and one for the sign of a negative value) for a signed one. A loop over text of a symbolic length has no bound, as for `format!`. Rejected: floats, a `&dyn Display`, `format_args!` |
 | code of the crate that runs without a call from `main`: before it or after it (`.init_array`, `.fini_array`, assembly, `Termination::report`, and `Debug` or `Drop` of an error that `main` returns), or in place of a library function (`#[no_mangle] fn malloc`) | rejected by the driver once lowering has succeeded (`runs_outside_main`). No irep2 extension | rejected (this PR); other exported symbols, sections and results of `main` supported | `unsupported_link_section_*`, `unsupported_assembly_*`, `unsupported_library_symbol_*`, `unsupported_main_result_*`, `exported_symbol_*`, `main_result_*` | each read SUCCESSFUL on master although it fails natively. A library symbol is one that a library crate declares `extern` (std's `libc` declares most of C's), that rustc or LLVM calls (`fmodf`, `bcmp`, `sincos`), or that starts with `__`. Conservative: `abs` or `time` is rejected although std may never call it, `asm!` also in a function that is not compiled, and a result of `main` also when the handwritten impl is of an unrelated type |
+| `io::Write` of `Vec<u8>` and `&mut [u8]` (`write`, `write_all`, `flush`), `io::Read` of `&[u8]` (`read`, `read_exact`, `read_to_end`, `read_to_string`, `by_ref`) and its `BufRead` (`fill_buf`, `consume`, `read_until`); `write_all`, `read` and `read_exact` of `VecDeque<u8>`; `read_exact` and `write_all` of impls in the crate; `io::Error` from an `ErrorKind` or an `errno`, `kind`, `raw_os_error`; `String::try_reserve` | std's own MIR (`io_item` in the driver). `io::Error` is std's struct of one `pointer_type2t` that holds a tag and the kind or `errno`: `typecast2t` of a `constant_int2t` or of the encoded `usize`; std's constant errors point to a global `SimpleMessage`. The `match` of an `errno` to its `ErrorKind`, which has no exported MIR, has an arm for each `errno` that the driver's own std maps. `try_reserve` is in `runtime.rs`. No irep2 extension | supported (this PR) | `io_*`, `string_try_reserve_*`, `unsupported_io_*` | `NonNull::without_provenance` stays rejected in the crate. Rejected: `Error::new` and `other`, `last_os_error`, `{:?}` and `{}` of an `io::Error`, `read_line`, `lines`, `bytes`, `take`, `chain`, `Cursor`, `io::copy`, `write!` to a `Vec<u8>`, vectored writes, `dyn Read` and `dyn Write`, the standard streams, files |
 
 ## Kani suite
 
@@ -8400,6 +8402,23 @@ No construct stops more than 5 harnesses of the Kani suite, so probes chose it: 
 - Next run: reject `#[global_allocator]` (see Open limitations). Then `==` of nested arrays of integers (`[[u8; 2]; 2]`), which stops at core's
   `raw_eq`, and `io::Write`, `io::Read` and `BufRead` of `Vec<u8>` and `&[u8]`, which with `io::Cursor` and `io::Error` stop 7 of the probes.
 
+## Pointers in an assigned array element increment (esbmc#14317)
+
+No irep2 extension, no driver, FFI or `rust_mir.cpp` change. Shared code: `value_set.cpp`.
+
+- Fixtures (new, 5): `github_14317_{pass,fail,read_pass,mut_pass,mut_fail}`. In C, `regression/esbmc/github_14317{,_fail}`.
+- GOTO (`github_14317_fail`), unchanged: `ASSIGN _3={ .None = {} }`, `ASSIGN parts={ _3, _3 }`, `ASSIGN _4={ .None={}, .Some={ .0=_5 } }`,
+  `ASSIGN parts[_7]=_4`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 3628/3628, Z3 4.13.3 3608/3608; 20 are pinned to Bitwuzla.
+  With master `2a2c93fa40` merged: 3641/3641, 3621/3621. With `a3e7c7bef3` merged (300 s for `THOROUGH`): 3852/3852, 3832/3832.
+- Unit tests 1026/1026, also after the merge. Bitwuzla only, before it: `esbmc` 4903 pass, 46 skipped, 19 fail; `esbmc-cpp/cpp` 1650 pass, 1 skipped, 8 fail; `cbmc`,
+  `extensions`, `field-sensitivity` and `loop-invariants` 778/778. The 27 failures are the same on master in this build (LLVM 18.1.3, no Boolector).
+  With `a3e7c7bef3` merged: unit tests 1028/1028; these suites and `incremental-smt` 7499 pass, 47 skipped, 15 fail, all of which ask for Boolector.
+- Native oracle: 5/5 agree under both solvers. Kani 0.69.0: 5/5 agree.
+- Mutation: without the change 6 of the 7 fixtures fail under each solver; both `github_14317_fail` read SUCCESSFUL. Same with `a3e7c7bef3` merged.
+- Coverage: unmeasured.
+- Next run: esbmc#14328.
+
 ## Start-up code and library symbols increment
 
 The false proofs that #14405 recorded, and others of the same kind found while fixing them. No irep2 extension, no FFI change, no C++ change and no shared code.
@@ -8446,6 +8465,33 @@ C++ change and no shared code. The measurement of the challenge is in `docs/road
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row, `ThinBox`, `Box::into_unique` and `downcast` of `dyn Any + Send`.
 - Next run: `ThinBox` (feature `thin_box`).
+
+## `io::Read` and `io::Write` of byte buffers increment
+
+Named next by the nested array equality increment. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 33): those in the matrix row, 26 with a verdict and 7 rejected.
+- `decode_repr` has a `wrapping_byte_sub`, which made every address of the program a sum of two parts that symex does not fold. It only takes a tag off
+  an address that has it, so it now counts as the steps of core's sorts do (`offset_near_object`): the kind of a constant `io::Error` needs no
+  solver, where Z3 took 4 s.
+- GOTO (`io_error_errno_fail`, `Repr::new_os`): `_4=(unsigned long int)code`, `_3=_4 << ((unsigned long int)((unsigned int)32 & 63))`,
+  `n=_3 | 2`, then `_5.pointer=( tag-() { } *)addr.0.0`; `decode_error_kind` starts with `IF _1 == 1 THEN GOTO 1`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 3905/3905, Z3 3885/3885; 20 are pinned to
+  Bitwuzla. `memrchr_rfind_pass` ran out of time with Bitwuzla beside other jobs and passes alone in 72 s. Unit tests: 1028/1028. Built with LLVM 18.1.3.
+  With #14426 merged: the 101 fixtures of the two PRs pass under both solvers, and the driver writes the same MIR as master for the 3940 others.
+- The driver writes the same MIR as master `fed1184f4`, or the same rejection, for the 3872 other fixtures.
+- Native oracle: 26/26 agree with Bitwuzla's counterexamples, 13/13 of the `_fail` ones with Z3's. 11 of the 13 passing ones run on every input.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`): 26/26 agree.
+- Mutation (Bitwuzla): master's driver fails all 26. Each `errno` given the kind of the next one fails 1, std's constant errors given the kind
+  `NotFound` 6, every encoded error that kind 5, and `try_reserve` that reserves nothing 2. No fixture fails if the constant `io::Error` that rustc
+  folds to an integer gets another kind: it is the `OutOfMemory` of a `Vec` that exceeds `isize::MAX` bytes, which no slice can cause.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for all: 355
+  (43.9%) lower and 454 (56.1%) are rejected by the frontend or rustc. Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. Reading a slice of symbolic length to the end unwinds without bound (`append_elements`), as any `Vec` copy of
+  symbolic length does. Z3 is slow if whether there is an error depends on the input: `read_to_string` of one nondet byte took 57 to 103 s.
+- Next run: `write!` to a `Vec<u8>` and `io::Cursor`; then `io::Error::new` and `{:?}` of an `io::Error`.
+
 ## Trait objects in constants and statics increment
 
 Chosen from 80 one-line probes of core and std constructs on master `06a9e6b2d`: 18 are rejected, and this is the most basic of them in the
