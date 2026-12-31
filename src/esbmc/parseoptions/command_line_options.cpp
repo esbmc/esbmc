@@ -692,22 +692,17 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("floatbv", true);
 
-  if (cmdline.isset("context-bound"))
-    options.set_option("context-bound", cmdline.getval("context-bound"));
-  else
-    options.set_option("context-bound", -1);
+  // A default value makes this option always set.
+  options.set_option("context-bound", cmdline.getval("context-bound"));
 
   // The schedule that MPOR keeps can need more context switches than an
   // equivalent one it prunes, so a bound could cut both (#14415). The
   // strategies that raise the bound themselves keep MPOR: they claim no proof
   // from a round that the bound cut.
-  if (
-    atoi(options.get_option("context-bound").c_str()) >= 0 &&
-    !cmdline.isset("incremental-context-bound"))
-    options.set_option("no-por", true);
-
   if (cmdline.isset("incremental-context-bound"))
     options.set_option("incremental-context-bound", true);
+  else if (atoi(options.get_option("context-bound").c_str()) >= 0)
+    options.set_option("no-por", true);
 
   if (cmdline.isset("max-context-bound"))
     options.set_option(

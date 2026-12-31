@@ -3614,14 +3614,17 @@ std::size_t execution_statet::generate_hash() const
   // thread just ran. Omitting it collided such pairs, and
   // post_hash_collision_cleanup marks every switch from the survivor explored,
   // so the violating schedule was never generated (#6831).
+  //
+  // Each thread's guard and assumed conditions are part of it because they
+  // decide which paths are feasible, and neither pc nor values record them
+  // (#14416).
   std::size_t h = l2->generate_l2_state_hash();
   esbmct::hash_combine(h, active_thread);
-  hash_assumptions(h);
-  for (std::size_t tid = 0; tid < threads_state.size(); ++tid)
+  for (const auto &it : threads_state)
   {
-    const goto_symex_statet &it = threads_state[tid];
-    hash_paths(h, tid);
     esbmct::hash_combine(h, it.source.pc->location_number);
+    esbmct::hash_combine(h, it.guard.as_expr()->crc());
+    esbmct::hash_combine(h, it.assumed_hash);
     // Frame 0 is the thread's entry, whose calling_location is its own
     // end_of_function (goto_symex_statet::initialize): past-the-end, so its
     // location_number is whatever memory follows the list.
@@ -3631,54 +3634,6 @@ std::size_t execution_statet::generate_hash() const
   }
 
   return h;
-}
-
-void execution_statet::hash_assumptions(std::size_t &h) const
-{
-  // A set, as neither the order nor the number of times that a condition was
-  // assumed changes which executions remain.
-  std::set<std::size_t> assumed;
-  const auto &eq = static_cast<const symex_target_equationt &>(*target);
-  for (const auto &step : eq.SSA_steps)
-    if (step.is_assume() && !is_true(step.cond))
-      assumed.insert(step.cond->crc());
-  for (const auto &a : deferred_assumptions)
-    assumed.insert(a.cond->crc());
-
-  esbmct::hash_combine(h, assumed.size());
-  for (std::size_t a : assumed)
-    esbmct::hash_combine(h, a);
-}
-
-void execution_statet::hash_paths(std::size_t &h, unsigned int tid) const
-{
-  // These replace every path of the thread when it next runs, with the values
-  // of that moment (restore_last_paths).
-  const auto &preserved = preserved_paths[tid];
-  esbmct::hash_combine(h, preserved.size());
-  if (!preserved.empty())
-  {
-    for (const auto &[loc, path] : preserved)
-    {
-      esbmct::hash_combine(h, loc->location_number);
-      esbmct::hash_combine(h, path.guard.as_expr()->crc());
-    }
-    return;
-  }
-
-  // A parked path still holds the values from when it was parked.
-  esbmct::hash_combine(h, threads_state[tid].guard.as_expr()->crc());
-  for (const auto &frame : threads_state[tid].call_stack)
-    for (const auto &[loc, paths] : frame.merge_state_map)
-      for (const auto &path : paths)
-      {
-        esbmct::hash_combine(h, loc->location_number);
-        esbmct::hash_combine(h, path.guard.as_expr()->crc());
-        esbmct::hash_combine(
-          h,
-          static_cast<const state_hashing_level2t &>(path.level2)
-            .generate_l2_state_hash());
-      }
 }
 
 std::size_t execution_statet::update_hash_for_assignment(const expr2tc &rhs)

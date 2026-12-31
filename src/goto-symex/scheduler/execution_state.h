@@ -929,18 +929,10 @@ public:
 
   /**
    *  Hash the entire execution state: the value last assigned to each variable,
-   *  the active thread, the assumptions made, and each thread's program
-   *  counter, calling locations and live paths. Requires --state-hashing.
+   *  the active thread, and each thread's program counter, guard,
+   *  assumptions and calling locations. Requires --state-hashing.
    */
   std::size_t generate_hash() const;
-
-  /** Mix into h the conditions assumed so far: equal values do not make two
-   *  states equal if one is infeasible (#14416). */
-  void hash_assumptions(std::size_t &h) const;
-
-  /** Mix into h where thread tid can continue, and under which guards: its
-   *  program counter does not name its parked paths (#14416). */
-  void hash_paths(std::size_t &h, unsigned int tid) const;
 
   /** Hash an assigned value. */
   std::size_t update_hash_for_assignment(const expr2tc &rhs);

@@ -1,25 +1,21 @@
 #include <assert.h>
 #include <pthread.h>
-int nondet_int(void);
-int x, y;
+_Bool nondet_bool(void);
+_Bool y, p;
 void *work(void *arg)
 {
-  if (x == 1)
-  {
-    int a = y;
-    assert(a != 1);
-  }
+  if (y)
+    return 0;
+  _Bool b = y;
+  assert(!b || p);
   return 0;
 }
 int main(void)
 {
+  p = nondet_bool();
+  y = 1;
   pthread_t t;
-  int c = nondet_int();
-  x = nondet_int();
-  __ESBMC_assume(x != 1);
   pthread_create(&t, 0, work, 0);
-  x = 1;
-  if (c)
-    assert(c);
+  y = p;
   y = 1;
 }

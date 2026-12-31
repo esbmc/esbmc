@@ -1,4 +1,4 @@
 CORE
 main.c
---state-hashing --no-por
+--no-pointer-check
 ^VERIFICATION FAILED$
