@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion .*->value == 3$
+^VERIFICATION FAILED$

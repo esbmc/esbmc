@@ -1,0 +1,5 @@
+CORE
+main.c
+--inductive-step --multi-property --unwind 3
+^VERIFICATION SUCCESSFUL$
+^\s*PASSED\s+\[main\.assertion\.\d+\]\s+line\s+8\s+s is even$
