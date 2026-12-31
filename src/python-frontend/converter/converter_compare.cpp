@@ -137,12 +137,11 @@ exprt python_converter::compare_constants_internal(
   }
 
   // Array vs array comparisons (string literal comparison)
+  // Check if both are char arrays (strings)
   if (
     (lhs.type().is_array() && rhs.type().is_array()) &&
     (type_utils::is_char_storage(lhs.type().subtype()) &&
      type_utils::is_char_storage(rhs.type().subtype())))
-
-  // Check if both are char arrays (strings)
   {
     if (is_class_object(lhs) || is_class_object(rhs))
       return compare_class_objects(op, lhs, rhs);

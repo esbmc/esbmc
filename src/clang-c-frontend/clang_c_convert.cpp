@@ -948,12 +948,11 @@ bool clang_c_convertert::get_function(
   exprt &new_expr)
 {
   // If the function is not defined but this is not the definition, skip it
+  // Continue for virtual method as we need its type to make virtual function
+  // table
   if (
     (fd.isDefined() && !fd.isThisDeclarationADefinition()) &&
     (!is_fd_virtual_or_overriding(fd)))
-
-    // Continue for virtual method as we need its type to make virtual function
-    // table
     return false;
 
   // per https://eel.is/c++draft/dcl.spec.auto#general-14 return types of

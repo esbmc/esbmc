@@ -820,12 +820,11 @@ exprt python_math::handle_floor_division(
     return floordiv_call;
   }
 
+  // Only fold direct constants; folding symbols can become unsound when
+  // symbol-table values are not kept in sync after reassignment.
   if (
     (is_int(lhs.type())) &&
     (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type())))
-
-  // Only fold direct constants; folding symbols can become unsound when
-  // symbol-table values are not kept in sync after reassignment.
   {
     const BigInt lhs_val = python_expr::constant_int_value(lhs);
     const BigInt rhs_val = python_expr::constant_int_value(rhs);
@@ -1023,13 +1022,12 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
 
 exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 {
+  // Constant-fold when we have a concrete value that is either:
+  //  - non-negative finite, or
+  //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
   if (
     std::optional<double> val = try_resolve_constant_double(operand);
     (val.has_value()) && (*val >= 0.0 || std::isnan(*val) || std::isinf(*val)))
-
-    // Constant-fold when we have a concrete value that is either:
-    //  - non-negative finite, or
-    //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
     return from_double(std::sqrt(*val), double_type());
 
   return build_unary_c_math_call(

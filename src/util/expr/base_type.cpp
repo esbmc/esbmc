@@ -101,12 +101,11 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     return true;
 
   // loop avoidance
+  // already in same set?
   if (
     (is_symbol_type(type1) && is_symbol_type(type2)) &&
     identifiers.make_union(
       to_symbol_type(type1).symbol_name, to_symbol_type(type2).symbol_name))
-
-    // already in same set?
     return true;
 
   if (is_symbol_type(type1))
@@ -217,11 +216,10 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     return true;
 
   // loop avoidance
+  // already in same set?
   if (
     (type1.id() == "symbol" && type2.id() == "symbol") &&
     identifiers.make_union(type1.identifier(), type2.identifier()))
-
-    // already in same set?
     return true;
 
   if (type1.id() == "symbol")

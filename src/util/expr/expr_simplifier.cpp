@@ -3562,22 +3562,20 @@ expr2tc bitor2t::do_simplify() const
 
       // Case 1: band.side_1 = ~a, band.side_2 = b
       expr2tc unwrapped1 = unwrap_if_not(band.side_1);
+      // Check if OR contains both unwrapped1 (a) and band.side_2 (b)
       if (
         (!is_nil_expr(unwrapped1)) &&
         ((bor.side_1 == unwrapped1 && bor.side_2 == band.side_2) ||
          (bor.side_2 == unwrapped1 && bor.side_1 == band.side_2)))
-
-        // Check if OR contains both unwrapped1 (a) and band.side_2 (b)
         return band.side_1; // return ~a
 
       // Case 2: band.side_2 = ~a, band.side_1 = b
       expr2tc unwrapped2 = unwrap_if_not(band.side_2);
+      // Check if OR contains both unwrapped2 (a) and band.side_1 (b)
       if (
         (!is_nil_expr(unwrapped2)) &&
         ((bor.side_1 == unwrapped2 && bor.side_2 == band.side_1) ||
          (bor.side_2 == unwrapped2 && bor.side_1 == band.side_1)))
-
-        // Check if OR contains both unwrapped2 (a) and band.side_1 (b)
         return band.side_2; // return ~a
     }
   }
@@ -3596,22 +3594,20 @@ expr2tc bitor2t::do_simplify() const
 
     // Case 1: bxor.side_1 = ~a, bxor.side_2 = b
     expr2tc unwrapped1 = unwrap_if_not(bxor.side_1);
+    // Check if AND contains both unwrapped1 (a) and bxor.side_2 (b)
     if (
       (!is_nil_expr(unwrapped1)) &&
       ((band.side_1 == unwrapped1 && band.side_2 == bxor.side_2) ||
        (band.side_2 == unwrapped1 && band.side_1 == bxor.side_2)))
-
-      // Check if AND contains both unwrapped1 (a) and bxor.side_2 (b)
       return bxor_expr;
 
     // Case 2: bxor.side_2 = ~a, bxor.side_1 = b
     expr2tc unwrapped2 = unwrap_if_not(bxor.side_2);
+    // Check if AND contains both unwrapped2 (a) and bxor.side_1 (b)
     if (
       (!is_nil_expr(unwrapped2)) &&
       ((band.side_1 == unwrapped2 && band.side_2 == bxor.side_1) ||
        (band.side_2 == unwrapped2 && band.side_1 == bxor.side_1)))
-
-      // Check if AND contains both unwrapped2 (a) and bxor.side_1 (b)
       return bxor_expr;
   }
 

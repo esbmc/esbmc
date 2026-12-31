@@ -531,18 +531,16 @@ typet python_converter::get_type_from_annotation(
       if (type_id == "NoneType")
         return any_type();
 
+      // User-defined class named "dict"/"Dict" takes precedence over built-in
       if (
         (type_id == "dict" || type_id == "Dict") &&
         (!json_utils::is_class(type_id, *ast_json)))
-
-        // User-defined class named "dict"/"Dict" takes precedence over built-in
         return dict_handler_->get_dict_struct_type();
 
+      // User-defined class named "list"/"List" takes precedence over built-in
       if (
         (type_id == "list" || type_id == "List") &&
         (!json_utils::is_class(type_id, *ast_json)))
-
-        // User-defined class named "list"/"List" takes precedence over built-in
         return type_handler_.get_list_type();
 
       return type_handler_.get_typet(type_id);

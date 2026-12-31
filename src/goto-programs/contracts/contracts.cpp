@@ -2251,13 +2251,12 @@ expr2tc code_contractst::replace_return_value_in_expr(
           const symbol2t &sym = to_symbol2t(inner);
           std::string sym_name = id2string(sym.get_symbol_name());
 
+          // ret_val holds the actual return value; for pointer-return
+          // functions it has type T*. Generate: (*ret_val).member
           if (
             (sym_name.contains("__ESBMC_return_value") ||
              sym_name == "return_value") &&
             (is_pointer_type(ret_val->type)))
-
-          // ret_val holds the actual return value; for pointer-return
-          // functions it has type T*. Generate: (*ret_val).member
           {
             const pointer_type2t &ptr_type = to_pointer_type(ret_val->type);
             // The subtype may be a symbol_type2t — resolve it so that

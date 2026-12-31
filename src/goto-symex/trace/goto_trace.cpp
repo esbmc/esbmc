@@ -1157,10 +1157,9 @@ void show_goto_trace(
         (step.pc->is_other() && is_nil_expr(step.lhs)) ||
         step.pc->is_function_call() || binds_parameter(ns, step))
       {
+        // if the file is empty then it's probably internally created and
+        // should not print out
         if (simplify_trace && (!input_file_check(step.pc->location)))
-
-          // if the file is empty then it's probably internally created and
-          // should not print out
           break;
 
         if (prev_step_nr != step.step_nr || first_step)

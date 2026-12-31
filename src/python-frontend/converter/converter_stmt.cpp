@@ -9449,11 +9449,6 @@ void python_converter::get_var_assign(
       module_scope_rhs_needs_type_probe(ast_node))
     {
       is_right = true;
-      if (
-        (!ast_node["value"].is_null()) &&
-        (!rhs_skips_type_probe(ast_node["value"])) &&
-        (ast_node["value"].value("_type", std::string()) != "Call"))
-
       // This RHS build only exists to probe rhs.type() for the Any/char*
       // string adjustment below; the value is discarded and the real RHS is
       // built again later. Skip it for kinds whose type is statically known
@@ -9464,7 +9459,10 @@ void python_converter::get_var_assign(
       // list-construction cost on construction-heavy programs (#5121). Calls
       // are skipped too, to avoid re-running their side effects (e.g. a
       // second list.pop()).
-
+      if (
+        (!ast_node["value"].is_null()) &&
+        (!rhs_skips_type_probe(ast_node["value"])) &&
+        (ast_node["value"].value("_type", std::string()) != "Call"))
       {
         // Discarded probe: suppress the ZeroDivisionError guard so a
         // division here is not emitted (and its divisor not evaluated) an

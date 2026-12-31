@@ -4872,9 +4872,8 @@ bool function_call_expr::is_math_comb_call() const
   const std::string &func_name = function_id_.get_function();
 
   // Check if it's the wrapper function
-  if ((func_name == "comb") && (call_["func"]["_type"] == "Attribute"))
-
   // Verify it's being called from the math module
+  if ((func_name == "comb") && (call_["func"]["_type"] == "Attribute"))
   {
     std::string caller = get_object_name();
     return (caller == "math");
@@ -10124,13 +10123,12 @@ exprt function_call_expr::finalize_call(
 
         // Handle string default values: ensure they are properly initialized
         // Check if default value is a string array type
+        // For constant string arrays, convert to string_constantt to ensure
+        // proper initialization
         if (
           (default_val.type().is_array() &&
            type_utils::is_char_storage(default_val.type().subtype())) &&
           (default_val.is_constant() || default_val.id() == "constant"))
-
-        // For constant string arrays, convert to string_constantt to ensure
-        // proper initialization
         {
           // Use existing string extraction utility
           std::string str_content =
@@ -10200,11 +10198,10 @@ exprt function_call_expr::finalize_call(
 
   // For constructors without current_lhs, create temp var and add self if
   // needed
+  // Only add self if its placeholder is still unfilled
   if (
     (function_type_ == FunctionType::Constructor && !converter_.current_lhs) &&
     (call.arguments().front().is_nil()))
-
-  // Only add self if its placeholder is still unfilled
   {
     // Create temporary object as self parameter
     const std::string requested_class = function_id_.get_class();

@@ -1301,11 +1301,10 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
       .return_type();
   }
 
+  // Handle cases like x = [0] * 5
   if (
     (list_value.contains("_type") && list_value["_type"] == "BinOp") &&
     (list_value["op"]["_type"] == "Mult"))
-
-  // Handle cases like x = [0] * 5
   {
     exprt left_expr = get_expr_helper(list_value["left"]);
     exprt right_expr = get_expr_helper(list_value["right"]);

@@ -25,13 +25,12 @@ void pattern_checker::do_pattern_check()
        itr != ast_nodes.end();
        ++itr, ++index)
   {
+    // locate the target function
     if (
       ((*itr).contains("kind") && (*itr).contains("nodeType") &&
        (*itr).contains("name")) &&
       ((*itr)["kind"].get<std::string>() == "function" &&
        (*itr)["nodeType"].get<std::string>() == "FunctionDefinition"))
-
-    // locate the target function
     {
       if (!target_func.empty())
       {

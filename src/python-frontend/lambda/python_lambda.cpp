@@ -175,6 +175,7 @@ typet python_lambda::infer_lambda_return_type(
     std::string body_type = body_node["_type"].get<std::string>();
 
     // String concatenation (BinOp with Add and string constant)
+    // Check if the right operand is a string constant
     if (
       (body_type == "BinOp" && body_node.contains("op") &&
        body_node["op"].contains("_type") &&
@@ -183,8 +184,6 @@ typet python_lambda::infer_lambda_return_type(
        body_node["right"]["_type"] == "Constant" &&
        body_node["right"].contains("value") &&
        body_node["right"]["value"].is_string()))
-
-    // Check if the right operand is a string constant
     {
       return gen_pointer_type(signed_char_type());
     }
