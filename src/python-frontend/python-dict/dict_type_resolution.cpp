@@ -97,8 +97,10 @@ void python_dict_handler::resolve_dict_subscript_types(
 }
 
 typet python_dict_handler::get_dict_value_type_from_annotation(
-  const nlohmann::json &annotation_node)
+  const nlohmann::json &annotation)
 {
+  const nlohmann::json &annotation_node =
+    type_utils::optional_inner(annotation);
   // Get the slice which contains the key and value types
   if (!annotation_node.contains("slice"))
     return empty_typet();
@@ -815,10 +817,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   const bool no_annotation =
     !var_decl.contains("annotation") || var_decl["annotation"].is_null();
   const bool bare_dict_annotation =
-    !no_annotation && var_decl["annotation"].is_object() &&
-    var_decl["annotation"].value("_type", std::string()) == "Name" &&
-    var_decl["annotation"].value("id", std::string()) == "dict" &&
-    !var_decl["annotation"].contains("slice");
+    !no_annotation &&
+    is_name(type_utils::optional_inner(var_decl["annotation"]), "dict");
   if (no_annotation || bare_dict_annotation)
   {
     const nlohmann::json bound = var_decl.value("value", nlohmann::json());

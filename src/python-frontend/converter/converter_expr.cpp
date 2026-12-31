@@ -1985,11 +1985,11 @@ bool python_converter::is_boolop_bound(const nlohmann::json &name)
 {
   if (name.value("_type", "") != "Name")
     return false;
-  const nlohmann::json value =
-    json_utils::find_var_decl(
-      name["id"].get<std::string>(), current_func_name_, *ast_json)
-      .value("value", nlohmann::json());
-  return value.is_object() && value.value("_type", "") == "BoolOp";
+  // Null for a parameter of a method.
+  const nlohmann::json decl = json_utils::find_var_decl(
+    name["id"].get<std::string>(), current_func_name_, *ast_json);
+  return decl.contains("value") && decl["value"].is_object() &&
+         decl["value"].value("_type", "") == "BoolOp";
 }
 
 /// Whether @p name is bound to the dict a user function's call returns, as in

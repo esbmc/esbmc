@@ -1658,7 +1658,18 @@ private:
   /// `main_python_file` alone before extra command-line files existed.
   bool is_program_file(const std::string &file) const;
 
+  /// Applies dict_argument to the arguments @p args of a call of a function of
+  /// type @p type.
+  void coerce_dict_arguments(
+    const nlohmann::json &element,
+    const code_typet &type,
+    exprt::operandst &args);
+
   exprt get_function_call(const nlohmann::json &ast_block);
+  exprt dict_argument(
+    const nlohmann::json &element,
+    const typet &dict_type,
+    const exprt &arg);
   void coerce_struct_argument(
     const nlohmann::json &element,
     const typet &param_type,
@@ -2531,6 +2542,8 @@ private:
 
   typet nullable_dict_pointee(const typet &t) const;
   bool is_dict(const typet &t) const;
+  exprt stored_none_flag(const exprt &value) const;
+  typet parameter_type(const nlohmann::json &element);
   bool holds_dict(const symbolt *symbol) const;
   bool is_optional_dict(const typet &t) const;
   bool keeps_pointer_type_on_none(const typet &t);
@@ -4525,7 +4538,12 @@ private:
     const std::string &op,
     exprt &operand,
     const locationt &loc);
+  symbolt *own_text_method(
+    const std::string &cls,
+    std::initializer_list<const char *> names);
   exprt str_dunder_call(const exprt &value, const locationt &loc);
+  const symbolt *exact_repr_method(const nlohmann::json &node);
+  void run_element_reprs(const exprt &list, const nlohmann::json &node);
   bool try_dispatch_dunder_setitem(
     const nlohmann::json &target,
     const nlohmann::json &ast_node,

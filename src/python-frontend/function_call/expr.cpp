@@ -1189,7 +1189,7 @@ static bool is_plain_class(const std::string &name, const nlohmann::json &ast)
 
 /// Whether @p node stores to, or deletes, an attribute that changes how an
 /// instance prints, or calls setattr, which can do either.
-static bool rebinds_repr_attribute(const nlohmann::json &node)
+bool rebinds_repr_attribute(const nlohmann::json &node)
 {
   if (node.is_object())
   {
@@ -1369,6 +1369,7 @@ exprt function_call_expr::handle_repr_call()
     exprt object_repr = repr_of_object(object_value);
     if (object_repr.is_not_nil())
       return object_repr;
+    converter_.run_element_reprs(value_expr, arg);
     // Types without a repr model keep the general-call fallback: a clean
     // error, never a wrong fold.
     exprt repr = converter_.get_string_handler().build_repr(
@@ -1872,6 +1873,7 @@ exprt function_call_expr::build_constant_from_arg() const
       if (!dunder_result.is_nil())
         return dunder_result;
 
+      converter_.run_element_reprs(value_expr, arg);
       // Numeric / boolean variables: convert_to_string folds constants to a
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.
@@ -5170,13 +5172,13 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   model_call.location() = converter_.get_location_from_decl(call_);
 
   python_math &math = converter_.get_math_handler();
-  exprt zr = complex_part(z, "real");
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2;
-  migrate_expr(zr, zr2);
-  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
+  expr2tc z2;
+  migrate_expr(z, z2);
+  expr2tc fast_guard =
+    equality2tc(complex_part(z2, "real"), from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -10234,6 +10236,9 @@ exprt function_call_expr::finalize_call(
       converter_.current_block->copy_to_operands(temp_decl);
 
       call.arguments().front() = gen_address_of(build_symbol(temp_self));
+
+      converter_.coerce_dict_arguments(
+        call_, to_code_type(func_symbol->get_type()), call.arguments());
 
       // Emit the constructor call directly as a FUNCTION_CALL instruction so
       // ESBMC inlines it (codet("expression") would produce OTHER and be

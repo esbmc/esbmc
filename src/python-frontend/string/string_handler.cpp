@@ -2060,6 +2060,7 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if ((has_spec || conversion != -1) && converter_.can_emit_runtime_guard())
     expr = converter_.store_call_result(expr, expr.location(), "fstring_arg");
   converter_.convert_function_call_to_side_effect(expr);
+  converter_.run_element_reprs(expr, value["value"]);
 
   if (conversion != -1 && conversion != 's')
     return has_spec ? build_nondet_string_fallback(expr.location())
