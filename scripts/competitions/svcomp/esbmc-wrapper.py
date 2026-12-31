@@ -661,9 +661,10 @@ def partial_order_timeout(time_limit):
   return min(time_limit, TOTAL_BUDGET) // 2
 
 
-# Wall-clock seconds and memory cap for each k-induction round of a
+# Wall-clock seconds and memory caps for the k-induction rounds of a
 # no-overflow task.
 KIND_OVERFLOW_TIMEOUT = 60
+KIND_OVERFLOW_UNROLL_TIMEOUT = 30
 KIND_OVERFLOW_MEMLIMIT = "2500m"
 # Bounds for the inductive step's havoced loop variables. Assuming the overflow
 # checks keeps a counter's bound when widening sends the other one to infinity.
@@ -1269,7 +1270,7 @@ def verify_overflow_by_k_induction(command_line, benchmark, keep_loops):
   res = parse_result(run(command_line, KIND_OVERFLOW_TIMEOUT).decode(), Property.overflow)
   if (res not in decided and res != Result.err_memout and not keep_loops
       and not check_if_benchmark_contains_pthread(benchmark)):
-    res = parse_result(run(command_line + GOTO_UNWIND, KIND_OVERFLOW_TIMEOUT).decode(),
+    res = parse_result(run(command_line + GOTO_UNWIND, KIND_OVERFLOW_UNROLL_TIMEOUT).decode(),
                        Property.overflow)
   return res if res in decided else None
 
