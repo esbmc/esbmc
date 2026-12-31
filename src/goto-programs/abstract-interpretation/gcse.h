@@ -90,7 +90,6 @@ public:
     return false;
   }
 
-public:
   bool merge(
     const cse_domaint &b,
     goto_programt::const_targett,

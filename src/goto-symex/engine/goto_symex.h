@@ -63,7 +63,6 @@ public:
 
   // Types
 
-public:
   /** Record of a dynamically allocated object. */
   class allocated_obj
   {

@@ -82,7 +82,6 @@ public:
     std::optional<parked_patht> parked;
   };
 
-public:
   /**
    *  Sets up a single thread, with a function call to the "main" function just
    *  encoded. _target and l2init may be instances of subclasses; they are
@@ -965,7 +964,6 @@ public:
    *  @see goto_symext::analyze_args */
   void analyze_args(const expr2tc &expr) override;
 
-public:
   /** State of each thread, indexed by thread ID. The reachability_treet that
    *  owns this state is reachable via the inherited goto_symext::art1. */
   std::vector<goto_symex_statet> threads_state;

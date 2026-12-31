@@ -141,7 +141,6 @@ public:
       abort();
     }
 
-  public:
     ~merge_statet() = default;
 
   protected:

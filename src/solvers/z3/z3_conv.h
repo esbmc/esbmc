@@ -35,7 +35,6 @@ public:
   z3_convt(const namespacet &ns, const optionst &options);
   ~z3_convt() override;
 
-public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;

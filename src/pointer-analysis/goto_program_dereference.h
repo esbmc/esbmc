@@ -63,7 +63,6 @@ protected:
     goto_programt::targett target,
     bool checks_only = false);
 
-protected:
   void
   dereference_expr(expr2tc &expr, bool checks_only, dereferencet::modet mode);
 
