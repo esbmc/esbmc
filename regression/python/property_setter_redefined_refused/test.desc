@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: main\.py:20:0: unsupported: this use of the property 'level', which has a setter or deleter$
