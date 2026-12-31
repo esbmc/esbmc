@@ -3312,19 +3312,20 @@ fn zero_sized<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .is_ok_and(|layout| layout.is_zst() && !layout.is_uninhabited())
 }
 // The size and alignment with which a box of `t` is allocated and freed: those
-// of std's type, also if a model replaces it. None for a zero-sized `t`, which
-// is never allocated.
+// of std's type, also if a model replaces it.
 fn heap_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (!layout.is_zst()).then(|| {
-        [layout.size.bytes(), layout.align.abi.bytes()]
-            .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
-    })
+    let bytes = [layout.size.bytes(), layout.align.abi.bytes()];
+    Some(bytes.map(|bytes| FfiOperand::bits(Type::U64, bytes.into())))
 }
-// The size and alignment a box passes to `dealloc` when dropped.
+// The size and alignment a box passes to `dealloc` when dropped. None for a
+// pointee without a size, which is never allocated.
 fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
-    heap_layout(tcx, freed_globally(tcx, t)?)
+    let env = ty::TypingEnv::fully_monomorphized();
+    let inner = freed_globally(tcx, t)?;
+    let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
+    heap_layout(tcx, inner).filter(|_| !layout.is_zst())
 }
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
 // that the pointer is the start of a heap object of `T`'s size and alignment.
