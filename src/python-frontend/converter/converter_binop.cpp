@@ -4221,8 +4221,26 @@ static void reject_opaque_array_operator(
   const typet &lhs,
   const typet &rhs);
 
+/// Whether CPython raises TypeError for \p op on operands of the categories
+/// \p lhs and \p rhs, one of them a str.
+static bool rejects_str_operand(
+  const std::string &op,
+  const std::string &lhs,
+  const std::string &rhs)
+{
+  const auto known = [](const std::string &c) {
+    return c == "string" || c == "numeric";
+  };
+  if (!known(lhs) || !known(rhs) || (lhs != "string" && rhs != "string"))
+    return false;
+  // str + str is concatenation and str * int repetition.
+  return !(op == "Add" && lhs == rhs) && !(op == "Mult" && lhs != rhs);
+}
+
 // A 1-char str from indexing or chr() is modelled as an 8-bit int, so an
 // operator CPython rejects on a str would otherwise run as int arithmetic.
+// `+` and `*` are checked for every str: they would reach pointer arithmetic
+// and the repetition lowering.
 exprt python_converter::char_operand_type_error(
   const std::string &op,
   const exprt &lhs,
@@ -4243,19 +4261,14 @@ exprt python_converter::char_operand_type_error(
     {"RShift", ">>"}};
   const auto symbol = symbols.find(op);
   if (
-    symbol == symbols.end() || (!type_utils::is_char_type(lhs.type()) &&
-                                !type_utils::is_char_type(rhs.type())))
+    symbol == symbols.end() || !rejects_str_operand(
+                                 op,
+                                 get_python_type_category(lhs.type()),
+                                 get_python_type_category(rhs.type())))
     return nil_exprt();
-
-  const std::string lc = get_python_type_category(lhs.type());
-  const std::string rc = get_python_type_category(rhs.type());
-  const auto known = [](const std::string &c) {
-    return c == "string" || c == "numeric";
-  };
-  // str + str is concatenation and str * int repetition.
   if (
-    !known(lc) || !known(rc) || (op == "Add" && lc == rc) ||
-    (op == "Mult" && lc != rc))
+    op != "Add" && op != "Mult" && !type_utils::is_char_type(lhs.type()) &&
+    !type_utils::is_char_type(rhs.type()))
     return nil_exprt();
 
   const auto name = [this](const typet &t) {
