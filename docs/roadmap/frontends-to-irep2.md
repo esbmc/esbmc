@@ -22,7 +22,7 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 | 0 — Option F spike | no-go for C/C++ (§36); Solidity's `sol_class` dropped (§37). What landed instead is an unreflected `irep_idt` field: `cpp_type` on the bitvector and float type kinds (§80), `cformat` on the constant kinds (#7864) | §36, §37, §80 |
 | 1 — dispatcher to 100 % | done. 0 declines over 8 660 corpus tests (§29–§30); the five origin sites (§84–§86), the remaining guards (§87–§93) and the whole-body fallback (§94) are settled. `--no-irep2-native-body` is an accepted no-op. Not run: SV-COMP, other solvers | §29–§31, §84–§94 |
 | 2 — W3 removal | struck (§37.3). B-4 is still not met: `cpp_expr2string.cpp`, `goto2c/expr2c.cpp`, `c_expr2string.cpp` and `clang_cpp_exception_id.cpp` read the spelling off legacy nodes | §33.4, §37 |
-| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). `github_10124_same_type_fail` aborted ("got code, expected pointer") until `decay_array_arguments` took the address of a code-typed argument bound to a pointer parameter (pinned by `irep2_github_10124_same_type{,_fail}_codearg`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `github_7359_mixed_arity` (an untyped parameter indexed) crashed under the flag with `irep2_cast_error` in `goto_check`; the index arm now rewrites an empty-typed source to `*((T *)&base + i)` as `clang_c_adjust::adjust_index` does (pinned by `irep2_empty_source_index`). Under the flag `typecheck` returned before `prune_unreferenced_library_functions`, so all 440 library functions stayed in the GOTO program and `--show-claims` listed their claims (`github_10259_enumerate` pins their absence); the prune now runs before the branch (pinned by `irep2_prune_library_claims{,_used}`). `__ESBMC_list_eq` still unwinds without bound. `github_10501_fail` (CORE, `--unwind 4`) gave no verdict in 120 s under the flag against 1.5 s on legacy. The adjuster rewrites `&"x"` to `&"x"[0]`, and `same_object2t::do_simplify` left `SAME-OBJECT(&"x"[0], &"x")` undecided, so the key copied by `list_push` stayed symbolic and every `Counter` lookup branched (5 735 symex assignments against 1 543). `handle_symmetric_cases` now roots an element of a string literal at the literal (pinned by `irep2_counter_str_key{,_fail}` and the `same_object_fold` unit test). The earlier `list_find_index` / `values_equal` reading was a symptom of that, not a model hang. The converter is moving one kind of site at a time; entry 280 is the latest | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
+| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). `github_10124_same_type_fail` aborted ("got code, expected pointer") until `decay_array_arguments` took the address of a code-typed argument bound to a pointer parameter (pinned by `irep2_github_10124_same_type{,_fail}_codearg`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `github_7359_mixed_arity` (an untyped parameter indexed) crashed under the flag with `irep2_cast_error` in `goto_check`; the index arm now rewrites an empty-typed source to `*((T *)&base + i)` as `clang_c_adjust::adjust_index` does (pinned by `irep2_empty_source_index`). Under the flag `typecheck` returned before `prune_unreferenced_library_functions`, so all 440 library functions stayed in the GOTO program and `--show-claims` listed their claims (`github_10259_enumerate` pins their absence); the prune now runs before the branch (pinned by `irep2_prune_library_claims{,_used}`). `__ESBMC_list_eq` still unwinds without bound. `github_10501_fail` (CORE, `--unwind 4`) gave no verdict in 120 s under the flag against 1.5 s on legacy. The adjuster rewrites `&"x"` to `&"x"[0]`, and `same_object2t::do_simplify` left `SAME-OBJECT(&"x"[0], &"x")` undecided, so the key copied by `list_push` stayed symbolic and every `Counter` lookup branched (5 735 symex assignments against 1 543). `handle_symmetric_cases` now roots an element of a string literal at the literal (pinned by `irep2_counter_str_key{,_fail}` and the `same_object_fold` unit test). The earlier `list_find_index` / `values_equal` reading was a symptom of that, not a model hang. The converter is moving one kind of site at a time; entry 284 is the latest | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
 | 4 — shared kit | done | §38 |
 | 5 — jimple | done | `scope-jimple-irep2.md` |
 | 6 — clang-c | open. The two value writes are blocked on IREP2 having no bitfield type, a struct's `methods()` not crossing the seam, and the tag symbol not existing when the value is migrated | `scope-clang-c-irep2.md` §153, §160–§162 |
@@ -8451,3 +8451,92 @@ Neither side of the source check that `build_member` now takes from `build_membe
 After the merge with `7cbe3589ed`, unit tests 1153/1153, and the 74 tests pass under Bitwuzla or the solver their flags name, and 70 under Z3. The
 others (`power8`, `power16`, `github_10552_half_power{,_fail}`) give no verdict there in 100 s or run out of memory, on master either. Not run: the
 GOTO comparison after that merge, the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 281. The tuple elements and complex parts the converter migrates at once are built in IREP2 (2026-12-31)
+
+At nine places the Python frontend built a legacy value and migrated it at once. Two are the elements of a tuple whose padding is stripped or that
+is sliced; they call the new `get_tuple_element2()`. One is the order of two nested tuples, which `lex_lt` now returns in IREP2. Four are parts of a
+complex number: both in `cmath.log`, the real part in the guard of the inverse functions of `cmath`, and the imaginary part in `np.conj`. The last two
+are the float that `int()` tests for infinity and NaN. The `migrate_census.sh` total for `src/python-frontend` falls from 488 to 484.
+Unit tests in `irep2_type_roundtrip_test.cpp` and `complex_type_test.cpp` compare the new elements and parts with the migrated ones, on both sides
+of the branch for a tuple literal.
+
+The chain that selects a tuple element by a variable index stays legacy: it compares the legacy types to choose how to build each step.
+
+Evidence, measured on `176cbd4a35`: the `--goto-functions-only` output of 326 `regression/python`, `numpy`, `humaneval`, `python-contracts` and
+`python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 18 of them print no function. 26 reach one
+of the places, two of them new, and they reach every one; the others are a random sample of the 1467 programs searched for the constructs.
+
+The value was then replaced by a wrong one at one place at a time. A test changes result for all nine, two of them, the infinity and NaN tests of
+`int()`, after `irep2_int_of_tagged_nonfinite{,_fail}` was added.
+
+Unit tests 1154/1154. The 26 tests pass under Bitwuzla or the solver their flags name, and under Z3. So do 127 other tests on tuples, complex numbers
+and tagged values under the first, and 123 under Z3; the other four (`np_linalg_eig_complex_pair_success`, `np_linalg_eig_complex_3x3_success`,
+`np_linalg_complex_input_order_fail`, `np_linalg_complex_input_real_parts_edge`) give no verdict there in 110 s, on master either. Not run: the full
+python and numpy labels, the tests that need cvc5, SV-COMP, an instrumented coverage build.
+
+## 282. The calls the converter migrates at once are built in IREP2 (2026-12-30)
+
+At 11 places the Python frontend built a call, a read or a cast in IREP2, lowered it, and migrated it back. Seven are calls: `__ESBMC_float_is_or_eq`
+for two container members, and `__ESBMC_list_size`, `__ESBMC_list_is_tuple` (four) and the list comparison itself, for `==` on lists and for
+`isinstance(x, list)`. Four are in `extract_pyobject_value`: the `type_id` of an element (two), and the integer or the pointer its `value` points to.
+They call `build_call_expr2()`, `build_call2()`, `build_dereference2()` or `build_deref_member2()`, and the legacy forms of the first three now call
+them too. The `migrate_census.sh` total for `src/python-frontend` falls from 488 to 477. A unit test in `irep2_type_roundtrip_test.cpp` compares the
+new nodes with the migrated ones.
+
+The calls of `strncmp`, `isspace` and a user's `__contains__` stay legacy: the converter sets a location on them, which `side_effect_function_call2tc`
+does not take.
+
+Evidence, measured on `176cbd4a35`: the `--goto-functions-only` output of 844 `regression/python`, `numpy`, `humaneval`, `python-contracts` and
+`python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 163 of them reach one of the places, and
+they reach every one.
+
+The value was then replaced by a wrong one at one place at a time. A test changes result for 10 of the 11. A wrong list size only selects the list
+model instead of the unrolled comparison; no test changes result, but the GOTO program does.
+
+Unit tests 1154/1154. The 163 tests pass under Bitwuzla or the solver their flags name, and 160 under Z3. The others (`str_of_symbolic_float{,_fail}`,
+`view_general_copied_builtin_success`) give no verdict there in 100 s, on master either. Not run: the full python and numpy labels, SV-COMP, an
+instrumented coverage build.
+
+## 283. A guarded raise takes its condition in IREP2 (2026-12-31)
+
+`emit_guarded_raise` takes a legacy condition, and at 13 places the Python frontend built the condition in IREP2 and lowered it for the call. An
+overload now takes the IREP2 condition and lowers it once. The places are the guards of a method called on `None`, of `int()` of `None`, an infinity
+or a NaN, of `float()` of `None`, of an int too large for a float, of `int.to_bytes` (two), of `x + s` with an untyped `x`, of a power (two), of the
+order of two tuples, and of `math.log(x, base)`. The lowered node is the same, so no GOTO program changes.
+
+The calls to `migrate_expr_back` and `migrate_type_back` in `src/python-frontend` fall from 290 to 278, and those to `migrate_expr` and `migrate_type`
+stay at 473. The TOTAL that `migrate_census.sh` prints is the second number alone: its forward pattern does not match the `_back` names, which it then
+subtracts. So it stays at 473 here, and the totals in the earlier entries leave out the back-migrations.
+
+The callers that build a legacy condition keep the legacy overload.
+
+Evidence, measured on `02f2ef00fb`: of 328 `regression/python`, `numpy` and `humaneval` programs, 214 print functions under
+`--goto-functions-only`, and their output is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. Of the other 114, the
+frontend refuses 105, with the same error on master, and nine need cvc5, which was not built. 55 of the 214 reach one of the places, and they reach
+every one. The condition was then negated at one place at a time. A test changes result for all 13.
+
+Unit tests 1158/1158. The 56 tests that reach a place pass under Bitwuzla or the solver their flags name, and 52 under Z3. The others
+(`humaneval_124`, `humaneval_144_fail`, `github_10552_half_power{,_fail}`) give no verdict there in 100 s, on master either. Not run: the full python
+and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 284. The bounds of a list slice are computed in IREP2 (2026-12-31)
+
+`handle_range_slice` resolves each bound of a list slice in up to five steps (the default, the size added to a negative value, the choice for a bound
+that may be `None`, and the two clamps), and lowered and migrated the value back between them. It now builds the bound in IREP2 and lowers it once.
+`resolve_fixed_axis_index` did the same with the run-time index of a numpy column, between the index and its check. The calls to `migrate_expr` in
+`list_access.cpp` fall from 15 to 6 and those to `migrate_expr_back` from 24 to 21, and the `migrate_census.sh` total for `src/python-frontend` from
+473 to 464.
+
+Evidence, measured on `18547895d6`: of 544 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs with a slice or an array index,
+513 print functions under `--goto-functions-only`, and the output of all 544 is identical to master's, apart from `__file__`, and `unpack` and
+`compvar` names. 86 of them slice a list this way and four index a column at run time. A build with coverage of `list_access.cpp` reaches every line
+added.
+
+One value was then replaced by a wrong one at 15 places, one at a time. A test changes result for 14 of them, two, the lower and the upper check
+of a column index, after `irep2_column_index_error{,_fail}` was added: the array bounds check reports the same index when the `IndexError` is lost.
+For the last, the final position of a slice with a negative step, tests that take 2 s give no verdict in 100 s.
+
+Unit tests 1159/1159. The 90 tests, and three more on constant column and fancy indices, pass under Bitwuzla or the solver their flags name, and 90 of
+the 93 under Z3. The others (`list_slice_literal_call_fail`, `list_copy_slot_rebind`, `dynamic_type_scalar_tag_list_slice_fail`) give no verdict there
+in 100 s, on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build of the whole tree.

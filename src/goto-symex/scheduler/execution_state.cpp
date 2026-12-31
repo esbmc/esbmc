@@ -508,10 +508,13 @@ void execution_statet::record_parked_path(
 
 void execution_statet::assume(const expr2tc &assumption)
 {
-  goto_symext::assume(assumption);
-
+  // Before the assumption: a false one kills the path guard, and analyze_read
+  // ignores a dead path, so the read a blocked thread waits on would be lost
+  // (#14417).
   if (threads_state.size() >= thread_cswitch_threshold)
     analyze_read(assumption);
+
+  goto_symext::assume(assumption);
 }
 
 void execution_statet::defer_assumption(const expr2tc &assumption)
@@ -3437,6 +3440,15 @@ static void check_chain_points_forward(
     "MPOR dependency chain leaves the newest transition");
 }
 
+bool execution_statet::switch_would_drop_paths() const
+{
+  size_t parked = 0;
+  for (const auto &frame : threads_state[active_thread].call_stack)
+    for (const auto &[target, paths] : frame.merge_state_map)
+      parked += paths.size();
+  return parked > (last_transition.parked ? 1 : 0);
+}
+
 void execution_statet::calculate_mpor_constraints()
 {
   // Run at the end of a transition, to update the dependency chain (MPOR paper,
@@ -3602,10 +3614,17 @@ std::size_t execution_statet::generate_hash() const
   // thread just ran. Omitting it collided such pairs, and
   // post_hash_collision_cleanup marks every switch from the survivor explored,
   // so the violating schedule was never generated (#6831).
+  //
+  // Each thread's guard and assumed conditions are part of it because they
+  // decide which paths are feasible, and neither pc nor values record them
+  // (#14416).
   std::size_t h = l2->generate_l2_state_hash();
   esbmct::hash_combine(h, active_thread);
-  for (const auto &it : threads_state)
+  hash_assumptions(h);
+  for (std::size_t tid = 0; tid < threads_state.size(); ++tid)
   {
+    const goto_symex_statet &it = threads_state[tid];
+    hash_paths(h, tid);
     esbmct::hash_combine(h, it.source.pc->location_number);
     // Frame 0 is the thread's entry, whose calling_location is its own
     // end_of_function (goto_symex_statet::initialize): past-the-end, so its
@@ -3616,6 +3635,54 @@ std::size_t execution_statet::generate_hash() const
   }
 
   return h;
+}
+
+void execution_statet::hash_assumptions(std::size_t &h) const
+{
+  // A set, as neither the order nor the number of times that a condition was
+  // assumed changes which executions remain.
+  std::set<std::size_t> assumed;
+  const auto &eq = static_cast<const symex_target_equationt &>(*target);
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assume() && !is_true(step.cond))
+      assumed.insert(step.cond->crc());
+  for (const auto &a : deferred_assumptions)
+    assumed.insert(a.cond->crc());
+
+  esbmct::hash_combine(h, assumed.size());
+  for (std::size_t a : assumed)
+    esbmct::hash_combine(h, a);
+}
+
+void execution_statet::hash_paths(std::size_t &h, unsigned int tid) const
+{
+  // These replace every path of the thread when it next runs, with the values
+  // of that moment (restore_last_paths).
+  const auto &preserved = preserved_paths[tid];
+  esbmct::hash_combine(h, preserved.size());
+  if (!preserved.empty())
+  {
+    for (const auto &[loc, path] : preserved)
+    {
+      esbmct::hash_combine(h, loc->location_number);
+      esbmct::hash_combine(h, path.guard.as_expr()->crc());
+    }
+    return;
+  }
+
+  // A parked path still holds the values from when it was parked.
+  esbmct::hash_combine(h, threads_state[tid].guard.as_expr()->crc());
+  for (const auto &frame : threads_state[tid].call_stack)
+    for (const auto &[loc, paths] : frame.merge_state_map)
+      for (const auto &path : paths)
+      {
+        esbmct::hash_combine(h, loc->location_number);
+        esbmct::hash_combine(h, path.guard.as_expr()->crc());
+        esbmct::hash_combine(
+          h,
+          static_cast<const state_hashing_level2t &>(path.level2)
+            .generate_l2_state_hash());
+      }
 }
 
 std::size_t execution_statet::update_hash_for_assignment(const expr2tc &rhs)
@@ -3787,28 +3854,32 @@ void execution_statet::state_hashing_level2t::make_assignment(
   const expr2tc &const_value,
   const expr2tc &assigned_value)
 {
+  // By L1 name, taken before L2 renames it: threads that run one function each
+  // have their own locals, as do the activations of a recursive one (#14416).
+  const name_record rec(to_symbol2t(lhs_sym));
   renaming::level2t::make_assignment(lhs_sym, const_value, assigned_value);
 
   // If there's no body to the assignment, don't hash.
   if (!is_nil_expr(assigned_value))
-  {
-    // XXX - consider whether to use l1 names instead. Recursion, reentrancy.
-    std::size_t hash = owner->update_hash_for_assignment(assigned_value);
-    std::string orig_name = to_symbol2t(lhs_sym).thename.as_string();
-    current_hashes[orig_name] = hash;
-  }
+    current_hashes[rec] = owner->update_hash_for_assignment(assigned_value);
+}
+
+void execution_statet::state_hashing_level2t::retire(const name_record &rec)
+{
+  renaming::level2t::retire(rec);
+  current_hashes.erase(rec);
 }
 
 std::size_t
 execution_statet::state_hashing_level2t::generate_l2_state_hash() const
 {
   // Mix in the key as well as the value, so that the hash depends on *which*
-  // variable holds a value. The map's order follows irep_idt intern indices:
-  // it is stable within a run, but hashes cannot be compared across runs.
+  // variable holds a value. The keys derive from irep_idt intern indices:
+  // they are stable within a run, but hashes cannot be compared across runs.
   std::size_t h = 0;
   for (const auto &current_hashe : current_hashes)
   {
-    esbmct::hash_combine(h, current_hashe.first);
+    esbmct::hash_combine(h, current_hashe.first.hash);
     esbmct::hash_combine(h, current_hashe.second);
   }
   return h;

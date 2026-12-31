@@ -1,4 +1,5 @@
 CORE
 main.c
 
+REQUIRES error_h
 ^VERIFICATION SUCCESSFUL$

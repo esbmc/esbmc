@@ -1003,6 +1003,15 @@ void python_converter::emit_guarded_raise(
   add_instruction(guard);
 }
 
+void python_converter::emit_guarded_raise(
+  const expr2tc &cond,
+  const std::string &exception,
+  const std::string &message,
+  const locationt &location)
+{
+  emit_guarded_raise(migrate_expr_back(cond), exception, message, location);
+}
+
 exprt python_converter::guard_operand(
   exprt operand,
   const nlohmann::json &element,
@@ -1054,7 +1063,7 @@ exprt python_converter::guard_method_receiver(
     "receiver",
     [&](const expr2tc &value, const locationt &loc) {
       emit_guarded_raise(
-        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        equality2tc(value, gen_zero(value->type)),
         "AttributeError",
         "'NoneType' object has no attribute '" + method + "'",
         loc);
@@ -1083,7 +1092,7 @@ exprt python_converter::guard_nonfinite_float_to_int(
       if (!is_float)
       {
         emit_guarded_raise(
-          migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+          equality2tc(value, gen_zero(value->type)),
           "TypeError",
           "int() argument must be a string, a bytes-like object or a real "
           "number, not 'NoneType'",
@@ -1091,12 +1100,12 @@ exprt python_converter::guard_nonfinite_float_to_int(
         return;
       }
       emit_guarded_raise(
-        migrate_expr_back(isinf2tc(value)),
+        isinf2tc(value),
         "OverflowError",
         "cannot convert float infinity to integer",
         loc);
       emit_guarded_raise(
-        migrate_expr_back(isnan2tc(value)),
+        isnan2tc(value),
         "ValueError",
         "cannot convert float NaN to integer",
         loc);
@@ -1146,7 +1155,7 @@ void python_converter::raise_if_overflows_float(
   if (!may_overflow_float(operand, divisor))
     return;
   emit_guarded_raise(
-    migrate_expr_back(overflows_double(operand, divisor)),
+    overflows_double(operand, divisor),
     "OverflowError",
     divisor.is_nil() ? "int too large to convert to float"
                      : "integer division result too large for a float",
@@ -1191,7 +1200,7 @@ exprt python_converter::guard_int_fits_bytes(
       const type2tc &type = value->type;
       if (!is_signed)
         emit_guarded_raise(
-          migrate_expr_back(lessthan2tc(value, gen_zero(type))),
+          lessthan2tc(value, gen_zero(type)),
           "OverflowError",
           "can't convert negative int to unsigned",
           loc);
@@ -1202,9 +1211,9 @@ exprt python_converter::guard_int_fits_bytes(
         BigInt::power2(8 * length - (is_signed && length != 0));
       const BigInt least = is_signed && length != 0 ? -limit : BigInt(0);
       emit_guarded_raise(
-        migrate_expr_back(or2tc(
+        or2tc(
           greaterthanequal2tc(value, constant_int2tc(type, limit)),
-          lessthan2tc(value, constant_int2tc(type, least)))),
+          lessthan2tc(value, constant_int2tc(type, least))),
         "OverflowError",
         "int too big to convert",
         loc);
@@ -1264,10 +1273,7 @@ exprt python_converter::guard_none_conversion(
     "conv_arg",
     [this, &message](const expr2tc &value, const locationt &loc) {
       emit_guarded_raise(
-        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
-        "TypeError",
-        message,
-        loc);
+        equality2tc(value, gen_zero(value->type)), "TypeError", message, loc);
     });
 }
 
@@ -4200,7 +4206,7 @@ void python_converter::guard_untyped_str_concat(
   migrate_expr(value, value2);
   const expr2tc str2 = gen_zero(untyped_str_type2());
   emit_guarded_raise(
-    migrate_expr_back(not2tc(isinstance2tc(value2, str2))),
+    not2tc(isinstance2tc(value2, str2)),
     "TypeError",
     "can only concatenate str to str",
     get_location_from_decl(element));
@@ -5015,7 +5021,7 @@ exprt python_converter::build_power(
         overflow = and2tc(overflow, not2tc(isinf2tc(operand2)));
       }
       emit_guarded_raise(
-        migrate_expr_back(overflow),
+        overflow,
         "OverflowError",
         "(34, 'Numerical result out of range')",
         loc);
@@ -5124,7 +5130,7 @@ exprt python_converter::build_guarded_binop(
     if (is_floatbv_type(exponent))
       raises = and2tc(raises, not2tc(isinf2tc(exponent)));
     emit_guarded_raise(
-      migrate_expr_back(raises),
+      raises,
       "ZeroDivisionError",
       "zero to a negative power",
       get_location_from_decl(element));
@@ -6539,15 +6545,10 @@ expr2tc python_converter::member_equal(const expr2tc &a, const expr2tc &b) const
   const symbolt *model =
     symbol_table_.find_symbol("c:@F@__ESBMC_float_is_or_eq");
   assert(model);
-  expr2tc result;
-  migrate_expr(
-    python_expr::build_call(
-      python_expr::build_symbol(*model),
-      bool_type(),
-      {python_expr::build_typecast(migrate_expr_back(a), double_type()),
-       python_expr::build_typecast(migrate_expr_back(b), double_type())}),
-    result);
-  return result;
+  return side_effect_function_call2tc(
+    get_bool_type(),
+    symbol_expr2tc(*model),
+    {typecast2tc(double_type2(), a), typecast2tc(double_type2(), b)});
 }
 
 /// The strict order and equality of two tuple components that are numbers (a
@@ -6662,7 +6663,7 @@ void python_converter::raise_on_unordered_tie(
   std::string lower_op = op;
   std::transform(lower_op.begin(), lower_op.end(), lower_op.begin(), ::tolower);
   emit_guarded_raise(
-    migrate_expr_back(prefix_eq),
+    prefix_eq,
     "TypeError",
     "'" + python_frontend::operator_map().at(lower_op) +
       "' not supported between instances of '" + lhs_name + "' and '" +
@@ -7018,10 +7019,10 @@ exprt python_converter::handle_tuple_operations(
 
     // Strict lexicographic less-than over the first `limit` components of two
     // tuple-typed expressions; `all_eq` receives their pairwise equality.
-    std::function<exprt(const exprt &, const exprt &, size_t, expr2tc &)>
+    std::function<expr2tc(const exprt &, const exprt &, size_t, expr2tc &)>
       lex_lt =
         [&](const exprt &ta, const exprt &tb, size_t limit, expr2tc &all_eq)
-      -> exprt {
+      -> expr2tc {
       const struct_typet &sa = to_struct_type(ta.type());
       const struct_typet &sb = to_struct_type(tb.type());
       const size_t na = sa.components().size();
@@ -7043,20 +7044,20 @@ exprt python_converter::handle_tuple_operations(
         if (ai_tuple && bi_tuple)
         {
           expr2tc nested_eq;
-          migrate_expr(lex_lt(ai, bi, SIZE_MAX, nested_eq), lt);
+          lt = lex_lt(ai, bi, SIZE_MAX, nested_eq);
           eq = tuple_equality(ai, bi, element);
         }
         else if (!scalar_order(ai, bi, element, lt, eq))
         {
           ok = false; // unsupported / mismatched component kinds
-          return migrate_expr_back(gen_false_expr());
+          return gen_false_expr();
         }
 
         // result = lt || (eq && result)
         result = or2tc(lt, and2tc(eq, result));
         all_eq = and2tc(eq, all_eq);
       }
-      return migrate_expr_back(result);
+      return result;
     };
 
     const size_t unordered = unordered_tuple_component(lhs, rhs, element);
@@ -7066,7 +7067,7 @@ exprt python_converter::handle_tuple_operations(
     exprt &b = swap ? lhs : rhs;
 
     expr2tc prefix_eq;
-    exprt result = lex_lt(a, b, unordered, prefix_eq);
+    exprt result = migrate_expr_back(lex_lt(a, b, unordered, prefix_eq));
     if (!ok)
       return nil_exprt(); // a non-orderable component: leave unchanged
 

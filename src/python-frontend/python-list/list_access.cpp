@@ -1318,16 +1318,13 @@ exprt python_list::resolve_fixed_axis_index(
 
   expr2tc is_negative = lessthan2tc(idx2, gen_zero(signed_t2));
   expr2tc positive_index = add2tc(signed_t2, len2, idx2);
-  expr2tc normalized2 = if2tc(signed_t2, is_negative, positive_index, idx2);
-  exprt normalized = migrate_expr_back(normalized2);
+  expr2tc normalized = if2tc(signed_t2, is_negative, positive_index, idx2);
 
   if (!config.options.get_bool_option("no-bounds-check"))
   {
-    expr2tc norm2;
-    migrate_expr(normalized, norm2);
     expr2tc oob = or2tc(
-      lessthan2tc(norm2, gen_zero(signed_t2)),
-      greaterthanequal2tc(norm2, len2));
+      lessthan2tc(normalized, gen_zero(signed_t2)),
+      greaterthanequal2tc(normalized, len2));
 
     exprt raise = converter_.get_exception_handler().gen_exception_raise(
       "IndexError", "index is out of bounds for axis " + std::to_string(axis));
@@ -1342,7 +1339,7 @@ exprt python_list::resolve_fixed_axis_index(
     converter_.add_instruction(guard);
   }
 
-  return build_typecast(normalized, size_type());
+  return build_typecast(migrate_expr_back(normalized), size_type());
 }
 
 exprt python_list::build_column_select(
@@ -4084,60 +4081,41 @@ exprt python_list::handle_range_slice(
   // for the common step==1 case.
   const typet signed_t = signed_size_type();
   const typet counter_type = negative_step ? signed_t : size_type();
-  // V.3: build the slice-bound arithmetic natively in IREP2. Every call site
-  // passes operands uniformly at signed_t (size_signed/val_signed via
-  // build_typecast, one_s via from_integer), so add2t/sub2t with an explicit
-  // signed_t2 result is the exact round-trip of the legacy plus/minus whose
-  // result type was overridden to signed_t.
   const type2tc signed_t2 = signed_size_type2();
-  auto signed_add = [&](const exprt &lhs, const exprt &rhs) -> exprt {
-    expr2tc lhs2, rhs2;
-    migrate_expr(lhs, lhs2);
-    migrate_expr(rhs, rhs2);
-    return migrate_expr_back(add2tc(signed_t2, lhs2, rhs2));
-  };
-  auto signed_sub = [&](const exprt &lhs, const exprt &rhs) -> exprt {
-    expr2tc lhs2, rhs2;
-    migrate_expr(lhs, lhs2);
-    migrate_expr(rhs, rhs2);
-    return migrate_expr_back(sub2tc(signed_t2, lhs2, rhs2));
-  };
 
   // Resolve a slice bound following CPython's slice.indices(len) semantics.
   // Returns an expression of `counter_type`. We always work through signed
   // arithmetic so negative bounds (literal or runtime), the -1 stop sentinel,
   // and the clamp tree stay representable.
   auto resolve_bound = [&](const std::string &name, bool is_upper) -> exprt {
-    const exprt size_signed = build_typecast(build_symbol(size_sym), signed_t);
-    const exprt zero_s = from_integer(0, signed_t);
-    const exprt one_s = from_integer(1, signed_t);
+    const expr2tc size = typecast2tc(signed_t2, symbol_expr2tc(size_sym));
+    const expr2tc zero = gen_zero(signed_t2);
+    const expr2tc last = sub2tc(signed_t2, size, gen_one(signed_t2));
+    const expr2tc minus_one = from_integer(-1, signed_t2);
 
     // Step 1: produce a signed `resolved` value.
     //   - missing bound → step-direction default
     //   - present bound → val (signed); if val < 0 add size at runtime so the
     //     fix also covers non-literal negative bounds like xs[5:b:-1].
     //   - an Optional[int] bound holding None → the same default (#12348)
-    exprt missing;
+    expr2tc missing;
     if (negative_step)
-      missing =
-        is_upper ? from_integer(-1, signed_t) : signed_sub(size_signed, one_s);
+      missing = is_upper ? minus_one : last;
     else
-      missing = is_upper ? size_signed : zero_s;
-    exprt resolved = missing;
+      missing = is_upper ? size : zero;
+    expr2tc resolved = missing;
     if (slice_node.contains(name) && !slice_node[name].is_null())
     {
       exprt is_none;
-      exprt val_signed =
-        build_typecast(slice_bound_value(slice_node[name], is_none), signed_t);
-      exprt size_plus_val = signed_add(size_signed, val_signed);
-      // val < 0 ? size + val : val  (V.3: built in IREP2).
-      expr2tc val2, spv2;
-      migrate_expr(val_signed, val2);
-      migrate_expr(size_plus_val, spv2);
-      resolved = migrate_expr_back(
-        if2tc(signed_t2, lessthan2tc(val2, gen_zero(signed_t2)), spv2, val2));
+      const expr2tc val = build_typecast2(
+        slice_bound_value(slice_node[name], is_none), signed_t2);
+      // val < 0 ? size + val : val
+      resolved = if2tc(
+        signed_t2, lessthan2tc(val, zero), add2tc(signed_t2, size, val), val);
       // is_none is false, and folds away, for a bound that is not Optional.
-      resolved = if_exprt(is_none, missing, resolved);
+      expr2tc is_none2;
+      migrate_expr(is_none, is_none2);
+      resolved = if2tc(signed_t2, is_none2, missing, resolved);
     }
 
     // Step 2: clamp to the CPython-defined window for this step direction.
@@ -4146,21 +4124,16 @@ exprt python_list::handle_range_slice(
     //   neg step stop:  [-1, size-1] (stop>=size is harmless — the loop
     //                                terminates immediately — but we clamp
     //                                to keep the expression in a known range)
-    const exprt under = negative_step ? from_integer(-1, signed_t) : zero_s;
-    const exprt over =
-      negative_step ? signed_sub(size_signed, one_s) : size_signed;
+    const expr2tc under = negative_step ? minus_one : zero;
+    const expr2tc over = negative_step ? last : size;
 
-    // c1 = max(resolved, under); c2 = min(c1, over)  (V.3: built in IREP2).
-    expr2tc resolved2, under2, over2;
-    migrate_expr(resolved, resolved2);
-    migrate_expr(under, under2);
-    migrate_expr(over, over2);
+    // c1 = max(resolved, under); c2 = min(c1, over)
     expr2tc c1 =
-      if2tc(signed_t2, lessthan2tc(resolved2, under2), under2, resolved2);
-    expr2tc c2 = if2tc(signed_t2, greaterthan2tc(c1, over2), over2, c1);
-    exprt c2_legacy = migrate_expr_back(c2);
+      if2tc(signed_t2, lessthan2tc(resolved, under), under, resolved);
+    expr2tc c2 = if2tc(signed_t2, greaterthan2tc(c1, over), over, c1);
+    exprt bound = migrate_expr_back(c2);
 
-    return negative_step ? c2_legacy : build_typecast(c2_legacy, size_type());
+    return negative_step ? bound : build_typecast(bound, size_type());
   };
 
   exprt lower_expr = resolve_bound("lower", false);
@@ -5147,8 +5120,10 @@ exprt python_list::check_mixed_element(
   const typet &elem_type,
   bool numeric)
 {
+  // A store replaces the element (build_element_replacement), and finds it by
+  // the __ESBMC_list_at call that a temporary would hide.
   if (
-    !list.is_symbol() ||
+    converter_.is_store_target(list_value_) || !list.is_symbol() ||
     !is_mixed_read(list.identifier().as_string(), elem_type) ||
     isinstance_reads_stored_type(elem_type) ||
     !converter_.can_emit_runtime_guard())
@@ -6396,16 +6371,18 @@ exprt python_list::extract_pyobject_value(
     exprt value_member = member_of("value", pointer_typet(empty_typet()));
     exprt as_int_ptr =
       build_typecast(value_member, pointer_typet(long_long_int_type()));
-    exprt int_val = build_dereference(as_int_ptr, long_long_int_type());
+    const expr2tc int_val =
+      build_dereference2(as_int_ptr, long_long_int_type2());
 
     // item->type_id == float_type_id ? float_buf[float_idx] : (double)int
     // V.3: built in IREP2 (both branches are elem_type, so the if2t types
     // agree), back-migrated at the return.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, fv2;
-    migrate_expr(member_of("type_id", size_type()), tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc fv2;
     migrate_expr(float_val, fv2);
-    const expr2tc iaf2 = build_typecast2(int_val, et2);
+    const expr2tc iaf2 = typecast2tc(et2, int_val);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
@@ -6453,21 +6430,19 @@ exprt python_list::extract_pyobject_value(
   {
     const size_t str_type_id = std::hash<std::string>{}(
       converter_.get_type_handler().type_to_string(pointer_typet(char_type())));
-    exprt type_id_member =
-      build_deref_member(pyobject_expr, "type_id", size_type());
-    // Default: cast void* to void** and dereference (the read that already
-    // works for numeric / pointer-by-value elements).
-    exprt as_default = build_dereference(
-      build_typecast(obj_value, pointer_typet(elem_type)), elem_type);
     // item->type_id == str_type_id ? obj_value : *(T*)obj_value
     // V.3: built in IREP2 (both branches are elem_type/void*, so the if2t
     // types agree), back-migrated at the return. Mirrors the float-dispatch
     // if2t above.
     const type2tc et2 = migrate_type(elem_type);
-    expr2tc tid2, ov2, def2;
-    migrate_expr(type_id_member, tid2);
+    const expr2tc tid2 =
+      build_deref_member2(pyobject_expr, "type_id", size_type2());
+    expr2tc ov2;
     migrate_expr(obj_value, ov2);
-    migrate_expr(as_default, def2);
+    // Default: cast void* to void** and dereference (the read that already
+    // works for numeric / pointer-by-value elements).
+    const expr2tc def2 =
+      dereference2tc(et2, typecast2tc(pointer_type2tc(et2), ov2));
     const expr2tc is_str =
       equality2tc(tid2, from_integer(str_type_id, size_type2()));
     return migrate_expr_back(if2tc(et2, is_str, ov2, def2));

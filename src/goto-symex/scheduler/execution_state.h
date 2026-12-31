@@ -150,8 +150,9 @@ public:
       expr2tc &lhs_symbol,
       const expr2tc &const_value,
       const expr2tc &assigned_value) override;
+    void retire(const name_record &rec) override;
     std::size_t generate_l2_state_hash() const;
-    typedef std::map<irep_idt, std::size_t> current_state_hashest;
+    typedef std::map<name_record, std::size_t> current_state_hashest;
     current_state_hashest current_hashes;
   };
 
@@ -883,6 +884,12 @@ public:
    */
   void calculate_mpor_constraints();
 
+  /**
+   *  Whether the active thread has parked paths that preserve_last_paths would
+   *  drop at a switch, so that only staying on the thread explores them.
+   */
+  bool switch_would_drop_paths() const;
+
   /** Read-only accessor for mpor_says_no. */
   bool is_transition_blocked_by_mpor() const
   {
@@ -922,10 +929,18 @@ public:
 
   /**
    *  Hash the entire execution state: the value last assigned to each variable,
-   *  the active thread, and each thread's program counter and calling
-   *  locations. Requires --state-hashing.
+   *  the active thread, the assumptions made, and each thread's program
+   *  counter, calling locations and live paths. Requires --state-hashing.
    */
   std::size_t generate_hash() const;
+
+  /** Mix into h the conditions assumed so far: equal values do not make two
+   *  states equal if one is infeasible (#14416). */
+  void hash_assumptions(std::size_t &h) const;
+
+  /** Mix into h where thread tid can continue, and under which guards: its
+   *  program counter does not name its parked paths (#14416). */
+  void hash_paths(std::size_t &h, unsigned int tid) const;
 
   /** Hash an assigned value. */
   std::size_t update_hash_for_assignment(const expr2tc &rhs);

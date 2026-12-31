@@ -1,0 +1,4 @@
+CORE
+main.c
+--inductive-step --multi-property --unwind 3 --z3
+^The inductive step is unable to prove the property$

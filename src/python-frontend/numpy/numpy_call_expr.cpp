@@ -4127,19 +4127,11 @@ std::optional<exprt> numpy_call_expr::try_build_view_flatten_copy()
     *source, from_integer(0, size_type()), source->axes, &flat);
 }
 
-static std::optional<long long> literal_int(const nlohmann::json &node)
-{
-  numeric_value value;
-  if (!try_extract_numeric_constant(node, value) || !value.is_int)
-    return std::nullopt;
-  return value.int_value;
-}
-
 // A literal axis normalized against `rank`; nullopt when out of range.
 static std::optional<long long>
 literal_axis(const nlohmann::json &node, long long rank)
 {
-  std::optional<long long> axis = literal_int(node);
+  std::optional<long long> axis = try_extract_integer_constant(node);
   if (axis && *axis < 0)
     *axis += rank;
   if (!axis || *axis < 0 || *axis >= rank)
@@ -4289,7 +4281,7 @@ literal_broadcast_shape(const nlohmann::json &target)
   for (const auto &element :
        sequence ? target["elts"] : nlohmann::json::array({target}))
   {
-    const std::optional<long long> dim = literal_int(element);
+    const std::optional<long long> dim = try_extract_integer_constant(element);
     if (!dim || *dim < 0)
       return std::nullopt;
     shape.push_back(*dim);
@@ -12206,10 +12198,12 @@ exprt numpy_call_expr::create_expr_from_call()
           // rounding mode, even for floatbv), so this sub2tc is the exact
           // round-trip of the legacy minus_exprt.
           const type2tc dt2 = double_type2();
-          expr2tc imag2;
-          migrate_expr(imag, imag2);
+          expr2tc arg2;
+          migrate_expr(arg_expr, arg2);
           return make_complex(
-            real, migrate_expr_back(sub2tc(dt2, from_double(0.0, dt2), imag2)));
+            real,
+            migrate_expr_back(
+              sub2tc(dt2, from_double(0.0, dt2), complex_part(arg2, "imag"))));
         }
         if (function == "abs")
           return converter_.get_complex_handler().handle_abs(arg_expr);

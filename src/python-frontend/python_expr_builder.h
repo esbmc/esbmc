@@ -78,6 +78,10 @@ exprt build_address_of(const exprt &obj);
 // expressions are returned unchanged.
 exprt decay_function_to_pointer(const exprt &value);
 
+// Dereference `ptr` to a value of type `t`, in IREP2. Unlike
+// build_dereference, it does not take a type with a dyn-sized array.
+expr2tc build_dereference2(const exprt &ptr, const type2tc &t);
+
 // Dereference `ptr` to a value of type `t`.
 exprt build_dereference(const exprt &ptr, const typet &t);
 
@@ -169,6 +173,13 @@ exprt build_notequal(const exprt &a, const exprt &b);
 // round-trip.
 exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_);
 
+// Expression-context call `fn(args...) : return_type`, in IREP2. Unlike
+// build_call_expr, it does not take a type with a dyn-sized array.
+expr2tc build_call_expr2(
+  const symbolt &fn,
+  const type2tc &return_type,
+  const std::vector<exprt> &args);
+
 // Expression-context call `fn(args...) : return_type`, fn a function symbol.
 exprt build_call_expr(
   const symbolt &fn,
@@ -180,6 +191,12 @@ exprt build_call_expr(
 exprt build_call_expr(
   const irep_idt &fn_id,
   const typet &return_type,
+  const std::vector<exprt> &args);
+
+// As build_call_expr2, for a callee that is already built.
+expr2tc build_call2(
+  const exprt &callee,
+  const type2tc &return_type,
   const std::vector<exprt> &args);
 
 // Expression-context call `callee(args...) : return_type`, callee an already

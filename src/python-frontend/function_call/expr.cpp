@@ -5172,13 +5172,13 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
   model_call.location() = converter_.get_location_from_decl(call_);
 
   python_math &math = converter_.get_math_handler();
-  exprt zr = complex_part(z, "real");
   exprt zi = complex_part(z, "imag");
   exprt zero = from_double(0.0, double_type());
   // V.3: build the pure-imaginary guard (zr == 0) in IREP2.
-  expr2tc zr2;
-  migrate_expr(zr, zr2);
-  expr2tc fast_guard = equality2tc(zr2, from_double(0.0, double_type2()));
+  expr2tc z2;
+  migrate_expr(z, z2);
+  expr2tc fast_guard =
+    equality2tc(complex_part(z2, "real"), from_double(0.0, double_type2()));
 
   // acos(i*y) and acosh(i*y) have a nonzero real part, but a closed form
   // valid for every real y, so their fast path covers all pure-imaginary
@@ -5583,7 +5583,7 @@ exprt function_call_expr::handle_math_log()
     "log_base",
     [this](const expr2tc &value, const locationt &loc) {
       converter_.emit_guarded_raise(
-        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        equality2tc(value, gen_zero(value->type)),
         "ZeroDivisionError",
         "float division by zero",
         loc);
@@ -6596,22 +6596,6 @@ std::optional<exprt> function_call_expr::try_materialize_numpy_tolist()
   return std::nullopt;
 }
 
-// Literal axis= only (matches every other axis-aware reducer's own recut):
-// no positional axis, no symbolic axis. Delegates to the same
-// try_extract_numeric_constant every other reducer's own literal-axis
-// parsing (extract_literal_axis_keyword, numpy_call_expr.cpp) uses, so this
-// accepts exactly the same spellings instead of hand-rolling a narrower
-// Constant/UnaryOp(USub) check that could silently drift out of sync with
-// it.
-static std::optional<long long>
-extract_any_all_axis_literal(const nlohmann::json &node)
-{
-  numeric_value axis_value;
-  if (!try_extract_numeric_constant(node, axis_value) || !axis_value.is_int)
-    return std::nullopt;
-  return axis_value.int_value;
-}
-
 static const nlohmann::json *
 find_any_all_axis_keyword(const nlohmann::json &call)
 {
@@ -6680,13 +6664,13 @@ std::optional<exprt> function_call_expr::try_reduce_any_all_along_axis(
   // axis=None (a Constant node whose value is JSON null, not a bare JSON
   // null at this position) means "flatten", falling through to the
   // no-axis path -- axis_kw->is_null() alone never matches that shape, so
-  // an explicit axis=None fell into extract_any_all_axis_literal() and
+  // an explicit axis=None fell into the literal-axis extraction below and
   // threw "requires a literal axis" instead.
   if (
     axis_kw == nullptr || axis_kw->is_null() || is_json_none_literal(*axis_kw))
     return std::nullopt;
 
-  std::optional<long long> axis = extract_any_all_axis_literal(*axis_kw);
+  std::optional<long long> axis = try_extract_integer_constant(*axis_kw);
   if (!axis)
     throw std::runtime_error(
       "TypeError: " + qualifier + func_name + "() requires a literal axis");
@@ -10236,6 +10220,9 @@ exprt function_call_expr::finalize_call(
       converter_.current_block->copy_to_operands(temp_decl);
 
       call.arguments().front() = gen_address_of(build_symbol(temp_self));
+
+      converter_.coerce_dict_arguments(
+        call_, to_code_type(func_symbol->get_type()), call.arguments());
 
       // Emit the constructor call directly as a FUNCTION_CALL instruction so
       // ESBMC inlines it (codet("expression") would produce OTHER and be

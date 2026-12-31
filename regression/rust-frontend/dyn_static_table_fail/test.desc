@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 44 
+^  assertion failed: y == x & 0x3f$
+^VERIFICATION FAILED$

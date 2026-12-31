@@ -635,7 +635,8 @@ protected:
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
-   *  value in each object its pointer arguments may reach (#12005). */
+   *  value in each object its pointer arguments may reach, each global with
+   *  external linkage and what a pointer global points to (#12005). */
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
@@ -931,8 +932,8 @@ protected:
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,
    *  and the range is claimed to fit both objects (#11265). Returns false,
-   *  changing nothing, unless each pointer resolves to one byte array and the
-   *  destination is writable. */
+   *  changing nothing, unless each pointer resolves to one byte array, besides
+   *  any zero-length objects (#14370), and the destination is writable. */
   bool memcpy_dynamic(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
@@ -1550,6 +1551,8 @@ protected:
   {
     expr2tc negation;
     std::shared_ptr<const std::vector<arm_range>> ranges;
+    /** Holds the ranges of this arm and of every arm before it in the list. */
+    std::shared_ptr<const std::vector<arm_range>> hull;
   };
 
   struct member_store_collector
@@ -1575,6 +1578,10 @@ protected:
   static bool arm_ranges_disjoint(
     const std::vector<arm_range> &a,
     const std::vector<arm_range> &b);
+  /** Ranges that hold wherever those of \p a or those of \p b do. */
+  static std::vector<arm_range> arm_ranges_hull(
+    const std::vector<arm_range> &a,
+    const std::vector<arm_range> &b);
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
@@ -1597,13 +1604,14 @@ protected:
     const expr2tc &rhs,
     const guard2tc &guard);
 
-  /** \p obj, a struct at \p path below the merged struct, rebuilt member by
-   *  member from \p stores. With \p guarded, each store applies under its
-   *  guard; otherwise \p stores belong to one arm and do not overlap. */
+  /** \p obj, a struct \p depth members below the merged struct, rebuilt member
+   *  by member from \p stores, which are all inside it. With \p guarded, each
+   *  store applies under its guard; otherwise \p stores belong to one arm and
+   *  do not overlap. */
   expr2tc merge_member_stores(
     const expr2tc &obj,
-    const std::vector<irep_idt> &path,
-    const std::vector<member_store> &stores,
+    size_t depth,
+    const std::vector<const member_store *> &stores,
     bool guarded) const;
 
   /**
@@ -1683,6 +1691,10 @@ protected:
     const type2tc &base_type,
     const guard2tc &guard);
 
+  /** Give the new object @p id an SSA record. phi_function skips a name without
+   *  one at the branch, so a write in a branch would apply on both paths
+   *  (#6798). */
+  void declare_dynamic_object(const irep_idt &id);
   /** Record a newly allocated object in the arrays that model pointers. */
   void track_new_pointer(
     const expr2tc &ptr_obj,
