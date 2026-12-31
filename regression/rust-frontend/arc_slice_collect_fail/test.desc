@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: r\[0\] == x$
+^VERIFICATION FAILED$
