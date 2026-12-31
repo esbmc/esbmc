@@ -1655,3 +1655,15 @@ pub mod rotation {
         }
     }
 }
+
+/// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
+pub mod boxed_str {
+    #[inline]
+    pub fn clone(text: &Box<str>) -> Box<str> {
+        Box::from(&**text)
+    }
+    #[inline]
+    pub fn default() -> Box<str> {
+        Box::from("")
+    }
+}
