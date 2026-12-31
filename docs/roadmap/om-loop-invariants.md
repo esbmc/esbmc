@@ -14,7 +14,7 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0b | unknown pointer targets in the inductive step (soundness) | open |
+| 0b | unknown pointer targets in the inductive step (soundness) | open, #14514 |
 | 1 | no property checks on the entry condition k-induction assumes | tried, not opened; needs 0b and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
