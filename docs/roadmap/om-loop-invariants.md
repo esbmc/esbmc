@@ -395,7 +395,8 @@ Evidence so far, with a 10 s limit unless noted:
 Acceptance: the first five rows of the table in §2 as tests, each with a `_fail`
 variant; a guard that dereferences a list pointer; two loops in sequence; a loop
 entered twice. This changes `--k-induction` itself, so the PR needs
-`needs-svcomp-run`, and whether it needs an option is the maintainer's decision.
+`needs-svcomp-run`. It applies directly, without an option (maintainer's decision,
+2026-12-31).
 
 **Step 2. Integer lockstep.** Behind an option, under `--k-induction`. Acceptance:
 `t == 2 * j` above is proved; `t == 3 * j` is not; candidates that are wrong on one
