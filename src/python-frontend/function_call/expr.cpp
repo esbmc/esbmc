@@ -1800,10 +1800,7 @@ exprt function_call_expr::build_constant_from_arg() const
       codet throw_code("expression");
       throw_code.operands().push_back(raise);
       code_ifthenelset guard;
-      // V.3: build the "not valid" guard condition in IREP2.
-      expr2tc valid2;
-      migrate_expr(valid, valid2);
-      guard.cond() = migrate_expr_back(not2tc(valid2));
+      guard.cond() = build_not(valid);
       guard.then_case() = throw_code;
       guard.location() = loc;
       guard.location().property("skipped");

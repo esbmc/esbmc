@@ -8540,3 +8540,25 @@ For the last, the final position of a slice with a negative step, tests that tak
 Unit tests 1159/1159. The 90 tests, and three more on constant column and fancy indices, pass under Bitwuzla or the solver their flags name, and 90 of
 the 93 under Z3. The others (`list_slice_literal_call_fail`, `list_copy_slot_rebind`, `dynamic_type_scalar_tag_list_slice_fail`) give no verdict there
 in 100 s, on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build of the whole tree.
+
+## 285. Negated and combined conditions use the IREP2 builders (2026-12-31)
+
+At 14 places the Python frontend migrated a condition, built one `not`, `and`, `or` or `=` node over it, and lowered the result. `build_not`,
+`build_and`, `build_or` and `build_equal` in `python_expr_builder.cpp` do exactly that, so these places now call them. They are `not in` (a user's
+`__contains__`, a list, a string, a dict), the exit of a `while` whose condition needs statements first, `while not f()`, the short circuit of `or`,
+the guard of `float()` on a string, the push into a set, the fold of `any()` and `all()`, and the search of a string in an array of characters.
+`make_binary_bool_expr`, which chose the node by name, is removed; its callers named only `=`, `and` and `or`. The not-found index of a dict lookup
+(two places) is now an IREP2 constant. It keeps its `cformat`, without which the GOTO program prints it in hexadecimal.
+
+The `migrate_census.sh` total for `src/python-frontend` falls from 464 to 449.
+
+`handle_function_call_assertion` builds the same negation for `assert not f()`, but none of 1077 programs searched, 150 of them chosen for that
+statement, reaches it. It is unchanged, and a candidate for removal.
+
+Evidence, measured on `ccc00d2f2f`: the `--goto-functions-only` output of 931 `regression/python`, `numpy`, `humaneval`, `python-intensive`,
+`python-contracts` and `python-coverage` programs is identical to master's, apart from `__file__`, and `unpack` and `compvar` names. 38 of them print no
+function. Together they reach every changed place. The condition was then negated at one place at a time. A test changes result for all of them,
+the `while not f()` condition and two steps of the string search after `irep2_while_not_call{,_fail}` and `irep2_symbolic_substring{,_fail}` were added.
+
+Unit tests 1159/1159. A selection of 153 tests that reach a changed place passes under Bitwuzla or the solver their flags name, and under Z3. Not run:
+the full python and numpy labels, SV-COMP, an instrumented coverage build.
