@@ -854,7 +854,7 @@ smt_astt smt_solver_baset::convert_signbit(const expr2tc &expr)
   const signbit2t &signbit = to_signbit2t(expr);
 
   // Extract the top bit
-  auto value = convert_ast(signbit.operand);
+  const auto *value = convert_ast(signbit.operand);
 
   smt_astt is_neg;
 

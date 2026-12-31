@@ -12639,7 +12639,7 @@ exprt python_converter::get_block(
   current_block = &block;
 
   // Iterate over block statements
-  for (auto &raw_element : ast_block)
+  for (const auto &raw_element : ast_block)
   {
     nlohmann::json rewritten_element;
     nlohmann::json adapted_element;
@@ -12987,7 +12987,7 @@ exprt python_converter::get_static_array(
   exprt list = gen_zero(shape);
 
   unsigned int i = 0;
-  for (auto &e : arr["elts"])
+  for (const auto &e : arr["elts"])
   {
     exprt element_expr = get_expr(e);
     if (typed && e.value("_type", "") != "List")

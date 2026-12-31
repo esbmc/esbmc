@@ -2655,7 +2655,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // qualifiers (e.g. namespaces), so check the kind first.
       if (nns.getKind() == clang::NestedNameSpecifier::Kind::Type)
       {
-        const auto type = nns.getAsType();
+        const auto *const type = nns.getAsType();
         assert(!nns.isDependent());
 #else
       if (const auto type = nns->getAsType())
@@ -3470,7 +3470,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         inits.operands().at(0) = init;
 
         // set which field is being initialized
-        if (auto *fd = init_stmt.getInitializedFieldInUnion())
+        if (const auto *fd = init_stmt.getInitializedFieldInUnion())
         {
           // Name the field as its component is named: an anonymous member
           // has no source name.
@@ -3653,7 +3653,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         if (get_expr(*args[0], init))
           return true;
         inits.operands().at(0) = init;
-        if (auto *fd = init_stmt.getInitializedFieldInUnion())
+        if (const auto *fd = init_stmt.getInitializedFieldInUnion())
         {
           std::string name;
           std::string id;
@@ -3741,7 +3741,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const auto &declgroup = decl.getDeclGroup();
 
     codet decls("decl-block");
-    for (auto it : declgroup)
+    for (auto *it : declgroup)
     {
       exprt single_decl;
       if (snapshot_vla_sizes(*it, decls) || get_decl(*it, single_decl))
@@ -4767,7 +4767,7 @@ void clang_c_convertert::convert_derived_to_base(
   const bool cur_is_pointer = ptr_mode || by_address;
 
   exprt cur = operand;
-  for (auto it = path_begin; it != path_end; ++it)
+  for (const auto *it = path_begin; it != path_end; ++it)
   {
     const clang::CXXBaseSpecifier *spec = *it;
     const clang::CXXRecordDecl *base_decl =

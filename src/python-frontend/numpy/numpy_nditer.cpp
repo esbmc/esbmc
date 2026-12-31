@@ -91,7 +91,7 @@ void locate(json &node, const json &from)
        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
     if (from.contains(key) && !node.contains(key))
       node[key] = from[key];
-  for (auto &item : node.items())
+  for (const auto &item : node.items())
     if (item.value().is_structured())
       locate(item.value(), from);
 }
@@ -1377,7 +1377,7 @@ bool numpy_nditer::substitute_chunks(json &node)
     return true;
   }
   bool changed = false;
-  for (auto &child : node.items())
+  for (const auto &child : node.items())
     if (child.value().is_structured())
       changed = substitute_chunks(child.value()) || changed;
   return changed;

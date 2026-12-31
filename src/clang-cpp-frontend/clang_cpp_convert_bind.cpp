@@ -95,7 +95,7 @@ bool clang_cpp_convertert::get_vft_binding_expr(
   if (get_vft_binding_expr_base(member, base_deref))
     return true;
 
-  const auto md = llvm::dyn_cast<clang::CXXMethodDecl>(member.getMemberDecl());
+  auto *const md = llvm::dyn_cast<clang::CXXMethodDecl>(member.getMemberDecl());
   assert(md);
 
   // Then deal with X@vtable_pointer dereferencing

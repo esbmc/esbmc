@@ -22,7 +22,7 @@ typet jimple_type::get_base_type(const contextt &ctx) const
     return empty_typet();
 
   default:
-    auto symbol = ctx.find_symbol("tag-" + name);
+    const auto *symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
       throw "Type not found: " + name;
     return pointer_typet(symbol->get_type());
@@ -51,7 +51,7 @@ type2tc jimple_type::get_base_type2(const contextt &ctx) const
     return get_empty_type();
 
   default:
-    auto symbol = ctx.find_symbol("tag-" + name);
+    const auto *symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
       throw "Type not found: " + name;
     return pointer_type2tc(migrate_symbol_type(*symbol));

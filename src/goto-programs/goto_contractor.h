@@ -118,25 +118,25 @@ private:
 
   ibex::Ctc *get_complement_contractor(ibex::Ctc *c)
   {
-    if (auto ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
+    if (auto *ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
     {
       ibex::Array<ibex::Ctc> list_of_contractors;
       for (auto &it : ctc_compo->list)
         list_of_contractors.add(*get_complement_contractor(&it));
-      auto ctc_union = new ibex::CtcUnion(list_of_contractors);
+      auto *ctc_union = new ibex::CtcUnion(list_of_contractors);
       vector_ctc.push_back(ctc_union);
       return c;
     }
-    else if (auto ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
+    else if (auto *ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
     {
       ibex::Array<ibex::Ctc> list_of_contractors;
       for (auto &it : ctc_union->list)
         list_of_contractors.add(*get_complement_contractor(&it));
-      auto ctc_compo = new ibex::CtcCompo(list_of_contractors);
+      auto *ctc_compo = new ibex::CtcCompo(list_of_contractors);
       vector_ctc.push_back(ctc_compo);
       return ctc_compo;
     }
-    else if (auto fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
+    else if (auto *fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
     {
       ibex::NumConstraint *ctr;
       ibex::CtcFwdBwd *contractor;
@@ -168,10 +168,10 @@ private:
         return contractor;
       case ibex::EQ:
         ctr = new ibex::NumConstraint(fwdbwd->ctr.f, ibex::GT);
-        auto ctr2 = new ibex::NumConstraint(fwdbwd->ctr.f, ibex::LT);
+        auto *ctr2 = new ibex::NumConstraint(fwdbwd->ctr.f, ibex::LT);
         auto *side1 = new ibex::CtcFwdBwd(*ctr);
         auto *side2 = new ibex::CtcFwdBwd(*ctr2);
-        auto ctc_union = new ibex::CtcUnion(*side1, *side2);
+        auto *ctc_union = new ibex::CtcUnion(*side1, *side2);
         // for clean up
         vector_nc.push_back(ctr);
         vector_nc.push_back(ctr2);
@@ -198,7 +198,7 @@ private:
 public:
   ~Contractors()
   {
-    for (auto cont : contractors)
+    for (auto *cont : contractors)
       delete cont;
   }
   Contractor *get_contractors()
@@ -248,11 +248,11 @@ public:
   std::ostringstream to_oss(ibex::Ctc *c)
   {
     std::ostringstream oss;
-    if (auto ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
+    if (auto *ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
       oss = list_to_oss(&ctc_compo->list, true);
-    else if (auto ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
+    else if (auto *ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
       oss = list_to_oss(&ctc_union->list, false);
-    else if (auto fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
+    else if (auto *fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
       oss << fwdbwd->ctr;
 
     return oss;
@@ -691,11 +691,11 @@ private:
   std::ostringstream to_oss(ibex::Ctc *c)
   {
     std::ostringstream oss;
-    if (auto ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
+    if (auto *ctc_compo = dynamic_cast<ibex::CtcCompo *>(c))
       oss = list_to_oss(&ctc_compo->list, true);
-    else if (auto ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
+    else if (auto *ctc_union = dynamic_cast<ibex::CtcUnion *>(c))
       oss = list_to_oss(&ctc_union->list, false);
-    else if (auto fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
+    else if (auto *fwdbwd = dynamic_cast<ibex::CtcFwdBwd *>(c))
       oss << fwdbwd->ctr;
 
     return oss;

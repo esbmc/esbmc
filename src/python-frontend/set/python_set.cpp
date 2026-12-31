@@ -183,7 +183,7 @@ exprt python_set::get()
   bool only_literals = true;
   bool comparable = true;
 
-  for (auto &e : set_value_["elts"])
+  for (const auto &e : set_value_["elts"])
   {
     exprt elem = list_helper.as_object_reference(
       set_value_,

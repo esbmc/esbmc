@@ -305,7 +305,7 @@ static void answer_static_reachability_check(
     "lock-order-check",
     "termination",
     "havoc-undefined-functions"};
-  const auto option = std::find_if(
+  const auto *const option = std::find_if(
     std::begin(uncovered), std::end(uncovered), [&](const char *name) {
       return cmdline.isset(name);
     });

@@ -28,7 +28,7 @@ std::string jimple_file::to_string() const
       << this->modifiers.to_string();
 
   oss << "\n\n";
-  for (auto &x : body)
+  for (const auto &x : body)
   {
     oss << x->to_string();
     oss << "\n\n";

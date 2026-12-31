@@ -329,7 +329,7 @@ void goto_contractort::goto_contractor_condition(
           parser = expr_to_ibex_parser(&map, vars);
           contractor = Contractor(parser.parse(to_not2t(i_it->guard).value), 0);
 
-          auto out = contractor.get_outer();
+          auto *out = contractor.get_outer();
           if (out == nullptr)
           {
             continue;
@@ -350,7 +350,7 @@ void goto_contractort::goto_contractor_condition(
                 value.get_upper().to_int64(), i.first.as_string());
           }
 
-          auto in = contractor.get_inner();
+          auto *in = contractor.get_inner();
           auto X_in = map.create_interval_vector();
           auto X_out = map.create_interval_vector();
 
@@ -406,7 +406,7 @@ void goto_contractort::goto_contractor_condition(
         map = CspMap();
         parser = expr_to_ibex_parser(&map, vars);
         Contractor contractor(parser.parse(i_it->guard), 0);
-        auto out = contractor.get_outer();
+        auto *out = contractor.get_outer();
         if (out == nullptr)
         {
           continue;
@@ -504,7 +504,7 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
   }
   else if (is_constraint_operator(expr))
   {
-    auto cons = create_constraint_from_expr2t(base_object);
+    auto *cons = create_constraint_from_expr2t(base_object);
     if (cons == nullptr)
       return nullptr;
     contractor = new ibex::CtcFwdBwd(*cons);
@@ -517,8 +517,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
     case expr2t::expr_ids::and_id:
     {
       auto logic_op = to_and2t(base_object);
-      auto side1 = create_contractor_from_expr2t(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcCompo(*side1, *side2);
@@ -529,8 +529,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
     case expr2t::expr_ids::or_id:
     {
       auto logic_op = to_or2t(base_object);
-      auto side1 = create_contractor_from_expr2t(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcUnion(*side1, *side2);
@@ -587,7 +587,7 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
   }
   else if (is_constraint_operator_not(expr))
   {
-    auto cons = create_constraint_from_expr2t_not(base_object);
+    auto *cons = create_constraint_from_expr2t_not(base_object);
     if (cons == nullptr)
       return nullptr;
     contractor = new ibex::CtcFwdBwd(*cons);
@@ -600,8 +600,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
     case expr2t::expr_ids::or_id:
     {
       auto logic_op = to_or2t(base_object);
-      auto side1 = create_contractor_from_expr2t_not(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t_not(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t_not(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t_not(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcCompo(*side1, *side2);
@@ -612,8 +612,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
     case expr2t::expr_ids::and_id:
     {
       auto logic_op = to_and2t(base_object);
-      auto side1 = create_contractor_from_expr2t_not(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t_not(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t_not(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t_not(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcUnion(*side1, *side2);
@@ -968,7 +968,7 @@ void interval_analysis_ibex_contractor::apply_contractor()
 {
   auto t_0 = std::chrono::steady_clock::now();
   auto X = map.create_interval_vector();
-  auto c_out = contractor.get_outer();
+  auto *c_out = contractor.get_outer();
   auto Y = X;
   int i = 5;
 

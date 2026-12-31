@@ -859,8 +859,8 @@ smt_astt z3_convt::mk_bvsge(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_eq(smt_astt a, smt_astt b)
 {
   assert(a->sort->get_data_width() == b->sort->get_data_width());
-  auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
-  auto &zb = to_solver_smt_ast<z3_smt_ast>(b)->a;
+  const auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const auto &zb = to_solver_smt_ast<z3_smt_ast>(b)->a;
   return new_ast(za == zb, boolean_sort);
 }
 
@@ -950,7 +950,7 @@ smt_astt z3_convt::mk_sign_ext(smt_astt a, unsigned int topwidth)
 
 smt_astt z3_convt::mk_zero_ext(smt_astt a, unsigned int topwidth)
 {
-  auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
   smt_sortt s = mk_bv_sort(a->sort->get_data_width() + topwidth);
   return new_ast(z3::to_expr(z3_ctx, Z3_mk_zero_ext(z3_ctx, topwidth, za)), s);
 }
@@ -1738,8 +1738,8 @@ smt_sortt z3_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt z3_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  auto domain_sort = to_solver_smt_sort<z3::sort>(domain);
-  auto range_sort = to_solver_smt_sort<z3::sort>(range);
+  const auto *domain_sort = to_solver_smt_sort<z3::sort>(domain);
+  const auto *range_sort = to_solver_smt_sort<z3::sort>(range);
 
   auto t = z3_ctx.array_sort(domain_sort->s, range_sort->s);
   return new solver_smt_sort<z3::sort>(

@@ -192,7 +192,7 @@ exprt python_list::get()
   bool has_int = false;
   bool has_float = false;
   bool has_other = false;
-  for (auto &e : list_value_["elts"])
+  for (const auto &e : list_value_["elts"])
   {
     // Clear current_lhs so that constructor calls inside list elements
     // (e.g. [A(), B()]) create their own self temp variable instead of

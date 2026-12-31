@@ -207,7 +207,7 @@ void solidity_convertert::get_inherit_ctor_definition(
   bool is_implicit_ctor = ctor_json.empty();
 
   auto old_current_functionName = current_functionName;
-  auto old_current_functionDecl = current_functionDecl;
+  const auto *old_current_functionDecl = current_functionDecl;
   ctor_json["id"] = 0;
   ctor_json["is_inherited"] = true;
   current_functionDecl = &ctor_json;
@@ -359,7 +359,7 @@ void solidity_convertert::get_inherit_static_contract_instance(
   if (args_list.contains("arguments"))
   {
     // get param type
-    auto &decl_ref = find_constructor_ref(c_name);
+    const auto &decl_ref = find_constructor_ref(c_name);
     if (decl_ref.empty() || decl_ref.is_null())
     {
       log_error("cannot find ctor ref");

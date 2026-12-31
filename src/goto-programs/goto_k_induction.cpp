@@ -362,7 +362,7 @@ bool get_entry_cond_rec(
       // We need to walk the branches and collect constraints that force
       // the path inside the loop and reach the end of the loop body
 
-      auto const branch = &*tmp_head;
+      auto *const branch = &*tmp_head;
 
       // Walk the true branch
       bool true_branch = true;

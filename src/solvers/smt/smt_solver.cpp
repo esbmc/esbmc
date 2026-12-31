@@ -176,7 +176,7 @@ void smt_solver_baset::set_ra_conv(ra_apit *iface)
 void smt_solver_baset::delete_all_asts()
 {
   // Erase all the remaining asts in the live ast vector.
-  for (auto *ast : live_asts)
+  for (const auto *ast : live_asts)
     delete ast;
   live_asts.clear();
 }

@@ -859,7 +859,7 @@ void array_convt::add_new_indexes()
   unsigned int arrid = 0;
   for (const idx_record_containert &rec : array_indexes)
   {
-    auto &ctx_index = rec.get<1>();
+    const auto &ctx_index = rec.get<1>();
     auto pair = ctx_index.equal_range(ctx->ctx_level);
 
     if (pair.first == pair.second)

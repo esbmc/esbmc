@@ -878,10 +878,10 @@ smt_sortt boolector_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt boolector_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  auto domain_sort = to_solver_smt_sort<BoolectorSort>(domain);
-  auto range_sort = to_solver_smt_sort<BoolectorSort>(range);
+  const auto *domain_sort = to_solver_smt_sort<BoolectorSort>(domain);
+  const auto *range_sort = to_solver_smt_sort<BoolectorSort>(range);
 
-  auto t = boolector_array_sort(btor, domain_sort->s, range_sort->s);
+  auto *t = boolector_array_sort(btor, domain_sort->s, range_sort->s);
   return new solver_smt_sort<BoolectorSort>(
     SMT_SORT_ARRAY, t, domain_sort->get_data_width(), range);
 }

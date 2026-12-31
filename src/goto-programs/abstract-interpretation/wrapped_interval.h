@@ -1086,10 +1086,10 @@ public:
 
     auto up = lhs.get_upper_bound();
 
-    auto &a = *lhs.lower;
-    auto &b = *lhs.upper;
-    auto &c = *rhs.lower;
-    auto &d = *rhs.upper;
+    const auto &a = *lhs.lower;
+    const auto &b = *lhs.upper;
+    const auto &c = *rhs.lower;
+    const auto &d = *rhs.upper;
 
     if (b * d - a * c < up)
     {

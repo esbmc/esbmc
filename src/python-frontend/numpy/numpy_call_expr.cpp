@@ -10689,7 +10689,7 @@ alias_ufunc_outputs_in(const nlohmann::json &ast, nlohmann::json &node)
   if (node.is_object())
   {
     reject_escaping_ufunc_output(ast, node);
-    for (auto &child : node.items())
+    for (const auto &child : node.items())
       alias_ufunc_outputs_in(ast, child.value());
     return;
   }

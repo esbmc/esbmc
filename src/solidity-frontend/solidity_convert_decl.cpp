@@ -976,8 +976,8 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
   // when we are parsing contract A
   auto old_current_baseContractName = current_baseContractName;
   auto old_current_functionName = current_functionName;
-  auto old_current_functionDecl = current_functionDecl;
-  auto old_current_forStmt = current_forStmt;
+  const auto *old_current_functionDecl = current_functionDecl;
+  const auto *old_current_forStmt = current_forStmt;
   auto old_initializers = initializers;
 
   // reset

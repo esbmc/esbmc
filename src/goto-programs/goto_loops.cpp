@@ -1159,6 +1159,6 @@ void goto_loopst::add_loop_var(
 
 void goto_loopst::dump() const
 {
-  for (auto &function_loop : function_loops)
+  for (const auto &function_loop : function_loops)
     function_loop.dump();
 }

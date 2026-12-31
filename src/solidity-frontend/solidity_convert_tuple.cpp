@@ -56,9 +56,9 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
   symbol.file_local = true;
   symbolt &added_symbol = *move_symbol_to_context(symbol);
 
-  auto &args = ast_node.contains("components")
-                 ? ast_node["components"]
-                 : ast_node["returnParameters"]["parameters"];
+  const auto &args = ast_node.contains("components")
+                       ? ast_node["components"]
+                       : ast_node["returnParameters"]["parameters"];
 
   // populate params
   // TODO: flatten the nested tuple (e.g. ((x,y),z) = (func(),1); )
@@ -158,7 +158,7 @@ bool solidity_convertert::get_tuple_instance(
   }
 
   // do assignment
-  auto &args = ast_node["components"];
+  const auto &args = ast_node["components"];
 
   size_t i = 0;
   size_t j = 0;

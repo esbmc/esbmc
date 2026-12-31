@@ -2639,7 +2639,8 @@ exprt function_call_expr::handle_complex() const
         "complex", kw_vals, {"real", "imag"});
 
       if (
-        auto *real_kw = string_call_utils::find_keyword_value(kw_vals, "real"))
+        const auto *real_kw =
+          string_call_utils::find_keyword_value(kw_vals, "real"))
       {
         if (real_json != nullptr)
           return raise_type_error(
@@ -2647,7 +2648,8 @@ exprt function_call_expr::handle_complex() const
         real_json = real_kw;
       }
       if (
-        auto *imag_kw = string_call_utils::find_keyword_value(kw_vals, "imag"))
+        const auto *imag_kw =
+          string_call_utils::find_keyword_value(kw_vals, "imag"))
       {
         if (imag_json != nullptr)
           return raise_type_error(

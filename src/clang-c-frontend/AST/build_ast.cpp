@@ -440,6 +440,6 @@ void mergeASTs(
       "odr",
       clang::diag::Severity::Ignored);
 
-  for (auto decl : FromUnit->getASTContext().getTranslationUnitDecl()->decls())
+  for (auto *decl : FromUnit->getASTContext().getTranslationUnitDecl()->decls())
     importDecl(Importer, decl);
 }

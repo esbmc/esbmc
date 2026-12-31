@@ -219,7 +219,7 @@ std::string cmdlinet::expand_user(std::string const path) const
 // empty string is returned
 std::optional<std::string> cmdlinet::get_config_file_location() const
 {
-  const auto envloc = std::getenv("ESBMC_CONFIG_FILE");
+  auto *const envloc = std::getenv("ESBMC_CONFIG_FILE");
   if (envloc)
   {
     // Disabled Case: Check if empty string, in which case we don't return
@@ -357,7 +357,7 @@ bool cmdlinet::parse(
       // Check if config path provided is invalid.
       if (config_path->compare("") == 0)
       {
-        const auto envloc = std::getenv("ESBMC_CONFIG_FILE");
+        auto *const envloc = std::getenv("ESBMC_CONFIG_FILE");
         log_error("Config: File not found: {}", envloc);
         return true;
       }

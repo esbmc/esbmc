@@ -59,7 +59,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     const clang::LinkageSpecDecl &lsd =
       static_cast<const clang::LinkageSpecDecl &>(decl);
 
-    for (auto decl : lsd.decls())
+    for (auto *decl : lsd.decls())
       if (get_decl(*decl, new_expr))
         return true;
     break;
@@ -96,7 +96,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     const clang::NamespaceDecl &namesd =
       static_cast<const clang::NamespaceDecl &>(decl);
 
-    for (auto decl : namesd.decls())
+    for (auto *decl : namesd.decls())
       if (get_decl(*decl, new_expr))
         return true;
 
@@ -567,7 +567,7 @@ bool clang_cpp_convertert::get_struct_union_class_fields(
 
   // pull bases in
   if (
-    auto cxxrd = llvm::dyn_cast<clang::CXXRecordDecl>(&rd);
+    const auto *cxxrd = llvm::dyn_cast<clang::CXXRecordDecl>(&rd);
     cxxrd && (cxxrd->bases_begin() != cxxrd->bases_end()))
 
   {
@@ -1778,7 +1778,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt sym("struct", lambda_class_type);
     // both `captures` (via `capture_begin`) and `capture_inits` have hopefully
     // the same size and order
-    auto capture = lambda_expr.capture_begin();
+    const auto *capture = lambda_expr.capture_begin();
     for (const auto &it : lambda_expr.capture_inits())
     {
       assert(capture != lambda_expr.capture_end());
@@ -3042,7 +3042,7 @@ bool clang_cpp_convertert::get_function_body(
     // Where each initializer's code starts in `initializers`.
     std::vector<std::size_t> starts;
     llvm::SaveAndRestore<bool> ctor_init(in_ctor_initializer, true);
-    for (auto init : cxxcd.inits())
+    for (auto *init : cxxcd.inits())
     {
       starts.push_back(initializers.size());
       exprt initializer;

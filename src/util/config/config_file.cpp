@@ -84,7 +84,7 @@ boost::program_options::basic_parsed_options<char> parse_toml_file(
   {
     if (tbl.contains(key_name))
     {
-      auto value_node = tbl.get(key_name);
+      auto *value_node = tbl.get(key_name);
 
       auto add_option =
         [&](

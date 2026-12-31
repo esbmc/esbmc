@@ -654,7 +654,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     }
 
     std::unordered_set<expr2tc, irep2_hash> local_initialized;
-    for (auto &x : matched_pre_expressions)
+    for (const auto &x : matched_pre_expressions)
     {
       if (!state.available_expressions.contains(x) || !initialized.contains(x))
       {
@@ -673,7 +673,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
       continue;
 
     // So far, only assignments are supported
-    for (auto &x : matched_post_expressions)
+    for (const auto &x : matched_post_expressions)
     {
       // First time seeing the expr
       if (!state.available_expressions.contains(x) || !initialized.contains(x))

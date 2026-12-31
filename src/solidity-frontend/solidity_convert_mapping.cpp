@@ -581,7 +581,7 @@ void solidity_convertert::get_mapping_struct_function(
   {
     call.function() = symbol_expr(*context.find_symbol(func_id));
     call.type() = struct_t;
-    for (auto &arg : gen_call.arguments())
+    for (const auto &arg : gen_call.arguments())
       call.arguments().push_back(arg); // same arugments as map_get_generic
     new_expr = std::move(call);
     return;
@@ -670,7 +670,7 @@ void solidity_convertert::get_mapping_struct_function(
   // func call
   call.function() = symbol_expr(func_sym);
   call.type() = struct_t;
-  for (auto &arg : gen_call.arguments())
+  for (const auto &arg : gen_call.arguments())
     call.arguments().push_back(arg); // same arugments as map_get_generic
   new_expr = std::move(call);
 }
