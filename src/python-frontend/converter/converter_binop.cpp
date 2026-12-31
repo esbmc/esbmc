@@ -1999,10 +1999,30 @@ exprt python_converter::dict_truthiness(
   return with_binding(binding, truth);
 }
 
+/// The and/or nodes under \p test that only decide whether it is true.
+std::set<const nlohmann::json *>
+python_converter::boolops_tested_by(const nlohmann::json &test)
+{
+  std::set<const nlohmann::json *> found;
+  std::vector<const nlohmann::json *> todo{&test};
+  while (!todo.empty())
+  {
+    const nlohmann::json &node = *todo.back();
+    todo.pop_back();
+    const std::string kind = node.value("_type", "");
+    if (kind == "UnaryOp" && node["op"]["_type"] == "Not")
+      todo.push_back(&node["operand"]);
+    else if (kind == "BoolOp" && found.insert(&node).second)
+      for (const nlohmann::json &value : node["values"])
+        todo.push_back(&value);
+  }
+  return found;
+}
+
 /// The value of an and/or has one C type, so it is a dict only when each
 /// operand that \p logical_expr may yield is one. If a dict stands next to
 /// another type, each operand is replaced by its truth when only that is
-/// asserted, and the and/or is refused otherwise.
+/// tested, and the and/or is refused otherwise.
 void python_converter::take_dict_operand_truth(
   exprt &logical_expr,
   bool &contains_non_boolean,
@@ -2024,7 +2044,7 @@ void python_converter::take_dict_operand_truth(
     (all_dicts && logical_expr.is_or() && is_dict(operands.back().type())) ||
     std::all_of(operands.begin(), operands.end(), same_type))
     return;
-  if (&element != asserted_test_)
+  if (!tested_boolops_.count(&element))
     throw std::runtime_error(
       "an and/or whose value is a dict or another type is not supported");
   for (exprt &operand : operands)

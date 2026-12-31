@@ -11287,6 +11287,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
 
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_by(ast_node["test"]));
+
   // Copy current type
   typet t = current_element_type;
   // Change to boolean before extracting condition
@@ -12713,6 +12716,7 @@ exprt python_converter::get_block(
 
       current_element_type = bool_type();
       asserted_test_ = &element["test"];
+      tested_boolops_ = boolops_tested_by(element["test"]);
       exprt test = get_expr(element["test"]);
       asserted_test_ = nullptr;
       // An object asserted directly is truth-tested like any condition, so a
