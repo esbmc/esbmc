@@ -2225,7 +2225,8 @@ exprt dynamic_type_handler::build_numeric_conversion(
     build_dereference(build_typecast(value, pointer_typet(int_t)), int_t);
   expr2tc int2;
   migrate_expr(as_int, int2);
-  exprt as_float = migrate_expr_back(bitcast2tc(double_type2(), int2));
+  const expr2tc as_float2 = bitcast2tc(double_type2(), int2);
+  exprt as_float = migrate_expr_back(as_float2);
 
   code_blockt from_number;
   if (to_float)
@@ -2234,16 +2235,14 @@ exprt dynamic_type_handler::build_numeric_conversion(
       build_if(is_float, as_float, build_typecast(as_int, result_type))));
   else
   {
-    expr2tc float2;
-    migrate_expr(as_float, float2);
     raise_if(
       from_number,
-      build_and(is_float, migrate_expr_back(isinf2tc(float2))),
+      build_and(is_float, migrate_expr_back(isinf2tc(as_float2))),
       "OverflowError",
       "cannot convert float infinity to integer");
     raise_if(
       from_number,
-      build_and(is_float, migrate_expr_back(isnan2tc(float2))),
+      build_and(is_float, migrate_expr_back(isnan2tc(as_float2))),
       "ValueError",
       "cannot convert float NaN to integer");
     from_number.copy_to_operands(assign(

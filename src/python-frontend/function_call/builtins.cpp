@@ -549,11 +549,10 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
     converter_.current_block->copy_to_operands(refusal, code_assumet(typed));
   }
   const exprt list = typecast_exprt(obj, list_type);
-  const exprt is_tuple =
-    python_list(converter_, call_).build_is_tuple_call(list);
-  expr2tc list2, tuple2;
+  const expr2tc tuple2 =
+    python_list(converter_, call_).build_is_tuple_call2(list);
+  expr2tc list2;
   migrate_expr(list, list2);
-  migrate_expr(is_tuple, tuple2);
   return migrate_expr_back(and2tc(
     equality2tc(type_id2, list_id2),
     and2tc(notequal2tc(list2, gen_zero(list2->type)), not2tc(tuple2))));
@@ -592,13 +591,12 @@ std::optional<exprt> function_call_expr::list_isinstance(
   }
   if (type_name != "list" && type_name != "tuple")
     return std::nullopt;
-  const exprt is_tuple =
-    python_list(converter_, call_).build_is_tuple_call(obj);
+  const expr2tc tuple2 =
+    python_list(converter_, call_).build_is_tuple_call2(obj);
   if (type_name == "tuple")
-    return is_tuple;
-  expr2tc obj2, tuple2;
+    return migrate_expr_back(tuple2);
+  expr2tc obj2;
   migrate_expr(obj, obj2);
-  migrate_expr(is_tuple, tuple2);
   return migrate_expr_back(
     and2tc(notequal2tc(obj2, gen_zero(obj2->type)), not2tc(tuple2)));
 }
