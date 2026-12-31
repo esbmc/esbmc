@@ -1,0 +1,4 @@
+CORE
+main.goto
+--binary --overflow-check --unsigned-overflow-check
+^VERIFICATION SUCCESSFUL$
