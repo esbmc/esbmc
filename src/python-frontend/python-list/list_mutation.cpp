@@ -868,6 +868,16 @@ bool python_list::store_replaces_element(
     (old_kind == store_kind::floating && new_kind == store_kind::integer));
 }
 
+// The element of a mixed list may not have the type recorded for it.
+bool python_list::store_replaces_mixed_element(
+  const exprt &list,
+  const typet &new_type) const
+{
+  return list.is_symbol() &&
+         elem_types().is_mixed(list.identifier().as_string()) &&
+         kind_of(new_type, converter_) != store_kind::other;
+}
+
 std::optional<exprt> python_list::build_element_replacement(
   const exprt &lhs,
   const exprt &value,
@@ -878,13 +888,16 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  // An element whose type is only known at run time is read through a
-  // conditional, which is no storage: a store into it would be lost.
-  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
-    return std::nullopt;
-
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);
   if (!list_at || list_at->arguments().size() != 2)
+    return std::nullopt;
+
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (
+    lhs.id() != "if" &&
+    !store_replaces_mixed_element(list_at->arguments()[0], rhs.type()) &&
+    !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const symbolt *set_at_sym =
@@ -2114,6 +2127,14 @@ void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
 {
   add_mark_call(
     converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
+}
+
+expr2tc python_list::build_is_tuple_call2(const exprt &list)
+{
+  return build_call_expr2(
+    list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    get_bool_type(),
+    {list});
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)

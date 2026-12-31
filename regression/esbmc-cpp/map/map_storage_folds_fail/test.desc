@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 6
+^  assertion m\[1\] == 11$
+^VERIFICATION FAILED$
