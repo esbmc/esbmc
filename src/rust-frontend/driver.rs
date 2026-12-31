@@ -384,6 +384,9 @@ struct Types<'tcx> {
     // position of the first coercion of its concrete type to that `dyn`, auto
     // traits aside.
     dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
+    // The entries of `dyn_sources` that only reserve a tag to compare with: no
+    // value has it, so no dispatcher has a case for it.
+    uncoerced: std::collections::HashSet<usize>,
     // Every (sub dyn type, super dyn type) upcast.
     dyn_upcasts: Vec<(Ty<'tcx>, Ty<'tcx>)>,
     // The object type of each static borrowed so far: a static is one
@@ -415,27 +418,44 @@ impl<'tcx> Types<'tcx> {
         if !self.dyn_sources.contains(&(object, concrete)) {
             self.dyn_sources.push((object, concrete));
         }
+        let tag = self.tag(tcx, object, concrete).unwrap();
+        self.uncoerced.remove(&tag);
+        tag
+    }
+    fn tag(&self, tcx: TyCtxt<'tcx>, object: Ty<'tcx>, concrete: Ty<'tcx>) -> Option<usize> {
         self.dyn_sources
             .iter()
             .position(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
-            .unwrap()
+    }
+    // The tag of `concrete`, whether or not one is ever coerced to `object`.
+    fn reserve_tag(&mut self, tcx: TyCtxt<'tcx>, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
+        self.tag(tcx, object, concrete).unwrap_or_else(|| {
+            let tag = self.dyn_sources.len();
+            self.dyn_sources.push((object, concrete));
+            self.uncoerced.insert(tag);
+            tag
+        })
+    }
+    fn coercions(&self) -> usize {
+        self.dyn_sources.len() - self.uncoerced.len()
     }
     // A value of a sub dyn type reaches its super dyn type through an upcast,
     // so the super type's dispatchers must cover every type coerced to the
     // sub type, transitively.
     fn close_upcasts(&mut self, tcx: TyCtxt<'tcx>) {
         loop {
-            let before = self.dyn_sources.len();
+            let before = self.coercions();
             for i in 0..self.dyn_upcasts.len() {
                 let (sub, sup) = self.dyn_upcasts[i];
                 for j in 0..self.dyn_sources.len() {
-                    if same_vtable(tcx, self.dyn_sources[j].0, sub) {
+                    if !self.uncoerced.contains(&j) && same_vtable(tcx, self.dyn_sources[j].0, sub)
+                    {
                         let concrete = self.dyn_sources[j].1;
                         self.coerce(tcx, sup, concrete);
                     }
                 }
             }
-            if self.dyn_sources.len() == before {
+            if self.coercions() == before {
                 return;
             }
         }
@@ -3552,17 +3572,16 @@ fn box_downcast(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .is_some_and(|n| matches!(n.as_str(), "downcast" | "downcast_unchecked"))
 }
 // `downcast_unchecked` of a `Box`, `Rc` or `Arc` of a `dyn Any`, and
-// `downcast_unchecked_ref` and `_mut` of `dyn Any`: whether the first argument owns
-// the value or is a reference to it.
-fn downcast_unchecked(tcx: TyCtxt<'_>, def: DefId) -> Option<bool> {
-    match (
-        tcx.crate_name(def.krate).as_str(),
-        tcx.opt_item_name(def)?.as_str(),
-    ) {
-        ("alloc", "downcast_unchecked") => Some(true),
-        ("core", "downcast_unchecked_ref" | "downcast_unchecked_mut") => Some(false),
-        _ => None,
-    }
+// `downcast_unchecked_ref` and `_mut` of `dyn Any`.
+fn downcast_unchecked(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    matches!(
+        (
+            tcx.crate_name(def.krate).as_str(),
+            tcx.item_name(def).as_str()
+        ),
+        ("alloc", "downcast_unchecked")
+            | ("core", "downcast_unchecked_ref" | "downcast_unchecked_mut")
+    )
 }
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -9054,7 +9073,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             functions.push(Some(function));
         }
         types.close_upcasts(tcx);
-        let state = (ids.len(), types.dyn_sources.len());
+        let state = (ids.len(), types.coercions());
         if dispatched == Some(state) {
             break;
         }
@@ -9132,7 +9151,10 @@ fn dyn_cases<'tcx>(
 ) -> Vec<(usize, Ty<'tcx>)> {
     let mut cases: Vec<(usize, Ty<'tcx>)> = Vec::new();
     for (tag, &(t, concrete)) in types.dyn_sources.iter().enumerate() {
-        if same_vtable(tcx, t, object) && !cases.iter().any(|&(_, c)| c == concrete) {
+        if !types.uncoerced.contains(&tag)
+            && same_vtable(tcx, t, object)
+            && !cases.iter().any(|&(_, c)| c == concrete)
+        {
             cases.push((tag, concrete));
         }
     }
@@ -10277,7 +10299,7 @@ fn lower<'tcx>(
                     && !assume_init_method(tcx, id)
                     && !assume_init_slice(tcx, id, fn_args)
                     && assume_init_owner(tcx, id).is_none()
-                    && downcast_unchecked(tcx, id).is_none()
+                    && !downcast_unchecked(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -10548,13 +10570,13 @@ fn lower<'tcx>(
                 // `downcast_unchecked` and its siblings in the crate's `unsafe` code: std
                 // compiles out the `debug_assert!` of their contract, that the
                 // value is of type `T`. The vtable tag names that type.
-                if let ([receiver], true, Some(owned)) =
+                if let ([receiver], true, true) =
                     (&args[..], ctx.user_unsafe, downcast_unchecked(tcx, id))
                 {
                     let span = term.source_info.span;
                     let t = receiver.node.ty(&body.local_decls, tcx);
                     let (object, value) = match t.kind() {
-                        ty::Adt(owner, owner_args) if owned => {
+                        ty::Adt(owner, owner_args) => {
                             let object = owner_args.type_at(0);
                             let (local, mut projection) = ctx.operand_place(&receiver.node)?;
                             projection.extend(
@@ -10573,19 +10595,18 @@ fn lower<'tcx>(
                     };
                     let object = tcx.erase_and_anonymize_regions(object);
                     // The allocator, an argument of the impl, comes before `T`.
-                    let concrete = fn_args.types().last().unwrap_or(tcx.types.unit);
+                    let concrete = fn_args
+                        .types()
+                        .last()
+                        .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?;
                     let concrete = tcx.erase_and_anonymize_regions(concrete);
-                    // As for a coercion: its drop glue calls itself.
-                    if forwards_dyn(concrete, object) {
-                        return ctx.fail(span, "downcast to a pointer to a dyn");
-                    }
-                    let rhs = ctx.dyn_tag(object, concrete);
+                    let tag = ctx.types.borrow_mut().reserve_tag(tcx, object, concrete);
                     ctx.flush(&mut stmts, line);
                     stmts.push(Statement {
                         op: Op::HasTag,
                         line,
                         lhs: value,
-                        rhs,
+                        rhs: FfiOperand::bits(Type::U64, tag as u128),
                         ..Default::default()
                     });
                 }
