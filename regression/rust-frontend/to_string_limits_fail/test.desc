@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: i64::MIN.to_string\(\) == "-09223372036854775808"
+^VERIFICATION FAILED$
