@@ -5,7 +5,6 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include <python-frontend/json_utils.h>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>

@@ -8,8 +8,6 @@
 #include <util/message/message.h>
 #include <goto-programs/goto_loops.h>
 #include <goto-programs/remove_no_op.h>
-#include <goto-programs/goto_functions.h>
-#include <goto-programs/goto_functions.h>
 #include <goto-programs/loopst.h>
 #include <util/irep/std_types.h>
 #include <ibex.h>

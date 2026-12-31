@@ -1417,7 +1417,6 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <util/expr/type_byte_size.h>
 #include <algorithm>
 #include <climits>
-#include <optional>
 #include <set>
 #include <unordered_set>
 #include <boost/property_tree/detail/xml_parser_writer_settings.hpp>

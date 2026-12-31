@@ -22,7 +22,6 @@
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/symtab/symbol_generator.h>
-#include <functional>
 #include <map>
 #include <optional>
 #include <set>
