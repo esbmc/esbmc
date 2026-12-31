@@ -5281,3 +5281,8 @@ needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challen
 
 Next: `ThinBox` (9 functions, which would pass 75%): with its feature and module admitted in a scratch build, the driver lowers `thin_box`; its header
 arithmetic, its drop and its layouts still need checks and fixtures. Then the `downcast` forms.
+
+### Challenge 29 (`Box`): `clone` of a `Box` of an array, tuple or other `Copy` type (esbmc#14439)
+
+Status: in progress (this PR, `vrs/fix-14439-box-clone-one`). `Box::clone`, a safe function the challenge lists, fails the
+verification of valid programs when `T` is a `Copy` type that is not an integer.
