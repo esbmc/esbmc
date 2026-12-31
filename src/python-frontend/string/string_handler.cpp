@@ -66,7 +66,7 @@ string_handler::string_handler(
 
 namespace
 {
-static size_t utf8_codepoint_count(const std::string &text)
+size_t utf8_codepoint_count(const std::string &text)
 {
   size_t count = 0;
   for (unsigned char c : text)
@@ -77,7 +77,7 @@ static size_t utf8_codepoint_count(const std::string &text)
   return count;
 }
 
-static std::optional<std::vector<BigInt>>
+std::optional<std::vector<BigInt>>
 extract_constant_char_values(const exprt *array_expr)
 {
   if (array_expr == nullptr || !array_expr->type().is_array())
@@ -101,7 +101,7 @@ extract_constant_char_values(const exprt *array_expr)
 }
 
 /// len() of a constant UTF-8 char array: its code points, not its bytes.
-static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
+std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
 {
   auto chars = extract_constant_char_values(&array_expr);
   if (!chars)
@@ -112,10 +112,10 @@ static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
   return utf8_codepoint_count(bytes);
 }
 
-static constexpr long long kMembershipMaxHaystackContentLen = 256;
-static constexpr long long kMembershipMaxNeedleLen = 64;
+constexpr long long kMembershipMaxHaystackContentLen = 256;
+constexpr long long kMembershipMaxNeedleLen = 64;
 
-static bool contains_subsequence(
+bool contains_subsequence(
   const std::vector<BigInt> &haystack,
   const std::vector<BigInt> &needle)
 {
@@ -143,7 +143,7 @@ static bool contains_subsequence(
   return false;
 }
 
-static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
+std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
 {
   if (!array_expr.type().is_array())
     return std::nullopt;
@@ -158,8 +158,10 @@ static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
   return sz;
 }
 
-static exprt
-make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
+exprt make_binary_bool_expr(
+  const irep_idt &id,
+  const exprt &lhs,
+  const exprt &rhs)
 {
   // V.3: build the boolean binop in IREP2 (the only ids used are =/and/or),
   // back-migrated for the legacy callers.
@@ -178,7 +180,7 @@ make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
   return out;
 }
 
-static std::optional<exprt> build_symbolic_membership_from_array(
+std::optional<exprt> build_symbolic_membership_from_array(
   const exprt &haystack_array_expr,
   const std::vector<BigInt> &needle_values)
 {
@@ -239,7 +241,7 @@ static std::optional<exprt> build_symbolic_membership_from_array(
   return disjunction;
 }
 
-static int count_name_assignments_in_node(
+int count_name_assignments_in_node(
   const nlohmann::json &node,
   const std::string &var_name,
   bool &has_augassign)
@@ -320,14 +322,13 @@ struct list_use_scan
   std::unordered_set<const nlohmann::json *> safe_reads;
 };
 
-static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
+void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
   if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
-static void
-mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
+void mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
 {
   static const std::set<std::string> pure_methods = {"count", "index", "copy"};
   static const std::set<std::string> pure_builtins = {
@@ -363,8 +364,7 @@ mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
       mark_if_list_name(arg, scan);
 }
 
-static void
-mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
+void mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
 {
   const std::string type = node["_type"].get<std::string>();
   if (type == "Call" && node.contains("func") && node.contains("args"))
@@ -383,7 +383,7 @@ mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
   }
 }
 
-static bool declares_list_name_outer(
+bool declares_list_name_outer(
   const nlohmann::json &node,
   const std::string &var_name)
 {
@@ -398,7 +398,7 @@ static bool declares_list_name_outer(
 // it (`ys = xs; ys.append(..)`, #8422). str.join folds a list variable from
 // its initialiser only when this is false. Conservative by design: a false
 // "may change" only costs the (correct) runtime dispatch.
-static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
+bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
 {
   if (node.is_array())
   {
@@ -426,8 +426,9 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   return false;
 }
 
-static bool
-list_var_may_change(const std::string &var_name, python_converter &converter)
+bool list_var_may_change(
+  const std::string &var_name,
+  python_converter &converter)
 {
   list_use_scan scan{var_name, 0, {}};
   return list_var_may_change(converter.get_ast_json()["body"], scan);

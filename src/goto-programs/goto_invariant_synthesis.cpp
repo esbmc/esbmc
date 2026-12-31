@@ -517,7 +517,7 @@ bool assertion_only_region(
 /// the counter advances by exactly one. Anything that is not a plain
 /// self-increment, or a second write to a variable already summarised, makes
 /// the per-iteration effect something this pass cannot express in closed form.
-static bool summarise_body(
+bool summarise_body(
   goto_programt::targett head,
   goto_programt::targett exit,
   const expr2tc &counter,
@@ -590,7 +590,7 @@ static bool summarise_body(
 /// whose per-iteration addend is loop-invariant, recording its entry value. A
 /// variable we cannot classify means we have misread the loop, so reject
 /// rather than emit a summary alongside it.
-static bool classify_accumulators(
+bool classify_accumulators(
   goto_programt::targett head,
   goto_programt::targett begin,
   const loopst::loop_varst &modified,

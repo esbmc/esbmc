@@ -770,7 +770,7 @@ std::optional<typet> returned_scalar_type(
 
 /// The str type of \p name when its only binding, of \p bindings in \p scope,
 /// is a parameter of \p scope annotated `str` (#12935).
-static std::optional<typet> str_parameter_type(
+std::optional<typet> str_parameter_type(
   const nlohmann::json &scope,
   const std::string &name,
   size_t bindings)

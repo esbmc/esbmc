@@ -719,7 +719,7 @@ std::size_t summary_size(const summary_statet &st)
   return n;
 }
 
-static constexpr std::size_t max_summary_nodes = 20000;
+constexpr std::size_t max_summary_nodes = 20000;
 } // namespace
 
 /// Substitute tracked locals in @p e with their env values.  Fails when @p e

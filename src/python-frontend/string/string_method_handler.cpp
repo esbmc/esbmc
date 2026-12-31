@@ -46,7 +46,7 @@ using namespace python_expr;
 
 namespace
 {
-static bool get_constant_int(const exprt &expr, long long &out)
+bool get_constant_int(const exprt &expr, long long &out)
 {
   if (expr.is_nil())
     return false;
@@ -72,19 +72,19 @@ static bool get_constant_int(const exprt &expr, long long &out)
 }
 
 // Whether \p byte starts a character in UTF-8, rather than continuing one.
-static bool starts_character(char byte)
+bool starts_character(char byte)
 {
   return (byte & 0xC0) != 0x80;
 }
 
 // The number of characters of a str, which is stored in UTF-8.
-static long long character_count(const std::string &utf8)
+long long character_count(const std::string &utf8)
 {
   return std::count_if(utf8.begin(), utf8.end(), starts_character);
 }
 
 // Where the character at \p index starts in \p utf8, or the end of it.
-static std::size_t character_offset(const std::string &utf8, long long index)
+std::size_t character_offset(const std::string &utf8, long long index)
 {
   std::size_t offset = 0;
   while (offset < utf8.size() && (index > 0 || !starts_character(utf8[offset])))
@@ -95,7 +95,7 @@ static std::size_t character_offset(const std::string &utf8, long long index)
 // Padding with an unresolved width is exact when it cannot extend the
 // receiver. Otherwise report the unmodelled case as an assertion at the call
 // site, rather than aborting conversion or returning an arbitrary string.
-static void guard_symbolic_padding_width(
+void guard_symbolic_padding_width(
   python_converter &converter,
   const exprt &width_arg,
   long long unpadded_width,
@@ -124,7 +124,7 @@ static void guard_symbolic_padding_width(
 // resolved to its literal). Bytes are modelled as a non-char int array, which
 // distinguishes them from a str (char array). Returns false for a non-constant
 // or non-bytes receiver.
-static bool extract_constant_bytes(
+bool extract_constant_bytes(
   python_converter &converter,
   exprt recv,
   std::vector<uint8_t> &out)
@@ -161,7 +161,7 @@ static bool extract_constant_bytes(
 // (b"abcde"[0:3]): the str holds the same bytes as chars. Only ASCII decodes
 // byte-wise, so a byte >= 0x80 is reported as unsupported where it can be
 // checked. Returns nil for a bytes value of unknown length.
-static exprt decode_bytes_runtime(
+exprt decode_bytes_runtime(
   python_converter &converter,
   const exprt &recv,
   const nlohmann::json &call_json)
@@ -200,24 +200,24 @@ static exprt decode_bytes_runtime(
   return converter.get_string_builder().build_null_terminated_string(chars);
 }
 
-static bool is_ascii(const std::string &s)
+bool is_ascii(const std::string &s)
 {
   return std::all_of(s.begin(), s.end(), [](char c) {
     return static_cast<unsigned char>(c) < 0x80;
   });
 }
 
-static char to_lower_char(char c)
+char to_lower_char(char c)
 {
   return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 }
 
-static char to_upper_char(char c)
+char to_upper_char(char c)
 {
   return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
 }
 
-static std::string
+std::string
 format_value_from_json(const nlohmann::json &arg, python_converter &converter)
 {
   std::string value;

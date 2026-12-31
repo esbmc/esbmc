@@ -72,7 +72,7 @@ extern "C"
 namespace
 {
 /* [cheri][floatbv ? 1 : 0][wordsz == 64 ? 1 : 0] */
-static const struct buffer
+const struct buffer
 {
   const uint8_t *start;
   size_t size;
@@ -129,7 +129,7 @@ static const struct buffer
 // themselves are generated into python_c_models_generated.h by
 // scripts/gen_python_c_models.py, so adding a model under library/python
 // auto-registers it -- no manual edit here is required.
-const static std::vector<std::string> python_c_extern_deps = {
+const std::vector<std::string> python_c_extern_deps = {
   // libc helpers dispatched directly by the Python frontend
   "strncmp",
   "strcmp",
@@ -199,7 +199,7 @@ const static std::vector<std::string> python_c_extern_deps = {
 
 // Picked up by the goto reader together with their dependencies. The generated
 // model entry points are appended only when the Python frontend is enabled.
-static std::vector<std::string> make_python_c_models()
+std::vector<std::string> make_python_c_models()
 {
   std::vector<std::string> models = python_c_extern_deps;
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -210,10 +210,10 @@ static std::vector<std::string> make_python_c_models()
 #endif
   return models;
 }
-const static std::vector<std::string> python_c_models = make_python_c_models();
+const std::vector<std::string> python_c_models = make_python_c_models();
 
 // Solidity operational model functions
-const static std::vector<std::string> solidity_c_models = {
+const std::vector<std::string> solidity_c_models = {
   // blockchain (solidity_blockchain.c)
   "blockhash",
   "blobhash",

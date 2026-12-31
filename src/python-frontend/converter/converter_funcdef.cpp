@@ -952,7 +952,7 @@ std::optional<size_t> try_get_constant_bytes_length(const nlohmann::json &val)
 // Updates `result`/`ambiguous` from a single statement, if it is a `Return`
 // with a value. A value of unknown length makes the size ambiguous: sizing the
 // return type from the other returns would truncate it.
-static void record_bytes_return_length(
+void record_bytes_return_length(
   const nlohmann::json &stmt,
   std::optional<size_t> &result,
   bool &ambiguous)
@@ -971,7 +971,7 @@ static void record_bytes_return_length(
 
 // Every nested statement block reachable from `stmt`, stopping at a nested
 // `def`, whose own returns belong to it.
-static void for_each_nested_block(
+void for_each_nested_block(
   const nlohmann::json &stmt,
   const std::function<void(const nlohmann::json &)> &visit)
 {

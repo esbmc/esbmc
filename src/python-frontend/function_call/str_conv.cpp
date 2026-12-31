@@ -35,7 +35,7 @@ constexpr unsigned int UTF8_2_BYTE_MAX = 0x7FF;
 constexpr unsigned int UTF8_3_BYTE_MAX = 0xFFFF;
 constexpr unsigned int UTF8_4_BYTE_MAX = 0x10FFFF;
 
-static std::string utf8_encode(unsigned int int_value)
+std::string utf8_encode(unsigned int int_value)
 {
   /**
    * Convert an integer value into its UTF-8 character equivalent

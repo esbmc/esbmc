@@ -270,7 +270,7 @@ rebuild_chain(const type2tc &type, const std::vector<signed_term> &terms)
 /// would change the sign-extended offset value, silently shifting the
 /// pointer. For non-pointer chains the wrap matches bv semantics, so this
 /// guard is only enforced when the chain root is pointer-typed.
-static bool fits_in_signed_type(const BigInt &value, const type2tc &type)
+bool fits_in_signed_type(const BigInt &value, const type2tc &type)
 {
   if (!is_signedbv_type(type) && !is_unsignedbv_type(type))
     return true;

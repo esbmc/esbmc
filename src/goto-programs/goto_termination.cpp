@@ -315,7 +315,7 @@ bool loop_is_is_unreliable(const loopst &loop)
 }
 
 /// A marker for a loop with an entry flag fails only once the loop is entered.
-static expr2tc exit_marker_guard(
+expr2tc exit_marker_guard(
   const loop_entry_flagst &entered,
   const goto_programt::targett &loop_head)
 {

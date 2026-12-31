@@ -228,7 +228,7 @@ irept mk_null_ptr(const irept &ptr_type)
 
 // Hex of the `width`-bit mask that sets the low k bits of every 2k-bit block,
 // built digit by digit so a width above 64 keeps its upper bits.
-static std::string swar_mask_hex(std::size_t width, std::size_t k)
+std::string swar_mask_hex(std::size_t width, std::size_t k)
 {
   static const char *digits = "0123456789abcdef";
   std::string s;
@@ -271,7 +271,7 @@ irept mk_binary(
 // Rewrites `is_dynamic_object(p)` (__CPROVER_DYNAMIC_OBJECT) in place. A bare
 // id irep can be a name: CBMC's contracts library has a local variable called
 // is_dynamic_object.
-static void rewrite_is_dynamic_object(irept &irep)
+void rewrite_is_dynamic_object(irept &irep)
 {
   if (irep.id() != "is_dynamic_object" || irep.get_sub().size() != 1)
     return;
@@ -2306,7 +2306,7 @@ bool uses_history_variable(const irept &i)
 
 // __CPROVER_object_upto(ptr, size): the storage from ptr up to size bytes, how
 // a Kani loop contract names a slice it may write.
-static bool is_object_upto(const irept &target)
+bool is_object_upto(const irept &target)
 {
   if (
     target.id() != "side_effect" ||

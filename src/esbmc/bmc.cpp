@@ -1185,7 +1185,7 @@ void run_job_guarded(
 
 /// The CPUs this process may run on. hardware_concurrency() counts every
 /// online CPU on Linux, ignoring a taskset or BenchExec affinity mask.
-static size_t available_cpus()
+size_t available_cpus()
 {
 #ifdef __linux__
   cpu_set_t set;
@@ -1197,7 +1197,7 @@ static size_t available_cpus()
 }
 
 /// --parallel-solving-threads, or one thread per available CPU.
-static size_t parallel_solving_threads(const optionst &options)
+size_t parallel_solving_threads(const optionst &options)
 {
   const std::string n = options.get_option("parallel-solving-threads");
   return n.empty() ? available_cpus() : std::max(1, std::stoi(n));

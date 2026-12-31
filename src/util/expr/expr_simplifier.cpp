@@ -430,7 +430,7 @@ template <
   template <class> class TFunctor,
   template <class> class Wrap,
   class Kind>
-static expr2tc fold_kind(const expr2tc &a, const expr2tc &b)
+expr2tc fold_kind(const expr2tc &a, const expr2tc &b)
 {
   using V = typename Kind::value_type;
   return TFunctor<Wrap<V>>::simplify(a, b, &Kind::is_const, &Kind::value);
@@ -448,7 +448,7 @@ template <
   template <class> class TFunctor,
   template <class> class Wrap = by_value,
   bool Floats = true>
-static std::optional<expr2tc>
+std::optional<expr2tc>
 dispatch_binary_fold(const expr2tc &s1, const expr2tc &s2)
 {
   if (int_kind::is_type(s1) || int_kind::is_type(s2))

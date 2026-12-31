@@ -38,7 +38,7 @@ bool is_pointer_catch(const irep_idt &type)
 /// Maintain \p open_handlers across one instruction, reading the positional
 /// CATCH push/pop nesting the same way collect() does: a CATCH with targets
 /// opens a try region and carries its clause types, one without closes it.
-static void track_open_handlers(
+void track_open_handlers(
   goto_programt::const_targett it,
   std::vector<std::vector<irep_idt>> &open_handlers)
 {
@@ -60,7 +60,7 @@ static void track_open_handlers(
 /// escapes, so it must not narrow -- or clear -- the type's anchor: a
 /// `try: raise ValueError / except ValueError` beside an escaping raise of the
 /// same type otherwise reported at the caught line (#7433).
-static bool locally_caught(
+bool locally_caught(
   const std::vector<std::vector<irep_idt>> &open_handlers,
   const std::vector<irep_idt> &chain)
 {

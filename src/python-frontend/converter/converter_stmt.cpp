@@ -337,7 +337,7 @@ numpy_literal_array_shape(const nlohmann::json &node)
   return shape;
 }
 
-static bool get_numpy_constructor_call(
+bool get_numpy_constructor_call(
   const nlohmann::json &node,
   std::string &ctor,
   const nlohmann::json *&args)
@@ -354,7 +354,7 @@ static bool get_numpy_constructor_call(
   return true;
 }
 
-static std::optional<std::vector<std::size_t>>
+std::optional<std::vector<std::size_t>>
 numpy_shape_from_shape_arg(const nlohmann::json &args)
 {
   if (args.empty())
@@ -362,7 +362,7 @@ numpy_shape_from_shape_arg(const nlohmann::json &args)
   return numpy_raw_shape_sequence(args[0]);
 }
 
-static const nlohmann::json *
+const nlohmann::json *
 numpy_keyword_value(const nlohmann::json &node, const std::string &name)
 {
   if (!node.contains("keywords") || !node["keywords"].is_array())
@@ -376,7 +376,7 @@ numpy_keyword_value(const nlohmann::json &node, const std::string &name)
   return nullptr;
 }
 
-static std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
+std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
   const nlohmann::json &node,
   const nlohmann::json &args,
   bool has_cols_arg)
@@ -405,7 +405,7 @@ static std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
     static_cast<std::size_t>(*rows), static_cast<std::size_t>(cols)};
 }
 
-static std::optional<std::vector<std::size_t>>
+std::optional<std::vector<std::size_t>>
 numpy_linspace_shape(const nlohmann::json &args)
 {
   if (args.size() < 3)
@@ -519,7 +519,7 @@ bool assignment_target_is_subscript(const nlohmann::json &ast_node)
          (ast_node.contains("target") && is_subscript(ast_node["target"]));
 }
 
-static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
+bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
 {
   return rhs_type.is_array() && !lhs_type.is_array() && !lhs_type.is_pointer();
 }
@@ -527,7 +527,7 @@ static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
 // The lvalue a constructor call on the RHS builds its instance into. A None
 // list slot holds no object to build into: the instance is built apart, and
 // the store replaces the slot with it.
-static exprt *constructor_target(
+exprt *constructor_target(
   const nlohmann::json &ast_node,
   exprt &lhs,
   bool is_ctor_call)
@@ -538,7 +538,7 @@ static exprt *constructor_target(
   return into_none_slot ? nullptr : &lhs;
 }
 
-static bool emit_list_element_replacement(
+bool emit_list_element_replacement(
   python_converter &converter,
   const nlohmann::json &ast_node,
   const exprt &lhs,
