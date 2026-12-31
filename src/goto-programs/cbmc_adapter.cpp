@@ -6,6 +6,7 @@
 #include <goto-programs/cbmc_adapter.h>
 #include <goto-programs/goto_convert_class.h>
 #include <util/config/config.h>
+#include <util/irep/pad_names.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
 
@@ -13,11 +14,14 @@
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace
 {
+constexpr std::string_view cbmc_pad_prefix = "$pad";
+
 // Construct an id-only irep (mirrors Rust Irept::from(<string>)).
 irept mk(const irep_idt &id)
 {
@@ -1247,7 +1251,15 @@ void fix_type(
   {
     irept &components = self.add("components");
     for (auto &v : components.get_sub())
+    {
       v.id("component"); // fix_struct
+      // A declared member may be named `$pad0` too; only the flag tells.
+      const std::string name = v.get_string("name");
+      if (v.get_bool("#is_padding") && has_prefix(name, cbmc_pad_prefix))
+        v.set(
+          "name",
+          std::string(pad_prefix) + name.substr(cbmc_pad_prefix.size()));
+    }
   }
 
   if (self.id() == "pointer")
