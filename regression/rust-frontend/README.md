@@ -25,7 +25,7 @@ lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, `Clone` of tuples and closures, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items and non-capturing closures coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
-as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values, `Box::new` as either), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
 traits, on core traits outside `core::fmt` (`dyn Iterator`, `dyn Error`) and on `Fn`/`FnMut` (closures and fn items), `dyn` of auto traits (`Box<dyn Send>`), `TypeId` equality and the downcasts of `dyn Any` and `dyn Error`, `Box<T>` (allocation, dereference, drop, `==`, `<` and `cmp` of the contents, `Box::default`, `Box::clone`, `Box::write` of `Box::new_uninit`, `new_zeroed`, `new_uninit_slice`, `new_zeroed_slice`), `Box<[T]>` and `Box<str>` from an array, a `Vec`, a `String` or an iterator and back (`into_boxed_slice`, `into_boxed_str`, `collect`, `into_vec`, `into_string`), `From` for `Box<dyn Error>` (`?`) from an error type, a `String`, a `Cow<str>` or a `&str`, `Box<dyn Trait>` (with upcasts to supertraits) of

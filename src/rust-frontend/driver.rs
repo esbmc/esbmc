@@ -2058,6 +2058,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
         || once_model(tcx, def).is_some()
+        || tcx.is_diagnostic_item(rustc_span::sym::box_new, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -2539,6 +2540,9 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
+        ty::InstanceKind::Item(id) if tcx.is_diagnostic_item(rustc_span::sym::box_new, id) => {
+            box_new_body(tcx, id)
+        }
         ty::InstanceKind::Item(id) if let Some(model) = once_model(tcx, id) => {
             once_body(tcx, id, model)
         }
@@ -2759,6 +2763,14 @@ impl<'tcx> BodyBuilder<'tcx> {
             None,
         )
     }
+}
+// `Box::new` called as a function value: a direct call of it, which `lower` replaces.
+fn box_new_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let value = rustc_middle::mir::Local::from_usize(1).into();
+    let generics = ty::GenericArgs::identity_for_item(tcx, def);
+    body.call(def, generics, vec![value], RETURN_PLACE.into());
+    body.finish()
 }
 // A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
 // the parameters' own type (`String::clone`) is built from that field.
