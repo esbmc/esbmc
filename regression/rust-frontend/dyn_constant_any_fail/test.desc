@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 13 
+^  assertion failed: value\.is::<u32>\(\) == \(i == 1\)$
+^VERIFICATION FAILED$
