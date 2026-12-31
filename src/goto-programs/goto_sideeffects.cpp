@@ -1254,6 +1254,18 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
     return;
   }
 
+  // Likewise through ?: and !, or a hoisted leaf would read the bound
+  // variable at its pre-quantifier value (#11997). The same holds under any
+  // other operator that is not itself sequenced, such as the == in
+  // `r[k] == (c ? x[k] : __ESBMC_old(r)[k])`.
+  if (
+    expr->id() != "sideeffect" && expr->id() != "comma" && expr->has_operands())
+  {
+    for (auto &op : expr->operands())
+      remove_sideeffects_for_quantifier_body(op, bound_vars, dest);
+    return;
+  }
+
   // If the leaf is a nested quantifier call, convert it to a quantifier
   // expression inline instead of creating a temp variable.  This keeps the
   // full expression tree intact so that goto_check's guard propagation from
@@ -1408,7 +1420,11 @@ bool goto_convertt::has_sideeffect(const expr2tc &expr)
 /// nested && at once and silently dropped its leading conjuncts (#6298).
 /// Recursing so remove_sideeffects() only ever sees a leaf keeps every conjunct
 /// and still snapshots __ESBMC_old() unconditionally at function entry.
-void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
+void goto_convertt::flatten_contract_clause(
+  exprt &clause,
+  goto_programt &dest,
+  const exprt &skip_if,
+  bool guard_effects)
 {
   // Look through an implicit typecast Clang inserts around a boolean && / ||.
   exprt *inner = &clause;
@@ -1417,26 +1433,68 @@ void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
     (inner->op0().is_and() || inner->op0().id() == "or"))
     inner = &inner->op0();
 
-  if (inner->is_and())
+  const bool is_and = inner->is_and();
+  if (is_and || inner->id() == "or")
   {
     exprt::operandst parts;
-    collect_and_conjuncts(*inner, parts);
+    if (is_and)
+      collect_and_conjuncts(*inner, parts);
+    else
+      collect_or_disjuncts(*inner, parts);
+
+    // A later operand is evaluated only if no earlier one short-circuited.
+    exprt skip = skip_if;
     for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_and_chain(parts, 0);
-    return;
-  }
-  if (inner->id() == "or")
-  {
-    exprt::operandst parts;
-    collect_or_disjuncts(*inner, parts);
-    for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_or_chain(parts, 0);
+    {
+      flatten_contract_clause(p, dest, skip, guard_effects);
+      exprt cond = p.type().is_bool() ? p : typecast_exprt(p, bool_type());
+      if (is_and)
+      {
+        exprt negated("not", bool_type());
+        negated.copy_to_operands(cond);
+        cond = negated;
+      }
+      if (skip.is_nil())
+        skip = cond;
+      else
+      {
+        exprt either("or", bool_type());
+        either.copy_to_operands(skip, cond);
+        skip = either;
+      }
+    }
+    clause = is_and ? rebuild_and_chain(parts, 0) : rebuild_or_chain(parts, 0);
     return;
   }
 
-  remove_sideeffects(clause, dest);
+  if (!guard_effects || skip_if.is_nil())
+  {
+    remove_sideeffects(clause, dest);
+    return;
+  }
+
+  // Run the operand's side effects only when it is evaluated, so a callee's
+  // own checks do not fire on a state its guard excludes (#12290). The
+  // declarations stay outside the branch.
+  goto_programt effects;
+  remove_sideeffects(clause, effects);
+  if (effects.instructions.empty())
+    return;
+
+  goto_programt body;
+  for (auto &i : effects.instructions)
+    if (i.is_decl())
+      dest.add_instruction(i);
+    else
+      body.add_instruction(i);
+
+  goto_programt::targett jump = dest.add_instruction(GOTO);
+  migrate_expr(skip_if, jump->guard);
+  jump->location.comment(guarded_effects_marker);
+  dest.destructive_append(body);
+  goto_programt::targett end = dest.add_instruction(SKIP);
+  end->location.comment(guarded_effects_marker);
+  jump->targets.push_back(end);
 }
 
 /// Lower a value-discarding `A && B` as `if (A) B;`, `A || B` as `if (!A) B;`.
@@ -1798,7 +1856,7 @@ void goto_convertt::remove_sideeffects(
           // pre-loop temporary.
           if (inner.is_and() || inner.id() == "or")
           {
-            flatten_contract_clause(args.front(), dest);
+            flatten_contract_clause(args.front(), dest, nil_exprt(), true);
             remove_function_call(expr, dest, result_is_used);
             return;
           }
@@ -2028,11 +2086,15 @@ void goto_convertt::guard_arm_destructors(
   cond = flag_expr;
 }
 
-/// clang_c_adjust promotes E1 of a compound assignment narrower than int, so
-/// it arrives as (int)x.
-static const exprt &skip_promotion(const exprt &lhs)
+/// clang_c_adjust promotes E1 of a compound assignment to the type the
+/// operation runs in, so it arrives as (int)x. Returns E1 in its own type,
+/// which is that of the assignment (C11 6.5.16p3).
+static const exprt &skip_promotion(const exprt &lhs, const typet &type)
 {
-  return lhs.is_typecast() ? lhs.op0() : lhs;
+  const exprt *object = &lhs;
+  while (object->is_typecast() && object->type() != type)
+    object = &object->op0();
+  return *object;
 }
 
 // A _Bool bit-field has the semantics of a _Bool (C11 6.7.2.1p10), but
@@ -2133,7 +2195,7 @@ void goto_convertt::remove_assignment(
     // C11 compound assignments on _Atomic are RMW: the read and write must
     // happen in a single indivisible atomic section (no context-switch window
     // between the load and the store, unlike plain "x = x op y").
-    if (is_atomic_symbol(skip_promotion(lhs), ns))
+    if (is_atomic_lvalue(skip_promotion(lhs, expr.type()), ns))
       convert_assign_rmw_atomic(lhs, rhs, expr.location(), dest);
     else
     {
@@ -2146,8 +2208,7 @@ void goto_convertt::remove_assignment(
   // revert assignment in the expression to its LHS
   if (result_is_used)
   {
-    exprt lhs;
-    lhs.swap(expr.op0());
+    exprt lhs = skip_promotion(expr.op0(), expr.type());
     expr.swap(lhs);
   }
   else
@@ -2254,7 +2315,7 @@ void goto_convertt::remove_pre(
 
   // C11 pre-increment/decrement on _Atomic is a sequentially-consistent RMW:
   // the load and store must be indivisible.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
     convert_assign_rmw_atomic(expr.op0(), rhs, expr.location(), dest);
   else
   {
@@ -2301,7 +2362,7 @@ void goto_convertt::remove_post(
   // C11 post-increment/decrement on _Atomic is a sequentially-consistent RMW.
   // The old value and the store must be captured inside a single atomic section
   // so no other thread can observe an intermediate state.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
   {
     if (result_is_used)
     {
@@ -2559,6 +2620,7 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
 {
   const bool aggregate =
     expr.id() == "struct" || (expr.is_constant() && expr.type().is_array());
+  const std::size_t stack_size = targets.destructor_stack.size();
 
   // TODO: evaluation order
   Forall_operands (it, expr)
@@ -2570,6 +2632,9 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
     if (element_temporary && it->is_symbol())
       drop_destructor(to_symbol_expr(*it), pushed);
   }
+
+  if (expr.id() == "sideeffect" && expr.statement() == "function_call")
+    note_call_temporaries(stack_size);
 }
 
 /// Unschedule the destructor call on \p object among the scope-exit entries
@@ -2616,9 +2681,18 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
   new_symbol.mode = expr.mode();
 
   // declare this symbol first
+  destructor_stackt &stack = targets.destructor_stack;
+  const std::size_t stack_size = stack.size();
   code_declt decl(symbol_expr(new_symbol));
   decl.location() = expr.location();
   convert_decl(decl, dest);
+
+  // An exception that leaves the initializer finds no object to destroy, so
+  // its destructor calls have to wait until it is there ([except.ctor]/3).
+  const auto own =
+    std::find_if(stack.begin() + stack_size, stack.end(), is_destructor_entry);
+  const destructor_stackt destructors(own, stack.end());
+  stack.erase(own, stack.end());
 
   if (expr.operands().size() == 1)
   {
@@ -2645,6 +2719,8 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
     convert(to_code(initializer), tmp_program);
     dest.destructive_append(tmp_program);
   }
+
+  stack.insert(stack.end(), destructors.begin(), destructors.end());
 
   const locationt loc = expr.location();
   expr = symbol_expr(new_symbol);

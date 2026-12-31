@@ -3,6 +3,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/math/python_math.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 
 #include <irep2/irep2_utils.h>
@@ -63,7 +64,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
   // legacy make_complex(ieee_*) path produced (goto byte-identical,
   // verified via --goto-functions-only diff on the complex-power tests).
   // Mirrors complex_member / build_plain_typecast.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc x2, y2;
   migrate_expr(x, x2);
@@ -84,7 +85,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
 
   std::vector<expr2tc> members{re, im};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 exprt complex_handler::complex_div(
@@ -98,12 +99,12 @@ exprt complex_handler::complex_div(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node
   // -- so the back-migrated struct matches the legacy make_complex(ieee_*)
   // path (goto byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc x2, y2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc x2, y2;
   migrate_expr(x, x2);
   migrate_expr(y, y2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc xr = complex_part(x2, "real");
   const expr2tc xi = complex_part(x2, "imag");
   const expr2tc yr = complex_part(y2, "real");
@@ -126,8 +127,8 @@ exprt complex_handler::complex_div(
   std::vector<expr2tc> members{
     ieee_div2tc(dt2, numer_real, denom, rm),
     ieee_div2tc(dt2, numer_imag, denom, rm)};
-  exprt normal_result = migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+  exprt normal_result =
+    migrate_expr_back(constant_struct2tc(get_complex_struct_type2(), members));
 
   // Runtime ZeroDivisionError guard — denom==0 iff yr==0 AND yi==0.
   exprt denom_is_zero =
@@ -166,11 +167,12 @@ exprt complex_handler::complex_log(
   // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node,
   // so the back-migrated node matches the legacy ieee_* tree (goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc zr_2, zi_2;
-  migrate_expr(zr, zr_2);
-  migrate_expr(zi, zi_2);
+  expr2tc z2;
+  migrate_expr(z, z2);
+  const expr2tc zr_2 = complex_part(z2, "real");
+  const expr2tc zi_2 = complex_part(z2, "imag");
   const expr2tc zr_sq = ieee_mul2tc(dt2, zr_2, zr_2, rm);
   const expr2tc zi_sq = ieee_mul2tc(dt2, zi_2, zi_2, rm);
   const expr2tc abs2_2 = ieee_add2tc(dt2, zr_sq, zi_sq, rm);
@@ -214,7 +216,7 @@ exprt complex_handler::complex_exp(
   // V.3: e^zr * cos(zi) and e^zr * sin(zi) built in IREP2, back-migrated for
   // the legacy make_complex consumer (default __ESBMC_rounding_mode; goto
   // byte-identical). Like complex_mul.
-  const type2tc dt2 = migrate_type(dt);
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc er, ci, si;
   migrate_expr(exp_real, er);
@@ -258,7 +260,7 @@ exprt complex_handler::promote_int_arith_to_double(
     // nested node re-migrates through the same arm rather than splice_expr,
     // and the tree this recursion builds stays byte-identical to the legacy
     // one.
-    const type2tc dt2 = migrate_type(cached_double_type());
+    const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
     expr2tc l2, r2;
     migrate_expr(lhs, l2);
@@ -278,9 +280,7 @@ exprt complex_handler::promote_int_arith_to_double(
     return input_expr;
 
   const typet &expr_type = input_expr.type();
-  const bool numeric_like = expr_type.is_floatbv() || expr_type.is_signedbv() ||
-                            expr_type.is_unsignedbv() || expr_type.is_bool();
-  if (!numeric_like)
+  if (!type_utils::is_number_type(python_expr::scalar_probe_type(expr_type)))
     return input_expr;
 
   return python_expr::build_plain_typecast(input_expr, dt);
@@ -293,9 +293,10 @@ exprt complex_handler::normalize_numeric_expr(const exprt &value) const
   if (is_complex_type(value.type()))
     return value;
 
+  const type2tc value_type = python_expr::scalar_probe_type(value.type());
   if (
-    value.type().is_signedbv() || value.type().is_unsignedbv() ||
-    value.type().is_bool())
+    is_signedbv_type(value_type) || is_unsignedbv_type(value_type) ||
+    is_bool_type(value_type))
     return promote_int_arith_to_double(value, 0);
 
   return value;
@@ -386,13 +387,14 @@ exprt complex_handler::handle_binary_op(
     const typet &t = e.type();
     if (is_complex_type(t))
       return "complex";
-    if (t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (is_bool_type(t2))
       return "bool";
-    if (t.is_floatbv())
+    if (is_floatbv_type(t2))
       return "float";
-    if (t.is_signedbv() || t.is_unsignedbv())
+    if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
       return "int";
-    if (t.is_array() && t.subtype() == char_type())
+    if (t.is_array() && type_utils::is_char_integer(t.subtype()))
       return "str";
     if (t.is_array())
       return "bytes";
@@ -405,8 +407,7 @@ exprt complex_handler::handle_binary_op(
   };
 
   auto is_real_numeric = [](const typet &t) -> bool {
-    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_bool();
+    return type_utils::is_number_type(python_expr::scalar_probe_type(t));
   };
 
   auto is_compatible_numeric = [&](const exprt &e) -> bool {
@@ -599,7 +600,7 @@ exprt complex_handler::handle_binary_op(
     // default __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy
     // ieee_* node -- so the back-migrated struct matches the legacy
     // make_complex(ieee_*) path (goto byte-identical). Like complex_mul.
-    const type2tc dt2 = migrate_type(cached_double_type());
+    const type2tc dt2 = double_type2();
     const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
     expr2tc lhs2, rhs2;
     migrate_expr(lhs_complex, lhs2);
@@ -622,7 +623,7 @@ exprt complex_handler::handle_binary_op(
     auto mk = [&](const expr2tc &re, const expr2tc &im) {
       std::vector<expr2tc> members{re, im};
       return migrate_expr_back(
-        constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+        constant_struct2tc(get_complex_struct_type2(), members));
     };
 
     if (op == "Add")
@@ -661,11 +662,11 @@ exprt complex_handler::handle_unary_op(
   // USub: negate both components. V.3: built in IREP2, back-migrated once (the
   // 0.0 - x IEEE subtractions carry the default __ESBMC_rounding_mode symbol
   // migrate_expr attaches to a legacy ieee_sub node). Mirrors complex_mul.
-  const type2tc dt2 = migrate_type(cached_double_type());
+  const type2tc dt2 = double_type2();
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc operand2, zero;
+  const expr2tc zero = from_double(0.0, dt2);
+  expr2tc operand2;
   migrate_expr(operand, operand2);
-  migrate_expr(from_double(0.0, cached_double_type()), zero);
   const expr2tc real = complex_part(operand2, "real");
   const expr2tc imag = complex_part(operand2, "imag");
 
@@ -674,7 +675,7 @@ exprt complex_handler::handle_unary_op(
 
   std::vector<expr2tc> members{neg_real, neg_imag};
   return migrate_expr_back(
-    constant_struct2tc(migrate_type(get_complex_struct_type()), members));
+    constant_struct2tc(get_complex_struct_type2(), members));
 }
 
 // -----------------------------------------------------------------------

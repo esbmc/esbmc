@@ -57,6 +57,10 @@ mathsat_convt::mathsat_convt(const namespacet &ns, const optionst &options)
 {
   cfg = msat_parse_config(mathsat_config);
   msat_set_option(cfg, "model_generation", "true");
+  // Without the LA solver, Int/Real constraints are ignored and every query
+  // under --ir is satisfiable.
+  if (int_encoding)
+    msat_set_option(cfg, "theory.la.enabled", "true");
   env = msat_create_env(cfg);
 }
 
@@ -80,7 +84,12 @@ void mathsat_convt::pop_ctx()
 void mathsat_convt::assert_ast_in_solver(smt_astt a)
 {
   const mathsat_smt_ast *mast = to_solver_smt_ast<mathsat_smt_ast>(a);
-  msat_assert_formula(env, mast->a);
+  if (msat_assert_formula(env, mast->a) != 0)
+  {
+    log_error("Error asserting MathSAT formula");
+    log_error("Error text: \"{}\"", msat_last_error_message(env));
+    abort();
+  }
 }
 
 smt_resultt mathsat_convt::dec_solve()
@@ -133,15 +142,15 @@ BigInt mathsat_convt::get_bv(smt_astt a, bool is_signed)
   check_msat_error(t);
   msat_free(msat_term_repr(t));
 
-  mpz_t num;
-  mpz_init(num);
-  mpz_set(num, mpq_numref(val));
-  std::string buffer = mpz_get_str(nullptr, 2, num);
-
-  mpz_clear(num);
+  // An Int model value may be negative, so it is not a bit pattern.
+  const bool is_int = a->sort->id == SMT_SORT_INT;
+  const int base = is_int ? 10 : 2;
+  std::string buffer(mpz_sizeinbase(mpq_numref(val), base) + 2, '\0');
+  mpz_get_str(buffer.data(), base, mpq_numref(val));
+  buffer.resize(buffer.find('\0'));
   mpq_clear(val);
 
-  return binary2integer(buffer, is_signed);
+  return is_int ? string2integer(buffer) : binary2integer(buffer, is_signed);
 }
 
 ieee_floatt mathsat_convt::get_fpbv(smt_astt a)
@@ -185,7 +194,8 @@ expr2tc mathsat_convt::get_array_elem(
   size_t orig_w = array->sort->get_domain_width();
   const mathsat_smt_ast *mast = to_solver_smt_ast<mathsat_smt_ast>(array);
 
-  smt_astt tmpast = mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
+  smt_astt tmpast = int_encoding ? mk_smt_int(BigInt(index))
+                                 : mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
   const mathsat_smt_ast *tmpa = to_solver_smt_ast<mathsat_smt_ast>(tmpast);
 
   msat_term t = msat_make_array_read(env, mast->a, tmpa->a);
@@ -271,6 +281,64 @@ smt_astt mathsat_convt::mk_mul(smt_astt a, smt_astt b)
       to_solver_smt_ast<mathsat_smt_ast>(a)->a,
       to_solver_smt_ast<mathsat_smt_ast>(b)->a),
     a->sort);
+}
+
+// MathSAT has no integer div/mod/to_real/to_int/is_int constructors; these
+// follow the lowering of its own SMT-LIB parser (msat_from_smtlib2).
+smt_astt mathsat_convt::mk_div(smt_astt a, smt_astt b)
+{
+  assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
+  assert(a->sort->id == b->sort->id);
+  msat_term ta = to_solver_smt_ast<mathsat_smt_ast>(a)->a;
+  msat_term tb = to_solver_smt_ast<mathsat_smt_ast>(b)->a;
+  if (a->sort->id == SMT_SORT_REAL)
+  {
+    msat_term t = msat_make_divide(env, ta, tb);
+    check_msat_error(t);
+    return new_ast(t, a->sort);
+  }
+
+  // SMT-LIB Euclidean div: floor(a/b) for b >= 0, -floor(a/-b) otherwise.
+  msat_term minus_one = msat_make_number(env, "-1");
+  msat_term pos = msat_make_floor(env, msat_make_divide(env, ta, tb));
+  msat_term neg = msat_make_times(
+    env,
+    minus_one,
+    msat_make_floor(
+      env, msat_make_divide(env, ta, msat_make_times(env, minus_one, tb))));
+  msat_term t = msat_make_term_ite(
+    env, msat_make_leq(env, msat_make_number(env, "0"), tb), pos, neg);
+  check_msat_error(t);
+  return new_ast(t, a->sort);
+}
+
+smt_astt mathsat_convt::mk_mod(smt_astt a, smt_astt b)
+{
+  assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
+  return mk_sub(a, mk_mul(b, mk_div(a, b)));
+}
+
+smt_astt mathsat_convt::mk_real2int(smt_astt a)
+{
+  assert(a->sort->id == SMT_SORT_REAL);
+  msat_term t = msat_make_floor(env, to_solver_smt_ast<mathsat_smt_ast>(a)->a);
+  check_msat_error(t);
+  return new_ast(t, mk_int_sort());
+}
+
+smt_astt mathsat_convt::mk_int2real(smt_astt a)
+{
+  assert(a->sort->id == SMT_SORT_INT);
+  return new_ast(to_solver_smt_ast<mathsat_smt_ast>(a)->a, mk_real_sort());
+}
+
+smt_astt mathsat_convt::mk_isint(smt_astt a)
+{
+  assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
+  msat_term t = to_solver_smt_ast<mathsat_smt_ast>(a)->a;
+  msat_term r = msat_make_equal(env, t, msat_make_floor(env, t));
+  check_msat_error(r);
+  return new_ast(r, boolean_sort);
 }
 
 smt_astt mathsat_convt::mk_bvmul(smt_astt a, smt_astt b)
@@ -402,43 +470,48 @@ smt_astt mathsat_convt::mk_bvnot(smt_astt a)
     msat_make_bv_not(env, to_solver_smt_ast<mathsat_smt_ast>(a)->a), a->sort);
 }
 
+// Under --ir the operands are Int: like z3_convt, go through a signed
+// bit-vector of the platform's signed size type and back.
+smt_astt mathsat_convt::mk_bitwise(
+  smt_astt a,
+  smt_astt b,
+  msat_term (*op)(msat_env, msat_term, msat_term))
+{
+  msat_term ta = to_solver_smt_ast<mathsat_smt_ast>(a)->a;
+  msat_term tb = to_solver_smt_ast<mathsat_smt_ast>(b)->a;
+  if (!int_encoding)
+  {
+    assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
+    assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
+    assert(a->sort->get_data_width() == b->sort->get_data_width());
+    return new_ast(op(env, ta, tb), a->sort);
+  }
+
+  assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
+  std::size_t width = signed_size_type2()->get_width();
+  msat_term t = msat_make_int_from_sbv(
+    env,
+    op(
+      env,
+      msat_make_int_to_bv(env, width, ta),
+      msat_make_int_to_bv(env, width, tb)));
+  check_msat_error(t);
+  return new_ast(t, a->sort);
+}
+
 smt_astt mathsat_convt::mk_bvxor(smt_astt a, smt_astt b)
 {
-  assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
-  assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
-  assert(a->sort->get_data_width() == b->sort->get_data_width());
-  return new_ast(
-    msat_make_bv_xor(
-      env,
-      to_solver_smt_ast<mathsat_smt_ast>(a)->a,
-      to_solver_smt_ast<mathsat_smt_ast>(b)->a),
-    a->sort);
+  return mk_bitwise(a, b, msat_make_bv_xor);
 }
 
 smt_astt mathsat_convt::mk_bvor(smt_astt a, smt_astt b)
 {
-  assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
-  assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
-  assert(a->sort->get_data_width() == b->sort->get_data_width());
-  return new_ast(
-    msat_make_bv_or(
-      env,
-      to_solver_smt_ast<mathsat_smt_ast>(a)->a,
-      to_solver_smt_ast<mathsat_smt_ast>(b)->a),
-    a->sort);
+  return mk_bitwise(a, b, msat_make_bv_or);
 }
 
 smt_astt mathsat_convt::mk_bvand(smt_astt a, smt_astt b)
 {
-  assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
-  assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
-  assert(a->sort->get_data_width() == b->sort->get_data_width());
-  return new_ast(
-    msat_make_bv_and(
-      env,
-      to_solver_smt_ast<mathsat_smt_ast>(a)->a,
-      to_solver_smt_ast<mathsat_smt_ast>(b)->a),
-    a->sort);
+  return mk_bitwise(a, b, msat_make_bv_and);
 }
 
 smt_astt mathsat_convt::mk_implies(smt_astt a, smt_astt b)
@@ -514,12 +587,7 @@ smt_astt mathsat_convt::mk_lt(smt_astt a, smt_astt b)
 {
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   assert(b->sort->id == SMT_SORT_INT || b->sort->id == SMT_SORT_REAL);
-  return new_ast(
-    msat_make_bv_slt(
-      env,
-      to_solver_smt_ast<mathsat_smt_ast>(a)->a,
-      to_solver_smt_ast<mathsat_smt_ast>(b)->a),
-    boolean_sort);
+  return mk_not(mk_le(b, a));
 }
 
 smt_astt mathsat_convt::mk_bvult(smt_astt a, smt_astt b)
@@ -635,11 +703,7 @@ smt_astt mathsat_convt::mk_select(smt_astt a, smt_astt b)
 
 smt_astt mathsat_convt::mk_smt_int(const BigInt &theint)
 {
-  char buffer[256], *n = nullptr;
-  n = theint.as_string(buffer, 256);
-  assert(n != nullptr);
-
-  msat_term t = msat_make_number(env, n);
+  msat_term t = msat_make_number(env, integer2string(theint).c_str());
   check_msat_error(t);
 
   smt_sortt s = mk_int_sort();
@@ -927,11 +991,7 @@ mathsat_convt::convert_array_of(smt_astt init_val, unsigned long domain_width)
    * read back nondet (esbmc/esbmc#1197). MathSAT builds the constant array
    * directly, at any domain width. */
   if (init_val->sort->id == SMT_SORT_BOOL && !supports_bools_in_arrays)
-  {
-    smt_sortt bit = mk_int_bv_sort(1);
-    init_val =
-      mk_ite(init_val, mk_smt_bv(BigInt(1), bit), mk_smt_bv(BigInt(0), bit));
-  }
+    init_val = make_bool_bit(init_val);
 
   smt_sortt arrsort =
     mk_array_sort(mk_int_bv_sort(domain_width), init_val->sort);

@@ -78,6 +78,7 @@ const clang_cpp_adjust_irep2::arm clang_cpp_adjust_irep2::arms[] = {
   {ARM(adjust_expression_statement), is_code_expression2t},
   {ARM(adjust_comma_type), is_code_comma2t},
   {ARM(adjust_struct), is_constant_struct2t},
+  {ARM(adjust_union), is_constant_union2t},
   {ARM(adjust_array_subtype), is_constant_array2t},
   {ARM(adjust_decl_init), is_code_decl2t},
   {ARM(hoist_switch_declaration), is_code_switch2t},

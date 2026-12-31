@@ -205,8 +205,20 @@ static inline expr2tc gen_byte_expression(
    */
 
   if (is_pointer_type(type))
+  {
+    // Zero bytes over the whole pointer make the null pointer. Building it
+    // byte by byte instead makes the solver turn the pointer into an integer
+    // and back at every byte (#13479).
+    expr2tc byte = typecast2tc(get_uint8_type(), value);
+    simplify(byte);
+    if (
+      offset == 0 && num_of_bytes >= type_byte_size(type).to_uint64() &&
+      is_constant_int2t(byte) && to_constant_int2t(byte).value.is_zero())
+      return gen_zero(type);
+
     return gen_byte_expression_byte_update(
       type, src, value, num_of_bytes, offset);
+  }
 
   expr2tc result = gen_zero(type);
   auto value_downcast = typecast2tc(get_uint8_type(), value);
@@ -246,11 +258,13 @@ static inline expr2tc gen_byte_expression(
 }
 
 /* Bitwise operations are valid for floats, but there is no implementation of
- * them here yet; and a vector would reach the primitive arm below, which casts
- * one byte to the whole vector (#7907). __memset_impl handles both. */
+ * them here yet; and a vector or complex would reach the primitive arm below,
+ * which casts one byte to the whole value (#7907). __memset_impl handles all.
+ */
 static bool lacks_byte_model(const type2tc &type)
 {
-  return is_floatbv_type(type) || is_fixedbv_type(type) || is_vector_type(type);
+  return is_floatbv_type(type) || is_fixedbv_type(type) ||
+         is_vector_type(type) || is_complex_type(type);
 }
 
 static expr2tc gen_value_by_byte(
@@ -1235,18 +1249,43 @@ range_fits(const expr2tc &off, const expr2tc &size, const expr2tc &n)
     lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
 }
 
+static bool is_zero_length_array(const expr2tc &object)
+{
+  if (!is_array_type(object) || to_array_type(object->type).size_is_infinite)
+    return false;
+  const expr2tc &size = to_array_type(object->type).array_size;
+  return is_constant_int2t(size) && to_constant_int2t(size).value.is_zero();
+}
+
 bool goto_symext::memcpy_dynamic(
   const expr2tc &dst_arg,
   const expr2tc &src_arg,
   const expr2tc &n)
 {
+  const bool check_bounds = !options.get_bool_option("no-bounds-check") &&
+                            !options.get_bool_option("no-pointer-check");
   dereference_callbackt::internal_item items[2];
+  expr2tc sizes[2];
   const expr2tc *ptrs[2] = {&dst_arg, &src_arg};
   for (int i = 0; i < 2; ++i)
   {
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), *ptrs[i]);
     dereference(deref, dereferencet::INTERNAL);
+
+    // A zero-length object has no byte to copy, so beside another object it
+    // only bounds n: the claim below sees size 0 where the pointer refers to
+    // it. Without that claim, leave the access to the C loop.
+    expr2tc in_zero_length = gen_false_expr();
+    if (check_bounds && internal_deref_items.size() > 1)
+      internal_deref_items.remove_if(
+        [&in_zero_length](const dereference_callbackt::internal_item &item) {
+          if (!is_zero_length_array(item.object))
+            return false;
+          in_zero_length = or2tc(in_zero_length, item.guard);
+          return true;
+        });
+
     if (
       internal_deref_items.size() != 1 ||
       !is_sized_byte_array(internal_deref_items.front().object))
@@ -1255,25 +1294,28 @@ bool goto_symext::memcpy_dynamic(
     cur_state->rename(items[i].offset);
     cur_state->rename(items[i].guard);
     simplify(items[i].offset);
+
+    const expr2tc &size = to_array_type(items[i].object->type).array_size;
+    cur_state->rename(in_zero_length);
+    sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
+    simplify(sizes[i]);
   }
   const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
-  if (dereferencet::is_read_only(dst.object, ns))
+  if (is_read_only(dst.object))
     return false;
 
   const array_type2t &dst_arr = to_array_type(dst.object->type);
   const array_type2t &src_arr = to_array_type(src.object->type);
   const type2tc &n_t = n->type;
-  if (
-    !options.get_bool_option("no-bounds-check") &&
-    !options.get_bool_option("no-pointer-check"))
+  if (check_bounds)
     claim(
       implies2tc(
         cur_state->guard.as_expr(),
         or2tc(
           equality2tc(n, gen_zero(n_t)),
           and2tc(
-            range_fits(src.offset, src_arr.array_size, n),
-            range_fits(dst.offset, dst_arr.array_size, n)))),
+            range_fits(src.offset, sizes[1], n),
+            range_fits(dst.offset, sizes[0], n)))),
       "dereference failure: memcpy length exceeds object bounds");
 
   // A source of constant size bounds the copy, and that many stores solve
@@ -2126,7 +2168,7 @@ void goto_symext::intrinsic_memset(
   // dereferences and reports the proper violation via valid_check() in
   // dereference.cpp.
   for (const auto &item : internal_deref_items)
-    if (dereferencet::is_read_only(item.object, ns))
+    if (is_read_only(item.object))
     {
       bump_call(func_call, "c:@F@__memset_impl");
       return;
@@ -2271,7 +2313,7 @@ bool goto_symext::memset_symbolic(
   const uint64_t size = integer_object_size(object->type);
   if (size == 0)
     return memset_dynamic(item, value, n);
-  if (size > cap || dereferencet::is_read_only(object, ns))
+  if (size > cap || is_read_only(object))
     return false;
 
   guard2tc guard = cur_state->guard;
@@ -2337,7 +2379,7 @@ bool goto_symext::memset_dynamic(
   const expr2tc &n)
 {
   const expr2tc &object = item.object;
-  if (!is_sized_byte_array(object) || dereferencet::is_read_only(object, ns))
+  if (!is_sized_byte_array(object) || is_read_only(object))
     return false;
   const array_type2t &arr = to_array_type(object->type);
 

@@ -26,10 +26,6 @@ public:
     return get("statement");
   }
 
-  codet &first_statement();
-  const codet &first_statement() const;
-  codet &last_statement();
-  const codet &last_statement() const;
   class code_blockt &make_block();
 };
 
@@ -191,18 +187,6 @@ public:
   }
 };
 
-inline const code_deadt &to_code_dead(const codet &code)
-{
-  assert(code.get_statement() == "dead" && code.operands().size() == 1);
-  return static_cast<const code_deadt &>(code);
-}
-
-inline code_deadt &to_code_dead(codet &code)
-{
-  assert(code.get_statement() == "dead" && code.operands().size() == 1);
-  return static_cast<code_deadt &>(code);
-}
-
 class code_assumet : public codet
 {
 public:
@@ -226,18 +210,6 @@ public:
     return op0();
   }
 };
-
-extern inline const code_assumet &to_code_assume(const codet &code)
-{
-  assert(code.get_statement() == "assume");
-  return static_cast<const code_assumet &>(code);
-}
-
-extern inline code_assumet &to_code_assume(codet &code)
-{
-  assert(code.get_statement() == "assume");
-  return static_cast<code_assumet &>(code);
-}
 
 class code_assertt : public codet
 {
@@ -263,18 +235,6 @@ public:
   }
 };
 
-extern inline const code_assertt &to_code_assert(const codet &code)
-{
-  assert(code.get_statement() == "assert");
-  return static_cast<const code_assertt &>(code);
-}
-
-extern inline code_assertt &to_code_assert(codet &code)
-{
-  assert(code.get_statement() == "assert");
-  return static_cast<code_assertt &>(code);
-}
-
 class code_ifthenelset : public codet
 {
 public:
@@ -298,11 +258,6 @@ public:
   const codet &then_case() const
   {
     return static_cast<const codet &>(op1());
-  }
-
-  bool has_else_case() const
-  {
-    return op2().is_not_nil();
   }
 
   const codet &else_case() const
@@ -544,24 +499,7 @@ public:
   {
     set("destination", label);
   }
-
-  const irep_idt &get_destination() const
-  {
-    return get("destination");
-  }
 };
-
-static inline const code_gotot &to_code_goto(const codet &code)
-{
-  assert(code.get_statement() == "goto" && code.operands().empty());
-  return static_cast<const code_gotot &>(code);
-}
-
-static inline code_gotot &to_code_goto(codet &code)
-{
-  assert(code.get_statement() == "goto" && code.operands().empty());
-  return static_cast<code_gotot &>(code);
-}
 
 /*! \brief A function call
 

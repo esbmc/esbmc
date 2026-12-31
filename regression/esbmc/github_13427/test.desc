@@ -1,0 +1,5 @@
+CORE
+main.c
+--overflow-check
+REQUIRES arch_x86
+^VERIFICATION SUCCESSFUL$

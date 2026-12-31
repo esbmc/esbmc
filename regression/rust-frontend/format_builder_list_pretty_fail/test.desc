@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\[\\n    1,\\n    \.\.,\\n\]\{\\n    \[\\n        2,\\n    \],\\n    \.\.,\\n\}"
+^VERIFICATION FAILED$

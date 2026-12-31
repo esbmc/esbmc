@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 10
+^ERROR: TypeError: int\(\) of a numpy uint64 scalar is not supported$

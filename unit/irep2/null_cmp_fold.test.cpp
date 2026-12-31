@@ -127,3 +127,40 @@ TEST_CASE(
   expr2tc kept = to_int->simplify();
   REQUIRE((is_nil_expr(kept) || is_bitcast2t(kept)));
 }
+
+TEST_CASE("(usize)&obj compared with 0 folds", "[irep2][simplify]")
+{
+  config.ansi_c.set_data_model(configt::LP64);
+  expr2tc obj = symbol2tc(get_int32_type(), irep_idt("obj"));
+  expr2tc addr = typecast2tc(get_uint64_type(), address_of2tc(int_ptr(), obj));
+  expr2tc zero = constant_int2tc(get_uint64_type(), BigInt(0));
+  expr2tc eq = equality2tc(addr, zero)->simplify();
+  REQUIRE(is_constant_bool2t(eq));
+  REQUIRE(!to_constant_bool2t(eq).value);
+  expr2tc ne = notequal2tc(zero, addr)->simplify();
+  REQUIRE(is_constant_bool2t(ne));
+  REQUIRE(to_constant_bool2t(ne).value);
+}
+
+TEST_CASE("(u8)&obj compared with 0 must not fold", "[irep2][simplify]")
+{
+  config.ansi_c.set_data_model(configt::LP64);
+  expr2tc obj = symbol2tc(get_int32_type(), irep_idt("obj"));
+  expr2tc addr = typecast2tc(get_uint8_type(), address_of2tc(int_ptr(), obj));
+  expr2tc eq = equality2tc(addr, constant_int2tc(get_uint8_type(), BigInt(0)));
+  expr2tc s = eq->simplify();
+  if (!is_nil_expr(s))
+    REQUIRE(!is_constant_bool2t(s));
+}
+
+TEST_CASE("(usize)p compared with 0 must not fold", "[irep2][simplify]")
+{
+  config.ansi_c.set_data_model(configt::LP64);
+  expr2tc p = symbol2tc(int_ptr(), irep_idt("p"));
+  expr2tc eq = equality2tc(
+    typecast2tc(get_uint64_type(), p),
+    constant_int2tc(get_uint64_type(), BigInt(0)));
+  expr2tc s = eq->simplify();
+  if (!is_nil_expr(s))
+    REQUIRE(!is_constant_bool2t(s));
+}

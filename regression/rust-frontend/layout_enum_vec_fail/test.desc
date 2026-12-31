@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: v\[1\] == E::B\(3\)
+^VERIFICATION FAILED$

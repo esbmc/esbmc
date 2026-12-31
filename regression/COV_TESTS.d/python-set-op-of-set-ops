@@ -1,0 +1,4 @@
+regression/python/set_op_of_set_ops
+regression/python/set_op_of_set_ops_fail
+regression/python/set_op_of_set_ops_shared_fail
+regression/python/set_and_of_set_ops_fail

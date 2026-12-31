@@ -836,7 +836,7 @@ void BigInt::mul(onedig_t const *dig, unsigned len, bool pos)
   }
 
   if (!pos)
-    positive = !positive;
+    negate();
 }
 
 BigInt &BigInt::operator+=(llong_t y)

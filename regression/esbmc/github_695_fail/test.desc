@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[main\.array-bounds-violated\.[0-9]+\] +line 16 +dereference failure: array bounds violated$

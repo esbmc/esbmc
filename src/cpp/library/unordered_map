@@ -5,9 +5,11 @@
 #if __cplusplus >= 201103L
 
 #include <initializer_list>
-#include <utility>
-#include <memory> /* std::allocator, for the Allocator parameter */
-#include <stdexcept>
+#  include "erase_if.h"
+#  include "slot_reuses.h"
+#  include <utility>
+#  include <memory> /* std::allocator, for the Allocator parameter */
+#  include <stdexcept>
 
 namespace std {
 
@@ -53,37 +55,62 @@ public:
     // Grant friend access to unordered_map
     friend class unordered_map<Key, Value, Hash, KeyEqual>;
 
+    // The past-the-end position. It is not the slot count, which grows: insert
+    // may leave iterators valid ([unord.req.general]), end() included.
+    static const size_t END = SIZE_MAX;
+
     // Make members public for compatibility
     value_type* data_;
     const unsigned long long* dead_;
+    const size_t* rehashes_;
+    const size_t* size_;
+    const __esbmc_slot_reuses* reuses_;
     size_t pos_;
-    size_t size_;
+    size_t made_at_;
+    __esbmc_slot_reuses reuses_seen_;
 
     // Constructors
     esbmc_unordered_map_iterator()
-        : data_(nullptr), dead_(nullptr), pos_(0), size_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), size_(nullptr),
+          reuses_(nullptr), pos_(END), made_at_(0) {}
 
     esbmc_unordered_map_iterator(value_type* data, const unsigned long long* dead,
-                                 size_t position, size_t size)
-        : data_(data), dead_(dead), pos_(position), size_(size) {}
+                                 const size_t* rehashes, const size_t* size,
+                                 const __esbmc_slot_reuses* reuses, size_t position)
+        : data_(data), dead_(dead), rehashes_(rehashes), size_(size),
+          reuses_(reuses), pos_(position < *size ? position : END),
+          made_at_(*rehashes), reuses_seen_(*reuses) {}
+
+    bool is_valid() const {
+        return pos_ != END && pos_ < *size_ && !((*dead_ >> pos_) & 1) &&
+               made_at_ == *rehashes_ && !reuses_->differ(reuses_seen_, pos_);
+    }
 
     // Dereference operators
     reference operator*() const {
+        __ESBMC_assert(is_valid(),
+                       "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
+        __ESBMC_assert(is_valid(),
+                       "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
 
     // Increment operators
     esbmc_unordered_map_iterator& operator++() {
-        if (pos_ < size_) {
+        __ESBMC_assert(is_valid(),
+                       "increment of an invalidated unordered_map iterator");
+        ++pos_;
+        while (pos_ < *size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
-            while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
-                ++pos_;
-            }
         }
+        if (pos_ >= *size_) {
+            pos_ = END;
+        }
+        reuses_seen_ = *reuses_;
         return *this;
     }
     
@@ -116,42 +143,73 @@ public:
     // Grant friend access to unordered_map
     friend class unordered_map<Key, Value, Hash, KeyEqual>;
 
+    // The past-the-end position. It is not the slot count, which grows: insert
+    // may leave iterators valid ([unord.req.general]), end() included.
+    static const size_t END = SIZE_MAX;
+
     // Make members public for compatibility
     const value_type* data_;
     const unsigned long long* dead_;
+    const size_t* rehashes_;
+    const size_t* size_;
+    const __esbmc_slot_reuses* reuses_;
     size_t pos_;
-    size_t size_;
+    size_t made_at_;
+    __esbmc_slot_reuses reuses_seen_;
 
     // Constructors
     esbmc_unordered_map_const_iterator()
-        : data_(nullptr), dead_(nullptr), pos_(0), size_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), size_(nullptr),
+          reuses_(nullptr), pos_(END), made_at_(0) {}
 
     esbmc_unordered_map_const_iterator(const value_type* data, const unsigned long long* dead,
-                                       size_t position, size_t size)
-        : data_(data), dead_(dead), pos_(position), size_(size) {}
+                                       const size_t* rehashes, const size_t* size,
+                                       const __esbmc_slot_reuses* reuses, size_t position)
+        : data_(data), dead_(dead), rehashes_(rehashes), size_(size),
+          reuses_(reuses), pos_(position < *size ? position : END),
+          made_at_(*rehashes), reuses_seen_(*reuses) {}
     
     // Conversion from non-const iterator
     esbmc_unordered_map_const_iterator(const esbmc_unordered_map_iterator<Key, Value, Hash, KeyEqual>& other)
-        : data_(other.data_), dead_(other.dead_), pos_(other.pos_),
-          size_(other.size_) {}
+        : data_(other.data_), dead_(other.dead_), rehashes_(other.rehashes_),
+          size_(other.size_), reuses_(other.reuses_), pos_(other.pos_),
+          made_at_(other.made_at_), reuses_seen_(other.reuses_seen_) {}
+
+    bool is_valid() const {
+        return pos_ != END && pos_ < *size_ && !((*dead_ >> pos_) & 1) &&
+               made_at_ == *rehashes_ && !reuses_->differ(reuses_seen_, pos_);
+    }
+
+    // Valid, or past the end: what either end of a range may be.
+    bool is_valid_bound() const {
+        return is_valid() || (pos_ == END && made_at_ == *rehashes_);
+    }
 
     // Dereference operators
     reference operator*() const {
+        __ESBMC_assert(is_valid(),
+                       "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
+        __ESBMC_assert(is_valid(),
+                       "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
 
     // Increment operators
     esbmc_unordered_map_const_iterator& operator++() {
-        if (pos_ < size_) {
+        __ESBMC_assert(is_valid(),
+                       "increment of an invalidated unordered_map iterator");
+        ++pos_;
+        while (pos_ < *size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
-            while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
-                ++pos_;
-            }
         }
+        if (pos_ >= *size_) {
+            pos_ = END;
+        }
+        reuses_seen_ = *reuses_;
         return *this;
     }
     
@@ -207,6 +265,13 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
+    // The buckets asked for. An insert may rehash once there are more elements
+    // than buckets, at a max_load_factor() of 1.
+    size_type buckets_ = 1;
+    __esbmc_slot_reuses reuses_;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -238,10 +303,16 @@ private:
 
     void occupy(size_type slot) {
         if (slot == size_) {
+            // No slot is erased, so size_ is the most elements held so far,
+            // and there are at least that many buckets.
+            if (size_ >= buckets_) {
+                ++rehashes_;
+            }
             ++size_;
         } else {
             dead_ &= ~(1ULL << slot);
             --erased_;
+            reuses_.add(slot);
         }
     }
 
@@ -251,17 +322,18 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, &reuses_, idx);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, &size_, &reuses_, idx);
     }
 
     void copy_elements(const unordered_map& other) {
         size_ = other.size_;
         erased_ = other.erased_;
         dead_ = other.dead_;
+        buckets_ = other.buckets_;
         for (size_type i = 0; i < size_; ++i) {
             data_[i] = other.data_[i];
         }
@@ -273,8 +345,10 @@ public:
 
     ~unordered_map() { size_ = 0; }
 
-    explicit unordered_map(size_type /*bucket_count*/)
-        : size_(0), erased_(0), dead_(0) {}
+    explicit unordered_map(size_type n) : size_(0), erased_(0), dead_(0)
+    {
+      rehash(n);
+    }
 
     unordered_map(std::initializer_list<value_type> init)
         : size_(0), erased_(0), dead_(0) {
@@ -421,6 +495,10 @@ public:
             insert(*it);
         }
     }
+
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
+    }
     
     // Insert or assign
     std::pair<iterator, bool> insert_or_assign(const Key& key, const Value& value) {
@@ -472,15 +550,10 @@ public:
     
     // Erase by iterator
     iterator erase(const_iterator position) {
-        if (position == end()) {
-            return end();
-        }
-        
+        // [unord.req.general]: position is a dereferenceable iterator of *this.
+        __ESBMC_assert(position.data_ == data_ && position.is_valid(),
+                       "erase of an invalid unordered_map iterator");
         size_type idx = position.pos_;
-        if (idx >= size_ || !is_live(idx)) {
-            return end();
-        }
-        
         dead_ |= 1ULL << idx;
         ++erased_;
         return make_iterator(first_live(idx + 1));
@@ -488,6 +561,10 @@ public:
     
     // Erase range
     iterator erase(const_iterator first, const_iterator last) {
+        __ESBMC_assert(first.data_ == data_ && last.data_ == data_ &&
+                           first.is_valid_bound() && last.is_valid_bound() &&
+                           first.pos_ <= last.pos_,
+                       "erase of an invalid unordered_map range");
         size_type end_idx = last.pos_ < size_ ? last.pos_ : size_;
         for (size_type i = first.pos_; i < end_idx; ++i) {
             if (is_live(i)) {
@@ -500,9 +577,9 @@ public:
     
     // Clear all elements
     void clear() noexcept {
-        size_ = 0;
-        erased_ = 0;
-        dead_ = 0;
+        // Mark every slot erased, so an iterator taken earlier fails its check.
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
     }
 
     // Lookup operations
@@ -528,36 +605,88 @@ public:
     size_type count(const Key& key) const {
         return find_index(key) != MAX_SIZE ? 1 : 0;
     }
-    
+
+    // [unord.req.general]: moves over each element whose key is not here yet.
+    // Any unordered container with the same nodes will do.
+    template <typename Source>
+    void merge(Source &&source)
+    {
+      for (auto it = source.begin(); it != source.end();)
+      {
+        if (insert(*it).second)
+        {
+          it = source.erase(it);
+        }
+        else
+        {
+          ++it;
+        }
+      }
+    }
+
+    std::pair<iterator, iterator> equal_range(const Key &key)
+    {
+      size_type idx = find_index(key);
+      if (idx == MAX_SIZE)
+      {
+        return std::pair<iterator, iterator>(end(), end());
+      }
+      return std::pair<iterator, iterator>(
+        make_iterator(idx), make_iterator(first_live(idx + 1)));
+    }
+
+    std::pair<const_iterator, const_iterator> equal_range(const Key &key) const
+    {
+      size_type idx = find_index(key);
+      if (idx == MAX_SIZE)
+      {
+        return std::pair<const_iterator, const_iterator>(end(), end());
+      }
+      return std::pair<const_iterator, const_iterator>(
+        make_iterator(idx), make_iterator(first_live(idx + 1)));
+    }
+
     // Check if key exists (C++20)
     bool contains(const Key& key) const {
         return find_index(key) != MAX_SIZE;
     }
 
-    // Bucket interface
+    // Bucket interface: there are no buckets, so all elements are in the first.
+    // The count starts at 1, as a program must not rely on more, and grows to
+    // keep load_factor() within max_load_factor().
     size_type bucket_count() const noexcept {
-        return 1;
+      return size_ > buckets_ ? size_ : buckets_;
     }
-    
-    size_type bucket_size(size_type /*bucket_index*/) const {
-        return size_ - erased_;
+
+    size_type bucket_size(size_type bucket_index) const
+    {
+      return bucket_index == 0 ? size_ - erased_ : 0;
     }
-    
+
     size_type bucket(const Key& /*key*/) const {
         return 0;
     }
 
     // Hash policy
-    double load_factor() const noexcept {
-        return static_cast<double>(size_ - erased_) / MAX_SIZE;
+    float load_factor() const noexcept
+    {
+      return static_cast<float>(size_ - erased_) / bucket_count();
     }
-    
-    double max_load_factor() const noexcept {
-        return 1.0;
+
+    float max_load_factor() const noexcept
+    {
+      return 1.0f;
     }
-    
-    void reserve(size_type /*count*/) {
-        // No-op for fixed-size array
+
+    void reserve(size_type count) {
+        rehash(count);
+    }
+
+    // May lower the count, but not below 1, which load_factor() divides by.
+    void rehash(size_type count)
+    {
+      buckets_ = count > 0 ? count : 1;
+      ++rehashes_;
     }
 
     // Observers
@@ -625,6 +754,13 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
+    // The buckets asked for. An insert may rehash once there are more elements
+    // than buckets, at a max_load_factor() of 1.
+    size_type buckets_ = 1;
+    __esbmc_slot_reuses reuses_;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -655,10 +791,16 @@ private:
 
     void occupy(size_type slot) {
         if (slot == size_) {
+            // No slot is erased, so size_ is the most elements held so far,
+            // and there are at least that many buckets.
+            if (size_ >= buckets_) {
+                ++rehashes_;
+            }
             ++size_;
         } else {
             dead_ &= ~(1ULL << slot);
             --erased_;
+            reuses_.add(slot);
         }
     }
 
@@ -668,17 +810,18 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, &size_, &reuses_, idx);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, &size_, &reuses_, idx);
     }
 
     void copy_elements(const unordered_multimap& other) {
         size_ = other.size_;
         erased_ = other.erased_;
         dead_ = other.dead_;
+        buckets_ = other.buckets_;
         for (size_type i = 0; i < size_; ++i) {
             data_[i] = other.data_[i];
         }
@@ -689,8 +832,8 @@ public:
 
     ~unordered_multimap() { size_ = 0; }
 
-    explicit unordered_multimap(size_type /*bucket_count*/)
-        : size_(0), erased_(0), dead_(0) {}
+    explicit unordered_multimap(size_type count)
+        : size_(0), erased_(0), dead_(0), buckets_(count) {}
 
     unordered_multimap(std::initializer_list<value_type> init)
         : size_(0), erased_(0), dead_(0) {
@@ -746,6 +889,10 @@ public:
         }
     }
 
+    void insert(std::initializer_list<value_type> init) {
+        insert(init.begin(), init.end());
+    }
+
     template<typename... Args>
     iterator emplace(Args&&... args) {
         return insert(value_type(std::forward<Args>(args)...));
@@ -764,7 +911,10 @@ public:
         return removed;
     }
 
-    void clear() { size_ = 0; erased_ = 0; dead_ = 0; }
+    void clear() {
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
+    }
 
     iterator find(const key_type& key) {
         size_type idx = find_index(key);
@@ -796,6 +946,15 @@ public:
         return find_index(key) != MAX_SIZE;
     }
 
+    void rehash(size_type count) {
+        buckets_ = count;
+        ++rehashes_;
+    }
+
+    void reserve(size_type count) {
+        rehash(count);
+    }
+
     void swap(unordered_multimap& other) {
         unordered_multimap tmp = *this;
         *this = other;
@@ -805,6 +964,22 @@ public:
     hasher hash_function() const { return hash_function_; }
     key_equal key_eq() const { return equal_function_; }
 };
+
+#  if __cplusplus >= 202002L
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_map<K, V, H, E, A>::size_type
+erase_if(unordered_map<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+
+template <class K, class V, class H, class E, class A, class Pred>
+typename unordered_multimap<K, V, H, E, A>::size_type
+erase_if(unordered_multimap<K, V, H, E, A> &c, Pred pred)
+{
+  return __erase_if(c, pred);
+}
+#  endif
 
 } // namespace std
 

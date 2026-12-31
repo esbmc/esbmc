@@ -7,6 +7,7 @@ from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
+from preprocessor.super_order import bind_super_by_object_order
 
 
 class ModuleLifecycleMixin:
@@ -65,6 +66,7 @@ class ModuleLifecycleMixin:
 
     def finalize_module(self, node):
         """Run generic_visit and inject helper nodes requested during traversal."""
+        bind_super_by_object_order(node)
         self._bind_classmethod_constructors(node)
         self._bind_overridden_method_calls(node)
         self._bind_class_alias_calls(node)
@@ -103,6 +105,11 @@ class ModuleLifecycleMixin:
                     self.ensure_all_locations(func)
                     ast.fix_missing_locations(func)
                 node.body = helper_functions + node.body
+
+            if self.range_getitem_helper_added:
+                helper = self._create_range_getitem_helper()
+                self.ensure_all_locations(helper)
+                node.body = [helper] + node.body
 
             if self._needs_dataclass_field_helper:
                 helper_class = self._build_dataclass_field_helper_class(node)

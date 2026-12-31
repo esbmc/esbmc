@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: \(x\.to_bits\(\) >> 52\) & 0x7FF != 1$
+^VERIFICATION FAILED$

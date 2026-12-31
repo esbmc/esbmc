@@ -1,4 +1,4 @@
 CORE
 main.c
 --static-race-check
-^Static race check: unknown, a dereference of a pointer with unknown targets
+^Static race check: unknown, possible race on c:@x

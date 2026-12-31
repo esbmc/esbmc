@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 15 
+^  assertion failed: f\.0 > 100$
+^VERIFICATION FAILED$

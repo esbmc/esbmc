@@ -1,0 +1,5 @@
+CORE
+main.c
+--64 --k-induction --max-k-step 6 --add-symex-value-sets --no-pointer-check --no-bounds-check
+^Checking inductive step
+^VERIFICATION FAILED$

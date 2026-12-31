@@ -32,12 +32,6 @@ public:
 
   static void clear(typet &dest);
 
-  bool is_subset_of(const c_qualifierst &q) const
-  {
-    return (!is_constant || q.is_constant) && (!is_volatile || q.is_volatile) &&
-           (!is_restricted || q.is_restricted);
-  }
-
   friend bool operator==(const c_qualifierst &a, const c_qualifierst &b)
   {
     return a.is_constant == b.is_constant && a.is_volatile == b.is_volatile &&

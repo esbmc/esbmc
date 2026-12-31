@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-witnesses --force-malloc-success
+UNSAT after 2 witnesses
+^VERIFICATION FAILED$

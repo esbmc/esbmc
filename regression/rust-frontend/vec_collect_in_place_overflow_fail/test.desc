@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  attempt to add with overflow$
+^VERIFICATION FAILED$

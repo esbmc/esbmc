@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --unsigned-overflow-check
+\.assert \(\.not \(\.cmp \.eq x2 \(\.lit 0#32\)\)\), -- 10: arithmetic overflow on div$

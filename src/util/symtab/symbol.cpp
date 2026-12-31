@@ -278,16 +278,16 @@ void symbolt::to_irep(irept &dest) const
     auto &sub = annotations.get_sub();
     sub.reserve(python_annotation_types.size());
     for (const auto &type : python_annotation_types)
-      sub.push_back(type);
+      sub.push_back(migrate_type_back(type));
   }
 }
 
 void symbolt::from_irep(const irept &src)
 {
-  // Bridge the on-disk legacy form into the legacy caches; the IREP2
-  // representations are derived lazily on the next get_type2() /
+  // Bridge the on-disk legacy type and value into the legacy caches; their
+  // IREP2 representations are derived lazily on the next get_type2() /
   // get_value2() call (matching the setter semantics -- forward migration
-  // is never eager).
+  // of the two is never eager).
   legacy_type_cache_ = src.type();
   legacy_type_valid_ = true;
   type2_valid_ = false;
@@ -317,7 +317,8 @@ void symbolt::from_irep(const irept &src)
   if (!annotations.is_nil())
   {
     for (const auto &type : annotations.get_sub())
-      python_annotation_types.emplace_back(static_cast<const typet &>(type));
+      python_annotation_types.push_back(
+        migrate_type(static_cast<const typet &>(type)));
   }
 }
 

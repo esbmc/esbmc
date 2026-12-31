@@ -470,3 +470,42 @@ TEST_CASE(
     [](symbolt &s) { s.set_value(gen_ulong(7)); },
     [](const symbolt &s) -> const exprt & { return s.get_value(); });
 }
+
+TEST_CASE(
+  "symbolt: Python annotation types survive the on-disk form",
+  "[core][utils][symbol]")
+{
+  symbol_typet class_type("tag-A");
+  struct_typet by_value = to_struct_type(make_legacy_struct_type());
+  by_value.tag("tag-tuple_int");
+  const std::vector<typet> annotations = {
+    int_type(),
+    pointer_typet(class_type),
+    pointer_typet(bool_typet()),
+    pointer_typet(empty_typet()),
+    array_typet(signedbv_typet(8), from_integer(0, unsignedbv_typet(64))),
+    by_value};
+
+  symbolt written;
+  written.id = written.name = "x";
+  written.set_type(int_type());
+  for (const typet &t : annotations)
+    written.python_annotation_types.push_back(migrate_type(t));
+
+  irept on_disk;
+  written.to_irep(on_disk);
+
+  const irept::subt &stored = on_disk.find("python_annotations").get_sub();
+  REQUIRE(stored.size() == annotations.size());
+  for (std::size_t i = 0; i < annotations.size(); ++i)
+    REQUIRE(static_cast<const typet &>(stored[i]) == annotations[i]);
+
+  symbolt read;
+  read.python_annotation_types.push_back(get_bool_type());
+  read.from_irep(on_disk);
+  REQUIRE(read.python_annotation_types == written.python_annotation_types);
+
+  symbolt unannotated;
+  unannotated.to_irep(on_disk = irept());
+  REQUIRE(on_disk.find("python_annotations").is_nil());
+}

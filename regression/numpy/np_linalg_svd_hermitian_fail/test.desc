@@ -1,4 +1,4 @@
 CORE
 main.py
 --incremental-bmc
-^ERROR: TypeError: numpy\.linalg\.svd\(hermitian=True\) factors are not supported$
+^ERROR: TypeError: numpy\.svd\(\) over a complex array is not supported$

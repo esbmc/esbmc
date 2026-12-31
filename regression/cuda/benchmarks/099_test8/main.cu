@@ -7,6 +7,8 @@
 
 __global__ void foo(int	*p, int *ptr_a) {
 
+	// ptr_a is this thread's own copy of the argument, so the store races
+	// with nothing.
 	ptr_a = p + threadIdx.x;
 
 }

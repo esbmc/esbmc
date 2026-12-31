@@ -1,0 +1,8 @@
+CORE
+main.c
+--all-witnesses
+ = ARRAY_OF\(0\) WITH \[549755813888:=5\]
+ = ARRAY_OF\(0\) WITH \[549755813888:=6\]
+ = ARRAY_OF\(0\) WITH \[549755813888:=7\]
+UNSAT after 3 witnesses
+^VERIFICATION FAILED$

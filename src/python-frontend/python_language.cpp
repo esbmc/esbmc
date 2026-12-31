@@ -8,6 +8,7 @@
 #include <python-frontend/param_annotations.h>
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
 #include <util/message/message.h>
+#include <util/base/boost_process.h>
 #include <util/base/filesystem.h>
 #include <c2goto/cprover_library.h>
 
@@ -15,41 +16,6 @@
 #include <fstream>
 
 #include <boost/filesystem.hpp>
-
-// Use boost::process v1 on macOS or when Boost >= 1.87. The umbrella
-// header layout differs between Boost releases:
-//
-//   - Boost <= 1.86: `boost/process.hpp` IS v1 (v2 not yet shipped),
-//                    namespace `boost::process`.
-//   - Boost == 1.87: `boost/process/v1.hpp` umbrella exists; the
-//                    default `boost/process.hpp` switched to v2.
-//                    Use the umbrella, namespace `boost::process::v1`.
-//   - Boost >= 1.88: the `boost/process/v1.hpp` umbrella was removed;
-//                    v1 is still shipped under `boost/process/v1/*.hpp`
-//                    subheaders. Include the ones we use.
-//
-// We use Boost.Process to run the Python interpreter in a separate process.
-//
-// v1's locale.hpp uses std::codecvt_utf8, deprecated in C++17. Boost is not
-// ours to fix and the include lists it with -I rather than -isystem (the
-// nlohmann pin needs that precedence, see ExternalDependencies.cmake), so
-// -Werror would stop on a third-party header. Silence it across the include
-// only.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
-#  include <boost/process/v1/child.hpp>
-#  include <boost/process/v1/io.hpp>
-#  include <boost/process/v1/search_path.hpp>
-namespace bp = boost::process::v1;
-#else
-#  include <boost/process.hpp>
-namespace bp = boost::process;
-#endif
-#pragma GCC diagnostic pop
 
 namespace fs = boost::filesystem;
 
@@ -88,7 +54,7 @@ languaget *new_python_language()
 // Options the forked parser needs to know about. ``--deadlock-check`` makes it
 // load the deadlock-aware threading model (models/threading_deadlock.py); the
 // C frontend handles the analogous swap via preprocessor #defines
-// (clang-c-frontend/c_preprocess.cpp).
+// (clang-c-frontend/clang_c_language.cpp).
 static void append_parser_flags(std::vector<std::string> &args)
 {
   static const std::pair<const char *, const char *> flags[] = {
@@ -259,7 +225,7 @@ bool python_languaget::parse(const std::string &path)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-1);
+    return true;
   }
 
   if (ast.is_null())
@@ -311,7 +277,7 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-2);
+    return true;
   }
 
   /* The models were linked wholesale before the converter ran, because the

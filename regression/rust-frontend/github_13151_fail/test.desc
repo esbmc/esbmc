@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 17 function rust::main
+  assertion failed: get\(E::A\(w\)\) != 200
+^VERIFICATION FAILED$

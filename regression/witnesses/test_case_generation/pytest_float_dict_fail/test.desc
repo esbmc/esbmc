@@ -1,0 +1,6 @@
+CORE
+main.c
+--generate-pytest-testcase
+^  FAILED       \[main\.assertion\.1\]  line 13  value$
+^VERIFICATION FAILED$
+CHECK_FILE esbmc-pytest/test_main.c.py contains ^    \{0: 0\.8749999999999929\},$

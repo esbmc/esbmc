@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: attribute 'c' holds a 'C' and is assigned a 'D', which overrides 'val'

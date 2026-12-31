@@ -5,8 +5,39 @@
 #include <util/irep/irep.h>
 #include <util/symtab/symbol.h>
 #include <list>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <vector>
+
+// The functions \p entry reaches by direct calls, or nullopt when an indirect
+// call leaves that set unknown.
+static std::optional<std::set<irep_idt>>
+called_from(const goto_functionst &goto_functions, const irep_idt &entry)
+{
+  std::set<irep_idt> seen{entry};
+  std::vector<irep_idt> work{entry};
+  while (!work.empty())
+  {
+    const irep_idt f = work.back();
+    work.pop_back();
+    auto it = goto_functions.function_map.find(f);
+    if (it == goto_functions.function_map.end() || !it->second.body_available)
+      continue;
+    forall_goto_program_instructions (i, it->second.body)
+    {
+      if (!i->is_function_call())
+        continue;
+      const expr2tc &callee = to_code_function_call2t(i->code).function;
+      if (!is_symbol2t(callee))
+        return std::nullopt;
+      if (seen.insert(to_symbol2t(callee).thename).second)
+        work.push_back(to_symbol2t(callee).thename);
+    }
+  }
+  return seen;
+}
 
 // Process function contracts if enabled
 bool esbmc_parseoptionst::process_function_contracts(
@@ -177,6 +208,17 @@ bool esbmc_parseoptionst::process_function_contracts(
   const std::string entry_function =
     cmdline.isset("function") ? cmdline.getval("function") : "";
 
+  // Enforce checks a function where it is called, so one the entry point never
+  // calls is checked nowhere and the run verifies vacuously. Resolved before
+  // the pass, which renames the body each name refers to.
+  std::map<std::string, irep_idt> enforce_ids;
+  for (const auto *names : {&to_enforce, &annotated})
+    for (const auto &name : *names)
+      if (const symbolt *sym = contracts.find_function_symbol(name))
+        enforce_ids.emplace(name, sym->id);
+  const symbolt *entry_sym = contracts.find_function_symbol(
+    entry_function.empty() ? "main" : entry_function);
+
   // Assigns compliance check is always enabled: without it, functions can lie
   // about their assigns clause, causing false VERIFICATION SUCCESSFUL.
   if (has_enforce)
@@ -194,6 +236,20 @@ bool esbmc_parseoptionst::process_function_contracts(
 
   if (has_replace_all)
     contracts.replace_calls(annotated);
+
+  if (entry_sym != nullptr)
+  {
+    const auto reached = called_from(goto_functions, entry_sym->id);
+    for (const auto &[name, id] : enforce_ids)
+      if (reached && !reached->count(id))
+        log_warning(
+          "--enforce-contract: '{}' is never called from '{}', so its "
+          "contract is checked nowhere and this run verifies it vacuously; "
+          "add --function {} to check it on its own",
+          name,
+          entry_sym->name,
+          name);
+  }
 
   contracts.remove_inactive_clauses();
   return false;

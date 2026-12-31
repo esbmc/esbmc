@@ -369,12 +369,7 @@ void goto_symext::symex_witness_assert(
     witness_assert_target_guard(msg, application_assertion, position);
 
   // A memory violation before the target cannot be part of a valid prefix.
-  const bool memory_check =
-    (msg.find("dereference failure") != std::string::npos &&
-     msg.find("forgotten memory") == std::string::npos) ||
-    has_prefix(msg, "array bounds violated") ||
-    msg == "Operand of free must have zero pointer offset";
-  if (!application_assertion && memory_check)
+  if (!application_assertion && is_invalid_memory_access(msg))
     assume(or2tc(matched, new_expr));
   new_expr = implies2tc(matched, new_expr);
 }

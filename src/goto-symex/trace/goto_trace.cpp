@@ -173,78 +173,6 @@ void counterexample_value(
   }
 }
 
-void show_goto_trace_gui(
-  std::ostream &out,
-  const namespacet &ns,
-  const goto_tracet &goto_trace)
-{
-  locationt previous_location;
-
-  for (const auto &step : goto_trace.steps)
-  {
-    const locationt &location = step.pc->location;
-
-    if ((step.type == symex_targett::ASSERT) && !step.guard)
-    {
-      out << "FAILED"
-          << "\n"
-          << step.comment << "\n" // value
-          << "\n"                 // PC
-          << location.file() << "\n"
-          << location.line() << "\n"
-          << location.column() << "\n";
-    }
-    else if (step.type == symex_targett::ASSIGNMENT)
-    {
-      irep_idt identifier;
-
-      if (!is_nil_expr(step.original_lhs))
-        identifier = to_symbol2t(step.original_lhs).get_symbol_name();
-      else
-        identifier = to_symbol2t(step.lhs).get_symbol_name();
-
-      std::string value_string = from_expr(ns, identifier, step.value);
-
-      const symbolt *symbol = ns.lookup(identifier);
-      irep_idt base_name;
-      if (symbol)
-        base_name = symbol->name;
-
-      out << "TRACE"
-          << "\n";
-
-      out << identifier << "," << base_name << ","
-          << get_type_id(step.value->type) << "," << value_string << "\n"
-          << step.step_nr << "\n"
-          << step.pc->location.file() << "\n"
-          << step.pc->location.line() << "\n"
-          << step.pc->location.column() << "\n";
-    }
-    else if (location != previous_location)
-    {
-      // just the location
-
-      if (!location.file().empty())
-      {
-        out << "TRACE"
-            << "\n";
-
-        out << "," // identifier
-            << "," // base_name
-            << "," // type
-            << ""
-            << "\n" // value
-            << step.step_nr << "\n"
-            << location.file() << "\n"
-            << location.line() << "\n"
-            << location.column() << "\n";
-      }
-    }
-
-    previous_location = location;
-  }
-}
-
 /*
    Return true if
    - the location's file_name matches one of the user's input files or one of
@@ -409,6 +337,17 @@ format_nondet_reads(const namespacet &ns, const goto_trace_stept &step)
   return assumptions;
 }
 
+/// An assertion in the program may carry any text, so its own claim is never a
+/// memory one; a dereference in its condition raises a claim of its own.
+static bool violates_memory_safety(const goto_trace_stept &violation)
+{
+  const locationt &loc = violation.pc->location;
+  const bool own_assertion = violation.pc->is_assert() &&
+                             loc.property() == "assertion" &&
+                             loc.comment() == violation.comment;
+  return !own_assertion && is_invalid_memory_access(violation.comment);
+}
+
 void violation_graphml_goto_trace(
   optionst &options,
   const namespacet &ns,
@@ -450,6 +389,7 @@ void violation_graphml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        graph.invalid_memory_access = violates_memory_safety(step);
         graph.generate_graphml(options, output_path_override);
         return;
       }
@@ -851,6 +791,7 @@ void violation_yaml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        yml.invalid_memory_access = violates_memory_safety(step);
         yml.generate_yaml(options, output_path_override);
         return;
       }
@@ -1156,13 +1097,6 @@ static void show_failed_property(
     if (const auto call = model_violation_call_site(step))
       out << "  called from " << *call << "\n";
   }
-  if (config.options.get_bool_option("show-stacktrace"))
-  {
-    // Print stack trace
-    out << "Stack trace:" << std::endl;
-    for (const auto &frame : step.stack_trace)
-      show_stack_frame(out, frame_function_name(ns, frame.function), frame);
-  }
   out << "  " << step.comment << "\n";
   // A reached coverage probe carries no weakness: its guard is the
   // constant `false` the instrumentation put there, not the program's
@@ -1176,6 +1110,14 @@ static void show_failed_property(
 
     if (step.pc->is_assert())
       out << "  " << from_expr(ns, "", step.pc->guard) << "\n";
+  }
+  // The stack follows the property's description, as the call trace does,
+  // so the property's lines read the same with or without it.
+  if (config.options.get_bool_option("show-stacktrace"))
+  {
+    out << "Stack trace:" << std::endl;
+    for (const auto &frame : step.stack_trace)
+      show_stack_frame(out, frame_function_name(ns, frame.function), frame);
   }
   if (config.options.get_bool_option("show-funccall-trace"))
     show_function_call_trace(out, ns, goto_trace, step);

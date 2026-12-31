@@ -135,6 +135,7 @@ public:
       note(inv, uset::any_escapes);
     for (const expr2tc &target : i.get_loop_assigns_targets())
       note(target, uset::any_escapes);
+    note(i.get_loop_decreases(), uset::any_escapes);
     if (is_nil_expr(i.code))
       return;
 
@@ -373,10 +374,13 @@ bool split_structst::enabled(
     atol(options.get_option("stack-limit").c_str()) > 0 ||
     atol(options.get_option("total-stack-limit").c_str()) > 0)
     return false;
+  const bool by_default =
+    options.get_bool_option("field-sensitive-ssa-default");
   if (spawns_threads(goto_functions))
   {
-    log_warning(
-      "--field-sensitive-ssa is ignored: the program may create threads");
+    if (!by_default)
+      log_warning(
+        "--field-sensitive-ssa is ignored: the program may create threads");
     return false;
   }
   // These read program inputs off the SSA steps that read a nondet symbol,
@@ -388,7 +392,8 @@ bool split_structst::enabled(
         "generate-ctest-testcase"})
     if (options.get_bool_option(reads_inputs))
     {
-      log_warning("--field-sensitive-ssa is ignored with --{}", reads_inputs);
+      if (!by_default)
+        log_warning("--field-sensitive-ssa is ignored with --{}", reads_inputs);
       return false;
     }
   return true;

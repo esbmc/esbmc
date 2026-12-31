@@ -129,6 +129,21 @@ void TypeChecker::check_timer_fb(const TimerFBNode &fb)
   require_distinct(fb.instance_name, "PT and ET", fb.PT_var, fb.ET_var, fb.loc);
 }
 
+void TypeChecker::check_edge_fb(const EdgeFBNode &fb)
+{
+  require_port(fb.instance_name, "CLK", fb.CLK_var, fb.loc);
+  require_port(fb.instance_name, "Q", fb.Q_var, fb.loc);
+
+  if (
+    lookup_type(fb.CLK_var, fb.loc) != VarKind::BOOL ||
+    lookup_type(fb.Q_var, fb.loc) != VarKind::BOOL)
+    throw TypeCheckError(
+      loc_str(fb.loc) + ": edge trigger '" + fb.instance_name +
+      "' CLK and Q ports require BOOL");
+
+  require_distinct(fb.instance_name, "CLK and Q", fb.CLK_var, fb.Q_var, fb.loc);
+}
+
 void TypeChecker::check_counter_fb(const CounterFBNode &fb)
 {
   // CU (CTU) / CD (CTD) is the edge trigger — required.
@@ -224,6 +239,10 @@ void TypeChecker::check_rung_element(const RungElement &elem)
 
   case RungElementKind::CounterFB:
     check_counter_fb(elem.counter_fb);
+    break;
+
+  case RungElementKind::EdgeFB:
+    check_edge_fb(elem.edge_fb);
     break;
 
   case RungElementKind::ArithFB:

@@ -1,0 +1,4 @@
+CORE
+main.c
+--should-panic --claim 1
+^ERROR: --should-panic does not support --claim$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust pointer to floats in a crate with a float union at .*main\.rs:9:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

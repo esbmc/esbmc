@@ -4,6 +4,7 @@
 #include <solvers/smt/tuple/smt_tuple_sym.h>
 #include <sstream>
 #include <util/expr/base_type.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/lang/c_types.h>
 
 smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
@@ -20,7 +21,7 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
 
   for (size_t i = 0; i < structdef->get_num_sub_exprs(); i++)
   {
-    smt_astt tmp = ctx->convert_ast(*structdef->get_sub_expr(i));
+    smt_astt tmp = ctx->ir_ieee_api->stored(*structdef->get_sub_expr(i));
     smt_astt elem = result->project(ctx, i);
     ctx->assert_ast(elem->eq(ctx, tmp));
   }

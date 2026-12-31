@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "S \{\\n    x: \(\), \.\.\\n\}"
+^VERIFICATION FAILED$

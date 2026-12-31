@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --max-inductive-step 2 --multi-property --max-k-step 4
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line 14\s+n is 1$
+^\s+UNKNOWN\s+\[rd\.array-bounds-violated\.2\]\s+line\s+8\s
+^VERIFICATION FAILED$

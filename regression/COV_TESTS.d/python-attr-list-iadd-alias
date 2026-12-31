@@ -1,0 +1,3 @@
+regression/python/attr_list_iadd_alias
+regression/python/attr_list_iadd_alias_fail
+regression/python/attr_list_iadd_alias_method_fail

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 24 function .*\n\s+assertion failed: !PartialEq::eq\(&a, &b\)$
+^VERIFICATION FAILED$

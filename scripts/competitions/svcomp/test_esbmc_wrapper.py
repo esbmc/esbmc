@@ -856,9 +856,10 @@ class IntegerEncodingConfirmationTest(unittest.TestCase):
 
     def test_a_c_violation_is_never_rerun(self):
         with tempfile.NamedTemporaryFile("w", suffix=".c") as c_file:
-            verdict, calls = self.verify(wrapper.Property.reach, REACH_WITH_UNCHECKED_UNWINDING, self.PASSED, benchmark=c_file.name)
+            verdict, calls = self.verify(wrapper.Property.reach, "", REACH_WITH_UNCHECKED_UNWINDING, self.PASSED, benchmark=c_file.name)
         self.assertEqual(verdict, "FALSE_REACH")
-        self.assertEqual(len(calls), 1)
+        self.assertIn("--static-reachability-check", calls[0][0])
+        self.assertEqual(len(calls), 2)
 
 
 def write_task(directory, source, files=None):
@@ -1549,6 +1550,10 @@ class ReachValidationUnwindTest(unittest.TestCase):
     def test_violation_validation_keeps_loops(self):
         self.assertNotIn("--goto-unwind", self.command(self.ESBMC, "violation"))
 
+    def test_only_verification_abstracts_products(self):
+        self.assertIn("--abstract-nonlinear-step", dry_run(UNREACH_CALL))
+        self.assertNotIn("--abstract-nonlinear-step", self.command(self.ESBMC, "correctness"))
+
 
 class PthreadDetectionTest(unittest.TestCase):
     """Only a call to pthread_create makes a task concurrent (#9971)."""
@@ -1588,6 +1593,170 @@ class ThreadedTaskCommandLineTest(unittest.TestCase):
         self.assertNotIn("--context-bound", cmd)
 
 
+class PartialOrderCommandLineTest(unittest.TestCase):
+    """--partial-order replaces the flags it rejects and keeps the rest."""
+
+    def command(self, strat, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            cmd = wrapper.get_command_line(strat, prop, 32, f.name, wrapper.esbmc_dargs, False)
+        return wrapper.partial_order_command_line(cmd, strat).split()
+
+    def test_reach_runs_incremental_bmc(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.reach)
+            self.assertIn("--partial-order", words)
+            self.assertIn("--incremental-bmc", words)
+            self.assertIn("--interval-analysis", words)
+            self.assertIn("--memlimit", words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
+    def test_datarace_keeps_the_race_check(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.datarace)
+            for kept in ("--partial-order", "--incremental-bmc", "--data-races-check-only",
+                         "--no-assertions"):
+                self.assertIn(kept, words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
+    def test_missing_strategy_flags_give_no_command(self):
+        self.assertIsNone(
+            wrapper.partial_order_command_line("./esbmc task.c --no-assertions ", "kinduction"))
+
+
+class PartialOrderVerdictTest(unittest.TestCase):
+    """Only a TRUE or FALSE verdict under --partial-order is kept; anything
+    else goes to the default command."""
+
+    def test_verdicts_are_kept(self):
+        self.assertEqual(wrapper.partial_order_verdict("VERIFICATION SUCCESSFUL\n",
+                                                       wrapper.Property.datarace),
+                         wrapper.Result.success)
+        race = ("Violated property:\n  file main.c line 7\n  W/W data race on x\n\n"
+                "VERIFICATION FAILED\n")
+        self.assertEqual(wrapper.partial_order_verdict(race, wrapper.Property.datarace),
+                         wrapper.Result.fail_race)
+        reach = ("Violated property:\n  file main.c line 7\n  reach_error\n\n"
+                 "VERIFICATION FAILED\n")
+        self.assertEqual(wrapper.partial_order_verdict(reach, wrapper.Property.reach),
+                         wrapper.Result.fail_reach)
+
+    def test_no_verdict_falls_back(self):
+        for output in ("ERROR: --partial-order does not support a call to "
+                       "pthread_cond_timedwait yet, at file main.c line 11\n",
+                       "ERROR: Timed out\n", "ERROR: Out of memory\n",
+                       "ERROR: ESBMC exited abnormally (signal 6)\n", ""):
+            self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
+
+
+class PartialOrderVerifyTest(unittest.TestCase):
+    """verify() keeps the --partial-order verdict and otherwise runs the
+    default command."""
+
+    REACH = "CHECK( init(main()), LTL(G ! call(reach_error())) )\n"
+    TASK = "int main() { pthread_create(&t, 0, f, 0); }\n"
+    FAILED = "VERIFICATION FAILED\n"
+    SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
+
+    def run_wrapper(self, po_output, default_output, po_delay=0, extra_args=()):
+        """Run the wrapper on a stand-in esbmc that
+        answers a --partial-order run with po_output, or sleeps po_delay
+        seconds without answering, and any other with default_output."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("po.out", po_output), ("default.out", default_output),
+                               ("task.prp", self.REACH), ("task.c", self.TASK)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            esbmc = os.path.join(d, "esbmc")
+            with open(esbmc, "w", encoding="utf-8") as f:
+                po_answer = f"exec sleep {po_delay}" if po_delay else "cat po.out"
+                f.write('#!/bin/sh\necho "$@" >> calls.log\n'
+                        f'case "$*" in *--partial-order*) {po_answer} ;;'
+                        ' *) cat default.out ;; esac\n')
+            os.chmod(esbmc, 0o755)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
+            out = subprocess.run(
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", *extra_args,
+                 "task.c"],
+                capture_output=True, text=True, check=True, cwd=d).stdout
+            with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
+                calls = f.read().splitlines()
+        return out.splitlines()[-1], calls
+
+    def test_a_partial_order_verdict_is_kept(self):
+        for po_output, expected in ((self.FAILED, "FALSE_REACH"), (self.SUCCESSFUL, "TRUE")):
+            verdict, calls = self.run_wrapper(po_output, self.SUCCESSFUL)
+            self.assertEqual(verdict, expected)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--partial-order", calls[0])
+
+    def test_no_partial_order_runs_only_the_default_command(self):
+        verdict, calls = self.run_wrapper(self.SUCCESSFUL, self.FAILED,
+                                          extra_args=("--no-partial-order",))
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--partial-order", calls[0])
+
+    def test_no_verdict_falls_back_to_the_default_command(self):
+        verdict, calls = self.run_wrapper("ERROR: Timed out\n", self.FAILED)
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--partial-order", calls[0])
+        self.assertNotIn("--partial-order", calls[1])
+
+    def test_the_attempt_takes_half_the_time_limit(self):
+        started = time.monotonic()
+        verdict, calls = self.run_wrapper(self.SUCCESSFUL, self.FAILED, po_delay=6,
+                                          extra_args=("--time-limit", "4"))
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 2)
+
+    def test_the_default_limit_keeps_the_870_s_budget_split(self):
+        self.assertEqual(wrapper.partial_order_timeout(wrapper.DEFAULT_TIME_LIMIT), 435)
+        self.assertEqual(wrapper.partial_order_timeout(100), 50)
+
+
+class PartialOrderScopeTest(unittest.TestCase):
+    """A task --partial-order does not cover goes to the default command."""
+
+    def test_uncovered_tasks_return_none(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            threaded = f.name
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
+                                                           threaded, "witness.yml", 900))
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.memory,
+                                                           threaded, None, 900))
+            self.assertIsNone(wrapper.verify_partial_order(False, "", "incr", wrapper.Property.reach,
+                                                           threaded, None, 900))
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
+                                                           f.name, None, 900))
+
+    def test_reach_and_datarace_run_partial_order(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
+                mock.patch.object(wrapper, "run",
+                                  return_value=b"VERIFICATION SUCCESSFUL\n") as esbmc:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                           "incr", wrapper.Property.overflow,
+                                                           f.name, None, 900))
+            esbmc.assert_not_called()
+            for prop in (wrapper.Property.reach, wrapper.Property.datarace):
+                self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                              "incr", prop, f.name, None, 900),
+                                 wrapper.Result.success)
+            self.assertEqual(esbmc.call_count, 2)
+
+
 class PointerArithCheckTest(unittest.TestCase):
     """Forming an out-of-range &a[i] dereferences nothing, so memsafety runs
     without the claim that reports it (#10787)."""
@@ -1603,6 +1772,23 @@ class PointerArithCheckTest(unittest.TestCase):
 
     def test_memsafety_keeps_bounds_checks(self):
         self.assertNotIn("--no-bounds-check", self.command(wrapper.Property.memory))
+
+
+class ExitMemoryLeakTest(unittest.TestCase):
+    """valid-memcleanup wants all memory freed at exit() too; valid-memtrack
+    does not (#13306)."""
+
+    def command(self, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            return wrapper.get_command_line("kinduction", prop, 64, f.name, "", False)
+
+    def test_memcleanup_checks_at_exit(self):
+        self.assertIn("--exit-memory-leak", self.command(wrapper.Property.memcleanup))
+
+    def test_memsafety_does_not(self):
+        self.assertNotIn("--exit-memory-leak", self.command(wrapper.Property.memory))
 
 
 class OverflowFallbackTest(unittest.TestCase):
@@ -1664,6 +1850,116 @@ VERIFICATION FAILED
         self.assertNotIn("--k-induction", calls[1])
         self.assertNotIn("--memlimit", calls[1])
         self.assertNotIn("--interval-analysis", calls[1])
+
+
+class LeakFreeRoundTest(unittest.TestCase):
+    """A valid-memsafety task runs without the leak check first, and only a
+    violation found there is kept."""
+
+    MEMSAFETY = ("CHECK( init(main()), LTL(G valid-free) )\n"
+                 "CHECK( init(main()), LTL(G valid-deref) )\n"
+                 "CHECK( init(main()), LTL(G valid-memtrack) )\n")
+    REACH = "CHECK( init(main()), LTL(G ! call(reach_error())) )\n"
+    VIOLATION = """
+Violated property:
+  file task.c line 1 column 20 function main
+  dereference failure: %s
+
+VERIFICATION FAILED
+"""
+    DEREF = VIOLATION % "NULL pointer"
+    FREE = VIOLATION % "invalid pointer freed"
+    LEAK = VIOLATION % "forgotten memory: dynamic_1_array"
+    SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
+    # As an ESBMC without #13363 writes them without --memory-leak-check.
+    YAML = '    specification: "G ! call(reach_error())"\n'
+    GRAPHML = ('<data key="specification">'
+               'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
+
+    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=()):
+        """Run the wrapper on a stand-in esbmc that answers a run with the leak
+        check with `second` and any other with `first`."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
+                               ("task.c", "int main() { return 0; }\n"), ("witness.yml", self.YAML),
+                               ("witness.graphml", self.GRAPHML)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            esbmc = os.path.join(d, "esbmc")
+            with open(esbmc, "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\necho "$@" >> calls.log\n'
+                        'case "$*" in *--memory-leak-check*) cat second.out ;;'
+                        ' *) cat first.out ;; esac\n')
+            os.chmod(esbmc, 0o755)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
+            out = subprocess.run(
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", *extra, "task.c"],
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=d).stdout
+            texts = []
+            for name in ("calls.log", "witness.yml", "witness.graphml"):
+                path = os.path.join(d, name)
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        texts.append(f.read())
+                else:
+                    texts.append("")
+        return out.splitlines()[-1], texts[0].splitlines(), texts[1] + texts[2]
+
+    def test_a_violation_is_kept_with_its_property_in_the_witness(self):
+        for first, expected in ((self.DEREF, "FALSE_DEREF"), (self.FREE, "FALSE_FREE")):
+            verdict, calls, witness = self.run_wrapper(first, self.SUCCESSFUL)
+            self.assertEqual(verdict, expected)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--k-step 1 ", calls[0])
+            self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[0])
+            self.assertNotIn("memory-leak-check", calls[0])
+            self.assertNotIn("--no-assertions", calls[0])
+            self.assertIn("--no-summarize-array-loops", calls[0])
+            self.assertNotIn("call(", witness)
+            self.assertEqual(witness.count("G valid-free|valid-deref|valid-memtrack"), 2)
+
+    def test_a_proof_is_not_kept(self):
+        verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK)
+        self.assertEqual(verdict, "FALSE_MEMTRACK")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
+        self.assertIn("--k-step 2 ", calls[1])
+        self.assertNotIn("--memlimit", calls[1])
+
+    def test_a_violation_after_a_failed_assert_is_not_kept(self):
+        failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
+        verdict, calls, witness = self.run_wrapper(failed_assert + self.DEREF, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(witness, "")
+
+    def test_an_assert_that_quotes_a_dereference_failure_is_not_kept(self):
+        quoting = self.VIOLATION.replace("dereference failure: %s",
+                                         'assertion p && "dereference failure: NULL pointer"')
+        verdict, calls, _ = self.run_wrapper(quoting, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+
+    def test_no_verdict_falls_back(self):
+        for first in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
+            verdict, calls, _ = self.run_wrapper(first, self.SUCCESSFUL)
+            self.assertEqual(verdict, "TRUE")
+            self.assertEqual(len(calls), 2)
+
+    def test_other_runs_skip_it(self):
+        _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--static-reachability-check", calls[0])
+        self.assertIn("--k-step 2 ", calls[1])
+        _, calls, _ = self.run_wrapper("",
+                                       self.DEREF,
+                                       extra=("--witness", "witness.yml",
+                                              "--validate-violation-witness"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[0])
 
 
 class StaticRaceCheckTest(unittest.TestCase):
@@ -1740,6 +2036,52 @@ VERIFICATION FAILED
                            witness.name, "violation")
         self.assertFalse(
             any("--static-race-check" in c.args[0] for c in esbmc.call_args_list))
+
+
+class StaticReachabilityCheckTest(unittest.TestCase):
+    """An unreach-call task asks --static-reachability-check first; only its
+    exact line is a TRUE, and anything else goes on to BMC."""
+
+    SAFE = b"Static reachability check: no claim can fail\n"
+    UNKNOWN = (b"Static reachability check: unknown, a claim that may fail is reached at file "
+               b"no claim can fail line 3\n")
+    BMC = b"Violated property:\n  file t.c line 1\n  reach_error\n\nVERIFICATION FAILED\n"
+
+    def verify(self, prop, *outputs, witness=None, source=b"int main() { return 0; }\n"):
+        """The verdict and the ESBMC command lines when ESBMC prints outputs
+        in turn, the last one repeated."""
+        with mock.patch.object(wrapper, "run") as run, \
+                tempfile.NamedTemporaryFile(suffix=".c") as task:
+            task.write(source)
+            task.flush()
+            run.side_effect = lambda *_: outputs[min(run.call_count, len(outputs)) - 1]
+            result = wrapper.verify("kinduction", prop, 64, task.name, "", False, witness, "violation")
+        return result, [call.args[0] for call in run.call_args_list]
+
+    def test_a_safe_answer_is_true_without_bmc(self):
+        result, calls = self.verify(wrapper.Property.reach, self.SAFE)
+        self.assertEqual(result, wrapper.Result.success)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--witness-output witness --static-reachability-check", calls[0])
+
+    def test_an_unknown_answer_goes_on_to_bmc(self):
+        result, calls = self.verify(wrapper.Property.reach, self.UNKNOWN, self.BMC)
+        self.assertEqual(result, wrapper.Result.fail_reach)
+        self.assertNotIn("--static-reachability-check", calls[1])
+
+    def test_a_threaded_task_does_not_run_the_check(self):
+        _, calls = self.verify(wrapper.Property.reach, self.BMC,
+                               source=b"int main() { pthread_create(&t, 0, f, 0); }\n")
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
+
+    def test_other_properties_do_not_run_the_check(self):
+        _, calls = self.verify(wrapper.Property.overflow, b"VERIFICATION SUCCESSFUL\n")
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
+
+    def test_witness_validation_does_not_run_the_check(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml") as witness:
+            _, calls = self.verify(wrapper.Property.reach, self.BMC, witness=witness.name)
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
 
 
 if __name__ == "__main__":

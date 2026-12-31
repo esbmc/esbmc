@@ -79,6 +79,7 @@ void link_python_model_bodies([[maybe_unused]] goto_functionst &goto_functions)
 #include <goto-programs/assign_params_as_non_det.h>
 #include <goto2c/goto2c.h>
 #include <goto2lean/goto2lean.h>
+#include <goto2lean/goto2lean_program.h>
 #include <util/irep/irep.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
@@ -254,19 +255,31 @@ void esbmc_parseoptionst::configure_sv_comp_threads(
   options.set_option("cswitch-skip-readonly-globals", true);
   // Bounded rounds first can only report a violation (#6831, #6947); they
   // cannot run with --multi-property. A boost default makes cmdline.isset
-  // true, so test the option itself (#8220).
+  // true, so test the option itself (#8220). --partial-order has no schedules
+  // to bound.
   if (
     options.get_option("falsify-context-bound").empty() &&
-    !options.get_bool_option("multi-property"))
+    !options.get_bool_option("multi-property") &&
+    !options.get_bool_option("partial-order"))
     options.set_option("falsify-context-bound", "3");
 
   // --smt-symex-guard makes sibling schedules share a solver context (#6831,
   // #7043). A data-race run keeps a race claim open on every schedule and
-  // runs out of memory with it (#9692).
-  if (!cmdline.isset("data-races-check-only"))
+  // runs out of memory with it (#9692). --partial-order has no schedules, and
+  // the solver symex fills misses the guards its memory model rewrites.
+  if (
+    !cmdline.isset("data-races-check-only") &&
+    !options.get_bool_option("partial-order"))
   {
     options.set_option("smt-symex-guard", true);
     options.set_option("smt-during-symex", true);
+  }
+  // --parallel-solving jobs would all solve on that one context (#12669).
+  if (options.get_bool_option("parallel-solving"))
+  {
+    log_status("--parallel-solving: not sharing a solver across schedules");
+    options.set_option("smt-symex-guard", false);
+    options.set_option("smt-during-symex", false);
   }
   // A solver flag still takes precedence over the default.
   if (!cmdline.isset("default-solver") && solver_built_in("bitwuzla"))
@@ -494,6 +507,8 @@ bool esbmc_parseoptionst::create_goto_program(
     // If the user is providing the GOTO functions, we don't need to parse
     if (cmdline.isset("binary"))
     {
+      config.ansi_c.has_hidden_writes = true;
+
       if (cmdline.isset("cprover"))
         log_warning(
           "--cprover is deprecated and has no effect; ESBMC additions are now "
@@ -1196,11 +1211,20 @@ static void translate_to_lean_if_requested(
   std::string res;
   try
   {
-    res = goto2leant(
+    // Checked during symbolic execution, so not in the GOTO program.
+    for (const char *limit : {"stack-limit", "total-stack-limit"})
+      if (atol(options.get_option(limit).c_str()) > 0)
+        throw goto2lean_unsupported(
+          "goto2lean: unsupported --" + std::string(limit));
+    const bool int_mode = options.get_bool_option("int-encoding");
+    res =
+      cmdline.isset("goto2lean-program")
+        ? goto2lean_programt(ns, goto_functions, entry, int_mode).translate()
+        : goto2leant(
             ns,
             goto_functions,
             entry,
-            options.get_bool_option("int-encoding"),
+            int_mode,
             !options.get_bool_option("no-div-by-zero-check"))
             .translate();
   }
@@ -1246,6 +1270,7 @@ bool esbmc_parseoptionst::output_goto_program(
     if (cmdline.isset("show-loops"))
     {
       show_loop_numbers(goto_functions);
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1257,6 +1282,7 @@ bool esbmc_parseoptionst::output_goto_program(
       std::ostringstream oss;
       show_value_sets(goto_functions, value_set_analysis, oss);
       log_result("{}", oss.str());
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1271,12 +1297,14 @@ bool esbmc_parseoptionst::output_goto_program(
         log_error("Failed to generate goto binary file"); // TODO: explain why
         abort();
       };
+      get_goto_program_status = 0;
       return true;
     }
 
     if (cmdline.isset("show-ileave-points"))
     {
       print_ileave_points(ns, goto_functions);
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1297,6 +1325,7 @@ bool esbmc_parseoptionst::output_goto_program(
     {
       goto_cfg cfg(goto_functions);
       cfg.dump_graph();
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1373,6 +1402,7 @@ bool esbmc_parseoptionst::output_goto_program(
       }
       else
         std::cout << res;
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1394,46 +1424,28 @@ bool esbmc_parseoptionst::output_goto_program(
   return false;
 }
 
-// This performs the preprocessing of the input program
-// when the old C/C++ frontend (i.e., from "ansi-c/" or "cpp/") is used.
-void esbmc_parseoptionst::preprocessing()
+// Print the preprocessed input program. Returns true on an error.
+bool esbmc_parseoptionst::preprocessing()
 {
-  try
+  if (cmdline.args.size() != 1)
   {
-    if (cmdline.args.size() != 1)
-    {
-      log_error("Please provide one program to preprocess");
-      return;
-    }
-
-    std::string filename = cmdline.args[0];
-
-    // To test that the file exists,
-    std::ifstream infile(filename.c_str());
-    if (!infile)
-    {
-      log_error("failed to open input file");
-      return;
-    }
-#ifdef ENABLE_OLD_FRONTEND
-    std::ostringstream oss;
-    if (c_preprocess(filename, oss))
-      log_error("PREPROCESSING ERROR");
-    log_status("{}", oss.str());
-#endif
-  }
-  catch (const char *e)
-  {
-    log_error("{}", e);
+    log_error("Please provide one program to preprocess");
+    return true;
   }
 
-  catch (const std::string &e)
-  {
-    log_error("{}", e);
-  }
+  optionst options;
+  get_command_line_options(options);
 
-  catch (std::bad_alloc &)
+  const std::string &filename = cmdline.args[0];
+  config.language.lid = language_id_by_path(filename);
+  const std::unique_ptr<languaget> language(
+    config.language.lid == language_idt::NONE
+      ? nullptr
+      : new_language(config.language.lid));
+  if (!language)
   {
-    log_error("Out of memory");
+    log_error("failed to figure out type of file {}", filename);
+    return true;
   }
+  return language->preprocess(filename);
 }

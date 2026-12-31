@@ -156,9 +156,10 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
 
   // If it is a struct, concat all members into a big bitvector
   // TODO: this is similar to concat array elements, should we merge them?
-  if (is_struct_type(new_expr))
+  if (has_struct_layout(new_expr))
   {
-    const struct_type2t &structtype = to_struct_type(new_expr->type);
+    const type2tc layout = struct_layout(new_expr->type);
+    const struct_type2t &structtype = to_struct_type(layout);
 
     // Zero-width members (e.g. empty C++ class fields) contribute no bits
     // and must be excluded: SMT backends reject width-0 bit-vector sorts
@@ -204,7 +205,9 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
  * every pointer a bitcast flattens.
  *
  * Flattened pointers sharing an address are tied: two values with the same
- * object representation compare equal (C17 6.2.6.1p4). A rebuilt pointer is
+ * object representation compare equal (C17 6.2.6.1p4). Exempt are two that
+ * each point into a heap object: live ones lie apart already, and an allocation
+ * may reuse the address of a freed one (#13402). A rebuilt pointer is
  * not tied but defined: it is the flattened pointer its bits came from, or the
  * address-space reconstruction when none matches. Tying the reconstruction
  * instead pins it to the live object at that address and makes a NULL-based
@@ -261,35 +264,68 @@ smt_astt smt_solver_baset::encode_pointer_repr(
       auto it = stored_pointer_bits.find(ptr); it != stored_pointer_bits.end())
       return it->second.first;
   smt_astt address = convert_ast(typecast2tc(to_type, ptr));
+  /* A flattened pointer's bytes read back as its address only within the
+   * bit-vector range, which an Int address is not held to. */
+  if (int_encoding)
+    pointer_address_bytes_of(ptr, to_type->get_width());
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
+  smt_astt in_heap = points_into_heap(ptr);
   flattened.emplace(
     bitcast2tc(to_type, ptr),
-    ptr_flatten_entry{address, pointer, nullptr, ctx_level, 0});
-  record_flattened_pointer(address, pointer);
+    ptr_flatten_entry{address, pointer, nullptr, in_heap, ctx_level, 0});
+  record_flattened_pointer(address, pointer, in_heap);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
     flattened_values[value].emplace_back(ctx_level, flatten_count - 1);
   return address;
 }
 
+smt_astt smt_solver_baset::points_into_heap(const expr2tc &ptr)
+{
+  const type2tc type = ptraddr_type2();
+  const expr2tc object = pointer_object2tc(type, ptr);
+  const expr2tc address = typecast2tc(type, ptr);
+  auto bound = [&type](const char *which, unsigned id) {
+    return symbol2tc(type, fmt::format("__ESBMC_ptr_obj_{}_{}", which, id));
+  };
+  smt_astt inside = mk_smt_bool(false);
+  for (const auto &[id, may_be_freed] : addr_space_data.back())
+    if (may_be_freed)
+      inside = mk_or(
+        inside,
+        convert_ast(and2tc(
+          equality2tc(object, constant_int2tc(type, BigInt(id))),
+          and2tc(
+            lessthanequal2tc(bound("start", id), address),
+            lessthanequal2tc(address, bound("end", id))))));
+  return inside;
+}
+
 void smt_solver_baset::record_flattened_pointer(
   smt_astt address,
-  smt_astt pointer)
+  smt_astt pointer,
+  smt_astt in_heap)
 {
   const ptr_flatten_entry flat{
     address,
     pointer,
     step_guard ? step_guard : mk_smt_bool(true),
+    in_heap,
     ctx_level,
     flatten_count++};
   step_flattens.insert(flat.id);
 
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
+  {
+    smt_astt tied = pointer->eq(this, prev.pointer);
+    if (address_reusable)
+      tied = mk_or(tied, mk_and(flat.in_heap, prev.in_heap));
     assert_ast(mk_implies(
       mk_and(mk_and(flat.guard, prev.guard), mk_eq(address, prev.address)),
-      pointer->eq(this, prev.pointer)));
+      tied));
+  }
 
   ptr_flatten_history.push_back(flat);
 }
@@ -340,12 +376,30 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 
   step_guard = convert_ast(guard);
   for (const ptr_flatten_entry &flat : reused)
-    record_flattened_pointer(flat.address, flat.pointer);
+    record_flattened_pointer(flat.address, flat.pointer, flat.in_heap);
+}
+
+/** Whether @p alloc, a value of __ESBMC_alloc, only adds allocations to an
+ *  earlier version. */
+static bool only_allocates(const expr2tc &alloc)
+{
+  if (is_symbol2t(alloc))
+    return to_symbol2t(alloc).thename == "c:@__ESBMC_alloc";
+  if (is_with2t(alloc))
+    return is_true(to_with2t(alloc).update_value) &&
+           only_allocates(to_with2t(alloc).source_value);
+  if (is_if2t(alloc))
+    return only_allocates(to_if2t(alloc).true_value) &&
+           only_allocates(to_if2t(alloc).false_value);
+  return is_constant_array_of2t(alloc);
 }
 
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
+  if (to_symbol2t(lhs).thename == "c:@__ESBMC_alloc" && !only_allocates(rhs))
+    heap_freed = true;
   step_assigned = to_symbol2t(lhs).get_symbol_name();
+  note_heap_validity(lhs, rhs);
   // A byte store into a pointer held in an array or struct is a WITH around
   // the byte update.
   expr2tc stored = rhs, at = lhs;
@@ -373,7 +427,7 @@ void smt_solver_baset::end_step()
 {
   step_sources.insert(step_flattens.begin(), step_flattens.end());
   if (!step_assigned.empty() && !step_sources.empty())
-    ptr_flow[step_assigned] = {ctx_level, step_sources};
+    ptr_flow.try_emplace(step_assigned, ctx_level, step_sources);
   step_guard = nullptr;
   step_sources.clear();
   step_flattens.clear();
@@ -618,7 +672,9 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     pointer_repr_applies(to_type, from->type))
     return decode_pointer_repr(from, to_type);
 
-  if (is_pointer_type(to_type) && (is_struct_type(from) || is_array_type(from)))
+  if (
+    is_pointer_type(to_type) &&
+    (has_struct_layout(from) || is_array_type(from)))
     return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
 
   return nullptr;
@@ -634,7 +690,7 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
 
   // Converting from struct/array to fp, we simply convert it to bv and use
   // the bv to fp method to do the job for us
-  if (is_struct_type(new_from) || is_array_type(new_from))
+  if (has_struct_layout(new_from) || is_array_type(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   // A pointer's bits read as a double, e.g. a list cell holding an object
@@ -649,16 +705,7 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
     int_encoding &&
     (is_signedbv_type(new_from) || is_unsignedbv_type(new_from)))
   {
-    // Fall back to value-based conversion instead of bit-pattern conversion
-    // The two-argument typecast reads the global rounding mode, which symex
-    // never renamed here; round to nearest as the value conversion always has.
-    smt_astt fp = convert_ast(typecast2tc(
-      to_type,
-      new_from,
-      constant_int2tc(get_int32_type(), BigInt(ieee_floatt::ROUND_TO_EVEN))));
-    int_mode_fp_bits_of.insert(
-      {{fp, to_type->get_width()}, {convert_ast(new_from), ctx_level}});
-    return fp;
+    return int_mode_fp_from_bits(new_from, to_floatbv_type(to_type));
   }
 
   // from bitvectors should go through the fp api
@@ -692,20 +739,21 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
 {
   expr2tc new_from = from;
 
-  // Converting from fp to struct, we simply convert the fp to bv and use
-  // the bv to struct method to do the job for us
-  if (is_floatbv_type(new_from))
+  // Converting from fp or a pointer to struct, we simply convert it to bv and
+  // use the bv to struct method to do the job for us
+  if (is_floatbv_type(new_from) || is_pointer_type(new_from))
     new_from = bitcast2tc(get_uint_type(new_from->type->get_width()), new_from);
 
   // Converting from an array or another struct, we convert it to bv and use
   // the bv to struct method to do the job for us
-  if (is_array_type(new_from) || is_struct_type(new_from))
+  if (is_array_type(new_from) || has_struct_layout(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   if (!is_bv_type(new_from) && !is_union_type(new_from))
     return nullptr;
 
-  const struct_type2t &structtype = to_struct_type(to_type);
+  const type2tc layout = struct_layout(to_type);
+  const struct_type2t &structtype = to_struct_type(layout);
 
   // We have to reconstruct the struct from the bitvector, so do it
   // by extracting the offsets+size of each member from the bitvector.
@@ -776,6 +824,7 @@ static expr2tc from_object_bits(const expr2tc &bits, const type2tc &type)
   const size_t lanes = to_constant_int2t(vec.array_size).value.to_uint64();
   const size_t lane_bits = type_byte_size_bits(vec.subtype).to_uint64();
   std::vector<expr2tc> members;
+  members.reserve(lanes);
   for (size_t i = 0; i < lanes; i++)
     members.push_back(from_memory_order(
       extract2tc(
@@ -800,9 +849,10 @@ static expr2tc lanewise_bitcast(const expr2tc &from, const type2tc &to)
   }
 
   const vector_type2t &vec = to_vector_type(to);
+  const size_t lane_count = to_constant_int2t(vec.array_size).value.to_uint64();
   std::vector<expr2tc> lanes;
-  for (size_t i = 0; i < to_constant_int2t(vec.array_size).value.to_uint64();
-       i++)
+  lanes.reserve(lane_count);
+  for (size_t i = 0; i < lane_count; i++)
     lanes.push_back(bitcast2tc(
       vec.subtype,
       index2tc(
@@ -821,25 +871,21 @@ static bool is_vector_bitcast(const type2tc &from, const type2tc &to)
 /** The bits of the real-encoded float @p from, as an unsigned integer. A
  *  real carries no bit pattern, so only a constant's bits are known; any
  *  other float gets unconstrained bits, the same for every read of it. */
-smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
+smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
+  smt_astt fp,
+  smt_astt nan,
+  const floatbv_type2t &type)
 {
-  if (is_constant_floatbv2t(from))
-    return mk_smt_int(to_constant_floatbv2t(from).value.pack());
-
-  smt_astt fp = convert_ast(from);
-  const unsigned width = from->type->get_width();
-  if (
-    auto it = int_mode_fp_bits_of.find({fp, width});
-    it != int_mode_fp_bits_of.end())
-    return it->second.first;
-
+  const unsigned width = type.get_width();
   smt_astt zero = mk_smt_int(BigInt(0));
   smt_astt bits = mk_fresh(mk_int_sort(), "int_mode_fp_bits::", nullptr);
   assert_ast(mk_le(zero, bits));
   assert_ast(mk_lt(bits, mk_smt_int(BigInt::power2(width))));
 
   // Unless the float is a NaN, its sign and whether it is zero still show in
-  // the bits: the sign bit, and a zero magnitude (#2579).
+  // the bits: the sign bit, and a zero magnitude (#2579). Under --ir a
+  // nondet float may be a NaN without a predicate, so only --ir-ieee can tell
+  // that the bits are no NaN pattern.
   smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
   smt_astt negative = ir_ieee_api->is_negative(fp);
   smt_astt sign_set = mk_le(sign_bit, bits);
@@ -850,12 +896,122 @@ smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
     mk_and(
       mk_implies(is_zero, zero_magnitude),
       mk_implies(zero_magnitude, is_zero)));
-  if (smt_astt nan = ir_ieee_api->get_nan_pred(fp))
-    facts = mk_implies(mk_not(nan), facts);
+  smt_astt nan_bits = int_mode_bits_are_nan(bits, type);
+  if (ir_ieee)
+    facts = mk_and(facts, mk_not(nan_bits));
+  if (nan)
+    facts = mk_ite(nan, nan_bits, facts);
   assert_ast(facts);
+  return bits;
+}
+
+smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
+{
+  smt_astt carried = convert_ast(from);
+  smt_astt fp = ir_ieee_api->payload(carried);
+  const unsigned width = from->type->get_width();
+  if (
+    auto it = int_mode_fp_bits_of.find({fp, width});
+    it != int_mode_fp_bits_of.end())
+    return it->second.first;
+
+  smt_astt nan = ir_ieee_api->get_nan_pred(carried);
+  smt_astt bits =
+    is_constant_floatbv2t(from)
+      ? mk_smt_int(to_constant_floatbv2t(from).value.pack())
+      : int_mode_fresh_fp_bits(fp, nan, to_floatbv_type(from->type));
+
+  // The same bits are the same float, a NaN of either sign aside.
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+  {
+    if (key.second != width)
+      continue;
+    smt_astt other_nan = ir_ieee_api->get_nan_pred(key.first);
+    smt_astt both_nan =
+      nan && other_nan ? mk_and(nan, other_nan) : mk_smt_bool(false);
+    assert_ast(mk_implies(
+      mk_eq(bits, entry.first), mk_or(mk_eq(fp, key.first), both_nan)));
+  }
 
   int_mode_fp_bits_of.insert({{fp, width}, {bits, ctx_level}});
   return bits;
+}
+
+smt_astt smt_solver_baset::int_mode_bits_are_nan(
+  smt_astt bits,
+  const floatbv_type2t &type)
+{
+  const unsigned width = type.get_width();
+  smt_astt magnitude = mk_mod(bits, mk_smt_int(BigInt::power2(width - 1)));
+  BigInt inf_bits =
+    (BigInt::power2(type.exponent) - 1) * BigInt::power2(type.fraction);
+  return mk_lt(mk_smt_int(inf_bits), magnitude);
+}
+
+/** The float whose bits are the integer @p bits under --ir. A float whose
+ *  bits were taken earlier is that float when its bits are equal; any other
+ *  bits give an unconstrained float with their sign, zero and NaN status. */
+smt_astt smt_solver_baset::int_mode_fp_from_bits(
+  expr2tc from,
+  const floatbv_type2t &type)
+{
+  const unsigned width = type.get_width();
+  if (expr2tc simplified = from->simplify(); !is_nil_expr(simplified))
+    from = simplified;
+  if (is_constant_int2t(from))
+  {
+    ieee_floatt value(type);
+    BigInt pattern = to_constant_int2t(from).value;
+    if (pattern.is_negative())
+      pattern += BigInt::power2(width);
+    value.unpack(pattern);
+    return convert_ast(constant_floatbv2tc(value));
+  }
+  smt_astt bits = convert_ast(from);
+  smt_astt modulus = mk_smt_int(BigInt::power2(width));
+  bits = mk_mod(bits, modulus);
+
+  smt_astt fresh = mk_fresh(mk_real_sort(), "int_mode_fp_from_bits::", nullptr);
+  smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
+  smt_astt nan = int_mode_bits_are_nan(bits, type);
+  smt_astt sign_set = mk_le(sign_bit, bits);
+  smt_astt is_zero = mk_eq(fresh, get_zero_real());
+  ir_ieee_api->store_nan_pred(fresh, nan);
+  ir_ieee_api->store_neg_zero_pred(fresh, mk_and(is_zero, sign_set));
+
+  smt_astt value = fresh;
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+  {
+    if (key.second != width)
+      continue;
+    smt_astt same = mk_eq(bits, entry.first);
+    smt_astt chosen = mk_ite(same, key.first, value);
+    ir_ieee_api->merge_preds(chosen, same, key.first, value);
+    value = chosen;
+  }
+  for (const auto &c : int_mode_fp_constants)
+    if (c.width == width)
+      assert_ast(mk_implies(mk_eq(bits, c.bits), mk_eq(value, c.value)));
+  int_mode_fp_bits_of.insert({{value, width}, {bits, ctx_level}});
+  return value;
+}
+
+void smt_solver_baset::int_mode_note_fp_constant(
+  smt_astt value,
+  const ieee_floatt &c)
+{
+  // Bounded so a program with many literals pays a fixed cost per float.
+  constexpr size_t max_constants = 64;
+  if (
+    !ir_ieee || int_mode_fp_constants.size() >= max_constants ||
+    (c.is_zero() && c.get_sign()))
+    return;
+  const unsigned width = c.spec.width();
+  smt_astt bits = mk_smt_int(c.pack());
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+    if (key.second == width)
+      assert_ast(mk_implies(mk_eq(entry.first, bits), mk_eq(key.first, value)));
+  int_mode_fp_constants.push_back({value, bits, width, ctx_level});
 }
 
 /** The --ir leg of convert_bitcast to an integer type. Null when bits need
@@ -937,13 +1093,13 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
     if (is_fixedbv_type(from))
       return convert_ast(from);
 
-    if (is_struct_type(from) || is_array_type(from))
+    if (has_struct_layout(from) || is_array_type(from))
       return convert_ast(flatten_to_bitvector(from));
 
     if (is_union_type(from))
       return convert_ast(from);
   }
-  else if (is_struct_type(to_type))
+  else if (has_struct_layout(to_type))
   {
     if (smt_astt structure = convert_bitcast_to_struct(from, to_type))
       return structure;
@@ -963,7 +1119,7 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
 
     // Converting from struct to array, we convert it to bv and use the bv to
     // struct method to do the job for us
-    if (is_struct_type(new_from))
+    if (has_struct_layout(new_from))
       new_from = flatten_to_bitvector(new_from);
 
     if (is_bv_type(new_from) || is_union_type(new_from))

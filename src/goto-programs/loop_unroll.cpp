@@ -1,6 +1,9 @@
 #include <goto-programs/loop_unroll.h>
 #include <util/base/prefix.h>
 #include <util/expr/type_byte_size.h>
+#include <algorithm>
+#include <limits>
+#include <optional>
 
 bool unsound_loop_unroller::runOnLoop(loopst &loop, goto_programt &goto_program)
 {
@@ -98,6 +101,13 @@ static bool assigns(
   return false;
 }
 
+static bool
+declares(const goto_programt::instructiont &i, const expr2tc &symbol)
+{
+  return i.is_decl() &&
+         to_code_decl2t(i.code).value == to_symbol2t(symbol).thename;
+}
+
 /// True if symbol is declared in goto_program and no instruction there takes
 /// its address, so only a direct write in this function can change it.
 static bool
@@ -108,10 +118,194 @@ is_unaliased_local(const expr2tc &symbol, const goto_programt &goto_program)
   {
     if (takes_address_of(i.code, symbol) || takes_address_of(i.guard, symbol))
       return false;
-    declared |= i.is_decl() &&
-                to_code_decl2t(i.code).value == to_symbol2t(symbol).thename;
+    declared |= declares(i, symbol);
   }
   return declared;
+}
+
+/// True if every run of the loop enters at its head from the instruction before
+/// it and ends each iteration with the instruction before its back edge.
+static bool only_back_edge_repeats(
+  goto_programt::const_targett head,
+  goto_programt::const_targett back_edge,
+  const goto_programt &goto_program)
+{
+  std::unordered_set<const goto_programt::instructiont *> body;
+  for (auto it = std::next(head); it != back_edge; ++it)
+    body.insert(&*it);
+
+  const auto &instructions = goto_program.instructions;
+  for (auto it = instructions.begin(); it != instructions.end(); ++it)
+    for (const auto &target : it->targets)
+      if (
+        (target == head && it != back_edge) || target == back_edge ||
+        (body.count(&*target) && !body.count(&*it)))
+        return false;
+  return true;
+}
+
+/// Insert every symbol in e. Unlike get_symbols, this keeps the names that
+/// contain __ESBMC_.
+static void insert_symbols(
+  const expr2tc &e,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+    symbols.insert(to_symbol2t(e).thename);
+  e->foreach_operand([&](const expr2tc &op) { insert_symbols(op, symbols); });
+}
+
+/// Insert the variable that lvalue is part of, or every symbol in it if that is
+/// not a single variable, as in `(c ? a : b) = 0`.
+static void insert_written(
+  const expr2tc &lvalue,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (!is_nil_expr(lvalue))
+    insert_symbols(get_base_object(lvalue), symbols);
+}
+
+/// Insert the variables whose address e takes and the functions it uses as a
+/// value.
+static void insert_escaping(
+  const expr2tc &e,
+  std::unordered_set<irep_idt, irep_id_hash> &symbols)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_address_of2t(e))
+    insert_written(e, symbols);
+  else if (is_symbol2t(e) && is_code_type(e))
+    symbols.insert(to_symbol2t(e).thename);
+  e->foreach_operand([&](const expr2tc &op) { insert_escaping(op, symbols); });
+}
+
+/// Record in constants the constant call passes for each parameter of callee,
+/// and in unknown each parameter it passes anything else.
+static void record_arguments(
+  const code_function_call2t &call,
+  const code_type2t &callee,
+  std::unordered_map<irep_idt, BigInt, irep_id_hash> &constants,
+  std::unordered_set<irep_idt, irep_id_hash> &unknown)
+{
+  for (std::size_t n = 0; n < callee.argument_names.size(); ++n)
+  {
+    const irep_idt &param = callee.argument_names[n];
+    expr2tc value = n < call.operands.size() ? call.operands[n] : expr2tc();
+    if (!is_nil_expr(value))
+      simplify(value);
+    if (
+      is_nil_expr(value) || !is_constant_int2t(value) ||
+      value->type != callee.arguments[n])
+    {
+      unknown.insert(param);
+      continue;
+    }
+    const BigInt &c = to_constant_int2t(value).value;
+    if (constants.emplace(param, c).first->second != c)
+      unknown.insert(param);
+  }
+}
+
+bool bounded_loop_unroller::runOnProgram(goto_functionst &goto_functions)
+{
+  constant_params.clear();
+
+  // Variables that may be written or aliased, by any function since a Python
+  // nonlocal is written by name, and functions that may be called indirectly.
+  std::unordered_set<irep_idt, irep_id_hash> unknown;
+  forall_goto_functions (f_it, goto_functions)
+    for (const auto &i : f_it->second.body.instructions)
+    {
+      insert_escaping(i.guard, unknown);
+      if (i.is_assign())
+        insert_written(to_code_assign2t(i.code).target, unknown);
+      if (!i.is_function_call())
+      {
+        insert_escaping(i.code, unknown);
+        continue;
+      }
+
+      const code_function_call2t &call = to_code_function_call2t(i.code);
+      insert_written(call.ret, unknown);
+      insert_escaping(call.ret, unknown);
+      for (const expr2tc &operand : call.operands)
+        insert_escaping(operand, unknown);
+      if (!is_symbol2t(call.function))
+      {
+        insert_escaping(call.function, unknown);
+        continue;
+      }
+      const auto callee =
+        goto_functions.function_map.find(to_symbol2t(call.function).thename);
+      if (
+        callee != goto_functions.function_map.end() &&
+        !is_nil_type(callee->second.type))
+        record_arguments(
+          call, to_code_type(callee->second.type), constant_params, unknown);
+    }
+
+  forall_goto_functions (f_it, goto_functions)
+    if (unknown.count(f_it->first) && !is_nil_type(f_it->second.type))
+      for (const irep_idt &param :
+           to_code_type(f_it->second.type).argument_names)
+        unknown.insert(param);
+  std::erase_if(constant_params, [&](const auto &param) {
+    return unknown.count(param.first) != 0;
+  });
+  return false;
+}
+
+/// The value the loop's limit has at its head: the limit itself if it is a
+/// constant, its value if it is in constant_params, or c if it is a local whose
+/// only assignment in the function is `limit = c` and that assignment reaches
+/// the head along a path no jump can enter (#1031).
+static std::optional<BigInt> loop_limit(
+  const expr2tc &limit,
+  goto_programt::const_targett head,
+  goto_programt::const_targett back_edge,
+  const goto_programt &goto_program,
+  const std::unordered_map<irep_idt, BigInt, irep_id_hash> &constant_params)
+{
+  if (is_constant_int2t(limit))
+    return to_constant_int2t(limit).value;
+  if (!is_symbol2t(limit))
+    return std::nullopt;
+  const auto param = constant_params.find(to_symbol2t(limit).thename);
+  if (param != constant_params.end())
+    return param->second;
+  if (!is_unaliased_local(limit, goto_program))
+    return std::nullopt;
+
+  // Walk back from the head to the nearest write of limit. No instruction in
+  // between may be a jump target, so every entry into the loop passes it.
+  const auto first = goto_program.instructions.begin();
+  const auto last = goto_program.instructions.end();
+  auto write = head;
+  do
+  {
+    if (write == first || (write != head && write->is_target()))
+      return std::nullopt;
+    --write;
+  } while (!assigns(write, std::next(write), limit) &&
+           !declares(*write, limit));
+
+  if (!write->is_assign())
+    return std::nullopt;
+  expr2tc value = to_code_assign2t(write->code).source;
+  simplify(value);
+
+  // No other assignment anywhere, and no fresh declaration inside the loop,
+  // so limit keeps that value on every iteration.
+  if (
+    !is_constant_int2t(value) || assigns(first, write, limit) ||
+    assigns(std::next(write), last, limit) ||
+    std::any_of(
+      head, back_edge, [&limit](const auto &i) { return declares(i, limit); }))
+    return std::nullopt;
+  return to_constant_int2t(value).value;
 }
 
 int bounded_loop_unroller::get_loop_bounds(
@@ -132,7 +326,7 @@ int bounded_loop_unroller::get_loop_bounds(
    */
   goto_programt::targett t = loop.get_original_loop_head();
   expr2tc symbol;
-  int k = 0;
+  BigInt k = 0;
 
   // 1. Check the condition. 't' should be IF !(symbol < K) THEN GOTO x
   if (!t->is_goto() || !is_not2t(t->guard))
@@ -144,21 +338,27 @@ int bounded_loop_unroller::get_loop_bounds(
     if (!is_lessthan2t(cond) && !is_lessthanequal2t(cond))
       return -1;
 
-    if (
-      !is_symbol2t(*cond->get_sub_expr(0)) ||
-      !is_constant_int2t(*cond->get_sub_expr(1)))
+    const std::optional<BigInt> limit = loop_limit(
+      *cond->get_sub_expr(1),
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      goto_program,
+      constant_params);
+    if (!is_symbol2t(*cond->get_sub_expr(0)) || !limit)
       return -1;
 
     symbol = *cond->get_sub_expr(0);
-    k = to_constant_int2t(*cond->get_sub_expr(1)).value.to_int64();
-    if (k < 0)
-      return -1;
-
+    k = *limit;
     if (is_lessthanequal2t(cond))
-      k++;
+      k += 1;
   }
 
   goto_programt::targett te = loop.get_original_loop_exit();
+
+  // Unrolling drops both jumps, so the back edge must be unconditional and the
+  // condition must exit to the instruction after it.
+  if (!is_true(te->guard) || t->get_target() != std::next(te))
+    return -1;
 
   // 2. Check for symbol = symbol + 1
   te--; // the previous instruction should be the increment
@@ -167,20 +367,14 @@ int bounded_loop_unroller::get_loop_bounds(
   // for now only increments of one will work
   {
     auto &x = to_code_assign2t(te->code);
-    if (x.target != symbol || !is_add2t(x.source))
-      return -1;
-
-    auto &add = to_add2t(x.source);
-    if (add.side_1 != symbol || !is_constant_int2t(add.side_2))
-      return -1;
-
-    if (to_constant_int2t(add.side_2).value.to_int64() != 1)
+    const expr2tc one = constant_int2tc(symbol->type, 1);
+    if (x.target != symbol || x.source != add2tc(symbol->type, symbol, one))
       return -1;
   }
 
   // 3. Look for k0
   t--; // Previous instruction from the loop creation
-  int k0 = 0;
+  BigInt k0 = 0;
   if (!t->is_assign())
     return -1;
   // Pattern matching k0 from symbol = k0
@@ -189,7 +383,7 @@ int bounded_loop_unroller::get_loop_bounds(
     if (x.target != symbol || !is_constant_int2t(x.source))
       return -1;
 
-    k0 = to_constant_int2t(x.source).value.to_int64();
+    k0 = to_constant_int2t(x.source).value;
     if (k0 < 0 || k0 >= k)
       return -1;
   }
@@ -203,13 +397,21 @@ int bounded_loop_unroller::get_loop_bounds(
   if (assigns(t, te, symbol) || !is_unaliased_local(symbol, goto_program))
     return -1;
 
-  int bound = k - k0;
+  // 5. Another jump into the loop, or one past the increment, changes the
+  // number of iterations (#13434).
+  if (!only_back_edge_repeats(
+        loop.get_original_loop_head(),
+        loop.get_original_loop_exit(),
+        goto_program))
+    return -1;
+
+  const BigInt bound = k - k0;
   assert(bound > 0);
-  if ((size_t)bound > unroll_limit)
+  if (bound > std::numeric_limits<int>::max() || bound > BigInt(unroll_limit))
     return 0;
 
   number_of_bounded_loops++;
-  return bound;
+  return bound.to_int64();
 }
 
 // Recognises a call to the __ESBMC_unroll intrinsic. The symbol name is

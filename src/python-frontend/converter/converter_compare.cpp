@@ -10,7 +10,6 @@
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/irep/migrate.h>
-#include <util/lang/python_types.h>
 #include <algorithm>
 #include <set>
 
@@ -124,10 +123,13 @@ exprt python_converter::compare_constants_internal(
     return binary2integer(e.value().as_string(), false);
   };
 
+  auto is_char_int = [](const exprt &e) {
+    const type2tc t = migrate_type(e.type());
+    return is_unsignedbv_type(t) || is_signedbv_type(t);
+  };
+
   // Single character comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (is_char_int(lhs) && is_char_int(rhs))
   {
     const BigInt l = char_value(lhs);
     const BigInt r = char_value(rhs);
@@ -158,9 +160,7 @@ exprt python_converter::compare_constants_internal(
   }
 
   // Mixed character vs array comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    rhs.type().is_array())
+  if (is_char_int(lhs) && rhs.type().is_array())
   {
     const exprt::operandst &rhs_ops = rhs.operands();
     if (rhs_ops.size() == 1)
@@ -173,9 +173,7 @@ exprt python_converter::compare_constants_internal(
                                          : nil_exprt();
   }
 
-  if (
-    lhs.type().is_array() &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (lhs.type().is_array() && is_char_int(rhs))
   {
     const exprt::operandst &lhs_ops = lhs.operands();
     if (lhs_ops.size() == 1)
@@ -213,8 +211,7 @@ exprt python_converter::handle_indexed_comparison_internal(
     return nil_exprt();
 
   const exprt &index = lhs.operands()[1];
-  BigInt idx =
-    binary2integer(index.value().as_string(), index.type().is_signedbv());
+  BigInt idx = python_expr::constant_int_value(index);
 
   std::string rhs_str = string_handler_.extract_string_from_array_operands(rhs);
 
@@ -332,7 +329,8 @@ static exprt char_pointer_of(const exprt &expr)
 {
   exprt ptr = expr.type().is_pointer() ? expr : address_of_exprt(expr);
   // An Optional[str] points to a char array; index its chars, not arrays.
-  if (ptr.type().subtype().is_empty() || ptr.type().subtype().is_array())
+  if (
+    python_expr::is_void_pointer(ptr.type()) || ptr.type().subtype().is_array())
     ptr = typecast_exprt(ptr, gen_pointer_type(char_type()));
   return ptr;
 }
@@ -386,29 +384,26 @@ exprt python_converter::handle_string_comparison(
     // Build a single-character access as IREP2; the comparison below composes
     // these and back-migrates once at the return boundary (V.3).
     auto char_at_index = [&](const exprt &expr, int idx) -> expr2tc {
-      exprt index = from_integer(idx, index_type());
+      const expr2tc index2 = from_integer(idx, index_type2());
 
       if (expr.type().is_array())
       {
         // exact round-trip of index_exprt(expr, index, char_type())
-        expr2tc expr2, index2;
+        expr2tc expr2;
         migrate_expr(expr, expr2);
-        migrate_expr(index, index2);
-        return index2tc(migrate_type(char_type()), expr2, index2);
+        return index2tc(char_type2(), expr2, index2);
       }
 
       // Pointer path: build the pointer-plus-index arithmetic and the
       // dereference natively in IREP2 (V.1k arith site). The legacy two-arg
       // dereference_exprt(op, tp) ctor sets the result type to tp.subtype()
       // (nil, since char_type() is not a pointer type) rather than tp
-      // itself; migrate_type(char_type().subtype()) reproduces that exact
-      // quirk byte-for-byte.
+      // itself, and a nil type migrates to the empty type.
       const exprt ptr = char_pointer_of(expr);
-      expr2tc ptr2, index2;
+      expr2tc ptr2;
       migrate_expr(ptr, ptr2);
-      migrate_expr(index, index2);
       expr2tc ptr_plus2 = add2tc(ptr2->type, ptr2, index2);
-      return dereference2tc(migrate_type(char_type().subtype()), ptr_plus2);
+      return dereference2tc(get_empty_type(), ptr_plus2);
     };
 
     char literal_char = 0;
@@ -426,11 +421,9 @@ exprt python_converter::handle_string_comparison(
       expr2tc first_char = char_at_index(first_read, 0);
       expr2tc second_char = char_at_index(reread, 1);
 
-      expr2tc lit, zero;
-      migrate_expr(
-        from_integer(static_cast<unsigned char>(literal_char), char_type()),
-        lit);
-      migrate_expr(from_integer(0, char_type()), zero);
+      const expr2tc lit =
+        from_integer(static_cast<unsigned char>(literal_char), char_type2());
+      const expr2tc zero = gen_zero(char_type2());
 
       // (str[0] == lit) and (str[1] == '\0'); negated for NotEq.
       expr2tc both_eq =
@@ -514,9 +507,9 @@ exprt python_converter::try_lower_slice_member_is_none(
   // One operand must be the None literal; the other must be a member access
   // on a __ESBMC_PySliceObj struct.
   const exprt *member_side = nullptr;
-  if (lhs.type() == none_type() && rhs.id() == "member")
+  if (type_utils::is_none_type(lhs.type()) && rhs.id() == "member")
     member_side = &rhs;
-  else if (rhs.type() == none_type() && lhs.id() == "member")
+  else if (type_utils::is_none_type(rhs.type()) && lhs.id() == "member")
     member_side = &lhs;
   else
     return nil_exprt();
@@ -591,7 +584,11 @@ static std::string python_operator_symbol(const std::string &op)
     {"BitOr", "|"},
     {"BitXor", "^"},
     {"BitAnd", "&"},
-    {"MatMult", "@"}};
+    {"MatMult", "@"},
+    {"Lt", "<"},
+    {"LtE", "<="},
+    {"Gt", ">"},
+    {"GtE", ">="}};
 
   auto it = symbols.find(op);
   return it == symbols.end() ? op : it->second;
@@ -684,6 +681,105 @@ void python_converter::set_none_flag(
   target_block.copy_to_operands(assign);
 }
 
+/// Whether \p node, or the call that \p node names the result of, gives the
+/// keys or items view of a dict. A view has the operators of a set, and they
+/// take any iterable.
+static bool is_set_like_view(
+  const nlohmann::json &node,
+  const std::string &function,
+  const nlohmann::json &ast)
+{
+  if (node.value("_type", "") == "Name")
+  {
+    const nlohmann::json decl =
+      json_utils::find_var_decl(node.value("id", ""), function, ast);
+    return decl.is_object() && decl.contains("value") &&
+           decl["value"].is_object() &&
+           decl["value"].value("_type", "") == "Call" &&
+           is_set_like_view(decl["value"], function, ast);
+  }
+  if (node.value("_type", "") != "Call")
+    return false;
+  const std::string attribute = node["func"].value("attr", "");
+  return attribute == "keys" || attribute == "items";
+}
+
+/// Whether an operand does not have \p op although lists do: a set and a range
+/// are modelled as lists, but a list has only `+` and `*`, and a range has
+/// neither. The expression that builds the operand tells them apart.
+bool python_converter::lacks_list_operator(
+  const std::string &op,
+  const nlohmann::json &left,
+  const nlohmann::json &right) const
+{
+  static const std::set<std::string> set_operators = {
+    "BitAnd", "BitOr", "BitXor", "Sub"};
+  if (
+    set_operators.count(op) &&
+    (is_set_like_view(left, current_function_name(), ast()) ||
+     is_set_like_view(right, current_function_name(), ast())))
+    return false;
+
+  const auto lacks = [&](const nlohmann::json &node) {
+    const std::string kind = node.value("_type", "");
+    if (kind == "List" || kind == "ListComp")
+      return set_operators.count(op) != 0;
+    return kind == "Call" && (op == "Add" || set_operators.count(op)) &&
+           node["func"].value("_type", "") == "Name" &&
+           node["func"]["id"] == "range" && names_python_builtin("range");
+  };
+  return lacks(left) || lacks(right);
+}
+
+/// Whether a numeric expression is a float whatever its names hold. A name
+/// alone never is: one that ESBMC types as float may hold an int.
+static bool is_always_float(const nlohmann::json &node)
+{
+  const std::string kind = node.value("_type", "");
+  if (kind == "Constant")
+    return node["value"].is_number_float();
+  if (kind == "UnaryOp")
+    return node["op"].value("_type", "") != "Not" &&
+           is_always_float(node["operand"]);
+  return kind == "BinOp" &&
+         (node["op"].value("_type", "") == "Div" ||
+          is_always_float(node["left"]) || is_always_float(node["right"]));
+}
+
+/// The TypeError CPython raises for an operator the operands do not have, or
+/// nil.
+exprt python_converter::operator_type_error(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &left,
+  const nlohmann::json &right)
+{
+  static const std::set<std::string> bitwise = {
+    "BitAnd", "BitOr", "BitXor", "LShift", "RShift"};
+  static const std::set<std::string> ordering = {"Lt", "LtE", "Gt", "GtE"};
+  const std::string kind = get_python_type_category(lhs.type());
+  const std::string other = get_python_type_category(rhs.type());
+
+  std::string message;
+  if ((op == "In" || op == "NotIn") && kind == "numeric" && other == "string")
+    message = "'in <string>' requires string as left operand, not " +
+              type_handler_.get_python_type_name(lhs.type());
+  else if (kind != other)
+    return nil_exprt();
+  else if (kind == "dict" && ordering.count(op))
+    message = "'" + python_operator_symbol(op) +
+              "' not supported between instances of 'dict' and 'dict'";
+  else if (
+    (kind == "numeric" && bitwise.count(op) &&
+     (is_always_float(left) || is_always_float(right))) ||
+    (kind == "list" && lacks_list_operator(op, left, right)))
+    message = "unsupported operand type(s) for " + python_operator_symbol(op);
+  else
+    return nil_exprt();
+  return get_exception_handler().gen_exception_raise("TypeError", message);
+}
+
 /// Entry point for a binary operation with a None operand. Rejects the
 /// operators CPython rejects, and otherwise defers to the identity/equality
 /// handling. Kept separate from both callers so neither grows a decision
@@ -742,14 +838,28 @@ void python_converter::raise_on_optional_none(
   raise(rhs_none, type_handler_.get_python_type_name(lhs.type()), "NoneType");
 }
 
+/// Whether \p value is None, for a type that stores the answer: an Optional
+/// struct in its is_none field, and a dict parameter by having no lists
+/// (dict_argument). Nil for any other type.
+exprt python_converter::stored_none_flag(const exprt &value) const
+{
+  if (type_utils::is_optional_struct(value.type()))
+    return member_exprt(value, "is_none", bool_type());
+  if (!dict_handler_->is_dict_type(ns.follow(value.type())))
+    return nil_exprt();
+  const exprt keys =
+    python_expr::build_member(value, "keys", type_handler_.get_list_type());
+  return equality_exprt(keys, gen_zero(keys.type()));
+}
+
 exprt python_converter::handle_none_comparison(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs)
 {
   const bool is_eq = (op == "Eq" || op == "Is");
-  const bool lhs_is_none = (lhs.type() == none_type());
-  const bool rhs_is_none = (rhs.type() == none_type());
+  const bool lhs_is_none = type_utils::is_none_type(lhs.type());
+  const bool rhs_is_none = type_utils::is_none_type(rhs.type());
 
   // Only handle actual None comparisons
   if (!lhs_is_none && !rhs_is_none)
@@ -773,13 +883,9 @@ exprt python_converter::handle_none_comparison(
     // Check if the non-None side is a different type
     const exprt &non_none = lhs_is_none ? rhs : lhs;
 
-    // If the non-none side is an Optional struct, check its is_none field
-    // directly
-    if (type_utils::is_optional_struct(non_none.type()))
-    {
-      exprt flag = member_exprt(non_none, "is_none", bool_type());
+    const exprt flag = stored_none_flag(non_none);
+    if (flag.is_not_nil())
       return is_eq ? flag : not_exprt(flag);
-    }
 
     // If comparing with a constant integer, string, or other non-None constant
     // exclude pointer to array (strings), as they could be Optional[str]
@@ -787,7 +893,7 @@ exprt python_converter::handle_none_comparison(
     if (
       non_none.is_constant() && (!non_none.type().is_pointer() ||
                                  (non_none.type().is_pointer() &&
-                                  non_none.type().subtype() != bool_type() &&
+                                  !type_utils::is_none_type(non_none.type()) &&
                                   non_none.type().subtype() != empty_typet() &&
                                   !non_none.type().subtype().is_array())))
     {
@@ -889,33 +995,79 @@ static bool has_starred(const nlohmann::json &elts)
   });
 }
 
-/// The list and element index that a top-level `x, y = list` binds to
-/// @p name when no other statement binds it, or {"", -1}.
+/// The index of @p name among @p elts when it is there once, before any
+/// starred element. -1 otherwise.
+static long long
+index_before_star(const nlohmann::json &elts, const std::string &name)
+{
+  long long index = -1;
+  bool starred = false;
+  for (std::size_t i = 0; i < elts.size(); ++i)
+  {
+    starred |= elts[i].value("_type", "") == "Starred";
+    if (json_utils::count_name_bindings(elts[i], name) == 0)
+      continue;
+    if (starred || index >= 0)
+      return -1;
+    index = static_cast<long long>(i);
+  }
+  return index;
+}
+
+/// The list and element index of each `x, y = list` under @p node that binds
+/// @p name, adding to @p bindings how many times it does. The index is -1 when
+/// @p name is not one plain target before any starred one. Function and
+/// class definitions (kinds ending in "Def") are skipped: their names are
+/// scoped separately.
+static void unpackings_of(
+  const nlohmann::json &node,
+  const std::string &name,
+  std::vector<std::pair<std::string, long long>> &sites,
+  std::size_t &bindings)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind.ends_with("Def"))
+    return;
+  if (kind == "Assign" && node["value"].value("_type", "") == "Name")
+  {
+    const std::string list = node["value"]["id"].get<std::string>();
+    const std::size_t here = json_utils::count_name_bindings(node, name);
+    if (unpacks_name(node, list) && here > 0)
+    {
+      sites.emplace_back(
+        list, index_before_star(node["targets"][0]["elts"], name));
+      bindings += here;
+      return;
+    }
+  }
+  for (const auto &child : node)
+    if (child.is_structured())
+      unpackings_of(child, name, sites, bindings);
+}
+
+/// The list and element index that @p name holds when every binding of it is
+/// an `x, y = list`, or `x, *rest = list` with @p name before the star, and
+/// all of them unpack the same list at the same index, or {"", -1}. The
+/// index is -1 when @p name is not one plain target before any star.
 static std::pair<std::string, long long>
 unpacked_element(const nlohmann::json &module, const std::string &name)
 {
-  for (const auto &stmt : module["body"])
-  {
-    if (
-      stmt.value("_type", "") != "Assign" ||
-      stmt["value"].value("_type", "") != "Name")
-      continue;
-    const std::string list = stmt["value"]["id"].get<std::string>();
-    if (!unpacks_name(stmt, list) || has_starred(stmt["targets"][0]["elts"]))
-      continue;
-    const nlohmann::json &elts = stmt["targets"][0]["elts"];
-    const bool bound_here_only = json_utils::count_name_bindings(stmt, name) ==
-                                 json_utils::count_name_bindings(module, name);
-    for (std::size_t i = 0; bound_here_only && i < elts.size(); ++i)
-      if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
-        return {list, static_cast<long long>(i)};
-  }
-  return {"", -1};
+  std::vector<std::pair<std::string, long long>> sites;
+  std::size_t bindings = 0;
+  unpackings_of(module["body"], name, sites, bindings);
+  if (
+    sites.empty() ||
+    bindings != json_utils::count_name_bindings(module, name) ||
+    std::any_of(sites.begin(), sites.end(), [&](const auto &site) {
+      return site != sites.front();
+    }))
+    return {"", -1};
+  return sites.front();
 }
 
 /// "list[i]" when @p node reads element i of a module-level list literal whose
-/// elements are never replaced: `list[i]` with a constant i, or a name bound
-/// only by a top-level `x, y = list`. "" otherwise.
+/// elements are never replaced: `list[i]` with a constant i, or a name every
+/// binding of which unpacks the list at that index. "" otherwise.
 static std::string
 list_element_read(const nlohmann::json &module, const nlohmann::json &node)
 {
@@ -1091,9 +1243,8 @@ void python_converter::refuse_uncached_int_identity(
   const nlohmann::json &left,
   const nlohmann::json &right)
 {
-  const bool python_int =
-    lhs->type == migrate_type(long_long_int_type()) ||
-    lhs->type == migrate_type(type_handler::python_int_typet());
+  const bool python_int = lhs->type == long_long_int_type2() ||
+                          lhs->type == type_handler::python_int_type2();
   const bool same_name = left.value("_type", "") == "Name" &&
                          right.value("_type", "") == "Name" &&
                          left["id"] == right["id"];
@@ -1135,8 +1286,7 @@ python_converter::bound_method_operand(const nlohmann::json &operand)
   if (!pointed.is_struct())
     return std::nullopt;
   const struct_typet &instance = to_struct_type(pointed);
-  const std::string class_name =
-    extract_class_name_from_tag(instance.tag().as_string());
+  const std::string class_name = class_name_of(pointed);
   const auto mro = class_mro(class_name);
   if (
     !mro || instance.has_component(attr) || overridden_below(class_name, attr))
@@ -1221,10 +1371,9 @@ exprt python_converter::handle_string_type_mismatch(
   // Bail out on void* vs string;
   // the caller's strcmp path handles it instead of folding to a static False
   // (the void* may hold a string).
-  auto is_void_ptr = [](const typet &t) {
-    return t.is_pointer() && t.subtype().id() == "empty";
-  };
-  if (is_void_ptr(lhs.type()) || is_void_ptr(rhs.type()))
+  if (
+    python_expr::is_void_pointer(lhs.type()) ||
+    python_expr::is_void_pointer(rhs.type()))
     return nil_exprt();
 
   exprt lhs_char_value = python_char_utils::get_char_value_as_int(lhs, false);
@@ -1260,8 +1409,7 @@ exprt python_converter::erased_type_argument(const nlohmann::json &node)
     return nil_exprt();
 
   exprt value = get_expr(node["args"][0]);
-  const bool erased =
-    value.type().is_pointer() && value.type().subtype().id() == "empty";
+  const bool erased = python_expr::is_void_pointer(value.type());
   if (!erased && !type_handler_.is_tagged_scalar_type(value.type()))
     return nil_exprt();
   return value;
@@ -1296,9 +1444,10 @@ exprt python_converter::handle_erased_type_comparison(
     if (type_handler_.is_tagged_scalar_type(value.type()))
       return dynamic_type_handler_.build_isinstance_check(
         value, type_name, false);
-    expr2tc value2, type2;
+    expr2tc value2;
     migrate_expr(value, value2);
-    migrate_expr(gen_zero(type_handler_.get_typet(type_name, 0)), type2);
+    const expr2tc type2 =
+      gen_zero(migrate_type(type_handler_.get_typet(type_name, 0)));
     return migrate_expr_back(isinstance2tc(value2, type2));
   };
   exprt result = isinstance_of(name);
@@ -1343,7 +1492,8 @@ exprt python_converter::listed_class_value(const nlohmann::json &node)
   if (classes.empty())
     return nil_exprt();
   const exprt index = get_expr(slice);
-  if (!type_utils::is_integer_type(index.type()))
+  const type2tc probe = python_expr::scalar_probe_type(index.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
     return nil_exprt();
 
   // An index out of range already raised IndexError where the subscript

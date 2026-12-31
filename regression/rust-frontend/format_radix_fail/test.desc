@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("\{n:#04x\}"\)\.as_str\(\) == "0x000a"
+^VERIFICATION FAILED$

@@ -126,6 +126,10 @@ protected:
   int doit_k_induction_parallel();
   int build_k_induction_child_program(optionst &options);
 
+  void drop_unproved_interval_bounds(
+    const optionst &options,
+    goto_functionst &goto_functions);
+
   tvt is_base_case_violated(
     optionst &options,
     goto_functionst &goto_functions,
@@ -160,6 +164,7 @@ protected:
   bool has_cbmc_binary_input();
   bool has_kani_binary_input();
   bool has_loop_invariant_binary_input();
+  void imply_should_panic_report();
   void default_kani_strategy();
 
   /// Synthesises ESBMC's "additions" (the __ESBMC_main entry wrapper and the
@@ -176,7 +181,7 @@ protected:
   uint64_t read_time_spec(std::string_view str);
   uint64_t read_mem_spec(std::string_view str);
 
-  void preprocessing();
+  bool preprocessing();
 
   void add_property_monitors(goto_functionst &goto_functions, namespacet &ns);
   expr2tc calculate_a_property_monitor(
@@ -226,6 +231,10 @@ protected:
 
   // coverage mode
   bool is_coverage;
+
+  /// Exit status when get_goto_program stops early: 6 after an error, 0 once
+  /// an output-only option such as --goto2c or --output-goto did its job.
+  int get_goto_program_status = 6;
 
 private:
   bool resolve_color_option() const;

@@ -1,4 +1,6 @@
-KNOWNBUG
+CORE
 main.c
 --loop-invariant-check --multi-property
-^VERIFICATION FAILED$
+^Processing 1 loop invariant$
+^\s+PASSED\s+\[main\.assertion\.2\]\s+line\s+11\s+loop invariant inductive step$
+^VERIFICATION SUCCESSFUL$

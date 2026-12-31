@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 8 function .*
+  assertion failed: dst\[0\] == 0
+^VERIFICATION FAILED$

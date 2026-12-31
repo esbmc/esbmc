@@ -20,14 +20,23 @@ namespace json_utils
 inline bool
 ast_equal_ignoring_location(const nlohmann::json &a, const nlohmann::json &b);
 
+inline constexpr const char *ast_location_keys[] =
+  {"lineno", "col_offset", "end_lineno", "end_col_offset"};
+
 inline bool ast_location_key(const std::string &k)
 {
-  static constexpr const char *loc_keys[] = {
-    "lineno", "col_offset", "end_lineno", "end_col_offset"};
-  for (const char *lk : loc_keys)
+  for (const char *lk : ast_location_keys)
     if (k == lk)
       return true;
   return false;
+}
+
+/// Copies the source-location fields @p from has to @p to.
+inline void copy_location(const nlohmann::json &from, nlohmann::json &to)
+{
+  for (const char *k : ast_location_keys)
+    if (from.contains(k))
+      to[k] = from[k];
 }
 
 // Object case of ast_equal_ignoring_location. Split out to keep that
@@ -84,6 +93,58 @@ ast_equal_ignoring_location(const nlohmann::json &a, const nlohmann::json &b)
 }
 
 /// True for `X = Y` between two bare names, such as `_Elem = int`.
+/// Visits each statement of @p body and of the blocks nested in it, such as an
+/// if, try, with or loop body, in source order. With @p into_defs false a
+/// function or class body is not entered.
+inline void for_each_statement(
+  const nlohmann::json &body,
+  bool into_defs,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  if (!body.is_array())
+    return;
+  for (const auto &stmt : body)
+  {
+    visit(stmt);
+    const std::string type = stmt.value("_type", "");
+    if (
+      !into_defs && (type == "FunctionDef" || type == "AsyncFunctionDef" ||
+                     type == "ClassDef"))
+      continue;
+    for (const char *block : {"body", "orelse", "finalbody"})
+      if (stmt.contains(block))
+        for_each_statement(stmt[block], into_defs, visit);
+    for (const char *clauses : {"handlers", "cases"})
+      if (stmt.contains(clauses) && stmt[clauses].is_array())
+        for (const auto &clause : stmt[clauses])
+          if (clause.contains("body"))
+            for_each_statement(clause["body"], into_defs, visit);
+  }
+}
+
+/// Visits each import statement of the module whose statements are @p body:
+/// its own, also in a try, an if or another block (#12899), and then those in
+/// its functions and methods (#13059).
+inline void for_each_import(
+  const nlohmann::json &body,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  const auto import = [&visit](const nlohmann::json &stmt) {
+    const std::string type = stmt.value("_type", "");
+    if (type == "Import" || type == "ImportFrom")
+      visit(stmt);
+  };
+  for_each_statement(body, false, import);
+  for_each_statement(body, false, [&import](const nlohmann::json &stmt) {
+    const std::string type = stmt.value("_type", "");
+    if (
+      (type == "FunctionDef" || type == "AsyncFunctionDef" ||
+       type == "ClassDef") &&
+      stmt.contains("body"))
+      for_each_statement(stmt["body"], true, import);
+  });
+}
+
 // True if the AST subtree contains a function-call node. Used to gate
 // constant-folding of assertion tests to expressions that actually invoke a
 // (potentially pure) function — plain symbolic asserts stay on the solver path.
@@ -116,6 +177,19 @@ inline bool is_name(const nlohmann::json &node, const std::string &name)
 {
   return node.is_object() && node.value("_type", "") == "Name" &&
          node.value("id", "") == name;
+}
+
+/// Whether any Name node lies under `node`.
+inline bool contains_name(const nlohmann::json &node)
+{
+  if (is_name(node))
+    return true;
+  if (!node.is_structured())
+    return false;
+  for (const auto &child : node)
+    if (contains_name(child))
+      return true;
+  return false;
 }
 
 inline bool
@@ -456,6 +530,38 @@ bool class_defines_method(
   return false;
 }
 
+/// A method of @p derived, or of a class between it and @p base, that @p base
+/// also defines, or "". `__init__` is left out: a constructor call runs its own
+/// class's.
+template <typename JsonType>
+std::string overridden_method(
+  const JsonType &body,
+  const std::string &derived,
+  const std::string &base)
+{
+  if (derived == base)
+    return "";
+  const JsonType cls = find_class(body, derived);
+  if (cls.empty())
+    return "";
+  for (const auto &stmt : cls["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (
+      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
+      class_defines_method(body, base, name))
+      return name;
+  }
+  for (const auto &parent : cls["bases"])
+  {
+    const std::string found =
+      overridden_method(body, parent.value("id", ""), base);
+    if (!found.empty())
+      return found;
+  }
+  return "";
+}
+
 /// Counts every ClassDef under @p node, at any depth.
 template <typename JsonType>
 std::size_t count_class_defs(const JsonType &node)
@@ -710,8 +816,13 @@ find_imported_function(const JsonType &ast, const std::string &func_name)
     if (node["_type"] == "ImportFrom" || node["_type"] == "Import")
     {
       for (const auto &name : node["names"])
-        if (name["name"] == func_name)
+      {
+        // `from m import f as h` binds h, not f (#13183).
+        const bool aliased =
+          name.contains("asname") && !name["asname"].is_null();
+        if ((aliased ? name["asname"] : name["name"]) == func_name)
           return node;
+      }
     }
   }
   throw std::runtime_error("Function " + func_name + " not found\n");
@@ -1195,6 +1306,62 @@ inline std::size_t binds_by_field(
                           : field == name;
 }
 
+// Append every value of a dict literal, or `value` itself when it is not one.
+inline void
+push_dict_values(const nlohmann::json &value, std::vector<nlohmann::json> &out)
+{
+  if (value.is_object() && value.value("_type", "") == "Dict")
+    for (const auto &v : value["values"])
+      out.push_back(v);
+  else
+    out.push_back(value);
+}
+
+// The values a store statement puts into the dict `name`: `name = {...}`,
+// `name[k] = v`, `name.update({...})` and `name.setdefault(k, v)`.
+inline void collect_dict_stores(
+  const nlohmann::json &node,
+  const std::string &name,
+  std::vector<nlohmann::json> &out)
+{
+  const std::string type = node.value("_type", "");
+  if (type == "Assign" || type == "AnnAssign")
+  {
+    const nlohmann::json targets = type == "Assign"
+                                     ? node["targets"]
+                                     : nlohmann::json::array({node["target"]});
+    for (const auto &t : targets)
+      if (is_name(t, name))
+        push_dict_values(node["value"], out);
+      else if (t.value("_type", "") == "Subscript" && is_name(t["value"], name))
+        out.push_back(node["value"]);
+    return;
+  }
+  if (
+    type != "Call" || node["func"].value("_type", "") != "Attribute" ||
+    !is_name(node["func"]["value"], name) || node["args"].empty())
+    return;
+  const std::string attr = node["func"].value("attr", "");
+  if (attr == "update")
+    push_dict_values(node["args"][0], out);
+  else if (attr == "setdefault" && node["args"].size() > 1)
+    out.push_back(node["args"][1]);
+}
+
+// Every value the program may store into the dict named `name`. Scoping is
+// ignored, so a same-named dict elsewhere only adds candidates.
+inline void collect_dict_values(
+  const nlohmann::json &node,
+  const std::string &name,
+  std::vector<nlohmann::json> &out)
+{
+  if (node.is_object())
+    collect_dict_stores(node, name, out);
+  if (node.is_object() || node.is_array())
+    for (const auto &child : node)
+      collect_dict_values(child, name, out);
+}
+
 // Counts every construct under `node` that binds `name`, in any scope: a
 // Store/Del Name (assignment, walrus, loop and with targets), a
 // global/nonlocal declaration, a parameter, a def/class, an import alias.
@@ -1206,8 +1373,8 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
   {
     const std::string kind = node.value("_type", "");
     if (kind == "Name")
-      n += node.value("id", "") == name &&
-           node["ctx"].value("_type", "") != "Load";
+      n += node.value("id", "") == name && node.contains("ctx") &&
+           node["ctx"].is_object() && node["ctx"].value("_type", "") != "Load";
     else if (kind == "alias")
       n += (node["asname"].is_null() ? node["name"] : node["asname"]) == name;
     else
@@ -1217,6 +1384,35 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
     if (child.is_structured())
       n += count_name_bindings(child, name);
   return n;
+}
+
+// Counts the global and nonlocal declarations of `name` under `node`.
+inline std::size_t
+count_outer_declarations(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "Global" || kind == "Nonlocal")
+    return binds_by_field(node, kind, name);
+  std::size_t n = 0;
+  for (const auto &child : node)
+    if (child.is_structured())
+      n += count_outer_declarations(child, name);
+  return n;
+}
+
+// Whether a function under `node` binds the `name` of a scope around it.
+inline bool rebinds_outer(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "FunctionDef" || kind == "AsyncFunctionDef")
+  {
+    const std::size_t declared = count_outer_declarations(node, name);
+    return declared != 0 && count_name_bindings(node, name) > declared;
+  }
+  return std::any_of(
+    node.begin(), node.end(), [&](const nlohmann::json &child) {
+      return child.is_structured() && rebinds_outer(child, name);
+    });
 }
 
 // Counts every Name node under `node` that is `name`, read or bound.
@@ -1314,9 +1510,13 @@ bool has_multiple_assignments_in_block(
       if ((is_ann || is_assign || is_aug) && ++count > 1)
         return true;
 
-      // Avoid descending into new scopes
+      // A new scope binds the name only through global or nonlocal, whenever
+      // it runs
       if (t == "FunctionDef" || t == "ClassDef" || t == "Lambda")
+      {
+        count += 2 * rebinds_outer(element, var_name);
         continue;
+      }
 
       // Recurse into nested blocks
       for (const auto &key : {"body", "orelse", "finalbody"})
@@ -1339,7 +1539,7 @@ bool has_multiple_assignments_in_block(
             c.contains("body") && c["body"].is_array() && self(c["body"], self))
             return true;
     }
-    return false;
+    return count > 1;
   };
   return block.contains("body") && block["body"].is_array() &&
          visit(block["body"], visit);
@@ -1486,35 +1686,32 @@ inline std::string extract_var_name_from_symbol_id(const std::string &symbol_id)
                                         : symbol_id;
 }
 
-// Build a List/Tuple AST node whose elements are the single-character strings
-// of @p chars. Used to lower list("abc") / tuple("abc") to the proven
-// list/tuple-literal path. Location fields are copied from @p loc_src.
+// Build a List/Tuple/Set AST node whose elements are the single-character
+// strings of @p chars, in UTF-8. Used to lower list("abc") / tuple("abc") /
+// set("abc") to the proven literal path. Location fields are copied from
+// @p loc_src.
 template <typename JsonType>
 JsonType build_char_sequence_node(
   const char *kind,
   const std::string &chars,
   const JsonType &loc_src)
 {
-  static constexpr const char *loc_keys[] = {
-    "lineno", "col_offset", "end_lineno", "end_col_offset"};
-  auto copy_loc = [&](JsonType &node) {
-    for (const char *k : loc_keys)
-      if (loc_src.contains(k))
-        node[k] = loc_src[k];
-  };
-
   JsonType node;
   node["_type"] = kind;
   node["elts"] = JsonType::array();
-  for (const char ch : chars)
+  for (size_t start = 0, end; start < chars.size(); start = end)
   {
+    // The bytes after the first one of a character are 0b10xxxxxx.
+    end = start + 1;
+    while (end < chars.size() && (chars[end] & 0xC0) == 0x80)
+      ++end;
     JsonType elt;
     elt["_type"] = "Constant";
-    elt["value"] = std::string(1, ch);
-    copy_loc(elt);
+    elt["value"] = chars.substr(start, end - start);
+    copy_location(loc_src, elt);
     node["elts"].push_back(elt);
   }
-  copy_loc(node);
+  copy_location(loc_src, node);
   return node;
 }
 

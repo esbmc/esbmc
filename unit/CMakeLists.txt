@@ -16,6 +16,10 @@ if(ENABLE_PYTHON_FRONTEND)
   add_subdirectory(python-frontend)
 endif()
 
+if(ENABLE_RUST_FRONTEND)
+  add_subdirectory(rust-frontend)
+endif()
+
 if(ENABLE_LD_FRONTEND)
   add_subdirectory(ld-frontend)
 endif()
@@ -47,4 +51,7 @@ if(_irep2_python)
   add_test(
     NAME irep2-bars-script
     COMMAND ${_irep2_python} ${CMAKE_SOURCE_DIR}/scripts/irep2/test_bars.py)
+  add_test(
+    NAME metamorphic-script
+    COMMAND ${_irep2_python} ${CMAKE_SOURCE_DIR}/scripts/dev/test_metamorphic.py)
 endif()

@@ -111,6 +111,10 @@ public:
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
+  exprt untyped_to_string(
+    const exprt &value,
+    const locationt &location,
+    bool repr = false);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);
@@ -133,6 +137,11 @@ public:
     int buffer_size,
     const locationt &location);
   void assume_no_nul_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_printable_before(
     const exprt &array,
     const exprt &length,
     int buffer_size,
@@ -179,6 +188,17 @@ public:
   /// A spec on a value not folded at conversion time: a fixed-point float
   /// through its model, anything else as a nondet string.
   exprt format_runtime_value(const exprt &expr, const std::string &format);
+
+  /// The text of an int in base 10, or 2^shift when shift is not 0, through
+  /// __python_wide_int_to_base when --ir types it wider than 64 bits; nil for
+  /// any other operand.
+  exprt wide_int_to_text(
+    const exprt &expr,
+    int shift,
+    char prefix = 0,
+    bool upper = false,
+    int width = 0,
+    char fill = ' ');
 
   /**
    * @brief Convert f-string JSON to expression
@@ -302,6 +322,9 @@ public:
     const exprt &separator,
     const nlohmann::json &call_json);
 
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
+
   /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
   /// raise for an element that is known not to be a str, nil otherwise.
   exprt convert_join_items(
@@ -365,6 +388,8 @@ public:
     const nlohmann::json &call_json,
     const exprt &arg_expr);
   exprt char_array_type_length(const exprt &arg_expr) const;
+  /// The code points of the str @p str points to, counted at run time.
+  exprt codepoint_length(const exprt &str);
 
   // String method operations
 
@@ -724,6 +749,12 @@ public:
     const locationt &location,
     bool keepends = false);
 
+  exprt unfolded_format_field(
+    const nlohmann::json &value,
+    const std::string &spec,
+    const std::string &reason,
+    const locationt &location);
+
   /**
    * @brief Handle str.format() method (minimal support, constant-only)
    */
@@ -731,6 +762,11 @@ public:
     const nlohmann::json &call,
     const exprt &string_obj,
     const locationt &location);
+
+  /// Runs the arguments of str.format() for their effects: the text of the
+  /// result is folded or arbitrary, which drops an exception they raise
+  /// (#13732).
+  void evaluate_format_arguments(const nlohmann::json &call);
 
   /**
    * @brief Handle str.partition() method (constant-only support)
@@ -974,6 +1010,12 @@ public:
   handle_ord_conversion(const exprt &string_obj, const locationt &location);
 
 private:
+  exprt compare_str_or_none(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
+
   python_converter &converter_;
   contextt &symbol_table_;
   type_handler &type_handler_;
@@ -992,7 +1034,7 @@ private:
     const std::string &presentation,
     int width,
     char align,
-    bool zero_pad);
+    char fill);
 
   /**
    * @brief Create a character array expression
@@ -1004,11 +1046,9 @@ private:
     const std::vector<unsigned char> &chars,
     const typet &type);
 
-  /// A one-character str holding the char `expr`.
-  exprt char_to_string(const exprt &expr);
-
   exprt constant_to_string(const exprt &expr);
 
+  exprt list_to_string(const exprt &expr);
   exprt pointer_to_string(const exprt &expr);
 
   exprt build_string_index_result(
@@ -1034,6 +1074,7 @@ private:
   const symbolt *find_foldable_symbol(const std::string &symbol_id);
   exprt symbol_to_string(const exprt &expr);
   symbolt *find_cached_c_function_symbol(const std::string &symbol_id);
+  symbolt *find_search_model(const std::string &name);
   exprt try_len_fast_path_from_constant_arg(
     const nlohmann::json &arg_json,
     const exprt &arg_expr);
@@ -1057,6 +1098,9 @@ private:
     int precision);
 
 public:
+  /// A one-character str holding the char `expr`.
+  exprt char_to_string(const exprt &expr);
+
   /**
    * @brief Render a constant double as CPython's str()/repr() would: the
    *        shortest decimal string that reads back as the same double.

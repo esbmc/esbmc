@@ -36,7 +36,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
 
-    if (call.type() == list_type)
+    if (type_handler::is_list_type(call.type()))
     {
       // Create temporary variable for the list
       symbolt &tmp_var_symbol = converter_.create_tmp_symbol(
@@ -61,7 +61,9 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     }
   }
   // Check for empty list early
-  else if (iterable_expr.type() == list_type && iterable_expr.is_symbol())
+  else if (
+    type_handler::is_list_type(iterable_expr.type()) &&
+    iterable_expr.is_symbol())
   {
     const std::string &list_id = iterable_expr.identifier().as_string();
     if (elem_types().size(list_id) == 0)
@@ -75,7 +77,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Infer loop variable type from iterable
   typet loop_var_type;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For list iteration, we need to determine the element type from type_map
     loop_var_type = iterable_expr.type(); // default
@@ -122,7 +124,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // 5. Get length of iterable
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -193,7 +195,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Get current element: loop_var = iterable[i]
   exprt current_element;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For lists, determine the actual element type from type map
     typet actual_elem_type = loop_var_type;
@@ -304,7 +306,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 void python_list::handle_list_var_unpacking(
   const nlohmann::json &ast_node,
   const nlohmann::json &target,
-  const exprt &list_expr,
+  const exprt &source,
   codet &target_block)
 {
   const auto &targets = target["elts"];
@@ -328,8 +330,8 @@ void python_list::handle_list_var_unpacking(
 
   // Element type from the registry, else from the variable's annotation
   typet elem_type;
-  if (list_expr.is_symbol())
-    elem_type = elem_types().element_type(list_expr.identifier().as_string());
+  if (source.is_symbol())
+    elem_type = elem_types().element_type(source.identifier().as_string());
   if (elem_type == typet() && ast_node["value"].contains("id"))
   {
     const std::string &var_name = ast_node["value"]["id"].get<std::string>();
@@ -354,6 +356,9 @@ void python_list::handle_list_var_unpacking(
   if (elem_type == typet())
     elem_type = infer_elem_type_from_call_return(ast_node["value"], converter_);
 
+  const exprt list_expr = converter_.hold_noted_tuple_member_list(
+    ast_node, target, source, elem_type, target_block);
+
   // Final fallback: treat elements as Any rather than aborting the conversion.
   // Mirrors the subscript-read path which falls back to any_type() when the
   // element type cannot be inferred (see `python_list::get_expr`).
@@ -371,8 +376,9 @@ void python_list::handle_list_var_unpacking(
   {
     exprt idx = from_integer(i, size_type());
     exprt list_at = build_list_at_call(list_expr, idx, list_value_);
-    exprt val =
-      extract_pyobject_value(list_at, unpack_elem_type(list_id, i, elem_type));
+    const typet read_type = unpack_elem_type(list_id, i, elem_type);
+    list_at = checked_element(list_at, list_id, read_type, loc, target_block);
+    exprt val = extract_pyobject_value(list_at, read_type);
     assign_unpack_target(ast_node, targets[i], list_id, i, val, target_block);
   }
 
@@ -484,8 +490,9 @@ void python_list::handle_list_var_unpacking(
         size_var, from_integer(after_star - j, size_type()), size_type());
       const size_t i = recorded_index_from_end(list_id, after_star - j);
       exprt list_at = build_list_at_call(list_expr, after_idx, list_value_);
-      exprt val = extract_pyobject_value(
-        list_at, unpack_elem_type(list_id, i, elem_type));
+      const typet read_type = unpack_elem_type(list_id, i, elem_type);
+      list_at = checked_element(list_at, list_id, read_type, loc, target_block);
+      exprt val = extract_pyobject_value(list_at, read_type);
       assign_unpack_target(
         ast_node, targets[target_idx], list_id, i, val, target_block);
     }
@@ -577,6 +584,57 @@ void python_list::record_starred_elem_types(
   }
   for (size_t k = before_star; k + after_star < recorded->size(); k++)
     elem_types().record(star_id, recorded->at(k).first, recorded->at(k).second);
+}
+
+exprt python_list::checked_element(
+  const exprt &list_at,
+  const std::string &list_id,
+  const typet &elem_type,
+  const locationt &loc,
+  codet &target_block)
+{
+  if (
+    !converter_.checked_lists_.count(list_id) &&
+    !is_mixed_read(list_id, elem_type))
+    return list_at;
+  symbolt &at = converter_.create_tmp_symbol(
+    list_value_, "tmp_unpack_at", list_at.type(), exprt());
+  code_declt decl(build_symbol(at));
+  decl.copy_to_operands(list_at);
+  decl.location() = loc;
+  target_block.copy_to_operands(decl);
+  check_element_type(build_symbol(at), elem_type, loc, target_block);
+  return build_symbol(at);
+}
+
+void python_list::check_element_type(
+  const exprt &item,
+  const typet &elem_type,
+  const locationt &loc,
+  codet &target_block)
+{
+  check_stored_type(
+    build_equal(
+      build_deref_member(item, "type_id", size_type()),
+      converter_.get_type_handler().tagged_scalar_type_id(elem_type)),
+    loc,
+    target_block);
+}
+
+void python_list::check_stored_type(
+  const exprt &holds,
+  const locationt &loc,
+  codet &target_block)
+{
+  code_assertt check(holds);
+  check.location() = loc;
+  check.location().user_provided(true);
+  check.location().comment(
+    "Unsupported: a list element whose type is not the one inferred for it");
+  target_block.copy_to_operands(check);
+  code_assumet assume(holds);
+  assume.location() = loc;
+  target_block.copy_to_operands(assume);
 }
 
 void python_list::assign_unpack_target(

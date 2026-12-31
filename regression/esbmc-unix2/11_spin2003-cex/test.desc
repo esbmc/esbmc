@@ -1,4 +1,6 @@
-KNOWNBUG
+CORE
 spin2003-cex.c
 --unwind 1 --no-unwinding-assertions
 ^VERIFICATION FAILED$
+^  file .*spin2003-cex\.c line 22 column 3 function thr$
+^  assertion x>=1$

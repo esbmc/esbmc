@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: b.len\(\) == 4
+^VERIFICATION FAILED$

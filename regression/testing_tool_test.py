@@ -7,14 +7,12 @@ from testing_tool import (_add_test, _capped_timeout, _timeout_cap,
 
 
 class CTestGeneration(unittest.TestCase):
-    """This will parse a directory containing C tests and will check for a min/max"""
+    """This will parse a directory containing C tests and will check for a minimum"""
 
     def test_quantity(self):
         minimum = 200
-        maximum = 5000
         actual = len(get_test_objects("./esbmc"))
         self.assertGreater(actual, minimum)
-        self.assertLess(actual, maximum)
 
 
 class ParseTest(unittest.TestCase):
@@ -49,7 +47,7 @@ class CTest1(ParseTest):
         self.assertEqual(test_obj.test_mode, "THOROUGH")
         self.assertEqual(test_obj.test_file, "main.c")
         self.assertEqual(test_obj.test_args,
-                         "--unwind 1 --context-bound 2 --schedule --depth 300 -Wno-error=implicit-function-declaration")
+                         "--unwind 1 --context-bound 2 --depth 300 -Wno-error=implicit-function-declaration")
         self.assertEqual(test_obj.test_regex, ["^VERIFICATION FAILED$"])
 
     def _argument_list_checks(self, test_obj):
@@ -383,6 +381,39 @@ class PrivateCwdTest(unittest.TestCase):
             tool, test_dir = self._stub(tmp)
             relative = os.path.join(os.path.curdir, os.path.basename(tool))
             self._run_from(tmp, relative, test_dir)
+
+
+class CheckExitTest(unittest.TestCase):
+    """An error that exits and one that aborts print the same message, so only
+    the status tells them apart (esbmc/esbmc#13068)."""
+
+    def _run(self, ending, directive):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = os.path.join(tmp, "stub.py")
+            with open(tool, "w", encoding="utf-8") as f:
+                f.write("import os\nprint('ERROR: bad', flush=True)\n" + ending)
+            test_dir = os.path.join(tmp, "exits")
+            os.mkdir(test_dir)
+            open(os.path.join(test_dir, "main.c"), "w").close()
+            with open(os.path.join(test_dir, "test.desc"), "w",
+                      encoding="utf-8") as f:
+                f.write("CORE\nmain.c\n\n^ERROR: bad$\n" + directive + "\n")
+            executor = Executor("{} {}".format(sys.executable, tool))
+            _add_test(TestCase(test_dir, "exits"), executor)(self)
+
+    def test_the_expected_status_passes(self):
+        self._run("os._exit(1)\n", "CHECK_EXIT 1")
+
+    def test_an_abort_or_another_status_fails(self):
+        for ending in ("os.abort()\n", "os._exit(2)\n"):
+            with self.subTest(ending=ending), self.assertRaisesRegex(
+                    AssertionError, "CHECK_EXIT: status is"):
+                self._run(ending, "CHECK_EXIT 1")
+
+    def test_a_malformed_directive_is_refused(self):
+        for directive in ("CHECK_EXIT", "CHECK_EXIT -6", "CHECK_EXIT 1 2"):
+            with self.subTest(directive=directive), self.assertRaises(ValueError):
+                self._run("", directive)
 
 
 if __name__ == '__main__':

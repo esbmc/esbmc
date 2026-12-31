@@ -1,5 +1,5 @@
-KNOWNBUG
+CORE
 main.c
 --partial-loops --unwind 1 --32 -Wno-error=implicit-int
 REQUIRES arch32
-^VERIFICATION FAILED$
+^VERIFICATION SUCCESSFUL$

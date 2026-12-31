@@ -1,0 +1,3 @@
+regression/esbmc/github_12429_ts_smt_symex_guard
+regression/esbmc/github_12429_ts_smt_symex_assert
+regression/esbmc/github_12429_ts_smt_symex_assume

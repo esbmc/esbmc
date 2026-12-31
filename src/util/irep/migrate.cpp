@@ -421,7 +421,13 @@ static type2tc migrate_type0(const typet &type)
     irep_idt name = type.get("tag");
     if (name.as_string() == "")
       name = type.get("name"); // CBMC serializes the aggregate tag under "name"
-    return union_type2tc(members, names, pretty_names, name);
+    return union_type2tc(
+      members,
+      names,
+      pretty_names,
+      name,
+      type.get_bool("packed"),
+      explicit_alignment(type));
   }
 
   if (type.id() == typet::t_fixedbv)
@@ -497,7 +503,8 @@ static type2tc migrate_type0(const typet &type)
       exc_types,
       ctor_dtor_marker(ret),
       ret.get_bool("#implicit_union_copy_move_constructor"),
-      exc_decl);
+      exc_decl,
+      type.get_bool("#prototyped"));
   }
 
   if (type.id() == "cpp-name")
@@ -796,13 +803,21 @@ static void decay_array_operand(expr2tc &op)
     elem, index2tc(elem, op, gen_zero(migrate_type(index_type()))));
 }
 
+/// Whether \p id is a binary operator that promotes a real operand to complex.
+/// An index or a comma of complex type does not.
+static bool promotes_to_complex(const irep_idt &id)
+{
+  return id == "+" || id == "-" || id == "*" || id == "/" || id == "ieee_add" ||
+         id == "ieee_sub" || id == "ieee_mul" || id == "ieee_div";
+}
+
 static void
 convert_operand_pair(const exprt &expr, expr2tc &arg1, expr2tc &arg2)
 {
   migrate_expr(expr.op0(), arg1);
   migrate_expr(expr.op1(), arg2);
 
-  if (expr.type().id() == "complex")
+  if (expr.type().id() == "complex" && promotes_to_complex(expr.id()))
   {
     const type2tc t = migrate_type(expr.type());
     promote_complex_operand(t, arg1);
@@ -3590,6 +3605,10 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     thetype.components() = migrate_components_back(
       ref2.members, ref2.member_names, ref2.member_pretty_names, {});
     thetype.set("tag", ref2.name);
+    if (ref2.packed)
+      thetype.set("packed", true);
+    if (ref2.alignment != 0)
+      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
     return thetype;
   }
   case type2t::code_id:
@@ -3608,6 +3627,8 @@ static typet migrate_type_back_uncached(const type2tc &ref)
 
     if (ref2.ellipsis)
       code.make_ellipsis();
+    if (ref2.prototyped)
+      code.set("#prototyped", true);
 
     return code;
   }

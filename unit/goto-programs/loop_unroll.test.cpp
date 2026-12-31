@@ -14,6 +14,7 @@
 #include <catch2/catch.hpp>
 #include "../testing-utils/goto_factory.h"
 #include <goto-programs/loop_unroll.h>
+#include <goto-programs/remove_no_op.h>
 
 // ** Bounded loop unroller
 // Check whether the object converts a loop properly
@@ -116,6 +117,63 @@ SCENARIO("the loop unroller detects bounded loops", "[algorithms]")
     REQUIRE(unwind_loops.get_number_of_functions() > 0);
     REQUIRE(unwind_loops.get_number_of_loops() == 2);
     REQUIRE(unwind_loops.get_number_of_bounded_loops() == 2);
+  }
+  GIVEN(
+    "A loop bounded by a parameter that every call sets to the same constant")
+  {
+    std::istringstream src(
+      "void f(int n) { for (int i = 0; i < n; i++) __ESBMC_assert(1, \"\"); }"
+      "int main() { f(5); f(5); return 0; }");
+    program P = goto_factory::get_goto_functions(src);
+    bounded_loop_unroller unwind_loops;
+    unwind_loops.run(P.functions);
+
+    REQUIRE(unwind_loops.get_number_of_loops() == 1);
+    REQUIRE(unwind_loops.get_number_of_bounded_loops() == 1);
+  }
+  GIVEN("A loop bounded by a parameter with no single known value")
+  {
+    const char *const sources[] = {
+      "int main() { f(5); f(6); return 0; }",
+      "int main() { f(nondet_int()); return 0; }",
+      "int main() { void (*p)(int) = f; f(5); p(6); return 0; }",
+      "int main() { return 0; }"};
+    for (const std::string source : sources)
+    {
+      std::istringstream src(
+        "int nondet_int();"
+        "void f(int n) { for (int i = 0; i < n; i++) __ESBMC_assert(1, \"\"); "
+        "}" +
+        source);
+      program P = goto_factory::get_goto_functions(src);
+      bounded_loop_unroller unwind_loops;
+      unwind_loops.run(P.functions);
+
+      REQUIRE(unwind_loops.get_number_of_loops() == 1);
+      REQUIRE(unwind_loops.get_number_of_bounded_loops() == 0);
+    }
+  }
+  GIVEN("A bounded loop whose continue jumps past the increment")
+  {
+    std::istringstream src(
+      "int main() { "
+      "  int skip = 1; "
+      "  int i = 0; "
+      "  while(i < 3) { "
+      "    if(skip) { skip = 0; continue; } "
+      "    i++; "
+      "  } "
+      "  return 0; "
+      "}");
+    program P = goto_factory::get_goto_functions(src);
+    auto &goto_functions = P.functions;
+    // Without its skips the continue targets the back edge itself.
+    remove_no_op(goto_functions);
+    bounded_loop_unroller unwind_loops;
+    unwind_loops.run(goto_functions);
+
+    REQUIRE(unwind_loops.get_number_of_loops() == 1);
+    REQUIRE(unwind_loops.get_number_of_bounded_loops() == 0);
   }
 }
 

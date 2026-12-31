@@ -18,6 +18,7 @@ class PreprocessorStateMixin:
         self.iterator_classes = set()
         self.iterator_params = set()
         self.helper_functions_added = False
+        self.range_getitem_helper_added = False
         self.functionKwonlyParams = {}
         self.static_methods = set()
         self.is_entry_module = False
@@ -57,7 +58,9 @@ class PreprocessorStateMixin:
         self.listcomp_counter = 0
         self.comprehension_targets = set()
         self.outer_stored_names = set()
+        self.literals_changed_across_scopes = set()
         self.rebindable_names = None
+        self.rebindable_attributes = set()
         self.functools_reduce_names = set()
         self.functools_module_names = set()
         self.minmax_key_counter = 0
@@ -84,6 +87,8 @@ class PreprocessorStateMixin:
         self.generator_next_index = {}
         self.generator_emitted_init = set()
         self._gen_next_blacklist = set()
+        self._gen_dynamic = set()
+        self._gen_param_bindings = {}
         # Sequence-iterator protocol lowering (range_iter): maps a name bound to
         # a statically-sized sequence (range()/list/tuple literal) to that
         # length, an iterator var (from ``seq.__iter__()``) to its captured
@@ -117,10 +122,12 @@ class PreprocessorStateMixin:
         # is never resolved at its calls.
         self.fixed_receivers = {}
         self.once_bound_names = set()
+        self.once_bound_values = {}
         self.module_statements = {}
         self.unbound_checked_globals = set()
         # Name -> values stored by `name[key] = value` anywhere in the module.
         self.subscript_stored_values = {}
+        self.dict_merge_targets = set()
         self.variable_names = set()
         self.scope_binding_counts = {}
         self.in_order_bindings = set()

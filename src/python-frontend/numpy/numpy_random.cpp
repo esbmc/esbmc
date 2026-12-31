@@ -3,7 +3,9 @@
 #include <python-frontend/math/bounded_math.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
@@ -20,6 +22,7 @@
 #include <string>
 #include <vector>
 
+using python_frontend::ieee_op;
 using python_frontend::is_nan;
 using python_frontend::number;
 using python_frontend::sign_bit;
@@ -225,17 +228,6 @@ exprt finite(const exprt &value)
 exprt implies(const exprt &premise, const exprt &conclusion)
 {
   return or_exprt(not_exprt(premise), conclusion);
-}
-
-/// IEEE arithmetic in the program's rounding mode (round to nearest unless
-/// the program changes it), as the rest of the frontend builds it.
-exprt arith(const exprt &lhs, const irep_idt &op, const exprt &rhs)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(lhs, rhs);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 exprt rel(const exprt &lhs, const irep_idt &op, const exprt &rhs)
@@ -641,11 +633,12 @@ exprt numpy_random::materialize_population(const nlohmann::json &elements)
   {
     exprt value = evaluate_once(element, "");
     const typet &type = value.type();
+    const type2tc type2 = python_expr::scalar_probe_type(type);
     if (
-      !type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-      !type.is_bool())
+      !is_signedbv_type(type2) && !is_unsignedbv_type(type2) &&
+      !is_floatbv_type(type2) && !is_bool_type(type2))
       reject_population();
-    real = real || type.is_floatbv();
+    real = real || is_floatbv_type(type2);
     values.push_back(value.is_constant() ? value : fresh(type, value));
   }
   const typet element = real ? double_type() : long_long_int_type();
@@ -837,7 +830,8 @@ exprt numpy_random::evaluate_once(
     return value;
 
   const typet &type = value.type();
-  const bool integral = type.is_signedbv() || type.is_unsignedbv();
+  const type2tc type2 = python_expr::scalar_probe_type(type);
+  const bool integral = is_signedbv_type(type2) || is_unsignedbv_type(type2);
   if (is_integer_param(name_, param))
   {
     if (!integral)
@@ -845,11 +839,11 @@ exprt numpy_random::evaluate_once(
         "TypeError: numpy.random." + function_ + "() argument '" + param +
         "' must be an integer");
   }
-  else if (!integral && !type.is_floatbv() && !type.is_bool())
+  else if (!integral && !is_floatbv_type(type2) && !is_bool_type(type2))
     throw std::runtime_error(
       "TypeError: numpy.random." + function_ + "() argument '" + param +
       "' must be a real number");
-  else if (type != double_type())
+  else if (type2 != double_type2())
     value = typecast_exprt(value, double_type());
 
   if (value.is_constant())
@@ -876,7 +870,7 @@ exprt numpy_random::value(const std::string &param) const
   {
     if (
       is_integer_param(name_, param) &&
-      it->second.type() != long_long_int_type())
+      type_utils::scalar_kind(it->second.type()) != long_long_int_type2())
       return typecast_exprt(it->second, long_long_int_type());
     return it->second;
   }
@@ -950,7 +944,7 @@ void numpy_random::validate()
       outside_unit(">"), "ValueError", "p <= 0, p > 1 or p contains NaNs");
   else if (name_ == "uniform")
     raise_if(
-      not_exprt(finite(arith(value("high"), "ieee_sub", value("low")))),
+      not_exprt(finite(ieee_op("ieee_sub", value("high"), value("low")))),
       "OverflowError",
       "Range exceeds valid bounds");
 }
@@ -1027,7 +1021,7 @@ long long numpy_random::sample_count() const
 void numpy_random::validate_choice()
 {
   const typet &element = population_.type().subtype();
-  if (element.is_array() && element.subtype() != char_type())
+  if (element.is_array() && !type_utils::is_char_integer(element.subtype()))
     return raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
   const long long samples = sample_count();
   if (population_size() == 0 && samples != 0)
@@ -1103,10 +1097,10 @@ exprt numpy_random::sample_real()
       return x;
     // NumPy computes low + (high - low) * u, which may round up to high.
     const exprt low = value("low");
-    return arith(
-      low,
+    return ieee_op(
       "ieee_add",
-      arith(arith(value("high"), "ieee_sub", low), "ieee_mul", x));
+      low,
+      ieee_op("ieee_mul", ieee_op("ieee_sub", value("high"), low), x));
   }
   if (name_ == "beta")
   {
@@ -1118,8 +1112,8 @@ exprt numpy_random::sample_real()
     assume(finite(x));
     if (name_ == "standard_normal")
       return x;
-    return arith(
-      value("loc"), "ieee_add", arith(value("scale"), "ieee_mul", x));
+    return ieee_op(
+      "ieee_add", value("loc"), ieee_op("ieee_mul", value("scale"), x));
   }
   // lognormal is exp() of a normal sample, which may overflow to infinity.
   assume(rel(x, ">=", zero));
@@ -1132,7 +1126,7 @@ exprt numpy_random::sample_real()
     assume(
       implies(equality_exprt(value("shape"), zero), equality_exprt(x, zero)));
   if (name_ == "exponential" || name_ == "gamma")
-    return arith(value("scale"), "ieee_mul", x);
+    return ieee_op("ieee_mul", value("scale"), x);
   return x;
 }
 

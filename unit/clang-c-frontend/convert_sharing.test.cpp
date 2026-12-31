@@ -14,6 +14,8 @@ Module: Unit tests for node sharing in clang_c_convertert
 #include <langapi/language_ui.h>
 #include <util/base/filesystem.h>
 
+#include <exception>
+#include <string>
 #include <vector>
 
 static const char source[] =
@@ -129,4 +131,11 @@ TEST_CASE("equal columns and types share one node after linking", "[core]")
   const typet &gx = calls[0]->op0().type(), &gy = calls[1]->op0().type();
   REQUIRE(gx.is_code());
   REQUIRE(same_node(gx, gy));
+}
+
+TEST_CASE(
+  "Linking the clang frontend keeps std::exception handlers working",
+  "[clang-c-frontend]")
+{
+  REQUIRE_THROWS_AS(std::stoi("x"), std::exception);
 }

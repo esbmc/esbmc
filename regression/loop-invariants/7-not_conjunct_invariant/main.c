@@ -6,8 +6,8 @@ int main()
   int sum = 0;
 
   __ESBMC_loop_invariant(i >= 0 && i <= 5000000 && sum == i * 10);
-  int j =
-    0; //should pass? should fail? Currently it is not supported and would cause continue unwinding
+  // A statement between the invariant and its loop does not detach it.
+  int j = 0;
   while (i < 5000000)
   {
     sum += 10;

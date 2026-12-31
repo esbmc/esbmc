@@ -1,0 +1,4 @@
+CORE
+main.c
+--incremental-bmc --k-step 3 --max-k-step 6
+^VERIFICATION UNKNOWN$

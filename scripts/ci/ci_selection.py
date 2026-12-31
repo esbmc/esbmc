@@ -4,7 +4,9 @@ The PR baseline is `ctest -LE python-intensive`. The producer runs tests
 without the `regression` label. Regression tests are split into fixed Python
 modules and four deterministic native shards. Native shards use an LPT plan
 from measured per-test timings when available, with a unit-weight fallback
-for tests without timing evidence.
+for tests without timing evidence. The `python` scope, for PRs that only change
+Python code, keeps the native tests that have a Python file and a C/C++ sample,
+in one shard.
 """
 
 import hashlib
@@ -62,6 +64,9 @@ MODULES = (
 
 NATIVE_SHARD_COUNT = 4
 NATIVE_PREFIX = "native-"
+# The Python frontend registers files and links model bodies in C/C++ runs too.
+PYTHON_SCOPE_SAMPLE = frozenset({"cbmc/", "cstd/", "esbmc-cpp20/cpp/"})
+SCOPE_SHARDS = {"all": NATIVE_SHARD_COUNT, "python": 1}
 FALLBACK_WEIGHT = 1.0
 DEFAULT_TIMING_PROFILE = os.path.join(os.path.dirname(__file__), "native-timing-profile.json")
 
@@ -85,9 +90,21 @@ def _shard_args():
     return table
 
 
-def shard_executors():
+def shard_executors(scope="all"):
     """The executors shared by the producer matrix and summary gate."""
-    return list(_shard_args()) + native_executors()
+    return list(_shard_args()) + native_executors()[:SCOPE_SHARDS[scope]]
+
+
+def in_python_scope(test):
+    """Whether a native test is sampled or may read Python; unknown commands count."""
+    if PYTHON_SCOPE_SAMPLE.intersection(properties(test).get("LABELS", [])):
+        return True
+    options = dict(arg.split("=", 1) for arg in test.get("command", []) if "=" in arg)
+    if "--regression" not in options or "--file" not in options:
+        return True
+    case = os.path.join(options["--regression"], options["--file"])
+    return not os.path.isdir(case) or any(
+        name.endswith(".py") for _, _, files in os.walk(case) for name in files)
 
 
 def native_executors():
@@ -261,10 +278,9 @@ def cached_regress_timeout(build_dir):
     return None
 
 
-def _native_plan(build_dir, bootstrap):
-    native_names = _unique_names(show_only(build_dir, _module_args(None)), "native")
+def _native_plan(build_dir, native_names, shard_count, bootstrap):
     weights, missing, timing_source = _timing_weights(native_names, bootstrap)
-    native_parts = balance_tests(weights)
+    native_parts = balance_tests(weights, shard_count)
     shard_dir = os.path.join(build_dir, "ci-shards")
     os.makedirs(shard_dir, exist_ok=True)
     shard_files = {}
@@ -289,7 +305,7 @@ def _native_plan(build_dir, bootstrap):
     }
 
 
-def make_plan(build_dir, bootstrap=False):
+def make_plan(build_dir, bootstrap=False, scope="all"):
     """The expected tests of every executor, proven to partition the PR baseline."""
     budget = cached_regress_timeout(build_dir)
     if budget != REGRESS_TIMEOUT:
@@ -299,16 +315,23 @@ def make_plan(build_dir, bootstrap=False):
     check_inventory(inventory)
     records = {test["name"]: test_record(test) for test in inventory}
     baseline = _unique_names(show_only(build_dir, selection_args("baseline-pr")), "the baseline")
-    executors = ["producer"
-                 ] + [name for name in shard_executors() if name not in native_executors()]
+    native = show_only(build_dir, _module_args(None))
+    if scope == "python":
+        dropped = {test["name"] for test in native if not in_python_scope(test)}
+        native = [test for test in native if test["name"] not in dropped]
+        baseline = [name for name in baseline if name not in dropped]
+    executors = ["producer", *_shard_args()]
     parts = {
         name: _unique_names(show_only(build_dir, selection_args(name)), name)
         for name in executors
     }
-    plan = _native_plan(build_dir, bootstrap)
+    plan = _native_plan(build_dir, _unique_names(native, "native"), SCOPE_SHARDS[scope], bootstrap)
     parts.update(plan["executors"])
     check_partition(baseline, list(parts), parts)
-    plan.update(schema_version=2, executors=parts, tests={name: records[name] for name in baseline})
+    plan.update(schema_version=2,
+                scope=scope,
+                executors=parts,
+                tests={name: records[name] for name in baseline})
     plan["digest"] = plan_digest(plan)
     return plan
 

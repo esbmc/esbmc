@@ -13,6 +13,10 @@ type2tc printf_int_type(bool is_signed, const std::string &mod);
 /** True if `e` points to the first character of a string literal. */
 bool is_literal_string_start(const expr2tc &e);
 
+/** The element of its base object, a variable or a string literal, that `ptr`
+ *  points to. Nullopt when that is not a constant. */
+std::optional<uint64_t> constant_string_index(const expr2tc &ptr);
+
 class printf_formattert
 {
 public:

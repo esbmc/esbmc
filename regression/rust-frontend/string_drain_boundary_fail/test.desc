@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: self\.is_char_boundary\(end\)$
+^VERIFICATION FAILED$

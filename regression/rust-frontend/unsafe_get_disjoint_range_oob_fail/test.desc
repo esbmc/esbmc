@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  unsafe precondition\(s\) violated: slice::get_unchecked_mut requires that the range is within the slice
+^VERIFICATION FAILED$

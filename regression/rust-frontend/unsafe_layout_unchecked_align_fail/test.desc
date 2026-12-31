@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function .*from_size_align_unchecked::precondition_check
+  unsafe precondition\(s\) violated: Layout::from_size_align_unchecked requires that align is a power of 2 and the rounded-up allocation size does not exceed isize::MAX
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.capacity\(\) == 16
+^VERIFICATION FAILED$

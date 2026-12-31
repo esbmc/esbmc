@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_string_field
+regression/esbmc-unix/partial_order_string_field_fail
+regression/esbmc-unix/partial_order_string_pointer
+regression/esbmc-unix/partial_order_string_pointer_fail

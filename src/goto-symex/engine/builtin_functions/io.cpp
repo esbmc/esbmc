@@ -15,30 +15,6 @@
 #include <optional>
 #include <algorithm>
 #include <functional>
-#include <util/expr/array2string.h>
-
-static bool takes_va_list(printf_kindt kind)
-{
-  // Exhaustive over printf_kindt (no default) so a future va_list kind must
-  // be classified here rather than silently inheriting the direct-call default.
-  switch (kind)
-  {
-  case printf_kindt::VPRINTF:
-  case printf_kindt::VFPRINTF:
-  case printf_kindt::VSPRINTF:
-  case printf_kindt::VSNPRINTF:
-  case printf_kindt::VASPRINTF:
-    return true;
-  case printf_kindt::PRINTF:
-  case printf_kindt::FPRINTF:
-  case printf_kindt::DPRINTF:
-  case printf_kindt::SPRINTF:
-  case printf_kindt::SNPRINTF:
-  case printf_kindt::ASPRINTF:
-    return false;
-  }
-  return false;
-}
 
 // The variable an access to a va_list goes through: x86_64 passes `ap` as
 // &ap[0] and copies one as *q = *ap or q[0] = ap[0].
@@ -874,10 +850,15 @@ expr2tc goto_symext::printf_return_length(
 
 void goto_symext::assume_printf_length(
   const expr2tc &retval,
-  const expr2tc &len)
+  const expr2tc &len,
+  bool may_fail)
 {
-  if (!is_nil_expr(retval) && !is_nil_expr(len))
-    assume(equality2tc(retval, len));
+  if (is_nil_expr(retval) || is_nil_expr(len))
+    return;
+  expr2tc is_length = equality2tc(retval, len);
+  if (may_fail)
+    is_length = or2tc(is_length, lessthan2tc(retval, gen_zero(retval->type)));
+  assume(is_length);
 }
 
 void goto_symext::assume_printf_range(
@@ -889,7 +870,7 @@ void goto_symext::assume_printf_range(
   expr2tc in_range = and2tc(
     greaterthanequal2tc(retval, constant_int2tc(retval->type, lo)),
     lessthanequal2tc(retval, constant_int2tc(retval->type, hi)));
-  // asprintf still returns -1 when its allocation fails.
+  // A failed call returns -1.
   if (may_fail)
     in_range =
       or2tc(in_range, equality2tc(retval, constant_int2tc(retval->type, -1)));
@@ -950,34 +931,37 @@ static bool printf_needs_formatter(
          (format_is_constant && fmt.as_string().find('n') != std::string::npos);
 }
 
-void goto_symext::fold_printf_char_arrays(std::list<expr2tc> &args)
+expr2tc goto_symext::fold_printf_char_array(const expr2tc &arg)
 {
-  for (auto &arg : args)
+  expr2tc array = get_base_object(arg);
+  const std::optional<uint64_t> start = constant_string_index(arg);
+  if (
+    !start || !is_symbol2t(array) || !is_array_type(array) ||
+    !is_byte_type(to_array_type(array->type).subtype))
+    return arg;
+  const array_type2t &type = to_array_type(array->type);
+  if (is_nil_expr(type.array_size) || !is_constant_int2t(type.array_size))
+    return arg;
+  const BigInt end = std::min(
+    to_constant_int2t(type.array_size).value,
+    BigInt(*start + max_stored_output));
+
+  cur_state->rename(array);
+  std::string text;
+  for (BigInt i = *start; i < end; ++i)
   {
-    const expr2tc &base_expr = get_base_object(arg);
-    if (!is_constant_string2t(base_expr) && is_array_type(base_expr))
-    {
-      if (!is_symbol2t(base_expr))
-      {
-        log_debug(
-          "printf",
-          "symex_printf: array base is not a symbol (id={}), skipping "
-          "array->string conversion",
-          get_expr_id(base_expr));
-        continue;
-      }
-      const symbolt &s = *ns.lookup(to_symbol2t(base_expr).thename);
-      // Only fold to a string constant when the array has compile-time
-      // content. A nondet / runtime-filled array has no static initializer;
-      // leaving it as an array lets the formatter apply a sound object-size
-      // length bound (strlen <= size-1) instead of under-approximating the
-      // %s contribution to "" (length 0).
-      expr2tc dest;
-      if (array2string(s, dest))
-        continue;
-      arg = dest;
-    }
+    expr2tc c = index2tc(type.subtype, array, constant_int2tc(size_type2(), i));
+    do_simplify(c);
+    if (!is_constant_int2t(c))
+      return arg;
+    if (to_constant_int2t(c).value.is_zero())
+      return constant_string2tc(
+        array_type2tc(type.subtype, gen_ulong(text.size() + 1), false),
+        text,
+        constant_string_kindt::DEFAULT);
+    text += static_cast<char>(to_constant_int2t(c).value.to_int64());
   }
+  return arg;
 }
 
 void goto_symext::assign_printf_percent_n(const printf_formattert &formatter)
@@ -1015,41 +999,36 @@ void goto_symext::assign_printf_percent_n(const printf_formattert &formatter)
   }
 }
 
+/// Whether a call of `kind` may return -1: an allocation can fail, and so can
+/// output to a stream or a descriptor (C11 7.21.6.1p14).
+static bool printf_may_fail(printf_kindt kind)
+{
+  switch (kind)
+  {
+  case printf_kindt::ASPRINTF:
+  case printf_kindt::VASPRINTF:
+  case printf_kindt::FPRINTF:
+  case printf_kindt::DPRINTF:
+  case printf_kindt::VFPRINTF:
+    return true;
+  default:
+    return false;
+  }
+}
+
 void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 {
   assert(is_code_printf2t(rhs));
+
+  // A %n that symex cannot resolve writes with no assignment to show for it.
+  unresolved_reads.clear();
 
   expr2tc renamed_rhs = rhs;
   cur_state->rename(renamed_rhs);
 
   code_printf2t &new_rhs = to_code_printf2t(renamed_rhs);
 
-  // Position of the format-string argument in `operands`, indexed by
-  // printf_kindt: printf takes it as arg 0, fprintf/dprintf/sprintf/
-  // vfprintf as arg 1, snprintf as arg 2.  Default-init to silence
-  // GCC's -Wmaybe-uninitialized (it can't see that the switch is total
-  // over the enum class).
-  size_t fmt_idx = 0;
-  switch (new_rhs.kind)
-  {
-  case printf_kindt::PRINTF:
-  case printf_kindt::VPRINTF:
-    fmt_idx = 0;
-    break;
-  case printf_kindt::FPRINTF:
-  case printf_kindt::DPRINTF:
-  case printf_kindt::SPRINTF:
-  case printf_kindt::VFPRINTF:
-  case printf_kindt::VSPRINTF:
-  case printf_kindt::ASPRINTF:
-  case printf_kindt::VASPRINTF:
-    fmt_idx = 1;
-    break;
-  case printf_kindt::SNPRINTF:
-  case printf_kindt::VSNPRINTF:
-    fmt_idx = 2;
-    break;
-  }
+  const size_t fmt_idx = printf_format_index(new_rhs.kind);
   assert(new_rhs.operands.size() > fmt_idx && "Wrong printf-family signature");
 
   irep_idt fmt;
@@ -1096,6 +1075,8 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     if (arg)
       cur_state->rename(arg);
 
+  // The arguments a narrow %s prints, by position.
+  std::vector<bool> prints_string(renamed_args.size(), false);
   if (args_known)
   {
     std::string format_str = fmt.as_string();
@@ -1144,9 +1125,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
         // Skip length modifiers
         while (i < format_str.length() &&
-               (format_str[i] == 'h' || format_str[i] == 'l' ||
-                format_str[i] == 'L' || format_str[i] == 'z' ||
-                format_str[i] == 'j' || format_str[i] == 't'))
+               std::string("hlLzjt").find(format_str[i]) != std::string::npos)
         {
           reads_to_nul = false;
           i++;
@@ -1169,7 +1148,10 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
               "printf has more format specifiers than arguments");
         }
         else if (const expr2tc &arg = call_args[arg_idx])
+        {
           check_printf_pointer_arg(spec, reads_to_nul, arg);
+          prints_string[arg_idx] = spec == 's' && format_str[i - 1] != 'l';
+        }
         arg_idx++;
       }
     }
@@ -1229,22 +1211,30 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   if (is_allocating && !new_rhs.operands.empty())
     strp = new_rhs.operands[0];
 
+  // Read the strings before the call stores anything.
+  const bool needs_formatter =
+    printf_needs_formatter(lhs, format_is_constant, fmt);
+  std::list<expr2tc> args;
+  for (size_t i = 0; i < renamed_args.size(); i++)
+  {
+    expr2tc arg = renamed_args[i];
+    do_simplify(arg);
+    if (needs_formatter && prints_string[i])
+      arg = fold_printf_char_array(arg);
+    args.push_back(arg);
+  }
+
   const expr2tc output_len =
     printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
 
-  std::list<expr2tc> args;
-  for (expr2tc arg : renamed_args)
-  {
-    do_simplify(arg);
-    args.push_back(arg);
-  }
+  const bool may_fail = printf_may_fail(new_rhs.kind);
 
   // The value assigned to the return lvalue, nil when the result is discarded.
   // Needed below to keep the asprintf/vasprintf *strp allocation off the
   // failure path.
   expr2tc retval;
 
-  if (printf_needs_formatter(lhs, format_is_constant, fmt))
+  if (needs_formatter)
   {
     // get the return value from code_printf2tc
     // 1. covert code_printf2tc back to sideeffect2tc
@@ -1260,10 +1250,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
       migrate_expr(printf_code, rhs);
     }
 
-    // 2 printf_formatter does not handle char arrays: fold them to strings.
-    fold_printf_char_arrays(args);
-
-    // 3 get the number of characters output (return value)
+    // 2. get the number of characters output (return value)
     printf_formattert printf_formatter;
     // Behind an unrecovered va_list the operand at a %s position is the
     // va_list itself: deriving an object-size bound from it is unsound.
@@ -1271,7 +1258,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     printf_formatter(fmt.as_string(), args);
     printf_formatter.as_string(); // populate min_outlen / max_outlen
 
-    // 4. do assign. The return value is the number of characters that would be
+    // 3. do assign. The return value is the number of characters that would be
     //    written. We can pin it to an exact constant only when the format
     //    string is a compile-time constant AND every conversion was soundly
     //    bounded; we can bound it to [min,max] when those hold but some
@@ -1293,7 +1280,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     {
       const bool sound_bound = format_is_constant && printf_formatter.bounded;
       if (
-        sound_bound && !is_allocating &&
+        sound_bound && !may_fail &&
         printf_formatter.min_outlen == printf_formatter.max_outlen)
       {
         retval =
@@ -1316,19 +1303,18 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
             nondet,
             printf_formatter.min_outlen,
             printf_formatter.max_outlen,
-            is_allocating);
+            may_fail);
         else if (is_allocating)
           // -1 on allocation failure; cap success side at INT_MAX/2.
           assume_printf_range(nondet, -1, INT_MAX / 2, false);
         else
-          assume(greaterthanequal2tc(
-            nondet, constant_int2tc(int_type2(), BigInt(0))));
+          assume_printf_range(nondet, 0, INT_MAX, may_fail);
         symex_assign(code_assign2tc(lhs, nondet));
       }
     }
   }
 
-  assume_printf_length(retval, output_len);
+  assume_printf_length(retval, output_len, may_fail);
 
   if (is_allocating && !is_nil_expr(strp) && is_pointer_type(strp->type))
     symex_asprintf_buffer(strp, retval);
@@ -1347,6 +1333,10 @@ struct scanf_conversion
   // Bytes stored (C11 7.21.6.2); 0 for %s and %[, which write from the target
   // to the end of its object.
   uint64_t bytes;
+  // The most characters read, 0 for any number.
+  uint64_t field_width = 0;
+  // The conversion stores them in a block it allocates (POSIX %ms, %m[, %mc).
+  bool allocates = false;
 };
 
 static uint64_t scanf_store_bytes(
@@ -1393,8 +1383,9 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
     // conversion takes no argument.
     uint64_t field_width = 0;
     std::string length;
+    bool allocates = false;
     while (i < fmt.length() &&
-           std::string("-+ #0123456789.hlLzjt").find(fmt[i]) !=
+           std::string("-+ #0123456789.hlLzjtm").find(fmt[i]) !=
              std::string::npos)
     {
       if (isdigit(fmt[i]))
@@ -1402,6 +1393,7 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
           std::min<uint64_t>(field_width * 10 + (fmt[i] - '0'), 1 << 20);
       else if (std::string("hlLzjt").find(fmt[i]) != std::string::npos)
         length += fmt[i];
+      allocates |= fmt[i] == 'm';
       ++i;
     }
 
@@ -1412,7 +1404,9 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
       const bool open_ended = fmt[i] == 's' || fmt[i] == '[';
       conversions.push_back(
         {fmt[i] != 'n',
-         open_ended ? 0 : scanf_store_bytes(fmt[i], length, field_width)});
+         open_ended ? 0 : scanf_store_bytes(fmt[i], length, field_width),
+         field_width,
+         allocates});
     }
   }
   return conversions;
@@ -1523,6 +1517,80 @@ void goto_symext::symex_scanf_store(
       stored);
 }
 
+void goto_symext::symex_scanf_allocate(
+  const expr2tc &operand,
+  uint64_t store_bytes,
+  uint64_t field_width,
+  const guard2tc &stored)
+{
+  const type2tc &text_type = to_pointer_type(operand->type).subtype;
+  const type2tc &char_type = to_pointer_type(text_type).subtype;
+  const type2tc len_type = int_type2();
+  const expr2tc one = gen_one(len_type);
+
+  expr2tc size = gen_long(len_type, store_bytes);
+  expr2tc len;
+  if (store_bytes == 0)
+  {
+    const unsigned char_bytes = char_type->get_width() / 8;
+    len = gen_nondet(len_type);
+    replace_nondet(len);
+    assume(and2tc(
+      greaterthanequal2tc(len, one),
+      lessthanequal2tc(
+        len,
+        gen_long(
+          len_type, field_width ? field_width : INT_MAX / 2 / char_bytes))));
+    size = mul2tc(
+      len_type, add2tc(len_type, len, one), gen_long(len_type, char_bytes));
+  }
+
+  // symex_asprintf_buffer takes the size without the NUL.
+  symex_asprintf_buffer(
+    operand,
+    if2tc(
+      len_type,
+      stored.as_expr(),
+      sub2tc(len_type, size, one),
+      gen_long(len_type, -1)));
+  if (store_bytes != 0)
+    return;
+  // The checks on the pointer see the state's guard, not the assignment's.
+  const guard2tc outer = cur_state->guard;
+  cur_state->guard.add(stored.as_expr());
+  symex_assign(
+    code_assign2tc(
+      dereference2tc(
+        char_type, add2tc(text_type, dereference2tc(text_type, operand), len)),
+      gen_zero(char_type)),
+    false,
+    stored);
+  cur_state->guard = outer;
+}
+
+/// When a call that returns `count` stores through a conversion after
+/// `assigned` others: item k only when the k conversions before it matched too,
+/// and a %n target only when every item before it was assigned.
+static guard2tc
+scanf_store_guard(const expr2tc &count, bool assigns, long assigned)
+{
+  guard2tc stored;
+  if (assigns)
+    stored.add(greaterthan2tc(count, gen_long(int_type2(), assigned)));
+  else if (assigned > 0)
+    stored.add(greaterthanequal2tc(count, gen_long(int_type2(), assigned)));
+  return stored;
+}
+
+/// Whether the call allocates the text of `conversion` and stores its address
+/// through `operand`.
+static bool
+scanf_allocates(const scanf_conversion &conversion, const expr2tc &operand)
+{
+  return conversion.allocates && is_pointer_type(operand) &&
+         is_pointer_type(to_pointer_type(operand->type).subtype);
+}
+
 void goto_symext::symex_input(const code_function_call2t &func_call)
 {
   assert(is_symbol2t(func_call.function));
@@ -1584,18 +1652,23 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     guard2tc guard;
   };
   std::vector<scanf_targett> targets;
+  std::vector<std::function<void()>> allocations;
   long assigned = 0;
   for (size_t i = 0; i < conversions.size(); i++)
   {
-    // Item k is stored only when the k conversions before it matched too,
-    // and a %n target only when every item before it was assigned.
-    guard2tc stored;
-    if (conversions[i].assigns)
-      stored.add(greaterthan2tc(count, gen_long(int_type2(), assigned++)));
-    else if (assigned > 0)
-      stored.add(greaterthanequal2tc(count, gen_long(int_type2(), assigned)));
+    const guard2tc stored =
+      scanf_store_guard(count, conversions[i].assigns, assigned);
+    assigned += conversions[i].assigns;
 
     expr2tc operand = func_call.operands[fmt_idx + 1 + i];
+    if (scanf_allocates(conversions[i], operand))
+    {
+      cur_state->rename(operand);
+      allocations.push_back([this, operand, c = conversions[i], stored]() {
+        symex_scanf_allocate(operand, c.bytes, c.field_width, stored);
+      });
+      continue;
+    }
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), operand);
     dereference(deref, dereferencet::INTERNAL);
@@ -1619,6 +1692,8 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     assert(is_symbol2t(target.item.object) && "This only works for variables");
     symex_scanf_store(target.item, target.operand, target.bytes, target.guard);
   }
+  for (const auto &allocate : allocations)
+    allocate();
 
   cur_state->source.pc++;
 }

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\[\\n    \[\\n    true,\\n    \],\\n    \[\\n    false,\\n    \],\\n\]"
+^VERIFICATION FAILED$

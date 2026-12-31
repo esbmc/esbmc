@@ -1,4 +1,3 @@
-
 if(ENABLE_SOLIDITY_FRONTEND)
   # we have set minimium LLVM version to 11
   if(LLVM_VERSION_MAJOR STREQUAL "14" OR LLVM_VERSION_MAJOR STREQUAL "15")
@@ -17,6 +16,10 @@ endif()
 
 if(ENABLE_LD_FRONTEND)
   set(LD_FRONTEND_TARGETS ldfrontend)
+endif()
+
+if(ENABLE_RUST_FRONTEND)
+  set(RUST_FRONTEND_TARGETS rustfrontend)
 endif()
 
 if(ENABLE_GOTO_CONTRACTOR)
@@ -77,11 +80,15 @@ target_include_directories(esbmc-driver
 target_link_libraries(esbmc-driver PUBLIC
                             esbmc_common
                             ${OLD_FRONTEND_TARGETS} ${SOLIDITY_FRONTEND_TARGETS} ${PYTHON_FRONTEND_TARGETS}
-                            ${LD_FRONTEND_TARGETS}
+                            ${LD_FRONTEND_TARGETS} ${RUST_FRONTEND_TARGETS}
                             ${GOTO_CONTRACTOR_TARGETS} ${JIMPLE_FRONTEND_TARGETS}
                             clangcfrontend clangcppfrontend symex langapi transition-system-extraction transition-system-engines
                             solvers clibs gotoalgorithms cache ESBMC::boost goto2c goto2lean ${LLM_TARGETS} ${OS_INCLUDE_LIBS}
                             nlohmann_json::nlohmann_json)
+
+if(ENABLE_RUST_FRONTEND)
+  target_compile_definitions(esbmc-driver PUBLIC ENABLE_RUST_FRONTEND)
+endif()
 
 add_executable(esbmc main.cpp globals.cpp ${CMAKE_CURRENT_BINARY_DIR}/buildidobj.c)
 target_link_libraries(esbmc PRIVATE esbmc-driver)

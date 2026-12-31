@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  `async fn` resumed after completion$
+^VERIFICATION FAILED$

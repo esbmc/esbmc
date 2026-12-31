@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 3 --no-unwinding-assertions
+^  FAILED +\[test\.assertion\.1\] +line +11
+^VERIFICATION FAILED$

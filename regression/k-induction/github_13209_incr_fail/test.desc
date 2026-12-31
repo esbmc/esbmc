@@ -1,0 +1,6 @@
+CORE
+../github_13209_fail/main.c
+--incremental-bmc --multi-property --max-k-step 4
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line 14\s+n is 1$
+^\s+UNKNOWN\s+\[rd\.array-bounds-violated\.2\]\s+line\s+8\s
+^VERIFICATION FAILED$

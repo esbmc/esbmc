@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 7 function .*
+  dereference failure: accessed expired variable pointer `x'
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+^  -- `wp` does not support loops yet\.$
+^  sorry$

@@ -359,7 +359,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (str.empty())
   {
     log_error("Empty memlimit value");
-    abort();
+    exit(1);
   }
   uint64_t mult = 1024ULL * 1024ULL;
   size_t digits = str.size();
@@ -381,7 +381,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
       break;
     default:
       log_error("Unrecognized memlimit suffix");
-      abort();
+      exit(1);
     }
     --digits;
   }
@@ -390,7 +390,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (ec != std::errc() || ptr != str.data() + digits)
   {
     log_error("Invalid memlimit value '{}'", std::string(str));
-    abort();
+    exit(1);
   }
   size *= mult;
   return size;
@@ -465,6 +465,16 @@ set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("base-case", true);
   }
 
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
   if (cmdline.isset("no-vacuity-check"))
     options.set_option("check-vacuity", false);
   else if (
@@ -488,11 +498,11 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
       : std::list<std::string>();
   for (const std::string &cls : cmdline.get_values("report-property-class"))
   {
-    if (cls != "reachability_check" && cls != "cover")
+    if (cls != "reachability_check" && cls != "cover" && cls != "panic")
     {
       log_error(
-        "--report-property-class takes reachability_check or cover, not "
-        "'{}'",
+        "--report-property-class takes reachability_check, cover or panic, "
+        "not '{}'",
         cls);
       exit(1);
     }
@@ -520,16 +530,39 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
     "branch-function-coverage-claims",
     "k-path-coverage",
     "k-path-coverage-claims",
-    "dead-code-check"};
+    "dead-code-check",
+    // A reported check would be called reachable on a havoc's say alone.
+    "loop-invariant-check",
+    "synthesise-loop-invariants",
+    "llm-invariants"};
+  const char *const flag = cmdline.isset("should-panic")
+                             ? "--should-panic"
+                             : "--report-property-class";
   for (const char *option : incompatible)
     if (cmdline.isset(option))
     {
-      log_error("--report-property-class does not support --{}", option);
+      log_error("{} does not support --{}", flag, option);
       exit(1);
     }
+  // Selecting claims would drop the other assertions should_panic must check.
+  if (cmdline.isset("should-panic") && cmdline.isset("claim"))
+  {
+    log_error("--should-panic does not support --claim");
+    exit(1);
+  }
 
   options.set_option("base-case", true);
   options.set_option("multi-property", true);
+}
+
+// A phase the user selected stays the only one. With base-case set as well, the
+// inductive step would explore the first k iterations and report the claims
+// they do not violate as proved (#14398).
+static void enable_multi_property(const cmdlinet &cmdline, optionst &options)
+{
+  options.set_option("multi-property", true);
+  if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
+    options.set_option("base-case", true);
 }
 
 // This method creates a set of options based on the CMD arguments passed to
@@ -537,6 +570,53 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
+// --k-step-factor scales k between steps (#13445), and --k-step-max-jump
+// limits where and by how much (#13762).
+static void check_k_step_factor(const cmdlinet &cmdline)
+{
+  const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
+  if (factor < 1)
+  {
+    log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+  const long jump = strtol(cmdline.getval("k-step-max-jump"), nullptr, 10);
+  if (jump < 0 || (jump > 0 && factor == 1))
+  {
+    log_error(
+      "--k-step-max-jump ({}) must not be negative and needs --k-step-factor "
+      "above 1.",
+      jump);
+    exit(1);
+  }
+}
+
+// The parallel driver runs no check of the bounds (#13765).
+static void check_interval_bounds_option(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("check-interval-bounds") &&
+    (!cmdline.isset("interval-analysis") || !cmdline.isset("k-induction") ||
+     cmdline.isset("k-induction-parallel")))
+  {
+    log_error(
+      "--check-interval-bounds needs --interval-analysis and --k-induction, "
+      "without --k-induction-parallel");
+    exit(1);
+  }
+}
+
+static void check_probe_time_limit(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("smt-symex-probe-time-limit") &&
+    atoi(cmdline.getval("smt-symex-probe-time-limit")) < 1)
+  {
+    log_error("--smt-symex-probe-time-limit must be at least 1");
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -546,6 +626,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // Copy all flags that are set to non-default values in CMD into options
   options.cmdline(cmdline);
+
+  options.set_option(
+    "field-sensitive-ssa-default", !cmdline.isset("field-sensitive-ssa"));
+  options.set_option(
+    "field-sensitive-ssa", !cmdline.isset("no-field-sensitive-ssa"));
   set_verbosity_msg();
 
   // Resolve --color option: validate and convert to boolean
@@ -607,19 +692,21 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("floatbv", true);
 
-  if (cmdline.isset("context-bound"))
-    options.set_option("context-bound", cmdline.getval("context-bound"));
-  else
-    options.set_option("context-bound", -1);
+  options.set_option("context-bound", cmdline.getval("context-bound"));
+
+  // The schedule that MPOR keeps can need more context switches than an
+  // equivalent one it prunes, so a bound could cut both (#14415). The
+  // strategies that raise the bound themselves keep MPOR: they claim no proof
+  // from a round that the bound cut.
+  if (
+    atoi(options.get_option("context-bound").c_str()) >= 0 &&
+    !cmdline.isset("incremental-context-bound"))
+    options.set_option("no-por", true);
 
   if (cmdline.isset("incremental-context-bound"))
     options.set_option("incremental-context-bound", true);
 
-  if (cmdline.isset("max-context-bound"))
-    options.set_option(
-      "max-context-bound", cmdline.getval("max-context-bound"));
-  else
-    options.set_option("max-context-bound", 20);
+  options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
   {
@@ -641,6 +728,17 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "during symex");
     options.set_option("smt-during-symex", true);
   }
+  else if (cmdline.isset("smt-during-symex"))
+  {
+    // Nothing asks the solver during symex, so the persistent solver would
+    // only encode what the slicer then drops (#12417).
+    log_status(
+      "--smt-during-symex has no effect without --smt-thread-guard, "
+      "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
+    options.set_option("smt-during-symex", false);
+  }
+
+  check_probe_time_limit(cmdline);
 
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
   // "unlimited" (loop termination is gated on max_unwind != 0), so the base
@@ -653,6 +751,10 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "--unwind 0, which ESBMC treats as unlimited unwinding.");
     exit(1);
   }
+
+  check_k_step_factor(cmdline);
+
+  check_interval_bounds_option(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))
@@ -834,7 +936,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   {
 #ifdef _WIN32
     log_error("Can't memlimit on Windows, sorry");
-    abort();
+    exit(1);
 #else
     uint64_t size = read_mem_spec(cmdline.getval("memlimit"));
 
@@ -844,7 +946,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     if (setrlimit(RLIMIT_DATA, &lim) != 0)
     {
       perror("Couldn't set memory limit");
-      abort();
+      exit(1);
     }
 #endif
   }
@@ -879,10 +981,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // parallel solving activates "--multi-property"
   if (cmdline.isset("parallel-solving"))
-  {
-    options.set_option("base-case", true);
-    options.set_option("multi-property", true);
-  }
+    enable_multi_property(cmdline, options);
 
   // --all-witnesses also activates --multi-property
   if (cmdline.isset("all-witnesses"))
@@ -901,18 +1000,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
                            cmdline.isset("multi-property");
     if (!was_multi)
       log_status("--all-witnesses: auto-enabling --multi-property");
-    options.set_option("multi-property", true);
-    // Don't disturb base-case if the user explicitly picked a different
-    // k-induction phase (forward-condition-only or inductive-step-only).
-    if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
-      options.set_option("base-case", true);
+    enable_multi_property(cmdline, options);
   }
 
-  // If multi-property is on, we should set base-case
   if (cmdline.isset("multi-property"))
-  {
-    options.set_option("base-case", true);
-  }
+    enable_multi_property(cmdline, options);
 
   /* compatibility: --cvc maps to --cvc4 */
   if (cmdline.isset("cvc"))

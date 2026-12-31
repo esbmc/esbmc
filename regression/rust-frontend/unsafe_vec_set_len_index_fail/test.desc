@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  index out of bounds$
+^VERIFICATION FAILED$

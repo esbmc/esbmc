@@ -119,6 +119,16 @@ size_t count(const candidate_mapt &candidates)
   return n;
 }
 
+/// Drops what a BMC run left in the process-wide tables. A claim still in
+/// reached_claims is skipped by the next run, which then reports it PASSED.
+void forget_verdicts()
+{
+  goto_functionst::property_verdicts.clear();
+  goto_functionst::reported_verdicts.clear();
+  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  goto_functionst::reached_claims.clear();
+}
+
 /// Clamps the log to errors for the check's lifetime, even if it throws.
 struct quiett
 {
@@ -312,7 +322,7 @@ public:
       attach(copy, candidates, true);
       goto_loop_invariant(copy, context, use_frame_rule);
       owners = claim_owners(copy, candidates);
-      goto_functionst::property_verdicts.clear();
+      forget_verdicts();
       try
       {
         tracing_bmct bmc(copy, run_options, context);
@@ -329,8 +339,7 @@ public:
       }
     }
     const auto rows = goto_functionst::property_verdicts.snapshot();
-    goto_functionst::property_verdicts.clear();
-    goto_functionst::reported_verdicts.clear();
+    forget_verdicts();
 
     if (!error.empty())
     {

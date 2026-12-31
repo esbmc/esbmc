@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <goto-programs/goto_program.h>
 #include <goto-symex/equation/symex_target.h>
 #include <list>
@@ -17,6 +18,10 @@
 
 class goto_functionst;
 class smt_convt;
+
+/// Whether an object of @p type can hold a pointer. Conservative on an
+/// unresolved tag.
+bool holds_pointer(const type2tc &type);
 
 class symex_target_equationt : public symex_targett
 {
@@ -73,7 +78,8 @@ public:
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
     unsigned loop_number,
-    const irep_idt &instance) override;
+    const irep_idt &instance,
+    const expr2tc &pointer) override;
 
   void renumber(
     const expr2tc &guard,
@@ -111,10 +117,6 @@ public:
   virtual void convert(
     smt_convt &smt_conv,
     assertion_modet mode = assertion_modet::Violated);
-
-  void reconstruct_symbolic_expression(expr2tc &expr, bool keep_local_variables)
-    const override;
-  void replace_rec(const SSA_stept &step, expr2tc &e, bool keep_local) const;
 
   class SSA_stept
   {
@@ -181,6 +183,8 @@ public:
     /// `cond` negated under the execution guard only (issue #10642).
     expr2tc cond_neg;
     irep_idt comment;
+    /// The source-level pointer a dereference check is about, else nil.
+    expr2tc pointer;
 
     // OUTPUT-step payload. OUTPUT steps are rare (only printf-family
     // side effects produce them), so the format string and argument
@@ -242,6 +246,7 @@ public:
         cond(o.cond),
         cond_neg(o.cond_neg),
         comment(o.comment),
+        pointer(o.pointer),
         output_data(
           o.output_data ? std::make_unique<output_datat>(*o.output_data)
                         : nullptr),
@@ -314,6 +319,7 @@ public:
         original_lhs(step.original_lhs),
         havoc_entry(step.havoc_entry),
         comment(step.comment),
+        pointer(step.pointer),
         cond(step.cond),
         original_rhs(step.original_rhs),
         ignore(step.ignore),
@@ -327,6 +333,7 @@ public:
     const irep_idt &instance;
     const expr2tc &guard, &lhs, &rhs, &original_lhs, &havoc_entry;
     const irep_idt &comment;
+    const expr2tc &pointer;
     expr2tc cond, original_rhs;
     bool ignore, hidden;
 
@@ -433,7 +440,14 @@ public:
   {
   };
 
-  runtime_encoded_equationt(const namespacet &_ns, smt_convt &conv);
+  using scratch_solver_factoryt = std::function<std::unique_ptr<smt_convt>()>;
+
+  /// With a @p scratch factory, a question whose cone of influence holds no
+  /// pointer is decided in a fresh solver holding only that cone.
+  runtime_encoded_equationt(
+    const namespacet &_ns,
+    smt_convt &conv,
+    scratch_solver_factoryt scratch = nullptr);
   ~runtime_encoded_equationt() override;
 
   void push_ctx() override;
@@ -449,13 +463,16 @@ public:
 
   tvt ask_solver_question(const expr2tc &question);
 
+  /// True and sets @p verdict when @p question was decided in a scratch solver;
+  /// false leaves the persistent solver to decide it.
+  bool ask_scratch_solver(const expr2tc &question, tvt &verdict);
+
   smt_convt &conv;
   struct solver_statet;
   std::unique_ptr<solver_statet> solver_state;
+  scratch_solver_factoryt scratch_solver;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
-  /// First step flushed so far; steps spliced in front of it were not encoded.
-  SSA_stepst::iterator cvt_first;
 };
 
 extern inline bool operator<(

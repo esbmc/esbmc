@@ -63,12 +63,34 @@ class AssignmentVisitorsMixin:
 
         return node
 
+    def _bind_indices_read_twice(self, node):
+        """`xs[i] += v` becomes `xs[i] = xs[i] + v`, but evaluates i once and
+        before v. So bind each index that calls something (#13732), or that a
+        walrus in v rebinds (#13225), to a temporary; return the assignments."""
+        rebound = {n.target.id for n in ast.walk(node.value) if isinstance(n, ast.NamedExpr)}
+        levels = []
+        level = node.target
+        while isinstance(level, ast.Subscript):
+            levels.insert(0, level)
+            level = level.value
+        assigns = []
+        for level in levels:
+            index = level.slice
+            if isinstance(index, ast.Slice) or not (self._may_have_effect(index) or any(
+                    isinstance(n, ast.Name) and n.id in rebound for n in ast.walk(index))):
+                continue
+            name = f"ESBMC_operand_{self.listcomp_counter}"
+            self.listcomp_counter += 1
+            self.known_variable_types[name] = self._infer_type_from_value(index)
+            assign = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=index)
+            ast.copy_location(assign, node)
+            level.slice = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), index)
+            assigns.append(ast.fix_missing_locations(assign))
+        return assigns
+
     def visit_AugAssign(self, node):
         """Lower augmented assignment into simple assignment when needed."""
-        if isinstance(node.target, ast.Subscript) and isinstance(node.target.value, ast.Name):
-            self.list_literal_values.pop(node.target.value.id, None)
-            self.dict_literal_values.pop(node.target.value.id, None)
-
+        self._forget_literals_changed_in(node.target)
         self._update_assignment_call_origins([node.target], None)
 
         node = self.generic_visit(node)
@@ -76,14 +98,15 @@ class AssignmentVisitorsMixin:
         if not isinstance(node.target, ast.Subscript):
             return node
 
-        pre_stmts = []
+        pre_stmts = self._bind_indices_read_twice(node)
         if (isinstance(node.target.value, ast.Name)
                 and node.target.value.id in self._defaultdict_factory):
             dict_name = node.target.value.id
             key_node = node.target.slice
             factory = self._defaultdict_factory[dict_name]
-            pre_stmts, key_expr = self._make_defaultdict_missing_check(
-                dict_name, key_node, factory, node)
+            checks, key_expr = self._make_defaultdict_missing_check(dict_name, key_node, factory,
+                                                                    node)
+            pre_stmts += checks
             node.target.slice = key_expr
 
         load_target = self._as_load_target(node.target, node)

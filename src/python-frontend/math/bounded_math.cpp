@@ -1,6 +1,8 @@
 #include <python-frontend/math/bounded_math.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/ieee_float.h>
@@ -194,11 +196,12 @@ std::optional<double> literal_double(const exprt &e)
   const exprt &x = e;
   if (!x.is_constant())
     return std::nullopt;
-  if (x.type().is_floatbv())
+  const type2tc type = migrate_type(x.type());
+  if (is_floatbv_type(type))
     return ieee_floatt(to_constant_expr(x)).to_double();
   BigInt value;
   if (
-    (x.type().is_signedbv() || x.type().is_unsignedbv()) &&
+    (is_signedbv_type(type) || is_unsignedbv_type(type)) &&
     !to_integer(x, value))
     return value.to_int64();
   return std::nullopt;
@@ -269,7 +272,7 @@ exprt binary_exponent(const exprt &a, bool high)
     equality2tc(biased, constant_int2tc(get_int64_type(), 0)),
     subnormal,
     normal);
-  return migrate_expr_back(typecast2tc(migrate_type(double_type()), exponent));
+  return migrate_expr_back(typecast2tc(double_type2(), exponent));
 }
 } // namespace
 
@@ -832,9 +835,10 @@ static std::optional<double> constant_value(const exprt &x)
 {
   if (!x.is_constant())
     return std::nullopt;
-  if (x.type().is_floatbv())
+  const type2tc type = python_expr::scalar_probe_type(x.type());
+  if (is_floatbv_type(type))
     return ieee_floatt(to_constant_expr(x)).to_double();
-  if (x.type().is_signedbv() || x.type().is_unsignedbv())
+  if (is_signedbv_type(type) || is_unsignedbv_type(type))
   {
     BigInt value;
     if (!to_integer(x, value))
@@ -1037,7 +1041,7 @@ exprt bounded_math::read_once(const exprt &x)
     return number(*literal);
   const exprt value =
     x.is_symbol() || x.is_constant() ? x : fresh("$math_arg$", x);
-  if (value.type() == double_type())
+  if (type_utils::scalar_kind(value.type()) == double_type2())
     return value;
   return typecast_exprt(value, double_type());
 }

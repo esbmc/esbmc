@@ -25,6 +25,7 @@ option(ENABLE_SOLIDITY_FRONTEND "Enable Solidity language frontend (default: OFF
 option(ENABLE_GOTO_CONTRACTOR "Enable IBEX in the build (default: OFF)" OFF)
 option(ENABLE_JIMPLE_FRONTEND "Enable Jimple language frontend (default: OFF)" OFF)
 option(ENABLE_PYTHON_FRONTEND "Enable Python language frontend (default: OFF)" OFF)
+option(ENABLE_RUST_FRONTEND "Enable Rust frontend (default: OFF)" OFF)
 option(ENABLE_LD_FRONTEND "Enable SAFE-LD IEC 61131-3 Ladder Diagram front-end (default: OFF)" OFF)
 option(ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK "Prove each simplifier rewrite with an SMT solver (default: OFF)" OFF)
 option(ENABLE_LLM "Build LLM integration module (default: OFF)" OFF)
@@ -67,6 +68,11 @@ option(ENABLE_UNITY_BUILD "Batch sources per translation unit to cut full-build 
 set(ESBMC_LINKER "auto" CACHE STRING
     "Linker to use: auto (fastest available), mold, lld, gold, default")
 set_property(CACHE ESBMC_LINKER PROPERTY STRINGS auto mold lld gold default)
+set(ESBMC_PGO "off" CACHE STRING
+    "Profile-guided optimization: off, generate (instrumented build) or use (needs ESBMC_PGO_PROFILE)")
+set_property(CACHE ESBMC_PGO PROPERTY STRINGS off generate use)
+set(ESBMC_PGO_PROFILE "" CACHE FILEPATH
+    "Merged .profdata file for ESBMC_PGO=use")
 
 #############################
 # PRE-BUILT DEPENDENCIES

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: a\.compare_exchange_weak\(1, 2, SeqCst, SeqCst\)\.is_ok\(\)$
+^VERIFICATION FAILED$

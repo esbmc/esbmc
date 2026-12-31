@@ -1,4 +1,6 @@
 #include <pthread.h> 
+// No assertion: the benchmark is about termination of thr1's loop, which a
+// bounded safety check does not decide, so the expected verdict is SUCCESSFUL.
 int lock=0;
 int x;
 

@@ -1,4 +1,5 @@
 CORE
 main.c
 --32 --no-pointer-check --no-bounds-check --data-races-check-only --no-assertions
+REQUIRES arch32
 ^VERIFICATION SUCCESSFUL$

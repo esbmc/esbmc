@@ -72,6 +72,10 @@ public:
   /// The comment of the claim the last counterexample violated.
   std::string violated_claim;
 
+  /// Whether a formula was solved with a quotient or a remainder abstracted
+  /// (#13763).
+  mutable std::atomic<bool> abstracted_division{false};
+
   /// Whether the run stopped on std::bad_alloc.
   bool ran_out_of_memory = false;
 
@@ -195,8 +199,7 @@ protected:
   int ltl_run_thread(symex_target_equationt &equation);
 
   /// \param truncated_loops how many loops exploration cut off at the
-  ///   unwinding bound, carried in from the symex result rather than read back
-  ///   from live state, which --schedule has already invalidated (#6423).
+  ///   unwinding bound, carried in from the symex result.
   smt_resultt multi_property_check(
     const symex_target_equationt &eq,
     size_t remaining_claims,
@@ -266,6 +269,11 @@ private:
   /// summary. A phase that decided nothing and does not conclude the run stays
   /// silent, leaving the report to the phase that does.
   void report_property_verdicts(smt_resultt res) const;
+
+  /// Kani's #[kani::should_panic] verdict (kani-driver
+  /// verification_outcome_from_properties): the harness holds when a panic is
+  /// reachable and no other assertion fails.
+  smt_resultt should_panic_result(smt_resultt res) const;
 
   /// Render the verdict table as coverage goals rather than properties.
   void report_coverage_goal_verdicts(
@@ -358,6 +366,13 @@ private:
   /// new before exploration stops after a violation
   /// (--multi-property-interleavings). Aborts on a non-positive value.
   size_t barren_interleaving_budget() const;
+
+  /// Under --all-runs a later interleaving replaces the solver, so the first
+  /// failing interleaving's solver and equation are kept for its trace.
+  std::unique_ptr<smt_convt> failed_solver;
+  std::shared_ptr<symex_target_equationt> failed_eq;
+  void keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
+  void restore_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
 
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.

@@ -17,7 +17,7 @@
 #include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_types.h>
-#include <util/lang/python_types.h>
+#include <python-frontend/math/bounded_math.h>
 #include <util/message/message.h>
 
 #include <cmath>
@@ -25,6 +25,26 @@
 
 namespace
 {
+type2tc probe(const typet &t)
+{
+  return python_expr::scalar_probe_type(t);
+}
+
+bool is_int(const typet &t)
+{
+  return is_bv_type(probe(t));
+}
+
+bool is_float(const typet &t)
+{
+  return is_floatbv_type(probe(t));
+}
+
+bool is_signed_int(const typet &t)
+{
+  return is_signedbv_type(probe(t));
+}
+
 // Reconcile `value` to exactly `target_type`'s width. `c_implicit_typecast_
 // arithmetic` (the same arithmetic promotion clang_cpp_adjust's adjust_expr_rel
 // applies) buckets operands into coarse C ranks with a minimum promotion of
@@ -229,7 +249,8 @@ bool python_math::is_unary_dispatch_function(std::string_view func_name) const
 bool python_math::is_binary_dispatch_function(std::string_view func_name) const
 {
   return func_name == "atan2" || func_name == "pow" || func_name == "fmod" ||
-         func_name == "copysign" || func_name == "hypot";
+         func_name == "copysign" || func_name == "hypot" ||
+         func_name == "__ESBMC_remainder";
 }
 
 exprt python_math::handle(
@@ -295,6 +316,8 @@ exprt python_math::handle(
     return handle_copysign(std::move(lhs), std::move(rhs), element);
   if (func_name == "hypot")
     return handle_hypot(std::move(lhs), std::move(rhs), element);
+  if (func_name == "__ESBMC_remainder")
+    return handle_remainder(std::move(lhs), std::move(rhs), element);
   if (func_name == "ldexp")
     return handle_ldexp(std::move(lhs), rhs, element);
 
@@ -318,12 +341,11 @@ python_math::try_fold_int_constant(const exprt &expr) const
   // Genuine integer literal.
   if (expr.is_constant())
   {
-    if (!(expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+    if (!is_int(expr.type()))
       return std::nullopt; // reject float / non-integer constants
     try
     {
-      return binary2integer(
-        expr.value().as_string(), expr.type().is_signedbv());
+      return python_expr::constant_int_value(expr);
     }
     catch (...)
     {
@@ -402,7 +424,7 @@ python_math::try_resolve_constant_double(const exprt &operand) const
   if (!resolved.is_constant())
     return std::nullopt;
 
-  if (resolved.type().is_floatbv())
+  if (is_float(resolved.type()))
   {
     ieee_floatt f;
     f.spec = to_floatbv_type(resolved.type());
@@ -410,11 +432,10 @@ python_math::try_resolve_constant_double(const exprt &operand) const
     return f.to_double();
   }
 
-  if (resolved.type().is_signedbv() || resolved.type().is_unsignedbv())
+  if (is_int(resolved.type()))
   {
-    const BigInt int_val = binary2integer(
-      resolved.value().as_string(), resolved.type().is_signedbv());
-    if (resolved.type().is_unsignedbv())
+    const BigInt int_val = python_expr::constant_int_value(resolved);
+    if (!is_signed_int(resolved.type()))
     {
       if (!int_val.is_uint64())
         return std::nullopt;
@@ -430,7 +451,7 @@ python_math::try_resolve_constant_double(const exprt &operand) const
 
 exprt python_math::promote_to_double_if_needed(exprt operand) const
 {
-  if (operand.type().is_floatbv())
+  if (is_float(operand.type()))
     return operand;
 
   // Fast path: fold numeric constants directly to double literal to avoid
@@ -508,8 +529,7 @@ static exprt sqrt_for_half_power(const expr2tc &x)
 {
   const type2tc &type = x->type;
   const expr2tc zero = gen_zero(type);
-  expr2tc inf;
-  migrate_expr(from_double(INFINITY, migrate_type_back(type)), inf);
+  const expr2tc inf = from_double(INFINITY, type);
   const expr2tc root = ieee_sqrt2tc(
     type, x, symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode"));
   return migrate_expr_back(if2tc(
@@ -528,8 +548,16 @@ exprt python_math::handle_power_symbolic(exprt base, exprt exp)
   // The guards read the base three times, so a call or nondet keeps pow().
   expr2tc x;
   migrate_expr(double_base, x);
-  if (try_resolve_constant_double(double_exp) == 0.5 && !contains_sideeffect(x))
+  const std::optional<double> exponent =
+    try_resolve_constant_double(double_exp);
+  if (exponent == 0.5 && !contains_sideeffect(x))
     return sqrt_for_half_power(x);
+
+  // pow() squares an integral exponent of 2 exactly, so x * x is the same
+  // value without the solver unfolding the model (#12324).
+  if (exponent == 2.0 && !contains_sideeffect(x))
+    return migrate_expr_back(ieee_mul2tc(
+      x->type, x, x, symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode")));
 
   // Create the function call.
   // Always return double result: Python power with float operands returns float
@@ -623,7 +651,7 @@ exprt python_math::handle_power_symbolic_exponent(exprt lhs, exprt rhs)
 exprt python_math::handle_power(exprt lhs, exprt rhs)
 {
   // Handle pow symbolically if one of the operands is floatbv
-  if (lhs.type().is_floatbv() || rhs.type().is_floatbv())
+  if (is_float(lhs.type()) || is_float(rhs.type()))
     return handle_power_symbolic(lhs, rhs);
 
   // Resolve the exponent first: if it is not a compile-time integer, return
@@ -664,7 +692,7 @@ exprt python_math::handle_power(exprt lhs, exprt rhs)
     // FIXME); reject overflow at fold time rather than letting from_integer
     // silently truncate. Bignum support tracked in #4642.
     const unsigned width = bv_width(lhs.type());
-    const bool is_signed = lhs.type().is_signedbv();
+    const bool is_signed = is_signed_int(lhs.type());
     if (!fits_in_width(power_value, width, is_signed))
     {
       // Under --ir the SMT layer drops widths and reasons over unbounded
@@ -718,44 +746,58 @@ exprt python_math::handle_power(exprt lhs, exprt rhs)
   return build_power_expression(lhs, exponent);
 }
 
+// CPython's _float_div_mod (Objects/floatobject.c) for a nonzero y. fmod is
+// exact; x - floor(x / y) * y is not, and gives 0.0 for 1.0 % 0.1.
+static std::pair<double, double> python_float_divmod(double x, double y)
+{
+  double mod = std::fmod(x, y);
+  double div = (x - mod) / y;
+  if (mod == 0.0)
+    mod = std::copysign(0.0, y);
+  else if ((y < 0.0) != (mod < 0.0))
+  {
+    mod += y;
+    div -= 1.0;
+  }
+  if (div == 0.0)
+    return {std::copysign(0.0, x / y), mod};
+  const double floored = std::floor(div);
+  return {div - floored > 0.5 ? floored + 1.0 : floored, mod};
+}
+
+std::optional<std::pair<double, double>>
+python_math::try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const
+{
+  auto value = [this](const exprt &e) -> std::optional<double> {
+    if (e.id() != "unary-" || !is_float(e.op0().type()))
+      return try_resolve_constant_double(e);
+    const std::optional<double> negated = try_resolve_constant_double(e.op0());
+    return negated ? std::optional<double>(-*negated) : std::nullopt;
+  };
+  const std::optional<double> x = value(lhs), y = value(rhs);
+  if (!x || !y || *y == 0.0)
+    return std::nullopt;
+  return python_float_divmod(*x, *y);
+}
+
 exprt python_math::handle_modulo(
   exprt lhs,
   exprt rhs,
   const nlohmann::json &element)
 {
-  if (
-    std::optional<double> lhs_const = try_resolve_constant_double(lhs),
-    rhs_const = try_resolve_constant_double(rhs);
-    lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
-  {
-    const double q = std::floor(*lhs_const / *rhs_const);
-    const double r = *lhs_const - (q * *rhs_const);
-    return from_double(r, double_type());
-  }
+  if (const auto folded = try_fold_float_divmod(lhs, rhs))
+    return from_double(folded->second, double_type());
 
   // Promote both operands to double if needed
   exprt double_lhs = promote_to_double_if_needed(std::move(lhs));
   exprt double_rhs = promote_to_double_if_needed(std::move(rhs));
 
-  // Create division: x / y
-  exprt div_expr("ieee_div", double_type());
-  div_expr.copy_to_operands(double_lhs, double_rhs);
-
-  // Create floor(x / y)
-  exprt floor_call = build_c_math_call_expr(
-    get_c_math_symbol_cached("c:@F@floor", "floor"), double_type(), {div_expr});
-  floor_call.location() = converter.get_location_from_decl(element);
-
-  // Create floor(x/y) * y
-  exprt mult_expr("ieee_mul", double_type());
-  mult_expr.copy_to_operands(floor_call, double_rhs);
-
-  // Create x - floor(x/y) * y
-  exprt result_expr("ieee_sub", double_type());
-  result_expr.copy_to_operands(double_lhs, mult_expr);
-  result_expr.location() = converter.get_location_from_decl(element);
-
-  return result_expr;
+  exprt mod_call = build_c_math_call_expr(
+    get_c_math_symbol_cached("c:@F@__ESBMC_float_mod", "__ESBMC_float_mod"),
+    double_type(),
+    {double_lhs, double_rhs});
+  mod_call.location() = converter.get_location_from_decl(element);
+  return mod_call;
 }
 
 exprt python_math::handle_floor_division(
@@ -763,40 +805,28 @@ exprt python_math::handle_floor_division(
   const exprt &rhs,
   const exprt &bin_expr)
 {
-  if (
-    lhs.type().is_floatbv() || rhs.type().is_floatbv() ||
-    bin_expr.type().is_floatbv())
+  if (is_float(lhs.type()) || is_float(rhs.type()) || is_float(bin_expr.type()))
   {
-    if (
-      std::optional<double> lhs_const = try_resolve_constant_double(lhs),
-      rhs_const = try_resolve_constant_double(rhs);
-      lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
-      return from_double(std::floor(*lhs_const / *rhs_const), double_type());
+    if (const auto folded = try_fold_float_divmod(lhs, rhs))
+      return from_double(folded->first, double_type());
 
-    exprt div_expr("ieee_div", double_type());
-    div_expr.copy_to_operands(
-      promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs));
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"),
+    exprt floordiv_call = build_c_math_call_expr(
+      get_c_math_symbol_cached(
+        "c:@F@__ESBMC_float_floordiv", "__ESBMC_float_floordiv"),
       double_type(),
-      {div_expr});
-    floor_call.location() = bin_expr.location();
-    return floor_call;
+      {promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs)});
+    floordiv_call.location() = bin_expr.location();
+    return floordiv_call;
   }
 
-  if (lhs.type().is_signedbv() || lhs.type().is_unsignedbv())
+  if (is_int(lhs.type()))
   {
     // Only fold direct constants; folding symbols can become unsound when
     // symbol-table values are not kept in sync after reassignment.
-    if (
-      lhs.is_constant() && rhs.is_constant() &&
-      (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
+    if (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type()))
     {
-      const BigInt lhs_val =
-        binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-      const BigInt rhs_val =
-        binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+      const BigInt lhs_val = python_expr::constant_int_value(lhs);
+      const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
       if (rhs_val != 0)
       {
@@ -848,14 +878,11 @@ exprt python_math::handle_int_modulo(
   // Fold direct constants (matching handle_floor_division's caution: only
   // literals, never symbols, whose symbol-table value may be stale).
   if (
-    lhs.is_constant() && rhs.is_constant() &&
-    (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()) &&
-    (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
+    lhs.is_constant() && rhs.is_constant() && is_int(lhs.type()) &&
+    is_int(rhs.type()))
   {
-    const BigInt lhs_val =
-      binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-    const BigInt rhs_val =
-      binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
     if (rhs_val != 0)
     {
       BigInt rem = lhs_val % rhs_val; // C remainder, sign of dividend
@@ -891,53 +918,50 @@ exprt python_math::handle_int_modulo(
   return result;
 }
 
-void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
-  const
+/// Whether rounding the int `e` to a double may change its value.
+static bool may_round_to_double(const exprt &e)
 {
-  const typet float_type = double_type();
+  const unsigned significand = ieee_float_spect::double_precision().f + 1;
+  if (!e.is_constant())
+    return bv_width(e.type()) > significand;
+  const BigInt value = python_expr::constant_int_value(e);
+  return value < -BigInt::power2(significand) ||
+         value > BigInt::power2(significand);
+}
+
+void python_math::handle_float_division(
+  exprt &lhs,
+  exprt &rhs,
+  exprt &bin_expr,
+  bool round_once) const
+{
+  typet float_type = double_type();
+  // CPython rounds int / int once, so neither int may be rounded first. The
+  // solver encodes a quotient of ints in this format as that one rounding.
+  if (
+    round_once && config.options.get_bool_option("ir-ieee") &&
+    is_int(lhs.type()) && is_int(rhs.type()) &&
+    (may_round_to_double(lhs) || may_round_to_double(rhs)))
+    float_type = ieee_float_spect(1007, 16).to_type();
 
   auto promote_to_float = [&](exprt &e) {
     const typet &t = e.type();
-    const bool is_integer = type_utils::is_integer_type(t);
+    const bool is_integer = is_bv_type(python_expr::scalar_probe_type(t));
 
     if (!is_integer)
       return;
 
-    // Handle constant integers: convert them to float literals
-    if (e.is_constant())
+    // Constants beyond 64 bits (--ir) go through the typecast, which the
+    // solver rounds to the nearest double.
+    if (
+      float_type == double_type() && e.is_constant() &&
+      python_expr::constant_int_value(e).is_int64())
     {
-      try
-      {
-        const bool is_signed = t.is_signedbv();
-        const BigInt val = binary2integer(e.value().as_string(), is_signed);
-        double float_val;
-        if (is_signed)
-        {
-          if (!val.is_int64())
-            throw std::runtime_error("integer constant out of int64 range");
-          float_val = static_cast<double>(val.to_int64());
-        }
-        else
-        {
-          if (!val.is_uint64())
-            throw std::runtime_error("integer constant out of uint64 range");
-          float_val = static_cast<double>(val.to_uint64());
-        }
-        e = from_double(float_val, float_type);
-      }
-      catch (const std::exception &ex)
-      {
-        log_error(
-          "handle_float_division: failed to promote constant to float: {}",
-          ex.what());
-      }
+      const BigInt val = python_expr::constant_int_value(e);
+      e = from_double(static_cast<double>(val.to_int64()), float_type);
     }
     else
-    {
-      // For non-constant operands (like function parameters), create explicit
-      // typecast expression
       e = python_expr::build_plain_typecast(e, float_type);
-    }
   };
 
   promote_to_float(lhs);
@@ -954,7 +978,7 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   typet &op_type = op.type();
 
   // Only promote if operand is an integer type
-  if (!(type_utils::is_integer_type(op_type)))
+  if (!is_bv_type(python_expr::scalar_probe_type(op_type)))
     return;
 
   // Handle constant integers
@@ -962,10 +986,9 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   {
     try
     {
-      const BigInt int_val =
-        binary2integer(op.value().as_string(), op_type.is_signedbv());
+      const BigInt int_val = python_expr::constant_int_value(op);
       double as_double;
-      if (op_type.is_signedbv())
+      if (is_signed_int(op_type))
       {
         if (!int_val.is_int64())
           throw std::runtime_error("integer constant out of int64 range");
@@ -1015,11 +1038,11 @@ exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 
 /// The built-in types divmod rejects. A class instance may define __divmod__,
 /// and an unannotated any_type is unknown here, so neither is rejected.
-static bool rejected_by_divmod(const typet &t, const typet &list_type)
+static bool rejected_by_divmod(const typet &t)
 {
   return type_utils::is_string_type(t) || type_utils::is_char_type(t) ||
-         t.is_array() || t == list_type || t == none_type() ||
-         is_complex_type(t);
+         t.is_array() || type_handler::is_list_type(t) ||
+         type_utils::is_none_type(t) || is_complex_type(t);
 }
 
 /// The TypeError is planted as a statement ahead of the call, and an (int,
@@ -1051,39 +1074,37 @@ exprt python_math::handle_divmod(
   const nlohmann::json &element)
 {
   // A lambda body or the type-probe pass cannot take the planted raise.
-  const typet list_type = type_handler_.get_list_type();
   if (
     converter.safe_to_emit_side_effecting_statement() &&
-    (rejected_by_divmod(dividend.type(), list_type) ||
-     rejected_by_divmod(divisor.type(), list_type)))
+    (rejected_by_divmod(dividend.type()) || rejected_by_divmod(divisor.type())))
     return raise_divmod_type_error(dividend.type(), divisor.type(), element);
 
   // An unannotated parameter no call site types is a void* carrier. Read it
   // as an int, as binary arithmetic does, so the divmod lowering stays typed.
-  auto is_any_ptr = [](const exprt &e) {
-    return e.type().is_pointer() && e.type().subtype().is_empty();
-  };
   auto int_like = [this](const exprt &other) {
     const typet &t = other.type();
-    return t.is_signedbv() || t.is_unsignedbv()
-             ? t
-             : type_handler_.get_typet(std::string("int"));
+    return is_int(t) ? t : type_handler_.get_typet(std::string("int"));
   };
-  if (is_any_ptr(dividend))
+  if (python_expr::is_void_pointer(dividend.type()))
     dividend = typecast_exprt(dividend, int_like(divisor));
-  if (is_any_ptr(divisor))
+  if (python_expr::is_void_pointer(divisor.type()))
     divisor = typecast_exprt(divisor, int_like(dividend));
   // A bool operand is an int in arithmetic: divmod(7, True) == (7, 0).
-  if (dividend.type().is_bool())
+  if (is_bool_type(migrate_type(dividend.type())))
     dividend = typecast_exprt(dividend, int_like(divisor));
-  if (divisor.type().is_bool())
+  if (is_bool_type(migrate_type(divisor.type())))
     divisor = typecast_exprt(divisor, int_like(dividend));
+
+  exprt::operandst operands = {dividend, divisor};
+  converter.guard_ints_to_float(
+    operands, {is_float(divisor.type()), is_float(dividend.type())}, element);
+  dividend = operands[0];
+  divisor = operands[1];
 
   // A zero divisor raises a catchable ZeroDivisionError, as `//` and `%` do.
   if (
     converter.can_emit_runtime_guard() &&
-    (divisor.type().is_signedbv() || divisor.type().is_unsignedbv() ||
-     divisor.type().is_floatbv()))
+    (is_int(divisor.type()) || is_float(divisor.type())))
   {
     dividend =
       converter.hoist_side_effecting_operand(dividend, element, "$divmod_lhs$");
@@ -1108,16 +1129,12 @@ exprt python_math::handle_numeric_divmod(
 {
   // Determine the result type (promote to float if either operand is float)
   typet result_type = dividend.type();
-  if (dividend.type().is_floatbv() || divisor.type().is_floatbv())
+  if (is_float(dividend.type()) || is_float(divisor.type()))
   {
     result_type = double_type();
-    if (
-      std::optional<double> lhs_const = try_resolve_constant_double(dividend),
-      rhs_const = try_resolve_constant_double(divisor);
-      lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
+    if (const auto folded = try_fold_float_divmod(dividend, divisor))
     {
-      const double q = std::floor(*lhs_const / *rhs_const);
-      const double r = *lhs_const - (q * *rhs_const);
+      const auto [q, r] = *folded;
 
       // Use the shared tuple struct type (content-based tag) so a divmod
       // result is sort-compatible with a tuple literal of the same element
@@ -1142,15 +1159,10 @@ exprt python_math::handle_numeric_divmod(
     exprt resolved_divisor = resolve_symbol(divisor);
     if (
       resolved_dividend.is_constant() && resolved_divisor.is_constant() &&
-      (resolved_divisor.type().is_signedbv() ||
-       resolved_divisor.type().is_unsignedbv()))
+      is_int(resolved_divisor.type()))
     {
-      const BigInt lhs_val = binary2integer(
-        resolved_dividend.value().as_string(),
-        resolved_dividend.type().is_signedbv());
-      const BigInt rhs_val = binary2integer(
-        resolved_divisor.value().as_string(),
-        resolved_divisor.type().is_signedbv());
+      const BigInt lhs_val = python_expr::constant_int_value(resolved_dividend);
+      const BigInt rhs_val = python_expr::constant_int_value(resolved_divisor);
       if (rhs_val != 0)
       {
         BigInt q = lhs_val / rhs_val;
@@ -1175,16 +1187,11 @@ exprt python_math::handle_numeric_divmod(
 
   // Calculate quotient: a // b (floor division)
   exprt quotient;
-  if (result_type.is_floatbv())
+  if (is_float(result_type))
   {
-    // For floats, use floor(a / b)
-    exprt div_expr("ieee_div", result_type);
-    div_expr.copy_to_operands(dividend, divisor);
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"), result_type, {div_expr});
-    floor_call.location() = converter.get_location_from_decl(element);
-    quotient = floor_call;
+    exprt call_site("ieee_div", result_type);
+    call_site.location() = converter.get_location_from_decl(element);
+    quotient = handle_floor_division(dividend, divisor, call_site);
   }
   else
   {
@@ -1198,7 +1205,7 @@ exprt python_math::handle_numeric_divmod(
   // Python's remainder: a - (a // b) * b
   // This ensures the remainder has the same sign as the divisor
   exprt remainder;
-  if (result_type.is_floatbv())
+  if (is_float(result_type))
   {
     remainder = handle_modulo(dividend, divisor, element);
   }
@@ -1419,7 +1426,8 @@ exprt python_math::handle_ldexp(
   const exprt &i,
   const nlohmann::json &element)
 {
-  if (!type_utils::is_integer_type(i.type()) && !i.type().is_bool())
+  const type2tc i_probe = python_expr::scalar_probe_type(i.type());
+  if (!is_bv_type(i_probe) && !is_bool_type(i_probe))
     return nil_exprt();
   // C's ldexp takes an int. Past 2200 every finite nonzero x has already
   // overflowed or underflowed (2^-1074 to 2^1024 spans 2098), so clamp.
@@ -1622,19 +1630,37 @@ exprt python_math::handle_hypot(
   return hypot_call;
 }
 
+exprt python_math::handle_remainder(
+  exprt lhs,
+  exprt rhs,
+  const nlohmann::json &element)
+{
+  if (
+    std::optional<double> lhs_const = try_resolve_constant_double(lhs),
+    rhs_const = try_resolve_constant_double(rhs);
+    lhs_const.has_value() && rhs_const.has_value())
+  {
+    return from_double(std::remainder(*lhs_const, *rhs_const), double_type());
+  }
+
+  lhs = promote_to_double_if_needed(std::move(lhs));
+  rhs = promote_to_double_if_needed(std::move(rhs));
+
+  exprt remainder = python_frontend::ieee_op("ieee_rem", lhs, rhs);
+  remainder.location() = converter.get_location_from_decl(element);
+
+  return remainder;
+}
+
 exprt python_math::handle_dist(exprt p, exprt q, const nlohmann::json &element)
 {
-  // Both arguments must be tuples (struct types with tag-tuple prefix)
-  if (!p.type().is_struct() || !q.type().is_struct())
+  if (
+    !tuple_handler::is_tuple_type(p.type()) ||
+    !tuple_handler::is_tuple_type(q.type()))
     throw std::runtime_error("math.dist() arguments must be tuples");
 
   const struct_typet &p_type = to_struct_type(p.type());
   const struct_typet &q_type = to_struct_type(q.type());
-
-  if (
-    p_type.tag().as_string().find("tag-tuple") != 0 ||
-    q_type.tag().as_string().find("tag-tuple") != 0)
-    throw std::runtime_error("math.dist() arguments must be tuples");
 
   size_t p_size = p_type.components().size();
   size_t q_size = q_type.components().size();
@@ -1690,13 +1716,13 @@ exprt python_math::handle_dist(exprt p, exprt q, const nlohmann::json &element)
     exprt qi = math_member(q, member_name, q_type.components()[i].type());
 
     // Cast to double if needed
-    if (!pi.type().is_floatbv())
+    if (!is_float(pi.type()))
     {
       exprt casted = exprt("typecast", double_type());
       casted.copy_to_operands(pi);
       pi = casted;
     }
-    if (!qi.type().is_floatbv())
+    if (!is_float(qi.type()))
     {
       exprt casted = exprt("typecast", double_type());
       casted.copy_to_operands(qi);

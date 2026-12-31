@@ -137,6 +137,12 @@ public:
     return unnamed_pointer_write_;
   }
 
+  /// Whether the loop or a callee writes through any pointer.
+  bool writes_memory() const
+  {
+    return writes_through_pointer_ || unnamed_pointer_write_;
+  }
+
   void dump() const;
   void dump_loop_vars() const;
   void output_to(std::ostream &oss) const;

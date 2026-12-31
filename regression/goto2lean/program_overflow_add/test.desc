@@ -1,0 +1,5 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --overflow-check --unsigned-overflow-check
+\(\.ovf \.sadd x[0-9]+ x[0-9]+\)
+\(\.ovf \.uadd x[0-9]+ x[0-9]+\)

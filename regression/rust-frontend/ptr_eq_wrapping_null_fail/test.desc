@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: p\.wrapping_sub\(p\.addr\(\)\) != std::ptr::null\(\)
+^VERIFICATION FAILED$

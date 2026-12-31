@@ -155,13 +155,16 @@ private:
   expr2tc waits(size_t id) const;
   expr2tc held(
     const irep_idt &mutex,
+    size_t query,
     const std::function<expr2tc(size_t)> &happened,
     bool write_locks_only = false) const;
+  expr2tc on_same_mutex(size_t a, size_t b, std::vector<expr2tc> conds) const;
   expr2tc done(size_t id) const;
   void halt_inside(size_t begin, size_t halt);
   expr2tc before(size_t a, size_t b) const;
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
+  bool is_barrier_object(const irep_idt &object) const;
   bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
   bool is_private(
     const std::vector<size_t> &read_ids,

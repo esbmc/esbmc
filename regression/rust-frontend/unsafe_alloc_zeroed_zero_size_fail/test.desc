@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function rust::std::alloc::alloc_zeroed
+  alloc of a zero size
+^VERIFICATION FAILED$

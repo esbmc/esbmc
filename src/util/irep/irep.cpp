@@ -482,6 +482,8 @@ const irep_idt irept::a_property = irep_idt("property");
 const irep_idt irept::a_size = irep_idt("size");
 const irep_idt irept::a_integer_bits = irep_idt("integer_bits");
 const irep_idt irept::a_to = irep_idt("to");
+// Unused, but interning it keeps the numbers of all later ids, on which
+// hash-ordered output depends (e.g. the havocs in goto_loop_invariant.cpp).
 const irep_idt irept::a_failed_symbol = irep_idt("#failed_symbol");
 const irep_idt irept::a_dynamic = irep_idt("#dynamic");
 const irep_idt irept::a_cmt_base_name = irep_idt("#base_name");
@@ -520,7 +522,6 @@ const irep_idt irept::a_user_provided = irep_idt("user-provided");
 const irep_idt irept::a_cmt_volatile = irep_idt("#volatile");
 const irep_idt irept::a_zero_initializer = irep_idt("#zero_initializer");
 const irep_idt irept::a_flavor = irep_idt("flavor");
-const irep_idt irept::a_cmt_active = irep_idt("#active");
 const irep_idt irept::a_code = irep_idt("code");
 const irep_idt irept::a_component = irep_idt("component");
 const irep_idt irept::a_end_location = irep_idt("#end_location");

@@ -28,6 +28,10 @@ struct PyConstValue
   // Element storage for both TUPLE and LIST values; `kind` disambiguates so
   // that (1,) and [1] never compare equal (Python semantics).
   std::vector<PyConstValue> tuple_val;
+  // A STRING made from bytes: bytes methods take only C whitespace, an item
+  // of it is an int, and it never equals a str. Every fold that yields bytes
+  // must keep this set.
+  bool from_bytes = false;
 
   static PyConstValue make_none()
   {
@@ -130,13 +134,14 @@ private:
     Env &env);
 
   // Resolve the optional (start, end) window arguments of a str method
-  // (args[1], args[2]) for a string of length `sz`, applying Python's
-  // negative-index and clamping rules. Defaults: start=0, end=sz. Returns
-  // false if a present window argument is not a constant int.
+  // (args[1], args[2]) for `str`, applying Python's negative-index and
+  // clamping rules. Defaults: start=0, end=len(str). Returns false if a
+  // present window argument is not a constant int, or if `str` is not ASCII:
+  // the window counts bytes.
   bool resolve_str_window(
     const nlohmann::json &args,
     const Env &env,
-    long long sz,
+    const PyConstValue &str,
     long long &start,
     long long &end);
   std::optional<PyConstValue>

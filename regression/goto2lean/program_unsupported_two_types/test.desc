@@ -1,0 +1,4 @@
+CORE
+main.py
+--goto2lean --goto2lean-program --function check
+^ERROR: goto2lean: unsupported variable .*@a used with two types$

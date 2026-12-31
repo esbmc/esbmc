@@ -1,7 +1,9 @@
 import ast
 import copy
 import keyword
+from collections import Counter
 
+from preprocessor.binding_sites import has_yield, mentions
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
@@ -14,17 +16,9 @@ class CallBindingError(TypeError):
 
 class CoreVisitorsMixin:
 
-    _MUTATING_LIST_METHODS = {
-        "append",
-        "clear",
-        "extend",
-        "insert",
-        "pop",
-        "remove",
-        "reverse",
-        "sort",
+    _PURE_CONTAINER_METHODS = {
+        "__getitem__", "copy", "count", "get", "index", "items", "keys", "values"
     }
-    _PURE_DICT_METHODS = {"__getitem__", "copy", "get", "items", "keys", "values"}
     # Positional-or-keyword parameters of the builtins whose call paths read
     # positional arguments only, in declaration order (CPython 3.12). A leading
     # positional-only parameter is spelled None so no keyword can bind it:
@@ -206,24 +200,10 @@ class CoreVisitorsMixin:
         receiver = arg.func.value
         return receiver.id if isinstance(receiver, ast.Name) else None
 
-    def _invalidate_list_literals_for_assign_targets(self, targets):
-
-        def invalidate(target):
-            # Recurse into tuple/list unpacking targets so a subscript store
-            # nested in a swap (a[i], a[j] = a[j], a[i]) still invalidates the
-            # literal const-fold for its container; otherwise later reads fold
-            # to the stale original element (#4792).
-            if isinstance(target, (ast.Tuple, ast.List)):
-                for elt in target.elts:
-                    invalidate(elt)
-            elif isinstance(target, ast.Starred):
-                invalidate(target.value)
-            elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-                self.list_literal_values.pop(target.value.id, None)
-                self.dict_literal_values.pop(target.value.id, None)
-
-        for target in targets:
-            invalidate(target)
+    def _invalidate_list_literals_for_assign(self, node):
+        # _track_literal_binding handles `name = value`, once the value is visited
+        if not all(isinstance(target, ast.Name) for target in node.targets):
+            self._forget_literals_changed_in(node)
 
     def _maybe_record_type_alias_assign(self, node):
         if (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
@@ -276,7 +256,7 @@ class CoreVisitorsMixin:
             return None
         # These assigns skip visit_Assign's own bookkeeping, so a literal the
         # target held must be forgotten here or later reads fold to it.
-        self._invalidate_list_literals_for_assign_targets(node.targets)
+        self._invalidate_list_literals_for_assign(node)
         assigns = []
         for target in node.targets:
             assign = ast.Assign(targets=[target], value=node.value)
@@ -407,16 +387,17 @@ class CoreVisitorsMixin:
         """Rename up to the generator whose target rebinds @p old."""
         for gen in node.generators:
             self._rename_free_name(gen.iter, old, new)
-            if any(isinstance(n, ast.Name) and n.id == old for n in ast.walk(gen.target)):
+            if mentions(gen.target, old):
                 return
             for cond in gen.ifs:
                 self._rename_free_name(cond, old, new)
         for part in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
             self._rename_free_name(part, old, new)
 
-    def _dictcomp_needs_loop(self, gen):
+    def _dictcomp_needs_loop(self, comp):
         """True when the converter's dict-comprehension handler cannot iterate
-        @p gen, the comprehension's first generator, but a for-loop can."""
+        the first generator of @p comp, but a for-loop can."""
+        gen = comp.generators[0]
         outer = gen.iter
         is_items_call = (isinstance(outer, ast.Call) and isinstance(outer.func, ast.Attribute)
                          and outer.func.attr == "items")
@@ -432,7 +413,13 @@ class CoreVisitorsMixin:
         is_tuple_target = isinstance(gen.target, ast.Tuple) and (
             isinstance(outer, ast.Name) or isinstance(outer, ast.Call)
             and isinstance(outer.func, ast.Name) and outer.func.id in ("enumerate", "zip"))
-        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target
+        # The handler's loop variable has no declaration to read its type from,
+        # so an item of it (``r["a"]``) cannot be typed; a for-loop types it.
+        reads_item = isinstance(gen.target, ast.Name) and any(
+            isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == gen.target.id for part in [comp.key, comp.value] + gen.ifs
+            for n in ast.walk(part))
+        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target or reads_item
 
     def _maybe_lower_dictcomp_over_items(self, node):
         """Lower a dict comprehension whose iterable is a dict view into ``x = {}``
@@ -457,7 +444,7 @@ class CoreVisitorsMixin:
         if not comp.generators or any(gen.is_async for gen in comp.generators):
             return None
         # The converter's dict-comprehension handler takes one generator only.
-        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp.generators[0]):
+        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp):
             return None
 
         target_id = node.targets[0].id
@@ -511,11 +498,11 @@ class CoreVisitorsMixin:
     def _annotated_assign_for_value(self, target_id, node, was_defaultdict_call):
         """The AnnAssign this assignment's value implies, or None for no annotation.
 
-        Two values imply one: a `defaultdict(...)` call, whose value type the
-        empty Dict literal replacing it no longer carries, and a rewritten
-        nondet builder, whose element types live in its name and which would
-        otherwise leave the converter no return type to infer from
-        (esbmc/esbmc#7575).
+        Three values imply one: a `defaultdict(...)` call, whose value type the
+        empty Dict literal replacing it no longer carries, a rewritten nondet
+        builder, whose element types live in its name and which would otherwise
+        leave the converter no return type to infer from (esbmc/esbmc#7575),
+        and the name of a typed dict (#13047) or its copy().
 
         The two cannot both apply -- by the time this runs a defaultdict call
         has become an `ast.Dict` -- but the nondet arm is still guarded on the
@@ -530,6 +517,15 @@ class CoreVisitorsMixin:
                 and isinstance(node.value.func, ast.Name)):
             annotation = self._nondet_builder_annotation(node.value.func.id)
             known_type = self._infer_type_from_call(node.value)
+        if annotation is None and isinstance(node.value, ast.Name):
+            annotation = self._aliased_dict_annotation(node.value)
+        if annotation is None and isinstance(node.value, ast.Call) and self._copied_dict_name(
+                node.value):
+            copied = self._aliased_dict_annotation(node.value.func.value)
+            stored = self.subscript_stored_values.get(target_id, [])
+            if (copied is not None and target_id not in self.dict_merge_targets
+                    and not self._has_other_value_type(stored, copied.slice.elts[1])):
+                annotation = copied
 
         if annotation is None:
             return None
@@ -633,13 +629,23 @@ class CoreVisitorsMixin:
 
         if isinstance(node.value, ast.Call):
             self._track_call_result_bindings(target_id, node)
+        self._alias_defaultdict(target_id, node.value)
+
+    def _alias_defaultdict(self, target_id, value):
+        """`target = d` names the defaultdict `d`, so a read through `target`
+        fills a missing key from the same factory (#13048)."""
+        name = getattr(value, "id", None)
+        if name in self._defaultdict_factory:
+            self._defaultdict_factory[target_id] = self._defaultdict_factory[name]
+            self._defaultdict_initialized_keys[target_id] = (
+                self._defaultdict_initialized_keys.setdefault(name, set()))
 
     def _track_call_result_bindings(self, target_id, node):
         if isinstance(node.value.func, ast.Name):
             self.instance_class_map[target_id] = node.value.func.id
             if node.value.func.id in self.generator_funcs:
                 self.generator_vars[target_id] = node.value.func.id
-                sentinel = ast.Constant(value=True)
+                sentinel = ast.Constant(value=0 if target_id in self._gen_dynamic else True)
                 ast.copy_location(sentinel, node.value)
                 node.value = sentinel
 
@@ -689,55 +695,186 @@ class CoreVisitorsMixin:
         return annotation
 
     def _handle_multi_target_assign(self, node):
-        has_tuple_target = any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
-        if has_tuple_target:
+        """Evaluate the value once, before any target is bound."""
+        if self._keeps_chained_value(node):
+            assignments, value = [], node.value
+        else:
             tmp_name = f"ESBMC_chain_{self.listcomp_counter}"
             self.listcomp_counter += 1
             tmp_store = ast.Name(id=tmp_name, ctx=ast.Store())
-            self._copy_location_info(node, tmp_store)
             tmp_assign = self._create_individual_assignment(tmp_store, node.value, node)
-            ast.fix_missing_locations(tmp_assign)
-            tmp_load = ast.Name(id=tmp_name, ctx=ast.Load())
-            self._copy_location_info(node, tmp_load)
-            assignments = [tmp_assign]
-            for target in node.targets:
-                sub_assign = self._create_individual_assignment(target, tmp_load, node)
-                ast.fix_missing_locations(sub_assign)
-                if isinstance(target, ast.Name):
-                    self._update_variable_types_simple(target, node.value)
-                assignments.append(sub_assign)
-            return assignments
-
-        assignments = []
+            was_defaultdict_call = self._is_defaultdict_call(node.value)
+            self._update_name_target_assignment_metadata(tmp_name, tmp_assign)
+            assignments = [
+                self._annotated_assign_for_value(tmp_name, tmp_assign, was_defaultdict_call)
+                or tmp_assign
+            ]
+            value = self._copy_location_info(node, ast.Name(id=tmp_name, ctx=ast.Load()))
         for target in node.targets:
-            individual_assign = self._create_individual_assignment(target, node.value, node)
+            assignment = self._create_individual_assignment(target, value, node)
             self._update_variable_types_simple(target, node.value)
-            assignments.append(individual_assign)
+            if value is not node.value and isinstance(target, ast.Name):
+                self._alias_defaultdict(target.id, value)
+                assignment = self._annotate_dict_alias(assignment, node.value)
+            assignments.append(assignment)
         return assignments
 
+    def _keeps_chained_value(self, node):
+        """Whether each target of `node` is assigned the value itself: one built
+        from constants, which evaluates the same each time (#13052)."""
+        constant = (ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)
+        return all(isinstance(n, constant) for n in ast.walk(node.value))
+
+    def _annotate_dict_alias(self, assignment, value):
+        """Annotate `name = alias` with the type of the dict `value` that `alias`
+        holds: a read through `name` cannot see it otherwise (#13047)."""
+        target = assignment.targets[0]
+        annotation = self._create_name_annotation(target.id, value)
+        if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)
+                and annotation.value.id == "dict"):
+            return assignment
+        annotated = ast.AnnAssign(target=target,
+                                  annotation=annotation,
+                                  value=assignment.value,
+                                  simple=1)
+        self._copy_location_info(assignment, annotated)
+        return ast.fix_missing_locations(annotated)
+
+    def _in_class_body(self):
+        return bool(self._bound_method_scopes) and isinstance(self._bound_method_scopes[-1],
+                                                              ast.ClassDef)
+
     def _track_literal_binding(self, name, value):
+        # `axis = [axis]`: replaying the literal would read the new binding.
+        reads_self = isinstance(value, (ast.List, ast.Dict)) and mentions(value, name)
+        # A list that value holds may change through name unseen
+        if value is not None:
+            self._forget_literals_changed_in(value)
         for store, kind in ((self.list_literal_values, ast.List), (self.dict_literal_values,
                                                                    ast.Dict)):
-            if isinstance(value, kind):
+            if (isinstance(value, kind) and not reads_self
+                    and name not in self.literals_changed_across_scopes):
                 store[name] = copy.deepcopy(value)
             else:
                 store.pop(name, None)
             # ``alias = name`` lets later mutation through the alias go unseen.
-            if isinstance(value, ast.Name):
-                store.pop(value.id, None)
+            for shared in self._names_of_result(value):
+                store.pop(shared, None)
 
-    def _invalidate_list_literals_for_call(self, node):
-        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            if node.func.attr in self._MUTATING_LIST_METHODS:
-                self.list_literal_values.pop(node.func.value.id, None)
-            if node.func.attr not in self._PURE_DICT_METHODS:
-                self.dict_literal_values.pop(node.func.value.id, None)
-        if isinstance(node.func, ast.Name) and node.func.id in self._PURE_LIST_CONSUMERS:
-            return
-        for arg in list(node.args) + [kw.value for kw in node.keywords]:
-            if isinstance(arg, ast.Name):
-                self.list_literal_values.pop(arg.id, None)
-                self.dict_literal_values.pop(arg.id, None)
+    def _holds_only_constants(self, node):
+        """Whether @p node is a name tracked as a list of constants, none of
+        which can change."""
+        literal = self.list_literal_values.get(node.id) if isinstance(node, ast.Name) else None
+        return literal is not None and all(
+            isinstance(e, (ast.Constant, ast.UnaryOp)) for e in literal.elts)
+
+    def _unpacks_constants(self, node):
+        """Whether @p node unpacks a list of constants, which gives none of the
+        targets anything that can change."""
+        return (isinstance(node, ast.Assign) and self._holds_only_constants(node.value)
+                and all(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets))
+
+    def _names_of_result(self, node):
+        """The names whose object the expression @p node may evaluate to."""
+        if isinstance(node, ast.Name):
+            return [node.id]
+        if isinstance(node, ast.IfExp):
+            results = [node.body, node.orelse]
+        elif isinstance(node, ast.BoolOp):
+            results = node.values
+        elif isinstance(node, ast.NamedExpr):
+            results = [node.value]
+        else:
+            return []
+        return [name for result in results for name in self._names_of_result(result)]
+
+    def _names_shared_by(self, node):
+        """The names whose value @p node, apart from its children, gives another
+        name or holder, through which it may change."""
+        held = []
+        if isinstance(node, ast.Call):
+            if not (isinstance(node.func, ast.Name) and node.func.id in self._PURE_LIST_CONSUMERS):
+                held = node.args + [kw.value for kw in node.keywords]
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            held = node.elts
+        elif isinstance(node, ast.Dict):
+            held = node.values
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return, ast.Yield)):
+            held = [] if self._unpacks_constants(node) else [node.value]
+        return [name for n in held for name in self._names_of_result(n)]
+
+    def _literals_changed_by(self, node):
+        """The names whose list or dict @p node, apart from its children, binds,
+        changes or shares."""
+        changed = None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            changed = node.func.value
+            # A method of an element that is a constant changes nothing (#6264)
+            if (node.func.attr in self._PURE_CONTAINER_METHODS
+                    or isinstance(changed, ast.Subscript)
+                    and self._holds_only_constants(changed.value)):
+                changed = None
+        elif isinstance(node, (ast.Name, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
+            changed = node
+        while isinstance(changed, ast.Subscript):
+            changed = changed.value
+        return self._names_shared_by(node) + self._names_of_result(changed)
+
+    def _forget_literals_changed_in(self, tree):
+        """Drop the tracked literals that @p tree changes anywhere."""
+        for node in ast.walk(tree):
+            self._forget_literals_changed_by(node)
+
+    def _forget_literals_changed_by(self, node):
+        for name in self._literals_changed_by(node):
+            self.list_literal_values.pop(name, None)
+            self.dict_literal_values.pop(name, None)
+
+    def _literals_changed_across_scopes(self, module):
+        """The names that a function reads or changes in a scope around it, and
+        that are changed after they are bound. The order of the calls, not that
+        of the text, decides which value a read finds (#13716)."""
+        outer = set()
+        for scope in ast.walk(module):
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                parameters = {n.arg for n in ast.walk(scope.args) if isinstance(n, ast.arg)}
+                used = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+                outer |= used - parameters - self._locally_bound_names(scope)
+        changes = Counter(name for node in ast.walk(module)
+                          for name in self._literals_changed_by(node))
+        return {name for name in outer if changes[name] > 1}
+
+    def _is_sorted_over_str(self, node):
+        """Whether node is sorted(s), with no key, of a str constant or name."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id
+                == "sorted" and len(node.args) == 1 and all(kw.arg != "key"
+                                                            for kw in node.keywords)):
+            return False
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant):
+            return isinstance(arg.value, str)
+        return self._is_str_name(arg)
+
+    def _maybe_rewrite_sorted_over_str(self, node):
+        """sorted(s) of a str -> sorted([c for c in s]).
+
+        sorted() reads its argument as a list, so a str's bytes were read as
+        list items (an array bounds violation).
+        """
+        if not self._is_sorted_over_str(node):
+            return None
+        arg = node.args[0]
+        elem = f"__esbmc_sorted_char_{node.lineno}_{node.col_offset}"
+        node.args[0] = ast.ListComp(elt=self._load_name(elem),
+                                    generators=[
+                                        ast.comprehension(target=self._load_name(elem, ast.Store()),
+                                                          iter=arg,
+                                                          ifs=[],
+                                                          is_async=0)
+                                    ])
+        ast.copy_location(node.args[0], arg)
+        ast.fix_missing_locations(node)
+        return self.visit(node)
 
     def _maybe_rewrite_newtype_call(self, node):
         if (isinstance(node.func, ast.Name) and node.func.id in self.newtype_vars
@@ -755,10 +892,8 @@ class CoreVisitorsMixin:
         captures = self._captures_receiver(target, value)
         # A method does not see the class body's names, so a binding there
         # would reach calls that do not refer to it.
-        in_class_body = bool(self._bound_method_scopes) and isinstance(
-            self._bound_method_scopes[-1], ast.ClassDef)
         if not (resolvable and isinstance(target, ast.Name) and isinstance(value, ast.Attribute)
-                and target.id not in self.unscoped_binding_names and not in_class_body and
+                and target.id not in self.unscoped_binding_names and not self._in_class_body() and
                 (captures or isinstance(value.value, ast.Name)) and self._needs_no_method_value(
                     target, value) and not getattr(value, FUNCTION_VALUE, False)):
             if isinstance(target, ast.Name):
@@ -1174,6 +1309,12 @@ class CoreVisitorsMixin:
         ast.fix_missing_locations(result)
         return result
 
+    def _read_enum_class_members(self, node):
+        """Give a len(), list() or tuple() of an Enum class its members (#13737)."""
+        if (isinstance(node.func, ast.Name) and node.func.id in ("len", "list", "tuple")
+                and not self._builtin_is_shadowed(node.func.id)):
+            node.args = [self._enum_members(arg) for arg in node.args]
+
     @staticmethod
     def _normalize_math_gcd_lcm_variadic(node):
         # math.gcd / math.lcm accept any number of integer arguments in CPython,
@@ -1239,6 +1380,8 @@ class CoreVisitorsMixin:
         # a second time, and the duplicate check then rejects the frontend's own
         # output (#7542).
         if consumed:
+            # Python evaluates them in source order (#12759).
+            node.esbmc_keyword_order = list(keywords)
             node.keywords = [kw for kw in node.keywords if kw.arg not in consumed]
 
     def _apply_call_signature_defaults(self, node):
@@ -1285,8 +1428,7 @@ class CoreVisitorsMixin:
 
     def _prepare_generator_function(self, node):
         node = self._YieldFromToFor(self).visit(node)
-        is_generator = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-        if not is_generator:
+        if not has_yield(node):
             return node, False
         if self._is_recursive_call(node.name, node.body):
             return self._transform_recursive_generator(node), False
@@ -1653,7 +1795,7 @@ class CoreVisitorsMixin:
         split = self._split_assign(node)
         if split is not None:
             return split
-        self._invalidate_list_literals_for_assign_targets(node.targets)
+        self._invalidate_list_literals_for_assign(node)
         self._update_assignment_call_origins(node.targets, node.value)
         neutralized_target = self._neutralize_sorted_items_view(node)
 
@@ -1700,7 +1842,8 @@ class CoreVisitorsMixin:
         split = self._split_linspace_retstep(node)
         if split is not None:
             return [self.visit(statement) for statement in split]
-        bound = self._bind_reordered_call_arg(node)
+        bound = (self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
+                 or self._bind_value_before_index(node))
         if bound is None:
             return None
         statements = []
@@ -1727,6 +1870,42 @@ class CoreVisitorsMixin:
         bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=arg)
         ast.copy_location(bind, node)
         value.args[0] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    @staticmethod
+    def _bind_whole_walrus(node):
+        """Split `x = (t := v)` into `t = v` and `x = t`, the order CPython runs it in.
+        Each is then typed as a plain assignment: a new attribute target had no type
+        (#12980), and an instance was copied into x rather than shared (#12979)."""
+        value = node.value
+        if not isinstance(value, ast.NamedExpr):
+            return None
+        name = value.target.id
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    def _may_have_effect(self, node):
+        """Whether @p node calls anything but a builtin that only reads."""
+        return any(
+            isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in
+                                             self._PURE_LIST_CONSUMERS - {"next", "print"})
+            for n in ast.walk(node))
+
+    def _bind_value_before_index(self, node):
+        """Split `d[f()] = g()` into `t = g()` and `d[f()] = t`, the order CPython
+        runs it in (#13732)."""
+        if not (any(
+                isinstance(target, ast.Subscript) and self._may_have_effect(target)
+                for target in node.targets) and self._may_have_effect(node.value)):
+            return None
+        name = f"ESBMC_value_{self._next_unpack_tmp_id()}"
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=node.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node.value)
         ast.fix_missing_locations(bind)
         return bind
 
@@ -1972,6 +2151,27 @@ class CoreVisitorsMixin:
             return isinstance(node.value, bytes)
         return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "bytes"
 
+    def _is_str_name(self, node):
+        return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "str"
+
+    def _is_str_slice(self, node):
+        """Whether node is a slice, such as `s[::-1]`, of a str constant or name."""
+        if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+            return False
+        value = node.value
+        return (isinstance(value, ast.Constant) and isinstance(value.value, str)
+                or self._is_str_name(value) or self._is_str_slice(value))
+
+    def _unwrap_list_of_str(self, iterable):
+        """`s` for the loop iterable `list(s)` with s a str: both yield its
+        characters, and the comprehension list(s) is rewritten to is not a loop
+        iterable the converter supports."""
+        if (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name)
+                and iterable.func.id == "list" and len(iterable.args) == 1 and not iterable.keywords
+                and self._is_str_name(iterable.args[0])):
+            return iterable.args[0]
+        return iterable
+
     def _maybe_rewrite_list_over_instance(self, node):
         """list(x) of a user-class instance or of bytes -> [v for v in x].
 
@@ -1979,13 +2179,16 @@ class CoreVisitorsMixin:
         so list() of a non-iterable instance verified where CPython raises
         TypeError. The comprehension iterates through the class's own protocol.
         It also reads a bytes object as the list of its integer elements, where
-        the generic builder got the length and element layout wrong (#11172).
+        the generic builder got the length and element layout wrong (#11172),
+        and a str variable as the list of its characters, where the builder
+        returned the str itself.
         """
         if not (isinstance(node.func, ast.Name) and node.func.id == "list" and len(node.args) == 1
                 and not node.keywords):
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
-        if not (self._is_bytes_operand(node.args[0])
+        if not (self._is_bytes_operand(node.args[0]) or self._is_str_name(node.args[0])
+                or self._is_str_slice(node.args[0])
                 or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"
@@ -2031,26 +2234,19 @@ class CoreVisitorsMixin:
 
     def visit_Call(self, node):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements,import-outside-toplevel,no-else-raise
         self._expand_starred_call_args(node)
-        self._invalidate_list_literals_for_call(node)
+        self._forget_literals_changed_by(node)
         rewritten_nondet = self._rewrite_nondet_collection_call(node)
         if rewritten_nondet is not None:
             self.generic_visit(rewritten_nondet)
             return rewritten_nondet
-        rewritten_dunder = self._maybe_rewrite_operator_dunder_call(node)
-        if rewritten_dunder is not None:
-            return rewritten_dunder
-        rewritten_dict_list = self._maybe_rewrite_dict_to_list_call(node)
-        if rewritten_dict_list is not None:
-            return rewritten_dict_list
-        rewritten_iter_list = self._maybe_rewrite_list_over_iterator(node)
-        if rewritten_iter_list is not None:
-            return rewritten_iter_list
-        rewritten_instance_list = self._maybe_rewrite_list_over_instance(node)
-        if rewritten_instance_list is not None:
-            return rewritten_instance_list
-        rewritten_newtype = self._maybe_rewrite_newtype_call(node)
-        if rewritten_newtype is not None:
-            return rewritten_newtype
+        for rewrite in (self._maybe_rewrite_operator_dunder_call,
+                        self._maybe_rewrite_dict_to_list_call,
+                        self._maybe_rewrite_list_over_iterator,
+                        self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
+                        self._maybe_rewrite_sorted_over_str):
+            rewritten_call = rewrite(node)
+            if rewritten_call is not None:
+                return rewritten_call
 
         rewritten = self._rewrite_dataclass_api_call(node)
         if rewritten is not node:
@@ -2075,6 +2271,7 @@ class CoreVisitorsMixin:
         raising = self._bind_numpy_constructor_call(node)
         if raising is not None:
             return raising
+        self._read_enum_class_members(node)
         self._normalize_builtin_keyword_args(node)
         self._normalize_math_gcd_lcm_variadic(node)
 

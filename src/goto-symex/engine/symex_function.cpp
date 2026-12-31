@@ -36,9 +36,8 @@ bool goto_symex_utils::is_alloca_return_value_name(const std::string &name)
 
 namespace
 {
-// The trailing symbol name of a mangled identifier (`c:@F@exit` -> `exit`,
-// `c:main.c@F@foo` -> `foo`). Used to spot library terminators by base name
-// regardless of the file/scope prefix the frontend attaches.
+// The name at the end of a mangled identifier: `exit` for `c:@F@exit`, `foo`
+// for `c:main.c@F@foo`.
 std::string trailing_symbol_name(const irep_idt &identifier)
 {
   const std::string &s = identifier.as_string();
@@ -46,13 +45,11 @@ std::string trailing_symbol_name(const irep_idt &identifier)
   return at == std::string::npos ? s : s.substr(at + 1);
 }
 
-// A call to one of these ends the current path without returning normally and
-// without recursing further: exit()/abort()/_Exit() and the __assert_fail
-// family model this with a trailing `__ESBMC_assume(0)` in their bodies
-// (src/c2goto/library/stdlib.c), which the caller-local CFG walk below cannot
-// see. Treating such a call as a terminating path keeps a recursion whose base
-// case is `exit()`/`abort()` (rather than a normal `return`) from being
-// misreported as CWE-674 — the structural dual of reaching END_FUNCTION.
+// Whether a call to this function ends the path. The models of exit(), abort()
+// and the like do so with `__ESBMC_assume(0)` (src/c2goto/library/stdlib.c),
+// which the walk below, limited to the caller's body, does not see. Without
+// this, a recursion whose base case calls one of them would be reported as
+// CWE-674.
 bool is_terminating_call(const irep_idt &identifier)
 {
   static const std::unordered_set<std::string> terminators = {
@@ -68,6 +65,37 @@ bool is_terminating_call(const irep_idt &identifier)
   return terminators.count(trailing_symbol_name(identifier)) != 0;
 }
 
+// Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
+// is held in no variable, so an unknown call cannot invalidate it either.
+bool is_assignable(const expr2tc &e)
+{
+  if (is_typecast2t(e))
+    return is_assignable(to_typecast2t(e).from);
+  if (is_if2t(e))
+    return is_assignable(to_if2t(e).true_value) &&
+           is_assignable(to_if2t(e).false_value);
+  return is_lvalue(e);
+}
+
+// A function declared noreturn does not return to its caller (C11 6.7.4p8),
+// so with no body to run, a call to it ends the path. Not so for longjmp and
+// the thread exits: control goes on at setjmp or in the other threads, which
+// an assume(false) would cut as well.
+bool never_returns(const namespacet &ns, const irep_idt &identifier)
+{
+  static const std::unordered_set<std::string> resume_elsewhere = {
+    "longjmp",
+    "_longjmp",
+    "siglongjmp",
+    "__longjmp_chk",
+    "__builtin_longjmp",
+    "pthread_exit",
+    "thrd_exit"};
+  const symbolt *s = ns.lookup(identifier);
+  return s && s->get_type().get_bool("#noreturn") &&
+         resume_elsewhere.count(trailing_symbol_name(identifier)) == 0;
+}
+
 // The interval domain never sees a callee's parameter bindings (#8055).
 void havoc_parameters(
   std::optional<interval_domaint> &domain,
@@ -79,25 +107,16 @@ void havoc_parameters(
     domain->havoc_rec(symbol2tc(type.arguments[i], type.argument_names[i]));
 }
 
-// A recursive function has a *reachable base case* iff some path from its
-// entry leaves the function — reaching END_FUNCTION or a terminating call
-// (exit/abort/...) — without going through a direct recursive self-call. If no
-// such path exists, the function can never leave without first recursing again
-// — the recursion is genuinely unbounded (CWE-674 "Uncontrolled Recursion")
-// rather than merely deep.
-//
-// The analysis is deliberately structural and reachability-only: it walks the
-// CFG treating a direct self-call as an impassable edge and otherwise following
-// get_successors(), and does *not* reason about branch feasibility. A base case
-// guarded by a statically-false condition (`if (0) return 0;`) therefore still
-// counts as a reachable base case as long as goto constant-folding leaves the
-// branch in the CFG; this keeps the label a pure function of the goto program.
-// It is sound but incomplete — it never reports a recursion that has *any*
-// non-recursive exit path, so terminating recursion that only exhausts the
-// unwinding bound keeps the existing "recursion unwinding assertion" comment.
-// Callers consult this solely to relabel a recursion-unwinding claim that has
-// already fired (the recursion really did reach the bound on a feasible path),
-// so the combination is a sound witness of non-termination.
+// Whether no path from the entry leaves the function, by END_FUNCTION or a
+// terminating call, without a direct call of itself first. Such a recursion
+// never ends (CWE-674 "Uncontrolled Recursion") rather than being merely deep.
+// The walk follows get_successors() and ignores whether a branch is feasible,
+// so the base case in `if (0) return 0;` counts as long as constant folding
+// keeps the branch. It sees only this body and the names in
+// is_terminating_call: a base case that ends in another way, as through a
+// helper that calls exit(), is missed, and a recursion that ends is then
+// labelled uncontrolled. The result only chooses the comment of a claim that is
+// made at the recursion bound in either case.
 bool recursion_has_no_base_case(
   const goto_functiont &goto_function,
   const irep_idt &identifier)
@@ -115,18 +134,16 @@ bool recursion_has_no_base_case(
     if (!visited.insert(&*cur).second)
       continue;
     if (cur->is_end_function())
-      return false; // a normal return path exists: base case reachable
+      return false; // a normal return: the base case is reachable
     if (cur->is_function_call())
     {
       const code_function_call2t &c = to_code_function_call2t(cur->code);
       if (is_symbol2t(c.function))
       {
         const irep_idt &callee = to_symbol2t(c.function).thename;
-        // A direct recursive self-call is an impassable sink: reaching an exit
-        // through it requires the recursion to bottom out first.
+        // An exit behind a self-call needs that call to return first.
         if (callee == identifier)
           continue;
-        // A terminating call (exit/abort/...) ends the path without recursing.
         if (is_terminating_call(callee))
           return false;
       }
@@ -138,9 +155,161 @@ bool recursion_has_no_base_case(
         work.push_back(s);
   }
 
-  return true; // every exit path passes through the recursive self-call
+  return true; // every exit is behind a self-call
+}
+
+// Whether parameter @p i of the function @p symbol points to const, which a
+// body may not write through (C11 6.7.3p6).
+bool points_to_const(const symbolt *symbol, size_t i)
+{
+  if (!symbol || !symbol->get_type().is_code())
+    return false;
+  const code_typet::argumentst &params =
+    to_code_type(symbol->get_type()).arguments();
+  return i < params.size() && params[i].type().subtype().cmt_constant();
+}
+
+// Whether a function defined in another translation unit can name the object
+// @p s. clang puts the file name after "c:" in the USR of a declaration with
+// internal or no linkage (C11 6.2.2), so "c:@" marks external linkage, also for
+// a C++ static data member, which file_local does not tell from a file static.
+// The objects of the standard library, such as std::cout, are left out.
+bool is_external_object(const symbolt &s)
+{
+  return s.static_lifetime && s.lvalue && !s.is_type &&
+         !s.get_type().is_code() && !is_reference(s.get_type()) &&
+         has_prefix(s.id.as_string(), "c:@") &&
+         !has_prefix(s.id.as_string(), "c:@N@std@") &&
+         s.id.as_string().find("__ESBMC_") == std::string::npos;
+}
+
+// A nondet value for @p object that keeps its vtable pointers: they are set
+// when it is constructed, and no write to a member changes them.
+expr2tc nondet_object(const namespacet &ns, const expr2tc &object)
+{
+  const type2tc type = ns.follow(object->type);
+  if (!is_struct_type(type))
+    return gen_nondet(object->type);
+  const struct_type2t &s = to_struct_type(type);
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < s.members.size(); ++i)
+  {
+    const expr2tc member = member2tc(s.members[i], object, s.member_names[i]);
+    members.push_back(
+      id2string(s.member_names[i]).ends_with("::@vtable_pointer")
+        ? member
+        : nondet_object(ns, member));
+  }
+  return constant_struct2tc(type, members);
 }
 } // namespace
+
+void goto_symext::havoc_bodyless_call_writes(
+  const code_function_call2t &call,
+  const irep_idt &identifier)
+{
+  const std::string name = get_pretty_name(identifier.as_string());
+  if (!options.get_bool_option("havoc-undefined-functions"))
+  {
+    log_warning(
+      "no body for function {}, so its writes to memory are not modelled",
+      name);
+    return;
+  }
+  log_warning("no body for function {}", name);
+  if (cur_state->guard.is_false())
+    return;
+
+  // The call is not a dereference: a NULL or invalid argument reaches no
+  // object and is not reported.
+  const symbolt *symbol = ns.lookup(identifier);
+  std::vector<write_targett> targets;
+  const auto add_pointees = [&](const expr2tc &pointer) {
+    if (!is_pointer_type(pointer))
+      return;
+    internal_deref_items.clear();
+    expr2tc deref = dereference2tc(get_empty_type(), pointer);
+    dereference(deref, dereferencet::INTERNAL, true);
+    collect_write_targets(cur_state->guard, targets);
+  };
+  for (size_t i = 0; i < call.operands.size(); ++i)
+  {
+    const expr2tc &arg = call.operands[i];
+    if (!is_nil_expr(arg) && !points_to_const(symbol, i))
+      add_pointees(arg);
+  }
+
+  // A compiler builtin writes only through its arguments.
+  if (!has_prefix(name, "__builtin_"))
+    ns.get_context().foreach_operand_in_order([&](const symbolt &s) {
+      if (!is_external_object(s))
+        return;
+      const expr2tc global = symbol2tc(migrate_symbol_type(s), s.id);
+      if (!s.get_type().subtype().cmt_constant())
+        add_pointees(global);
+      targets.push_back({global, cur_state->guard});
+    });
+
+  for (const write_targett &target : targets)
+  {
+    // A string literal, a function or a const static is not written.
+    if (
+      !is_symbol2t(target.object) || is_code_type(target.object->type) ||
+      is_read_only(target.object))
+      continue;
+    symex_assign(
+      code_assign2tc(target.object, nondet_object(ns, target.object)),
+      false,
+      target.guard);
+    // The online interval domain sees only the call's result.
+    if (interval_domain_state)
+      interval_domain_state->havoc_rec(
+        symbol2tc(get_empty_type(), to_symbol2t(target.object).thename));
+  }
+}
+
+void goto_symext::havoc_bodyless_targets(
+  const code_function_call2t &call,
+  const std::list<std::pair<guard2tc, expr2tc>> &targets)
+{
+  if (!options.get_bool_option("havoc-undefined-functions"))
+  {
+    for (const auto &target : targets)
+    {
+      const std::string &id = to_symbol2t(target.second).thename.as_string();
+      log_warning(
+        "no body for function {}", id.substr(id.find_last_of('@') + 1));
+    }
+    return;
+  }
+
+  // Each target writes under its own guard, so this state stays the one
+  // where the pointer reaches none of them.
+  const guard2tc entry = cur_state->guard;
+  expr2tc reached = gen_false_expr();
+  for (const auto &[guard, target] : targets)
+  {
+    expr2tc g = guard.as_expr();
+    cur_state->rename(g);
+    do_simplify(g);
+    cur_state->guard.add(g);
+    code_function_call2t direct = call;
+    direct.function = target;
+    havoc_bodyless_call_writes(direct, to_symbol2t(target).thename);
+    assign_nondet_call_result(call.ret, cur_state->guard);
+    cur_state->guard = entry;
+    reached = or2tc(reached, g);
+  }
+
+  // With no target that has a body, the call goes on in this state.
+  if (targets.empty() || cur_state->top().cur_function_ptr_targets.empty())
+    return;
+  statet::merge_state_listt &merge_state_list =
+    cur_state->top().merge_state_map[std::next(cur_state->source.pc)];
+  merge_state_list.emplace_back(*cur_state);
+  snapshot_interval_domain(merge_state_list.back());
+  merge_state_list.back().guard.add(reached);
+}
 
 void goto_symext::recursion_bound(
   const goto_functiont &goto_function,
@@ -148,10 +317,8 @@ void goto_symext::recursion_bound(
 {
   if (!no_unwinding_assertions)
   {
-    // Distinguish a genuine weakness (a recursive function with no
-    // reachable base case — CWE-674) from a merely-exhausted k-bound. Only
-    // the former gets the "uncontrolled recursion" comment that the CWE
-    // mapping recognises; the latter stays intentionally unmapped.
+    // Only a recursion with no reachable base case gets the comment that maps
+    // to CWE-674; one that reached the bound stays unmapped.
     if (recursion_has_no_base_case(goto_function, identifier))
       claim(
         gen_false_expr(),
@@ -159,14 +326,13 @@ void goto_symext::recursion_bound(
     else
       claim(gen_false_expr(), "recursion unwinding assertion");
 
-    // The cut path must stay dead after the caller returns (issue #11263).
-    // --partial-order without --deadlock-check keeps the old behaviour: its
-    // memory model reads a path that ends early as a finished thread.
+    // The cut path must stay dead after the caller returns (#11263). Not so
+    // under --partial-order without --deadlock-check: its memory model reads a
+    // path that ends early as a finished thread.
     if (!options.get_bool_option("partial-order"))
     {
       expr2tc now_guard = cur_state->guard.as_expr();
       expr2tc not_now = not2tc(now_guard);
-      guard_by_interleaving(not_now);
       target->assumption(now_guard, not_now, cur_state->source, first_loop);
       cur_state->guard.make_false();
     }
@@ -179,10 +345,8 @@ void goto_symext::recursion_bound(
     cur_state->guard.make_false();
   else
   {
-    // Add an unwinding assumption.
     expr2tc now_guard = cur_state->guard.as_expr();
     expr2tc not_now = not2tc(now_guard);
-    guard_by_interleaving(not_now);
     target->assumption(now_guard, not_now, cur_state->source, first_loop);
   }
 }
@@ -205,13 +369,11 @@ bool goto_symext::get_unwind_recursion(
       log_warning(
         "k-induction does not support recursion yet. Disabling inductive step");
 
-      // Disable inductive step on recursion
       options.set_option("disable-inductive-step", true);
 
-      // If we're actually running the inductive step right now, abort
-      // symex: the IS encoding would be unsound, and finishing it just
-      // wastes time and risks producing a contradictory verdict before
-      // the strategy layer can downgrade the result to UNKNOWN.
+      // The encoding of a running inductive step would be unsound, so stop now.
+      // The strategy layer then reports UNKNOWN rather than a contradictory
+      // verdict.
       if (inductive_step)
         throw inductive_step_disabled_exceptiont("recursion");
     }
@@ -238,22 +400,17 @@ expr2tc goto_symext::argument_value(
   if (base_type_eq(arg_type, rhs->type, ns))
     return rhs;
 
-  // we are willing to do some limited conversion
   if (
     (is_number_type(arg_type) || is_pointer_type(arg_type)) &&
     (is_number_type(rhs->type) || is_pointer_type(rhs->type)))
     return typecast2tc(arg_type, rhs);
 
-  // Special handling for Python object semantics:
-  // Allow pointer types to match struct parameter types since Python
-  // objects are always passed by reference (pointer), but type
-  // annotations declare parameters with struct types (e.g., def
-  // __init__(self, f: Foo))
+  // Python passes objects by reference, but an annotation such as
+  // `def __init__(self, f: Foo)` declares a struct parameter.
   if (is_pointer_type(rhs->type) && is_struct_type(arg_type))
   {
     type2tc ptr_subtype = to_pointer_type(rhs->type).subtype;
 
-    // Resolve symbol types
     while (is_symbol_type(ptr_subtype))
     {
       const symbol_type2t &sym_type = to_symbol_type(ptr_subtype);
@@ -264,8 +421,6 @@ expr2tc goto_symext::argument_value(
         break;
     }
 
-    // Type is compatible (pointer to struct), dereference pointer for
-    // assignment
     if (base_type_eq(arg_type, ptr_subtype, ns))
       return dereference2tc(arg_type, rhs);
   }
@@ -292,22 +447,16 @@ unsigned goto_symext::argument_assignments(
   const code_type2t &function_type,
   const std::vector<expr2tc> &arguments)
 {
-  // iterates over the operands
   std::vector<expr2tc>::const_iterator it1 = arguments.begin();
 
-  // iterates over the types of the arguments
   for (unsigned int name_idx = 0; name_idx < function_type.arguments.size();
        ++name_idx)
   {
     const irep_idt &identifier = function_type.argument_names[name_idx];
 
-    // If we run out of actual arguments before the formal parameter list is
-    // exhausted, the call site disagrees with the function definition.  In
-    // practice this occurs when a function pointer with an unprototyped type
-    // (e.g. void (*g)()) is used to call a function with a different
-    // signature.  Model the missing argument as a nondeterministic value,
-    // mirroring the symmetric "too many arguments" branch below which
-    // silently drops extras.
+    // The call passes too few arguments, as through a function pointer without
+    // a prototype, `void (*g)()`. The missing ones are nondeterministic; extra
+    // ones are dropped below.
     if (it1 == arguments.end())
     {
       log_warning(
@@ -355,11 +504,9 @@ unsigned goto_symext::argument_assignments(
       auto const &arg_type = function_type.arguments[name_idx];
       rhs = argument_value(arg_type, rhs, identifier);
 
-      // 'Declare' the argument before assigning a value to it
       expr2tc lhs = symbol2tc(function_type.arguments[name_idx], identifier);
       symex_decl(code_decl2tc(lhs->type, identifier));
 
-      // Assign value to function argument
       // TODO: Should we hide it (true means hidden)?
       symex_assign(
         code_assign2tc(lhs, rhs),
@@ -372,9 +519,8 @@ unsigned goto_symext::argument_assignments(
   unsigned va_index = UINT_MAX;
   if (function_type.ellipsis)
   {
-    // These are va_arg arguments; their types may differ from call to call.
-    // Build the `<fn>::va_arg` prefix once; each iteration only appends the
-    // counter, rather than rebuilding the whole prefix string every probe.
+    // The types of the variadic arguments may differ from call to call. Build
+    // the prefix once, not at every probe.
     const std::string va_prefix = id2string(function_identifier) + "::va_arg";
     auto va_name = [&va_prefix](unsigned n) {
       return va_prefix + std::to_string(n);
@@ -389,7 +535,6 @@ unsigned goto_symext::argument_assignments(
     {
       irep_idt identifier = va_name(va_count);
 
-      // add to symbol table
       symbolt symbol;
       symbol.id = identifier;
       symbol.name = "va_arg" + std::to_string(va_count);
@@ -400,20 +545,18 @@ unsigned goto_symext::argument_assignments(
         log_error("Couldn't add new va_arg symbol");
         abort();
       }
-      // 'Declare' the argument before assigning a value to it
       symex_decl(code_decl2tc((*it1)->type, identifier));
 
       expr2tc sym = symbol2tc((*it1)->type, identifier);
       cur_state->top().level1.get_ident_name(sym);
 
-      // Assign value to function argument
       // TODO: Should we hide it (true means hidden)?
       symex_assign(code_assign2tc(sym, *it1), true);
     }
   }
   else if (it1 != arguments.end())
   {
-    // we got too many arguments, but we will just ignore them
+    // Extra arguments are ignored.
   }
 
   return va_index;
@@ -429,12 +572,11 @@ void goto_symext::symex_function_call(const expr2tc &code)
     symex_function_call_deref(code);
 }
 
-/// Ackermannise rather than drop congruence outright: for every earlier
-/// application of this callee, assume equal arguments imply an equal result.
-/// That is the defining property of an uninterpreted function, and stating it
-/// here keeps the tuple-sorted symbol out of the solver (GitHub #6965). Sound:
-/// it rules out only non-functional behaviour. It needs operands the encoding
-/// can compare, so aggregates still fall through uncongruent.
+/// For every earlier application of this callee, assume that equal arguments
+/// give an equal result (Ackermann's reduction). This is the defining property
+/// of an uninterpreted function, so it is sound, and stating it here keeps a
+/// symbol over tuples out of the solver (#6965). The operands must be
+/// comparable, so aggregates get no congruence.
 void goto_symext::assume_uf_congruence(
   const irep_idt &identifier,
   const irep_idt &name,
@@ -476,18 +618,11 @@ bool goto_symext::symex_uninterpreted_function(
   const code_function_call2t &call,
   const irep_idt &identifier)
 {
-  // A function whose name begins "__ESBMC_uninterpreted_" (ESBMC's native
-  // namespace) or "__CPROVER_uninterpreted_" (CBMC compatibility) is modelled
-  // as an uninterpreted function: its value is an arbitrary but *fixed*
-  // function of its arguments (functional congruence). Any concrete body,
-  // including its side effects, is deliberately discarded. The mangled
-  // identifier looks like "c:@F@__ESBMC_uninterpreted_equals"; the C-level name
-  // (used only for the prefix test) is the suffix after the last '@'.
-  //
-  // Both prefixes are always recognised: the "__CPROVER_uninterpreted_" alias
-  // maps onto the native semantics, matching CBMC (which likewise ignores any
-  // body). Both namespaces are reserved, so no legitimate program relies on
-  // such a body executing.
+  // The value is an arbitrary but fixed function of the arguments. The
+  // "__CPROVER_" prefix is CBMC's. As in CBMC, a body is ignored with its side
+  // effects; both prefixes are reserved, so no valid program relies on one. In
+  // a mangled identifier such as "c:@F@__ESBMC_uninterpreted_equals" the C name
+  // follows the last '@'.
   const std::string &mangled = identifier.as_string();
   std::string name = mangled.substr(mangled.rfind('@') + 1);
   if (
@@ -495,21 +630,17 @@ bool goto_symext::symex_uninterpreted_function(
     !has_prefix(name, "__CPROVER_uninterpreted_"))
     return false;
 
-  // On a dead branch the call is still "handled" (its body stays
-  // uninterpreted), but it must contribute no fresh result or congruence
-  // history: those would be vacuous here yet pollute every later live call to
-  // the same function. This matters because the native prefix reaches us via
-  // run_intrinsic, which runs even under a false guard, and a function-pointer
-  // call can reach the CPROVER path the same way.
+  // The call is still handled on a dead path, but must add no result or
+  // congruence history, which would burden every later live call. The native
+  // prefix gets here under a false guard because run_intrinsic does; a call
+  // through a function pointer can as well.
   if (cur_state->guard.is_false())
     return true;
 
-  // A void uninterpreted function has no observable result to constrain; the
-  // body is still skipped so it stays uninterpreted.
+  // A void function has no result to constrain; its body is still skipped.
   if (is_nil_expr(call.ret))
     return true;
 
-  // Read and rename the arguments to their current SSA terms.
   std::vector<expr2tc> arguments = call.operands;
   for (auto &argument : arguments)
   {
@@ -517,14 +648,12 @@ bool goto_symext::symex_uninterpreted_function(
     do_simplify(argument);
   }
 
-  // A native uninterpreted-function symbol can only be declared over scalar
-  // (number/bool) argument and result sorts. A pointer or aggregate operand
-  // lowers to a tuple sort, which mk_smt_uninterpreted_function cannot encode
-  // and which aborts the solver backend (GitHub #5369; the CBMC aws-c-common
-  // harnesses hit this with a `const void *` hasher/equals argument). When any
-  // argument or the result is non-scalar, fall back to a fresh nondeterministic
-  // result, and recover congruence explicitly where the operands are still
-  // comparable (below).
+  // A solver can declare an uninterpreted function only over scalar sorts. A
+  // pointer or an aggregate becomes a tuple, which
+  // mk_smt_uninterpreted_function cannot encode and which aborts the backend
+  // (#5369), as with a `const void *` argument of a hash function. For those,
+  // use a nondeterministic result and state congruence below where the operands
+  // are comparable.
   bool uf_encodable = is_number_type(call.ret->type);
   for (const expr2tc &argument : arguments)
     uf_encodable = uf_encodable && is_number_type(argument->type);
@@ -532,13 +661,9 @@ bool goto_symext::symex_uninterpreted_function(
   expr2tc result;
   if (uf_encodable)
   {
-    // Emit an uninterpreted-function application and assign it to the return.
-    // Functional congruence (equal arguments imply an equal result) is enforced
-    // downstream by the SMT backend's native uninterpreted-function support
-    // (with a generic Ackermannisation fallback for solvers that lack it), so
-    // no congruence history is tracked here. Key the function on the full
-    // mangled identifier so two genuinely distinct symbols that share a C-level
-    // name are never tied together by congruence.
+    // The SMT backend enforces congruence, natively or by Ackermann's
+    // reduction, so no history is kept here. The full mangled identifier is the
+    // key, so that two symbols with the same C name are not tied together.
     result = uninterpreted_func2tc(call.ret->type, mangled, arguments);
   }
   else
@@ -586,15 +711,12 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   const code_function_call2t &call = to_code_function_call2t(expr);
   const irep_idt &identifier = to_symbol2t(call.function).thename;
 
-  // Intercept "__ESBMC_uninterpreted_*" / "__CPROVER_uninterpreted_*" calls
-  // before inlining any body.
   if (symex_uninterpreted_function(call, identifier))
   {
     cur_state->source.pc++;
     return;
   }
 
-  // find code in function map
   goto_functionst::function_mapt::const_iterator it =
     goto_functions.function_map.find(identifier);
 
@@ -617,10 +739,9 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
 
   BigInt &unwinding_counter = cur_state->function_unwind[identifier];
 
-  // NOTE: for k-way recursive functions (e.g. doubly-recursive fibonacci),
-  // each of the k recursive call sites can independently recurse to depth N,
-  // producing O(k^N) total inlinings for --unwind N.  Use --unwind D+1 where
-  // D is the maximum recursion depth reachable under the input constraints.
+  // Each of the k self-calls of a k-way recursion (e.g. Fibonacci) can recurse
+  // to depth N, so --unwind N gives O(k^N) inlinings. A bound of D+1 suffices,
+  // where D is the largest depth the inputs allow.
   if (get_unwind_recursion(identifier, unwinding_counter))
   {
     recursion_bound(goto_function, identifier);
@@ -630,30 +751,29 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
 
   if (!goto_function.body_available)
   {
-    log_warning(
-      "no body for function {}", get_pretty_name(identifier.as_string()));
+    havoc_bodyless_call_writes(call, identifier);
 
-    /*
-     * For unknown functions, iterate over its arguments and check the pointers
-     * Improve the behavior logic of ESBMC to make it more realistic：
-     * 1. All pointers are invalid after calling unknown function -- too strict.
-     * 2. Only pointers given by (or reachable via) arguments are invalid.
-     * 3. CHERI guarantee: only memory within the capability permission may be
-     * modified.
-     */
+    if (never_returns(ns, identifier))
+    {
+      assume(gen_false_expr());
+      cur_state->source.pc++;
+      return;
+    }
+
+    /* --unknown-method-args-check: a call of an unknown function invalidates
+     * the pointers passed to it; invalidating every pointer would be too
+     * strict. Two refinements are missing: pointers reachable through the
+     * arguments should be invalid as well, and CHERI lets the function change
+     * only memory within a capability's permissions. */
     if (options.get_bool_option("unknown-method-args-check"))
     {
-      for (auto argument : call.operands)
+      for (const expr2tc &argument : call.operands)
       {
-        if (is_pointer_type(argument->type))
+        if (is_pointer_type(argument->type) && is_assignable(argument))
         {
-          // Create an invalid pointer
           type2tc ptr_type = pointer_type2tc(get_empty_type());
           expr2tc invalid_object = symbol2tc(ptr_type, "INVALID");
 
-          // There should be a difference here, we assign all pointer type
-          // arguments as invalid pointers, and CHERI's capabilities should
-          // prevent that here.
           symex_assign(code_assign2tc(argument, invalid_object));
         }
       }
@@ -668,7 +788,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
     return;
   }
 
-  // read the arguments -- before the locality renaming
+  // Read the arguments before the locals of the callee get their names.
   std::vector<expr2tc> arguments = call.operands;
   for (auto &argument : arguments)
   {
@@ -676,23 +796,18 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
     cur_state->rename(argument);
   }
 
-  // Rename the return value to level1, identifying the data object / storage
-  // to which the return value should be written. This is important in the case
-  // of recursion, in which case the lexical variable (level0) has multiple
-  // live instances.
+  // Fix the L1 instance the result is written to: in a recursion the variable
+  // has several live instances.
   expr2tc ret_value = call.ret;
   if (!is_nil_expr(ret_value) && !is_empty_type(ret_value->type))
     cur_state->rename_address(ret_value);
 
-  // increase unwinding counter
   ++unwinding_counter;
 
-  // produce a new frame
   assert(!cur_state->call_stack.empty());
   goto_symex_statet::framet &frame =
     cur_state->new_frame(cur_state->source.thread_nr);
 
-  // copy L1 renaming from previous frame
   frame.level1 = cur_state->previous_frame().level1;
   frame.level1.thread_id = cur_state->source.thread_nr;
 
@@ -706,13 +821,13 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   frame.function_identifier = identifier;
   frame.hidden = goto_function.body.hide;
 
-  // Switch source into the callee before assigning arguments so that formal
-  // parameter assignments are attributed to the callee, not the call site.
+  // Enter the callee first, so that the assignments of its parameters are
+  // attributed to it and not to the call.
   cur_state->source.is_set = true;
   cur_state->source.pc = goto_function.body.instructions.begin();
   cur_state->source.prog = &goto_function.body;
 
-  // assign arguments (goto_function.type is already IREP2)
+  // goto_function.type is already IREP2.
   const code_type2t &function_type = to_code_type(goto_function.type);
   frame.va_index = argument_assignments(identifier, function_type, arguments);
   frame.va_cursor = frame.va_index;
@@ -724,36 +839,57 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   havoc_parameters(interval_domain_state, function_type);
 }
 
-// True if a function of type `candidate` may be called through a function
-// pointer whose declared pointed-to type is `declared_type`. Mirrors CBMC's
-// remove_function_pointers signature check, adapted to ESBMC's representation
-// in which an unprototyped `void (*)()` is indistinguishable from a prototyped
-// `void (*)(void)` (both carry no arguments and no ellipsis). Such pointers are
-// treated as matching any target, preserving ESBMC's permissive K&R dispatch
-// (regression/esbmc/function_deref_{2,3,4}). Return types are intentionally not
-// compared, to avoid pruning the common void*/typed-pointer casts.
+// Whether calls through @p type must pass exactly its parameters. A C
+// prototype fixes them even when there are none, as in `int (*)(void)`; an
+// unprototyped `int (*)()` or a variadic type does not (#40).
+static bool fixes_arity(const code_type2t &type)
+{
+  if (type.ellipsis)
+    return false;
+  return !type.arguments.empty() ||
+         (type.prototyped && config.language.lid == language_idt::C);
+}
+
+// Whether one return type is floating-point and the other an integer, so the
+// caller would read the value in the wrong format. Pointer and integer returns
+// keep the interchange the arguments allow (#40).
+static bool returns_differ_in_kind(const type2tc &a, const type2tc &b)
+{
+  auto is_float = [](const type2tc &t) {
+    return is_floatbv_type(t) || is_fixedbv_type(t);
+  };
+  return is_number_type(a) && is_number_type(b) && is_float(a) != is_float(b);
+}
+
+// Whether a function of type `candidate` may be called through a pointer to
+// `declared_type`; follows CBMC's remove_function_pointers. An unprototyped
+// `void (*)()` matches any target (regression/esbmc/function_deref_{2,3,4}); in
+// C, a prototyped `void (*)(void)` does not. Return types are compared only in
+// C, and only an integer against a floating-point type, so the common casts
+// between void* and typed pointers still match.
 static bool function_is_type_compatible(
   const code_type2t &declared_type,
   const code_type2t &candidate,
   const namespacet &ns)
 {
-  // An unprototyped (`void (*)()`) or variadic pointer does not pin the
-  // argument count, so any target is admissible.
-  if (declared_type.arguments.empty() || declared_type.ellipsis)
+  if (
+    config.language.lid == language_idt::C &&
+    returns_differ_in_kind(declared_type.ret_type, candidate.ret_type))
+    return false;
+
+  if (!fixes_arity(declared_type))
     return true;
 
-  // A variadic or unprototyped target accepts the declared arguments.
+  // A target that is variadic or lists no parameters accepts any arguments.
   if (candidate.arguments.empty() || candidate.ellipsis)
     return true;
 
-  // Both have fixed arity: the counts must match (the #5296 case rejects a
-  // 1-argument pointer against a 2-argument target here).
+  // The counts must match (#5296).
   if (candidate.arguments.size() != declared_type.arguments.size())
     return false;
 
-  // Each declared parameter must match the target's, allowing the same
-  // number<->pointer interchange the call site performs in
-  // argument_assignments.
+  // Allow the conversions between numbers and pointers that
+  // argument_assignments makes.
   for (std::size_t i = 0; i < declared_type.arguments.size(); ++i)
   {
     const type2tc &a = declared_type.arguments[i];
@@ -791,7 +927,6 @@ get_function_list(const expr2tc &expr)
     expr2tc guardexpr = ifexpr.cond;
     expr2tc notguardexpr = not2tc(guardexpr);
 
-    // Get sub items, them iterate over adding the relevant guard
     l1 = get_function_list(ifexpr.true_value);
     for (auto &it : l1)
       it.first.add(guardexpr);
@@ -817,19 +952,38 @@ get_function_list(const expr2tc &expr)
 
   log_error(
     "Unexpected irep id {} in function ptr dereference", get_expr_id(expr));
-  // So, the function may point at something invalid. If that's the case,
-  // wait for a solve-time pointer validity assertion to detect that. Return
-  // nothing to call right now.
+  // The pointer may be invalid here. A pointer-validity claim reports that, so
+  // there is nothing to call.
   return l;
 }
 
-void goto_symext::assign_nondet_call_result(const expr2tc &ret)
+void goto_symext::assign_nondet_call_result(
+  const expr2tc &ret,
+  const guard2tc &guard)
 {
   if (is_nil_expr(ret))
     return;
-  symex_assign(code_assign2tc(
-    ret,
-    symbol2tc(ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))));
+  symex_assign(
+    code_assign2tc(
+      ret,
+      symbol2tc(
+        ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))),
+    false,
+    guard);
+}
+
+void goto_symext::claim_compatible_target(const guard2tc &guard)
+{
+  // C11 6.3.2.3p8: a call through an incompatible type is undefined, so a
+  // dropped target must not be the one the pointer holds (#40). The guard is
+  // the target's value-set condition: a target the pointer cannot hold, as
+  // in #5296, gives a claim that holds. C only, where the types are exact.
+  if (
+    config.language.lid != language_idt::C ||
+    options.get_bool_option("no-pointer-check"))
+    return;
+  claim(
+    not2tc(guard.as_expr()), "function called through an incompatible type");
 }
 
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
@@ -837,10 +991,6 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   const code_function_call2t &call = to_code_function_call2t(expr);
   assert(cur_state->top().cur_function_ptr_targets.size() == 0);
 
-  // Indirect function call. The value is dereferenced, so we'll get either an
-  // address_of a symbol, or a set of if ireps. For symbols we'll invoke
-  // symex_function_call_symbol, when dealing with if's we need to fork and
-  // merge.
   if (is_nil_expr(call.function))
   {
     log_error(
@@ -848,15 +998,11 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     abort();
   }
 
-  // Generate a list of functions to call. We'll then proceed to call them,
-  // and will later on merge them.
-  // Closed world: the program we were given is all there is, so a call with no
+  // --closed-world-fnptr: the whole program is given, so a call with no
   // compatible target cannot happen and its path is dead. Decide that on a
-  // throwaway copy with the pointer-safety claims suppressed -- the real
-  // dereference below records an invalid-pointer claim before we would
-  // otherwise learn there is no target, condemning the path first
-  // (esbmc/esbmc#604). When a target does exist nothing is skipped: we fall
-  // through to the unmodified path and its claims.
+  // copy, without the pointer-safety claims: the dereference below would first
+  // claim that the pointer is invalid (#604). If there is a target, nothing is
+  // skipped.
   if (options.get_bool_option("closed-world-fnptr"))
   {
     expr2tc probe = call.function;
@@ -876,7 +1022,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   expr2tc func_ptr = call.function;
   dereference(func_ptr, dereferencet::READ);
 
-  // Match the two varieties of failed symbol we can encounter,
+  // Either spelling of a failed symbol.
   if (
     is_symbol2t(func_ptr) &&
     (has_prefix(
@@ -884,15 +1030,12 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
      to_symbol2t(func_ptr).thename.as_string().find("$object") !=
        std::string::npos))
   {
-    // Emit warning; perform no function call behavior. Increment PC
     // XXX jmorse - no location information any more.
     log_status(
       "No target candidate for function call {}",
       from_expr(ns, "", call.function));
-    // Open world by default: the definition may live in a translation unit we
-    // were not given, so the call is skipped and its result left havoc'd.
-    // Under --closed-world-fnptr the whole program is assumed present, so no
-    // such call can happen and the path is dead (esbmc/esbmc#604).
+    // By default the definition may be in a translation unit we were not given,
+    // so skip the call and leave its result nondeterministic.
     if (options.get_bool_option("closed-world-fnptr"))
       assume(gen_false_expr());
     else
@@ -912,23 +1055,19 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
       "Disabling inductive step");
     options.set_option("disable-inductive-step", true);
 
-    // See the recursion site for the rationale.
+    // See get_unwind_recursion for the reason.
     if (inductive_step)
       throw inductive_step_disabled_exceptiont("function pointer call");
   }
 
   std::list<std::pair<guard2tc, expr2tc>> l = get_function_list(func_ptr);
 
-  // Drop candidates whose signature is incompatible with the declared
-  // function-pointer type (#5296). An over-approximated value-set can list
-  // address-taken functions of unrelated arity; dispatching a call to such a
-  // wrong-arity target silently nondet-fills the missing arguments
-  // (argument_assignments), which the solver can turn into a spurious
-  // VERIFICATION FAILED. The declared signature is the function operand's type:
-  // a code type for the usual dereferenced-pointer call, or a pointer-to-code
-  // when the operand is the bare pointer. If the filter would remove every
-  // candidate, keep the full list so a frontend type quirk on the real target
-  // can never silently skip the call.
+  // Drop the targets whose signature is incompatible with the pointer's
+  // (#5296). The value set can list functions of another arity, whose missing
+  // arguments would be nondeterministic and could give a false alarm. The
+  // operand has a code type, or a pointer to one if it is the bare pointer. If
+  // no target is left keep them all, so that a quirk in the frontend's types
+  // cannot skip the call.
   const type2tc &func_type = is_pointer_type(call.function->type)
                                ? to_pointer_type(call.function->type).subtype
                                : call.function->type;
@@ -943,17 +1082,19 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
           declared_type, to_code_type(it.second->type), ns))
         compatible.push_back(it);
       else
+      {
         log_debug(
           "function-pointer",
           "dropping incompatible call target '{}'",
           to_symbol2t(it.second).thename.as_string());
+        claim_compatible_target(it.first);
+      }
 
     if (!compatible.empty())
       l = std::move(compatible);
   }
 
-  /* Internal check that all symbols are actually of 'code' type (modulo the
-   * guard) */
+  /* Every target the guard allows must have a code type. */
   auto maybe_called_symbol_is_code [[maybe_unused]] = [this](const auto &elem) {
     const guard2tc &guard = elem.first;
     const symbol2t &sym = to_symbol2t(elem.second);
@@ -977,19 +1118,16 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   };
   assert(std::all_of(l.begin(), l.end(), maybe_called_symbol_is_code));
 
-  // Store.
+  std::list<std::pair<guard2tc, expr2tc>> bodiless;
   for (auto &it : l)
   {
     const symbol2t &sym = to_symbol2t(it.second);
     goto_functionst::function_mapt::const_iterator fit =
       goto_functions.function_map.find(sym.thename);
 
-    const std::string pretty_name = sym.thename.as_string().substr(
-      sym.thename.as_string().find_last_of('@') + 1);
-
     if (fit == goto_functions.function_map.end() || !fit->second.body_available)
     {
-      log_warning("no body for function {}", pretty_name);
+      bodiless.push_back(it);
 
       continue; // XXX, find out why this fires on SV-COMP 14 benchmark
       // 32_7a_cilled_true_linux-3.8-rc1-drivers--ata--pata_legacy.ko-main.cil.out.c
@@ -997,7 +1135,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
       // difference?
     }
 
-    // Set up a merge of the current state into the target function.
+    // Park the current state at the entry of the target.
     statet::merge_state_listt &merge_state_list =
       cur_state->top().merge_state_map[fit->second.body.instructions.begin()];
 
@@ -1012,6 +1150,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     do_simplify(guardexpr);
     new_state.guard.add(guardexpr);
   }
+  havoc_bodyless_targets(call, bodiless);
 
   cur_state->top().function_ptr_call_loc = cur_state->source.pc;
   cur_state->top().function_ptr_combine_target = cur_state->source.pc;
@@ -1020,8 +1159,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
 
   if (!run_next_function_ptr_target(true))
   {
-    // Same rationale as the failed-symbol case above: an empty target list
-    // means no compatible definition was found in what we were given.
+    // As for a failed symbol above.
     if (options.get_bool_option("closed-world-fnptr"))
       assume(gen_false_expr());
     cur_state->source.pc++;
@@ -1036,10 +1174,8 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   if (cur_state->top().cur_function_ptr_targets.size() == 0)
     return false;
 
-  // Record a merge - when all function ptr target runs are completed, they'll
-  // be merged into the state when the instruction after the func call is run.
-  // But, don't do it the first time, or we'll have a merge that's effectively
-  // unconditional.
+  // Merge the state after each target at the instruction that follows the call.
+  // Not before the first target: that merge would be unconditional.
   if (!first)
   {
     statet::merge_state_listt &merge_state_list =
@@ -1049,8 +1185,8 @@ bool goto_symext::run_next_function_ptr_target(bool first)
     snapshot_interval_domain(merge_state_list.back());
   }
 
-  // Take one function ptr target out of the list and jump to it. A previously
-  // recorded merge will ensure it gets the right state.
+  // Take the next target. The state parked at its entry gives it the state
+  // before the call.
   std::pair<goto_programt::const_targett, expr2tc> p =
     cur_state->top().cur_function_ptr_targets.front();
   cur_state->top().cur_function_ptr_targets.pop_front();
@@ -1061,14 +1197,11 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   cur_state->guard.make_false();
   cur_state->source.pc = target;
 
-  // Merge pre-function-ptr-call state in immediately.
   merge_gotos();
 
-  // Now switch back to the original call location so that the call appears
-  // to originate from there...
+  // The call must appear to come from its original location.
   cur_state->source.pc = cur_state->top().function_ptr_call_loc;
 
-  // And setup the function call.
   expr2tc state_call = cur_state->top().orig_func_ptr_call;
   to_code_function_call2t(state_call).function = target_symbol;
   goto_symex_statet::framet &cur_frame = cur_state->top();
@@ -1079,10 +1212,8 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   const size_t depth = cur_state->call_stack.size();
   symex_function_call_code(state_call);
 
-  // A target whose body is not entered (e.g. at the recursion bound) never
-  // reaches the END_FUNCTION that runs the next target, so run it here.
-  // Otherwise the remaining targets are dropped and their merge snapshots
-  // stay in this frame.
+  // A target whose body is not entered, e.g. at the recursion bound, does not
+  // reach the END_FUNCTION that runs the next one, so run it here.
   if (cur_state->call_stack.size() == depth)
     run_next_function_ptr_target(false);
 
@@ -1096,29 +1227,20 @@ bool goto_symext::is_python_gc_object(const symbolt *base) const
 
   const typet &bt = ns.follow(base->get_type());
 
-  // A Python `str` local is modelled as a fixed-size char array (see
-  // tuple_handler::get_tuple_type_from_annotation and string_builder). Like
-  // user-class instances below, a Python string is an immutable,
-  // reference-counted object that is never manually freed and -- per CPython
-  // semantics -- stays valid for as long as any reference to it is reachable,
-  // including a reference returned from (or otherwise escaping) its defining
-  // function. Without this, a string local that isn't eliminated by
-  // frontend-level constant folding (e.g. one reassigned under a loop or
-  // branch before being returned) is torn down by pop_frame() like a C stack
-  // array, and the caller's read through the returned pointer is flagged as
-  // an expired-pointer dereference -- a false positive, since CPython would
-  // never invalidate that memory (#5571).
+  // A Python `str` local is a char array (see get_tuple_type_from_annotation in
+  // tuple_handler, and string_builder). Python keeps a string valid while a
+  // reference to it is reachable, also one returned from the function. Tearing
+  // the array down like a C one would report a false expired-pointer
+  // dereference (#5571).
   if (bt.is_array() && bt.subtype() == char_type())
     return true;
 
   if (!bt.is_struct())
     return false;
 
-  // Only user-defined class instances get GC lifetime. Internal Python model
-  // aggregates (tuples, dicts, Optional unions) manage their own
-  // representation/lifetime and must not have frame teardown skipped. The
-  // frontend stamps those aggregates with an explicit kind attribute at
-  // type-creation time; see util/python_types.h.
+  // Only instances of user classes. The internal aggregates (tuples, dicts,
+  // Optional unions) manage their own lifetime; the frontend marks them, see
+  // util/lang/python_types.h.
   return !is_python_internal_aggregate(bt);
 }
 
@@ -1128,7 +1250,6 @@ void goto_symext::pop_frame()
 
   statet::framet &frame = cur_state->top();
 
-  // restore state
   cur_state->source.pc = frame.calling_location.pc;
   cur_state->source.prog = frame.calling_location.prog;
 
@@ -1136,7 +1257,6 @@ void goto_symext::pop_frame()
   if (!cur_state->guard.is_false() && !halted)
     cur_state->guard = frame.entry_guard;
 
-  // retire locals from L2 renaming
   for (auto const &it : frame.local_variables)
   {
     // The interval domain is keyed by L0 name, so a recursive callee's
@@ -1145,10 +1265,8 @@ void goto_symext::pop_frame()
       interval_domain_state->havoc_rec(
         symbol2tc(get_empty_type(), it.base_name));
 
-    // Python objects are garbage-collected (issue #4773): keep user class
-    // instances alive past their defining frame so references captured into a
-    // returned/escaping aggregate stay valid. Skip tearing down their L2 and
-    // value-set bindings; is_live_variable() reports them live to match.
+    // Python objects are garbage-collected (#4773): keep the bindings of one
+    // that may have escaped. is_live_variable() reports it live to match.
     if (is_python_gc_object(ns.lookup(it.base_name)))
       continue;
 
@@ -1162,8 +1280,7 @@ void goto_symext::pop_frame()
     expr2tc l1_sym = symbol2tc(ptr, it.base_name);
     frame.level1.get_ident_name(l1_sym);
 
-    // Erase from level 1 propagation, with the member and element entries an
-    // aggregate local keeps (#9060)
+    // Also erase the member and element entries an aggregate keeps (#9060).
     if (const symbolt *local = ns.lookup(it.base_name))
       cur_state->value_set.erase_object(
         to_symbol2t(l1_sym).get_symbol_name(), local->get_type2());
@@ -1172,8 +1289,8 @@ void goto_symext::pop_frame()
 
     cur_state->level2.retire(it);
 
-    // Construct an l1 name on the fly - this is a temporary hack for when
-    // the value set is storing things in a not-an-irep-idt form.
+    // Temporary hack: build the L1 name here, since the value set does not key
+    // its entries by irep_idt.
     expr2tc tmp_expr = symbol2tc(
       get_empty_type(), it.base_name, it.lev, it.l1_num, 0, it.t_num, 0);
     cur_state->value_set.erase(to_symbol2t(tmp_expr).get_symbol_name());
@@ -1182,7 +1299,6 @@ void goto_symext::pop_frame()
   for (const expr2tc &ptr : frame.alloca_objects)
     invalidate_object(ptr);
 
-  // decrease recursion unwinding counter
   if (!frame.function_identifier.empty())
     --cur_state->function_unwind[frame.function_identifier];
 
@@ -1234,10 +1350,7 @@ void goto_symext::symex_return(const expr2tc &code)
   if (validate_witness && memory_leak_check && !no_reachable_memleak)
     symex_witness_main_return();
 
-  // we treat this like an unconditional
-  // goto to the end of the function
-
-  // put into state-queue
+  // A return is a goto to the end of the function.
   statet::merge_state_listt &merge_state_list =
     cur_state->top().merge_state_map[cur_state->top().end_of_function];
 
@@ -1250,11 +1363,8 @@ void goto_symext::symex_return(const expr2tc &code)
     cur_state->top().end_of_function, std::prev(merge_state_list.end()));
   snapshot_interval_domain(merge_state_list.back());
 
-  // check whether the stack limit and return
-  // value optimization have been activated.
   if (stack_checks_enabled() && no_return_value_opt)
     code->foreach_operand([this](const expr2tc &e) { check_stack_size(e); });
 
-  // kill this one
   cur_state->guard.make_false();
 }

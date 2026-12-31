@@ -462,6 +462,26 @@ codet ld_converter::translate_counter(const LdIRNode &n)
   return blk;
 }
 
+// EdgeStep: IEC 61131-3 R_TRIG/F_TRIG, as MATIEC's lib/edge_detection.txt
+// writes them:
+//   R_TRIG: Q := CLK AND NOT M;      M := CLK;
+//   F_TRIG: Q := NOT CLK AND NOT M;  M := NOT CLK;
+// M starts false, so an F_TRIG whose CLK is false on the first scan sets Q.
+codet ld_converter::translate_edge_fb(const LdIRNode &n)
+{
+  exprt clk = bool_value_of(var_expr(n.edge_CLK));
+  if (n.edge_kind == FBKind::F_TRIG)
+    clk = not_exprt(clk);
+  symbol_exprt m = declare_bool_shadow(
+    ld_name("__trig_m_" + shadow_key(n.edge_instance, n.edge_Q)));
+
+  code_blockt blk;
+  blk.copy_to_operands(
+    code_assignt(var_expr(n.edge_Q), and_exprt(clk, not_exprt(m))));
+  blk.copy_to_operands(code_assignt(m, clk));
+  return blk;
+}
+
 codet ld_converter::translate_arith(const LdIRNode &n)
 {
   symbol_exprt in1 = var_expr(n.arith_IN1);
@@ -752,6 +772,12 @@ code_blockt ld_converter::build_scan_body(const exprt &)
       case LdIRNodeKind::CounterStep:
       {
         codet c = translate_counter(node);
+        rung_blk.move_to_operands(c);
+        break;
+      }
+      case LdIRNodeKind::EdgeStep:
+      {
+        codet c = translate_edge_fb(node);
         rung_blk.move_to_operands(c);
         break;
       }

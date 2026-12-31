@@ -52,6 +52,10 @@ def __ESBMC_hypot(x: float, y: float) -> float:
     ...
 
 
+def __ESBMC_remainder(x: float, y: float) -> float:
+    ...
+
+
 pi: float = 3.141592653589793
 e: float = 2.718281828459045
 inf: float = float('inf')
@@ -208,6 +212,12 @@ def _check_below(x: float, limit: float) -> None:
         raise OverflowError("math range error")
 
 
+# x / y has no remainder for an infinite x or a zero y; a NaN passes through.
+def _check_remainder(x: float, y: float) -> None:
+    if (__ESBMC_isinf(x) and not __ESBMC_isnan(y)) or (y == 0.0 and not __ESBMC_isnan(x)):
+        raise ValueError("math domain error")
+
+
 def exp(x: float) -> float:
     """
     Calculate e raised to the power of x
@@ -295,15 +305,19 @@ def isqrt(n: int) -> int:
     return x
 
 
-def perm(n: int, k: int = -1) -> int:
+# The default k stands for a call without one or with None. No other negative k
+# is accepted.
+def perm(n: int, k: int = -9223372036854775807) -> int:
     if not isinstance(n, int):
         raise TypeError("n must be an integer")
     if n < 0:
         raise ValueError("n must be >= 0")
+    if k is None or k == -9223372036854775807:
+        return factorial(n)
     if not isinstance(k, int):
         raise TypeError("k must be an integer")
     if k < 0:
-        return factorial(n)
+        raise ValueError("k must be a non-negative integer")
     if k > n:
         return 0
     result: int = 1
@@ -326,6 +340,12 @@ def prod(values: list[int], start: int = 1) -> int:
 def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool:
     if rel_tol < 0.0 or abs_tol < 0.0:
         raise ValueError("tolerances must be non-negative")
+    # The difference of two infinities is NaN, and an infinite limit admits
+    # every difference.
+    if a == b:
+        return True
+    if __ESBMC_isinf(a) or __ESBMC_isinf(b):
+        return False
     diff = a - b
     if diff < 0.0:
         diff = 0.0 - diff
@@ -338,10 +358,7 @@ def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) ->
     max_ab = abs_a
     if abs_b > max_ab:
         max_ab = abs_b
-    limit = rel_tol * max_ab
-    if abs_tol > limit:
-        limit = abs_tol
-    return diff <= limit
+    return diff <= rel_tol * max_ab or diff <= abs_tol
 
 
 def expm1(x: float) -> float:
@@ -479,6 +496,7 @@ def fmod(x: float, y: float) -> float:
     """
     Floating-point remainder of x / y
     """
+    _check_remainder(x, y)
     return __ESBMC_fmod(x, y)
 
 
@@ -528,9 +546,13 @@ def modf(x: float) -> tuple[float, float]:
     """
     Split x into fractional and integer parts
     """
+    if __ESBMC_isnan(x):
+        return (x, x)
+    # From 2**52 on every float is an integer, infinities included.
+    if __ESBMC_fabs(x) >= 4503599627370496.0:
+        return (__ESBMC_copysign(0.0, x), x)
     int_part: float = __ESBMC_trunc(x)
-    frac_part: float = x - int_part
-    return (frac_part, int_part)
+    return (__ESBMC_copysign(x - int_part, x), __ESBMC_copysign(int_part, x))
 
 
 def cbrt(x: float) -> float:
@@ -578,10 +600,10 @@ def erfc(x: float) -> float:
 def frexp(x: float) -> tuple[float, int]:
     """
     Split x into mantissa and exponent (x = m * 2**e),
-    with m in [0.5, 1.0) (or 0.0 if x == 0)
+    with abs(m) in [0.5, 1.0), or (x, 0) if x is zero, infinite or NaN
     """
-    if x == 0.0:
-        return (0.0, 0)
+    if x == 0.0 or __ESBMC_isinf(x) or __ESBMC_isnan(x):
+        return (x, 0)
 
     e: int = 0
     ax: float = x
@@ -612,19 +634,74 @@ def frexp(x: float) -> tuple[float, int]:
 
 def fsum(values: list[float]) -> float:
     """
-    Return an accurate floating point sum of values
+    Return the exact sum of values, rounded once (Shewchuk's algorithm, as in
+    CPython). Partial sums that CPython drops stay as zeros, so that every
+    index and loop bound depends only on the length of values.
     """
-    total: float = 0.0
-    c: float = 0.0
+    partials: list[float] = []
+    infinities: float = 0.0
+    specials: float = 0.0
+    x: float = 0.0
+    y: float = 0.0
+    hi: float = 0.0
+    lo: float = 0.0
+    special: bool = False
     i: int = 0
+    j: int = 0
     n: int = len(values)
     while i < n:
-        y: float = values[i] - c
-        t: float = total + y
-        c = (t - total) - y
-        total = t
+        x = values[i]
+        special = __ESBMC_isinf(x) or __ESBMC_isnan(x)
+        if special:
+            if __ESBMC_isinf(x):
+                infinities = infinities + x
+            specials = specials + x
+            x = 0.0
+        j = 0
+        while j < i:
+            y = 0.0 if special else partials[j]
+            hi = x + y
+            if __ESBMC_fabs(x) < __ESBMC_fabs(y):
+                lo = x - (hi - y)
+            else:
+                lo = y - (hi - x)
+            partials[j] = lo
+            x = hi
+            j = j + 1
+        if __ESBMC_isinf(x):
+            raise OverflowError("intermediate overflow in fsum")
+        partials.append(x)
         i = i + 1
-    return total
+    if __ESBMC_isnan(infinities):
+        raise ValueError("-inf + inf in fsum")
+    if specials != 0.0:
+        return specials
+    if n <= 2:
+        # One addition is already rounded correctly; 0.0 turns -0.0 into 0.0.
+        return x + 0.0
+
+    # Add the partial sums from the largest down until a rounding error is left.
+    hi = x
+    lo = 0.0
+    rest: float = 0.0
+    j = n - 1
+    while j > 0:
+        j = j - 1
+        y = partials[j]
+        if lo == 0.0:
+            x = hi
+            hi = x + y
+            lo = y - (hi - x)
+        elif rest == 0.0:
+            rest = y
+
+    # hi rounded a tie to even; a smaller partial sum may break the tie.
+    if (lo < 0.0 and rest < 0.0) or (lo > 0.0 and rest > 0.0):
+        y = lo * 2.0
+        x = hi + y
+        if y == x - hi:
+            hi = x
+    return hi + 0.0
 
 
 def _lanczos_sum(z: float) -> float:
@@ -709,26 +786,8 @@ def remainder(x: float, y: float) -> float:
     """
     Return IEEE 754-style remainder of x with respect to y
     """
-    if y == 0.0:
-        raise ValueError("math domain error")
-
-    q: float = x / y
-    n_int: int = trunc(q)
-    n: float = n_int * 1.0
-    frac: float = q - n
-
-    if frac > 0.5:
-        n = n + 1.0
-    elif frac < -0.5:
-        n = n - 1.0
-    elif frac == 0.5 or frac == -0.5:
-        if fmod(n, 2.0) != 0.0:
-            if q > 0.0:
-                n = n + 1.0
-            else:
-                n = n - 1.0
-
-    return x - n * y
+    _check_remainder(x, y)
+    return __ESBMC_remainder(x, y)
 
 
 def sumprod(a: list[float], b: list[float]) -> float:
@@ -751,10 +810,12 @@ def ulp(x: float) -> float:
     """
     Return the value of the least significant bit of the float x
     """
-    if x == 0.0:
-        return pow(2.0, -1074.0)
-
     ax: float = fabs(x)
+    if __ESBMC_isinf(ax) or __ESBMC_isnan(ax):
+        return ax
+    # Below 2**-1021 the floats are 2**-1074 apart.
+    if ax < 4.450147717014403e-308:
+        return 5e-324
     _, e = frexp(ax)
     return ldexp(1.0, e - 53)
 
@@ -766,11 +827,17 @@ def nextafter(x: float, y: float) -> float:
     if isnan(x) or isnan(y):
         return float('nan')
     if x == y:
-        return x
+        return y
     if x == 0.0:
-        return copysign(pow(2.0, -1074.0), y)
+        return copysign(5e-324, y)
+    if __ESBMC_isinf(x):
+        return copysign(1.7976931348623157e308, x)
 
-    step: float = ulp(x)
+    ax: float = fabs(x)
+    step: float = ulp(ax)
+    # The floats below a normal power of two are half as far apart.
+    if (y < x) == (x > 0.0) and ax == step * 4503599627370496.0 and ax > 2.2250738585072014e-308:
+        step = step / 2.0
     if y < x:
         step = 0.0 - step
-    return x + step
+    return copysign(x + step, x)

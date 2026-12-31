@@ -195,30 +195,26 @@ int main()
 ```
 It will result in a crash. We still need to define the semantics of the forall. We can do it at symex, smt, simplifier... or all of them. For now lets start with smt only.
 
-This is a special case, SMT has theories to support FORALL, which means that we need to extend our smt conversion layer to it. At `smt_conv.h`
-we can add:
+This is a special case: SMT-LIB has quantifiers, so the SMT conversion layer
+can encode the expression directly. That layer is `smt_solver_baset` in
+`src/solvers/smt/smt_solver.h` (`smt_conv.h` is now only the slim interface the
+rest of ESBMC uses). It declares one virtual for both quantifiers, which aborts
+unless a solver backend overrides it:
 
 ```cpp
-virtual smt_astt mk_forall(smt_astt symbols, smt_astt body);
-virtual smt_astt mk_exists(smt_astt symbols, smt_astt body);
-
-smt_astt mk_forall(smt_astt symbols, smt_astt body)
+virtual smt_astt
+mk_quantifier(bool is_forall, std::vector<smt_astt> lhs, smt_astt rhs)
 {
-  (void)symbols;
-  (void)body;
+  (void)is_forall;
+  (void)lhs;
+  (void)rhs;
   abort();
 }
 ```
 
-At smt_conv, we can add the switch case for how to convert the expression into smt
-
-```cpp
-case expr2t::forall_id:
-  {
- const forall2t &f = to_forall2t(expr);
-    a = mk_forall(convert_ast(f.side_1), convert_ast(f.side_2));
-    break;
-  }
-```
-
-Then for solver specific... we need to implement using their APIs
+`smt_solver_baset::convert_ast_node` in `src/solvers/smt/smt_solver.cpp` handles
+`forall_id` and `exists_id` in one case: it reduces the first operand
+(`address_of(symbol)`, possibly under a typecast) to the bound symbol, converts
+the predicate with the bound symbol replaced by a fresh one
+(`__ESBMC_quantifier_N`, so a symbol that already has a value in the solver
+cache stays free), and calls `mk_quantifier`.

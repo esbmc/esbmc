@@ -9,6 +9,7 @@ int main ()
   set<int>::key_compare mycomp;
   set<int>::iterator it,it2;
   int i,highest;
+  myset.insert(1);
 
     mycomp = myset.key_comp();
   it = myset.begin();

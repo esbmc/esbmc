@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x > i128::MIN / 2
+^VERIFICATION FAILED$

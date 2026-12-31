@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --smt-during-symex --smt-symex-assert --z3
+PASSED\s+\[main.assertion.1\]\s+line\s+8\s+provable one
+PASSED\s+\[main.assertion.2\]\s+line\s+9\s+provable two
+^VERIFICATION SUCCESSFUL$

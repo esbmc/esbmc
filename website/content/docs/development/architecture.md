@@ -30,7 +30,7 @@ directories follow it:
 | `irep2/` | The internal representation (IRep2) for expressions and types |
 | `goto-programs/` | The GOTO intermediate representation and its transformations |
 | `goto-symex/` | The symbolic execution engine (see below) |
-| `solvers/` | SMT backends: Z3, Bitwuzla, Boolector, CVC4, CVC5, Yices, MathSAT, SMT-LIB |
+| `solvers/` | Solver backends: Bitwuzla, Boolector, CVC4, CVC5, MathSAT, Yices, Z3, the SMT-LIB text backend, and Bitwuzllob and NeuroSym, which run external programs |
 | `langapi/` | Language API abstractions shared across frontends |
 | `pointer-analysis/` | The memory model and pointer-safety analysis |
 | `util/` | Shared utilities and data structures |
@@ -44,12 +44,13 @@ directories follow it:
 Each frontend parses one language into the shared GOTO representation:
 `clang-c-frontend/` (C, CHERI-C, CUDA), `clang-cpp-frontend/` (C++),
 `python-frontend/` (Python 3.10+), `jimple-frontend/` (Java/Kotlin),
-`solidity-frontend/` (Solidity) and `ld-frontend/` (IEC 61131-3 ladder logic).
+`solidity-frontend/` (Solidity), `ld-frontend/` (IEC 61131-3 ladder logic)
+and `rust-frontend/` (Rust, experimental; built only with
+`-DENABLE_RUST_FRONTEND=On`, see the [Build Guide](/docs/development/building#optional-frontends)).
 
 ### `goto-symex`
 
-`src/goto-symex` is partitioned into seven subsystem directories rather than one
-flat directory:
+`src/goto-symex` is split into seven subsystem directories:
 
 | Directory | Contents |
 |---|---|

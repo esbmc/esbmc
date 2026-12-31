@@ -1,0 +1,6 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +7  above half an ulp$
+^  FAILED .* line +9  rounds up$
+^VERIFICATION FAILED$

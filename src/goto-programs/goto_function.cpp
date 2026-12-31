@@ -43,12 +43,14 @@ void goto_convertt::do_function_call(
     remove_sideeffects(new_lhs, dest);
   }
 
+  const std::size_t stack_size = targets.destructor_stack.size();
   remove_sideeffects(new_function, dest);
 
   Forall_expr (it, new_arguments)
   {
     remove_sideeffects(*it, dest);
   }
+  note_call_temporaries(stack_size);
 
   const std::size_t size_before = dest.instructions.size();
 

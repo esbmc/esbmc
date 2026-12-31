@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --lock-order-check
+^VERIFICATION SUCCESSFUL$

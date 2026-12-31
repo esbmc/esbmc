@@ -10,8 +10,10 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 CC_DIAGNOSTIC_POP()
 
 #include <AST/build_ast.h>
-#include <clang-c-frontend/c_preprocess.h>
 #include <boost/filesystem.hpp>
+#include <climits>
+#include <cstdio>
+#include <cstring>
 #include <c2goto/cprover_library.h>
 #include <clang-c-frontend/clang_c_adjust.h>
 #include <clang-c-frontend/clang_c_convert.h>
@@ -81,6 +83,26 @@ static void add_byte_order_macros(std::vector<std::string> &compiler_args)
   compiler_args.emplace_back(big ? "-U__LITTLE_ENDIAN__" : "-U__BIG_ENDIAN__");
   compiler_args.emplace_back(
     big ? "-D__BIG_ENDIAN__=1" : "-D__LITTLE_ENDIAN__=1");
+}
+
+const std::string &clang_c_languaget::default_sysroot()
+{
+  static const std::string sysroot = [] {
+    std::string path = ESBMC_C2GOTO_SYSROOT;
+#ifdef __APPLE__
+    if (boost::filesystem::is_directory(path))
+      return path;
+    if (FILE *out = popen("xcrun --sdk macosx --show-sdk-path", "r"))
+    {
+      char line[PATH_MAX];
+      if (fgets(line, sizeof(line), out))
+        path.assign(line, strcspn(line, "\n"));
+      pclose(out);
+    }
+#endif
+    return path;
+  }();
+  return sysroot;
 }
 
 void clang_c_languaget::build_compiler_args(
@@ -231,7 +253,7 @@ void clang_c_languaget::build_compiler_args(
   if (!sysroot.empty())
     compiler_args.push_back("--sysroot=" + sysroot);
   else
-    compiler_args.emplace_back("--sysroot=" ESBMC_C2GOTO_SYSROOT);
+    compiler_args.push_back("--sysroot=" + default_sysroot());
 
   for (const auto &inc : config.ansi_c.include_files)
   {
@@ -307,6 +329,11 @@ void clang_c_languaget::build_compiler_args(
   // a mainstream toolchain compiles. ESBMC models the conversion in its
   // typecast logic, so downgrading the diagnostic does not affect semantics.
   compiler_args.emplace_back("-Wno-int-conversion");
+
+  // AArch64 caps _BitInt at 128 bits; lift it to x86-64's limit, which the
+  // Python models need (#13297).
+  compiler_args.emplace_back("-Xclang");
+  compiler_args.emplace_back("-fexperimental-max-bitint-width=8388608");
 
   /* put custom options at the end of the cmdline such that they can override
    * whatever defaults we put in before. */
@@ -629,12 +656,6 @@ static std::optional<file_operations::tmp_file> inject_correctness_witness(
 
 bool clang_c_languaget::parse(const std::string &path)
 {
-  // preprocessing
-
-  std::ostringstream o_preprocessed;
-  if (preprocess(path, o_preprocessed))
-    return true;
-
   // Transform GCC nested functions (if any) into standard C
   std::optional<file_operations::tmp_file> nested_transformed;
   if (config.options.get_bool_option("gcc-nested-functions"))
@@ -785,9 +806,12 @@ void clang_c_languaget::show_parse(std::ostream &)
   AST->getASTContext().getTranslationUnitDecl()->dump();
 }
 
-bool clang_c_languaget::preprocess(const std::string &, std::ostream &)
+bool clang_c_languaget::preprocess(const std::string &path)
 {
-  return false;
+  std::vector<std::string> args = compiler_args("clang-tool");
+  args.push_back("-E");
+  args.push_back(path);
+  return print_preprocessed(args);
 }
 
 bool clang_c_languaget::final(contextt &context)
@@ -973,6 +997,12 @@ _Bool __ESBMC_exists(void*, _Bool);
  */
 void __ESBMC_loop_invariant(_Bool);
 
+/* __ESBMC_loop_decreases(e): a variant of the loop that follows. Under
+ * --loop-invariant-check every iteration must start with e >= 0 (for a
+ * signed e) and end with e smaller.
+ */
+void __ESBMC_loop_decreases(long long);
+
 // Violation-witness: seg_idx identifies the segment; constraint is the assumption.
 void __ESBMC_witness_assume(int, _Bool);
 
@@ -991,8 +1021,20 @@ void __ESBMC_loop_assigns_impl(const void *, ...);
 #define __ESBMC_loop_assigns_3(a,b,c) __ESBMC_loop_assigns_impl(&(a),&(b),&(c))
 #define __ESBMC_loop_assigns_4(a,b,c,d) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_loop_assigns_5(a,b,c,d,e) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e))
-#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,N,...) __ESBMC_loop_assigns_##N
-#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_loop_assigns_6(a,b,c,d,e,f) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
+#define __ESBMC_loop_assigns_7(a,b,c,d,e,f,g) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_loop_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_loop_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_loop_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_loop_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_loop_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_loop_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_loop_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_loop_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_loop_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_loop_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_loop_assigns takes at most 16 targets")
+#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_loop_assigns_##N
+#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
 
 #define __builtin_object_size(ptr, type) \
     __ESBMC_builtin_object_size(ptr, type)
@@ -1008,7 +1050,11 @@ void __ESBMC_unroll(int);
  * Active contract enforcement only kicks in with --enforce-contract etc. */
 void __ESBMC_requires(_Bool);
 void __ESBMC_ensures(_Bool);
+/* C++ declares it on lookup with the enclosing function's return type
+ * (build_ast.cpp). */
+#ifndef __cplusplus
 int __ESBMC_return_value;
+#endif
 /* Cumulative stack bits charged to contract-replaced (summarised) callees.
  * When a contract clause constrains it, each --replace-call-with-contract site
  * adds the callee's real frame size, the same per-local bit count ESBMC charges
@@ -1035,8 +1081,19 @@ void __ESBMC_assigns_impl(const void *, ...);
 #define __ESBMC_assigns_4(a,b,c,d) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_assigns_5(a,b,c,d,e) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e))
 #define __ESBMC_assigns_6(a,b,c,d,e,f) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
-#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,N,...) __ESBMC_assigns_##N
-#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,6,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_assigns_7(a,b,c,d,e,f,g) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_assigns takes at most 16 targets")
+#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_assigns_##N
+#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
     )";
 
   if (config.ansi_c.cheri)

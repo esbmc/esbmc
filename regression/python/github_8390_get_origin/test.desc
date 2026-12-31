@@ -1,0 +1,5 @@
+CORE
+main.py
+--multi-property
+^VERIFICATION SUCCESSFUL$
+^\*\* 0 of [0-9]+ properties failed

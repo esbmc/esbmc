@@ -86,6 +86,14 @@ expr2tc goto_symext::symex_alloca(
   return symex_mem(false, lhs, code, guard);
 }
 
+void goto_symext::declare_dynamic_object(const irep_idt &id)
+{
+  expr2tc l1_sym = symbol2tc(get_empty_type(), id);
+  cur_state->top().level1.get_ident_name(l1_sym);
+  cur_state->level2.declare(
+    renaming::level2t::name_record(to_symbol2t(l1_sym)));
+}
+
 expr2tc goto_symext::create_dynamic_memory_symbol(
   const type2tc &elem_type,
   const expr2tc &size_expr,
@@ -145,12 +153,12 @@ void goto_symext::copy_memory_content(
   if (!option_value.empty())
     max_symbolic_copy = std::stoull(option_value);
 
+  // A known count is copied whole: capping it too left the elements past
+  // max_symbolic_copy nondet.
   if (is_constant_int2t(copy_count))
   {
-    uint64_t const_copy_count = to_constant_int2t(copy_count).value.to_uint64();
-    uint64_t actual_copy_count = std::min(const_copy_count, max_symbolic_copy);
-
-    for (uint64_t i = 0; i < actual_copy_count; i++)
+    const uint64_t n = to_constant_int2t(copy_count).value.to_uint64();
+    for (uint64_t i = 0; i < n; i++)
     {
       expr2tc idx = constant_int2tc(size_type2(), BigInt(i));
       copy_single_element(
@@ -196,6 +204,8 @@ void goto_symext::copy_single_element(
 {
   expr2tc old_elem =
     old_is_array ? index2tc(elem_type, old_base_array, idx) : old_base_array;
+  if (old_elem->type != new_elem_type)
+    old_elem = typecast2tc(new_elem_type, old_elem);
   expr2tc new_elem = index2tc(new_elem_type, new_array, idx);
 
   cur_state->rename(old_elem);
@@ -296,9 +306,29 @@ bool goto_symext::handle_realloc_zero_size(
 
   if (is_true(is_zero_size))
   {
+    // lhs may be the operand itself, so read it before the assignment below.
+    expr2tc is_null = equality2tc(code.operand, gen_zero(code.operand->type));
+    cur_state->rename(is_null);
+    do_simplify(is_null);
+
     symex_free(code_free2tc(code.operand));
     expr2tc null_ptr = gen_zero(lhs->type);
     symex_assign(code_assign2tc(lhs, null_ptr), true, guard);
+
+    // C17 7.22.3.5p3: realloc(NULL, 0) is malloc(0).
+    if (!is_false(is_null))
+    {
+      guard2tc null_guard(guard);
+      null_guard.add(is_null);
+      expr2tc malloc_zero = sideeffect2tc(
+        lhs->type,
+        expr2tc(),
+        realloc_size,
+        std::vector<expr2tc>(),
+        type2tc(),
+        sideeffect2t::allockind::malloc);
+      symex_malloc(lhs, to_sideeffect2t(malloc_zero), null_guard);
+    }
     return true;
   }
   return false;
@@ -340,9 +370,13 @@ void goto_symext::copy_old_objects(
     bool old_is_array;
     analyze_old_object(
       item.object, old_elem_type, old_base_array, old_is_array);
-    // The new object takes the first object's element type; an object of
-    // another element type is not copied, leaving the new contents nondet.
-    if (old_elem_type != elem_type)
+    // The new object takes the first object's element type. An integer of the
+    // same width and the other signedness is copied through a cast; an object
+    // of any other element type is not copied, leaving the new contents nondet.
+    if (
+      old_elem_type != elem_type &&
+      !(is_bv_type(old_elem_type) && is_bv_type(elem_type) &&
+        old_elem_type->get_width() == elem_type->get_width()))
       continue;
 
     guard2tc copy_guard = guard;
@@ -350,9 +384,9 @@ void goto_symext::copy_old_objects(
     copy_memory_content(
       old_base_array,
       new_array,
-      calculate_old_element_count(old_base_array, elem_type, old_is_array),
+      calculate_old_element_count(old_base_array, old_elem_type, old_is_array),
       new_elem_count,
-      elem_type,
+      old_elem_type,
       old_is_array,
       copy_guard);
   }
@@ -804,12 +838,7 @@ expr2tc goto_symext::symex_mem(
 
   new_context.add(symbol);
 
-  // Without a record at the branch point phi_function skips this object, so a
-  // write inside a branch would apply on both paths (#6798).
-  expr2tc dyn_l1_sym = symbol2tc(get_empty_type(), symbol.id);
-  cur_state->top().level1.get_ident_name(dyn_l1_sym);
-  cur_state->level2.declare(
-    renaming::level2t::name_record(to_symbol2t(dyn_l1_sym)));
+  declare_dynamic_object(symbol.id);
 
   type2tc new_type = migrate_symbol_type(symbol);
 

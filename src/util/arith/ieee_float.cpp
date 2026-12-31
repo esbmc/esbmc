@@ -1090,9 +1090,10 @@ void ieee_floatt::change_spec(const ieee_float_spect &dest_spec)
     _fraction.negate();
 
   spec = dest_spec;
-  if (_fraction == 0)
+  if (infinity_flag || _fraction == 0)
   {
-    // We have a zero. It stays a zero.
+    // Zeros, infinities and NaNs are the same in every format. An infinity may
+    // carry a stale finite fraction, which build() would round (#13881).
     // Don't call build to preserve sign.
   }
   else
@@ -1123,6 +1124,54 @@ BigInt ieee_floatt::to_integer() const
   if (sign_flag)
     result.negate();
 
+  return result;
+}
+
+ieee_floatt ieee_floatt::round_to_integral() const
+{
+  if (NaN_flag || infinity_flag || is_zero())
+    return *this;
+
+  const BigInt shift = BigInt(spec.f) - exponent;
+  if (shift <= 0)
+    return *this;
+
+  const BigInt divisor = power(2, shift);
+  BigInt magnitude = fraction / divisor;
+  const BigInt twice_rem = (fraction % divisor) * 2;
+  if (!twice_rem.is_zero())
+  {
+    bool away;
+    switch (rounding_mode)
+    {
+    case ROUND_TO_ZERO:
+      away = false;
+      break;
+    case ROUND_TO_PLUS_INF:
+      away = !sign_flag;
+      break;
+    case ROUND_TO_MINUS_INF:
+      away = sign_flag;
+      break;
+    case ROUND_TO_AWAY:
+      away = twice_rem >= divisor;
+      break;
+    case ROUND_TO_EVEN:
+      away =
+        twice_rem > divisor || (twice_rem == divisor && magnitude.is_odd());
+      break;
+    default:
+      assert(!"round_to_integral: not an IEEE rounding mode");
+      abort();
+    }
+    if (away)
+      ++magnitude;
+  }
+
+  ieee_floatt result(spec);
+  result.rounding_mode = rounding_mode;
+  result.from_integer(magnitude);
+  result.sign_flag = sign_flag;
   return result;
 }
 

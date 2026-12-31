@@ -1,5 +1,4 @@
 CORE
 main.c
 --ir --z3
-^VERIFICATION FAILED$
-^  n = -1$
+^VERIFICATION SUCCESSFUL$

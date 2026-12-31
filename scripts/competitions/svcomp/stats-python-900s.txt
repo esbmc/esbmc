@@ -1,0 +1,11 @@
+Statistics:           1972 Files
+  correct:            1477
+    correct true:     1275
+    correct false:     202
+  incorrect:             0
+    incorrect true:      0
+    incorrect false:     0
+  unknown:             495
+  Score:              2372 (Semantics 135, Type 1863, SoftwareSystems 688)
+
+https://github.com/esbmc/esbmc/actions/runs/51273119241

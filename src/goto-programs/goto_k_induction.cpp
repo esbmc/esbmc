@@ -98,10 +98,6 @@ struct head_valuest
   }
 };
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f);
-
 /// Calls @p write with each symbol @p instr may write, or with nil when it may
 /// write what a pointer reaches or anything a callee can.
 void for_each_write(
@@ -729,6 +725,8 @@ void assume_loop_entry_cond_before_loop(
   instruction.guard = guard;
   instruction.inductive_step_instruction = true;
   instruction.location = loop_head->location;
+  // The head may be the ASSUME of an interval bound, which this is not.
+  instruction.location.remove("comment");
   goto_function.body.instructions.insert(loop_head, instruction);
 }
 
@@ -960,41 +958,6 @@ bool names(const loopst::loop_varst &vars, const irep_idt &name)
   });
 }
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f)
-{
-  if (is_nil_expr(e))
-    return;
-  f(e);
-  e->foreach_operand([&f](const expr2tc &op) { for_each_subexpr(op, f); });
-}
-
-/// Whether \p code allocates; on the stack too unless \p heap_only.
-bool allocates(const expr2tc &code, bool heap_only = false)
-{
-  bool found = false;
-  for_each_subexpr(code, [&found, heap_only](const expr2tc &e) {
-    if (!is_sideeffect2t(e))
-      return;
-    switch (to_sideeffect2t(e).kind)
-    {
-    case sideeffect2t::allockind::alloca:
-      found |= !heap_only;
-      break;
-    case sideeffect2t::allockind::malloc:
-    case sideeffect2t::allockind::realloc:
-    case sideeffect2t::allockind::cpp_new:
-    case sideeffect2t::allockind::cpp_new_arr:
-      found = true;
-      break;
-    default:
-      break;
-    }
-  });
-  return found;
-}
-
 /// Whether an expression has no side effect but a nondet value.
 bool only_nondet_effects(const expr2tc &e)
 {
@@ -1012,9 +975,7 @@ bool writes_tracked_variable(
   expr2tc lvalue,
   const std::unordered_set<irep_idt, irep_id_hash> &declared)
 {
-  while (is_index2t(lvalue) || is_member2t(lvalue))
-    lvalue = is_index2t(lvalue) ? to_index2t(lvalue).source_value
-                                : to_member2t(lvalue).source_value;
+  lvalue = whole_object(lvalue);
   return check_var_name(lvalue) ||
          (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
 }
@@ -1114,28 +1075,6 @@ bool changes_only_tracked_variables(
     if (it == end)
       return true;
   }
-}
-
-/// Whether a value of \p type can hold a data address. CIL computes field
-/// addresses in integers, `(unsigned long)p + off`, so a pointer-wide integer
-/// can, unless \p wide_integers is unset.
-bool carries_address(const type2tc &type, bool wide_integers = true)
-{
-  if (is_pointer_type(type))
-    return !is_code_type(to_pointer_type(type).subtype);
-  if (is_bv_type(type))
-    return wide_integers && type->get_width() >= config.ansi_c.pointer_width();
-  if (is_array_type(type))
-    return carries_address(to_array_type(type).subtype, wide_integers);
-  if (is_struct_type(type) || is_union_type(type))
-  {
-    const std::vector<type2tc> members = struct_union_members(type);
-    return std::any_of(
-      members.begin(), members.end(), [wide_integers](const type2tc &m) {
-        return carries_address(m, wide_integers);
-      });
-  }
-  return is_symbol_type(type);
 }
 
 /// Where the program's loops and direct calls are, and so which instructions
@@ -1286,15 +1225,18 @@ struct rootst
 /// A loop's body, by location number, and the variables the inductive step's
 /// havoc of which nothing reads: every path from the head or an unconditional
 /// jump into the body assigns them whole before reading them, no loop nested
-/// in the body assigns them, and nothing outside the body reads them. None in
-/// a loop a conditional jump enters, which gets no havoc. Those hold what the
-/// body assigned them, provided a call writes no variable whose address is not
-/// taken.
+/// in the body assigns them, and no path from an exit reads them before
+/// assigning them. None in a loop a conditional jump enters, which gets no
+/// havoc. Read in the iteration, those hold what the body assigned them,
+/// provided a call writes no variable whose address is not taken.
 struct iterationt
 {
   unsigned head = 0;
   unsigned back = 0;
   std::unordered_set<irep_idt, irep_id_hash> reassigned;
+  /// Whether no jump enters the body from outside [head, back], so that all an
+  /// iteration runs in the loop's function lies there.
+  bool closed = false;
 
   bool contains(unsigned location) const
   {
@@ -1404,6 +1346,8 @@ private:
     irep_idt callee;
     unsigned location;
     bool in_own_loop = false;
+    /// The function whose call passes the value to a parameter, if any.
+    irep_idt caller = {};
     // Borrowed from the preceding GOTO assignment, only for write footprints.
     const expr2tc *argument_source = nullptr;
   };
@@ -1628,6 +1572,7 @@ void derivationst::record(
       const expr2tc &arg = call.operands[i];
       auto &def =
         defs[names[i]].emplace_back(arg, irep_idt{}, instr.location_number);
+      def.caller = function;
       if (copy && copy->target == arg)
         def.argument_source = &copy->source;
     }
@@ -2017,8 +1962,11 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
     // An integer is no address of its own: what it was computed from is.
     if (!moves && is_pointer_type(symbol))
       return named && root(q, symbol);
-    if (global || (moves && !q.iteration.reassigned.count(name)))
-      return !global && !q.outside && named &&
+    // Before the loop it holds none of what the body assigns.
+    if (global || (moves && q.outside))
+      return false;
+    if (moves && !q.iteration.reassigned.count(name))
+      return named &&
              keeps_object(q.function, q.address_taken, q.addressless, symbol) &&
              root(q, symbol);
   }
@@ -2131,6 +2079,12 @@ bool derivationst::may_hold_address(
 
 bool derivationst::trace_def(queryt &q, const deft &def) const
 {
+  // A parameter read in an iteration holds what a call of that iteration
+  // passed.
+  if (
+    q.iteration.closed && !q.outside && def.caller == q.function &&
+    !q.iteration.contains(def.location))
+    return true;
   if (!is_nil_expr(def.value))
     return trace(q, def.value);
   if (def.callee.empty())
@@ -2196,48 +2150,6 @@ bool holds_no_address(
   return t.named.empty() && !t.heap && !t.anything;
 }
 
-/// What \p instr reads, and the variable it assigns whole, if any. A DEAD
-/// reads nothing.
-void reads_and_assigns(
-  const instructiont &instr,
-  std::vector<irep_idt> &reads,
-  irep_idt &assigned)
-{
-  const auto read = [&reads](const expr2tc &e) {
-    for_each_subexpr(e, [&reads](const expr2tc &sub) {
-      if (is_symbol2t(sub))
-        reads.push_back(to_symbol2t(sub).thename);
-    });
-  };
-  expr2tc target;
-  if (instr.is_assign())
-  {
-    target = to_code_assign2t(instr.code).target;
-    read(to_code_assign2t(instr.code).source);
-  }
-  else if (instr.is_function_call())
-  {
-    const code_function_call2t &call = to_code_function_call2t(instr.code);
-    target = call.ret;
-    read(call.function);
-    for (const expr2tc &op : call.operands)
-      read(op);
-  }
-  else if (instr.is_decl())
-  {
-    assigned = to_code_decl2t(instr.code).value;
-    read(to_code_decl2t(instr.code).init);
-  }
-  else if (instr.type != DEAD)
-    read(instr.code);
-  read(instr.guard);
-
-  if (!is_nil_expr(target) && is_symbol2t(target))
-    assigned = to_symbol2t(target).thename;
-  else
-    read(target);
-}
-
 /// A loop's body in program order, and the position of each instruction.
 struct loop_bodyt
 {
@@ -2265,14 +2177,12 @@ struct loop_bodyt
   }
 };
 
-/// Adds to \p entries where jumps from outside enter the body, and to
-/// \p excluded what the code outside the loop reads. Returns false on a
-/// conditional jump into the body, which the step does not havoc.
-bool outside_the_loop(
+/// Adds to \p entries where jumps from outside enter the body. Returns false
+/// on a conditional one, which the step does not havoc.
+bool entered_from_outside(
   const goto_functiont &function,
   const loop_bodyt &loop,
-  std::vector<size_t> &entries,
-  std::unordered_set<irep_idt, irep_id_hash> &excluded)
+  std::vector<size_t> &entries)
 {
   for (const auto &instr : function.body.instructions)
   {
@@ -2285,10 +2195,6 @@ bool outside_the_loop(
           return false;
         entries.push_back(*f);
       }
-    std::vector<irep_idt> reads;
-    irep_idt assigned;
-    reads_and_assigns(instr, reads, assigned);
-    excluded.insert(reads.begin(), reads.end());
   }
   return true;
 }
@@ -2363,6 +2269,45 @@ std::vector<std::vector<bool>> must_assigned(
   return in;
 }
 
+/// Adds to \p excluded those of \p vars that code outside the loop may read on
+/// a path from an exit before assigning them whole.
+void exclude_read_after_exit(
+  const goto_programt &program,
+  const loop_bodyt &loop,
+  const std::unordered_map<irep_idt, size_t, irep_id_hash> &vars,
+  std::unordered_set<irep_idt, irep_id_hash> &excluded)
+{
+  std::unordered_map<const instructiont *, std::vector<bool>> assigned_since;
+  for (const auto &it : loop.body)
+    assigned_since.emplace(&*it, std::vector<bool>(vars.size(), false));
+  std::vector<goto_programt::const_targett> work = loop.body;
+  while (!work.empty())
+  {
+    const goto_programt::const_targett it = work.back();
+    work.pop_back();
+    std::vector<bool> out = assigned_since.at(&*it);
+    if (!loop.index.count(&*it))
+    {
+      std::vector<irep_idt> reads;
+      irep_idt assigned;
+      reads_and_assigns(*it, reads, assigned);
+      for (const irep_idt &name : reads)
+        if (const auto v = vars.find(name); v != vars.end() && !out[v->second])
+          excluded.insert(name);
+      if (const auto v = vars.find(assigned); v != vars.end())
+        out[v->second] = true;
+    }
+    for (const auto &next : successors_of(program, it))
+      if (
+        meet(
+          assigned_since
+            .try_emplace(&*next, std::vector<bool>(vars.size(), true))
+            .first->second,
+          out))
+        work.push_back(next);
+  }
+}
+
 /// See iterationt. Call it before any loop of \p function is transformed.
 iterationt iteration_of(const goto_functiont &function, const loopst &loop)
 {
@@ -2372,12 +2317,13 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
   const loop_bodyt body(loop);
 
   // A jump into the body starts an iteration too; a conditional one disables
-  // the inductive step (see collect_entry_jumps). Nothing a loop reads past its
-  // exit may be counted: the step can leave the loop right after the havoc.
+  // the inductive step (see collect_entry_jumps). Nothing that may be read past
+  // an exit with the value it left with may be counted: the step can leave the
+  // loop right after the havoc.
   std::vector<size_t> entries{0};
-  std::unordered_set<irep_idt, irep_id_hash> excluded;
-  if (!outside_the_loop(function, body, entries, excluded))
+  if (!entered_from_outside(function, body, entries))
     return iteration;
+  iteration.closed = entries.size() == 1;
 
   const size_t size = body.body.size();
   std::vector<std::vector<irep_idt>> reads(size);
@@ -2389,7 +2335,9 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
     if (!assigned[i].empty())
       vars.emplace(assigned[i], vars.size());
   }
+  std::unordered_set<irep_idt, irep_id_hash> excluded;
   exclude_nested_loops(body, assigned, excluded);
+  exclude_read_after_exit(function.body, body, vars, excluded);
   const auto in = must_assigned(body, assigned, vars, entries);
 
   for (const auto &var : vars)
@@ -2670,9 +2618,23 @@ expr2tc pinned_value(const type2tc &type, const targetst &t)
   return typecast2tc(type, value);
 }
 
+/// Whether storage of \p type, which carries_address rejects, has room for the
+/// bytes of a pointer: a program may keep one in a double or a char array.
+bool fits_address(const type2tc &type)
+{
+  if (is_array_type(type))
+  {
+    const array_type2t &array = to_array_type(type);
+    return array.size_is_infinite || !is_constant_int2t(array.array_size) ||
+           type->get_width() >= config.ansi_c.pointer_width();
+  }
+  return is_fractional_type(type) &&
+         type->get_width() >= config.ansi_c.pointer_width();
+}
+
 /// Adds to \p pins an assignment of a \p t value to each address \p lvalue
 /// stores. Returns false when one sits in an array element or a union member,
-/// which no single assignment reaches.
+/// which no single assignment reaches, or in storage of another type.
 bool pin(const expr2tc &lvalue, const targetst &t, pinst &pins)
 {
   const type2tc &type = lvalue->type;
@@ -2685,7 +2647,7 @@ bool pin(const expr2tc &lvalue, const targetst &t, pinst &pins)
     return true;
   }
   if (!carries_address(type))
-    return true;
+    return !fits_address(type);
   if (!is_pointer_type(type) && !is_bv_type(type))
     return false;
   pins.emplace_back(lvalue, pinned_value(type, t));
@@ -2726,23 +2688,6 @@ bool pin_havoced_pointers(
       return false;
   }
   return true;
-}
-
-/// Whether \p code frees heap memory, as a realloc may.
-bool frees(const expr2tc &code)
-{
-  if (is_nil_expr(code))
-    return false;
-  if (
-    is_code_free2t(code) || is_code_cpp_delete2t(code) ||
-    is_code_cpp_del_array2t(code))
-    return true;
-  bool found = false;
-  for_each_subexpr(code, [&found](const expr2tc &e) {
-    found |= is_sideeffect2t(e) &&
-             to_sideeffect2t(e).kind == sideeffect2t::allockind::realloc;
-  });
-  return found;
 }
 
 /// Whether some reachable function runs code that \p does at an instruction
@@ -3203,6 +3148,12 @@ bool list_writes_of_range(
     case RETURN:
       record_return(to_code_return2t(it->code).operand, out);
       break;
+    case OTHER:
+      if (
+        config.language.lid != language_idt::C ||
+        !is_code_expression2t(it->code) || !only_nondet_effects(it->code))
+        return false;
+      break;
     case DEAD:
     case GOTO:
     case ASSUME:
@@ -3242,16 +3193,30 @@ bool cover_field_writes(
   const goto_functionst &goto_functions,
   const goto_functiont &fn,
   const loop_writest &w,
+  bool scalar_only,
   havocst &havocs)
 {
+  const auto head = w.loop.get_original_loop_head();
+  const auto exit = w.loop.get_original_loop_exit();
+  if (scalar_only && std::any_of(head, exit, [](const instructiont &i) {
+        return i.is_function_call() || !only_nondet_effects(i.code);
+      }))
+    return false;
+
   list_writest writes;
   std::vector<irep_idt> in_progress{w.function};
-  if (!list_writes_of_range(
-        goto_functions,
-        w.loop.get_original_loop_head(),
-        w.loop.get_original_loop_exit(),
-        in_progress,
-        writes))
+  if (!list_writes_of_range(goto_functions, head, exit, in_progress, writes))
+    return false;
+  // The scalar fallback only adds field havocs. Every named assignment must
+  // already be covered by the loop's ordinary havoc.
+  if (
+    scalar_only && (!writes.elements.empty() ||
+                    std::any_of(
+                      writes.poisoned.begin(),
+                      writes.poisoned.end(),
+                      [&w](const irep_idt &name) {
+                        return !names(w.loop.get_modified_loop_vars(), name);
+                      })))
     return false;
   const std::set<irep_idt> frame = frame_names(fn);
   for (const irep_idt &t : writes.through_locals)
@@ -3260,10 +3225,17 @@ bool cover_field_writes(
   for (const auto *m : {&writes.scalars, &writes.elements})
     for (const expr2tc &field : *m)
     {
-      const irep_idt &p = to_symbol2t(list_pointer(field)).thename;
+      const expr2tc &pointer = list_pointer(field);
+      const irep_idt &p = to_symbol2t(pointer).thename;
       if (
         !frame.count(p) || w.address_taken.count(p) ||
         names(w.loop.get_modified_loop_vars(), p))
+        return false;
+      if (
+        scalar_only &&
+        (!is_bv_type(field->type) || carries_address(field->type) ||
+         !check_var_name(pointer) || w.derivations.assigned_in_loop(p) ||
+         writes.declared.count(p) || dead_at_head(w, p)))
         return false;
     }
   havocs.vars.assign(writes.scalars.begin(), writes.scalars.end());
@@ -3281,11 +3253,14 @@ bool covers_pointer_writes(
   loopst::loop_varst &through,
   havocst &lists)
 {
-  // Validated on Python programs only, so C and C++ keep today's behaviour.
+  const bool scalar_only =
+    config.language.lid == language_idt::C && w.drops_unresolved;
   return !w.loop.writes_through_pointer() ||
          havoc_written_objects(w, through) ||
-         (w.decides && config.language.lid == language_idt::PYTHON &&
-          cover_field_writes(goto_functions, goto_function, w, lists));
+         (w.decides &&
+          (config.language.lid == language_idt::PYTHON || scalar_only) &&
+          cover_field_writes(
+            goto_functions, goto_function, w, scalar_only, lists));
 }
 
 /// The function @p i calls by name, if its body is available.
@@ -3550,6 +3525,19 @@ void restate_exit_claims(
     std::replace(it->targets.begin(), it->targets.end(), head, first);
 }
 
+/// Whether @p name's loops count towards disabling the inductive step. The
+/// Python converter also hides the models and imported modules it converts,
+/// and those build the program's own data (nondet_dict, a user module's
+/// loops), so a hidden py: function decides like any other.
+bool decides_gate(
+  const irep_idt &name,
+  const goto_functiont &function,
+  const std::unordered_set<irep_idt, irep_id_hash> &reachable)
+{
+  return (!function.body.hide || has_prefix(name.as_string(), "py:")) &&
+         reachable.count(name) != 0;
+}
+
 bool havoc_loop(
   entry_flagst &entry_flags,
   goto_functionst &goto_functions,
@@ -3778,8 +3766,7 @@ bool goto_k_induction(
     // are never the user property's witness, so exclude them from the
     // decision — mirrors the body.hide guard in goto_termination. So is a
     // function nothing calls.
-    const bool decides =
-      !it->second.body.hide && reachable.count(it->first) != 0;
+    const bool decides = decides_gate(it->first, it->second, reachable);
     // An exit path laid out before the back edge runs once, after the loop,
     // so its writes need no havoc (#11364).
     goto_loopst loops(

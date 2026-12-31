@@ -165,6 +165,8 @@ public:
   /// tagged return type, or an element of a list mixing strs and numbers
   /// (#8921).
   bool returns_tagged_value(const nlohmann::json &function_node) const;
+  bool
+  returns_divergent_self_attribute(const nlohmann::json &function_node) const;
   /// `n.attr`, `n` bound once in @p function_node to an instance of a module
   /// class whose `attr` holds a str or a number by path.
   bool reads_tagged_attribute(
@@ -273,6 +275,9 @@ private:
   /// A fresh, int-typed copy of the int @p value as a tag's `.value`.
   exprt int_payload(const exprt &value) const;
 
+  /// A fresh, double-typed copy of the float @p value as a tag's `.value`.
+  exprt double_payload(const exprt &value) const;
+
   /// A fresh copy of @p rhs as a tag's `.value`; sets @p elem_size.
   exprt build_scalar_payload(
     const exprt &rhs,
@@ -355,6 +360,24 @@ private:
     const locationt &location);
   exprt build_add_tagged(const exprt &lhs, const exprt &rhs);
   exprt build_sub_tagged(const exprt &lhs, const exprt &rhs);
+
+  /// `lhs - rhs` on two tags as a tagged number, which holds a float when
+  /// either operand does.
+  exprt build_sub_obj_tagged(const exprt &lhs, const exprt &rhs);
+
+  /// `+` or `-` of a tag and an int, bool or float operand as a tagged number.
+  exprt build_addsub_literal(
+    const std::string &op,
+    const exprt &tagged,
+    const exprt &literal,
+    bool tagged_is_left);
+
+  /// Whether `+` or `-` on these operands is a tagged number: a float is
+  /// possible, from a tag that may hold one or a native float operand.
+  bool yields_tagged_number(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs) const;
   exprt build_div_tagged(
     const std::string &op,
     const exprt &lhs,

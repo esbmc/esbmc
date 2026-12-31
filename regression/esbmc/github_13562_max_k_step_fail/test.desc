@@ -1,0 +1,4 @@
+CORE
+main.c
+--incremental-bmc --max-k-step 6 --k-step-factor 2
+^VERIFICATION FAILED$

@@ -10,7 +10,8 @@ on:
       svbenchmarks:
         description: 'sv-benchmarks ref'
         required: true
-        default: 'svcomp27-freeze'
+        # main of 2026-12-23: has the task corrections made after svcomp27-freeze.
+        default: '7d5d1ce458121b383d148d42a2981422c8436d8d'
 
 concurrency:
   group: sv-comp-stats-refresh
@@ -47,20 +48,26 @@ jobs:
         with:
           path: esbmc-src
       - name: Setup SV-Benchmarks
-        # On `schedule`, inputs.* resolves to empty string, so `|| 'svcomp27-freeze'`
+        # On `schedule`, inputs.* resolves to empty string, so the `||` fallback
         # picks the default. Keep this explicit — a naive "simplification"
         # would break scheduled runs.
         run: |
           cd $HOME/sv-benchmarks
           git fetch --all --tags --force
-          git checkout ${{ inputs.svbenchmarks || 'svcomp27-freeze' }}
-          if [ "${{ inputs.svbenchmarks || 'svcomp27-freeze' }}" = "main" ]; then
+          git checkout ${{ inputs.svbenchmarks || '7d5d1ce458121b383d148d42a2981422c8436d8d' }}
+          if [ "${{ inputs.svbenchmarks || '7d5d1ce458121b383d148d42a2981422c8436d8d' }}" = "main" ]; then
             git reset --hard origin/main
           fi
       - uses: actions/download-artifact@v8
         with:
           name: 'release-ubuntu-24.04--b Release -e OFF -C'
           path: ./
+      - name: Keep the table script
+        # scripts/benchexec.sh deletes ./esbmc-src after setup.
+        run: |
+          mkdir -p "$RUNNER_TEMP/score"
+          cp esbmc-src/scripts/competitions/svcomp/{stats_table,python_score,marginal_timeouts}.py \
+            "$RUNNER_TEMP/score/"
       - name: Run benchexec (full, budget ${{ matrix.budget }}s)
         env:
           TIMEOUT: ${{ matrix.budget }}
@@ -68,22 +75,14 @@ jobs:
         # NOTE: scripts/benchexec.sh deletes ./esbmc-src after setup, so any
         # subsequent step that needs the source tree must not rely on it.
         run: ./esbmc-src/scripts/benchexec.sh -f
-      - name: Extract Statistics block
-        # Stop at the `Score:` line to match today's hand-edited format
-        # exactly; trailing URLs/blank lines in the benchexec report are
-        # intentionally dropped. Append a link back to this run for
-        # traceability (humans used to paste this by hand).
+      - name: Write ${{ matrix.file }}
+        # Append a link back to this run for traceability.
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/stats-out"
-          src=$(ls -1 "$HOME"/esbmc-output/*results*.txt 2>/dev/null | head -n1)
-          if [ -z "$src" ]; then
-            echo "No results*.txt found under \$HOME/esbmc-output" >&2
-            exit 1
-          fi
           dst="$GITHUB_WORKSPACE/stats-out/${{ matrix.file }}"
-          awk '/^Statistics:/{p=1} p{print; if (/^[[:space:]]+Score:/) exit}' \
-            "$src" > "$dst"
+          python3 "$RUNNER_TEMP/score/stats_table.py" \
+            "$HOME"/esbmc-output/*results*.xml.bz2 > "$dst"
           printf '\n%s/%s/actions/runs/%s\n' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$dst"
           cat "$dst"
@@ -124,7 +123,7 @@ jobs:
           body: |
             Automated quarterly refresh of
             `scripts/competitions/svcomp/stats-*` from a full benchexec
-            run of the SV-Benchmarks `${{ inputs.svbenchmarks || 'svcomp27-freeze' }}`
+            run of the SV-Benchmarks `${{ inputs.svbenchmarks || '7d5d1ce458121b383d148d42a2981422c8436d8d' }}`
             ref. Review the Score numbers before merging.
           branch: auto/sv-comp-stats-refresh
           add-paths: scripts/competitions/svcomp/stats-*

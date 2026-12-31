@@ -93,6 +93,10 @@ struct targetst
 {
   std::set<std::string> objects;
   bool unknown = false;
+  /// It may point to an automatic variable of the running thread. Such a
+  /// variable is in no race: its address reaches no other thread unnoticed,
+  /// since a pthread_create argument and a load from memory are unknown.
+  bool local = false;
   /// nullopt: no value yet; "" : values disagree or are not constant.
   std::optional<std::string> exact;
 
@@ -101,10 +105,11 @@ struct targetst
     const targetst before = *this;
     objects.insert(other.objects.begin(), other.objects.end());
     unknown = unknown || other.unknown;
+    local = local || other.local;
     if (other.exact)
       exact = (!exact || *exact == *other.exact) ? other.exact : "";
     return objects != before.objects || unknown != before.unknown ||
-           exact != before.exact;
+           local != before.local || exact != before.exact;
   }
 };
 
@@ -384,9 +389,11 @@ private:
 
   std::vector<sitet> sites;
   std::map<const instructiont *, unsigned> site_at;
-  std::map<irep_idt, targetst> param_targets;
+  /// What each pointer parameter and automatic pointer variable may point to.
+  std::map<irep_idt, targetst> pointer_targets;
   /// Variables assigned anywhere, or whose address is taken anywhere.
   std::set<irep_idt> written;
+  std::set<irep_idt> address_taken;
   /// The locks a function, or a function it calls, may release.
   std::map<irep_idt, std::set<std::string>> releases;
   std::vector<accesst> accesses;
@@ -433,11 +440,16 @@ private:
   std::string lock_name(const expr2tc &pointer) const;
   void find_written();
   void find_releases();
-  void bind_parameters();
+  void bind_pointers();
+  bool bind_assignment(const instructiont &i);
+  bool bind_arguments(const instructiont &i);
   bool find_sites();
+  bool find_sites_in(const irep_idt &id, bool multi);
   bool
   add_site(const instructiont &i, const code_function_call2t &call, bool multi);
-  void find_other_creations();
+  void name_joined_threads();
+  std::map<irep_idt, bool> functions_main_runs() const;
+  std::set<irep_idt> functions_creating_threads() const;
   void analyse(unsigned context, const irep_idt &root);
   bool transfer(flowt &flow, const irep_idt &f, const_targett t, statet &s);
   bool
@@ -508,10 +520,10 @@ targetst checkert::address_targets(const expr2tc &value) const
     return targetst();
   if (is_address_of2t(v))
     return object_targets(to_address_of2t(v).ptr_obj, offset);
-  auto it = is_symbol2t(v) ? param_targets.find(to_symbol2t(v).thename)
-                           : param_targets.end();
+  auto it = is_symbol2t(v) ? pointer_targets.find(to_symbol2t(v).thename)
+                           : pointer_targets.end();
   targetst t;
-  if (it == param_targets.end())
+  if (it == pointer_targets.end())
     t.unknown = true;
   else
   {
@@ -528,14 +540,20 @@ targetst checkert::object_targets(const expr2tc &obj, bool offset) const
   const expr2tc root = root_symbol(obj);
   const symbolt *symbol =
     is_nil_expr(root) ? nullptr : ns.lookup(to_symbol2t(root).thename);
-  // A local's or a thread-local's address names a different object in each
-  // activation, and an _Atomic object reached through a plain pointer is
-  // accessed non-atomically.
+  // A thread-local's address names a different object in each thread, and an
+  // _Atomic object reached through a plain pointer is accessed non-atomically.
   if (
-    !symbol || !symbol->static_lifetime || symbol->is_thread_local ||
+    !symbol || symbol->is_thread_local ||
     symbol->get_type().get_bool("#atomic"))
   {
     t.unknown = true;
+    return t;
+  }
+  // A local's address names a different object in each activation.
+  if (!symbol->static_lifetime)
+  {
+    t.local = true;
+    t.exact = "";
     return t;
   }
   if (is_shared(root))
@@ -557,9 +575,6 @@ std::string checkert::lock_name(const expr2tc &pointer) const
            : "";
 }
 
-/// Each pointer parameter's targets are those of every argument it receives,
-/// a start routine's from its pthread_create. A parameter assigned in its
-/// function, or one no call reaches, has no known targets.
 void checkert::find_written()
 {
   for (const auto &[id, fn] : functions)
@@ -571,8 +586,10 @@ void checkert::find_written()
       const irep_idt lhs = assigned_variable(i);
       if (!lhs.empty())
         written.insert(lhs);
-      each_address_taken(
-        i, [&](const irep_idt &name) { written.insert(name); });
+      each_address_taken(i, [&](const irep_idt &name) {
+        written.insert(name);
+        address_taken.insert(name);
+      });
     }
   }
 }
@@ -611,8 +628,68 @@ void checkert::find_releases()
   }
 }
 
-void checkert::bind_parameters()
+/// Adds what \p i assigns to an automatic pointer variable to its targets.
+bool checkert::bind_assignment(const instructiont &i)
 {
+  const irep_idt name = assigned_variable(i);
+  const symbolt *symbol = name.empty() ? nullptr : ns.lookup(name);
+  if (
+    !symbol || symbol->static_lifetime ||
+    !is_pointer_type(migrate_symbol_type(*symbol)))
+    return false;
+  targetst t;
+  t.unknown = !i.is_assign() || !is_symbol2t(to_code_assign2t(i.code).target) ||
+              address_taken.count(name) != 0;
+  if (!t.unknown)
+    t = address_targets(to_code_assign2t(i.code).source);
+  return pointer_targets[name].add(t);
+}
+
+/// Adds the arguments of \p i, a call or a pthread_create, to the targets of
+/// the parameters that receive them.
+bool checkert::bind_arguments(const instructiont &i)
+{
+  const code_function_call2t *call = direct_call(i);
+  if (!call)
+    return false;
+  irep_idt callee = to_symbol2t(call->function).thename;
+  std::vector<expr2tc> args = call->operands;
+  // run() binds only once every creation is a site.
+  const bool creates = callee_name(*call) == "pthread_create";
+  if (creates)
+  {
+    callee = sites[site_at.at(&i)].start;
+    args = {args[3]};
+  }
+  const goto_functiont *target = user_function(callee);
+  if (!target)
+    return false;
+  const code_type2t &type = to_code_type(target->type);
+  const auto &names = type.argument_names;
+  bool changed = false;
+  for (std::size_t k = 0; k < names.size() && k < args.size(); k++)
+  {
+    if (!is_pointer_type(type.arguments[k]))
+      continue;
+    targetst t = address_targets(args[k]);
+    if (address_taken.count(names[k]) || (creates && t.local))
+      t.unknown = true;
+    changed |= pointer_targets[names[k]].add(t);
+  }
+  return changed;
+}
+
+/// A pointer parameter's targets are those of every argument it receives, a
+/// start routine's from its pthread_create, and an automatic pointer's are
+/// those of every value assigned to it. A pointer whose address is taken, or
+/// that nothing here gives a value, has no known targets.
+void checkert::bind_pointers()
+{
+  // main's own arguments come from outside the program.
+  for (const irep_idt &name :
+       to_code_type(user_function(main_id)->type).argument_names)
+    pointer_targets[name].unknown = true;
+
   bool changed = true;
   while (changed)
   {
@@ -623,62 +700,126 @@ void checkert::bind_parameters()
         continue;
       for (const instructiont &i : fn.body.instructions)
       {
-        const code_function_call2t *call = direct_call(i);
-        if (!call)
-          continue;
-        irep_idt callee = to_symbol2t(call->function).thename;
-        std::vector<expr2tc> args = call->operands;
-        // run() binds only once every creation is a site.
-        if (callee_name(*call) == "pthread_create")
-        {
-          callee = sites[site_at.at(&i)].start;
-          args = {args[3]};
-        }
-        const goto_functiont *target = user_function(callee);
-        if (!target)
-          continue;
-        const code_type2t &type = to_code_type(target->type);
-        const auto &names = type.argument_names;
-        for (std::size_t k = 0; k < names.size() && k < args.size(); k++)
-        {
-          if (!is_pointer_type(type.arguments[k]))
-            continue;
-          targetst t = address_targets(args[k]);
-          if (written.count(names[k]))
-            t.unknown = true;
-          changed |= param_targets[names[k]].add(t);
-        }
+        changed |= bind_assignment(i);
+        changed |= bind_arguments(i);
       }
     }
   }
 }
 
-/// The creation sites in main's own body. A site inside a loop of main may
-/// start any number of threads.
+/// The functions main reaches by direct calls, each with whether it may run
+/// more than once: called twice, or from a loop, a recursion or a function
+/// that may itself run more than once.
+std::map<irep_idt, bool> checkert::functions_main_runs() const
+{
+  std::map<irep_idt, bool> multi{{main_id, false}};
+  std::map<irep_idt, const instructiont *> first_call;
+  std::vector<irep_idt> work{main_id};
+  while (!work.empty())
+  {
+    const irep_idt caller = work.back();
+    work.pop_back();
+    const auto &body = user_function(caller)->body.instructions;
+    const std::set<unsigned> looping = loop_locations(body);
+    for (const instructiont &i : body)
+    {
+      const code_function_call2t *call = direct_call(i);
+      if (!call || !user_function(to_symbol2t(call->function).thename))
+        continue;
+      const irep_idt callee = to_symbol2t(call->function).thename;
+      const auto [known, is_new] = multi.emplace(callee, false);
+      const bool another = first_call.emplace(callee, &i).first->second != &i;
+      const bool repeats = another || callee == main_id || multi.at(caller) ||
+                           looping.count(i.location_number) != 0;
+      if (is_new || (repeats && !known->second))
+        work.push_back(callee);
+      known->second = known->second || repeats;
+    }
+  }
+  return multi;
+}
+
+/// The creation sites, all in functions main runs. A constructor also runs
+/// before main, which the entry point does not show, and may call a function
+/// main does not reach. So a creation in either, or a call there of a function
+/// that creates a thread, is not decided.
 bool checkert::find_sites()
 {
-  const goto_functiont *main_fn = user_function(main_id);
-  if (!main_fn)
+  if (!user_function(main_id))
     return give_up("no main with a body", locationt());
-  const goto_programt::instructionst &body = main_fn->body.instructions;
+  const std::map<irep_idt, bool> run_by_main = functions_main_runs();
+  for (const auto &[id, multi] : run_by_main)
+    if (!find_sites_in(id, multi))
+      return false;
+  const std::set<irep_idt> creators = functions_creating_threads();
+  for (const irep_idt &id : creators)
+    if (
+      !run_by_main.count(id) ||
+      ns.lookup(id)->get_type().get_bool("#runs_before_main"))
+      return give_up(
+        "a thread created outside main's own body and the functions it calls",
+        user_function(id)->body.instructions.front().location);
+  name_joined_threads();
+  return true;
+}
+
+/// The user functions that create a thread, or call one that does.
+std::set<irep_idt> checkert::functions_creating_threads() const
+{
+  std::set<irep_idt> creators;
+  std::size_t before;
+  do
+  {
+    before = creators.size();
+    for (const auto &[id, fn] : functions)
+    {
+      if (!user_function(id))
+        continue;
+      for (const instructiont &i : fn.body.instructions)
+      {
+        const code_function_call2t *call = direct_call(i);
+        if (!call)
+          continue;
+        const irep_idt callee = to_symbol2t(call->function).thename;
+        // Where a call of main is reached, analyse() gives up on it.
+        if (
+          callee_name(*call) == "pthread_create" ||
+          (callee != main_id && creators.count(callee)))
+          creators.insert(id);
+      }
+    }
+  } while (creators.size() != before);
+  return creators;
+}
+
+/// The creation sites in the body of \p id. A site in a loop, or in a
+/// function that may run more than once, may start any number of threads.
+bool checkert::find_sites_in(const irep_idt &id, bool multi)
+{
+  const auto &body = user_function(id)->body.instructions;
   const std::set<unsigned> looping = loop_locations(body);
   for (const instructiont &i : body)
   {
     const code_function_call2t *call = direct_call(i);
     if (
       call && callee_name(*call) == "pthread_create" &&
-      !add_site(i, *call, looping.count(i.location_number) != 0))
+      !add_site(i, *call, multi || looping.count(i.location_number) != 0))
       return false;
   }
+  return true;
+}
 
-  // A join names one thread only if exactly one creation writes its id.
+/// A join in main names one thread only if exactly one creation, in main's
+/// own body, writes its id.
+void checkert::name_joined_threads()
+{
+  const auto &body = user_function(main_id)->body.instructions;
   std::map<irep_idt, unsigned> tid_uses;
   for (const sitet &site : sites)
     tid_uses[site.tid]++;
   for (sitet &site : sites)
     if (!site.tid.empty() && (tid_uses[site.tid] != 1 || !owns_tid(site, body)))
       site.tid = irep_idt();
-  return true;
 }
 
 bool checkert::add_site(
@@ -706,23 +847,6 @@ bool checkert::add_site(
   site_at[&i] = sites.size();
   sites.push_back(site);
   return true;
-}
-
-/// A creation main never reaches may still run, from a constructor, which
-/// the entry point does not call.
-void checkert::find_other_creations()
-{
-  for (const auto &[id, fn] : functions)
-  {
-    if (!user_function(id))
-      continue;
-    for (const instructiont &i : fn.body.instructions)
-    {
-      const code_function_call2t *call = direct_call(i);
-      if (call && callee_name(*call) == "pthread_create" && !site_at.count(&i))
-        give_up("a thread created outside main's own body", i.location);
-    }
-  }
 }
 
 /// A must-lockset and may-alive dataflow over the functions context
@@ -808,7 +932,9 @@ bool checkert::start_thread(unsigned context, const_targett t, statet &s)
 {
   auto site = site_at.find(&*t);
   if (context != 0 || site == site_at.end())
-    return give_up("a thread created outside main's own body", t->location);
+    return give_up(
+      "a thread created outside main's own body and the functions it calls",
+      t->location);
   sites[site->second].alive_at_create.insert(s.alive.begin(), s.alive.end());
   s.alive.insert(site->second);
   return true;
@@ -1101,11 +1227,9 @@ void checkert::check_pairs()
 static_race_resultt checkert::run()
 {
   if (find_sites())
-    find_other_creations();
-  if (!unknown)
   {
     find_written();
-    bind_parameters();
+    bind_pointers();
     find_releases();
     analyse(0, main_id);
     for (unsigned k = 0; k < sites.size() && !unknown; k++)

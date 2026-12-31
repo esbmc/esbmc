@@ -63,6 +63,15 @@ public:
     const locationt &loc,
     const std::string &scope_prefix);
 
+  /// \brief Capture the pointer each `*p` or `p->field` target goes through.
+  /// ASSERT mode then excuses the named member of a snapshotted variable the
+  /// pointer denoted on entry. Call after materialize_snapshots, before the
+  /// call.
+  void capture_pointee_targets(
+    const std::vector<expr2tc> &explicit_assigns,
+    goto_programt &dest,
+    const locationt &loc);
+
   /// \brief Enforce frame rule with configurable mode.
   /// For each snapshotted variable NOT in explicit_assigns, generates either
   /// ASSUME(var == snapshot_var) or ASSERT(var == snapshot_var).
@@ -121,23 +130,11 @@ public:
     /// Example: __ESBMC_assigns(global_pt.x) →
     /// struct_field_targets["global_pt"] = {"x"}
     std::map<irep_idt, std::set<irep_idt>> struct_field_targets;
-    /// Paths below a field of a global struct, for a clause that names only
-    /// part of that field; the struct also gets a struct_field_targets entry.
-    /// Example: __ESBMC_assigns(g.end.v) → struct_nested_targets["g"] =
-    /// {{"end", "v"}}
-    std::map<irep_idt, std::vector<std::vector<irep_idt>>>
-      struct_nested_targets;
-    /// Pointer-struct-field targets: maps pointer symbol name to the set of
-    /// field names explicitly assigned through that pointer.
-    /// Example: __ESBMC_assigns(ctx->count) → ptr_field_targets["ctx"] =
-    /// {"count"}
-    std::map<irep_idt, std::set<irep_idt>> ptr_field_targets;
-    /// Paths below a field of a pointer parameter, for a clause that names
-    /// only part of that field. The pointer also gets a ptr_field_targets
-    /// entry, so the rest of its pointee stays checked.
-    /// Example: __ESBMC_assigns(l->end.v) → ptr_nested_targets["l"] =
-    /// {{"end", "v"}}
-    std::map<irep_idt, std::vector<std::vector<irep_idt>>> ptr_nested_targets;
+    /// Pointer-struct-field targets: maps pointer symbol name to the member
+    /// paths explicitly assigned through that pointer.
+    /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
+    /// ptr_field_targets["ctx"] = {{"count"}, {"pos", "x"}}
+    std::map<irep_idt, std::set<std::vector<irep_idt>>> ptr_field_targets;
     /// Array-element targets: maps an array symbol name to the indices the
     /// clause names. Used to assert every *other* element unchanged instead of
     /// the whole array, which any write falsifies.
@@ -162,6 +159,14 @@ private:
   /// Arrays whose post-havoc frame was withheld, snapshotted after the havoc
   /// for the compliance assertion.
   std::vector<snapshot_entryt> post_havoc_snapshots;
+
+  /// An assigns target reached through a pointer.
+  struct pointee_targett
+  {
+    expr2tc entry_ptr;          ///< The pointer's value on entry
+    std::vector<irep_idt> path; ///< Members named in its pointee, or empty
+  };
+  std::vector<pointee_targett> pointee_targets;
 
   std::string snapshot_prefix;
 

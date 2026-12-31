@@ -10,7 +10,7 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _INTROSPECTION = {"locals", "vars", "eval", "exec", "dir"}
 
 
-def _keeps_target(scope, name):
+def keeps_target(scope, name):
     """Whether `scope` may read `name` other than through a Store: a load or a del of it, a
     global or nonlocal declaration of it, or a call that can see every name."""
     for node in ast.walk(scope):
@@ -44,5 +44,5 @@ def mark_unread_loop_targets(module):
     for scope in scopes:
         whole = module if scope is module else scope
         for loop in _own_loops(scope):
-            if isinstance(loop.target, ast.Name) and not _keeps_target(whole, loop.target.id):
+            if isinstance(loop.target, ast.Name) and not keeps_target(whole, loop.target.id):
                 loop.esbmc_unread_target = True

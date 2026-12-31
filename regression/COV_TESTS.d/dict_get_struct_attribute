@@ -1,0 +1,3 @@
+regression/python/dict_get_struct_attribute
+regression/python/dict_get_struct_attribute_fail
+regression/python/dict_get_none_attribute_fail

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: code\(&e\) == expected
+^VERIFICATION FAILED$

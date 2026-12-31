@@ -1,0 +1,3 @@
+regression/esbmc-cpp11/cpp/list_insert_forms
+regression/esbmc-cpp11/cpp/list_assign_forms
+regression/esbmc-cpp11/cpp/list_insert_forms_fail

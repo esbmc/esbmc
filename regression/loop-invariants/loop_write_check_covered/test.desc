@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --loop-write-check --unwind 8
+^\s+PASSED\s+\[put\.assertion\.2\]\s+line\s+8\s+loop write containment
+^VERIFICATION SUCCESSFUL$

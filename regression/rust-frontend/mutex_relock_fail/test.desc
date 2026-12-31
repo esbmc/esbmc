@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::std::sync::Mutex::<u8>::lock#4\n\s+deadlock: Mutex locked by the current thread$
+^VERIFICATION FAILED$

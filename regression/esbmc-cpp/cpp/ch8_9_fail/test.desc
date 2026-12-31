@@ -1,0 +1,6 @@
+CORE
+main.cpp
+Array1.cpp --unwind 15 --no-unwinding-assertions
+^VERIFICATION FAILED$
+^  file .*main\.cpp line 71 column 4 function main$
+^  dereference failure: array bounds violated: heap object$

@@ -1,0 +1,8 @@
+CORE
+main.c
+--incremental-bmc --multi-property --report-unreached-claims
+^\s+PASSED\s+\[never_called\.assertion\.1\]\s+line\s+5\s+v is positive \(never reached\)$
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+11\s+n is 4$
+^\s+PASSED\s+\[main\.assertion\.2\]\s+line\s+17\s+i is below 5$
+^\*\* 0 of 3 properties failed, 3 passed \(1 never reached\)$
+^VERIFICATION SUCCESSFUL$

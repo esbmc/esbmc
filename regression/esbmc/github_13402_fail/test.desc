@@ -1,0 +1,5 @@
+CORE
+main.c
+--64
+FAILED .*q is not at the freed address$
+^VERIFICATION FAILED$

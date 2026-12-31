@@ -83,15 +83,6 @@ public:
 
   /// Simplifies the expression but keeps it as an l-value
   virtual bool ai_simplify_lhs(expr2tc &condition, const namespacet &ns) const;
-
-  /// Gives a Boolean condition that is true for all values represented by the
-  /// domain.  This allows domains to be converted into program invariants.
-  virtual expr2tc to_predicate(void) const
-  {
-    if (is_bottom())
-      return gen_false_expr();
-    return gen_true_expr();
-  }
 };
 
 #endif

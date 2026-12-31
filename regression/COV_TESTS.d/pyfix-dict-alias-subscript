@@ -1,0 +1,4 @@
+regression/python/dict_alias_subscript
+regression/python/dict_alias_subscript_fail
+regression/python/dict_attr_alias_subscript
+regression/python/dict_attr_alias_subscript_fail

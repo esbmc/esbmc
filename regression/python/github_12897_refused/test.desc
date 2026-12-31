@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:10:0: importing 'f' over an import of that name, which a function that may already have run reads, is not supported$

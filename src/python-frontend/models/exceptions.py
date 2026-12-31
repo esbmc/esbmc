@@ -177,7 +177,7 @@ class OSError(Exception):
     """Base class for I/O related errors"""
     message: str = ""
 
-    def __init__(self, message: str = "OS error"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -188,7 +188,7 @@ class FileNotFoundError(OSError):
     """Raised when a file or directory is not found"""
     message: str = ""
 
-    def __init__(self, message: str = "File not found"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -199,7 +199,7 @@ class FileExistsError(OSError):
     """Raised when trying to create a file or directory that already exists"""
     message: str = ""
 
-    def __init__(self, message: str = "File exists"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -210,7 +210,7 @@ class PermissionError(OSError):
     """Raised when an operation lacks the necessary permissions"""
     message: str = ""
 
-    def __init__(self, message: str = "Permission denied"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -231,7 +231,7 @@ class RuntimeError(Exception):
     """Base class for runtime errors"""
     message: str = ""
 
-    def __init__(self, message: str = "Runtime error"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -242,7 +242,7 @@ class NotImplementedError(RuntimeError):
     """Raised when an abstract method requires implementation"""
     message: str = ""
 
-    def __init__(self, message: str = "Method not implemented"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -254,7 +254,7 @@ class EOFError(Exception):  # noqa: A001
 
     message: str = ""
 
-    def __init__(self, message: str = "EOF when reading a line"):
+    def __init__(self, message: str = ""):
         self.message: str = message
 
     def __str__(self) -> str:
@@ -267,7 +267,7 @@ class ImportError(Exception):
     name: str = ""
     path: str = ""
 
-    def __init__(self, message: str = "Import error", name: str = "", path: str = ""):
+    def __init__(self, message: str = "", name: str = "", path: str = ""):
         self.message: str = message
         self.name: str = name
         self.path: str = path
@@ -282,7 +282,7 @@ class ModuleNotFoundError(ImportError):
     name: str = ""
     path: str = ""
 
-    def __init__(self, message: str = "Module not found", name: str = "", path: str = ""):
+    def __init__(self, message: str = "", name: str = "", path: str = ""):
         self.message: str = message
         self.name: str = name
         self.path: str = path

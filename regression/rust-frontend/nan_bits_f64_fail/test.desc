@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: unsafe \{ \*words == \*words\.add\(1\) \}$
+^VERIFICATION FAILED$

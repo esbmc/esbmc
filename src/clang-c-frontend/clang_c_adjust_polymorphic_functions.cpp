@@ -790,6 +790,41 @@ static void instantiate_read_modify_write(
   block.operands().push_back(ret);
 }
 
+/* A weak compare-and-exchange may fail spuriously: return false even though
+ * *ptr equals *expected (C17 7.17.7.4p4). The failure branch then stores back
+ * into *expected the value it already holds. C11 names the weak form; GCC
+ * passes `weak` as the fourth argument. */
+static void add_spurious_cas_failure(
+  const irep_idt &identifier,
+  const code_typet &code_type,
+  const exprt &result,
+  const locationt &new_loc,
+  code_blockt &block)
+{
+  const bool is_c11 =
+    has_prefix(identifier.as_string(), "c:@F@__c11_atomic_compare_exchange");
+  if (
+    is_c11 &&
+    !has_prefix(
+      identifier.as_string(), "c:@F@__c11_atomic_compare_exchange_weak"))
+    return;
+
+  exprt may_fail = result;
+  if (!is_c11)
+  {
+    const code_typet::argumentt &weak = code_type.arguments()[3];
+    may_fail =
+      and_exprt(result, symbol_exprt(weak.cmt_identifier(), weak.type()));
+  }
+
+  code_assignt assign_failure(result, side_effect_expr_nondett(result.type()));
+  assign_failure.location() = new_loc;
+  code_ifthenelset spurious;
+  spurious.cond() = may_fail;
+  spurious.then_case() = assign_failure;
+  block.operands().push_back(spurious);
+}
+
 code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
   const irep_idt &identifier,
   const symbol_exprt &function_symbol,
@@ -1091,11 +1126,9 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     //   if (result) *ptr = desired_value; else *expected = *ptr;
     //   return result;
     //
-    // We treat the CAS as strong regardless of `weak` (a weak CAS that can
-    // spuriously fail is a sound under-approximation of strong, but libvsync
-    // - the motivating consumer - issues only strong CASes). C11's
-    // compare_exchange_weak gets the same treatment, and passes `desired` by
-    // value like the GCC _n variant.
+    // A weak CAS (GCC's `weak` argument, or C11's compare_exchange_weak) may
+    // also fail when the values are equal; see below. C11's compare_exchange
+    // passes `desired` by value like the GCC _n variant.
     const bool desired_by_value =
       has_prefix(identifier.as_string(), "c:@F@__atomic_compare_exchange_n") ||
       has_prefix(identifier.as_string(), "c:@F@__c11_atomic_compare_exchange");
@@ -1125,6 +1158,8 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     code_assignt assign_result(result, eq);
     assign_result.location() = new_loc;
     block.operands().push_back(assign_result);
+
+    add_spurious_cas_failure(identifier, code_type, result, new_loc, block);
 
     code_ifthenelset cond;
     cond.cond() = result;

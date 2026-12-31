@@ -88,8 +88,12 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   {
     if (is_member2t(pa[i]) && is_member2t(pb[i]))
     {
-      if (to_member2t(pa[i]).member != to_member2t(pb[i]).member)
-        return gen_false_expr();
+      if (to_member2t(pa[i]).member == to_member2t(pb[i]).member)
+        continue;
+      // A union's members share its first byte.
+      if (is_union_type(to_member2t(pa[i]).source_value->type))
+        break;
+      return gen_false_expr();
     }
     else if (
       is_index2t(pa[i]) && is_index2t(pb[i]) &&
@@ -157,7 +161,21 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
 irep_idt
 memory_model_sct::object_of(const symex_target_equationt::SSA_stept &step)
 {
-  return to_symbol2t(step.lhs).thename;
+  const symbol2t &sym = to_symbol2t(step.lhs);
+  // Each declaration of a local a thread points to is an object of its own.
+  if (
+    sym.rlevel != symbol_renaming_level::level1 &&
+    sym.rlevel != symbol_renaming_level::level2)
+    return sym.thename;
+  return to_symbol2t(symbol2tc(
+                       sym.type,
+                       sym.thename,
+                       symbol_renaming_level::level1,
+                       sym.level1_num,
+                       0,
+                       sym.thread_num,
+                       0))
+    .get_symbol_name();
 }
 
 unsigned
@@ -692,15 +710,21 @@ void memory_model_sct::mutexes()
         if (taken == later || (is_read(taken) && is_read(later)))
           continue;
         if (taken < later && !same_thread(taken, later))
-          constrain(
-            notequal2tc(events[taken].clock, events[later].clock),
-            events[later]);
+        {
+          expr2tc apart = implies2tc(
+            on_same_mutex(taken, later, {}),
+            notequal2tc(events[taken].clock, events[later].clock));
+          simplify(apart);
+          constrain(apart, events[later]);
+        }
 
         // The false seed: disjunction() of nothing is true.
         std::vector<expr2tc> releases{gen_false_expr()};
         for (size_t u : unlock_ids)
           if (!rwlock || same_thread(taken, u))
-            releases.push_back(conjunction(
+            releases.push_back(on_same_mutex(
+              taken,
+              u,
               {events[u].step->guard, before(taken, u), before(u, later)}));
         std::vector<expr2tc> both{
           events[taken].step->guard,
@@ -709,7 +733,8 @@ void memory_model_sct::mutexes()
         if (deadlocks)
           both.push_back(done(later));
         constrain(
-          implies2tc(conjunction(both), disjunction(releases)), events[later]);
+          implies2tc(on_same_mutex(taken, later, both), disjunction(releases)),
+          events[later]);
       }
   }
 
@@ -720,9 +745,29 @@ void memory_model_sct::mutexes()
           events[b].step->guard,
           held(
             mutex,
+            b,
             [this, b](size_t e) { return before(e, b); },
             events[b].step->type == symex_targett::RDBUSY)),
         events[b]);
+}
+
+/// The conjunction of \p conds and, if lock events \p a and \p b name a
+/// heap object's mutexes, that their offsets are equal.
+expr2tc memory_model_sct::on_same_mutex(
+  size_t a,
+  size_t b,
+  std::vector<expr2tc> conds) const
+{
+  const expr2tc &x = events[a].step->original_lhs;
+  const expr2tc &y = events[b].step->original_lhs;
+  if (!is_nil_expr(x) && !is_nil_expr(y))
+  {
+    expr2tc same = equality2tc(x, y);
+    simplify(same);
+    if (!is_true(same))
+      conds.push_back(same);
+  }
+  return conjunction(conds);
 }
 
 /// --lock-order-check: an unlock that carries a symbol in its rhs defines it
@@ -738,7 +783,8 @@ void memory_model_sct::checked_unlocks()
         const auto earlier = [this, u](size_t e) {
           return deadlocks ? and2tc(done(e), before(e, u)) : before(e, u);
         };
-        constrain(equality2tc(is_held, held(mutex, earlier, false)), events[u]);
+        constrain(
+          equality2tc(is_held, held(mutex, u, earlier, false)), events[u]);
       }
 }
 
@@ -748,7 +794,8 @@ void memory_model_sct::data_races()
   {
     // The __ESBMC_po_ objects are the encoding's, not the program's memory.
     if (
-      is_atomic_object(object) || id2string(object).starts_with("__ESBMC_po_"))
+      is_atomic_object(object) || is_barrier_object(object) ||
+      id2string(object).starts_with("__ESBMC_po_"))
       continue;
     std::set<size_t> accesses(write_ids.begin(), write_ids.end());
     if (auto it = reads.find(object); it != reads.end())
@@ -807,7 +854,7 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
   step.source = second.step->source;
   std::string comment = both_write ? "W/W" : "R/W";
   comment += " data race on ";
-  comment += id2string(object_of(*second.step));
+  comment += id2string(to_symbol2t(second.step->lhs).thename);
   step.comment = comment;
 }
 
@@ -895,14 +942,16 @@ expr2tc memory_model_sct::waits(size_t id) const
     return gen_false_expr();
   return held(
     object_of(step),
+    id,
     [this](size_t e) { return done(e); },
     step.type == symex_targett::RDLOCK);
 }
 
-/// Whether a lock of \p mutex that \p happened has no release that also
-/// \p happened after it.
+/// Whether a lock of \p mutex, the mutex event \p query names, that
+/// \p happened has no release that also \p happened after it.
 expr2tc memory_model_sct::held(
   const irep_idt &mutex,
+  size_t query,
   const std::function<expr2tc(size_t)> &happened,
   bool write_locks_only) const
 {
@@ -921,9 +970,11 @@ expr2tc memory_model_sct::held(
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
         if (!rwlock || same_thread(taken, u))
-          released.push_back(conjunction(
-            {events[u].step->guard, happened(u), before(taken, u)}));
-    held.push_back(conjunction(
+          released.push_back(on_same_mutex(
+            taken, u, {events[u].step->guard, happened(u), before(taken, u)}));
+    held.push_back(on_same_mutex(
+      taken,
+      query,
       {events[taken].step->guard,
        happened(taken),
        not2tc(disjunction(released))}));
@@ -1020,6 +1071,18 @@ bool memory_model_sct::is_atomic_object(const irep_idt &object) const
   return symbol && symbol->get_type().get_bool("#atomic");
 }
 
+/// The operational model waits on a barrier by reading its generation
+/// outside an atomic section, and no user access touches its fields.
+bool memory_model_sct::is_barrier_object(const irep_idt &object) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  if (!symbol)
+    return false;
+  const type2tc t = ns->follow(migrate_symbol_type(*symbol));
+  return is_structure_type(t) && struct_union_name(t).as_string().find(
+                                   "pthread_barrier_t") != std::string::npos;
+}
+
 /// Whether \p footprint names an _Atomic field or element of \p object.
 bool memory_model_sct::is_atomic_access(
   const irep_idt &object,
@@ -1032,9 +1095,11 @@ bool memory_model_sct::is_atomic_access(
   for (const expr2tc &step : access_path(footprint))
   {
     type = ns->follow(type);
-    if (is_member2t(step) && type.id() == typet::t_struct)
+    if (
+      is_member2t(step) &&
+      (type.id() == typet::t_struct || type.id() == typet::t_union))
     {
-      const struct_typet &s = to_struct_type(type);
+      const struct_union_typet &s = to_struct_union_type(type);
       const irep_idt &name = to_member2t(step).member;
       const struct_typet::componentt *c = nullptr;
       for (const auto &comp : s.components())

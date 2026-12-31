@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: it.next\(\).is_some\(\)$
+^VERIFICATION FAILED$

@@ -32,18 +32,17 @@ reachability_treet::reachability_treet(
   state_hashing = options.get_bool_option("state-hashing");
   directed_interleavings = options.get_bool_option("direct-interleavings");
   interactive_ileaves = options.get_bool_option("interactive-ileaves");
-  schedule = options.get_bool_option("schedule");
   smt_during_symex = options.get_bool_option("smt-during-symex");
   por = !options.get_bool_option("no-por");
-  // --schedule and --direct-interleavings keep the pruning half of sleep sets
-  // (dfs_explore_thread and erase_current_frame are shared) without the waking
-  // half: generate_schedule_formula has no wake filter, and
+  // Sleep sets don't work with these options:
   // --direct-interleavings drives the search by hand, so every frame looks
-  // exhaustive. --data-races-check-only makes get_expr_globals record nothing,
-  // so every footprint is empty and a sleeping thread could never wake.
+  // exhaustive, and the search prunes (dfs_explore_thread and
+  // erase_current_frame are shared) but never wakes a thread.
+  // --data-races-check-only makes get_expr_globals record nothing, so every
+  // footprint is empty and a sleeping thread could never wake.
   // --interactive-ileaves aborts when the search declines the user's thread,
-  // which a sleep set is now a reason to do.
-  sleep_sets = options.get_bool_option("sleep-sets") && !schedule &&
+  // which a sleep set may do.
+  sleep_sets = options.get_bool_option("sleep-sets") &&
                !directed_interleavings && !interactive_ileaves &&
                !options.get_bool_option("data-races-check-only");
   cs_bound_pruned = false;
@@ -70,10 +69,10 @@ static void add_if_global(
     out.insert(name);
 }
 
-/* Walk expression e; any symbol2t that refers to a storage-bearing global is
- * inserted into `out`. A dereference seen as a (sub-)target flips
- * indirect_write: we cannot name the writee, so every address-taken global
- * must thereafter be treated as possibly written (see may_be_written). */
+/* Insert into `out` each storage-bearing global that a write to `e` names. A
+ * write through a dereference names no target, so it sets indirect_write
+ * instead: every address-taken global must then be treated as possibly written
+ * (see may_be_written). */
 static void collect_write_targets(
   const expr2tc &e,
   const namespacet &ns,
@@ -352,17 +351,6 @@ void reachability_treet::setup_for_new_explore()
    * meet in one formula as operands of different sort width.
    *
    * The context is fresh exactly when the run is independent, so let it
-   * decide: an untouched context has minted no object yet. Keying on the
-   * context *address* would be wrong -- a freed context can be reallocated at
-   * the same address, skipping the reset precisely when it is needed. */
-  /* Object names must depend on (program, options) alone, not on how many
-   * objects earlier explorations in this process minted (R15) -- but only
-   * across *independent* runs. --incremental-bmc builds a fresh bmct per k
-   * iteration and hands each the same context, so renumbering there re-mints a
-   * name the previous iteration already bound at a different type, and the two
-   * meet in one formula as operands of different sort width.
-   *
-   * The context is fresh exactly when the run is independent, so let it
    * decide: a context that has minted no object yet holds no `symex_dynamic::`
    * symbol. Keying on the context *address* would be wrong -- a freed context
    * can be reallocated at the same address, skipping the reset precisely when
@@ -383,30 +371,9 @@ void reachability_treet::setup_for_new_explore()
 
   has_complete_formula = false;
 
-  execution_statet *s;
-  if (schedule)
-  {
-    schedule_target = target_template->clone();
-    targ = schedule_target;
-    s = reinterpret_cast<execution_statet *>(new schedule_execution_statet(
-      goto_functions,
-      ns,
-      this,
-      schedule_target,
-      permanent_context,
-      options,
-      &schedule_total_claims,
-      &schedule_remaining_claims,
-      &schedule_simplified_claims,
-      &schedule_bounded_loop_truncations));
-  }
-  else
-  {
-    targ = target_template->clone();
-    s = reinterpret_cast<execution_statet *>(new dfs_execution_statet(
-      goto_functions, ns, this, targ, permanent_context, options));
-    schedule_target = nullptr;
-  }
+  targ = target_template->clone();
+  execution_statet *s = new dfs_execution_statet(
+    goto_functions, ns, this, targ, permanent_context, options);
 
   exploration_framet frame;
   frame.state = std::shared_ptr<execution_statet>(s);
@@ -428,11 +395,6 @@ const execution_statet &reachability_treet::get_cur_state() const
   assert(
     !exploration_frames.empty() && cur_frame_it != exploration_frames.end());
   return *cur_frame_it->state;
-}
-
-bool reachability_treet::has_more_states()
-{
-  return !exploration_frames.empty();
 }
 
 void reachability_treet::scheduler_framet::ensure_thread_count(
@@ -507,15 +469,16 @@ bool reachability_treet::check_for_hash_collision() const
   if (it == hit_hashes.end())
     return false;
 
-  // Without a context bound, CS_number never gates scheduling, so equal
-  // fingerprints are bisimilar and any collision prunes soundly.
+  // Without a context bound, CS_number never gates scheduling, so any match
+  // prunes. This takes equal fingerprints to mean equal states: an accidental
+  // hash collision would prune an unexplored state.
   if (CS_bound == -1)
     return true;
 
-  // Under a context bound, prune only if the recorded state was reached at a
-  // cswitch count no greater than the current one (i.e. with at least as much
-  // remaining budget); otherwise the current state may reach interleavings the
-  // recorded one cannot, and pruning would be unsound.
+  // Under a context bound, prune only if the recorded state had used no more
+  // context switches than this one, so has at least as much budget left.
+  // Otherwise the current state may reach interleavings that the recorded one
+  // cannot, and pruning would be unsound.
   return it->second <= ex_state.get_context_switch();
 }
 
@@ -558,7 +521,6 @@ void reachability_treet::create_next_state()
     exploration_frames.push_back(
       {new_state, scheduler_framet{}, next_thread_id});
 
-    /* Make it active, make it follow on from previous state... */
     // Leaving a thread that has ended is not a preemption.
     const unsigned int from = new_state->get_active_state_number();
     if (from != next_thread_id && !new_state->threads_state[from].thread_ended)
@@ -596,7 +558,6 @@ reachability_treet::decide_ileave_direction(execution_statet &ex_state)
 
   signed int tid = 0, user_tid = 0;
 
-  // Get thread ID from user if interactive mode is enabled
   get_cur_scheduler_frame().ensure_thread_count(ex_state.threads_state.size());
   tid = get_cur_state().active_thread + 1;
   if (interactive_ileaves)
@@ -665,23 +626,10 @@ void reachability_treet::switch_to_next_execution_state()
   }
 }
 
-void reachability_treet::drain_to_unexplored(bool add_leak_checks)
+void reachability_treet::drain_to_unexplored()
 {
-  // Only the first frame drained ends a schedule; the rest are its ancestors.
-  bool at_leaf = add_leak_checks;
   while (exploration_frames.size() > 0 && !step_next_state())
-  {
-    // Only fire the leak walker when every thread has reached a terminal
-    // state — otherwise a still-running spawned thread may hold the only live
-    // reference to a dynamic object via its stack frame, which the
-    // globals-rooted reachability constraint misses and spuriously reports as
-    // forgotten. See #4634.
-    if (at_leaf && cur_frame_it->state->all_threads_terminal())
-      cur_frame_it->state->add_memory_leak_checks();
-    at_leaf = false;
-
     erase_current_frame();
-  }
 
   if (exploration_frames.size() > 0)
     cur_frame_it++;
@@ -689,44 +637,28 @@ void reachability_treet::drain_to_unexplored(bool add_leak_checks)
 
 bool reachability_treet::reset_to_unexplored_state()
 {
-  // After executing up to a point where all threads have ended and returning
-  // that equation to the caller, free and remove fully explored execution
-  // states back to the point where there's an unexplored one.
-
-  // Eliminate final execution state, then attempt to generate another one from
-  // the last on the list. If we can, it's an unexplored state, if we can't,
-  // all depths from the current execution state are explored, so delete it.
+  // The caller has the equation of the final state. Erase that state, then each
+  // earlier one that has no unexplored switch left, until one yields a new
+  // state.
 
   erase_current_frame();
-  drain_to_unexplored(/*add_leak_checks=*/false);
+  drain_to_unexplored();
 
   if (exploration_frames.size() && !smt_during_symex)
   {
-    // When backtracking, erase all the assertions from the equation before
-    // continuing forwards. They've all already been checked, in the trace we
-    // just backtracked from. Thus there's no point in checking them again.
+    // The assertions up to here were all checked in the trace we just
+    // backtracked from, so don't check them again.
     symex_target_equationt *eq =
       static_cast<symex_target_equationt *>(cur_frame_it->state->target.get());
     unsigned int num_asserts = eq->clear_assertions();
 
-    // Remove them from the count of remaining assertions to check. This allows
-    // for more traces to be discarded because they do not contain any
-    // unchecked assertions.
+    // Take them off the claim counts too, so that traces without unchecked
+    // assertions can be discarded.
     cur_frame_it->state->total_claims -= num_asserts;
     cur_frame_it->state->remaining_claims -= num_asserts;
   }
 
   return exploration_frames.size();
-}
-
-void reachability_treet::go_next_state()
-{
-  auto it = cur_frame_it;
-  it++;
-  if (it != exploration_frames.end())
-    cur_frame_it++;
-  else
-    drain_to_unexplored(/*add_leak_checks=*/true);
 }
 
 void reachability_treet::print_ileave_trace() const
@@ -746,7 +678,11 @@ bool reachability_treet::check_thread_viable(unsigned int tid, bool quiet) const
 {
   const execution_statet &ex = get_cur_state();
 
-  if (get_cur_scheduler_frame().is_explored(tid))
+  // A transition that MPOR blocked is kept only for the parked paths, so
+  // another schedule explores every switch away from it.
+  if (
+    get_cur_scheduler_frame().is_explored(tid) ||
+    (ex.is_transition_blocked_by_mpor() && tid != ex.active_thread))
   {
     if (!quiet)
       log_status("Thread unschedulable as it's already been explored");
@@ -835,7 +771,7 @@ void reachability_treet::erase_current_frame()
 // put to sleep remain independent of the one it would take. The transition just
 // taken is only known once taken, so this runs after the step rather than at
 // create_next_state.
-void reachability_treet::wake_dependent_sleepers()
+void reachability_treet::update_sleep_set()
 {
   if (!sleep_sets)
     return;
@@ -846,6 +782,11 @@ void reachability_treet::wake_dependent_sleepers()
     it = es.check_mpor_dependency(es.active_thread, it->second)
            ? f.sleeping.erase(it)
            : std::next(it);
+
+  // A switch drops the parked paths, and no footprint covers their accesses, so
+  // the thread must not go to sleep as if this subtree were exhausted (#14417).
+  if (es.switch_would_drop_paths())
+    mark_search_truncated();
 }
 
 goto_symext::symex_resultt reachability_treet::get_next_formula()
@@ -872,21 +813,25 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
       update_hash_collision_set();
     }
 
-    wake_dependent_sleepers();
+    update_sleep_set();
 
     if (por)
     {
       get_cur_state().calculate_mpor_constraints();
       if (get_cur_state().is_transition_blocked_by_mpor())
       {
-        ++reduction_stats.pruned_by_mpor;
-        // This transition is pruned by MPOR. If we already recorded its state
-        // hash above, drop it again so the seen set reflects the state explored
-        // before this transition rather than the pruned state.
+        // If we already recorded the state hash above, drop it again so the
+        // seen set reflects the state explored before this transition.
         if (state_hashing)
           remove_hash_collision_entry();
         mark_search_truncated();
-        break;
+        // MPOR judged only the current path. The parked ones may survive on
+        // this schedule alone, so stay on the thread for them (#14333).
+        if (!get_cur_state().switch_would_drop_paths())
+        {
+          ++reduction_stats.pruned_by_mpor;
+          break;
+        }
       }
     }
     next_thread_id = decide_ileave_direction(get_cur_state());
@@ -948,48 +893,6 @@ bool reachability_treet::setup_next_formula()
   return reset_to_unexplored_state();
 }
 
-goto_symext::symex_resultt reachability_treet::generate_schedule_formula()
-{
-  while (has_more_states())
-  {
-    while ((!get_cur_state().has_cswitch_point_occured() ||
-            get_cur_state().check_if_ileaves_blocked()) &&
-           get_cur_state().can_execution_continue())
-    {
-      get_cur_state().symex_step(*this);
-    }
-
-    if (state_hashing)
-    {
-      if (check_for_hash_collision())
-      {
-        ++reduction_stats.pruned_by_hash;
-        post_hash_collision_cleanup();
-        mark_search_truncated();
-        go_next_state();
-        continue;
-      }
-
-      update_hash_collision_set();
-    }
-
-    next_thread_id = decide_ileave_direction(get_cur_state());
-
-    create_next_state();
-
-    go_next_state();
-  }
-
-  ++reduction_stats.schedules_explored;
-
-  return goto_symext::symex_resultt(
-    schedule_target,
-    schedule_total_claims,
-    schedule_remaining_claims,
-    schedule_simplified_claims,
-    schedule_bounded_loop_truncations);
-}
-
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
 {
   // Above zero when an earlier run on this context, such as the previous k of
@@ -1008,19 +911,15 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
     {
       ex_state.switch_to_thread(tid);
       if (tid == 0)
+      {
         ex_state.record_heap_initial_writes();
+        ex_state.clear_thread_flags(0);
+      }
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);
     }
     if (!partial_order_pointers.stale)
       break;
-    if (smt_during_symex)
-    {
-      log_error(
-        "--partial-order --smt-during-symex does not support a global pointer "
-        "that a thread reads before another thread assigns it a new target");
-      abort();
-    }
     // Each pass must give a heap object the name its targets record.
     execution_statet::reset_dynamic_counter(first_dynamic);
     setup_for_new_explore();

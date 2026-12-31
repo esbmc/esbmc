@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion z == 3$
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: unsafe \{ \*q\.read\(\) \} == x \^ 1
+^VERIFICATION FAILED$

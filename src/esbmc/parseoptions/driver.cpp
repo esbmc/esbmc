@@ -33,6 +33,7 @@ extern "C"
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
+#include <util/base/prefix.h>
 #include <csignal>
 #include <cstdlib>
 #include <limits>
@@ -104,8 +105,8 @@ extern "C"
 #define CLR_RESET "\033[0m"
 
 /// The forked k-induction processes each keep their own property table, and
-/// the one that concludes the run reports its base-case bound as PASSED (D4 of
-/// docs/roadmap/multi-property-strategy-plan.md). The other flags listed turn
+/// the one that concludes the run reports its base-case bound as PASSED
+/// (#7968). The other flags listed turn
 /// --multi-property on. The TS strategies never run under this driver, yet
 /// they drop the loop-entry flags its inductive step needs (#10154).
 /// --statistics would print once per forked process.
@@ -195,6 +196,16 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       log_error("--ts-pdr cannot be combined with --{}", bmc);
       return true;
     }
+
+  // The strategies read the equation without the solver that symex built.
+  for (const char *ts : {"ts-bmc", "ts-pdr", "ts-check", "ts-btor2"})
+    for (const char *probe :
+         {"smt-symex-guard", "smt-symex-assert", "smt-symex-assume"})
+      if (cmdline.isset(ts) && cmdline.isset(probe))
+      {
+        log_error("--{} cannot be combined with --{}", ts, probe);
+        return true;
+      }
   return false;
 }
 
@@ -221,34 +232,23 @@ static bool parallel_solving_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
-/// generate_hash needs a state_hashing_level2t, which the --schedule execution
-/// state never installs (#10296).
-static bool schedule_conflicts(const cmdlinet &cmdline)
-{
-  if (!cmdline.isset("schedule") || !cmdline.isset("state-hashing"))
-    return false;
-
-  log_error("--schedule cannot be combined with --state-hashing");
-  return true;
-}
-
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
 /// --k-induction and --k-induction-parallel are accepted: a spawn disables
 /// their inductive step, as in the default mode, and the base case and forward
 /// condition remain.
-/// --slice-assumes would drop the memory model's constraints, which come first
-/// in the equation: the slicer's one reverse pass keeps an assumption only if
-/// a later step already reads one of its symbols.
+/// --slice-assumes would drop the
+/// memory model's constraints, which come first in the equation: the slicer's
+/// one reverse pass keeps an assumption only if a later step already reads one
+/// of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
     return false;
 
   for (const char *incompatible :
-       {"schedule",
-        "incremental-context-bound",
+       {"incremental-context-bound",
         "state-hashing",
         "termination",
         "ltl",
@@ -336,8 +336,8 @@ static bool rounds_conflicts(const cmdlinet &cmdline)
 
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
-         rounds_conflicts(cmdline) || spin_loop_reduction_conflicts(cmdline);
+  return partial_order_conflicts(cmdline) || rounds_conflicts(cmdline) ||
+         spin_loop_reduction_conflicts(cmdline);
 }
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
@@ -573,14 +573,34 @@ static bool proof_cache_flags_usable(const optionst &options)
   return true;
 }
 
+// --should-panic needs each panic's own verdict, so it reports the class apart
+// and every check on --report-property-class applies to it.
+void esbmc_parseoptionst::imply_should_panic_report()
+{
+  if (!cmdline.isset("should-panic"))
+    return;
+  std::list<std::string> classes;
+  if (cmdline.isset("report-property-class"))
+    classes = cmdline.get_values("report-property-class");
+  if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
+    classes.push_back("panic");
+  cmdline.set(
+    "report-property-class",
+    std::vector<std::string>(classes.begin(), classes.end()),
+    classes);
+}
+
 // A Kani harness verifies by k-induction unless the run asks for something
 // else: a strategy or a bound, a report, coverage, dead-code or print-only
 // mode, or witness validation. The flags go on the command line, so the options
 // they imply and the checks that refuse them apply as usual. Unlimited k steps
 // keep a bug deeper than --max-k-step from ending UNKNOWN where plain BMC would
-// find it. A harness whose binary carries a loop contract instead cuts each
-// such loop at its invariant; k steps stay bounded there, because a claim past
-// a too-weak invariant stays UNKNOWN at every k.
+// find it. Each claim is solved on its own and the run ends at the first
+// violation: on verify-rust-std's slice::iter harnesses that takes 1.4 times
+// less solver time than one formula over all claims. A harness whose binary
+// carries a loop contract instead cuts each such loop at its invariant; k steps
+// stay bounded there, because a claim past a too-weak invariant stays UNKNOWN
+// at every k.
 void esbmc_parseoptionst::default_kani_strategy()
 {
   static const char *const chosen[] = {
@@ -637,6 +657,8 @@ void esbmc_parseoptionst::default_kani_strategy()
   {
     log_status("Kani goto-binary: verifying by k-induction");
     cmdline.set("k-induction", std::string(), {""});
+    cmdline.set("multi-property", std::string(), {""});
+    cmdline.set("multi-stop-at-violation", std::string(), {""});
     if (cmdline.vm["max-k-step"].defaulted())
       cmdline.set("unlimited-k-steps", std::string(), {""});
     if (cmdline.vm["max-inductive-step"].defaulted())
@@ -664,11 +686,18 @@ bool esbmc_parseoptionst::prepare_partial_order(
   // --partial-order explores none, so it runs the plain race check.
   if (options.get_bool_option("data-races-check-only"))
     options.set_option("data-races-check", true);
+  // The solver would answer questions asked during symex before the memory
+  // model rewrites the guards of the steps already encoded (#11196).
+  if (options.get_bool_option("smt-during-symex"))
+  {
+    log_error(
+      "--partial-order cannot be combined with --smt-during-symex, which "
+      "--smt-thread-guard and the --smt-symex-* flags turn on");
+    return true;
+  }
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),
-        !options.get_bool_option("program-only"),
-        options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
     return true;
   if (options.get_bool_option("spin-loop-reduction"))
@@ -714,8 +743,9 @@ int esbmc_parseoptionst::run_chosen_strategy(
      cmdline.isset("incremental-context-bound")))
   {
     log_error(
-      "--report-property-class needs a single BMC run, not a "
-      "verification strategy");
+      "{} needs a single BMC run, not a verification strategy",
+      cmdline.isset("should-panic") ? "--should-panic"
+                                    : "--report-property-class");
     return 1;
   }
 
@@ -781,23 +811,40 @@ static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
          incompatible_flags(cmdline);
 }
 
+// The Rust frontend assumes each allocation's result is not NULL; taking the
+// failure branch of malloc and realloc only adds dead paths whose loops symex
+// unwinds.
+static void default_rust_allocation(const cmdlinet &cmdline, optionst &options)
+{
+  if (!std::any_of(cmdline.args.begin(), cmdline.args.end(), [](const auto &a) {
+        return has_suffix(a, ".rs");
+      }))
+    return;
+  options.set_option("force-malloc-success", true);
+  options.set_option("force-realloc-success", true);
+}
+
+// Print the version to stdout, which --preprocess needs for the program.
+static void print_banner(const cmdlinet &cmdline)
+{
+  FILE *output_stream = messaget::state.out;
+  if (!cmdline.isset("preprocess"))
+    messaget::state.out = stdout;
+  log_status(
+    "ESBMC version {} {}-bit {} {}",
+    ESBMC_VERSION,
+    sizeof(void *) * 8,
+    config.this_architecture(),
+    config.this_operating_system());
+  messaget::state.out = output_stream;
+}
+
 int esbmc_parseoptionst::doit()
 {
   if (!redirect_output(cmdline))
     return 1;
 
-  // Print a banner with version info to stdout
-  {
-    FILE *output_stream = messaget::state.out;
-    messaget::state.out = stdout;
-    log_status(
-      "ESBMC version {} {}-bit {} {}",
-      ESBMC_VERSION,
-      sizeof(void *) * 8,
-      config.this_architecture(),
-      config.this_operating_system());
-    messaget::state.out = output_stream;
-  }
+  print_banner(cmdline);
 
   if (cmdline.isset("version"))
     return 0;
@@ -809,17 +856,13 @@ int esbmc_parseoptionst::doit()
     return 1;
   }
 
+  imply_should_panic_report();
   default_kani_strategy();
   if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
-  // Preprocess the input program.
-  // (This will not have any effect if OLD_FRONTEND is not enabled.)
   if (cmdline.isset("preprocess"))
-  {
-    preprocessing();
-    return 0;
-  }
+    return preprocessing();
 
   // Initialize goto_functions algorithms
   {
@@ -909,6 +952,8 @@ int esbmc_parseoptionst::doit()
   get_command_line_options(options);
   remove_stale_lean_output(cmdline, options);
 
+  default_rust_allocation(cmdline, options);
+
   // for solidity: detect .sol files in positional args or via --sol
   {
     bool is_solidity = cmdline.isset("sol");
@@ -985,7 +1030,7 @@ int esbmc_parseoptionst::doit()
 
   // Create and preprocess a GOTO program
   if (get_goto_program(options, goto_functions))
-    return 6;
+    return get_goto_program_status;
 
   // Output claims about this program
   // (Fedor: should be moved to the output method perhaps)

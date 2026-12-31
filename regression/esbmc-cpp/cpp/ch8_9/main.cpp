@@ -1,5 +1,8 @@
 // Fig. 8.6: fig08_06.cpp
 // Array class test program.
+// integers1[ 15 ] at the end is out of range, and Array::operator[] ends the
+// program with exit( 1 ) before the access, so no property fails and the
+// expected verdict is SUCCESSFUL. ch8_9_fail drops that range check.
 #include <iostream>
 
 using std::cout;

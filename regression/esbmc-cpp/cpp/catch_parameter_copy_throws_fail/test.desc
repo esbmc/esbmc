@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++14
+^  FAILED .* exception escaped the copy of a catch parameter$
+^VERIFICATION FAILED$

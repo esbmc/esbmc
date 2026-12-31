@@ -3,6 +3,7 @@
 CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/AST/Expr.h>
+#include <llvm/ADT/SmallString.h>
 CC_DIAGNOSTIC_POP()
 
 #include <clang-c-frontend/clang_c_convert.h>
@@ -71,23 +72,14 @@ bool clang_c_convertert::convert_integer_literal(
 
   assert(type.is_unsignedbv() || type.is_signedbv());
 
-  llvm::APInt val = integer_literal.getValue();
+  // getZExtValue/getSExtValue assert past 64 bits (_BitInt literals, C23).
+  const llvm::APInt val = integer_literal.getValue();
+  llvm::SmallString<64> digits;
+  val.toString(digits, 10, type.is_signedbv());
+  const BigInt value = string2integer(digits.str().str());
 
-  exprt the_val;
-  if (type.is_unsignedbv())
-  {
-    the_val = constant_exprt(
-      integer2binary(val.getZExtValue(), bv_width(type)),
-      integer2string(val.getZExtValue()),
-      type);
-  }
-  else
-  {
-    the_val = constant_exprt(
-      integer2binary(val.getSExtValue(), bv_width(type)),
-      integer2string(val.getSExtValue()),
-      type);
-  }
+  exprt the_val = constant_exprt(
+    integer2binary(value, bv_width(type)), integer2string(value), type);
 
   dest.swap(the_val);
   return false;

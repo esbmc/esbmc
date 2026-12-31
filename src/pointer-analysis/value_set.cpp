@@ -14,11 +14,10 @@
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/base/prefix.h>
-#include <util/irep/std_code.h>
-#include <util/irep/std_expr.h>
 #include <util/expr/type_byte_size.h>
 
 thread_local object_numberingt value_sett::object_numbering;
+thread_local std::unordered_set<std::string> value_sett::carried;
 thread_local object_number_numberingt value_sett::obj_numbering_refset;
 
 void value_sett::output(std::ostream &out) const
@@ -133,24 +132,97 @@ static expr2tc array_member_at(expr2tc obj, BigInt begin, BigInt end)
   return expr2tc();
 }
 
+/// Whether @p to is a pointer, or an integer as wide as one, that reinterprets
+/// the bytes of an aggregate @p from.
+static bool is_aggregate_address(const type2tc &from, const type2tc &to)
+{
+  return !is_scalar_type(from) &&
+         (is_pointer_type(to) ||
+          (is_bv_type(to) && to->get_width() == config.ansi_c.pointer_width()));
+}
+
+/// The paths of the members of @p from that can hold an address and start at an
+/// offset in [@p first, @p last]. No member starts at a negative offset.
+static std::vector<std::string> address_paths(
+  const type2tc &from,
+  const BigInt &first,
+  const BigInt &last,
+  const namespacet &ns)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  std::vector<std::string> paths;
+  for (const type2tc &target :
+       {pointer_type2tc(get_empty_type()),
+        get_uint_type(width),
+        get_int_type(width)})
+    for (BigInt offset = first; offset <= last; ++offset)
+      for (std::string &path :
+           member_paths_at_offset(from, offset, target, ns, true))
+        paths.push_back(std::move(path));
+  return paths;
+}
+
 void value_sett::get_cast_value_set(
   const expr2tc &expr,
   object_mapt &dest,
   const std::string &suffix,
-  const type2tc &original_type) const
+  const type2tc &original_type,
+  bool under_deref) const
 {
   // Push straight through casts. A cast pointer may walk the whole object,
   // as a char pointer does, so it no longer stays in an array member.
   const expr2tc &from =
     is_typecast2t(expr) ? to_typecast2t(expr).from : to_bitcast2t(expr).from;
+  // Only a cast between integers can still be the offset of an enclosing sum.
+  if (!is_bv_type(expr) || !is_bv_type(from))
+    under_deref = true;
   object_mapt cast_set;
-  get_value_set_rec_cached(from, cast_set, suffix, original_type);
+  const bool from_aggregate = is_aggregate_address(from->type, expr->type);
+  std::vector<std::string> paths;
+  if (from_aggregate && suffix.empty())
+    paths = address_paths(from->type, 0, 0, ns);
+  if (paths.empty())
+    paths.push_back(suffix);
+  // An aggregate read back from a byte buffer is a cast of its stitched bytes
+  // to it (#13564): any of its members may hold any address among those bytes.
+  if (is_scalar_type(from) && !is_scalar_type(expr))
+    paths.push_back("");
+  for (const std::string &path : paths)
+    get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
+  // The address may also have been stored in pieces, which no member's set
+  // records. Unknown keeps a write through this cast from being dropped.
+  if (from_aggregate)
+    insert(cast_set, unknown2tc(original_type), BigInt(0));
   for (const auto &[n, object] : cast_set)
   {
     objectt o = object;
     o.member_begin = o.member_end = 0;
     insert(dest, n, o);
   }
+}
+
+void value_sett::get_if_value_set(
+  const if2t &ifval,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type,
+  bool under_deref) const
+{
+  // The expression might evaluate to either arm, so take the value set of both.
+  object_mapt true_set, false_set;
+  get_value_set_rec_cached(
+    ifval.true_value, true_set, suffix, original_type, under_deref);
+  get_value_set_rec_cached(
+    ifval.false_value, false_set, suffix, original_type, under_deref);
+
+  /* A constant arm is an offset the walk does not follow, so it may take the
+   * address out of the object it is added to: unknown, as a nondet one is.
+   * See docs/design/pointer-integer-provenance.md. */
+  if (!under_deref && (true_set.empty() || false_set.empty()))
+    insert(dest, unknown2tc(original_type), BigInt(0));
+
+  make_union(dest, true_set);
+  make_union(dest, false_set);
 }
 
 void value_sett::record_array_member(
@@ -214,10 +286,8 @@ expr2tc value_sett::to_expr(
 bool value_sett::make_union(const value_sett::valuest &new_values, bool keepnew)
 {
   // At a control-flow merge cur and new_values both descend from the
-  // pre-branch snapshot and share most of their structure, so a structural
-  // diff visits only the paths' divergence — O(|diff|), not O(|map|). That
-  // keeps merge_value_sets linear in the divergence rather than the
-  // tracked-symbol count on branch-heavy inputs.
+  // pre-branch snapshot, so a structural diff visits only their divergence:
+  // O(|diff|), not O(|map|) in the tracked-symbol count.
   //
   // added() fires for a key in new_values not in cur, removed() for a
   // key in cur not in new_values (kept, no action). Collect writes and
@@ -289,36 +359,52 @@ void value_sett::get_value_set(const expr2tc &expr, object_mapt &dest) const
 }
 
 /// An operand whose set holds nothing but `unknown` carries no object
-/// information, so it must not veto the other operand's. Letting it count as
-/// non-empty dropped the whole expression to `unknown`, which is how an address
-/// round-tripped through uintptr_t arithmetic lost the object it still pointed
-/// at once a multiply had made one side unknown (#6545).
+/// information, so it must not veto the other operand's: an address
+/// round-tripped through uintptr_t arithmetic would lose the object it still
+/// points at once a multiply made one side unknown (#6545).
 ///
 /// The `unknown` is carried into @p dest rather than discarded: the arithmetic
 /// may equally land outside every known object, and dropping that alternative
 /// would delete the `invalid pointer` property and hide a wild dereference.
 /// See docs/design/pointer-integer-provenance.md.
+///
+/// An integer variable that holds a constant has a set of only `null` (for 0)
+/// or `invalid` (any other value), and must not veto `base` in `base + off`
+/// either (#695). It is an offset only when the other operand names an object,
+/// and it is carried as `unknown`: kept as `null`, the set would read as
+/// exhaustive and a sum landing outside every object would go unchecked.
 void value_sett::retire_objectless_operand(
   object_mapt &op0_set,
   object_mapt &op1_set,
   object_mapt &dest) const
 {
+  auto is_objectless = [](const auto &e) {
+    const expr2tc &o = object_numbering[e.first];
+    return is_unknown2t(o) || is_invalid2t(o) || is_null_object2t(o);
+  };
   auto carries_no_object = [](const object_mapt &m) {
     return !m.empty() && std::all_of(m.begin(), m.end(), [](const auto &e) {
       return is_unknown2t(object_numbering[e.first]);
     });
   };
+  auto holds_constant = [&](const object_mapt &m, const object_mapt &other) {
+    return !m.empty() && std::all_of(m.begin(), m.end(), is_objectless) &&
+           !std::all_of(other.begin(), other.end(), is_objectless);
+  };
+  auto retire = [&](object_mapt &m, const object_mapt &other) {
+    if (carries_no_object(m) && !other.empty())
+      make_union(dest, m);
+    else if (holds_constant(m, other))
+      for (const auto &e : m)
+        insert(dest, unknown2tc(object_numbering[e.first]->type), BigInt(0));
+    else
+      return false;
+    m.clear();
+    return true;
+  };
 
-  if (carries_no_object(op0_set) && !op1_set.empty())
-  {
-    make_union(dest, op0_set);
-    op0_set.clear();
-  }
-  else if (carries_no_object(op1_set) && !op0_set.empty())
-  {
-    make_union(dest, op1_set);
-    op1_set.clear();
-  }
+  if (!retire(op0_set, op1_set))
+    retire(op1_set, op0_set);
 }
 
 /* Longest-match is unambiguous because two distinct names can only both
@@ -349,6 +435,41 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   if (matches != 1)
     return std::nullopt;
   return std::make_pair(no, len);
+}
+
+/* The object and offset whose bytes [offset, offset + n) @p expr reassembles,
+ * in little-endian order, when it is a concat of byte extracts from one object
+ * at constant offsets. */
+static std::optional<std::pair<expr2tc, BigInt>>
+stitched_bytes(const expr2tc &expr)
+{
+  std::vector<const byte_extract2t *> leaves;
+  std::function<bool(const expr2tc &)> collect = [&](const expr2tc &e) {
+    if (is_concat2t(e))
+      return collect(to_concat2t(e).side_1) && collect(to_concat2t(e).side_2);
+    if (!is_byte_extract2t(e) || e->type->get_width() != 8)
+      return false;
+    leaves.push_back(&to_byte_extract2t(e));
+    return true;
+  };
+  if (!collect(expr))
+    return std::nullopt;
+
+  const byte_extract2t &low = *leaves.back();
+  if (!is_constant_int2t(low.source_offset))
+    return std::nullopt;
+  const BigInt offset = to_constant_int2t(low.source_offset).value;
+  for (size_t i = 0; i < leaves.size(); ++i)
+  {
+    const byte_extract2t &be = *leaves[i];
+    if (
+      be.big_endian || be.source_value != low.source_value ||
+      !is_constant_int2t(be.source_offset) ||
+      to_constant_int2t(be.source_offset).value !=
+        offset + BigInt(leaves.size() - 1 - i))
+      return std::nullopt;
+  }
+  return std::make_pair(low.source_value, offset);
 }
 
 /* The suffixes naming a `target` held at @p offset in `type`, or held anywhere
@@ -563,7 +684,18 @@ void value_sett::get_constant_union_value_set(
       rest = rest.substr(1 + comp->second);
   }
 
-  get_value_set_rec_cached(cu.datatype_members[0], dest, rest, original_type);
+  get_union_arm_value_set(cu.datatype_members[0], dest, rest, original_type);
+}
+
+void value_sett::get_union_arm_value_set(
+  const expr2tc &arm,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type) const
+{
+  get_value_set_rec_cached(arm, dest, suffix, original_type);
+  if (!suffix.empty())
+    get_value_set_rec_cached(arm, dest, "", original_type);
 }
 
 std::optional<BigInt> value_sett::constant_pointer_arith_offset(
@@ -571,9 +703,8 @@ std::optional<BigInt> value_sett::constant_pointer_arith_offset(
   const type2tc &subtype,
   bool subtracting) const
 {
-  // Calculate the offset caused by this addition, in _bytes_. Involves
-  // pointer arithmetic. We also use the _perceived_ type of what we're
-  // adding or subtracting from/to, it might be being typecasted.
+  // The offset in bytes is scaled by the type the pointer operand is seen as,
+  // which a typecast may have changed.
   BigInt total_offs(0);
   bool is_const = false;
   try
@@ -605,9 +736,8 @@ std::optional<BigInt> value_sett::constant_pointer_arith_offset(
   }
   catch (const type2t::symbolic_type_excp &e)
   {
-    // This vastly annoying piece of code is making operations on void
-    // pointers, or worse. If a void pointer, treat the multiplier of the
-    // addition as being one. If not void pointer, throw cookies.
+    // Arithmetic on a void pointer uses an element size of one. Any other type
+    // of unknown size is an error.
     if (!is_empty_type(subtype))
     {
       log_error(
@@ -622,13 +752,47 @@ std::optional<BigInt> value_sett::constant_pointer_arith_offset(
   if (!is_const)
     return std::nullopt;
 
-  // Every arm above produces a magnitude, so the direction is applied once
-  // here; applying it inside the try block alone left void-pointer
-  // subtraction moving forwards (#7127).
+  // Every arm above produces a magnitude, so apply the direction once here, for
+  // void pointers too (#7127).
   if (subtracting)
     total_offs.negate();
 
   return total_offs;
+}
+
+/* The constant operand of a bitwise operator, if it has one. */
+static const BigInt *bitwise_constant_operand(const expr2tc &expr)
+{
+  for (unsigned i = 0; i < 2; ++i)
+    if (is_constant_int2t(*expr->get_sub_expr(i)))
+      return &to_constant_int2t(*expr->get_sub_expr(i)).value;
+  return nullptr;
+}
+
+/* `addr & mask` returns addr unchanged when every bit the mask clears is below
+ * the alignment addr is known to have: the object's base is aligned to its
+ * natural alignment and a known offset adds to it. */
+static bool mask_keeps_address(
+  const value_sett::objectt &object,
+  uint64_t natural_align,
+  const BigInt &mask)
+{
+  if (!object.offset_is_set || mask.is_negative())
+    return false;
+  const BigInt pointer_range =
+    power(BigInt(2), BigInt(config.ansi_c.pointer_width()));
+  if (mask >= pointer_range)
+    return false;
+  const uint64_t offset = object.offset.is_negative()
+                            ? (-object.offset).to_uint64()
+                            : object.offset.to_uint64();
+  // The address is only known to be aligned to the largest power of two that
+  // divides both, so take the lowest set bit of the gcd (gcd(6, x) is 2, not
+  // 6).
+  const uint64_t known = std::gcd(natural_align, offset);
+  const uint64_t alignment = known & (~known + 1);
+  const BigInt cleared = pointer_range - 1 - mask;
+  return cleared < BigInt(alignment);
 }
 
 void value_sett::offset_pointer_arith_objects(
@@ -702,10 +866,12 @@ bool value_sett::get_symbol_value_set(
 {
   /* For level2_global symbols (global variables renamed during symbolic
    * execution) the value set is indexed by the level0/level1_global name, so
-   * the lookup uses the base name rather than the level2 one. The suffix
-   * distinguishes any arrays or members picked out at a higher level. */
+   * the lookup uses the base name rather than the level2 one, unless this
+   * generation has a set of its own. The suffix distinguishes any arrays or
+   * members picked out at a higher level. */
   const std::string base_name =
-    (sym.rlevel == symbol2t::renaming_level::level2_global)
+    (sym.rlevel == symbol2t::renaming_level::level2_global &&
+     !has_generation(sym))
       ? sym.thename.as_string()
       : sym.get_symbol_name();
 
@@ -863,22 +1029,14 @@ void value_sett::get_value_set_rec(
 
   if (is_if2t(expr))
   {
-    // This expression might evaluate to either side of this if (assuming that
-    // the simplifier couldn't simplify it away. Grab the value set from either
-    // side.
-    const if2t &ifval = to_if2t(expr);
-
-    get_value_set_rec_cached(ifval.true_value, dest, suffix, original_type);
-    get_value_set_rec_cached(ifval.false_value, dest, suffix, original_type);
+    get_if_value_set(to_if2t(expr), dest, suffix, original_type, under_deref);
     return;
   }
 
   if (is_address_of2t(expr))
   {
-    // The set of things this expression might point at is the set of things
-    // that might be the operand to this address-of. So, get the reference set
-    // of things it refers to, rather than the value set (of things it points
-    // to).
+    // The expression points at whatever its operand refers to, so get the
+    // operand's reference set, not its value set (what it points to).
     const address_of2t &addrof = to_address_of2t(expr);
     get_reference_set(addrof.ptr_obj, dest);
     return;
@@ -886,33 +1044,26 @@ void value_sett::get_value_set_rec(
 
   if (is_dereference2t(expr))
   {
-    // Fetch the set of things that this dereference might point at... That
-    // means if we have the code:
+    // What might this dereference point at? For example, given:
     //   int *a = NULL;
     //   int **b = &a;
     //   *b;
-    // Then we're evaluating the final line, what does *b point at? To do this,
-    // take all the things that (*b) refers to, which performs the actual
-    // dereference itself. We then have a list of things that b might point at
-    // (in this case just a); so we then compute the value set of all those
-    // things.
+    // the reference set of *b is what b might point at (here just a), and the
+    // result is the value set of all those things.
     object_mapt reference_set;
-    // Get reference set of dereference; this evaluates the dereference itself.
     get_reference_set(expr, reference_set);
 
-    // Then get the value set of all the pointers we might dereference to.
     for (const auto &it1 : reference_set)
     {
       const expr2tc &object = object_numbering[it1.first];
       get_value_set_rec_cached(object, dest, suffix, original_type);
 
       /* `&s.p` refers to the struct symbol with the member erased into a byte
-       * offset, so the lookup above asks for `s`, which nothing keys -- the
-       * pointer held in `s.p` is invisible and a race through it is pruned
-       * (R31, esbmc/esbmc#6774). Ask again under the paths that offset spells
-       * out. The match is on the dereferenced type, or at a constant offset on
-       * any pointer when it is one, so nothing is claimed that is not there --
-       * and equally, a cast to a non-pointer type puts the member back out of
+       * offset, so the lookup above asks for `s`, which nothing keys, and the
+       * pointer held in `s.p` would be missed (R31, esbmc/esbmc#6774). Ask
+       * again under the paths that offset spells out. The match is on the
+       * dereferenced type, or at a constant offset on any pointer when it is
+       * one, so a cast to a non-pointer type puts the member back out of
        * reach. An offset that is not constant selects no single path, so
        * every path of the right type is taken instead (R32). */
       for (const std::string &path : offset_paths(
@@ -950,18 +1101,15 @@ void value_sett::get_value_set_rec(
 
   if (is_typecast2t(expr) || is_bitcast2t(expr))
   {
-    get_cast_value_set(expr, dest, suffix, original_type);
+    get_cast_value_set(expr, dest, suffix, original_type, under_deref);
     return;
   }
 
   if (is_sideeffect2t(expr))
   {
-    // Consider a (potentially memory allocating) side effect. Perform crazy
-    // black (and possibly broken) magic to track said memory during static
-    // analysis.
-    // During symbolic execution, the only assignments handed to value_sett
-    // have all the sideeffects taken out of them (as they're SSA assignments),
-    // so this is never triggered.
+    // Track (possibly) allocated memory during static analysis, one object per
+    // allocation site. Never reached during symbolic execution, where
+    // side effects have been taken out of the assignments given to value_sett.
     const sideeffect2t &side = to_sideeffect2t(expr);
     switch (side.kind)
     {
@@ -1025,51 +1173,32 @@ void value_sett::get_value_set_rec(
       with.source_value, tmp_map0, suffix, original_type);
     make_union(dest, tmp_map0);
 
-    // Only consider the update value if we're actually accessing an element
-    // that could be the updated one
-    bool should_include_update = false;
-
-    if (is_array_type(with.source_value->type))
+    // Read the update value with what follows the component it replaces, and
+    // skip it if the suffix names another component (#14423).
+    const type2tc &source_type = with.source_value->type;
+    std::string rest;
+    if (!suffix.empty() && is_array_or_vector_type(source_type))
     {
-      // For arrays: if suffix indicates array access, we might hit the updated
-      // element
-      if (suffix.empty() || suffix.find("[]") == 0)
-        should_include_update = true;
+      if (suffix.compare(0, 2, "[]") != 0)
+        return;
+      rest = suffix.substr(2);
     }
-    else if (
-      is_struct_type(with.source_value->type) ||
-      is_union_type(with.source_value->type))
+    else if (!suffix.empty() && is_constant_string2t(with.update_field))
     {
-      // For structs: check if the suffix matches the updated field
-      if (is_constant_string2t(with.update_field))
-      {
-        const std::string &updated_field =
-          to_constant_string2t(with.update_field).value.as_string();
-        std::string expected_suffix = "." + updated_field;
-
-        // Include update if suffix matches the updated field or is empty
-        if (suffix.empty() || suffix.find(expected_suffix) == 0)
-          should_include_update = true;
-      }
-      else
-      {
-        // Unknown which field is being updated, be conservative
-        should_include_update = true;
-      }
+      auto comp = match_leading_component(
+        {to_constant_string2t(with.update_field).value}, suffix.substr(1));
+      if (!comp)
+        return;
+      rest = suffix.substr(1 + comp->second);
     }
+
+    object_mapt tmp_map2;
+    if (is_union_type(source_type))
+      get_union_arm_value_set(with.update_value, tmp_map2, rest, original_type);
     else
-    {
-      // Unknown type, be conservative
-      should_include_update = true;
-    }
-
-    if (should_include_update)
-    {
-      object_mapt tmp_map2;
-      get_value_set_rec_cached(with.update_value, tmp_map2, "", original_type);
-      make_union(dest, tmp_map2);
-    }
-
+      get_value_set_rec_cached(
+        with.update_value, tmp_map2, rest, original_type);
+    make_union(dest, tmp_map2);
     return;
   }
 
@@ -1116,6 +1245,11 @@ void value_sett::get_value_set_rec(
   {
     const byte_update2t &bu = to_byte_update2t(expr);
     get_value_set_rec_cached(bu.source_value, dest, suffix, original_type);
+    /* The bytes written may be a pointer's, as when memcpy copies one into an
+     * integer (#13399) or a struct of pointers is stored over an integer array
+     * (#13397); a read of them back must still find its object. */
+    get_written_bytes_value_set(
+      bu.update_value, bu.update_value->type, "", dest, original_type);
     return;
   }
 
@@ -1132,14 +1266,26 @@ void value_sett::get_value_set_rec(
       *expr->get_sub_expr(0), operand_set, suffix, original_type, false);
     get_value_set_rec_cached(
       *expr->get_sub_expr(1), operand_set, suffix, original_type, false);
-    offset_pointer_arith_objects(operand_set, expr, std::nullopt, dest);
+    const BigInt *mask =
+      is_bitand2t(expr) ? bitwise_constant_operand(expr) : nullptr;
+    object_mapt moved;
+    for (const auto &it : operand_set)
+    {
+      if (
+        mask &&
+        mask_keeps_address(
+          it.second, get_natural_alignment(object_numbering[it.first]), *mask))
+        insert(dest, it.first, it.second);
+      else
+        insert(moved, it.first, it.second);
+    }
+    offset_pointer_arith_objects(moved, expr, std::nullopt, dest);
     return;
   }
 
   if (is_symbol2t(expr))
   {
-    // This is a symbol, and if it's a pointer then this expression might
-    // evaluate to what it points at. So, return this symbols value set.
+    // A symbol evaluates to what it points at: return its value set.
     const symbol2t &sym = to_symbol2t(expr);
 
     // If it's null however, create a null_object2t with the appropriate type.
@@ -1153,14 +1299,10 @@ void value_sett::get_value_set_rec(
 
     if (sym.rlevel == symbol2t::renaming_level::level1_global)
       assert(sym.level1_num == 0);
-    /* These assertions do not hold during value_sett::assign():
-     * - level2 (non-global): the RHS can be an L2 symbol (e.g. pthread_create)
-     * - level2_global: global variables renamed during symbolic execution
-    appear
-     *   as L2_global symbols; their value set is looked up via the base name.
-    // assert(sym.rlevel != symbol2t::renaming_level::level2);
-    // assert(sym.rlevel != symbol2t::renaming_level::level2_global);
-     */
+    /* rlevel can be level2 here during value_sett::assign(), as the RHS can be
+     * an L2 symbol (e.g. pthread_create), and level2_global, for globals
+     * renamed during symbolic execution. The value set of the latter is looked
+     * up via the base name. */
 
     if (get_symbol_value_set(sym, expr, suffix, original_type, dest))
       return;
@@ -1168,11 +1310,9 @@ void value_sett::get_value_set_rec(
 
   if (is_add2t(expr) || is_sub2t(expr))
   {
-    // Consider pointer arithmetic. This takes takes the form of finding the
-    // value sets of the operands, then speculating on how the addition /
-    // subtraction affects the offset.
-    // In order to facilitate value-set tracking through integer -> pointer
-    // casts, all arithmetic add/sub expressions are analyzed.
+    // Pointer arithmetic: find the value sets of the operands, then update the
+    // offsets. All add/sub expressions are analyzed, not just those of pointer
+    // type, to track value sets through integer -> pointer casts.
 
     // find the pointer operand
     // XXXjmorse - polymorphism.
@@ -1186,8 +1326,7 @@ void value_sett::get_value_set_rec(
        !(is_pointer_type(op0) && is_pointer_type(op1))) &&
       "Cannot have pointer arithmetic with two pointers as operands");
 
-    // Find out what the pointer operand points at, and suck that data into
-    // new object maps.
+    // Find out what the operands point at.
     object_mapt op0_set;
     if (!is_pointer_type(op1))
       get_value_set_rec_cached(op0, op0_set, "", op0->type, false);
@@ -1213,9 +1352,8 @@ void value_sett::get_value_set_rec(
       if (is_pointer_type(ptr_op))
         subtype = to_pointer_type(ptr_op->type).subtype;
 
-      // For each object, update its offset data according to the integer
-      // offset to this expr. Potential outcomes are keeping it nondet, making
-      // it nondet, or calculating a new static offset.
+      // Adding the integer to each object's offset keeps it nondet, makes it
+      // nondet, or gives a new static offset.
       offset_pointer_arith_objects(
         pointer_expr_set,
         ptr_op,
@@ -1296,10 +1434,8 @@ void value_sett::get_byte_extract_value_set(
   if (get_reshaped_aggregate_value_set(be, dest, suffix, original_type))
     return;
 
-  // This is cropping up when one assigns, for example, a pointer into a
-  // byte array. The lhs gets portions of the pointer, bitcasted and then
-  // byte extracted on the lhs. Thus, we need to blast through the byte
-  // extract.
+  // Assigning, for example, a pointer into a byte array byte-extracts
+  // bitcasted portions of the pointer, so look through the byte extract.
   get_value_set_rec_cached(be.source_value, dest, suffix, original_type);
 
   /* A pointer read out of an aggregate at a member's offset, as Kani does
@@ -1314,6 +1450,61 @@ void value_sett::get_byte_extract_value_set(
          ns))
     get_value_set_rec_cached(
       be.source_value, dest, path + suffix, original_type);
+
+  /* A store of an aggregate into a byte buffer extracts each byte from a cast
+   * of the whole to one integer (#13564). The byte may be part of any address
+   * that covers it. */
+  expr2tc whole = be.source_value;
+  while (is_bitcast2t(whole))
+    whole = to_bitcast2t(whole).from;
+  if (whole == be.source_value || is_scalar_type(whole) || !offset_known)
+    return;
+  const BigInt offset = to_constant_int2t(be.source_offset).value;
+  const BigInt first = offset + 1 - config.ansi_c.pointer_width() / 8;
+  for (const std::string &path : address_paths(whole->type, first, offset, ns))
+    get_value_set_rec_cached(whole, dest, path + suffix, original_type);
+}
+
+/* Where the bytes land in the updated value is not tracked, so each object
+ * joins with an unknown offset. A struct's or an array's pointers are kept
+ * under its member paths, which are walked as carry() walks them. */
+void value_sett::get_written_bytes_value_set(
+  const expr2tc &value,
+  const type2tc &type,
+  const std::string &suffix,
+  object_mapt &dest,
+  const type2tc &original_type) const
+{
+  const type2tc t = is_symbol_type(type) ? ns.follow(type) : type;
+  if (is_struct_type(t) || is_union_type(t))
+  {
+    const std::vector<type2tc> members = struct_union_members(t);
+    const std::vector<irep_idt> names = struct_union_member_names(t);
+    for (std::size_t i = 0; i < members.size(); ++i)
+      get_written_bytes_value_set(
+        value,
+        members[i],
+        suffix + "." + names[i].as_string(),
+        dest,
+        original_type);
+    return;
+  }
+  if (is_array_type(t))
+  {
+    get_written_bytes_value_set(
+      value, to_array_type(t).subtype, suffix + "[]", dest, original_type);
+    return;
+  }
+
+  object_mapt written;
+  get_value_set_rec_cached(value, written, suffix, original_type);
+  for (const auto &it : written)
+  {
+    objectt object = it.second;
+    object.offset_is_set = false;
+    object.offset_alignment = 1;
+    insert(dest, it.first, object);
+  }
 }
 
 void value_sett::get_byte_stitching_value_set(
@@ -1327,6 +1518,21 @@ void value_sett::get_byte_stitching_value_set(
     const concat2t &ref = to_concat2t(expr);
     get_byte_stitching_value_set(ref.side_1, dest, suffix, original_type);
     get_byte_stitching_value_set(ref.side_2, dest, suffix, original_type);
+
+    /* A pointer rebuilt from exactly the bytes of a pointer member, as Kani
+     * reads a &str out of a static allocation (#12633), is keyed under that
+     * member's path. */
+    if (
+      suffix.empty() &&
+      expr->type->get_width() == config.ansi_c.pointer_width())
+      if (const auto bytes = stitched_bytes(expr))
+        for (const std::string &path : member_paths_at_offset(
+               bytes->first->type,
+               bytes->second,
+               pointer_type2tc(get_empty_type()),
+               ns,
+               true))
+          get_value_set_rec_cached(bytes->first, dest, path, original_type);
     return;
   }
 
@@ -1370,9 +1576,7 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
     is_symbol2t(expr) || is_dynamic_object2t(expr) ||
     is_constant_string2t(expr) || is_constant_array2t(expr))
   {
-    // Any symbol we refer to, store into the destination object map.
-    // Given that this is a simple symbol, we can be sure that the offset to
-    // it is zero.
+    // The reference is to the object itself, so its offset is zero.
     objectt obj(true, 0);
 
     if (is_symbol2t(expr))
@@ -1408,8 +1612,8 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
   if (is_index2t(expr))
   {
-    // This index may be dereferencing a pointer. So, get the reference set of
-    // the source value, and store a reference to all those things.
+    // The source may itself be a dereference. Take its reference set, and apply
+    // the index to every object in it.
     const index2t &index = to_index2t(expr);
 
     /* Vectors index like arrays; assign_rec below already admits both (#7907).
@@ -1421,10 +1625,9 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
     bool has_const_index_offset = false;
     try
     {
-      /* We put some effort into determining whether the offset is constant
-       * since during symex many are and if they are overlooked we end up
-       * building huge if-then-else chains in all the
-       * dereference::construct_*_dyn_*_offset() methods. */
+      /* Many indices are constant during symex, sometimes only once simplified.
+       * Missing one makes the dereference::construct_*_dyn_*_offset() methods
+       * build huge if-then-else chains. */
       expr2tc idx = index.index;
       simplify(idx);
       if (is_constant_int2t(idx))
@@ -1471,17 +1674,15 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
         }
         else if (has_const_index_offset && o.offset_is_set)
         {
-          /* Compose rather than require the base offset to be zero: `&s.v[1]`
-           * arrives with the member's offset already set, and abandoning it
-           * here left the descriptor with no offset for R31's walk to spell
-           * back out, so the race through it was pruned (R33). The member arm
-           * below already composes this way. */
+          /* Add to the base offset rather than require it to be zero: `&s.v[1]`
+           * arrives with the member's offset already set, and dropping it would
+           * leave no offset to find the member's path from (R33). The member
+           * arm below does the same. */
           o.offset += index_offset;
         }
         else
         {
           // Non constant offset -- work out what the lowest alignment is.
-          // Fetch the type size of the array index element.
           BigInt m = type_byte_size_default(index.type, 1);
 
           // This index operation, whatever the offset, will always multiply
@@ -1507,9 +1708,7 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
   if (is_member2t(expr))
   {
-    // The set of things referred to here are all the things the struct source
-    // value may refer to, plus an additional member operation. So, fetch that
-    // reference set, and add the relevant offset to the offset expr.
+    // The objects the struct may refer to, with the member's offset added.
     const member2t &memb = to_member2t(expr);
     BigInt offset_in_bytes;
 
@@ -1690,10 +1889,9 @@ void value_sett::assign_struct_union(
   const type2tc &lhs_type,
   bool add_to_sets)
 {
-  /* Nothing in a pointer-free aggregate can point anywhere, so the walk
-   * below would only create empty entries -- O(members) per assignment,
-   * which made wide structs quadratic in symex (#7521). An absent entry
-   * reads back as an empty one (get_symbol_value_set). */
+  /* Nothing in a pointer-free aggregate can point anywhere, so skip the walk
+   * below, which would create an empty entry per member (#7521). An absent
+   * entry reads back as an empty one (get_symbol_value_set). */
   if (!type_has_pointer(lhs_type))
     return;
 
@@ -1719,10 +1917,8 @@ void value_sett::assign_struct_union(
     !is_related_struct(lhs_type, rhs->type, ns))
     return;
 
-  // Assign the values of all members of the rhs thing to the lhs. It's
-  // sort-of-valid for the right hand side to be a superclass of the subclass,
-  // in which case there are some fields not common between them, so we
-  // iterate over the superclasses members.
+  // Assign the members of the rhs type, which may be a superclass of the lhs
+  // type and so not have all of its members.
   const std::vector<type2tc> &members = struct_union_members(rhs->type);
   const std::vector<irep_idt> &member_names =
     struct_union_member_names(rhs->type);
@@ -1736,13 +1932,12 @@ void value_sett::assign_struct_union(
     if (is_code_type(subtype))
       continue;
 
-    // The rhs may carry a member that the lhs type does not have — e.g. a
-    // class-specific vtable-pointer component present in only one of two
-    // structurally-related struct declarations (a subclass/superclass pair,
-    // or the same tag declared across translation units). There is no
-    // storage on the lhs to assign into, so skip it rather than building an
-    // ill-formed member access (which trips a member2t component-lookup
-    // assertion and, in release builds, yields a malformed expression).
+    // Skip a member that the lhs type does not have, e.g. a class-specific
+    // vtable-pointer component present in only one of two related structs (a
+    // subclass/superclass pair, or the same tag declared across translation
+    // units): there is no storage on the lhs, and building the member access
+    // would trip an assertion or, in release builds, yield a malformed
+    // expression.
     if (!struct_union_get_component_number(lhs_type, name).has_value())
       continue;
 
@@ -1780,9 +1975,8 @@ void value_sett::assign(
 
   if (is_if2t(rhs))
   {
-    // If the rhs could be either side of this if, perform the assignment of
-    // either side. In case it refers to itself, assign to a temporary first,
-    // then assign back.
+    // Assign both arms, since the rhs could be either. It may refer to the lhs,
+    // so assign to a temporary first.
     const if2t &ifref = to_if2t(rhs);
 
     // Build a sym specific to this type. Give l1 number to guard against
@@ -1795,9 +1989,8 @@ void value_sett::assign(
     assign(lhs, xchg_sym, add_to_sets);
 
     // An aggregate temporary is stored per member, keyed by its identifier
-    // plus a suffix such as ".next" or "[]", so erasing the bare name would
-    // leave those entries behind. Each temporary has a fresh number, so they
-    // would pile up in every later state.
+    // plus a suffix such as ".next" or "[]". Erase all of its entries: each
+    // temporary has a fresh number, so they would pile up in every later state.
     const std::string xchg_id = to_symbol2t(xchg_sym).get_symbol_name();
     if (
       is_struct_type(lhs->type) || is_union_type(lhs->type) ||
@@ -2051,11 +2244,9 @@ void value_sett::assign_rec(
   }
   else if (is_if2t(lhs))
   {
-    // A conditional assignment target: which arm receives the value is not
-    // known here, so update both weakly. Killing either would drop a value the
-    // other branch can still hold. Without this the whole analysis aborts, so
-    // every consumer loses its points-to data on any program that lowers an
-    // assignment this way (github #6610).
+    // A conditional assignment target (#6610): which arm receives the value is
+    // not known here, so update both weakly. Killing either would drop a value
+    // the other branch can still hold.
     assign_rec(to_if2t(lhs).true_value, values_rhs, suffix, true);
     assign_rec(to_if2t(lhs).false_value, values_rhs, suffix, true);
   }
@@ -2078,10 +2269,8 @@ void value_sett::do_function_call(
   const std::vector<type2tc> &argument_types = migrated_type.arguments;
   const std::vector<irep_idt> &argument_names = migrated_type.argument_names;
 
-  // these first need to be assigned to dummy, temporary arguments
-  // and only thereafter to the actuals, in order
-  // to avoid overwriting actuals that are needed for recursive
-  // calls
+  // Assign to temporary dummy arguments first and only then to the actual
+  // ones, which a recursive call may still need.
 
   for (unsigned i = 0; i < arguments.size(); i++)
   {
@@ -2092,9 +2281,8 @@ void value_sett::do_function_call(
     expr2tc tmp_arg = arguments[i];
     if (is_nil_expr(tmp_arg))
     {
-      // As a workaround for the "--function" option, which feeds "nil"
-      // arguments in here, take the expected function argument type rather
-      // than the type from the argument.
+      // The "--function" option feeds in "nil" arguments: take the type from
+      // the function's signature instead.
       tmp_arg = unknown2tc(argument_types[i]);
       dummy_lhs = symbol2tc(argument_types[i], identifier);
     }
@@ -2128,9 +2316,7 @@ void value_sett::do_function_call(
     i++;
   }
 
-  // And now delete the value set dummy args. They're going to end up
-  // accumulating values from each function call that is made, which is a
-  // bad plan.
+  // Delete the dummy args, or they would accumulate values from every call.
   for (unsigned i = 0; i < arguments.size(); i++)
   {
     del_var("value_set::dummy_arg_" + i2string(i), "");
@@ -2218,9 +2404,8 @@ value_sett::make_member(const expr2tc &src, const irep_idt &component_name)
   if (is_constant_struct2t(src))
   {
     // A literal shorter than its own type, or a component the type does not
-    // describe, is not this analysis's to guess at: report "cannot tell" and
-    // let the caller widen to unknown. `.value()` here threw
-    // bad_optional_access instead (docs/roadmap/scope-clang-cpp-irep2.md §7.4).
+    // describe: report "cannot tell" and let the caller widen to unknown
+    // (docs/roadmap/scope-clang-cpp-irep2.md §7.4).
     const std::optional<unsigned int> no =
       struct_union_get_component_number(type, component_name);
     const constant_struct2t &lit = to_constant_struct2t(src);
@@ -2285,6 +2470,52 @@ void value_sett::obj_numbering_deref(unsigned int num)
     object_numbering.erase(num);
     obj_numbering_refset.erase(num);
   }
+}
+
+void value_sett::record_generation(
+  const expr2tc &sym,
+  const expr2tc &generation)
+{
+  if (
+    !is_bv_type(sym) || sym->type->get_width() < config.ansi_c.pointer_width())
+    return;
+
+  const entryt *current = values.find(to_symbol2t(sym).get_symbol_name());
+  if (current == nullptr)
+    return;
+
+  const object_mapt &objects = current->object_map;
+  if (std::all_of(objects.begin(), objects.end(), [](const auto &o) {
+        const expr2tc &object = object_numbering[o.first];
+        return is_unknown2t(object) || is_invalid2t(object);
+      }))
+    return;
+
+  const std::string name = to_symbol2t(generation).get_symbol_name();
+  entryt entry(name, "");
+  entry.object_map = objects;
+  values.set(name, std::move(entry));
+}
+
+void value_sett::carry(
+  const std::string &id,
+  const type2tc &type,
+  const std::string &suffix)
+{
+  const type2tc t = is_symbol_type(type) ? ns.follow(type) : type;
+  if (is_struct_type(t) || is_union_type(t))
+  {
+    const std::vector<type2tc> members = struct_union_members(t);
+    const std::vector<irep_idt> names = struct_union_member_names(t);
+    for (std::size_t i = 0; i < members.size(); ++i)
+      carry(id, members[i], suffix + "." + names[i].as_string());
+  }
+  else if (is_array_type(t))
+    carry(id, to_array_type(t).subtype, suffix + "[]");
+  else if (
+    is_bv_type(t) || is_vector_type(t) ||
+    (is_pointer_type(t) && suffix.find("[]") != std::string::npos))
+    carried.insert(id + suffix);
 }
 
 void value_sett::erase_object(

@@ -2,6 +2,7 @@
 #include <unordered_set>
 #include <cassert>
 #include <functional>
+#include <optional>
 #include <goto-programs/goto_functions.h>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/state/goto_symex_state.h>
@@ -17,6 +18,18 @@
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
+
+bool holds_pointer(const type2tc &type)
+{
+  if (is_pointer_type(type) || is_symbol_type(type))
+    return true;
+  if (is_array_type(type) || is_vector_type(type))
+    return holds_pointer(array_or_vector_subtype(type));
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const std::vector<type2tc> members = struct_union_members(type);
+  return std::any_of(members.begin(), members.end(), holds_pointer);
+}
 
 namespace
 {
@@ -36,20 +49,6 @@ struct equation_conversion_statet
   // registered for sliced steps only add layout constraints.
   bool has_int_to_pointer_cast = false;
 };
-
-/// Whether an object of @p type can hold a pointer. Conservative on an
-/// unresolved tag.
-bool holds_pointer(const type2tc &type)
-{
-  if (is_pointer_type(type) || is_symbol_type(type))
-    return true;
-  if (is_array_type(type) || is_vector_type(type))
-    return holds_pointer(array_or_vector_subtype(type));
-  if (!is_struct_type(type) && !is_union_type(type))
-    return false;
-  const std::vector<type2tc> members = struct_union_members(type);
-  return std::any_of(members.begin(), members.end(), holds_pointer);
-}
 
 /// Whether @p root casts an integer other than a null pointer constant to a
 /// pointer, or reads a pointer out of the bytes of another object, as a union
@@ -85,15 +84,6 @@ bool casts_int_to_pointer(const expr2tc &root)
   return casts_int_to_pointer(root, seen);
 }
 
-/// The object at the root of the index/member chain @p obj selects from.
-expr2tc address_base(expr2tc obj)
-{
-  while (is_index2t(obj) || is_member2t(obj))
-    obj = is_index2t(obj) ? to_index2t(obj).source_value
-                          : to_member2t(obj).source_value;
-  return obj;
-}
-
 /// The object @p e takes the address of, when that object has static storage
 /// duration (a literal, a static variable or a function); otherwise nil.
 expr2tc static_address_base(const namespacet &ns, const expr2tc &e)
@@ -101,7 +91,7 @@ expr2tc static_address_base(const namespacet &ns, const expr2tc &e)
   if (!is_address_of2t(e))
     return expr2tc();
   // Unwrap index/member chains (e.g. &""[0]) to reach the literal base.
-  const expr2tc obj = address_base(to_address_of2t(e).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
   const symbolt *sym =
     is_symbol2t(obj) ? ns.lookup(to_symbol2t(obj).thename) : nullptr;
   if (
@@ -187,6 +177,34 @@ void pre_register_addresses(
   }
 }
 
+void note_int_to_pointer_casts(
+  equation_conversion_statet &state,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  std::unordered_set<const expr2t *> seen;
+  state.has_int_to_pointer_cast =
+    state.has_int_to_pointer_cast ||
+    std::any_of(begin, end, [&](const auto &step) {
+      return !step.ignore && (casts_int_to_pointer(step.guard, seen) ||
+                              casts_int_to_pointer(step.cond, seen) ||
+                              casts_int_to_pointer(step.rhs, seen));
+    });
+}
+
+/// Reports where the pointers the steps assign may come from, ahead of the
+/// comparisons that depend on it.
+void note_pointer_provenance(
+  smt_convt &smt_conv,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  smt_conv.track_pointer_provenance();
+  for (auto it = begin; it != end; ++it)
+    if (!it->ignore && it->is_assignment())
+      smt_conv.note_pointer_provenance(it->lhs, it->rhs);
+}
+
 /// An automatic or dynamic object whose address a sliced step takes is still
 /// exposed from that step on, so register it there, in program order, for a
 /// later int-to-ptr cast to reach, as it does under --no-slice (#9272).
@@ -204,7 +222,7 @@ void register_sliced_addresses(
       return;
     if (is_address_of2t(e) && !static_address_base(ns, e))
     {
-      const expr2tc obj = address_base(to_address_of2t(e).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
       // Only the base, and only of constant size: anything else would encode
       // SSA symbols the slicer may have left unassigned (#10293).
       if (is_symbol2t(obj) && !has_variable_size(ns, obj->type))
@@ -469,7 +487,8 @@ void symex_target_equationt::assertion(
   std::vector<stack_framet> stack_trace,
   const sourcet &source,
   unsigned loop_number,
-  const irep_idt &instance)
+  const irep_idt &instance,
+  const expr2tc &pointer)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -484,6 +503,7 @@ void symex_target_equationt::assertion(
     SSA_step.stack_trace_payload() = std::move(stack_trace);
   SSA_step.loop_number = loop_number;
   SSA_step.instance = instance;
+  SSA_step.pointer = pointer;
 
   if (debug_print)
     debug_print_step(SSA_step);
@@ -559,22 +579,11 @@ void symex_target_equationt::convert(smt_convt &smt_conv, assertion_modet mode)
     }
   }
 
-  smt_conv.track_pointer_provenance();
-  for (const auto &step : SSA_steps)
-    if (!step.ignore && step.is_assignment())
-      smt_conv.note_pointer_provenance(step.lhs, step.rhs);
+  note_pointer_provenance(smt_conv, SSA_steps.begin(), SSA_steps.end());
 
   equation_conversion_statet state;
   state.assumpt_expr = gen_true_expr();
-  {
-    std::unordered_set<const expr2t *> cast_seen;
-    state.has_int_to_pointer_cast = std::any_of(
-      SSA_steps.begin(), SSA_steps.end(), [&](const SSA_stept &step) {
-        return !step.ignore && (casts_int_to_pointer(step.guard, cast_seen) ||
-                                casts_int_to_pointer(step.cond, cast_seen) ||
-                                casts_int_to_pointer(step.rhs, cast_seen));
-      });
-  }
+  note_int_to_pointer_casts(state, SSA_steps.begin(), SSA_steps.end());
 
   for_each_step(
     [&](SSA_stept &step) {
@@ -799,41 +808,6 @@ unsigned int symex_target_equationt::clear_assertions()
   return num_asserts;
 }
 
-// To be used by reconstruct_symbolic_expression
-void symex_target_equationt::replace_rec(
-  const SSA_stept &step,
-  expr2tc &e,
-  bool keep_local) const
-{
-  assert(step.is_assignment());
-  if (is_symbol2t(e))
-  {
-    const std::string lhs_name = to_symbol2t(step.lhs).get_symbol_name();
-    if (keep_local && lhs_name.find("goto_symex::") == std::string::npos)
-      return;
-
-    if (lhs_name == to_symbol2t(e).get_symbol_name())
-      e = step.rhs;
-  }
-
-  e->Foreach_operand([&step, &keep_local, this](expr2tc &inner) {
-    replace_rec(step, inner, keep_local);
-  });
-}
-
-void symex_target_equationt::reconstruct_symbolic_expression(
-  expr2tc &expr,
-  bool keep_local_variables) const
-{
-  for (auto rit = SSA_steps.rbegin(); rit != SSA_steps.rend(); rit++)
-  {
-    if (!rit->is_assignment())
-      continue;
-
-    replace_rec(*rit, expr, keep_local_variables);
-  }
-}
-
 struct runtime_encoded_equationt::solver_statet
 {
   std::list<equation_conversion_statet> states;
@@ -841,15 +815,16 @@ struct runtime_encoded_equationt::solver_statet
 
 runtime_encoded_equationt::runtime_encoded_equationt(
   const namespacet &_ns,
-  smt_convt &_conv)
+  smt_convt &_conv,
+  scratch_solver_factoryt scratch)
   : symex_target_equationt(_ns),
     conv(_conv),
-    solver_state(std::make_unique<solver_statet>())
+    solver_state(std::make_unique<solver_statet>()),
+    scratch_solver(std::move(scratch))
 {
   solver_state->states.emplace_back();
   solver_state->states.back().assumpt_expr = gen_true_expr();
   cvt_progress = SSA_steps.end();
-  cvt_first = SSA_steps.end();
 }
 
 runtime_encoded_equationt::~runtime_encoded_equationt() = default;
@@ -895,7 +870,6 @@ void runtime_encoded_equationt::flush_latest_instructions()
   if (run_it == SSA_steps.end())
   {
     run_it = SSA_steps.begin();
-    cvt_first = run_it;
   }
   else
   {
@@ -911,6 +885,10 @@ void runtime_encoded_equationt::flush_latest_instructions()
   // regardless of source-level declaration order (see
   // pre_register_addresses for scope).
   ::pre_register_addresses(ns, conv, run_it, SSA_steps.end());
+
+  note_pointer_provenance(conv, run_it, SSA_steps.end());
+  note_int_to_pointer_casts(
+    solver_state->states.back(), run_it, SSA_steps.end());
 
   // Now iterate from the start insn to convert, to the end of the list.
   for (; run_it != SSA_steps.end(); ++run_it)
@@ -943,8 +921,9 @@ void runtime_encoded_equationt::pop_ctx()
   SSA_stepst::iterator it = scoped_end_points.back();
   cvt_progress = it;
 
-  if (SSA_steps.size() != 0)
-    ++it;
+  // A context pushed before any step was encoded saved end(): drop every step.
+  // Incrementing end() is undefined, though std::list wraps it to begin().
+  it = it == SSA_steps.end() ? SSA_steps.begin() : std::next(it);
 
   SSA_steps.erase(it, SSA_steps.end());
 
@@ -972,28 +951,6 @@ void runtime_encoded_equationt::convert(
     mode == assertion_modet::Violated &&
     "runtime_encoded_equationt::convert supports only the default mode");
 
-  // Passes such as the --partial-order memory model splice constraints in
-  // front of the steps symex already encoded. They constrain fresh symbols,
-  // so asserting them outright equals assuming them in every claim.
-  for (auto it = SSA_steps.begin();
-       cvt_progress != SSA_steps.end() && it != cvt_first;
-       ++it)
-  {
-    ::convert_internal_step(
-      ns,
-      ssa_trace,
-      ssa_smt_trace,
-      output_count,
-      conv,
-      solver_state->states.back(),
-      *it,
-      assertion_modet::Violated);
-    if (it->is_assume() && !it->ignore)
-      smt_conv.assert_expr(it->cond);
-  }
-  if (cvt_progress != SSA_steps.end())
-    cvt_first = SSA_steps.begin();
-
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push
   // a context, because a) where do we unpop it, but b) we're never going to
@@ -1016,12 +973,155 @@ std::shared_ptr<symex_targett> runtime_encoded_equationt::clone() const
     "runtime_encoded_equationt shouldn't be "
     "cloned when it contains data");
   return std::shared_ptr<symex_targett>(
-    new runtime_encoded_equationt(ns, conv));
+    new runtime_encoded_equationt(ns, conv, scratch_solver));
+}
+
+namespace
+{
+/// What two solves of a question, with it and with its negation asserted,
+/// say about it; nullopt when both are unsatisfiable.
+std::optional<tvt> question_verdict(smt_resultt asserted, smt_resultt negated)
+{
+  // A question only prunes, so a solve that gave no answer -- an error, or a
+  // time or resource limit given with --z3-opt or --bitwuzla-opt -- leaves
+  // both outcomes open instead of stopping the run (#12432).
+  if (
+    asserted == P_ERROR || asserted == P_SMTLIB || negated == P_ERROR ||
+    negated == P_SMTLIB)
+  {
+    log_debug("symex", "solver gave no answer to a symex question");
+    return tvt(tvt::TV_UNKNOWN);
+  }
+  if (asserted == P_SATISFIABLE && negated == P_SATISFIABLE)
+    return tvt(tvt::TV_UNKNOWN);
+  if (asserted == P_SATISFIABLE)
+    return tvt(tvt::TV_TRUE);
+  if (negated == P_SATISFIABLE)
+    return tvt(tvt::TV_FALSE);
+  return std::nullopt;
+}
+
+/// Whether @p e or its type needs the pointer, byte or union model, whose
+/// encoding depends on what else the solver has seen.
+bool needs_memory_model(
+  const expr2tc &e,
+  std::unordered_set<const expr2t *> &seen)
+{
+  if (!e || !seen.insert(e.get()).second)
+    return false;
+  if (
+    holds_pointer(e->type) || is_union_type(e->type) || is_address_of2t(e) ||
+    is_byte_extract2t(e) || is_byte_update2t(e) || is_dereference2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || needs_memory_model(op, seen); });
+  return found;
+}
+
+void collect_symbols(
+  const expr2tc &e,
+  std::unordered_set<const expr2t *> &seen,
+  std::unordered_set<std::string> &names)
+{
+  if (!e || !seen.insert(e.get()).second)
+    return;
+  if (is_symbol2t(e))
+    names.insert(to_symbol2t(e).get_symbol_name());
+  e->foreach_operand(
+    [&](const expr2tc &op) { collect_symbols(op, seen, names); });
+}
+
+/// A cone past this many assignments costs more to encode again than the
+/// persistent solver costs to solve, which has them encoded already.
+constexpr size_t max_scratch_cone = 100;
+
+/// One solve of a symex question, held to --smt-symex-probe-time-limit: a
+/// question only prunes, so it may give up where the final check may not.
+smt_resultt solve_question(smt_convt &solver)
+{
+  const std::string limit =
+    config.options.get_option("smt-symex-probe-time-limit");
+  return limit.empty() ? solver.dec_solve()
+                       : solver.dec_solve_within(std::stoul(limit));
+}
+} // namespace
+
+bool runtime_encoded_equationt::ask_scratch_solver(
+  const expr2tc &question,
+  tvt &verdict)
+{
+  if (!scratch_solver)
+    return false;
+
+  const expr2tc &path = solver_state->states.back().assumpt_expr;
+  std::unordered_set<const expr2t *> seen;
+  if (needs_memory_model(question, seen) || needs_memory_model(path, seen))
+    return false;
+
+  // Every assignment the question or the path assumptions depend on, found by
+  // walking the SSA steps back from them. Leaving a constraint out only lets
+  // the solver choose more, so a verdict from the cone also holds for the
+  // whole path.
+  std::unordered_set<std::string> needed;
+  std::unordered_set<const expr2t *> collected;
+  collect_symbols(question, collected, needed);
+  collect_symbols(path, collected, needed);
+  std::vector<SSA_stept *> cone;
+  for (auto it = SSA_steps.rbegin(); it != SSA_steps.rend(); ++it)
+  {
+    if (!it->is_assignment() || it->ignore)
+      continue;
+    if (!needed.count(to_symbol2t(it->lhs).get_symbol_name()))
+      continue;
+    if (needs_memory_model(it->cond, seen))
+      return false;
+    collect_symbols(it->cond, collected, needed);
+    cone.push_back(&*it);
+    if (cone.size() > max_scratch_cone)
+      return false;
+  }
+
+  const std::unique_ptr<smt_convt> scratch = scratch_solver();
+  smt_convt &solver = *scratch;
+  equation_conversion_statet state;
+  state.assumpt_expr = gen_true_expr();
+  unsigned output_count = 0;
+  for (auto it = cone.rbegin(); it != cone.rend(); ++it)
+    ::convert_internal_step(
+      ns,
+      false,
+      false,
+      output_count,
+      solver,
+      state,
+      **it,
+      assertion_modet::Violated);
+
+  solver.convert_ast(question);
+  solver.assert_expr(path);
+  solver.push_ctx();
+  solver.assert_expr(question);
+  const smt_resultt asserted = solve_question(solver);
+  solver.pop_ctx();
+  solver.push_ctx();
+  solver.assert_expr(not2tc(question));
+  const smt_resultt negated = solve_question(solver);
+  solver.pop_ctx();
+
+  const std::optional<tvt> result = question_verdict(asserted, negated);
+  if (!result)
+    throw dual_unsat_exception();
+  verdict = *result;
+  return true;
 }
 
 tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
 {
-  tvt final_res;
+  flush_latest_instructions();
+  tvt scratch_verdict;
+  if (ask_scratch_solver(question, scratch_verdict))
+    return scratch_verdict;
 
   // So - we have a formula, we want to work out whether it's true, false, or
   // unknown. Before doing anything, first push a context, as we'll need to
@@ -1032,11 +1132,15 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // AST is cached above the two probe scopes below; otherwise each probe's
   // pop_ctx would drop the cache entry and force a re-conversion.
   assert(is_bool_type(question));
+  conv.begin_step(gen_true_expr(), question);
   conv.convert_ast(question);
+  conv.end_step();
 
   // The proposition also needs to be guarded with the in-program assumptions,
   // which are not necessarily going to be part of the state guard.
   conv.assert_expr(solver_state->states.back().assumpt_expr);
+  // Once for both probes, which would otherwise each encode and solve it anew.
+  conv.close_int_to_ptr();
 
   // Now, how to ask the question? We make an assertion, check it, pop it, then
   // check another.
@@ -1044,43 +1148,16 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // results are true, false, both.
   push_ctx();
   conv.assert_expr(question);
-  smt_resultt res1 = conv.dec_solve();
+  const smt_resultt asserted = solve_question(conv);
   pop_ctx();
   push_ctx();
   conv.assert_expr(not2tc(question));
-  smt_resultt res2 = conv.dec_solve();
+  const smt_resultt negated = solve_question(conv);
   pop_ctx();
 
-  // So; which result?
-  if (
-    res1 == P_ERROR || res1 == P_SMTLIB || res2 == P_ERROR || res2 == P_SMTLIB)
-  {
-    log_error("Solver returned error while asking question");
-    abort();
-  }
-  else if (res1 == P_SATISFIABLE && res2 == P_SATISFIABLE)
-  {
-    // Both ways are satisfiable; result is unknown.
-    final_res = tvt(tvt::TV_UNKNOWN);
-  }
-  else if (res1 == P_SATISFIABLE && res2 == P_UNSATISFIABLE)
-  {
-    // Truth of question is satisfiable; other not; so we're true.
-    final_res = tvt(tvt::TV_TRUE);
-  }
-  else if (res1 == P_UNSATISFIABLE && res2 == P_SATISFIABLE)
-  {
-    // Truth is unsat, false is sat, proposition is false
-    final_res = tvt(tvt::TV_FALSE);
-  }
-  else
-  {
-    pop_ctx();
+  const std::optional<tvt> verdict = question_verdict(asserted, negated);
+  pop_ctx();
+  if (!verdict)
     throw dual_unsat_exception();
-  }
-
-  // We have our result; pop off the questions / formula we've asked.
-  pop_ctx();
-
-  return final_res;
+  return *verdict;
 }

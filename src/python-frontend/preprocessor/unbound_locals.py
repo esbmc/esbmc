@@ -1,10 +1,10 @@
 """Raise UnboundLocalError where a function reads a local it may not have bound.
 
 A function-local read is checked against a definite-assignment analysis. A
-name some read may reach unbound gets a flag, set at each of its bindings and
-tested before that read. A name is left alone when the analysis cannot see all
-of its bindings (walrus, except-as, del, import, nested def, match capture,
-global/nonlocal) or when a nested scope references it.
+name some read may reach unbound gets a flag, set at each of its bindings,
+cleared by `del` and tested before that read. A name is left alone when the
+analysis cannot see all of its bindings (walrus, except-as, import, nested def,
+match capture, global/nonlocal) or when a nested scope references it.
 
 Module-level code gets the same check, raising NameError, for a global bound
 only by module-level defs and assignments, such as a call placed above the def
@@ -55,9 +55,22 @@ def _binding_targets(stmt):
     return []
 
 
+def _tracked_targets(stmt):
+    """Return the targets a statement binds, or unbinds by `del`, that the
+    analysis tracks."""
+    return _binding_targets(stmt) + (stmt.targets if isinstance(stmt, ast.Delete) else [])
+
+
+def _deleted_ids(stmt):
+    """Return the names a `del` statement unbinds."""
+    if not isinstance(stmt, ast.Delete):
+        return set()
+    return {name.id for target in stmt.targets for name in _target_names(target)}
+
+
 def _bound_ids(stmt):
     """Return the names a statement binds (an AnnAssign without value binds none)."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return {stmt.name}
     if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
         return set()
@@ -88,12 +101,12 @@ def _candidates(func):
         return set()
     tracked, stores, excluded = set(), set(), set()
     for node in _own_scope_nodes(func):
-        for target in _binding_targets(node):
+        for target in _tracked_targets(node):
             tracked.update(id(name) for name in _target_names(target))
         excluded |= _untracked_names(node)
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             stores.add(node.id)
-            if id(node) not in tracked or isinstance(node.ctx, ast.Del):
+            if id(node) not in tracked:
                 excluded.add(node.id)
     args = func.args
     params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
@@ -106,7 +119,7 @@ def _unconditional_reads(expr, out):
     if expr is None or isinstance(expr, _NESTED_SCOPES):
         return
     if isinstance(expr, ast.Name):
-        if isinstance(expr.ctx, ast.Load):
+        if isinstance(expr.ctx, (ast.Load, ast.Del)):
             out.add(expr.id)
         return
     if isinstance(expr, ast.BoolOp):
@@ -135,6 +148,8 @@ def _head_exprs(stmt):
         return [item.context_expr for item in stmt.items]
     if isinstance(stmt, ast.Raise):
         return [stmt.exc, stmt.cause]
+    if isinstance(stmt, ast.Delete):
+        return stmt.targets
     return []
 
 
@@ -152,7 +167,7 @@ def _meet(states):
 
 
 class _Analysis:
-    """Definite assignment over one function body; bindings never unbind."""
+    """Definite assignment over one function body; only `del` unbinds."""
 
     def __init__(self, candidates):
         self.candidates = candidates
@@ -198,7 +213,7 @@ class _Analysis:
             if try_end is None or final_end is None:
                 return None
             return try_end | final_end
-        return bound | _bound_ids(stmt)
+        return (bound | _bound_ids(stmt)) - _deleted_ids(stmt)
 
 
 def _flag_assign(name, value):
@@ -254,6 +269,8 @@ class _Rewriter:
             self._rewrite_children(stmt)
             bound = sorted(_bound_ids(stmt) & self.flagged)
             sets = _located([_flag_assign(name, True) for name in bound], stmt)
+            deleted = sorted(_deleted_ids(stmt) & self.flagged)
+            sets += _located([_flag_assign(name, False) for name in deleted], stmt)
             if isinstance(stmt, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
                 stmt.body[:0] = sets
             else:
@@ -288,6 +305,18 @@ def _guard_function(func):
     func.body = body
 
 
+def _deleted_classes(module):
+    """Return the module-level classes defined once, before any `del` of their
+    name, which a read after that `del` finds unbound (#12869)."""
+    classes, deleted = [], set()
+    for node in _own_scope_nodes(module):
+        if isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+        deleted.update((name, name in classes) for name in _deleted_ids(node))
+    once = {name for name, defined in deleted if defined and classes.count(name) == 1}
+    return once - {name for name, defined in deleted if not defined}
+
+
 def _module_candidates(module):
     """Return the globals bound only by module-level defs and assignments the
     analysis sees."""
@@ -295,7 +324,7 @@ def _module_candidates(module):
         return set()
     bound, tracked, excluded = set(), set(), set()
     for node in _own_scope_nodes(module):
-        for target in _binding_targets(node):
+        for target in _tracked_targets(node):
             tracked.update(id(name) for name in _target_names(target))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             bound.add(node.name)
@@ -303,13 +332,16 @@ def _module_candidates(module):
             excluded.add(node.name)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             bound.add(node.id)
-            if id(node) not in tracked or isinstance(node.ctx, ast.Del):
+            if id(node) not in tracked:
                 excluded.add(node.id)
         elif not isinstance(node, _NESTED_SCOPES):
             excluded |= _untracked_names(node)
     hidden = _names_bound_elsewhere(module)
     if hidden is None:
         return set()
+    classes = _deleted_classes(module)
+    bound |= classes
+    excluded -= classes
     return {name for name in bound - excluded - hidden if not hasattr(builtins, name)}
 
 

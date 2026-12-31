@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir-ieee --z3
+^  n == 1$
+^VERIFICATION FAILED$

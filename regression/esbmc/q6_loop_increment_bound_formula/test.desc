@@ -1,0 +1,4 @@
+CORE
+main.c
+--unwind 4 --no-unwinding-assertions --no-slice --no-pointer-check --no-bounds-check --no-align-check --smt-formula-only --output -
+\A(?![\s\S]*int_to_ptr)[\s\S]*\(check-sat\)

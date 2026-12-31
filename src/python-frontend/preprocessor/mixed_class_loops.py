@@ -27,10 +27,11 @@ import ast
 import copy
 import itertools
 
+from preprocessor.binding_sites import mentions
 from preprocessor.function_value_types import _REFLECTIVE
-from preprocessor.receiver_classes import (_assigned_literals, _binding_nodes, _bound_classes,
-                                           _constructed_classes, _module_classes, _outside_names,
-                                           _own_nodes, _parameters, _scope_blocks)
+from preprocessor.receiver_classes import (_assign, _assigned_literals, _binding_nodes,
+                                           _bound_classes, _constructed_classes, _module_classes,
+                                           _outside_names, _own_nodes, _parameters, _scope_blocks)
 from preprocessor.unbound_locals import _located
 
 _PREFIX = "_esbmc_mcl"
@@ -45,7 +46,7 @@ def _read_elsewhere(name, scope):
     for node in ast.walk(scope):
         if node is scope or not isinstance(node, _SCOPES):
             continue
-        if not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node)):
+        if not mentions(node, name):
             continue
         body = node.body if isinstance(node.body, list) else [node.body]
         params = set() if isinstance(node, ast.ClassDef) else _parameters(node)
@@ -88,10 +89,6 @@ def _mixed(elts, bound, classes, returns):
         else:
             found |= _constructed_classes(elt, classes, returns) or set()
     return len(found) > 1
-
-
-def _assign(name, value):
-    return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
 
 
 def _unrolled(loop, fresh):

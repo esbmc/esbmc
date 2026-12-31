@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\[Some\(\[1, 2\]\), None\]\)"
+^VERIFICATION FAILED$

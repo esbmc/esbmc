@@ -99,9 +99,10 @@ bool is_power_of_two(const BigInt &v);
 /* The base alignment the address-space model guarantees an object of this type
  * and size (smt_solver_baset::init_pointer_obj): `alignment()`, raised to the
  * largest power of two the object's size admits unless the type declines
- * alignment (`packed`, `#pragma pack(n)`). dereferencet::check_alignment()
- * reads a scalar access as aligned from its offset alone, so it has to consult
- * the same number rather than assume the access width (#6951, #7707). */
+ * alignment (`packed`, `#pragma pack(n)`, `#exact_alignment`).
+ * dereferencet::check_alignment() reads a scalar access as aligned from its
+ * offset alone, so it has to consult the same number rather than assume the
+ * access width (#6951, #7707). */
 BigInt object_base_alignment(
   const typet &type,
   const expr2tc &size,

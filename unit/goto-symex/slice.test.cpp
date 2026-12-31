@@ -271,6 +271,36 @@ int main(void)
 }
 
 TEST_CASE(
+  "dead stores are kept for a solver filled during symex",
+  "[symex][slice]")
+{
+  // The --smt-during-symex solver holds each store as symex wrote it, so an
+  // identity in its place would make the formula contradict itself (#13301).
+  symex_run::equation run(R"(
+int *nondet_ptr(void);
+int main(void)
+{
+  int *arr[2];
+  int *p = nondet_ptr();
+  arr[0] = p + 1;
+  arr[1] = p + 2;
+  __ESBMC_assert(arr[1] != 0, "read one index");
+  return 0;
+}
+)");
+  auto elided_stores = [&run](bool during_symex) {
+    optionst options = run.options();
+    options.set_option("smt-during-symex", during_symex);
+    symex_target_equationt eq = run.get();
+    symex_slicet(options).run(eq.SSA_steps);
+    return std::count_if(
+      eq.SSA_steps.begin(), eq.SSA_steps.end(), store_elided);
+  };
+  CHECK(elided_stores(false) > 0);
+  CHECK(elided_stores(true) == 0);
+}
+
+TEST_CASE(
   "a claim sliced in place matches the claim sliced in a copy",
   "[symex][slice]")
 {

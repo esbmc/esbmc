@@ -31,17 +31,12 @@ public:
     return new python_languaget;
   }
 
-  /// Additional positional Python files passed on the command line, beyond
-  /// the first (github #6211). Each entry is a fully parsed and annotated
-  /// module AST, merged into the same program by python_converter.
-  const std::vector<nlohmann::json> &get_extra_asts() const
-  {
-    return extra_asts;
-  }
-
 private:
   std::string ast_output_dir;
   nlohmann::json ast;
+  /// Additional positional Python files passed on the command line, beyond
+  /// the first (github #6211). Each entry is a fully parsed and annotated
+  /// module AST, merged into the same program by python_converter.
   std::vector<nlohmann::json> extra_asts;
   global_scope global_scope_;
 };

@@ -134,11 +134,89 @@ solidity_convertert::solidity_convertert(
   set_sol_type(byte_static_t, SolidityGrammar::SolType::BYTES_STATIC);
 }
 
+bool solidity_convertert::contains_node(
+  const nlohmann::json &node,
+  const std::function<bool(const nlohmann::json &)> &matches)
+{
+  if (node.is_object() && matches(node))
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const auto &child) {
+           return contains_node(child, matches);
+         });
+}
+
+bool solidity_convertert::passes_mapping(
+  const nlohmann::json &node,
+  bool in_array)
+{
+  const auto is_mapping_param = [in_array](const nlohmann::json &param) {
+    return param.contains("typeName") &&
+           (param["typeName"].value("nodeType", "") == "Mapping" ||
+            (in_array && is_array_of_mappings(param["typeName"])));
+  };
+  return contains_node(node, [&](const nlohmann::json &n) {
+    return n.value("nodeType", "") == "ParameterList" &&
+           std::any_of(
+             n["parameters"].begin(), n["parameters"].end(), is_mapping_param);
+  });
+}
+
+bool solidity_convertert::is_array_of_mappings(const nlohmann::json &node)
+{
+  if (!node.is_object() || !node.contains("typeDescriptions"))
+    return false;
+  const nlohmann::json &type = node["typeDescriptions"];
+  if (!type.contains("typeIdentifier") || !type["typeIdentifier"].is_string())
+    return false;
+  const std::string id = type["typeIdentifier"].get<std::string>();
+  const std::string array_prefix = "t_array$_";
+  size_t element = 0;
+  while (id.compare(element, array_prefix.size(), array_prefix) == 0)
+    element += array_prefix.size();
+  return element != 0 && id.compare(element, 10, "t_mapping$") == 0;
+}
+
+bool solidity_convertert::passes_mapping_array(const nlohmann::json &node)
+{
+  if (
+    node.contains("arguments") && node["arguments"].is_array() &&
+    std::any_of(
+      node["arguments"].begin(), node["arguments"].end(), is_array_of_mappings))
+    return true;
+
+  const std::string kind = node.value("nodeType", "");
+  if (kind == "Assignment")
+    return is_array_of_mappings(node);
+  if (!node.contains("expression"))
+    return false;
+  // a.f(), with f from a library; push and pop have no declaration
+  return (kind == "Return" ||
+          (kind == "MemberAccess" && node.contains("referencedDeclaration") &&
+           node["referencedDeclaration"].is_number())) &&
+         is_array_of_mappings(node["expression"]);
+}
+
 // Convert smart contracts into symbol tables
 bool solidity_convertert::convert()
 {
   // merge the input files
   merge_multi_files();
+  passes_mapping_arrays = contains_node(src_ast_json, passes_mapping_array);
+  // A reference to an element, or an array inside a mapping, needs the plain
+  // mappings to be handles too.
+  passes_mappings =
+    passes_mapping(src_ast_json) ||
+    (passes_mapping_arrays &&
+     contains_node(src_ast_json, [](const nlohmann::json &node) {
+       const std::string kind = node.value("nodeType", "");
+       if (kind == "Mapping")
+         return is_array_of_mappings(node["valueType"]);
+       return kind == "VariableDeclaration" && node.contains("typeName") &&
+              node["typeName"].value("nodeType", "") == "Mapping" &&
+              !node.value("stateVariable", false) &&
+              node.value("storageLocation", "") == "storage";
+     }));
 
   // By now the context should have the symbols of all ESBMC's intrinsics and
   // the dummy main We need to convert Solidity AST nodes to thstructe
@@ -242,6 +320,18 @@ bool solidity_convertert::convert()
   };
   add_unique(absolute_path);
 
+  // An enum may be used before the contract or library that declares it is
+  // converted.
+  for (auto &node : nodes)
+  {
+    if (node["nodeType"] == "EnumDefinition")
+      add_enum_member_val(node);
+    else if (node["nodeType"] == "ContractDefinition")
+      for (auto &member : node["nodes"])
+        if (member["nodeType"] == "EnumDefinition")
+          add_enum_member_val(member);
+  }
+
   std::string old_path = absolute_path;
   // first round: handle definitions that can be outside of the contract
   // including struct, enum, interface, event, error, library, constant...
@@ -290,6 +380,9 @@ bool solidity_convertert::convert()
     // reset
     reset_auxiliary_vars();
   }
+
+  if (convert_super_functions())
+    return true;
 
   // add static instance
   // note that we populate the static instance in the end
@@ -572,6 +665,7 @@ bool solidity_convertert::check_sol_ver()
   };
 
   bool found_pragma = false;
+  bool has_alternatives = false;
   std::optional<versiont> lower_bound;
   std::optional<versiont> upper_bound;
 
@@ -612,6 +706,10 @@ bool solidity_convertert::check_sol_ver()
             literals.push_back(lit.get<std::string>());
           }
         }
+
+        // `^0.7.0 || ^0.8.0` admits a compiler below the highest bound.
+        if (std::find(literals.begin(), literals.end(), "||") != literals.end())
+          has_alternatives = true;
 
         std::string current_op;
 
@@ -680,6 +778,8 @@ bool solidity_convertert::check_sol_ver()
   versiont min_version = lower_bound.value();
   versiont v050 = {0, 5, 0};
   versiont v070 = {0, 7, 0};
+  has_checked_arithmetic =
+    !has_alternatives && min_version >= versiont{0, 8, 0};
 
   if (min_version < v050)
   {

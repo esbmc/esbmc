@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: v\[3\] == 1$
+^VERIFICATION FAILED$

@@ -3,6 +3,8 @@
 #include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <python-frontend/type/element_type_registry.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
 #include <util/irep/type.h>
 #include <util/irep/expr.h>
 #include <util/irep/std_code.h>
@@ -49,7 +51,8 @@ public:
     const std::string &input,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   static exprt build_split_list(
     python_converter &converter,
@@ -57,7 +60,8 @@ public:
     const exprt &input_expr,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   exprt get();
 
@@ -208,6 +212,7 @@ public:
    * build_bool_mask_row_select_symbolic (identified by its `tag-` prefix,
    * mirroring tuple_handler::is_tuple_type).
    */
+  static bool is_bool_mask_rows_type(const type2tc &type);
   static bool is_bool_mask_rows_type(const typet &type);
 
   /**
@@ -616,22 +621,89 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
   exprt compare(const exprt &l1, const exprt &l2, const std::string &op);
 
+  /// `lhs op rhs` for two sets.
+  exprt
+  compare_sets(const symbolt &lhs, const symbolt &rhs, const std::string &op);
+
+  /// `lhs op rhs` where only one operand is known to be a set. Whether
+  /// @p other, the second one, is a set too is read from the object at run
+  /// time: a list never equals a set.
+  exprt compare_with_set(
+    const symbolt &lhs,
+    const symbolt &rhs,
+    const symbolt &other,
+    const std::string &op);
+
   exprt contains(const exprt &item, const exprt &list);
+
+  /// `item in list` comparing only elements of the item's own type. A dict
+  /// looks its keys up this way, as its find_index does.
+  exprt contains_same_type(const exprt &item, const exprt &list);
+
+  /// Whether @p list may hold a number of another type than the int, float or
+  /// bool @p item, which can still equal it (1 == 1.0).
+  bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
+  /// Whether `item in list` compares a str or None with values held as
+  /// `str | None`, which list_contains compares by their pointer cells' bytes:
+  /// @p item is one, or @p list records one and only str and None besides.
+  bool compares_optional_str(const exprt &item, const exprt &list) const;
+  /// `item in list` for a str or None @p item, by the value each element holds.
+  exprt contains_optional_str(const exprt &item, const exprt &list);
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
     int depth) const;
+  /// A list of @p tuples' tuples, each copied to a list marked as a tuple,
+  /// when @p tuples records only tuple structs and @p other only lists;
+  /// @p tuples otherwise.
+  const symbolt &
+  tuples_as_marked_lists(const symbolt &tuples, const symbolt &other);
   bool compares_as_lists(
     const exprt &item,
     const symbolt &item_copy,
     const exprt &list) const;
-  exprt contains_list(const exprt &item, const exprt &list);
+  /// Calls @p model (list, item, list type id, compare depth, float type id),
+  /// which compares @p item with the list-valued elements of @p list by value.
+  exprt call_list_model(
+    const std::string &model,
+    const typet &type,
+    const exprt &item,
+    const exprt &list,
+    const nlohmann::json &node);
+  /// The list @p item is compared with by value in @p list: the item itself
+  /// when it is a list, a tuple struct built as a marked list among marked
+  /// lists, nil otherwise.
+  exprt
+  list_needle(const exprt &item, const symbolt &item_copy, const exprt &list);
+  exprt tuple_as_marked_list(const exprt &item, const exprt &list);
+
+  /// The index in list[start:end] of the first element equal by value to the
+  /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
+  exprt find_number(
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const exprt &start = from_integer(0, long_long_int_type()),
+    const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  /// Calls @p model (find_number's or count_number's) on @p item and @p list,
+  /// with @p bounds appended to the arguments.
+  exprt call_number_model(
+    const std::string &model,
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const std::vector<exprt> &bounds = {});
+  static exprt is_absent(const exprt &index);
+  exprt raise_if_absent(const exprt &index, const locationt &loc);
 
   std::optional<exprt> repeat_variable_list(
     const nlohmann::json &left_node,
@@ -657,6 +729,14 @@ public:
    * Otherwise both are left unchanged.
    */
   void retype_element_store(exprt &lhs, exprt &rhs);
+
+  /// For `x = xs[i]` with a `void *` x read from a list whose element type
+  /// was lost, store the element's type_id in item_type_id_symbol(x), so
+  /// isinstance(x, list) can read it.
+  void record_item_type(const exprt &lhs, const exprt &rhs, codet &block);
+
+  /// The symbol record_item_type stores @p var's element type_id in, if any.
+  static std::string item_type_id_symbol(const exprt &var);
 
   bool has_shared_payload(const typet &type) const;
 
@@ -711,6 +791,34 @@ public:
     const nlohmann::json &op,
     const exprt &other_list);
 
+  /// `xs += ys` extends xs in place, so an alias of xs sees the new items;
+  /// `xs + ys` builds a new list.
+  exprt build_add_list_call(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
+
+  /// `xs *= n` repeats xs in place, so an alias of xs sees the new items;
+  /// `xs * n` builds a new list.
+  exprt build_repeat_list_call(
+    const nlohmann::json &left_node,
+    const nlohmann::json &right_node,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// The list the augmented assignment @p element updates in place, @p lhs
+  /// being its target: the target's symbol, or for an attribute a temp that
+  /// points at the same list. Null for any other statement or target.
+  const symbolt *
+  in_place_target(const exprt &lhs, const nlohmann::json &element);
+
+  /// Replaces the items of @p target with those of @p result, a list built
+  /// apart from it, keeping @p target the same object.
+  void replace_items(
+    const symbolt &target,
+    const exprt &result,
+    const nlohmann::json &element);
+
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
     const exprt &lhs,
@@ -722,6 +830,13 @@ public:
   std::vector<exprt> literal_elems_for_variable_list(
     const nlohmann::json *source_node,
     const exprt &source_list);
+
+  /// The elements of the list display @p node, which @p list_operand holds.
+  std::vector<exprt>
+  display_elems(const nlohmann::json &node, const exprt &list_operand);
+  /// The first of display_elems, or the first `elts` entry converted.
+  exprt
+  first_display_elem(const nlohmann::json &node, const exprt &list_operand);
 
   /// True when a list's declaring literal still describes its contents.
   bool literal_still_describes_list(
@@ -774,14 +889,19 @@ public:
     const exprt &index,
     const nlohmann::json &element);
 
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
+
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
-   * __ESBMC_list_pop asserts it
+   * __ESBMC_list_pop asserts it; returns the index the call is to read
    */
-  void guard_pop_index(
+  exprt guard_pop_index(
     const symbolt &list,
     const exprt &index,
+    const nlohmann::json &element,
     const locationt &location);
 
   /// Whether storing a `new_type` value into an element read as `old_type`
@@ -789,8 +909,14 @@ public:
   bool
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
+  /// Whether storing a `new_type` value into an element of `list` replaces the
+  /// element because the list holds several types.
+  bool
+  store_replaces_mixed_element(const exprt &list, const typet &new_type) const;
+
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds; nullopt otherwise.
+  /// reads, when store_replaces_element or store_replaces_mixed_element holds
+  /// or the type of the element is only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,
@@ -814,6 +940,12 @@ public:
     const typet &elem_type,
     bool mixed_numeric = false,
     bool string_safe = false);
+
+  /// The read of list element *\p obj at an erased (any) type.
+  exprt extract_erased_element(const exprt &obj);
+
+  /// The obj for which \p value is extract_erased_element(obj), or nil.
+  exprt erased_element_object(const exprt &value);
 
   /// Whether an element read of \p array dispatches on the stored type_id:
   /// a float read, a mixed int/float list, or a list[int] parameter.
@@ -870,16 +1002,7 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Build a list copy operation
-   * @param list The list symbol to copy from
-   * @param element The AST node for location information
-   * @return Expression representing the copied list
-   */
-  exprt
-  build_copy_list_call(const symbolt &list, const nlohmann::json &element);
-
-  /**
-   * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
+   * @brief Emit a __ESBMC_list_copy_shallow_sz call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
    * the source so later list mutations do not show through the tuple.
@@ -893,6 +1016,22 @@ public:
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
 
+  /// Whether @p seq is a str, or a conditional with a str arm.
+  static bool may_be_str(const exprt &seq);
+
+  /// list(@p value), or reversed(@p value) with @p reversed, for a str: a new
+  /// list of its one-character strs. An arm of a conditional @p value that is a
+  /// list is copied as one.
+  exprt build_char_list_call(const exprt &value, bool reversed = false);
+  exprt build_reversed_str_call(const exprt &value)
+  {
+    return build_char_list_call(value, true);
+  }
+
+  /// The list of the characters of @p value when it is a str that may not be
+  /// ASCII, whose elements would be bytes; otherwise @p value itself.
+  exprt split_non_ascii(const exprt &value);
+
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
   build_tuple_copy_call(const exprt &src_list, const nlohmann::json &element);
@@ -901,7 +1040,19 @@ public:
   void build_mark_tuple_call(const exprt &list);
 
   /// Whether `list` was built by tuple(x) (#8777).
+  expr2tc build_is_tuple_call2(const exprt &list);
   exprt build_is_tuple_call(const exprt &list);
+
+  /// Mark the object `list` points to as a set, so that it is known as one
+  /// where it is read from an attribute or a container.
+  void build_mark_set_call(const exprt &list);
+
+  /// Mark the object `copy` points to as a set if the one it was copied from,
+  /// `source`, is a set.
+  void build_mark_like_call(const exprt &copy, const exprt &source);
+
+  /// Whether the object `list` points to is a set.
+  exprt build_is_set_call(const exprt &list);
 
   /**
    * @brief Build a list remove operation (removes first matching element).
@@ -971,8 +1122,9 @@ public:
    *
    * The list models apply one copy length to every element, so a width is only
    * usable when all of them agree. Scalars and tuples have one, both being
-   * stored inline; a pointer-stored element (a nested list, a dict) and mixed
-   * widths yield 0, which keeps the model on its symbolic o->size path.
+   * stored inline; a pointer-stored element (a nested list, a dict, an
+   * instance) and mixed widths yield 0, which keeps the model on its symbolic
+   * o->size path.
    * Distinct from build_shallow_copy_call, which reads only the last type-map
    * entry.
    */
@@ -991,6 +1143,18 @@ public:
   /// The element type that a program class in the object's MRO annotates the
   /// instance-attribute list @p array with; empty when unannotated or nested.
   typet attribute_elem_type(const exprt &array) const;
+
+  /// The element type an attribute @p annotation names; empty when it names
+  /// none or a nested list.
+  typet annotation_elem_type(const nlohmann::json &annotation) const;
+
+  /// The inner element type T of an instance-attribute list @p array that a
+  /// program class annotates list[list[T]]; empty otherwise.
+  typet nested_attribute_elem_type(const exprt &array) const;
+
+  /// The annotation that a program class in the object's MRO gives the
+  /// instance attribute @p array; null when it has none.
+  nlohmann::json attribute_annotation(const exprt &array) const;
 
   /// The type map's record of @p array, or nullptr when it has none or is an
   /// annotated instance attribute.
@@ -1068,6 +1232,47 @@ public:
     codet &target_block);
 
 private:
+  /// @p list_at, an element of list @p list_id read as @p elem_type. When that
+  /// is a guess, held in a temporary asserted to be of it.
+  exprt checked_element(
+    const exprt &list_at,
+    const std::string &list_id,
+    const typet &elem_type,
+    const locationt &loc,
+    codet &target_block);
+
+  /// Asserts that list element @p item, a PyObject pointer, holds @p elem_type.
+  void check_element_type(
+    const exprt &item,
+    const typet &elem_type,
+    const locationt &loc,
+    codet &target_block);
+
+  typet noted_member_elem_type(const exprt &array, typet &elem_type);
+  exprt check_noted_element(const exprt &list_at_call, const typet &noted);
+
+  /// The same for an element of @p list read as @p elem_type, when @p list has
+  /// held elements of other types (element_type_registry::is_mixed). A read
+  /// that is @p numeric takes an int or a float.
+  exprt check_mixed_element(
+    const exprt &list,
+    const exprt &list_at_call,
+    const typet &elem_type,
+    bool numeric = false);
+
+  /// Whether the subscript converted here is the operand of an isinstance()
+  /// that compares the type stored with the element, inferred as @p elem_type.
+  bool isinstance_reads_stored_type(const typet &elem_type) const;
+
+  /// Whether a read of @p list_id as @p elem_type has to check the element.
+  bool is_mixed_read(const std::string &list_id, const typet &elem_type) const;
+
+  /// Asserts that @p holds, which compares a stored element type, is true.
+  void check_stored_type(
+    const exprt &holds,
+    const locationt &loc,
+    codet &target_block);
+
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare
   /// without them.
@@ -1095,6 +1300,15 @@ private:
   exprt typed_dict_slot(const std::vector<exprt> &args);
   long long typed_slice_step(const nlohmann::json &slice);
   std::vector<exprt> typed_slice_bounds(const nlohmann::json &slice);
+  /// The value of slice bound \p node. For an Optional[int] bound this is
+  /// its payload, and \p is_none is set to whether it holds None; for any
+  /// other bound it is false.
+  exprt slice_bound_value(const nlohmann::json &node, exprt &is_none);
+  exprt slice_assign_bound(
+    const nlohmann::json &slice_node,
+    const char *name,
+    const typet &type,
+    exprt &present);
   code_function_callt
   typed_push(const nlohmann::json &node, const exprt &list, const exprt &value);
   exprt typed_copy_call(
@@ -1194,10 +1408,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);
@@ -1303,6 +1513,10 @@ private:
     const nlohmann::json &slice_node,
     bool literal_zero_step);
 
+  exprt symbolic_step_list_slice(
+    const exprt &array,
+    const nlohmann::json &slice_node);
+  exprt record_slice_elem_types(const exprt &array, const exprt &sliced);
   exprt str_slice_step(
     const nlohmann::json &slice_node,
     long long step_val,
@@ -1360,6 +1574,11 @@ private:
   exprt
   handle_index_access(const exprt &array, const nlohmann::json &slice_node);
   exprt index_value(const exprt &index, const nlohmann::json &slice_node);
+  void raise_on_float_index(
+    const exprt &array,
+    const exprt &index,
+    const nlohmann::json &node,
+    const std::string &message);
 
   // True when `array` is a 2-D+ numpy array parameter's decayed pointer
   // symbol (register_function_argument's row-pointer decay), i.e. one whose
@@ -1418,9 +1637,10 @@ private:
     unsigned axis,
     const nlohmann::json &element);
 
-  // Returns (registering if absent) the __python_str_slice symbol:
+  // Returns (registering if absent) the __python_str_slice symbol, or
+  // __python_str_slice_cp when by_codepoint:
   //   char* __python_str_slice(const char*, long long, long long, long long)
-  const symbolt &get_str_slice_sym();
+  const symbolt &get_str_slice_sym(bool by_codepoint = false);
 
   exprt remove_function_calls_recursive(exprt &e, const nlohmann::json &node);
 

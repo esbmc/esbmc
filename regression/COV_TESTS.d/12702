@@ -1,0 +1,4 @@
+regression/esbmc/github_12702_if_fail
+regression/esbmc/github_12702_else_fail
+regression/esbmc/github_12702_for_fail
+regression/esbmc/github_12702_while_fail

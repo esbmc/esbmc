@@ -1,4 +1,6 @@
-KNOWNBUG
+CORE
 main.py
---no-unwinding-assertions --unwind 4
+--multi-property
 ^VERIFICATION FAILED$
+^  FAILED +\[global\.assertion\.[0-9]+\] +line +2 +assertion
+^\*\* 1 of [0-9]+ properties failed

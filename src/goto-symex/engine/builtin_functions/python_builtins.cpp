@@ -53,8 +53,13 @@ static bool is_python_scalar_instance(
   const type2tc &expected,
   const namespacet &ns)
 {
-  return base_type_eq(type, expected, ns) ||
-         (is_bool_type(type) && expected == long_long_int_type2());
+  if (base_type_eq(type, expected, ns))
+    return true;
+  if (expected != long_long_int_type2())
+    return false;
+  // A literal past 64 bits keeps a wider signed type under --ir.
+  return is_bool_type(type) ||
+         (is_signedbv_type(type) && type->get_width() > expected->get_width());
 }
 
 /// Whether an object of type @p type has the attribute @p name: an instance
@@ -92,6 +97,16 @@ static bool is_python_number_type(const type2tc &type)
 {
   return is_floatbv_type(type) || is_bool_type(type) ||
          (is_signedbv_type(type) && type->get_width() == 64);
+}
+
+/// Whether an object of type @p type is what is left of an array of type
+/// @p expected with one element, which the memory model holds as that element:
+/// s:str = "" ----> 0 with char type. A number is not, though bytes is an array
+/// of ints.
+static bool is_lone_element_of(const type2tc &type, const type2tc &expected)
+{
+  return is_array_type(expected) && !is_python_number_type(type) &&
+         to_array_type(expected).subtype == type;
 }
 
 /// The value isinstance inspects: the one traced from @p operand, with its
@@ -321,33 +336,33 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
       return;
     }
 
+    // An untyped operand whose only object is NULL is None, as above.
+    if (
+      is_null_object2t(value) &&
+      (is_nil_expr(expect_type) || !is_pointer_type(expect_type->type)))
+    {
+      expr = gen_false_expr();
+      return;
+    }
+
     reject_untyped_isinstance(value);
+
+    // A nil expected type asks for a tuple, which only a struct can be.
+    if (is_nil_expr(expect_type))
+    {
+      expr = constant_bool2tc(
+        is_struct_type(value) &&
+        to_struct_type(value->type).name.as_string().starts_with("tag-tuple"));
+      return;
+    }
 
     if (is_struct_type(value))
     {
-      // Check if this is a tuple by examining the tag
-      if (is_nil_expr(expect_type))
-      {
-        // find tuple type
-        const struct_type2t &struct_type = to_struct_type(value->type);
-        if (struct_type.name.as_string().find("tag-tuple") == 0)
-          expr = gen_true_expr();
-        else
-          expr = gen_false_expr();
-
-        return;
-      }
-
       // Check sub class
-      if (same_class(expect_type->type, value->type, ns))
-        expr = gen_true_expr();
-      else if (
-        is_struct_type(expect_type->type) &&
-        is_subclass_of(expect_type->type, value->type, ns))
-        expr = gen_true_expr();
-      else
-        expr = gen_false_expr();
-
+      expr = constant_bool2tc(
+        same_class(expect_type->type, value->type, ns) ||
+        (is_struct_type(expect_type->type) &&
+         is_subclass_of(expect_type->type, value->type, ns)));
       return;
     }
 
@@ -373,22 +388,9 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
     else
       t = value->type;
 
-    if (is_python_scalar_instance(t, expect_type->type, ns))
-      expr = gen_true_expr();
-    else
-      expr = gen_false_expr();
-
-    if (!is_nil_expr(expect_type) && is_array_type(expect_type->type))
-    {
-      // In the memory model, an array of size 1 is simplified to a single
-      // element Therefore, here we specifically check whether the subtypes of
-      // the arrays are the same s:str = "" ----> 0 with char type This should
-      // be safe because int, bool and char have different widths, so there will
-      // be no confusion
-      if (to_array_type(expect_type->type).subtype == value->type)
-        expr = gen_true_expr();
-    }
-
+    expr = constant_bool2tc(
+      is_python_scalar_instance(t, expect_type->type, ns) ||
+      is_lone_element_of(value->type, expect_type->type));
     return;
   }
   else if (is_hasattr2t(expr))

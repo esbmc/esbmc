@@ -1,11 +1,15 @@
+#include <algorithm>
 #include <cassert>
+#include <tuple>
 #include <goto-programs/destructor.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/irep/migrate.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/base/i2string.h>
 #include <util/base/prefix.h>
@@ -37,7 +41,120 @@ void goto_convert_functionst::goto_convert()
     migrate_type_back_cache_clear();
   }
 
+  add_allocator_bodies();
   functions.compute_location_numbers();
+}
+
+static bool names_symbol(const expr2tc &expr, const irep_idt &id)
+{
+  if (is_nil_expr(expr))
+    return false;
+  if (is_symbol2t(expr) && to_symbol2t(expr).thename == id)
+    return true;
+  bool found = false;
+  expr->foreach_operand([&found, &id](const expr2tc &op) {
+    found = found || names_symbol(op, id);
+  });
+  return found;
+}
+
+// Calls by name are already lowered, so a body that still names an allocator
+// takes its address.
+static bool
+is_address_taken(const goto_functionst &functions, const irep_idt &id)
+{
+  forall_goto_functions (it, functions)
+    for (const auto &instruction : it->second.body.instructions)
+      if (
+        names_symbol(instruction.code, id) ||
+        names_symbol(instruction.guard, id))
+        return true;
+  return false;
+}
+
+void goto_convert_functionst::add_allocator_bodies()
+{
+  // The C that --goto2c prints links the C library's allocators.
+  if (options.get_bool_option("goto2c"))
+    return;
+
+  using type_ids = std::vector<type2t::type_ids>;
+  static const std::vector<std::tuple<irep_idt, type2t::type_ids, type_ids>>
+    allocators = {
+      {"c:@F@malloc", type2t::pointer_id, {type2t::unsignedbv_id}},
+      {"c:@F@realloc",
+       type2t::pointer_id,
+       {type2t::pointer_id, type2t::unsignedbv_id}},
+      {"c:@F@free", type2t::empty_id, {type2t::pointer_id}}};
+
+  for (const auto &[id, return_id, parameter_ids] : allocators)
+  {
+    const auto entry = functions.function_map.find(id);
+    if (entry == functions.function_map.end() || entry->second.body_available)
+      continue;
+
+    goto_functiont &f = entry->second;
+    code_type2t type = to_code_type(f.type);
+    if (
+      type.ret_type->type_id != return_id ||
+      !std::equal(
+        type.arguments.begin(),
+        type.arguments.end(),
+        parameter_ids.begin(),
+        parameter_ids.end(),
+        [](const type2tc &t, type2t::type_ids i) { return t->type_id == i; }) ||
+      !is_address_taken(functions, id))
+      continue;
+
+    symbolt &symbol = *context.find_symbol(id);
+    tmp_symbol = symbol_generator(id2string(id) + "::");
+
+    // A prototype's parameters have no symbols.
+    exprt::operandst arguments;
+    for (std::size_t i = 0; i < type.arguments.size(); ++i)
+    {
+      const symbolt &parameter =
+        tmp_symbol.new_symbol(context, type.arguments[i], "arg");
+      type.argument_names[i] = parameter.id;
+      arguments.push_back(symbol_expr(parameter));
+    }
+    f.type = type2tc(type.clone());
+    // A goto binary keeps the signature on the symbol only.
+    symbol.set_type(f.type);
+
+    locationt location = symbol.location;
+    location.function(symbol.name);
+    exprt function = symbol_expr(symbol);
+    function.location() = location;
+    exprt result = nil_exprt();
+    if (!is_empty_type(type.ret_type))
+    {
+      result = symbol_expr(
+        tmp_symbol.new_symbol(context, type.ret_type, "return_value$"));
+      code_declt declaration(result);
+      declaration.location() = location;
+      copy(declaration, DECL, f.body);
+    }
+
+    do_function_call_symbol(result, function, arguments, f.body);
+
+    if (result.is_not_nil())
+    {
+      goto_programt::targett t = f.body.add_instruction();
+      t->make_return();
+      t->location = location;
+      expr2tc value;
+      migrate_expr(result, value);
+      t->code = code_return2tc(value);
+    }
+
+    goto_programt::targett end = f.body.add_instruction(END_FUNCTION);
+    end->location = location;
+    f.update_instructions_function(id);
+    f.body.update();
+    f.body.hide = true;
+    f.body_available = true;
+  }
 }
 
 bool goto_convert_functionst::hide(const goto_programt &goto_program)
@@ -588,6 +705,7 @@ bool goto_convert_functionst::convert_native_rec(
     // both no-ops and this stays byte-identical to the pre-decl handler for the
     // block/skip/ assign/expression subset.
     destructor_stackt old_stack = targets.destructor_stack;
+    const size_t before = dest.instructions.size();
     const locationt &here = effective_location(block.location, inherited);
 
     for (const expr2tc &stmt : block.operands)
@@ -615,6 +733,7 @@ bool goto_convert_functionst::convert_native_rec(
     else
       unwind_destructor_stack(block.end_location, old_stack.size(), dest);
     targets.destructor_stack = old_stack;
+    mark_longjmp_block(context, dest, before, ++block_count);
 
     // Mirror the tail of convert(): a statement that emitted no instruction
     // leaves an empty program, which must carry a SKIP at the block location.
@@ -905,8 +1024,7 @@ bool goto_convert_functionst::convert_native_rec(
       copy(assign, ASSIGN, dest);
     }
 
-    targets.destructor_stack.push_back(
-      code_deadt(symbol_exprt(s->id, s->get_type())));
+    end_lifetime_with_scope(symbol_exprt(s->id, s->get_type()), decl.location);
     return true;
   }
 
@@ -1603,7 +1721,7 @@ bool goto_convert_functionst::convert_native_rec(
 
     const destructor_stackt stack = targets.destructor_stack;
     goto_programt tmp;
-    if (!convert_native_rec(
+    if (!convert_native_full_expression(
           sc.code, tmp, effective_location(sc.location, inherited)))
       return false;
 
@@ -1806,7 +1924,7 @@ bool goto_convert_functionst::convert_native_rec(
     const code_label2t &l = to_code_label2t(code2);
 
     goto_programt tmp;
-    if (!convert_native_rec(
+    if (!convert_native_full_expression(
           l.code, tmp, effective_location(l.location, inherited)))
       return false;
 
@@ -1924,6 +2042,36 @@ bool goto_convert_functionst::try_convert_body_native(
   return true;
 }
 
+/// A function destroys the classes it takes by value when it returns
+/// ([expr.call]/6); see goto_convertt::transfer_arguments for the caller.
+void goto_convert_functionst::schedule_parameter_destructors(
+  const code_typet &type)
+{
+  for (const code_typet::argumentt &parameter : type.arguments())
+  {
+    const irep_idt &id = parameter.get_identifier();
+    const symbolt *s = id.empty() ? nullptr : context.find_symbol(id);
+    code_function_callt destructor;
+    if (!s || !get_destructor(ns, s->get_type(), destructor))
+      continue;
+    destructor.arguments().push_back(
+      address_of_exprt(symbol_exprt(s->id, s->get_type())));
+    targets.destructor_stack.push_back(destructor);
+  }
+}
+
+/// Destroy the parameters where control reaches the end of \p body. A `return`
+/// there has destroyed them already.
+void goto_convert_functionst::destroy_parameters(
+  const locationt &end_location,
+  goto_programt &body)
+{
+  if (
+    body.instructions.empty() || !body.instructions.back().is_goto() ||
+    !is_true(body.instructions.back().guard))
+    unwind_destructor_stack(end_location, 0, body);
+}
+
 void goto_convert_functionst::convert_function(symbolt &symbol)
 {
   irep_idt identifier = symbol.id;
@@ -1982,6 +2130,8 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
   targets.has_return_value =
     to_code_type(f.type).ret_type->type_id != type2t::empty_id;
 
+  schedule_parameter_destructors(to_code_type(symbol.get_type()));
+
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
   // dispatcher, which consumes code_*2t directly and inherits statement
   // locations onto value operands. The dispatcher aborts on a construct it
@@ -1994,6 +2144,8 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
       id2string(identifier));
     abort();
   }
+
+  destroy_parameters(end_location, f.body);
 
   // add non-det return value, if needed
   if (targets.has_return_value)

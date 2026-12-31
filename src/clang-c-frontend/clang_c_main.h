@@ -21,6 +21,7 @@ public:
 protected:
   bool atexit_may_register() const;
   void add_exit_code(codet &dest, const locationt &location);
+  void call_marked_functions(codet &dest, const irep_idt &attribute) const;
 
   contextt &context;
   static constexpr const char *static_destructors_id =

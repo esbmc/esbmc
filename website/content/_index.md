@@ -3,10 +3,9 @@ title: ESBMC
 toc: false
 ---
 
-{{< callout type="important" icon="sparkles" >}} **NEW:** 515 commits landed on
-`master` between 13 and 27 October, about three in five in the Python frontend.
-Read the [development update](/news/development-update-late-october-2026).
-{{< /callout >}}
+{{< callout type="important" icon="sparkles" >}} **NEW:** see
+[What's New](/docs/whats-new) for the changes since ESBMC v9.0.1 and the
+highlights of the latest releases. {{< /callout >}}
 
 {{< cards >}}
 {{< card link="https://dblp.org/pid/42/4311" title="Publications" icon="book-open" >}}
@@ -21,14 +20,14 @@ Read the [development update](/news/development-update-late-october-2026).
 {{< card link="https://esbmc.github.io/esbmc-ai" title="ESBMC-AI" icon="external-link" >}}
 {{< /cards >}}
 
-ESBMC is a mature, permissively licensed open-source SMT-based context-bounded
-model checker for single and multi-threaded C, C++, CUDA, CHERI-C, Java, Kotlin,
-Python, and Solidity programs. It automatically detects or proves the absence of
-runtime errors (e.g., bounds checks, pointer safety, overflow) and verifies
-user-defined assertions without requiring pre- or postconditions. For
-multi-threaded programs, ESBMC supports lazy and schedule-recording approaches,
-encoding verification conditions into SMT formulas solved directly by an SMT
-solver.
+ESBMC is a permissively licensed open-source SMT-based context-bounded model
+checker for single and multi-threaded C, C++, CUDA, CHERI-C, Java, Kotlin,
+Python, Solidity and IEC 61131-3 Ladder Diagram programs, with an experimental
+frontend for Rust. It automatically detects runtime errors (e.g., bounds
+checks, pointer safety, overflow) and violations of user-defined assertions, or
+proves their absence, without requiring pre- or postconditions. For
+multi-threaded programs, ESBMC explores the thread interleavings one by one,
+encoding the verification conditions of each into an SMT formula.
 
 ## Download
 
@@ -71,9 +70,12 @@ for all possible inputs. Its frontends and encodings are:
 - The Soot framework via Jimple as its Java/Kotlin frontend;
 - The [ast](https://docs.python.org/3/library/ast.html) and
   [ast2json](https://pypi.org/project/ast2json/) modules as its
-  [Python frontend](/docs/python/overview); the first SMT-based bounded model
-  checker for Python programs;
-- Implements the Solidity grammar production rules as its Solidity frontend;
+  [Python frontend](/docs/python/overview);
+- The JSON AST of the Solidity compiler (`solc`) as its
+  [Solidity frontend](/docs/solidity);
+- PLCopen XML as the input of its [Ladder Diagram frontend](/docs/ld);
+- The MIR of a pinned nightly `rustc` as its experimental
+  [Rust frontend](/docs/rust);
 - IEEE 754 floating-point arithmetic, encoded in the solver's floating-point
   theory or, for solvers without one, as bit-vectors.
 
@@ -102,7 +104,7 @@ below, please, do not hesitate to contact us through our
 ## CBMC Differences
 
 ESBMC and [CBMC](https://www.cprover.org/cbmc/) share a common ancestry but have
-diverged substantially. The list below reflects ESBMC 8.6 and contrasts it
+diverged substantially. The list below reflects ESBMC 8.9 and contrasts it
 with mainline CBMC.
 
 **Frontends and language support.**
@@ -111,10 +113,12 @@ with mainline CBMC.
   selected C++23 features), CUDA and CHERI-C, inheriting Clang's diagnostics,
   attribute handling and template instantiation. CBMC uses its own in-tree C
   and C++ parsers.
-- ESBMC ships dedicated frontends for **Python 3.10+** (the first BMC-based
-  Python-code verifier), **Solidity** (smart contracts) and **Kotlin/Java** (via
-  the Soot/Jimple IR). CBMC supports only C/C++ in the main tool; Java is
-  handled by the separate JBMC tool, and Rust by Kani, which builds on CBMC.
+- ESBMC ships dedicated frontends for **Python 3.10+**, **Solidity** (smart
+  contracts) and **Kotlin/Java** (via the Soot/Jimple IR), and an experimental
+  frontend for **Rust** that translates rustc's MIR. CBMC supports only C/C++
+  in the main tool; Java is handled by the separate JBMC tool, and Rust by
+  Kani, which builds on CBMC. ESBMC can also read the goto-binaries that CBMC
+  and Kani write (`--binary`).
 
 **Verification backend.**
 
@@ -141,9 +145,10 @@ with mainline CBMC.
 **Concurrency verification.**
 
 - ESBMC explores thread interleavings explicitly under context-bounded
-  verification, with both **lazy** and **schedule-recording** exploration
-  strategies and a partial-order reduction (POR) pass that prunes independent
-  interleavings.
+  verification, with a partial-order reduction (POR) pass that prunes
+  independent interleavings. A prototype,
+  [`--partial-order`](/docs/theory/concurrency#partial-order-encoding), encodes
+  them in one formula instead.
 - ESBMC ships models for POSIX threads, C11 atomics and a subset of
   `std::thread` / `std::atomic`, and can verify safety, deadlock and data-race
   properties.
@@ -166,11 +171,14 @@ with mainline CBMC.
 
 **Recent competition results and industrial use.**
 
-- ESBMC-kind placed **2nd in ReachSafety** at [SV-COMP](/sv-comp) 2025 and
-  2026. At [Test-COMP](/test-comp), FuSeBMC, a test generator built on ESBMC,
-  placed **1st Overall every year from 2022 to 2026**, 1st in _Cover-Error_ in
-  each of those years, and 1st in _Cover-Branches_ in every year except 2025
-  (2nd).
+- At [SV-COMP](/sv-comp) 2027, ESBMC placed **1st in ReachSafety**, 2nd in
+  _Falsification Overall_, and 3rd in _MemSafety_, in _Overall_ and in all four
+  Python rankings. In its first year as a witness validator it placed 2nd
+  _Overall_ for violation witnesses. ESBMC-kind placed 2nd in _ReachSafety_ in
+  2025 and 2026. At [Test-COMP](/test-comp), FuSeBMC, a test generator built on
+  ESBMC, placed **1st Overall every year from 2022 to 2027**, 1st in
+  _Cover-Error_ in each of those years, and 1st in _Cover-Branches_ in every
+  year except 2025 (2nd).
 - Applications include the verification of Arm's **Realm Management
   Monitor** in the Confidential Computing Architecture (SAS 2024), Ethereum
   smart-contract auditing (ICSE 2022), Arduino-based embedded firmware (SBESC
@@ -200,7 +208,8 @@ verification design space. The main differences are:
 **Supported languages.**
 
 - ESBMC: C (up to C23), C++ (up to C++20, with selected C++23 features), CUDA,
-  CHERI-C, Python, Solidity, Kotlin, Java.
+  CHERI-C, Python, Solidity, Kotlin, Java, Ladder Diagram and, experimentally,
+  Rust.
 - SPARK: a strict subset of Ada 2012/2022 that forbids exceptions, controlled
   types, side-effects in functions and unrestricted aliasing, with optional
   escape hatches via `SPARK_Mode => Off`.

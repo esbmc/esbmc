@@ -10,12 +10,170 @@ exprt build_key_found(const symbolt &index_var)
 {
   const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
   const constant_exprt size_max(size_max_val, size_type());
-  expr2tc idx2, max2;
-  migrate_expr(build_symbol(index_var), idx2);
+  expr2tc max2;
   migrate_expr(size_max, max2);
-  return migrate_expr_back(not2tc(equality2tc(idx2, max2)));
+  return migrate_expr_back(
+    not2tc(equality2tc(symbol_expr2tc(index_var), max2)));
+}
+
+/// The Python name of @p t when it is None, a str or a number, else "".
+std::string scalar_name(const typet &t)
+{
+  if (type_utils::is_none_type(t))
+    return "None";
+  if (
+    (t.is_pointer() || t.is_array()) &&
+    type_utils::is_char_integer(t.subtype()))
+    return "str";
+  const type2tc probe = scalar_probe_type(t);
+  if (is_bool_type(probe))
+    return "bool";
+  if (is_floatbv_type(probe))
+    return "float";
+  return is_bv_type(probe) ? "int" : "";
+}
+
+std::string with_article(const std::string &name)
+{
+  return (name == "int" ? "an " : "a ") + name;
+}
+
+/// A number value read with a wider number default gives either, which the
+/// wider type holds: an int or a bool with a float default, a bool with an int
+/// one. Otherwise the default takes the value type (#12704).
+typet result_type_with_default(const typet &value_type, const exprt &dflt)
+{
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  const bool wider =
+    (given == "float" && (value == "int" || value == "bool")) ||
+    (given == "int" && value == "bool");
+  return wider ? dflt.type() : value_type;
+}
+
+/// No type holds both a str and a number, so a default of the one kind for a
+/// dict of the other would be converted to the value type (#12704).
+void reject_str_number_default(
+  const std::string &method,
+  const typet &value_type,
+  const exprt &dflt)
+{
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  if (
+    value.empty() || given.empty() || value == "None" || given == "None" ||
+    (value == "str") == (given == "str"))
+    return;
+  throw std::runtime_error(
+    "unsupported: dict." + method + "() with " + with_article(given) +
+    " default on a dict of " + value + " values; the result may be either");
+}
+
+/// setdefault() stores its default among the values, which are read back at
+/// the value type, so it must convert to that type exactly: an int or a bool
+/// to a float, a bool to an int (#12704).
+void reject_setdefault_default(const typet &value_type, const exprt &dflt)
+{
+  reject_str_number_default("setdefault", value_type, dflt);
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  if (
+    value.empty() || given.empty() || given == "None" || value == given ||
+    value == "float" || (value == "int" && given == "bool"))
+    return;
+  throw std::runtime_error(
+    "unsupported: dict.setdefault() with " + with_article(given) +
+    " default on a dict of " + value + " values; it would be stored as " +
+    with_article(value));
+}
+
+/// The default setdefault() stores: a number one that
+/// reject_setdefault_default allows is converted to the value type.
+exprt stored_default(const typet &value_type, const exprt &dflt)
+{
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  const bool widened = value != given && (value == "float" || value == "int") &&
+                       (given == "int" || given == "bool");
+  return widened ? build_typecast(dflt, value_type) : dflt;
+}
+
+exprt as_result_type(const exprt &value, const typet &result_type)
+{
+  return value.type() == result_type ? value
+                                     : build_typecast(value, result_type);
+}
+
+/// pop() and setdefault() return a None default as None, not as a number
+/// value's zero: the result then holds either, as get(k)'s Optional does. A
+/// str's None is a NULL pointer, which its own type holds (#12704).
+typet result_type_with_none(
+  const type_handler &types,
+  const typet &result_type,
+  const exprt &dflt)
+{
+  const std::string value = scalar_name(result_type);
+  const bool number = value == "int" || value == "float" || value == "bool";
+  return number && type_utils::is_none_type(dflt.type())
+           ? types.build_optional_type(result_type)
+           : result_type;
+}
+
+/// The value setdefault() stores for a missing key: a None default stays None
+/// for a str or a number (#12704). Another value type keeps its zero.
+exprt setdefault_stored_value(const exprt &dflt, const typet &value_type)
+{
+  return type_utils::is_none_type(dflt.type()) &&
+             scalar_name(value_type).empty()
+           ? gen_zero(value_type)
+           : dflt;
+}
+
+/// What setdefault() returns for a missing key: the value it stores (for a
+/// str, the char pointer @p pushed), or None for a stored None, which
+/// @p stored_optional holds already wrapped in the result's Optional.
+exprt setdefault_result(
+  const exprt &stored,
+  const exprt &stored_optional,
+  const exprt &pushed,
+  const typet &result_type,
+  bool is_string_result)
+{
+  if (!type_utils::is_none_type(stored.type()))
+    return is_string_result ? pushed : stored;
+  return type_utils::is_optional_struct(result_type) ? stored_optional
+                                                     : gen_zero(result_type);
+}
+
+// A list value is stored by reference: the payload points to the list pointer.
+exprt read_list_value(const exprt &payload, const typet &list_type)
+{
+  return build_dereference(
+    build_typecast(payload, pointer_typet(list_type)), list_type);
+}
+
+// get(k, None) is get(k): the result is None when k is missing.
+bool has_explicit_default(const nlohmann::json &args)
+{
+  return args.size() >= 2 && !(args[1].value("_type", "") == "Constant" &&
+                               args[1]["value"].is_null());
 }
 } // namespace
+
+exprt python_dict_handler::get_method_argument(const nlohmann::json &node)
+{
+  const exprt value = converter_.store_call_result(
+    converter_.get_expr(node),
+    converter_.get_location_from_decl(node),
+    "dict_arg");
+  // Store the element and not its value, which has no type_id to look up.
+  python_list list_handler(converter_, node);
+  const exprt obj = list_handler.erased_element_object(value);
+  if (obj.is_not_nil())
+    return list_handler.extract_erased_element(
+      converter_.hoist_side_effecting_operand(obj, node, "$dict_arg$"));
+  return converter_.hoist_side_effecting_operand(value, node, "$dict_arg$");
+}
 
 exprt python_dict_handler::handle_dict_get(
   const exprt &dict_expr,
@@ -29,13 +187,14 @@ exprt python_dict_handler::handle_dict_get(
   if (args.empty())
     throw std::runtime_error("get() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = intern_tuple_key(
+    get_method_argument(args[0]), converter_.get_location_from_decl(args[0]));
 
   // Determine the default value
   exprt default_value;
   if (args.size() >= 2)
   {
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
     // Unwrap Optional if the default comes from a dict.get() without explicit
     // default (which now returns Optional[T]). We want the raw value type so
     // that result_var and default_value have compatible types.
@@ -50,32 +209,36 @@ exprt python_dict_handler::handle_dict_get(
   // If we can't infer from dict annotation, use sensible defaults
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (default_value.type() != none_type())
+    if (!type_utils::is_none_type(default_value.type()))
       result_type = default_value.type(); // Use explicit default's type
     else
       result_type =
         long_int_type(); // Default to int when returning None or unknown
   }
+  const typet value_type = result_type;
+  reject_str_number_default("get", value_type, default_value);
+  result_type = result_type_with_default(value_type, default_value);
 
   // When no explicit default is given, dict.get() returns Optional[T]:
   // either the value (key found) or None (key not found). Use an Optional
   // struct so that `result is None` correctly checks the is_none field.
-  // Exception: for string result types (char array or char*), use a null char*
-  // to represent None instead. Storing a char* inside an Optional struct field
-  // causes the ESBMC SMT encoder's dereference layer to fail (is_struct_type
-  // assertion in dereference.cpp). A null char* is correctly handled by the
-  // isnone evaluator's pointer path: `result is None` => `result == NULL`.
-  // Also normalize the result type to char* (not char[0]) for consistency with
-  // handle_dict_subscript which always returns char* for string values.
-  const bool no_explicit_default = (args.size() < 2);
+  // Exception: for string result types (char array or char*), use a null
+  // pointer to represent None instead. Storing a char* inside an Optional
+  // struct field causes the ESBMC SMT encoder's dereference layer to fail
+  // (is_struct_type assertion in dereference.cpp).
+  const bool no_explicit_default = !has_explicit_default(args);
   const bool is_string_result =
-    (result_type.is_array() && result_type.subtype() == char_type()) ||
-    (result_type.is_pointer() && result_type.subtype() == char_type());
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype()));
   const bool use_optional = no_explicit_default && !is_string_result;
-  // Normalize string types to char* so the result variable holds a proper
-  // pointer, not a zero-length char array.
+  // A str result is typed as an Optional[str] annotation is: a pointer to its
+  // char array, NULL for None, which `is None` tests (a bare char * may also
+  // be a union that holds an int).
   typet normalized_result_type =
-    is_string_result ? gen_pointer_type(char_type()) : result_type;
+    is_string_result ? gen_pointer_type(type_handler_.get_typet("str", 0))
+                     : result_type;
   typet effective_result_type =
     use_optional ? type_handler_.build_optional_type(normalized_result_type)
                  : normalized_result_type;
@@ -108,9 +271,10 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -120,7 +284,7 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
@@ -155,33 +319,23 @@ exprt python_dict_handler::handle_dict_get(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
+  exprt obj_value = build_member(obj, "value", pointer_typet(empty_typet()));
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(value_type);
+  if (is_floatbv_type(result2))
+    retrieved_value = as_result_type(read_as_float(obj), result_type);
+  else if (is_bv_type(result2) || is_bool_type(result2))
   {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_float_ptr, result_type);
+    const exprt value_ptr =
+      build_typecast(obj_value, pointer_typet(value_type));
+    retrieved_value =
+      as_result_type(build_dereference(value_ptr, value_type), result_type);
   }
-  else if (result_type.is_signedbv() || result_type.is_unsignedbv())
-  {
-    exprt value_as_int_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_int_ptr, result_type);
-  }
-  else if (result_type.is_bool())
-  {
-    exprt value_as_bool_ptr =
-      build_typecast(obj_value, pointer_typet(bool_type()));
-    retrieved_value = build_dereference(value_as_bool_ptr, bool_type());
-  }
-  else if (result_type == none_type())
+  else if (type_utils::is_none_type(result_type))
   {
     // For none_type, just cast the void* directly
     exprt value_as_none = build_typecast(obj_value, result_type);
@@ -191,10 +345,11 @@ exprt python_dict_handler::handle_dict_get(
   {
     // For string types: cast void* directly to char* (same as
     // handle_dict_subscript). Avoid casting to char[0] which is unusable.
-    exprt value_as_string =
-      build_typecast(obj_value, gen_pointer_type(char_type()));
+    exprt value_as_string = build_typecast(obj_value, normalized_result_type);
     retrieved_value = value_as_string;
   }
+  else if (type_handler::is_list_type(result_type))
+    retrieved_value = read_list_value(obj_value, result_type);
   else
   {
     // Casting the void* payload directly to a struct type builds an
@@ -229,15 +384,15 @@ exprt python_dict_handler::handle_dict_get(
   }
   else if (no_explicit_default)
   {
-    // String/pointer type with no explicit default: assign NULL char* to
-    // represent None. The isnone evaluator's pointer path handles
-    // `result is None` by checking pointer == NULL.
+    // String/pointer type with no explicit default: NULL represents None.
     code_assignt default_assign(
       build_symbol(result_var), gen_zero(effective_result_type));
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);
   }
-  else if (default_value.type() == none_type() && result_type != none_type())
+  else if (
+    type_utils::is_none_type(default_value.type()) &&
+    !type_utils::is_none_type(result_type))
   {
     // Explicit None default: cast to result_type (represents None as zero)
     exprt casted_default = build_typecast(default_value, result_type);
@@ -276,13 +431,14 @@ exprt python_dict_handler::handle_dict_setdefault(
   if (args.empty())
     throw std::runtime_error("setdefault() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = intern_tuple_key(
+    get_method_argument(args[0]), converter_.get_location_from_decl(args[0]));
 
   // Determine the default value
   bool has_explicit_default = args.size() >= 2;
   exprt default_value;
   if (has_explicit_default)
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
   else
     default_value = gen_zero(none_type());
 
@@ -292,7 +448,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   // If we can't infer from dict annotation, use sensible defaults
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (has_explicit_default && default_value.type() != none_type())
+    if (has_explicit_default && !type_utils::is_none_type(default_value.type()))
       result_type = default_value.type();
     else
       result_type = long_int_type();
@@ -301,19 +457,22 @@ exprt python_dict_handler::handle_dict_setdefault(
   // Strings are stored as char arrays; list_at returns a void* to the first
   // character.
   bool is_string_result =
-    (result_type.is_pointer() && result_type.subtype() == char_type()) ||
-    (result_type.is_array() && result_type.subtype() == char_type());
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype()));
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
 
   if (is_dict_type(result_type))
     throw std::runtime_error("setdefault(): dict value type is not supported");
+  const typet value_type = result_type;
+  reject_setdefault_default(value_type, default_value);
+  default_value = stored_default(value_type, default_value);
 
   default_value = converter_.wrap_if_optional(default_value, result_type);
-
-  // List values are stored by pointer so that
-  // `a.setdefault(k, []).append(x)` mutates the stored list.
-  const bool is_list_result = (result_type == list_type);
+  const typet effective_result_type =
+    result_type_with_none(type_handler_, result_type, default_value);
 
   // Get dict members
   exprt keys_member = build_member(dict_expr, "keys", list_type);
@@ -338,9 +497,10 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Build key arg
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -355,14 +515,14 @@ exprt python_dict_handler::handle_dict_setdefault(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
 
   // Create result variable
   symbolt &result_var = converter_.create_tmp_symbol(
-    call_node, "$dict_setdefault_result$", result_type, exprt());
+    call_node, "$dict_setdefault_result$", effective_result_type, exprt());
   code_declt result_decl(build_symbol(result_var));
   result_decl.location() = location;
   converter_.add_instruction(result_decl);
@@ -390,40 +550,31 @@ exprt python_dict_handler::handle_dict_setdefault(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
+  exprt obj_value = build_member(obj, "value", pointer_typet(empty_typet()));
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
-  if (result_type.is_floatbv())
-  {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_float_ptr, result_type);
-  }
-  else if (result_type.is_signedbv() || result_type.is_unsignedbv())
+  const type2tc result2 = migrate_type(value_type);
+  if (is_floatbv_type(result2))
+    retrieved_value = as_result_type(read_as_float(obj), result_type);
+  else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_int_ptr, result_type);
+      build_typecast(obj_value, pointer_typet(value_type));
+    retrieved_value = as_result_type(
+      build_dereference(value_as_int_ptr, value_type), result_type);
   }
-  else if (result_type.is_bool())
+  else if (is_bool_type(result2))
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));
     retrieved_value = build_dereference(value_as_bool_ptr, bool_type());
   }
-  else if (is_list_result)
-  {
-    // List values are stored as raw PyListObject*, so cast the void*
-    // straight back, no extra dereference.
-    retrieved_value = build_typecast(obj_value, result_type);
-  }
   else if (
-    result_type.is_pointer() && result_type.subtype() != char_type() &&
+    result_type.is_pointer() &&
+    !type_utils::is_char_integer(result_type.subtype()) &&
     !result_type.is_nil())
   {
     // Non-char pointer (e.g., Optional[T] stored as T*): stored by-reference,
@@ -431,11 +582,6 @@ exprt python_dict_handler::handle_dict_setdefault(
     exprt value_as_ptr_ptr =
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_ptr_ptr, result_type);
-  }
-  else if (result_type == none_type())
-  {
-    exprt value_as_none = build_typecast(obj_value, result_type);
-    retrieved_value = value_as_none;
   }
   else
   {
@@ -446,21 +592,18 @@ exprt python_dict_handler::handle_dict_setdefault(
       retrieved_value = build_typecast(obj_value, result_type);
   }
 
-  code_assignt value_assign(build_symbol(result_var), retrieved_value);
+  code_assignt value_assign(
+    build_symbol(result_var),
+    converter_.wrap_if_optional(retrieved_value, effective_result_type));
   value_assign.location() = location;
   then_block.copy_to_operands(value_assign);
 
   // Else branch: key not found — insert (key, default) and return default
   code_blockt else_block;
 
-  // Compute a single effective default used for both insertion and return.
-  // When the caller omits the default or passes None, approximate None as
-  // zero of the result type so that both the stored value and the returned
-  // value are identical.
-  exprt effective_default =
-    (has_explicit_default && default_value.type() != none_type())
-      ? default_value
-      : gen_zero(result_type);
+  // A single effective default used for both insertion and return.
+  const exprt effective_default =
+    setdefault_stored_value(default_value, result_type);
 
   // value_arg is the proper char* / typed pointer to the value to insert.
   // Hoisted so the default assignment below can reuse it for string results.
@@ -488,64 +631,43 @@ exprt python_dict_handler::handle_dict_setdefault(
     else_block.copy_to_operands(push_key_call);
 
     // Push value into values list.
-    // List values reuse __ESBMC_list_push_dict_ptr to store the raw pointer.
-    if (is_list_result)
-    {
-      const symbolt *push_ptr_func =
-        symbol_table_.find_symbol("c:@F@__ESBMC_list_push_dict_ptr");
-      if (!push_ptr_func)
-        throw std::runtime_error("__ESBMC_list_push_dict_ptr not found");
+    list_elem_info value_info =
+      list_handler.get_list_element_info(call_node, effective_default);
 
-      constant_exprt list_type_hash(size_type());
-      list_type_hash.set_value(integer2binary(
-        generate_nested_dict_type_hash(list_type),
-        config.ansi_c.address_width));
-
-      code_function_callt push_list_call;
-      push_list_call.function() = build_symbol(*push_ptr_func);
-      push_list_call.arguments().push_back(values_member);
-      push_list_call.arguments().push_back(effective_default);
-      push_list_call.arguments().push_back(list_type_hash);
-      push_list_call.type() = bool_type();
-      push_list_call.location() = location;
-      else_block.copy_to_operands(push_list_call);
-    }
+    if (
+      const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == char_type2())
+      value_arg = build_symbol(*value_info.elem_symbol);
     else
-    {
-      list_elem_info value_info =
-        list_handler.get_list_element_info(call_node, effective_default);
+      value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
 
-      if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
-          is_pointer_type(sym_type) &&
-          to_pointer_type(sym_type).subtype == migrate_type(char_type()))
-        value_arg = build_symbol(*value_info.elem_symbol);
-      else
-        value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
-
-      code_function_callt push_value_call;
-      push_value_call.function() = build_symbol(*push_func);
-      push_value_call.arguments().push_back(values_member);
-      push_value_call.arguments().push_back(value_arg);
-      push_value_call.arguments().push_back(
-        build_symbol(*value_info.elem_type_sym));
-      push_value_call.arguments().push_back(value_info.elem_size);
-      push_value_call.arguments().push_back(
-        from_integer(BigInt(0), size_type()));
-      push_value_call.arguments().push_back(
-        converter_.get_type_handler().ptr_free_arg(
-          value_arg, value_info.elem_symbol->get_type()));
-      push_value_call.type() = bool_type();
-      push_value_call.location() = location;
-      else_block.copy_to_operands(push_value_call);
-    }
+    code_function_callt push_value_call;
+    push_value_call.function() = build_symbol(*push_func);
+    push_value_call.arguments().push_back(values_member);
+    push_value_call.arguments().push_back(value_arg);
+    push_value_call.arguments().push_back(
+      build_symbol(*value_info.elem_type_sym));
+    push_value_call.arguments().push_back(value_info.elem_size);
+    push_value_call.arguments().push_back(from_integer(BigInt(0), size_type()));
+    push_value_call.arguments().push_back(
+      converter_.get_type_handler().ptr_free_arg(
+        value_arg, value_info.elem_symbol->get_type()));
+    push_value_call.type() = bool_type();
+    push_value_call.location() = location;
+    else_block.copy_to_operands(push_value_call);
   }
 
   // Assign effective_default to result.
   // For strings use value_arg (the char* pointer already staged for insertion)
   // so that the returned pointer is identical to what was pushed into the list.
-  // For all other types, effective_default already has the correct type.
   {
-    exprt result_expr = is_string_result ? value_arg : effective_default;
+    const exprt result_expr = setdefault_result(
+      effective_default,
+      converter_.wrap_if_optional(effective_default, effective_result_type),
+      value_arg,
+      effective_result_type,
+      is_string_result);
     code_assignt default_assign(build_symbol(result_var), result_expr);
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);
@@ -649,24 +771,30 @@ bool python_dict_handler::is_value_returning_method(
          method_name == "copy";
 }
 
-// Retrieve a typed value from a PyObj's void* value field.
+// Retrieve a typed value from the PyObject @p obj.
 // Used by both handle_dict_pop and handle_dict_popitem.
 static exprt retrieve_list_value(
   python_dict_handler &handler,
-  const exprt &obj_value,
+  const exprt &obj,
   const typet &result_type)
 {
-  if (result_type.is_pointer() && result_type.subtype() == char_type())
+  const exprt obj_value =
+    build_member(obj, "value", pointer_typet(empty_typet()));
+  if (
+    result_type.is_pointer() &&
+    type_utils::is_char_integer(result_type.subtype()))
     return build_typecast(obj_value, gen_pointer_type(char_type()));
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(result_type);
+  if (is_floatbv_type(result2))
+    return handler.read_as_float(obj);
+  if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_signedbv() || result_type.is_unsignedbv())
-    return build_dereference(
-      build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_bool())
+  if (is_bool_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(bool_type())), bool_type());
+  if (type_handler::is_list_type(result_type))
+    return read_list_value(obj_value, result_type);
   const exprt struct_value = handler.read_struct_value(obj_value, result_type);
   return struct_value.is_nil() ? build_typecast(obj_value, result_type)
                                : struct_value;
@@ -683,13 +811,14 @@ exprt python_dict_handler::handle_dict_pop(
   if (args.empty())
     throw std::runtime_error("pop() missing required argument: 'key'");
 
-  exprt key_expr = converter_.get_expr(args[0]);
+  exprt key_expr = intern_tuple_key(
+    get_method_argument(args[0]), converter_.get_location_from_decl(args[0]));
   const bool has_default = (args.size() >= 2);
 
   exprt default_value;
   if (has_default)
   {
-    default_value = converter_.get_expr(args[1]);
+    default_value = get_method_argument(args[1]);
     default_value = converter_.unwrap_optional_if_needed(default_value);
   }
 
@@ -697,7 +826,7 @@ exprt python_dict_handler::handle_dict_pop(
   typet result_type = resolve_expected_type_for_dict_subscript(dict_expr);
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (has_default && default_value.type() != none_type())
+    if (has_default && !type_utils::is_none_type(default_value.type()))
       result_type = default_value.type();
     else
       result_type = long_int_type();
@@ -705,10 +834,17 @@ exprt python_dict_handler::handle_dict_pop(
 
   // Normalize string types to char*
   const bool is_string_result =
-    (result_type.is_array() && result_type.subtype() == char_type()) ||
-    (result_type.is_pointer() && result_type.subtype() == char_type());
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype()));
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
+  const typet value_type = result_type;
+  reject_str_number_default("pop", value_type, default_value);
+  result_type = result_type_with_default(value_type, default_value);
+  const typet effective_result_type =
+    result_type_with_none(type_handler_, result_type, default_value);
 
   exprt keys_member = build_member(dict_expr, "keys", list_type);
   exprt values_member = build_member(dict_expr, "values", list_type);
@@ -746,9 +882,10 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -758,13 +895,13 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   exprt key_found = build_key_found(index_var); // V.3
 
   // Create result variable
   symbolt &result_var = converter_.create_tmp_symbol(
-    call_node, "$dict_pop_result$", result_type, exprt());
+    call_node, "$dict_pop_result$", effective_result_type, exprt());
   code_declt result_decl(build_symbol(result_var));
   result_decl.location() = location;
   converter_.add_instruction(result_decl);
@@ -788,13 +925,12 @@ exprt python_dict_handler::handle_dict_pop(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
 
-  exprt retrieved_value = retrieve_list_value(*this, obj_value, result_type);
+  exprt retrieved_value = converter_.wrap_if_optional(
+    as_result_type(retrieve_list_value(*this, obj, value_type), result_type),
+    effective_result_type);
 
   code_assignt value_assign(build_symbol(result_var), retrieved_value);
   value_assign.location() = location;
@@ -822,9 +958,9 @@ exprt python_dict_handler::handle_dict_pop(
 
   if (has_default)
   {
-    exprt coerced_default = default_value;
-    if (default_value.type() != result_type)
-      coerced_default = build_typecast(default_value, result_type);
+    const exprt coerced_default = as_result_type(
+      converter_.wrap_if_optional(default_value, effective_result_type),
+      effective_result_type);
     code_assignt default_assign(build_symbol(result_var), coerced_default);
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);
@@ -922,14 +1058,14 @@ typet python_dict_handler::get_popitem_tuple_type(const exprt &dict_expr)
     }
   }
   key_type = key_type_or_default(key_type, dict_expr);
-  if (key_type.is_array() && key_type.subtype() == char_type())
+  if (key_type.is_array() && type_utils::is_char_integer(key_type.subtype()))
     key_type = gen_pointer_type(char_type());
 
   // Get value type from annotation (default: long int)
   typet val_type = resolve_expected_type_for_dict_subscript(dict_expr);
   if (val_type.is_nil() || val_type.is_empty())
     val_type = long_int_type();
-  if (val_type.is_array() && val_type.subtype() == char_type())
+  if (val_type.is_array() && type_utils::is_char_integer(val_type.subtype()))
     val_type = gen_pointer_type(char_type());
 
   return converter_.get_tuple_handler().create_tuple_struct_type(
@@ -992,8 +1128,7 @@ exprt python_dict_handler::handle_dict_popitem(
   converter_.add_instruction(size_call);
 
   // Empty dict → raise KeyError (V.3: build the check in IREP2).
-  expr2tc size2;
-  migrate_expr(build_symbol(size_var), size2);
+  const expr2tc size2 = symbol_expr2tc(size_var);
   exprt is_empty = migrate_expr_back(equality2tc(size2, gen_zero(size2->type)));
 
   code_blockt empty_block;
@@ -1067,15 +1202,12 @@ exprt python_dict_handler::handle_dict_popitem(
     nonempty_block.copy_to_operands(key_at_call);
 
     // Assign key into tuple before removing from list
-    exprt key_obj_value = build_member(
-      build_dereference(
-        build_symbol(key_obj_var), type_handler_.get_list_element_type()),
-      "value",
-      pointer_typet(empty_typet()));
+    const exprt key_obj = build_dereference(
+      build_symbol(key_obj_var), type_handler_.get_list_element_type());
     exprt key_field =
       build_member(build_symbol(result_var), "element_0", key_type);
     code_assignt key_assign(
-      key_field, retrieve_list_value(*this, key_obj_value, key_type));
+      key_field, retrieve_list_value(*this, key_obj, key_type));
     key_assign.location() = location;
     nonempty_block.copy_to_operands(key_assign);
 
@@ -1096,15 +1228,12 @@ exprt python_dict_handler::handle_dict_popitem(
     nonempty_block.copy_to_operands(val_at_call);
 
     // Assign value into tuple before removing from list.
-    exprt val_obj_value = build_member(
-      build_dereference(
-        build_symbol(val_obj_var), type_handler_.get_list_element_type()),
-      "value",
-      pointer_typet(empty_typet()));
+    const exprt val_obj = build_dereference(
+      build_symbol(val_obj_var), type_handler_.get_list_element_type());
     exprt val_field =
       build_member(build_symbol(result_var), "element_1", val_type);
     code_assignt val_assign(
-      val_field, retrieve_list_value(*this, val_obj_value, val_type));
+      val_field, retrieve_list_value(*this, val_obj, val_type));
     val_assign.location() = location;
     nonempty_block.copy_to_operands(val_assign);
 
@@ -1223,6 +1352,61 @@ exprt python_dict_handler::handle_dict_fromkeys(const nlohmann::json &call_node)
   return build_symbol(dict_sym);
 }
 
+/// dict() / dict(a=1, b=2, ...): no positional iterable, build the dict from
+/// the keyword arguments (an empty dict when there are none). Each keyword
+/// name becomes a string-constant key. `dict(**other)` carries a null keyword
+/// arg and is not modelled -- bail so it is not silently mis-lowered.
+exprt python_dict_handler::build_dict_from_keywords(
+  const nlohmann::json &call_node)
+{
+  nlohmann::json keys = nlohmann::json::array();
+  nlohmann::json values = nlohmann::json::array();
+  if (call_node.contains("keywords") && call_node["keywords"].is_array())
+  {
+    for (const auto &kw : call_node["keywords"])
+    {
+      if (!kw.contains("arg") || !kw["arg"].is_string())
+        return nil_exprt();
+      nlohmann::json key_node;
+      key_node["_type"] = "Constant";
+      key_node["value"] = kw["arg"];
+      json_utils::copy_location(call_node, key_node);
+      keys.push_back(std::move(key_node));
+      values.push_back(kw["value"]);
+    }
+  }
+  nlohmann::json synthetic_dict = call_node;
+  synthetic_dict.erase("args");
+  synthetic_dict.erase("func");
+  synthetic_dict.erase("keywords");
+  synthetic_dict["_type"] = "Dict";
+  synthetic_dict["keys"] = std::move(keys);
+  synthetic_dict["values"] = std::move(values);
+  return get_dict_literal(synthetic_dict);
+}
+
+/// dict(source, a=1, ...): a new dict with the pairs of the source, in which
+/// the keywords are then set.
+exprt python_dict_handler::build_dict_with_keywords(
+  const nlohmann::json &call_node)
+{
+  nlohmann::json base = call_node;
+  base["keywords"] = nlohmann::json::array();
+  exprt dict = handle_dict_constructor(base);
+  if (dict.is_nil())
+  {
+    const exprt source =
+      bind_dict_source(converter_.get_expr(call_node["args"][0]), call_node);
+    if (!is_dict_type(source.type()))
+      throw std::runtime_error(
+        "dict() with keyword arguments needs a dict or a list of pairs");
+    base["args"] = nlohmann::json::array();
+    dict = handle_dict_copy(source, base);
+  }
+  apply_keyword_arguments(dict, call_node);
+  return dict;
+}
+
 exprt python_dict_handler::handle_dict_constructor(
   const nlohmann::json &call_node)
 {
@@ -1230,40 +1414,10 @@ exprt python_dict_handler::handle_dict_constructor(
     return nil_exprt();
   const auto &args = call_node["args"];
 
-  // dict() / dict(a=1, b=2, ...): no positional iterable, build the dict from
-  // the keyword arguments (an empty dict when there are none). Each keyword
-  // name becomes a string-constant key. `dict(**other)` carries a null keyword
-  // arg and is not modelled — bail so it is not silently mis-lowered.
   if (args.empty())
-  {
-    nlohmann::json keys = nlohmann::json::array();
-    nlohmann::json values = nlohmann::json::array();
-    if (call_node.contains("keywords") && call_node["keywords"].is_array())
-    {
-      for (const auto &kw : call_node["keywords"])
-      {
-        if (!kw.contains("arg") || !kw["arg"].is_string())
-          return nil_exprt();
-        nlohmann::json key_node;
-        key_node["_type"] = "Constant";
-        key_node["value"] = kw["arg"];
-        for (const char *f :
-             {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-          if (call_node.contains(f))
-            key_node[f] = call_node[f];
-        keys.push_back(std::move(key_node));
-        values.push_back(kw["value"]);
-      }
-    }
-    nlohmann::json synthetic_dict = call_node;
-    synthetic_dict.erase("args");
-    synthetic_dict.erase("func");
-    synthetic_dict.erase("keywords");
-    synthetic_dict["_type"] = "Dict";
-    synthetic_dict["keys"] = std::move(keys);
-    synthetic_dict["values"] = std::move(values);
-    return get_dict_literal(synthetic_dict);
-  }
+    return build_dict_from_keywords(call_node);
+  if (args.size() == 1 && !call_node["keywords"].empty())
+    return build_dict_with_keywords(call_node);
 
   if (args.size() != 1)
     return nil_exprt();
@@ -1332,6 +1486,38 @@ exprt python_dict_handler::handle_dict_constructor(
   return get_dict_literal(synthetic_dict);
 }
 
+/// Apply each keyword argument as dict[name] = value. Runs after the optional
+/// positional source so `d.update(other, k=v)` matches CPython's order.
+/// `update(**other)` carries a null keyword arg and is not modelled.
+void python_dict_handler::apply_keyword_arguments(
+  const exprt &dict_expr,
+  const nlohmann::json &call_node)
+{
+  if (!call_node.contains("keywords") || !call_node["keywords"].is_array())
+    return;
+  for (const auto &kw : call_node["keywords"])
+  {
+    if (!kw.contains("arg") || !kw["arg"].is_string())
+      throw std::runtime_error(
+        "a ** argument of dict() or dict.update() is not supported in ESBMC "
+        "model");
+    nlohmann::json key_node;
+    key_node["_type"] = "Constant";
+    key_node["value"] = kw["arg"];
+    json_utils::copy_location(call_node, key_node);
+    exprt value_expr = converter_.get_expr(kw["value"]);
+    code_blockt pair_block;
+    handle_dict_subscript_assign(
+      dict_expr,
+      get_key_expr(key_node),
+      value_expr,
+      converter_.get_location_from_decl(call_node),
+      key_node,
+      pair_block);
+    converter_.add_instruction(pair_block);
+  }
+}
+
 exprt python_dict_handler::handle_dict_update(
   const exprt &dict_expr,
   const nlohmann::json &call_node)
@@ -1343,41 +1529,10 @@ exprt python_dict_handler::handle_dict_update(
   if (args.size() > 1)
     throw std::runtime_error("update() takes at most one positional argument");
 
-  // Apply each keyword argument as dict[name] = value. Runs after the optional
-  // positional source so `d.update(other, k=v)` matches CPython's order.
-  // `update(**other)` carries a null keyword arg and is not modelled.
-  auto apply_keyword_args = [&]() {
-    if (!call_node.contains("keywords") || !call_node["keywords"].is_array())
-      return;
-    for (const auto &kw : call_node["keywords"])
-    {
-      if (!kw.contains("arg") || !kw["arg"].is_string())
-        throw std::runtime_error(
-          "dict.update(**other) is not supported in ESBMC model");
-      nlohmann::json key_node;
-      key_node["_type"] = "Constant";
-      key_node["value"] = kw["arg"];
-      for (const char *f :
-           {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-        if (call_node.contains(f))
-          key_node[f] = call_node[f];
-      exprt value_expr = converter_.get_expr(kw["value"]);
-      code_blockt pair_block;
-      handle_dict_subscript_assign(
-        dict_expr,
-        get_key_expr(key_node),
-        value_expr,
-        converter_.get_location_from_decl(call_node),
-        key_node,
-        pair_block);
-      converter_.add_instruction(pair_block);
-    }
-  };
-
   // dict.update(k=v, ...): no positional source, keyword pairs only.
   if (args.empty())
   {
-    apply_keyword_args();
+    apply_keyword_arguments(dict_expr, call_node);
     return nil_exprt();
   }
 
@@ -1403,7 +1558,7 @@ exprt python_dict_handler::handle_dict_update(
       converter_.add_instruction(pair_block);
     }
 
-    apply_keyword_args();
+    apply_keyword_arguments(dict_expr, call_node);
     return nil_exprt();
   }
 
@@ -1412,7 +1567,7 @@ exprt python_dict_handler::handle_dict_update(
     throw std::runtime_error("update() argument must be a dict in ESBMC model");
 
   copy_dict_entries(dict_expr, other_dict, call_node);
-  apply_keyword_args();
+  apply_keyword_arguments(dict_expr, call_node);
   return nil_exprt();
 }
 

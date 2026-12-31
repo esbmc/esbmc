@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 210 --no-bounds-check
+^  String capacity exceeded$
+^VERIFICATION FAILED$

@@ -3,10 +3,12 @@
 // Post-C++03 header: inert in older modes, matching libstdc++/libc++ (#3387).
 #if __cplusplus >= 201103L
 
+#include <compare>
 #include <cstddef> /* size_t */
 #include <cstdint> /* SIZE_MAX */
 #include <cstring>
 #include "char_traits.h"
+#include "iterator_tags.h"
 /* Deliberately no <algorithm>: <string> includes this header, so pulling
  * <algorithm> in here would make std::for_each and friends visible to every
  * translation unit that includes <string>. Programs that define their own
@@ -33,6 +35,80 @@ struct dependent
 };
 } // namespace __sv_detail
 
+/* [string.view.iterators]: dereferencing an iterator outside the view it came
+ * from is undefined even when the address is inside the viewed object (a
+ * substr() of a longer string, or end()), so the iterator carries the bounds
+ * of its view. The implicit conversion keeps code that treats it as a pointer,
+ * as libstdc++'s const CharT * iterator allows, compiling. */
+template <class CharT>
+class __sv_iterator
+{
+  const CharT *p;
+  const CharT *first;
+  const CharT *last;
+
+public:
+  typedef random_access_iterator_tag iterator_category;
+  typedef CharT value_type;
+  typedef ptrdiff_t difference_type;
+  typedef const CharT *pointer;
+  typedef const CharT &reference;
+
+  __sv_iterator() : p(nullptr), first(nullptr), last(nullptr) {}
+  __sv_iterator(const CharT *p, const CharT *first, const CharT *last)
+    : p(p), first(first), last(last)
+  {
+  }
+
+  operator const CharT *() const { return p; }
+
+  const CharT &operator*() const
+  {
+    check();
+    return *p;
+  }
+  const CharT *operator->() const
+  {
+    check();
+    return p;
+  }
+  const CharT &operator[](ptrdiff_t n) const { return *(*this + n); }
+
+  __sv_iterator &operator++() { ++p; return *this; }
+  __sv_iterator operator++(int) { __sv_iterator t = *this; ++p; return t; }
+  __sv_iterator &operator--() { --p; return *this; }
+  __sv_iterator operator--(int) { __sv_iterator t = *this; --p; return t; }
+  __sv_iterator &operator+=(ptrdiff_t n) { p += n; return *this; }
+  __sv_iterator &operator-=(ptrdiff_t n) { p -= n; return *this; }
+  __sv_iterator operator+(ptrdiff_t n) const
+  {
+    return __sv_iterator(p + n, first, last);
+  }
+  __sv_iterator operator-(ptrdiff_t n) const
+  {
+    return __sv_iterator(p - n, first, last);
+  }
+  friend __sv_iterator operator+(ptrdiff_t n, const __sv_iterator &i)
+  {
+    return i + n;
+  }
+  ptrdiff_t operator-(const __sv_iterator &o) const { return p - o.p; }
+
+  bool operator==(const __sv_iterator &o) const { return p == o.p; }
+  bool operator!=(const __sv_iterator &o) const { return p != o.p; }
+  bool operator<(const __sv_iterator &o) const { return p < o.p; }
+  bool operator<=(const __sv_iterator &o) const { return p <= o.p; }
+  bool operator>(const __sv_iterator &o) const { return p > o.p; }
+  bool operator>=(const __sv_iterator &o) const { return p >= o.p; }
+
+private:
+  void check() const
+  {
+    __ESBMC_assert(
+      p >= first && p < last, "Dereference of an invalid string_view iterator");
+  }
+};
+
 /* [string.view.template]: string_view is basic_string_view<char>, not a class
  * of its own. Code that names the template -- boost's lexical_cast and fmt both
  * specialise on it -- did not compile while only the char instantiation
@@ -51,7 +127,7 @@ public:
   using const_pointer = const value_type *;
   using reference = value_type &;
   using const_reference = const value_type &;
-  using const_iterator = const_pointer;
+  using const_iterator = __sv_iterator<CharT>;
   using iterator = const_iterator;
   using size_type = size_t;
   using difference_type = ptrdiff_t;
@@ -72,10 +148,16 @@ public:
   }
 
   // Iterators
-  OM_CONSTEXPR const_iterator begin() const noexcept { return str; }
-  OM_CONSTEXPR const_iterator cbegin() const noexcept { return str; }
-  OM_CONSTEXPR const_iterator end() const noexcept { return str + len; }
-  OM_CONSTEXPR const_iterator cend() const noexcept { return str + len; }
+  const_iterator begin() const noexcept
+  {
+    return const_iterator(str, str, str + len);
+  }
+  const_iterator cbegin() const noexcept { return begin(); }
+  const_iterator end() const noexcept
+  {
+    return const_iterator(str + len, str, str + len);
+  }
+  const_iterator cend() const noexcept { return end(); }
 
   // Capacity
   OM_CONSTEXPR size_t size() const noexcept { return len; }
@@ -84,7 +166,14 @@ public:
   OM_CONSTEXPR bool empty() const noexcept { return len == 0; }
 
   // Element access
-  OM_CONSTEXPR const CharT &operator[](size_t pos) const { return str[pos]; }
+  // [string.view.access]/1, /8, /10: pos < size() and !empty() are
+  // preconditions, so a read of the terminator or an empty view is undefined.
+  OM_CONSTEXPR const CharT &operator[](size_t pos) const
+  {
+    return pos < len ? str[pos]
+                     : (__ESBMC_assert(0, "string_view index out of range"),
+                        str[pos]);
+  }
   // [string.view.access]: at() throws out_of_range for pos >= size() (#8698).
   const CharT &at(size_t pos) const
   {
@@ -92,8 +181,19 @@ public:
       throw typename __sv_detail::dependent<out_of_range, CharT>::type();
     return str[pos];
   }
-  const CharT &front() const { return *str; }
-  const CharT &back() const { return str[len - 1]; }
+  OM_CONSTEXPR const CharT &front() const
+  {
+    return len != 0 ? *str
+                    : (__ESBMC_assert(0, "string_view::front on an empty view"),
+                       *str);
+  }
+  OM_CONSTEXPR const CharT &back() const
+  {
+    return len != 0
+             ? str[len - 1]
+             : (__ESBMC_assert(0, "string_view::back on an empty view"),
+                str[len - 1]);
+  }
   OM_CONSTEXPR const CharT *data() const noexcept { return str; }
 
   // Modifiers
@@ -154,14 +254,39 @@ public:
       return false;
     return Traits::compare(str + (len - sv.len), sv.str, sv.len) == 0;
   }
+#  if __cplusplus > 202002L
+  bool contains(basic_string_view sv) const
+  {
+    return find(sv) != npos;
+  }
+  bool contains(CharT c) const
+  {
+    return find(basic_string_view(&c, 1)) != npos;
+  }
+  bool contains(const CharT *s) const
+  {
+    return find(basic_string_view(s)) != npos;
+  }
+#  endif
 
   size_t find(basic_string_view sv, size_t pos = 0) const
   {
-    if (sv.len > len)
+    // pos may be npos, so pos + sv.len may wrap around.
+    if (sv.len > len || pos > len - sv.len)
       return npos;
     for (size_t i = pos; i + sv.len <= len; ++i)
       if (Traits::compare(str + i, sv.str, sv.len) == 0)
         return i;
+    return npos;
+  }
+
+  size_t rfind(basic_string_view sv, size_t pos = npos) const
+  {
+    if (sv.len > len)
+      return npos;
+    for (size_t i = __sv_detail::min(pos, len - sv.len) + 1; i > 0; --i)
+      if (Traits::compare(str + (i - 1), sv.str, sv.len) == 0)
+        return i - 1;
     return npos;
   }
 
@@ -191,6 +316,117 @@ public:
     return npos;
   }
 
+  size_t find_last_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  size_t find_last_not_of(basic_string_view sv, size_t pos = npos) const
+  {
+    for (size_t i = __prefix(pos); i > 0; --i)
+      if (!sv.__contains(str[i - 1]))
+        return i - 1;
+    return npos;
+  }
+
+  // [string.view.find]: a character stands for the view of length one.
+  size_t find(CharT c, size_t pos = 0) const
+  {
+    return find(basic_string_view(&c, 1), pos);
+  }
+  size_t rfind(CharT c, size_t pos = npos) const
+  {
+    return rfind(basic_string_view(&c, 1), pos);
+  }
+  size_t find_first_of(CharT c, size_t pos = 0) const
+  {
+    return find(c, pos);
+  }
+  size_t find_last_of(CharT c, size_t pos = npos) const
+  {
+    return rfind(c, pos);
+  }
+  size_t find_first_not_of(CharT c, size_t pos = 0) const
+  {
+    return find_first_not_of(basic_string_view(&c, 1), pos);
+  }
+  size_t find_last_not_of(CharT c, size_t pos = npos) const
+  {
+    return find_last_not_of(basic_string_view(&c, 1), pos);
+  }
+
+  // The first n characters at s stand for the view of them.
+  size_t find(const CharT *s, size_t pos, size_t n) const
+  {
+    return find(basic_string_view(s, n), pos);
+  }
+  size_t rfind(const CharT *s, size_t pos, size_t n) const
+  {
+    return rfind(basic_string_view(s, n), pos);
+  }
+  size_t find_first_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_of(basic_string_view(s, n), pos);
+  }
+  size_t find_first_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_first_not_of(basic_string_view(s, n), pos);
+  }
+  size_t find_last_not_of(const CharT *s, size_t pos, size_t n) const
+  {
+    return find_last_not_of(basic_string_view(s, n), pos);
+  }
+
+  bool starts_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(*str, c);
+  }
+  bool ends_with(CharT c) const
+  {
+    return len != 0 && Traits::eq(str[len - 1], c);
+  }
+
+  int compare(size_t pos, size_t count, basic_string_view sv) const
+  {
+    return substr(pos, count).compare(sv);
+  }
+  int compare(
+    size_t pos,
+    size_t count,
+    basic_string_view sv,
+    size_t sv_pos,
+    size_t sv_count) const
+  {
+    return substr(pos, count).compare(sv.substr(sv_pos, sv_count));
+  }
+  int compare(size_t pos, size_t count, const CharT *s, size_t n) const
+  {
+    return substr(pos, count).compare(basic_string_view(s, n));
+  }
+
+private:
+  // The number of characters at or before pos.
+  size_t __prefix(size_t pos) const
+  {
+    return pos < len ? pos + 1 : len;
+  }
+
+  bool __contains(CharT c) const
+  {
+    for (size_t i = 0; i < len; ++i)
+      if (Traits::eq(str[i], c))
+        return true;
+    return false;
+  }
+
+public:
   // Non-member functions
   friend bool operator==(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) == 0; }
   friend bool operator!=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) != 0; }
@@ -198,6 +434,13 @@ public:
   friend bool operator<=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) <= 0; }
   friend bool operator>(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) > 0; }
   friend bool operator>=(basic_string_view lhs, basic_string_view rhs) { return lhs.compare(rhs) >= 0; }
+#  if __cplusplus >= 202002L
+  friend strong_ordering
+  operator<=>(basic_string_view lhs, basic_string_view rhs)
+  {
+    return lhs.compare(rhs) <=> 0;
+  }
+#  endif
 };
 
 typedef basic_string_view<char> string_view;
@@ -207,6 +450,38 @@ typedef basic_string_view<char32_t> u32string_view;
 #if __cplusplus >= 202002L
 typedef basic_string_view<char8_t> u8string_view;
 #endif
+
+#  if __cplusplus >= 201703L
+// [string.view.literals]
+inline namespace literals
+{
+inline namespace string_view_literals
+{
+constexpr string_view operator""sv(const char *s, size_t n) noexcept
+{
+  return string_view(s, n);
+}
+constexpr wstring_view operator""sv(const wchar_t *s, size_t n) noexcept
+{
+  return wstring_view(s, n);
+}
+constexpr u16string_view operator""sv(const char16_t *s, size_t n) noexcept
+{
+  return u16string_view(s, n);
+}
+constexpr u32string_view operator""sv(const char32_t *s, size_t n) noexcept
+{
+  return u32string_view(s, n);
+}
+#    if __cplusplus >= 202002L
+constexpr u8string_view operator""sv(const char8_t *s, size_t n) noexcept
+{
+  return u8string_view(s, n);
+}
+#    endif
+} // namespace string_view_literals
+} // namespace literals
+#  endif
 } // namespace std
 
 #include <string> /* completes std::out_of_range for at() */

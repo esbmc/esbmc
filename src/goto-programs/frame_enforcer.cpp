@@ -5,11 +5,11 @@
 /// Snapshot)" mechanism. See frame_enforcer.h for detailed documentation.
 
 #include "frame_enforcer.h"
-#include <algorithm>
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
 #include <irep2/irep2_utils.h>
+#include <algorithm>
 
 frame_enforcert::frame_enforcert(contextt &_context)
   : context(_context), snapshot_counter(0)
@@ -24,6 +24,7 @@ void frame_enforcert::materialize_snapshots(
 {
   active_snapshots.clear();
   post_havoc_snapshots.clear();
+  pointee_targets.clear();
   snapshot_prefix = scope_prefix;
 
   for (const auto &var : vars_to_snapshot)
@@ -54,6 +55,56 @@ expr2tc frame_enforcert::capture(
   assign_inst->location = loc;
   assign_inst->location.comment(comment);
   return snap_sym;
+}
+
+// Whether \p ptr can be read at entry when \p valid holds, to which it adds the
+// validity of every pointer \p ptr goes through.
+static bool entry_readable(const expr2tc &ptr, expr2tc &valid)
+{
+  if (is_symbol2t(ptr))
+    return true;
+  if (is_typecast2t(ptr))
+    return entry_readable(to_typecast2t(ptr).from, valid);
+  if (is_member2t(ptr))
+    return entry_readable(to_member2t(ptr).source_value, valid);
+  if (!is_dereference2t(ptr))
+    return false;
+
+  const expr2tc &base = to_dereference2t(ptr).value;
+  if (!entry_readable(base, valid))
+    return false;
+  valid = and2tc(
+    valid,
+    and2tc(notequal2tc(base, gen_zero(base->type)), valid_object2tc(base)));
+  return true;
+}
+
+void frame_enforcert::capture_pointee_targets(
+  const std::vector<expr2tc> &explicit_assigns,
+  goto_programt &dest,
+  const locationt &loc)
+{
+  for (const expr2tc &target : explicit_assigns)
+  {
+    std::vector<irep_idt> path;
+    expr2tc object = strip_typecasts(target);
+    while (is_member2t(object))
+    {
+      path.insert(path.begin(), to_member2t(object).member);
+      object = strip_typecasts(to_member2t(object).source_value);
+    }
+    if (!is_dereference2t(object))
+      continue;
+
+    const expr2tc &ptr = to_dereference2t(object).value;
+    expr2tc valid = gen_true_expr();
+    if (!is_pointer_type(ptr) || !entry_readable(ptr, valid))
+      continue;
+
+    const expr2tc at_entry = if2tc(ptr->type, valid, ptr, gen_zero(ptr->type));
+    pointee_targets.push_back(
+      {capture(at_entry, dest, loc, "frame: capture target pointer"), path});
+  }
 }
 
 expr2tc frame_enforcert::frame_baseline(
@@ -142,60 +193,32 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         irep_idt struct_name = to_symbol2t(mem.source_value).thename;
         result.struct_field_targets[struct_name].insert(mem.member);
       }
-      else if (is_dereference2t(mem.source_value))
-      {
-        // ptr->field: member2t(dereference2t(ptr_sym), field)
-        // Record for per-field pointer compliance checking.
-        const dereference2t &deref = to_dereference2t(mem.source_value);
-        if (is_symbol2t(deref.value))
-        {
-          irep_idt ptr_name = to_symbol2t(deref.value).thename;
-          result.ptr_field_targets[ptr_name].insert(mem.member);
-        }
-        else
-        {
-          // A path through more than one pointer, e.g. `o->sub->a`. Record the
-          // parameter it is rooted at and the field it enters, so the per-field
-          // check still holds every other field of that parameter unchanged.
-          // Left in direct_targets it matched no snapshot and no obligation was
-          // generated at all, so a body writing outside its frame verified
-          // (#7055).
-          irep_idt root_ptr, root_field;
-          if (root_pointer_field(target, root_ptr, root_field))
-            result.ptr_field_targets[root_ptr].insert(root_field);
-          else
-            result.direct_targets.push_back(target);
-        }
-      }
       else
       {
-        // A member of a member, `l->end.v` or `g.end.v`: record the path under
-        // `l` or `g`, so the check spares end.v and still holds end's other
-        // fields. Left in direct_targets it matched nothing, and l->end (or
-        // all of g) was asserted unchanged, which the named write falsifies
-        // (#11939).
-        std::vector<irep_idt> path;
-        expr2tc base = target;
-        while (is_member2t(base))
+        // ptr->a.b names member path {a, b} of *ptr; the per-field check
+        // keeps every member off the listed paths unchanged (#11939).
+        std::vector<irep_idt> path{mem.member};
+        expr2tc inner = target;
+        while (is_member2t(strip_typecasts(to_member2t(inner).source_value)))
         {
-          path.push_back(to_member2t(base).member);
-          base = to_member2t(base).source_value;
+          inner = strip_typecasts(to_member2t(inner).source_value);
+          path.insert(path.begin(), to_member2t(inner).member);
         }
-        if (is_dereference2t(base) && is_symbol2t(to_dereference2t(base).value))
-        {
-          const irep_idt &ptr =
-            to_symbol2t(to_dereference2t(base).value).thename;
-          std::reverse(path.begin(), path.end());
-          result.ptr_field_targets[ptr];
-          result.ptr_nested_targets[ptr].push_back(path);
-        }
-        else if (is_symbol2t(base))
-        {
-          const irep_idt &sym = to_symbol2t(base).thename;
-          std::reverse(path.begin(), path.end());
-          result.struct_field_targets[sym];
-          result.struct_nested_targets[sym].push_back(path);
-        }
+        const expr2tc &src = strip_typecasts(to_member2t(inner).source_value);
+        const expr2tc ptr = is_dereference2t(src)
+                              ? strip_typecasts(to_dereference2t(src).value)
+                              : expr2tc();
+        irep_idt root_ptr, root_field;
+        if (ptr && is_symbol2t(ptr))
+          result.ptr_field_targets[to_symbol2t(ptr).thename].insert(path);
+        // A path through more than one pointer, e.g. `o->sub->a`. Record the
+        // parameter it is rooted at and the field it enters, so the per-field
+        // check still holds every other field of that parameter unchanged.
+        // Left in direct_targets it matched no snapshot and no obligation was
+        // generated at all, so a body writing outside its frame verified
+        // (#7055).
+        else if (root_pointer_field(inner, root_ptr, root_field))
+          result.ptr_field_targets[root_ptr].insert({root_field});
         else
           result.direct_targets.push_back(target);
       }
@@ -233,6 +256,14 @@ static void emit_frame_instruction(
     t->location.comment("frame: preserve unassigned variable");
   }
 }
+
+// A member the clause names, and the condition under which the object it names
+// is the one being compared.
+struct excused_membert
+{
+  std::vector<irep_idt> path;
+  expr2tc condition;
+};
 
 // One assertion per element costs more than linearly: 256 elements solve in
 // 0.6s, 512 in 2.4s, 1000 in 16s, and 10000 does not finish inside the
@@ -392,109 +423,77 @@ static bool emit_array_elem_frame(
   return true;
 }
 
-// Assert only that the struct fields NOT in the assigns clause are unchanged,
-// descending into a field the clause names only part of.
-// Example: __ESBMC_assigns(global_pt.x) allows global_pt.x to change but holds
-// global_pt.y, global_pt.z, ... to their pre-state.
-static void emit_unnamed_fields(
+// Hold \p var unchanged except for the members \p targets name, each excused
+// only by its own condition. \p depth members of every path lead to \p var.
+static void emit_member_frame(
   goto_programt &dest,
   const locationt &loc,
   frame_modet mode,
   const expr2tc &var,
   const expr2tc &snap,
-  const struct_type2t &stype,
-  const std::string &label,
-  const std::vector<std::vector<irep_idt>> &paths)
+  expr2tc exemption,
+  const std::vector<excused_membert> &targets,
+  size_t depth,
+  const std::string &label)
 {
+  std::vector<excused_membert> deeper;
+  for (const excused_membert &target : targets)
+    if (target.path.size() > depth)
+      deeper.push_back(target);
+    else
+      exemption = is_nil_expr(exemption) || is_true(target.condition)
+                    ? target.condition
+                    : or2tc(exemption, target.condition);
+
+  if (!is_nil_expr(exemption) && is_true(exemption))
+    return;
+
+  if (deeper.empty() || !is_struct_type(var))
+  {
+    expr2tc guard = equality2tc(var, snap);
+    if (!is_nil_expr(exemption))
+      guard = or2tc(guard, exemption);
+    emit_frame_instruction(dest, loc, guard, mode, label);
+    return;
+  }
+
+  const struct_type2t &stype = to_struct_type(var->type);
   for (size_t i = 0; i < stype.member_names.size(); ++i)
   {
     const irep_idt &field = stype.member_names[i];
-    bool whole = false;
-    std::vector<std::vector<irep_idt>> below;
-    for (const auto &path : paths)
-      if (path.front() == field)
-      {
-        if (path.size() == 1)
-          whole = true;
-        else
-          below.emplace_back(path.begin() + 1, path.end());
-      }
-    if (whole)
-      continue; // This field is explicitly assigned — skip
+    std::vector<excused_membert> through;
+    for (const excused_membert &target : deeper)
+      if (target.path[depth] == field)
+        through.push_back(target);
 
+    // IEEE equality misses a -0.0 written over 0.0 and rejects an unchanged
+    // NaN; equality of the enclosing struct compares the representation.
     const type2tc &ftype = stype.members[i];
-    const std::string field_label = label + "." + id2string(field);
-    if (!below.empty() && is_struct_type(ftype))
+    expr2tc member = member2tc(ftype, var, field);
+    expr2tc baseline = member2tc(ftype, snap, field);
+    if (is_floatbv_type(ftype))
     {
-      emit_unnamed_fields(
-        dest,
-        loc,
-        mode,
-        member2tc(ftype, var, field),
-        member2tc(ftype, snap, field),
-        to_struct_type(ftype),
-        field_label,
-        below);
-      continue;
+      const type2tc name_type =
+        array_type2tc(get_uint8_type(), gen_ulong(field.size() + 1), false);
+      member = with2tc(
+        var->type,
+        snap,
+        constant_string2tc(name_type, field, constant_string_kindt::DEFAULT),
+        member);
+      baseline = snap;
     }
 
-    emit_frame_instruction(
+    emit_member_frame(
       dest,
       loc,
-      equality2tc(member2tc(ftype, var, field), member2tc(ftype, snap, field)),
       mode,
-      field_label);
+      member,
+      baseline,
+      exemption,
+      through,
+      depth + 1,
+      label + "." + id2string(field));
   }
-}
-
-static bool emit_struct_field_frame(
-  goto_programt &dest,
-  const locationt &loc,
-  frame_modet mode,
-  const frame_enforcert::classified_assignst &classified,
-  const expr2tc &var,
-  const expr2tc &snap)
-{
-  if (!is_symbol2t(var) || !is_struct_type(var))
-    return false;
-
-  const irep_idt &sym_name = to_symbol2t(var).thename;
-  auto sit = classified.struct_field_targets.find(sym_name);
-  if (sit == classified.struct_field_targets.end())
-    return false;
-
-  std::vector<std::vector<irep_idt>> named;
-  for (const irep_idt &field : sit->second)
-    named.push_back({field});
-  auto nit = classified.struct_nested_targets.find(sym_name);
-  if (nit != classified.struct_nested_targets.end())
-    named.insert(named.end(), nit->second.begin(), nit->second.end());
-
-  emit_unnamed_fields(
-    dest,
-    loc,
-    mode,
-    var,
-    snap,
-    to_struct_type(var->type),
-    id2string(sym_name),
-    named);
-  return true;
-}
-
-// Hold the parts of \p var the clause did not name unchanged, rather than \p
-// var as a whole: named struct fields, or named array elements.
-// Returns whether \p var was one of those shapes and so is now dealt with.
-static bool emit_partial_frame(
-  goto_programt &dest,
-  const locationt &loc,
-  frame_modet mode,
-  const frame_enforcert::classified_assignst &classified,
-  const expr2tc &var,
-  const expr2tc &snap)
-{
-  return emit_struct_field_frame(dest, loc, mode, classified, var, snap) ||
-         emit_array_elem_frame(dest, loc, mode, classified, var, snap);
 }
 
 // Whether the whole-object constraint must be withheld because the clause
@@ -532,30 +531,23 @@ void frame_enforcert::enforce_frame_rule(
   // fact which element it had been granted. An off-by-one write verified while
   // the correct body was reported.
   for (auto &[name, indices] : classified.array_elem_targets)
-    for (expr2tc &index : indices)
-      index = in_pre_state(index);
+    std::transform(
+      indices.begin(),
+      indices.end(),
+      indices.begin(),
+      [this](const expr2tc &index) { return in_pre_state(index); });
 
   for (const auto &entry : active_snapshots)
   {
     const expr2tc &var = entry.original_expr;
     const expr2tc snap = frame_baseline(entry, mode);
 
-    // Check if this variable is directly in the assigns set
-    bool is_assigned = false;
-    for (const auto &direct : classified.direct_targets)
-    {
-      if (var == direct)
-      {
-        is_assigned = true;
-        break;
-      }
-    }
-
     // If directly assigned, skip — no constraint needed
-    if (is_assigned)
+    const auto &direct = classified.direct_targets;
+    if (std::find(direct.begin(), direct.end(), var) != direct.end())
       continue;
 
-    if (emit_partial_frame(dest, loc, mode, classified, var, snap))
+    if (emit_array_elem_frame(dest, loc, mode, classified, var, snap))
       continue;
 
     // Nothing then ties the havoc'd array to its entry value, so the body's
@@ -567,36 +559,39 @@ void frame_enforcert::enforce_frame_rule(
       continue;
     }
 
-    // Build the base guard: var == snapshot (unchanged condition)
-    expr2tc guard = equality2tc(var, snap);
-
-    // In ASSERT mode, add aliasing disjunctions for pointer targets.
-    // For each pointer p in pointer_targets whose pointed-to type matches
-    // var's type, add: guard = guard || (p == &var)
-    // This means: "var is unchanged OR some pointer in the assigns set aliases
-    // it"
-    if (mode == frame_modet::ASSERT)
+    std::string var_name = "unknown";
+    std::vector<excused_membert> excused;
+    if (is_symbol2t(var))
     {
-      for (const auto &ptr : classified.pointer_targets)
-      {
-        // Check type compatibility: pointer's subtype must match var's type
-        if (
-          is_pointer_type(ptr) &&
-          to_pointer_type(ptr->type).subtype == var->type)
-        {
-          // address_of2tc(subtype, obj): first arg is subtype, NOT pointer type
-          expr2tc addr_of_var = address_of2tc(var->type, var);
-          expr2tc alias_check = equality2tc(ptr, addr_of_var);
-          guard = or2tc(guard, alias_check);
-        }
-      }
+      const irep_idt &name = to_symbol2t(var).thename;
+      var_name = id2string(name);
+      for (const irep_idt &field : classified.struct_field_targets[name])
+        excused.push_back({{field}, gen_true_expr()});
     }
 
-    // Emit the (possibly disjunctive) whole-variable guard
-    std::string var_name = "unknown";
-    if (is_symbol2t(var))
-      var_name = id2string(to_symbol2t(var).thename);
-    emit_frame_instruction(dest, loc, guard, mode, var_name);
+    // In ASSERT mode a pointer target whose pointee type matches var's excuses
+    // what it names of var when it aliases it: unchanged OR p == &var.
+    if (mode == frame_modet::ASSERT)
+    {
+      const expr2tc addr_of_var = address_of2tc(var->type, var);
+      const bool named_by_field = !excused.empty();
+      for (const auto &ptr : classified.pointer_targets)
+        if (
+          !named_by_field && is_pointer_type(ptr) &&
+          to_pointer_type(ptr->type).subtype == var->type)
+          excused.push_back({{}, equality2tc(ptr, addr_of_var)});
+
+      const namespacet ns(context);
+      for (const auto &target : pointee_targets)
+        if (
+          ns.follow(to_pointer_type(target.entry_ptr->type).subtype) ==
+          ns.follow(var->type))
+          excused.push_back(
+            {target.path, equality2tc(target.entry_ptr, addr_of_var)});
+    }
+
+    emit_member_frame(
+      dest, loc, mode, var, snap, expr2tc(), excused, 0, var_name);
   }
 }
 
@@ -624,13 +619,7 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
     // Build symbol expression
     type2tc global_type = migrate_symbol_type(s);
-    expr2tc sym_expr = symbol2tc(global_type, s.id);
-
-    // Skip pointer types (consistent with loop frame rule behavior)
-    if (is_pointer_type(sym_expr))
-      return;
-
-    globals.push_back(sym_expr);
+    globals.push_back(symbol2tc(global_type, s.id));
   });
 
   return globals;

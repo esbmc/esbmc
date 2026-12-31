@@ -781,22 +781,6 @@ bool operator!=(const interval_templatet<T> &a, const interval_templatet<T> &b)
 }
 
 template <class T>
-interval_templatet<T> upper_interval(const T &u)
-{
-  interval_templatet<T> i;
-  i.upper = u;
-  return i;
-}
-
-template <class T>
-interval_templatet<T> lower_interval(const T &l)
-{
-  interval_templatet<T> i;
-  i.lower = l;
-  return i;
-}
-
-template <class T>
 std::ostream &operator<<(std::ostream &out, const interval_templatet<T> &i)
 {
   if (i.lower)

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 45 function rust::main\n\s+assertion failed: o\.inner\.value\.get\(\) != base \+ 3$
+^VERIFICATION FAILED$

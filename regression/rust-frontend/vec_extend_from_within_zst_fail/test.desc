@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  assertion failed: v\.len\(\) == 2 \* n$
+^VERIFICATION FAILED$

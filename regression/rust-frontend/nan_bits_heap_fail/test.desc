@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: unsafe \{ \*p == \*q \}$
+^VERIFICATION FAILED$

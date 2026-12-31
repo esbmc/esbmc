@@ -1,0 +1,7 @@
+CORE
+main.jimple
+--multi-property
+^  FAILED +\[main_0\.assertion\.1\] +line +\d+ +throw with no active exception$
+^  FAILED +\[\S+\] +line +\d+ +uncaught exception$
+^\*\* 2 of 2 properties failed$
+^VERIFICATION FAILED$

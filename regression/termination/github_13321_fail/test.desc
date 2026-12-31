@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination
+^Recurrent state shows a non-terminating execution
+^VERIFICATION FAILED$

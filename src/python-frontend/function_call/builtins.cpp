@@ -13,6 +13,7 @@
 #include <python-frontend/math/python_round.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/string/string_builder.h>
@@ -321,6 +322,21 @@ void function_call_expr::refuse_isinstance_on_path_dependent_number(
     refuse_on_path_dependent_number(obj_arg, "isinstance");
 }
 
+/// scikit-learn predicts NumPy integers, which are not int, but the model
+/// returns them as int.
+void function_call_expr::refuse_int_check_with_sklearn(
+  const std::string &builtin,
+  bool checks_int) const
+{
+  if (
+    checks_int && converter_.imports_sklearn() &&
+    !model_path::in_models(converter_.python_file()))
+    throw std::runtime_error(
+      builtin +
+      "() of an int in a program that uses scikit-learn is not supported: "
+      "its predictions are NumPy integers, which are not int");
+}
+
 /// Plants an assertion that the SV-COMP wrapper reads as Unknown, or stops the
 /// conversion where no statement can be planted.
 void function_call_expr::plant_unsupported(const std::string &message) const
@@ -354,15 +370,18 @@ void function_call_expr::refuse_abs_unless(const exprt &representable) const
   converter_.add_instruction(code_assumet(representable));
 }
 
-/// abs() of an int literal. abs(-9223372036854775808) arrives as the stripped
-/// literal 9223372036854775808, which no int of the encoding holds: that is
-/// refused, and the refusal ends the path, so the 0 returned is never read.
+/// abs() of an int literal. abs(-9223372036854775808) arrives as the literal
+/// 9223372036854775808, or as -9223372036854775808 once the parser folds the
+/// minus (#12218); no int of the encoding holds its abs(), so it is refused,
+/// and the refusal ends the path, so the 0 returned is never read.
 nlohmann::json
 function_call_expr::abs_of_int_literal(const nlohmann::json &value) const
 {
-  if (
-    value.is_number_unsigned() && value.get<unsigned long long>() >
-                                    static_cast<unsigned long long>(LLONG_MAX))
+  const bool smallest = value.is_number_unsigned()
+                          ? value.get<unsigned long long>() >
+                              static_cast<unsigned long long>(LLONG_MAX)
+                          : value.get<long long>() == LLONG_MIN;
+  if (smallest)
   {
     // Not the constant false, which CFG cleanup reads as the end of the
     // function and so drops the assume.
@@ -380,7 +399,7 @@ function_call_expr::abs_of_int_literal(const nlohmann::json &value) const
 exprt function_call_expr::refuse_unrepresentable_abs(exprt operand) const
 {
   if (
-    operand.type().id() != "signedbv" ||
+    !is_signedbv_type(python_expr::scalar_probe_type(operand.type())) ||
     config.options.get_bool_option("int-encoding"))
     return operand;
   // A type probe is discarded; the real conversion plants or refuses.
@@ -436,7 +455,7 @@ bool function_call_expr::is_symbolic_int_power(const nlohmann::json &node) const
     right.value("_type", "") == "Name" ? bound_value(right) : right;
   const nlohmann::json &literal =
     exponent.value("_type", "") == "UnaryOp" ? exponent["operand"] : exponent;
-  return (left_type.is_signedbv() || left_type.is_unsignedbv()) &&
+  return is_bv_type(python_expr::scalar_probe_type(left_type)) &&
          !(literal.value("_type", "") == "Constant" &&
            literal["value"].is_number_integer());
 }
@@ -448,7 +467,7 @@ void function_call_expr::refuse_type_of_symbolic_int_power(
   const nlohmann::json &arg,
   const exprt &value) const
 {
-  if (!value.type().is_floatbv())
+  if (!is_floatbv_type(python_expr::scalar_probe_type(value.type())))
     return;
   const nlohmann::json node =
     arg.value("_type", "") == "Name" ? bound_value(arg) : arg;
@@ -499,26 +518,85 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   plant_unsupported(message);
 }
 
+/// isinstance(x, list) for a `void *` x read out of a list: the element's
+/// type_id, which record_item_type stored, is the list type's, and x is not
+/// None or a list marked as a tuple. Empty when no type_id was stored.
+std::optional<exprt>
+function_call_expr::isinstance_list_item(const exprt &obj) const
+{
+  const symbolt *item_type_id =
+    obj.is_symbol() && python_expr::is_void_pointer(obj.type())
+      ? converter_.find_symbol(python_list::item_type_id_symbol(obj))
+      : nullptr;
+  if (!item_type_id)
+    return std::nullopt;
+  const typet &list_type = type_handler_.get_list_type();
+  const expr2tc list_id2 = from_integer(
+    std::hash<std::string>{}(type_handler_.type_to_string(list_type)),
+    size_type2());
+  // A value pushed with no type of its own, such as a `void *` one, carries
+  // the id of every pointer that is not a str or a list.
+  const expr2tc untyped2 =
+    from_integer(std::hash<std::string>{}(""), size_type2());
+  const expr2tc type_id2 = symbol_expr2tc(*item_type_id);
+  if (converter_.can_emit_runtime_guard())
+  {
+    const exprt typed = migrate_expr_back(notequal2tc(type_id2, untyped2));
+    code_assertt refusal(typed);
+    refusal.location() = converter_.get_location_from_decl(call_);
+    refusal.location().user_provided(true);
+    refusal.location().comment("isinstance() on a value whose type was lost");
+    converter_.current_block->copy_to_operands(refusal, code_assumet(typed));
+  }
+  const exprt list = typecast_exprt(obj, list_type);
+  const expr2tc tuple2 =
+    python_list(converter_, call_).build_is_tuple_call2(list);
+  expr2tc list2;
+  migrate_expr(list, list2);
+  return migrate_expr_back(and2tc(
+    equality2tc(type_id2, list_id2),
+    and2tc(notequal2tc(list2, gen_zero(list2->type)), not2tc(tuple2))));
+}
+
 /// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
 /// from the list model: a list that tuple(x) built is marked as a tuple
-/// (#8777), and None is neither. Empty for any other check.
+/// (#8777), and None is neither. Empty for any other check, and for a
+/// parameter whose type was lost (`void *`), which may point to a list.
 std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
-  const bool list_typed = obj.type() == type_handler_.get_list_type();
+  const bool list_typed = type_handler::is_list_type(obj.type());
+  // symex traces a parameter to the object its caller passed; a value read
+  // out of a list's storage it cannot trace.
+  const symbolt *symbol =
+    obj.is_symbol() ? converter_.find_symbol(obj.identifier().as_string())
+                    : nullptr;
+  const bool untyped_parameter = symbol && symbol->is_parameter &&
+                                 obj.type().is_pointer() &&
+                                 obj.type().subtype().id() == "empty";
   if (!list_typed)
-    return type_name == "list" ? std::optional<exprt>(false_exprt())
-                               : std::nullopt;
+  {
+    // A number is never a tuple, whose type has no value to compare with.
+    if (type_name == "tuple")
+      return type_handler_.is_numeric_scalar_type(obj.type())
+               ? std::optional<exprt>(false_exprt())
+               : std::nullopt;
+    if (type_name != "list")
+      return std::nullopt;
+    if (std::optional<exprt> item = isinstance_list_item(obj))
+      return item;
+    return untyped_parameter ? std::nullopt
+                             : std::optional<exprt>(false_exprt());
+  }
   if (type_name != "list" && type_name != "tuple")
     return std::nullopt;
-  const exprt is_tuple =
-    python_list(converter_, call_).build_is_tuple_call(obj);
+  const expr2tc tuple2 =
+    python_list(converter_, call_).build_is_tuple_call2(obj);
   if (type_name == "tuple")
-    return is_tuple;
-  expr2tc obj2, tuple2;
+    return migrate_expr_back(tuple2);
+  expr2tc obj2;
   migrate_expr(obj, obj2);
-  migrate_expr(is_tuple, tuple2);
   return migrate_expr_back(
     and2tc(notequal2tc(obj2, gen_zero(obj2->type)), not2tc(tuple2)));
 }
@@ -589,6 +667,11 @@ exprt function_call_expr::isinstance_without_type_name(
   const exprt &obj_expr,
   const std::vector<nlohmann::json> &types) const
 {
+  const nlohmann::json &classinfo = call_["args"][1];
+  if (classinfo["_type"] == "Constant" && !classinfo["value"].is_null())
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError",
+      "isinstance() arg 2 must be a type, a tuple of types, or a union");
   if (is_class_object_operand(obj_arg, obj_expr))
     return gen_boolean(admits_class_object(types));
 
@@ -756,7 +839,7 @@ void function_call_expr::plant_untyped_isinstance_refusal(
 {
   if (
     binding.is_not_nil() || !operand.is_symbol() ||
-    !operand.type().is_pointer() || operand.type().subtype().id() != "empty" ||
+    !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
   expr2tc value, untyped;
@@ -770,6 +853,27 @@ void function_call_expr::plant_untyped_isinstance_refusal(
   converter_.current_block->copy_to_operands(refusal, code_assumet(traced));
 }
 
+exprt function_call_expr::isinstance_operand(
+  const nlohmann::json &arg,
+  const std::vector<nlohmann::json> &types) const
+{
+  const nlohmann::json *const saved = converter_.scalar_isinstance_operand_;
+  converter_.scalar_isinstance_operand_ =
+    std::all_of(
+      types.begin(),
+      types.end(),
+      [](const nlohmann::json &type) {
+        const std::string name = type.value("id", "");
+        return name == "int" || name == "float" || name == "bool" ||
+               name == "str";
+      })
+      ? &arg
+      : nullptr;
+  const exprt operand = converter_.get_expr(arg);
+  converter_.scalar_isinstance_operand_ = saved;
+  return operand;
+}
+
 exprt function_call_expr::handle_isinstance() const
 {
   const auto &args = call_["args"];
@@ -778,12 +882,17 @@ exprt function_call_expr::handle_isinstance() const
   if (args.size() != 2)
     throw std::runtime_error("isinstance() expects 2 arguments");
 
-  exprt obj_expr = converter_.get_expr(args[0]);
-  const exprt binding = bind_isinstance_call(obj_expr);
-  const auto &obj_arg = args[0];
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
+  exprt obj_expr = isinstance_operand(args[0], types);
+  const exprt binding = bind_isinstance_call(obj_expr);
+  const auto &obj_arg = args[0];
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
+  refuse_int_check_with_sklearn(
+    "isinstance",
+    std::any_of(types.begin(), types.end(), [](const nlohmann::json &t) {
+      return t.value("id", "") == "int";
+    }));
   refuse_isinstance_on_guessed_return(obj_arg, types);
   refuse_type_of_symbolic_int_power(obj_arg, obj_expr);
 
@@ -1553,6 +1662,11 @@ exprt function_call_expr::handle_str_of_type_call() const
     converter_.type_compared_operands_ = {&call_["args"][0], nullptr};
   exprt cls = converter_.get_expr(call_["args"][0]);
   converter_.type_compared_operands_ = saved_compared;
+  // str() of a variable's class is not modelled, nor is it of a caught
+  // exception's, which is chosen at run time.
+  if (converter_.get_exception_handler().is_caught_class(cls))
+    return converter_.get_string_handler().build_nondet_string_fallback(
+      converter_.get_location_from_decl(call_));
   if (type_handler::is_class_value_type(cls.type()))
     throw std::runtime_error(
       "Unsupported: str() of a class that is only known at run time");
@@ -1575,6 +1689,12 @@ exprt function_call_expr::handle_type_call() const
   exprt arg_expr = converter_.get_expr(args[0]);
   refuse_type_of_symbolic_int_power(args[0], arg_expr);
   refuse_on_path_dependent_number(args[0], "type");
+  refuse_int_check_with_sklearn(
+    "type", is_signedbv_type(python_expr::scalar_probe_type(arg_expr.type())));
+  const exprt caught =
+    converter_.get_exception_handler().caught_class(arg_expr);
+  if (caught.is_not_nil())
+    return caught;
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
@@ -1586,7 +1706,7 @@ exprt function_call_expr::handle_type_call() const
 
   // None's C type would otherwise name it "pointer" (#8764).
   std::string type_name =
-    arg_expr.type() == none_type()
+    type_utils::is_none_type(arg_expr.type())
       ? "NoneType"
       : type_handler_.get_python_type_name(arg_expr.type());
   if (type_name.empty())
@@ -1616,10 +1736,16 @@ exprt function_call_expr::handle_divmod() const
   if (args.size() != 2)
     throw std::runtime_error("divmod() takes exactly 2 arguments");
 
-  exprt dividend = converter_.get_expr(args[0]);
-  exprt divisor = converter_.get_expr(args[1]);
+  // A call in the divisor may rebind what the dividend reads, so the dividend
+  // is kept before the divisor runs (#13240).
+  exprt::operandst operands;
+  operands.push_back(converter_.convert_argument(call_, args[0], operands, 0));
+  exprt divisor = converter_.convert_argument(call_, args[1], operands, 1);
+  converter_.convert_function_call_to_side_effect(operands.front());
+  converter_.convert_function_call_to_side_effect(divisor);
 
-  return converter_.get_math_handler().handle_divmod(dividend, divisor, call_);
+  return converter_.get_math_handler().handle_divmod(
+    operands.front(), divisor, call_);
 }
 
 static const std::string abc_prefix = "collections.abc.";
@@ -1776,8 +1902,10 @@ static bool defines_method(const nlohmann::json &cls, const std::string &name)
 
 /// `cls` and the classes it inherits, explicitly or implicitly, nearest
 /// first. For single inheritance this is the method resolution order.
-static std::vector<std::string>
-class_ancestors(const std::string &cls, const nlohmann::json &ast)
+static std::vector<std::string> class_ancestors(
+  const std::string &cls,
+  const nlohmann::json &ast,
+  const namespacet &ns)
 {
   std::vector<std::string> ancestors;
   std::vector<std::string> work{cls};
@@ -1803,6 +1931,10 @@ class_ancestors(const std::string &cls, const nlohmann::json &ast)
           work.push_back(key);
       }
     }
+    // A builtin exception is a class of a model, not of the program
+    else if (const symbolt *tag = ns.lookup("tag-" + c))
+      forall_irep (it, tag->get_type().find("bases").get_sub())
+        work.push_back(it->id_string().substr(4));
   }
   return ancestors;
 }
@@ -1898,7 +2030,8 @@ exprt function_call_expr::handle_issubclass() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "issubclass() arg 2 must be a class or tuple of classes");
 
-  const std::vector<std::string> ancestors = class_ancestors(cls, ast);
+  const std::vector<std::string> ancestors =
+    class_ancestors(cls, ast, converter_.ns);
   for (const std::string &t : targets)
     if (is_subclass(ancestors, t, ast))
       return true_exprt();
@@ -1958,6 +2091,28 @@ exprt function_call_expr::handle_callable() const
   return false_exprt();
 }
 
+exprt function_call_expr::handle_typing_introspection() const
+{
+  const auto &args = call_["args"];
+  const std::string name = typing_introspection_name();
+  if (args.size() != 1)
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", name + "() takes exactly one argument");
+
+  // Only a builtin or user class, never a generic alias, resolves statically.
+  const std::string cls = args[0]["_type"] == "Name" ? args[0]["id"] : "";
+  if (
+    !type_utils::is_builtin_type(cls) &&
+    !json_utils::is_class(cls, converter_.ast()))
+    return converter_.get_exception_handler().gen_exception_raise(
+      "NotImplementedError", name + "() is only supported for a plain class");
+
+  if (name == "get_origin")
+    return gen_zero(none_type());
+  return converter_.get_expr(
+    {{"_type", "Tuple"}, {"elts", nlohmann::json::array()}});
+}
+
 exprt function_call_expr::handle_pow() const
 {
   const auto &args = call_["args"];
@@ -1966,20 +2121,28 @@ exprt function_call_expr::handle_pow() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "pow() takes 2 or 3 arguments");
 
+  if (args.size() == 2)
+  {
+    // pow(base, exp) is base ** exp, including the order its operands are read.
+    nlohmann::json power = {
+      {"_type", "BinOp"},
+      {"left", args[0]},
+      {"op", {{"_type", "Pow"}}},
+      {"right", args[1]}};
+    converter_.copy_location_fields_from_decl(call_, power);
+    return converter_.get_expr(power);
+  }
+
   exprt base = converter_.get_expr(args[0]);
   exprt exp = converter_.get_expr(args[1]);
-
-  if (args.size() == 2)
-    // pow(base, exp) shares the exact lowering of the ** operator, so integer,
-    // float, and negative-exponent cases behave identically to base ** exp.
-    return converter_.build_power(base, exp, call_);
 
   // 3-argument form: pow(base, exp, mod) == (base ** exp) % mod. CPython
   // requires all three operands to be integers.
   exprt mod = converter_.get_expr(args[2]);
   if (
-    base.type().is_floatbv() || exp.type().is_floatbv() ||
-    mod.type().is_floatbv())
+    is_floatbv_type(python_expr::scalar_probe_type(base.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(exp.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(mod.type())))
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
       "pow() 3rd argument not allowed unless all arguments are integers");
@@ -1993,9 +2156,13 @@ exprt function_call_expr::handle_pow() const
   // (a negated literal such as -2 is a unary-minus expression, not a constant).
   std::function<std::optional<BigInt>(const exprt &)> as_int =
     [&](const exprt &e) -> std::optional<BigInt> {
-    if (e.is_constant() && type_utils::is_integer_type(e.type()))
-      return binary2integer(
-        to_constant_expr(e).get_value().as_string(), e.type().is_signedbv());
+    if (e.is_constant())
+    {
+      const type2tc probe = python_expr::scalar_probe_type(e.type());
+      if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
+        return binary2integer(
+          to_constant_expr(e).get_value().as_string(), is_signedbv_type(probe));
+    }
     if ((e.id() == "unary-" || e.id() == "-") && e.operands().size() == 1)
       if (auto v = as_int(e.operands()[0]))
         return -*v;
@@ -2052,7 +2219,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // (abs(True) == 1, abs(False) == 0). Cast before building the abs node so
     // its `>= 0` comparison does not mix a bool and a signed-bitvector sort
     // (which trips a solver sort assertion).
-    if (operand.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(operand.type())))
       operand = build_typecast(operand, type_handler_.get_typet("int", 0));
     exprt dunder_result = converter_.dispatch_unary_dunder_operator(
       "abs", operand, converter_.get_location_from_decl(call_));
@@ -2404,10 +2571,11 @@ exprt function_call_expr::handle_complex() const
     {
       if (is_cpp_throw(float_result))
         return float_result;
-      const typet &float_t = float_result.type();
+      const type2tc float_t =
+        python_expr::scalar_probe_type(float_result.type());
       const bool is_python_float =
-        float_t == double_type() ||
-        (float_t.is_floatbv() && to_floatbv_type(float_t).get_width() == 64);
+        float_t == double_type2() ||
+        (is_floatbv_type(float_t) && float_t->get_width() == 64);
       if (!is_python_float)
         return raise_type_error("__float__ returned non-float");
       return make_complex(float_result, zero());
@@ -2419,11 +2587,13 @@ exprt function_call_expr::handle_complex() const
       if (is_cpp_throw(index_result))
         return index_result;
       const typet &index_t = index_result.type();
-      const bool is_python_int =
-        index_t.is_signedbv() || index_t.is_unsignedbv() || index_t.is_bool();
+      const type2tc index_probe = python_expr::scalar_probe_type(index_t);
+      const bool is_python_int = is_signedbv_type(index_probe) ||
+                                 is_unsignedbv_type(index_probe) ||
+                                 is_bool_type(index_probe);
       if (!is_python_int)
         return raise_type_error("__index__ returned non-int");
-      if (index_result.type() != double_type())
+      if (index_probe != double_type2())
         index_result = build_typecast(index_result, double_type());
       return make_complex(index_result, zero());
     }
@@ -2434,8 +2604,12 @@ exprt function_call_expr::handle_complex() const
     if (!type.is_array())
       return false;
     const typet &subtype = type.subtype();
-    return subtype.is_unsignedbv() &&
+    return is_unsignedbv_type(python_expr::scalar_probe_type(subtype)) &&
            to_unsignedbv_type(subtype).get_width() == 8;
+  };
+  auto is_signed_byte = [](const typet &type) -> bool {
+    const type2tc probe = python_expr::scalar_probe_type(type);
+    return is_signedbv_type(probe) && probe->get_width() == 8;
   };
 
   if (arguments.size() > 2)
@@ -2520,9 +2694,7 @@ exprt function_call_expr::handle_complex() const
         const typet &symbol_type = sym->get_value().type().is_not_nil()
                                      ? sym->get_value().type()
                                      : sym->get_type();
-        if (
-          symbol_type.is_array() && symbol_type.subtype().is_unsignedbv() &&
-          to_unsignedbv_type(symbol_type.subtype()).get_width() == 8)
+        if (is_unsigned_byte_array(symbol_type))
           return raise_type_error(
             "complex() first argument must be a string or a number, not "
             "'bytes'");
@@ -2533,11 +2705,7 @@ exprt function_call_expr::handle_complex() const
         {
           const typet &elem_type = symbol_type.subtype();
           const bool is_textual_char_array =
-            type_utils::is_char_storage(elem_type) ||
-            (elem_type.is_signedbv() &&
-             to_signedbv_type(elem_type).get_width() == 8) ||
-            (elem_type.is_unsignedbv() &&
-             to_unsignedbv_type(elem_type).get_width() == 8);
+            type_utils::is_char_storage(elem_type) || is_signed_byte(elem_type);
           if (!is_textual_char_array)
             return raise_type_error(
               "complex() first argument must be a string or a number, not "
@@ -2545,9 +2713,7 @@ exprt function_call_expr::handle_complex() const
         }
 
         const bool maybe_text_symbol =
-          symbol_type.is_array() ||
-          (symbol_type.is_signedbv() &&
-           to_signedbv_type(symbol_type).get_width() == 8);
+          symbol_type.is_array() || is_signed_byte(symbol_type);
         if (maybe_text_symbol)
         {
           auto value_opt = extract_string_from_symbol(sym);
@@ -2571,12 +2737,10 @@ exprt function_call_expr::handle_complex() const
 
             symbolt true_sym;
             true_sym.set_value(migrate_expr(sym_val.operands()[1]));
-            true_sym.set_type(migrate_type(true_sym.get_value().type()));
             auto true_text = extract_string_from_symbol(&true_sym);
 
             symbolt false_sym;
             false_sym.set_value(migrate_expr(sym_val.operands()[2]));
-            false_sym.set_type(migrate_type(false_sym.get_value().type()));
             auto false_text = extract_string_from_symbol(&false_sym);
 
             auto parse_complex_text =
@@ -2616,16 +2780,12 @@ exprt function_call_expr::handle_complex() const
               // V.3: build the per-part conditional selects in IREP2 (both
               // branches are double constants, so the if2t types agree).
               const type2tc dbl2 = double_type2();
-              expr2tc cond2, tr2, fr2, ti2, fi2;
+              expr2tc cond2;
               migrate_expr(cond, cond2);
-              migrate_expr(
-                from_double(true_complex->first, double_type()), tr2);
-              migrate_expr(
-                from_double(false_complex->first, double_type()), fr2);
-              migrate_expr(
-                from_double(true_complex->second, double_type()), ti2);
-              migrate_expr(
-                from_double(false_complex->second, double_type()), fi2);
+              const expr2tc tr2 = from_double(true_complex->first, dbl2);
+              const expr2tc fr2 = from_double(false_complex->first, dbl2);
+              const expr2tc ti2 = from_double(true_complex->second, dbl2);
+              const expr2tc fi2 = from_double(false_complex->second, dbl2);
               exprt real_part = migrate_expr_back(if2tc(dbl2, cond2, tr2, fr2));
               exprt imag_part = migrate_expr_back(if2tc(dbl2, cond2, ti2, fi2));
               return make_complex(real_part, imag_part);
@@ -2655,9 +2815,12 @@ exprt function_call_expr::handle_complex() const
     // contents. Typecasting such a value to double generates an ill-typed
     // SMT expression that aborts the encoder, so reject it explicitly.
     auto is_char_subtype = [](const typet &t) {
-      return t == char_type() ||
-             (t.is_signedbv() && to_signedbv_type(t).get_width() == 8) ||
-             (t.is_unsignedbv() && to_unsignedbv_type(t).get_width() == 8);
+      const type2tc probe = python_expr::scalar_probe_type(t);
+      return type_utils::is_char_integer(t) ||
+             (is_signedbv_type(probe) &&
+              to_signedbv_type(t).get_width() == 8) ||
+             (is_unsignedbv_type(probe) &&
+              to_unsignedbv_type(t).get_width() == 8);
     };
     const typet &vt = value.type();
     const bool is_textual_array =
@@ -2688,7 +2851,7 @@ exprt function_call_expr::handle_complex() const
     if (is_cpp_throw_expr(value))
       return value;
 
-    if (value.type() != double_type())
+    if (type_utils::scalar_kind(value.type()) != double_type2())
     {
       value = build_typecast(value, double_type());
     }
@@ -2764,9 +2927,9 @@ exprt function_call_expr::handle_complex() const
   // complex value directly.
   if (!real_is_complex && !imag_is_complex)
   {
-    if (real_arg.type() != double_type())
+    if (type_utils::scalar_kind(real_arg.type()) != double_type2())
       real_arg = build_typecast(real_arg, double_type());
-    if (imag_arg.type() != double_type())
+    if (type_utils::scalar_kind(imag_arg.type()) != double_type2())
       imag_arg = build_typecast(imag_arg, double_type());
     return make_complex(real_arg, imag_arg);
   }
@@ -2793,7 +2956,8 @@ namespace
 {
 bool is_int_like(const typet &t)
 {
-  return t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
+  const type2tc t2 = python_expr::scalar_probe_type(t);
+  return is_bv_type(t2) || is_bool_type(t2);
 }
 
 // An int or float constant, compared exactly as CPython compares them.
@@ -2853,18 +3017,28 @@ bool numeric_less(const numeric_constantt &a, const numeric_constantt &b)
                     : compare_int_float(a.i, b.f) < 0;
 }
 
+/// Whether every operand is a number, at least one an int and one a float.
+bool mixes_int_and_float(const std::vector<exprt> &exprs)
+{
+  const auto is_float = [](const exprt &e) {
+    return is_floatbv_type(python_expr::scalar_probe_type(e.type()));
+  };
+  const size_t floats = std::count_if(exprs.begin(), exprs.end(), is_float);
+  const size_t ints =
+    std::count_if(exprs.begin(), exprs.end(), [](const exprt &e) {
+      return is_int_like(e.type());
+    });
+  return floats > 0 && ints > 0 && floats + ints == exprs.size();
+}
+
 // min()/max() return the selected argument itself, so over int and float
 // arguments the result type depends on the values. Select it here when every
-// argument is a constant; otherwise the caller still promotes to float.
+// argument is a constant; otherwise select_min_max promotes to float.
 std::optional<exprt> select_mixed_int_float(
   const std::vector<exprt> &exprs,
   const std::string &func_name)
 {
-  const auto is_float = [](const exprt &e) { return e.type().is_floatbv(); };
-  const auto is_int = [](const exprt &e) { return is_int_like(e.type()); };
-  if (
-    std::none_of(exprs.begin(), exprs.end(), is_float) ||
-    std::none_of(exprs.begin(), exprs.end(), is_int))
+  if (!mixes_int_and_float(exprs))
     return std::nullopt;
 
   std::vector<numeric_constantt> values;
@@ -2888,6 +3062,22 @@ std::optional<exprt> select_mixed_int_float(
   return exprs[best];
 }
 
+/// Whether casting @p e to @p type keeps its value. It may not only from an int
+/// to a float, which holds every integer up to 2^(fraction + 1) in magnitude.
+expr2tc survives_float_cast(const expr2tc &e, const type2tc &type)
+{
+  if (!is_bv_type(e) || !is_floatbv_type(type))
+    return gen_true_expr();
+  const unsigned significand = to_floatbv_type(type).fraction + 1;
+  if (e->type->get_width() <= significand)
+    return gen_true_expr();
+  const BigInt limit = BigInt::power2(significand);
+  const expr2tc below = lessthanequal2tc(e, from_integer(limit, e->type));
+  if (is_unsignedbv_type(e))
+    return below;
+  return and2tc(lessthanequal2tc(from_integer(-limit, e->type), e), below);
+}
+
 typet common_min_max_type(
   const std::vector<exprt> &exprs,
   const std::string &func_name,
@@ -2899,21 +3089,15 @@ typet common_min_max_type(
     const typet &t = exprs[i].type();
     if (base_type_eq(result_type, t, ns))
       continue;
-    if (result_type.is_floatbv() && t.is_signedbv())
+    const type2tc result_probe = python_expr::scalar_probe_type(result_type);
+    const type2tc probe = python_expr::scalar_probe_type(t);
+    if (is_floatbv_type(result_probe) && is_signedbv_type(probe))
       continue; // keep float
-    else if (result_type.is_signedbv() && t.is_floatbv())
+    else if (is_signedbv_type(result_probe) && is_floatbv_type(probe))
       result_type = t; // promote int -> float
-    else if (
-      (result_type.is_signedbv() || result_type.is_unsignedbv()) &&
-      (t.is_signedbv() || t.is_unsignedbv()))
-    {
-      unsigned wa = result_type.is_signedbv()
-                      ? to_signedbv_type(result_type).get_width()
-                      : to_unsignedbv_type(result_type).get_width();
-      unsigned wb = t.is_signedbv() ? to_signedbv_type(t).get_width()
-                                    : to_unsignedbv_type(t).get_width();
-      result_type = signedbv_typet(std::max(wa, wb));
-    }
+    else if (is_bv_type(result_probe) && is_bv_type(probe))
+      result_type =
+        signedbv_typet(std::max(result_probe->get_width(), probe->get_width()));
     else
       throw std::runtime_error(
         func_name + "() arguments must be of comparable types: got " +
@@ -2922,6 +3106,34 @@ typet common_min_max_type(
   return result_type;
 }
 } // namespace
+
+/// The selection chain reads an operand in a comparison and again as the
+/// result, so when one operand has a side effect, each non-constant operand is
+/// evaluated once, left to right, into a temporary.
+void function_call_expr::bind_min_max_operands(std::vector<exprt> &exprs) const
+{
+  if (
+    !converter_.can_emit_operand_statement() ||
+    std::none_of(exprs.begin(), exprs.end(), [](const exprt &e) {
+      return has_side_effect(e);
+    }))
+    return;
+  const locationt location = converter_.get_location_from_decl(call_);
+  for (exprt &e : exprs)
+  {
+    if (e.is_constant())
+      continue;
+    symbolt &tmp =
+      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    code_assignt assign(build_symbol(tmp), e);
+    assign.location() = location;
+    converter_.add_instruction(assign);
+    e = build_symbol(tmp);
+  }
+}
 
 exprt function_call_expr::handle_min_max(
   const std::string &func_name,
@@ -2939,14 +3151,11 @@ exprt function_call_expr::handle_min_max(
     exprt arg = converter_.get_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
-    // Check if it's a tuple (struct type with element_N components)
     if (arg_type.is_struct())
     {
       const struct_typet &struct_type = to_struct_type(arg_type);
 
-      // Check if this is a tuple by examining the tag
-      std::string tag = struct_type.tag().as_string();
-      if (tag.starts_with("tag-tuple"))
+      if (tuple_handler::is_tuple_type(arg_type))
       {
         // Handle tuple directly by building comparison chain
         const auto &components = struct_type.components();
@@ -2954,6 +3163,17 @@ exprt function_call_expr::handle_min_max(
         if (components.empty())
           throw std::runtime_error(func_name + "() arg is an empty sequence");
         refuse_skipped_ordering(struct_type);
+        // Each element is read twice below, so the tuple is bound once.
+        std::vector<exprt> tuple{arg};
+        bind_min_max_operands(tuple);
+        arg = tuple.front();
+
+        std::vector<exprt> members;
+        for (const auto &component : components)
+          members.push_back(
+            build_member(arg, component.get_name(), component.type()));
+        if (mixes_int_and_float(members))
+          return select_min_max(members, double_type(), comparison_op);
 
         // Start with first element: result = t.element_0
         exprt result =
@@ -3006,17 +3226,21 @@ exprt function_call_expr::handle_min_max(
   }
 
   // N >= 2 direct arguments: min(a, b, c, ...) — build a comparison chain.
+  // convert_argument keeps an earlier operand's value when a later one, such
+  // as a walrus, rebinds what it reads (#13231).
   std::vector<exprt> exprs;
   exprs.reserve(args.size());
   for (const auto &arg : args)
-    exprs.push_back(to_value_expr(converter_.get_expr(arg), converter_.ns));
+    exprs.push_back(to_value_expr(
+      converter_.convert_argument(call_, arg, exprs, exprs.size()),
+      converter_.ns));
 
   // With a key= keyword the comparison is on key(x), not the operands
   // themselves, so non-numeric operands (e.g. max(s1, s2, key=len)) are
-  // legitimate. handle_min_max does not yet apply the key here (it is dropped,
-  // matching the pre-existing single-iterable fallback), but we must not reject
-  // these calls outright: doing so aborts conversion of any branch containing
-  // such a call even when that branch is unreachable.
+  // legitimate. Only key=len over str operands is applied here; any other key
+  // is dropped, matching the pre-existing single-iterable fallback, but we
+  // must not reject these calls outright: doing so aborts conversion of any
+  // branch containing such a call even when that branch is unreachable.
   bool has_key_kwarg = false;
   if (call_.contains("keywords"))
     for (const auto &kw : call_["keywords"])
@@ -3025,6 +3249,9 @@ exprt function_call_expr::handle_min_max(
         has_key_kwarg = true;
         break;
       }
+  if (has_key_kwarg)
+    if (std::optional<exprt> selected = select_by_len_key(exprs, comparison_op))
+      return *selected;
 
   // The comparison chain below lowers to arithmetic </> over the operands,
   // which is only meaningful for numeric (and bool) values. Over strings,
@@ -3035,15 +3262,18 @@ exprt function_call_expr::handle_min_max(
   if (!has_key_kwarg)
     for (const exprt &e : exprs)
     {
-      const typet &t = converter_.ns.follow(e.type());
-      if (!(t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-            t.is_fixedbv() || t.is_bool()))
+      const type2tc probe =
+        python_expr::scalar_probe_type(converter_.ns.follow(e.type()));
+      if (!(is_bv_type(probe) || is_floatbv_type(probe) ||
+            is_fixedbv_type(probe) || is_bool_type(probe)))
         throw std::runtime_error(
           func_name +
           "() with multiple non-numeric arguments is not supported; pass a "
           "single iterable instead, e.g. " +
           func_name + "([...])");
     }
+
+  bind_min_max_operands(exprs);
 
   if (std::optional<exprt> selected = select_mixed_int_float(exprs, func_name))
     return *selected;
@@ -3053,27 +3283,135 @@ exprt function_call_expr::handle_min_max(
 
   refuse_int_lambda_min_max(exprs, result_type, comparison_op);
 
-  // Cast all args to the common type.
-  for (auto &e : exprs)
-    if (!base_type_eq(e.type(), result_type, converter_.ns))
-      e = build_typecast(e, result_type);
+  return select_min_max(exprs, result_type, comparison_op);
+}
 
-  // Fold: result = exprs[0]; for each subsequent arg update via if-expr.
-  // V.3: build the min/max selection chain in IREP2. All args are already
-  // promoted to result_type, so the if2t branch types agree.
-  const type2tc rt2 = migrate_type(result_type);
-  expr2tc result2;
-  migrate_expr(exprs[0], result2);
-  for (size_t i = 1; i < exprs.size(); ++i)
+exprt function_call_expr::select_min_max(
+  const std::vector<exprt> &exprs,
+  const typet &result_type,
+  irep_idt comparison_op) const
+{
+  const bool is_min = comparison_op == exprt::i_lt;
+  const type2tc type = migrate_type(result_type);
+  // `best` is a float, so once it holds a rounded int a later comparison may be
+  // wrong. No float lies strictly between an int and its nearest float, so the
+  // operand selected then is again an int that `exact` refuses.
+  expr2tc best, exact;
+  for (const exprt &e : exprs)
   {
-    expr2tc e2;
-    migrate_expr(exprs[i], e2);
-    expr2tc cond = comparison_op == exprt::i_lt ? lessthan2tc(e2, result2)
-                                                : greaterthan2tc(e2, result2);
-    result2 = if2tc(rt2, cond, e2, result2);
+    expr2tc operand, value;
+    migrate_expr(e, operand);
+    migrate_expr(
+      base_type_eq(e.type(), result_type, converter_.ns)
+        ? e
+        : build_typecast(e, result_type),
+      value);
+    const expr2tc survives = survives_float_cast(operand, type);
+    if (is_nil_expr(best))
+    {
+      best = value;
+      exact = survives;
+      continue;
+    }
+    expr2tc better = python_converter::exact_int_float_relation(
+      is_min ? "Lt" : "Gt", e, migrate_expr_back(best));
+    if (is_nil_expr(better))
+      better = is_min ? lessthan2tc(value, best) : greaterthan2tc(value, best);
+    best = if2tc(type, better, value, best);
+    exact = if2tc(get_bool_type(), better, survives, exact);
   }
 
-  return migrate_expr_back(result2);
+  simplify(exact);
+  if (is_true(exact) || converter_.in_type_probe())
+    return migrate_expr_back(best);
+
+  const std::string refusal =
+    std::string("Unsupported: ") + (is_min ? "min" : "max") +
+    "() of ints and floats selecting an int that a float may not hold";
+  // An operand still unbound here would be evaluated again by the check.
+  const exprt held = migrate_expr_back(exact);
+  if (has_side_effect(held))
+    throw std::runtime_error(refusal);
+  const auto check = [&](const expr2tc &, const locationt &location) {
+    code_assertt assertion{held};
+    assertion.location() = location;
+    assertion.location().user_provided(true);
+    assertion.location().comment(refusal);
+    converter_.add_instruction(assertion);
+    converter_.add_instruction(code_assumet(held));
+  };
+  if (!converter_.can_emit_operand_statement())
+    return converter_.guard_operand(
+      migrate_expr_back(best), call_, "min_max", check);
+  check(best, converter_.get_location_from_decl(call_));
+  return migrate_expr_back(best);
+}
+
+/// The preprocessor packs min/max(a, b, key=len) into a list, but not when an
+/// operand is a call, whose result type it cannot infer; such operands reach
+/// here as str pointers. Each operand and its length are evaluated once into a
+/// temporary, in CPython's order, and the first operand with the least or
+/// greatest length wins. nullopt when the key is not the builtin len or an
+/// operand is not a str pointer.
+std::optional<exprt> function_call_expr::select_by_len_key(
+  const std::vector<exprt> &exprs,
+  irep_idt comparison_op) const
+{
+  const auto &keywords = call_["keywords"];
+  const auto key = std::find_if(
+    keywords.begin(), keywords.end(), [](const nlohmann::json &kw) {
+      return kw.value("arg", "") == "key";
+    });
+  const nlohmann::json &key_fn = (*key)["value"];
+  const bool is_builtin_len =
+    key_fn.value("_type", "") == "Name" && key_fn.value("id", "") == "len" &&
+    try_find_function(converter_.ast()["body"], "len").empty();
+  // A str folded to a constant is a char array: take its first element's
+  // address, so that every operand is a str pointer of one type.
+  std::vector<exprt> strs;
+  for (const exprt &e : exprs)
+    strs.push_back(
+      e.type().is_array()
+        ? build_address_of(build_index(e, from_integer(0, size_type())))
+        : e);
+  const auto is_str_pointer = [&](const exprt &e) {
+    return e.type().is_pointer() &&
+           type_utils::is_char_storage(e.type().subtype()) &&
+           base_type_eq(e.type(), strs[0].type(), converter_.ns);
+  };
+  if (
+    !is_builtin_len || !converter_.current_block ||
+    !std::all_of(strs.begin(), strs.end(), is_str_pointer))
+    return std::nullopt;
+
+  const locationt location = converter_.get_location_from_decl(call_);
+  const auto to_tmp = [&](const exprt &value) {
+    symbolt &tmp =
+      converter_.create_tmp_symbol(call_, "$min_max$", value.type(), exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    code_assignt assign(build_symbol(tmp), value);
+    assign.location() = location;
+    converter_.add_instruction(assign);
+    return build_symbol(tmp);
+  };
+  std::vector<exprt> values, lengths;
+  for (const exprt &e : strs)
+    values.push_back(to_tmp(e));
+  for (const exprt &v : values)
+    lengths.push_back(
+      to_tmp(converter_.get_string_handler().codepoint_length(v)));
+
+  exprt best = values[0], best_length = lengths[0];
+  for (size_t i = 1; i < values.size(); ++i)
+  {
+    exprt better(comparison_op, bool_type());
+    better.copy_to_operands(lengths[i], best_length);
+    best = if_exprt(better, values[i], best);
+    best_length = if_exprt(better, lengths[i], best_length);
+  }
+  return best;
 }
 
 void function_call_expr::refuse_int_lambda_min_max(
@@ -3083,7 +3421,7 @@ void function_call_expr::refuse_int_lambda_min_max(
 {
   if (
     !converter_.current_block || !converter_.is_lambda_result(call_) ||
-    !result_type.is_floatbv() ||
+    !is_floatbv_type(python_expr::scalar_probe_type(result_type)) ||
     std::none_of(exprs.begin(), exprs.end(), [](const exprt &e) {
       return is_int_like(e.type());
     }))
@@ -3106,15 +3444,14 @@ void function_call_expr::refuse_int_lambda_min_max(
     e = build_symbol(tmp);
   }
 
-  // handle_min_max's selection chain, tracking whether it selects a float.
+  // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2,
-    returns_float2 = constant_bool2tc(exprs[0].type().is_floatbv());
-  migrate_expr(build_typecast(exprs[0], result_type), best2);
+  expr2tc best2 = build_typecast2(exprs[0], rt2);
+  expr2tc returns_float2 = constant_bool2tc(
+    is_floatbv_type(python_expr::scalar_probe_type(exprs[0].type())));
   for (size_t i = 1; i < exprs.size(); ++i)
   {
-    expr2tc e2;
-    migrate_expr(build_typecast(exprs[i], result_type), e2);
+    const expr2tc e2 = build_typecast2(exprs[i], rt2);
     const expr2tc cond = comparison_op == exprt::i_lt
                            ? lessthan2tc(e2, best2)
                            : greaterthan2tc(e2, best2);
@@ -3122,7 +3459,8 @@ void function_call_expr::refuse_int_lambda_min_max(
     returns_float2 = if2tc(
       get_bool_type(),
       cond,
-      constant_bool2tc(exprs[i].type().is_floatbv()),
+      constant_bool2tc(
+        is_floatbv_type(python_expr::scalar_probe_type(exprs[i].type()))),
       returns_float2);
   }
   converter_.refuse_int_lambda_result(
@@ -3159,6 +3497,18 @@ exprt function_call_expr::handle_print() const
   {
     exprt arg_expr = converter_.get_expr(arg_node);
 
+    // print() writes str() of an instance, which runs its class's __str__
+    // (#13733).
+    exprt instance = arg_expr;
+    converter_.convert_function_call_to_side_effect(instance);
+    if (
+      const exprt str_call = converter_.str_dunder_call(
+        instance, converter_.get_location_from_decl(arg_node));
+      str_call.is_not_nil())
+      arg_expr = str_call;
+    else
+      converter_.run_element_reprs(arg_expr, arg_node);
+
     // get_expr() on a Call node returns a code_function_callt (statement-form
     // expression), not the call's return value. Emit it directly so the
     // callee's side effects reach the GOTO program; the print return value
@@ -3188,15 +3538,15 @@ exprt function_call_expr::handle_print() const
 exprt function_call_expr::compute_element_truthiness(const exprt &element) const
 {
   // V.3: build the scalar truthiness predicate in IREP2.
-  if (element.type() == none_type())
+  if (type_utils::is_none_type(element.type()))
     return migrate_expr_back(gen_false_expr());
 
-  if (element.type().is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(element.type());
+  if (is_bool_type(probe))
     return element;
 
   if (
-    element.type().id() == "signedbv" || element.type().id() == "unsignedbv" ||
-    element.type().id() == "floatbv" || element.type().is_pointer())
+    is_bv_type(probe) || is_floatbv_type(probe) || element.type().is_pointer())
   {
     // element != 0
     expr2tc el2;
@@ -3247,7 +3597,7 @@ exprt function_call_expr::handle_any_all(ReduceOp op, const char *name)
 
   // Sets share the PyListObject* representation, so the list-backed model
   // handles set variables transparently.
-  if (arg_expr.type() == converter_.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(arg_expr.type()))
     return handle_general_function_call();
 
   throw std::runtime_error(

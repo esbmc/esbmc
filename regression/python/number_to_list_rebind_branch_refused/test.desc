@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: TypeError: rebinding a number parameter to a list inside a branch or loop, or while another scope reads it, is not supported$

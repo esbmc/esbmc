@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  PASSED .*line 18 +dereference failure: NULL pointer \[s\.p\]$
+^  FAILED .*line 18 +dereference failure: NULL pointer \[s\.r\]$
+^VERIFICATION FAILED$

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <map>
 #include <goto-programs/contracts/contracts.h>
+#include <util/config/config.h>
 #include <util/expr/type_byte_size.h>
 #include <goto-programs/goto_loops.h>
 #include <goto-programs/remove_no_op.h>
@@ -95,9 +96,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
   // as an operand of a comparison, says nothing about whether the clause
   // demands it, so recursing into other node kinds would over-approximate.
   // The frontend may wrap the temp in a cast or compare it against zero.
-  expr2tc leaf = e;
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  expr2tc leaf = strip_typecasts(e);
   // The frontend may compare the temp against zero with the constant on
   // either side; both are the same assertion.
   if (is_notequal2t(leaf))
@@ -108,8 +107,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
     else if (is_constant_number(ne.side_1))
       leaf = ne.side_2;
   }
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  leaf = strip_typecasts(leaf);
 
   return is_symbol2t(leaf) && to_symbol2t(leaf).thename == name;
 }
@@ -668,10 +666,8 @@ static expr2tc reconstruct_conditional_value(
 // temporary variables (tmp$1, tmp$2, etc). This function recursively inlines
 // these temporaries to get back the original expression.
 //
-// IMPORTANT: When a temporary variable has multiple assignments (conditional
-// assignments), we need to handle this carefully. If one assignment is a
-// constant (like 0 or 1) and the other is a more complex expression, we take
-// the complex expression as the actual value.
+// A temporary with several (conditional) assignments is folded back into an
+// if-then-else under the guards that select them.
 static expr2tc inline_temporary_variables(
   const expr2tc &expr,
   const goto_programt &function_body,
@@ -694,14 +690,16 @@ static expr2tc inline_temporary_variables(
     //   "return_value$___ESBMC_forall$"  — result of __ESBMC_forall() call
     //   "return_value$___ESBMC_exists$"  — result of __ESBMC_exists() call
     // Note: We DON'T inline return_value$___ESBMC_old$X because those need to
-    // be matched against snapshots by replace_old_in_expr
+    // be matched against snapshots by replace_old_in_expr, nor the result of
+    // __ESBMC_is_fresh, which replace_is_fresh_temps lowers by its name.
     bool is_clang_tmp = sym_name.find("$tmp") != std::string::npos;
     bool is_quantifier_retval =
       sym_name.find("return_value$___ESBMC_forall$") != std::string::npos ||
       sym_name.find("return_value$___ESBMC_exists$") != std::string::npos;
     if (
       (is_clang_tmp || is_quantifier_retval) &&
-      sym_name.find("___ESBMC_old") == std::string::npos)
+      sym_name.find("___ESBMC_old") == std::string::npos &&
+      sym_name.find("return_value$___ESBMC_is_fresh$") == std::string::npos)
     {
       // Find all assignments to this variable
       std::vector<var_assignment_info> assignments =
@@ -764,64 +762,6 @@ static expr2tc inline_temporary_variables(
         "conditional or short-circuit operator around __ESBMC_old.",
         sym_name);
       abort();
-
-      expr2tc best_value;
-      goto_programt::const_targett best_location =
-        function_body.instructions.end();
-
-      for (const auto &assign : assignments)
-      {
-        // Skip NONDET (initialization)
-        if (
-          is_sideeffect2t(assign.value) &&
-          to_sideeffect2t(assign.value).kind == sideeffect2t::allockind::nondet)
-        {
-          continue;
-        }
-
-        // Skip trivial constant assignments (0, 1, false, true)
-        // These are short-circuit markers, not the actual expression
-        if (is_constant_bool2t(assign.value))
-        {
-          continue;
-        }
-        if (is_constant_int2t(assign.value))
-        {
-          auto val = to_constant_int2t(assign.value).value;
-          if (val == 0 || val == 1)
-            continue;
-        }
-
-        // Special case: if RHS is an old_snapshot sideeffect, DON'T inline
-        // further
-        if (
-          is_sideeffect2t(assign.value) &&
-          to_sideeffect2t(assign.value).kind ==
-            sideeffect2t::allockind::old_snapshot)
-        {
-          return expr;
-        }
-
-        // Found a meaningful assignment (references another temp or is a
-        // complex expr)
-        best_value = assign.value;
-        best_location = assign.location;
-        break;
-      }
-
-      if (is_nil_expr(best_value))
-      {
-        // All assignments were trivial - this shouldn't happen for valid
-        // ensures Fall back to returning the original expression
-        log_warning(
-          "Could not find meaningful assignment for temporary variable: {}",
-          sym_name);
-        return expr;
-      }
-
-      // Recursively inline the best value
-      return inline_temporary_variables(
-        best_value, function_body, best_location);
     }
   }
 
@@ -838,35 +778,6 @@ expr2tc
 code_contractst::extract_ensures_from_body(const goto_programt &function_body)
 {
   return extract_clauses_from_body(function_body, "contract::ensures");
-}
-
-expr2tc code_contractst::extract_requires_clause(const symbolt &contract_symbol)
-{
-  // Extract from contract symbol's value field
-  // The value field should contain a struct with requires/ensures expressions
-  if (contract_symbol.get_value().is_nil())
-    return gen_true_expr();
-
-  // For now, return the entire value as requires
-  // TODO: Parse structured contract data if needed
-  expr2tc req;
-  migrate_symbol_value(contract_symbol, req);
-  return req;
-}
-
-expr2tc code_contractst::extract_ensures_clause(const symbolt &contract_symbol)
-{
-  // Extract from contract symbol's value field
-  if (contract_symbol.get_value().is_nil())
-    return gen_true_expr();
-
-  // TODO: Implement proper separation of requires and ensures from contract
-  // symbol Currently, we extract ensures clauses from function body instead
-  // This function is used for contract replacement mode which is not fully
-  // implemented yet
-  log_warning(
-    "extract_ensures_clause from contract symbol not fully implemented");
-  return gen_true_expr();
 }
 
 // Helper function to check if function has an explicit empty assigns clause
@@ -970,39 +881,41 @@ static bool skip_pointee_havoc(const type2tc &pointee)
 // A pointer parameter is pass-by-value, so the callee cannot change the
 // caller's pointer, only what it points at. Havocking the argument itself both
 // misses that write and invents a bogus pointer, which the ensures ASSUME then
-// dereferences. Only the first element is reached this way; widening needs an
-// object, which only the decay case names. Nil when there is nothing to write
-// through.
-static expr2tc havoc_through_pointer(const expr2tc &place, const namespacet &ns)
-{
-  if (!is_pointer_type(place))
-    return place;
-
-  type2tc pointee = ns.follow(to_pointer_type(place->type).subtype);
-  if (skip_pointee_havoc(pointee))
-    return expr2tc();
-
-  return dereference2tc(pointee, place);
-}
-
-// A void * argument names no pointee type, so havoc each object it may point
-// to, which symex resolves against its value set (#7067).
-static bool havoc_void_pointee(
-  const expr2tc &place,
+// dereferences. The callee may write every element from there on, and a pointer
+// names neither its object nor, for void *, a type (#7067), so havoc each
+// object it may point to, which symex resolves against its value set (#6961).
+// Returns the place still to havoc: the first element, which also reports a
+// null pointer, or nil when there is none.
+static expr2tc havoc_pointees(
+  const expr2tc &pointer,
+  const namespacet &ns,
   const locationt &location,
   goto_programt &dest)
 {
-  if (
-    !is_pointer_type(place) ||
-    !is_empty_type(to_pointer_type(place->type).subtype))
-    return false;
+  if (!is_pointer_type(pointer))
+    return pointer;
+
+  const type2tc pointee = ns.follow(to_pointer_type(pointer->type).subtype);
+  if (!is_empty_type(pointee) && skip_pointee_havoc(pointee))
+  {
+    // The frame the contract named cannot be written, so say so: a dropped
+    // target reads exactly like one that was havocked.
+    log_warning(
+      "__ESBMC_assigns: nothing can be written through the pointer parameter "
+      "named at {}; the caller keeps its pre-call value",
+      location.as_string());
+    return expr2tc();
+  }
 
   goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
   t->code = code_function_call2tc(
-    expr2tc(), havoc_object_function(), std::vector<expr2tc>{place});
+    expr2tc(),
+    havoc_object_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer)});
   t->location = location;
   t->location.comment("contract havoc assigns");
-  return true;
+  return is_empty_type(pointee) ? expr2tc() : dereference2tc(pointee, pointer);
 }
 
 expr2tc code_contractst::instantiate_assigns_target(
@@ -1096,77 +1009,6 @@ code_contractst::extract_assigns_from_body(const goto_programt &function_body)
     "extract_assigns_from_body: found {} assigns targets",
     assigns_targets.size());
   return assigns_targets;
-}
-
-expr2tc
-code_contractst::extract_assigns_clause(const symbolt & /* contract_symbol */)
-{
-  // TODO: Extract assigns clause from contract symbol
-  log_warning("extract_assigns_clause is not yet implemented");
-  return expr2tc();
-}
-
-std::vector<expr2tc>
-code_contractst::extract_assigns_targets(const expr2tc &assigns_clause)
-{
-  std::vector<expr2tc> targets;
-  if (is_nil_expr(assigns_clause))
-    return targets;
-
-  // TODO: Parse assigns clause to extract target list
-  targets.push_back(assigns_clause);
-  return targets;
-}
-
-void code_contractst::havoc_assigns_targets(
-  const expr2tc &assigns_clause,
-  goto_programt &dest,
-  const locationt &location)
-{
-  std::vector<expr2tc> targets = extract_assigns_targets(assigns_clause);
-  if (targets.empty())
-    return;
-
-  for (const auto &target : targets)
-  {
-    expr2tc rhs = gen_nondet(target->type);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(target, rhs);
-    t->location = location;
-    t->location.comment("contract assigns: assign non-deterministic value");
-  }
-}
-
-void code_contractst::havoc_function_parameters(
-  const symbolt &original_func,
-  goto_programt &dest,
-  const locationt &location)
-{
-  if (!is_code_type(migrate_symbol_type(original_func)))
-    return;
-
-  const code_typet &code_type = to_code_type(original_func.get_type());
-  const code_typet::argumentst &params = code_type.arguments();
-
-  for (const auto &param : params)
-  {
-    // Build LHS symbol for the parameter
-    type2tc param_type = migrate_type(param.type());
-    expr2tc lhs = symbol2tc(param_type, param.get_identifier());
-
-    // Do not assign nondeterministic values to pointers when value-set based
-    // symex objects are enabled, to be consistent with loop invariant havoc.
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(lhs))
-      continue;
-
-    expr2tc rhs = gen_nondet(lhs->type);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(lhs, rhs);
-    t->location = location;
-    t->location.comment("contract havoc parameter");
-  }
 }
 
 // Python module-level globals carry static_lifetime=false so the C-side
@@ -1788,9 +1630,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // Strip typecasts (e.g. (void*)(&hdr_len) → &hdr_len) to recover the
     // true type.  __ESBMC_is_fresh takes void* so the frontend inserts an
     // implicit cast, losing the actual type of the pointed-to pointer.
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
 
     // Determine the lvalue to assign the malloc result to.
     //
@@ -1872,9 +1712,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   std::set<irep_idt> is_fresh_allocated_params, is_fresh_separated_params;
   for (const auto &info : is_fresh_calls)
   {
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
     if (is_address_of2t(stripped))
       stripped = to_address_of2t(stripped).ptr_obj;
     if (!is_symbol2t(stripped))
@@ -1986,6 +1824,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   std::vector<ptr_field_snapshot_t> ptr_field_snaps;
   std::vector<ptr_deref_snapshot_t> ptr_deref_snaps;
   std::vector<arr_elem_snapshot_t> arr_elem_snaps;
+  std::vector<global_ptr_snapshot_t> global_ptr_snaps;
   frame_enforcert::classified_assignst classified_assigns;
   if (check_assigns_compliance && declares_frame)
   {
@@ -1993,17 +1832,23 @@ goto_programt code_contractst::generate_checking_wrapper(
 
     // 3b-i. Snapshot global variables
     auto globals = frame_enforcert::collect_global_variables(context);
-    if (!globals.empty())
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: snapshotting {} globals for assigns "
-        "compliance of {}",
-        globals.size(),
-        func_name);
-      frame_enforcer.materialize_snapshots(
-        globals, wrapper, location, "contract_" + func_name);
-    }
+    // The enforcer reads a bare pointer target as naming its pointee, so a
+    // pointer global the clause names is left out here.
+    std::erase_if(globals, [&assigns_targets](const expr2tc &g) {
+      return is_pointer_type(g) &&
+             std::find(assigns_targets.begin(), assigns_targets.end(), g) !=
+               assigns_targets.end();
+    });
+    log_debug(
+      "contracts",
+      "generate_checking_wrapper: snapshotting {} globals for assigns "
+      "compliance of {}",
+      globals.size(),
+      func_name);
+    // Also when empty, to drop the snapshots of the previous function.
+    frame_enforcer.materialize_snapshots(
+      globals, wrapper, location, "contract_" + func_name);
+    frame_enforcer.capture_pointee_targets(assigns_targets, wrapper, location);
 
     // 3b-ii. Classify assigns targets (needed for both ptr-field and ptr-deref)
     classified_assigns =
@@ -2039,6 +1884,17 @@ goto_programt code_contractst::generate_checking_wrapper(
         ptr_deref_snaps.size(),
         func_name);
     }
+
+    global_ptr_snaps = materialize_global_ptr_snapshots(
+      assigns_targets, wrapper, location, func_name);
+    materialize_param_field_pointee_snapshots(
+      assigns_targets,
+      original_func,
+      param_extents,
+      wrapper,
+      location,
+      func_name,
+      global_ptr_snaps);
 
     // 3b-v. Phase 2B: nondet-witness snapshot for array element assigns
     arr_elem_snaps = materialize_arr_elem_snapshots(
@@ -2164,6 +2020,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // 3c-iv. Phase 2B: assert array element assigns compliance
     if (!arr_elem_snaps.empty())
       emit_arr_elem_assertions(arr_elem_snaps, wrapper, location);
+    emit_global_ptr_assertions(global_ptr_snaps, wrapper, location);
   }
 
   // 4. Assert ensures clause (replace __ESBMC_return_value and __ESBMC_old)
@@ -2387,9 +2244,7 @@ expr2tc code_contractst::replace_return_value_in_expr(
       else
       {
         // Peel any intermediate typecasts to find the underlying symbol.
-        expr2tc inner = cast_source;
-        while (is_typecast2t(inner))
-          inner = to_typecast2t(inner).from;
+        expr2tc inner = strip_typecasts(cast_source);
 
         if (is_symbol2t(inner))
         {
@@ -2626,15 +2481,19 @@ code_contractst::extract_is_fresh_mappings_from_body(
 // to one reached through another pointer. Nil for any other shape, including
 // `&p[i]` and `&p->f`, whose base symbol is itself a pointer and so says
 // nothing about what it points at.
-static expr2tc named_base_object(const expr2tc &ptr)
+static expr2tc named_base_object(const expr2tc &ptr_arg)
 {
+  // A pointer cast, such as the conversion to a `void *` parameter, names the
+  // same object at the same offset.
+  expr2tc ptr = ptr_arg;
+  while (is_typecast2t(ptr) && is_pointer_type(ptr) &&
+         is_pointer_type(to_typecast2t(ptr).from))
+    ptr = to_typecast2t(ptr).from;
+
   if (!is_address_of2t(ptr))
     return expr2tc();
 
-  expr2tc obj = to_address_of2t(ptr).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
 
   if (!is_symbol2t(obj) || is_pointer_type(obj->type))
     return expr2tc();
@@ -2850,8 +2709,7 @@ expr2tc code_contractst::try_replace_ptr_region_old(
   expr2tc base = add.side_1;
   if (is_dereference2t(base))
     base = to_dereference2t(base).value;
-  while (is_typecast2t(base))
-    base = to_typecast2t(base).from;
+  base = strip_typecasts(base);
 
   if (!is_symbol2t(base) || !is_old_temp_symbol(base))
     return expr2tc();
@@ -2889,11 +2747,8 @@ expr2tc code_contractst::replace_old_in_expr(
   if (is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-
     // Strip typecasts to find the underlying symbol
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (
       expr2tc region_replacement =
@@ -2978,9 +2833,7 @@ static bool find_ptr_region_use(
   if (inside_quantifier && is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (is_add2t(ptr_expr))
     {
@@ -2992,8 +2845,7 @@ static bool find_ptr_region_use(
       expr2tc base = to_add2t(ptr_expr).side_1;
       if (is_dereference2t(base))
         base = to_dereference2t(base).value;
-      while (is_typecast2t(base))
-        base = to_typecast2t(base).from;
+      base = strip_typecasts(base);
       if (is_symbol2t(base) && to_symbol2t(base).thename == old_temp_thename)
       {
         out_elem_type = deref.type;
@@ -3179,6 +3031,78 @@ code_contractst::collect_old_snapshots_from_body(
 // Pointer-struct-field assigns compliance helpers
 // ---------------------------------------------------------------------------
 
+void code_contractst::snapshot_unlisted_members(
+  const expr2tc &object,
+  const std::string &label,
+  const std::vector<irep_idt> &prefix,
+  const std::set<std::vector<irep_idt>> &assigned_paths,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name,
+  std::vector<ptr_field_snapshot_t> &result)
+{
+  const type2tc object_type = ns.follow(object->type);
+  const struct_type2t &stype = to_struct_type(object_type);
+  for (size_t i = 0; i < stype.member_names.size(); ++i)
+  {
+    const irep_idt &field = stype.member_names[i];
+    // Padding holds no value; a whole-struct havoc changes it
+    if (is_padding_name(id2string(field)))
+      continue;
+    std::vector<irep_idt> path = prefix;
+    path.push_back(field);
+    if (assigned_paths.count(path))
+      continue;
+
+    const type2tc &ftype = stype.members[i];
+    const expr2tc field_expr = member2tc(ftype, object, field);
+    const bool partly_listed = std::any_of(
+      assigned_paths.begin(), assigned_paths.end(), [&path](const auto &p) {
+        return p.size() > path.size() &&
+               std::equal(path.begin(), path.end(), p.begin());
+      });
+    if (partly_listed && is_struct_type(ns.follow(ftype)))
+    {
+      snapshot_unlisted_members(
+        field_expr,
+        label + id2string(field) + ".",
+        path,
+        assigned_paths,
+        wrapper,
+        location,
+        func_name,
+        result);
+      continue;
+    }
+
+    std::string snap_name = "__ESBMC_frame_snap_ptrf_" + func_name + "_" +
+                            id2string(field) + "_" +
+                            std::to_string(ptr_field_snap_counter++);
+
+    symbolt snap_sym_obj;
+    snap_sym_obj.name = snap_name;
+    snap_sym_obj.id = snap_name;
+    set_symbol_type(snap_sym_obj, ftype);
+    snap_sym_obj.lvalue = true;
+    snap_sym_obj.static_lifetime = false;
+    snap_sym_obj.file_local = false;
+    symbolt *added = context.move_symbol_to_context(snap_sym_obj);
+    expr2tc snap_expr = symbol2tc(ftype, added->id);
+
+    goto_programt::targett decl_inst = wrapper.add_instruction(DECL);
+    decl_inst->code = code_decl2tc(ftype, added->id);
+    decl_inst->location = location;
+    decl_inst->location.comment("frame: ptr-field snapshot declaration");
+
+    goto_programt::targett assign_inst = wrapper.add_instruction(ASSIGN);
+    assign_inst->code = code_assign2tc(snap_expr, field_expr);
+    assign_inst->location = location;
+    assign_inst->location.comment("frame: capture ptr-field pre-state");
+
+    result.push_back({field_expr, label + id2string(field), snap_expr});
+  }
+}
+
 std::vector<code_contractst::ptr_field_snapshot_t>
 code_contractst::materialize_ptr_field_snapshots(
   const frame_enforcert::classified_assignst &classified,
@@ -3197,7 +3121,7 @@ code_contractst::materialize_ptr_field_snapshots(
 
   const code_type2t &code_type = to_code_type(func_type);
 
-  for (const auto &[ptr_name, assigned_fields] : classified.ptr_field_targets)
+  for (const auto &[ptr_name, assigned_paths] : classified.ptr_field_targets)
   {
     // Find the parameter whose identifier matches ptr_name
     for (size_t i = 0; i < code_type.arguments.size(); ++i)
@@ -3216,103 +3140,16 @@ code_contractst::materialize_ptr_field_snapshots(
       if (!is_struct_type(pointee_type))
         break;
 
-      expr2tc ptr_sym = symbol2tc(param_type, ptr_name);
-      expr2tc deref_expr = dereference2tc(pointee_type, ptr_sym);
-
-      // Paths the clause names, relative to *ptr_sym: {"count"} for
-      // ctx->count, {"end", "v"} for l->end.v.
-      std::vector<std::vector<irep_idt>> named;
-      for (const irep_idt &field : assigned_fields)
-        named.push_back({field});
-      auto nit = classified.ptr_nested_targets.find(ptr_name);
-      if (nit != classified.ptr_nested_targets.end())
-        named.insert(named.end(), nit->second.begin(), nit->second.end());
-
-      // Snapshot every field of \p obj no path names whole, descending into
-      // a field the clause names only part of.
-      std::function<void(
-        const expr2tc &,
-        const struct_type2t &,
-        const std::string &,
-        const std::vector<std::vector<irep_idt>> &)>
-        snapshot_fields = [&](
-                            const expr2tc &obj,
-                            const struct_type2t &stype,
-                            const std::string &label,
-                            const std::vector<std::vector<irep_idt>> &paths) {
-          for (size_t i = 0; i < stype.member_names.size(); ++i)
-          {
-            const irep_idt &field = stype.member_names[i];
-            // Padding holds no value; a whole-struct havoc changes it
-            if (is_padding_name(id2string(field)))
-              continue;
-
-            bool whole = false;
-            std::vector<std::vector<irep_idt>> below;
-            for (const auto &path : paths)
-              if (path.front() == field)
-              {
-                if (path.size() == 1)
-                  whole = true;
-                else
-                  below.emplace_back(path.begin() + 1, path.end());
-              }
-            if (whole)
-              continue; // This field is explicitly assigned — skip
-
-            const type2tc &ftype = stype.members[i];
-            const std::string field_label = label + id2string(field);
-            const type2tc followed =
-              is_symbol_type(ftype) ? ns.follow(ftype) : ftype;
-            if (!below.empty() && is_struct_type(followed))
-            {
-              snapshot_fields(
-                member2tc(followed, obj, field),
-                to_struct_type(followed),
-                field_label + ".",
-                below);
-              continue;
-            }
-
-            std::string snap_name = "__ESBMC_frame_snap_ptrf_" + func_name +
-                                    "_" + id2string(ptr_name) + "_" +
-                                    id2string(field) + "_" +
-                                    std::to_string(ptr_field_snap_counter++);
-
-            symbolt snap_sym_obj;
-            snap_sym_obj.name = snap_name;
-            snap_sym_obj.id = snap_name;
-            set_symbol_type(snap_sym_obj, ftype);
-            snap_sym_obj.lvalue = true;
-            snap_sym_obj.static_lifetime = false;
-            snap_sym_obj.file_local = false;
-            symbolt *added = context.move_symbol_to_context(snap_sym_obj);
-            expr2tc snap_expr = symbol2tc(ftype, added->id);
-
-            // DECL snapshot variable
-            goto_programt::targett decl_inst = wrapper.add_instruction(DECL);
-            decl_inst->code = code_decl2tc(ftype, added->id);
-            decl_inst->location = location;
-            decl_inst->location.comment(
-              "frame: ptr-field snapshot declaration");
-
-            // ASSIGN snapshot = ptr->field (pre-call value)
-            expr2tc field_expr = member2tc(ftype, obj, field);
-            goto_programt::targett assign_inst =
-              wrapper.add_instruction(ASSIGN);
-            assign_inst->code = code_assign2tc(snap_expr, field_expr);
-            assign_inst->location = location;
-            assign_inst->location.comment("frame: capture ptr-field pre-state");
-
-            result.push_back({field_expr, field_label, snap_expr});
-          }
-        };
-
-      snapshot_fields(
-        deref_expr,
-        to_struct_type(pointee_type),
+      const expr2tc ptr_sym = symbol2tc(param_type, ptr_name);
+      snapshot_unlisted_members(
+        dereference2tc(pointee_type, ptr_sym),
         id2string(ptr_name) + "->",
-        named);
+        {},
+        assigned_paths,
+        wrapper,
+        location,
+        func_name,
+        result);
       break; // matched the parameter
     }
   }
@@ -3326,8 +3163,10 @@ void code_contractst::emit_ptr_field_assertions(
 {
   for (const auto &entry : snapshots)
   {
+    expr2tc guard = equality2tc(entry.field_expr, entry.snapshot_sym);
+
     goto_programt::targett t = wrapper.add_instruction(ASSERT);
-    t->guard = equality2tc(entry.field_expr, entry.snapshot_sym);
+    t->guard = guard;
     t->location = location;
     t->location.comment(
       "assigns compliance: " + entry.label + " not in assigns clause");
@@ -3459,9 +3298,7 @@ void code_contractst::materialize_ptr_deref_array_field(
 /// stripping has to be revisited with it.
 static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
 {
-  expr2tc e = target;
-  while (is_typecast2t(e))
-    e = to_typecast2t(e).from;
+  expr2tc e = strip_typecasts(target);
 
   // `__ESBMC_assigns(*p)`: the whole pointee, hence every field. A bare `p`
   // names the pointer, not what it points at, so it is deliberately not
@@ -3469,9 +3306,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   // never granted.
   if (is_dereference2t(e))
   {
-    expr2tc whole = to_dereference2t(e).value;
-    while (is_typecast2t(whole))
-      whole = to_typecast2t(whole).from;
+    expr2tc whole = strip_typecasts(to_dereference2t(e).value);
     return is_symbol2t(whole) ? whole : expr2tc();
   }
 
@@ -3484,9 +3319,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   if (!is_dereference2t(src))
     return expr2tc();
 
-  expr2tc ptr = to_dereference2t(src).value;
-  while (is_typecast2t(ptr))
-    ptr = to_typecast2t(ptr).from;
+  expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
   return is_symbol2t(ptr) ? ptr : expr2tc();
 }
 
@@ -3550,6 +3383,30 @@ code_contractst::materialize_ptr_deref_snapshots(
       // Direct: pointer_target IS the param symbol
       if (is_symbol2t(t) && to_symbol2t(t).thename == param_id)
         goto next_param;
+
+      // A view of the param, such as the byte view *(uint8_t(*)[n])p that
+      // CBMC's memory_slice(p, n) becomes, covers *p when it spans at least
+      // sizeof(*p).
+      if (is_typecast2t(t) && is_pointer_type(t->type))
+      {
+        expr2tc base = strip_typecasts(t);
+        if (is_symbol2t(base) && to_symbol2t(base).thename == param_id)
+        {
+          try
+          {
+            if (
+              ns.follow(to_pointer_type(t->type).subtype)->get_width() >=
+              pointee->get_width())
+              goto next_param;
+          }
+          catch (const array_type2t::array_size_excp &)
+          {
+          }
+          catch (const type2t::symbolic_type_excp &)
+          {
+          }
+        }
+      }
 
       // Pointer arithmetic (arr+idx, arr-off, ...): check both operands
       // arr[idx] compiles to *(arr+idx), so pointer_target = arr + idx.
@@ -3850,6 +3707,342 @@ void code_contractst::emit_ptr_deref_assertions(
   }
 }
 
+namespace
+{
+/// True if \p e contains a symbol named \p id.
+bool expr_mentions_symbol(const expr2tc &e, const irep_idt &id)
+{
+  if (!e)
+    return false;
+  if (is_symbol2t(e) && to_symbol2t(e).thename == id)
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (expr_mentions_symbol(*e->get_sub_expr(i), id))
+      return true;
+  return false;
+}
+
+/// User-visible global variables of pointer type.
+std::vector<symbolt> collect_global_pointer_symbols(const contextt &context)
+{
+  std::vector<symbolt> globals;
+  context.foreach_operand([&](const symbolt &s) {
+    if (!s.lvalue || s.is_type || !s.static_lifetime || s.is_extern)
+      return;
+    if (id2string(s.name).starts_with("__ESBMC_"))
+      return;
+    if (is_pointer_type(migrate_symbol_type(s)))
+      globals.push_back(s);
+  });
+  return globals;
+}
+
+/// The pointee of \p gtype whose value can be snapshotted, or an empty
+/// type when there is none (void, code, nil or array pointees).
+type2tc snapshot_pointee(const type2tc &gtype, const namespacet &ns)
+{
+  type2tc pointee = to_pointer_type(gtype).subtype;
+  if (is_symbol_type(pointee))
+    pointee = ns.follow(pointee);
+  if (
+    is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee) ||
+    is_array_type(pointee))
+    return type2tc();
+  return pointee;
+}
+} // namespace
+
+std::vector<code_contractst::global_ptr_snapshot_t>
+code_contractst::materialize_global_ptr_snapshots(
+  const std::vector<expr2tc> &assigns_targets,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name)
+{
+  std::vector<global_ptr_snapshot_t> result;
+  for (const symbolt &g : collect_global_pointer_symbols(context))
+  {
+    const type2tc gtype = migrate_symbol_type(g);
+    const type2tc pointee = snapshot_pointee(gtype, ns);
+    if (!pointee)
+      continue;
+
+    const expr2tc sym = symbol2tc(gtype, g.id);
+    if (
+      std::any_of(
+        assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
+          return expr_mentions_symbol(t, g.id);
+        }))
+      continue;
+
+    const std::string base =
+      func_name + "_" + std::to_string(ptr_deref_snap_counter++);
+    auto capture = [&](const std::string &tag, const expr2tc &rhs) {
+      return capture_pre_state(
+        "__ESBMC_frame_gptr_" + tag + "_" + base,
+        rhs,
+        wrapper,
+        location,
+        "frame: capture global pointer pointee pre-state");
+    };
+
+    global_ptr_snapshot_t entry;
+    entry.pointee = pointee;
+    entry.label = "*" + get_pretty_name(id2string(g.name));
+    entry.ptr_snap = capture("p", sym);
+    entry.valid_snap = capture(
+      "v", and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype))));
+    entry.val_snap = capture(
+      "x",
+      if2tc(
+        pointee,
+        entry.valid_snap,
+        dereference2tc(pointee, sym),
+        gen_zero(pointee)));
+    result.push_back(entry);
+  }
+  return result;
+}
+
+void code_contractst::emit_global_ptr_assertions(
+  const std::vector<global_ptr_snapshot_t> &snapshots,
+  goto_programt &wrapper,
+  const locationt &location)
+{
+  for (const auto &snap : snapshots)
+  {
+    goto_programt::targett t = wrapper.add_instruction(ASSERT);
+    t->guard = or2tc(
+      not2tc(snap.valid_snap),
+      equality2tc(dereference2tc(snap.pointee, snap.ptr_snap), snap.val_snap));
+    t->location = location;
+    t->location.comment(
+      "assigns compliance: " + snap.label + " not in assigns clause");
+    t->location.property("assigns compliance");
+  }
+}
+
+expr2tc code_contractst::capture_pre_state(
+  const std::string &name,
+  const expr2tc &rhs,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &comment)
+{
+  expr2tc snap = declare_local_symbol(name, rhs->type);
+  auto decl = wrapper.add_instruction(DECL);
+  decl->code = code_decl2tc(rhs->type, to_symbol2t(snap).thename);
+  decl->location = location;
+  auto asg = wrapper.add_instruction(ASSIGN);
+  asg->code = code_assign2tc(snap, rhs);
+  asg->location = location;
+  asg->location.comment(comment);
+  return snap;
+}
+
+namespace
+{
+/// True if \p e is `p->f1->...->fn`: the first \p n fields of \p path, read
+/// from what parameter \p param points at.
+bool is_param_path(
+  const expr2tc &e,
+  const irep_idt &param,
+  const std::vector<irep_idt> &path,
+  size_t n)
+{
+  const expr2tc s = strip_typecasts(e);
+  if (n == 0)
+    return is_symbol2t(s) && to_symbol2t(s).thename == param;
+  if (!is_member2t(s) || to_member2t(s).member != path[n - 1])
+    return false;
+  const expr2tc src = strip_typecasts(to_member2t(s).source_value);
+  return is_dereference2t(src) &&
+         is_param_path(to_dereference2t(src).value, param, path, n - 1);
+}
+
+bool mentions_param_path(
+  const expr2tc &e,
+  const irep_idt &param,
+  const std::vector<irep_idt> &path)
+{
+  if (!e)
+    return false;
+  if (is_param_path(e, param, path, path.size()))
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (mentions_param_path(*e->get_sub_expr(i), param, path))
+      return true;
+  return false;
+}
+
+/// True if \p e reaches memory through `p->f`, as `*p->f`, `p->f->x` and
+/// `p->f[i]` do, where `p->f` is the pointer at \p path.
+bool derefs_param_path(
+  const expr2tc &e,
+  const irep_idt &param,
+  const std::vector<irep_idt> &path)
+{
+  if (!e)
+    return false;
+  const expr2tc *through = is_dereference2t(e) ? &to_dereference2t(e).value
+                           : is_index2t(e)     ? &to_index2t(e).source_value
+                                               : nullptr;
+  if (through && mentions_param_path(*through, param, path))
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (derefs_param_path(*e->get_sub_expr(i), param, path))
+      return true;
+  return false;
+}
+
+/// The number of pointer fields followed from a parameter, which bounds the
+/// snapshots on a wide graph of struct types.
+const size_t max_field_depth = 3;
+} // namespace
+
+void code_contractst::materialize_param_field_pointee_snapshots(
+  const std::vector<expr2tc> &assigns_targets,
+  const symbolt &original_func,
+  const std::map<irep_idt, param_extentt> &param_extents,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name,
+  std::vector<global_ptr_snapshot_t> &result)
+{
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (assigns_targets.empty() || !is_code_type(func_type))
+    return;
+  const code_type2t &code_type = to_code_type(func_type);
+  std::vector<expr2tc> params;
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
+    if (is_pointer_type(code_type.arguments[i]))
+      params.push_back(
+        symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
+
+  std::vector<field_pointer_t> level;
+  for (const expr2tc &p : params)
+  {
+    // As for *p itself, an unjustified backing cannot be read.
+    auto extent = param_extents.find(to_symbol2t(p).thename);
+    if (extent != param_extents.end() && !extent->second.justified)
+      continue;
+    type2tc pointee = to_pointer_type(p->type).subtype;
+    if (is_symbol_type(pointee))
+      pointee = ns.follow(pointee);
+    if (is_struct_type(pointee))
+      level.push_back(
+        {p,
+         {},
+         p,
+         and2tc(notequal2tc(p, gen_zero(p->type)), valid_object2tc(p)),
+         pointee,
+         {pointee}});
+  }
+
+  // An object a pointer parameter, or a shorter path, points at is checked
+  // through that pointer, where the assigns clause may allow its writes.
+  std::vector<expr2tc> shallower = params;
+  for (size_t depth = 0; depth < max_field_depth && !level.empty(); ++depth)
+    level = snapshot_field_pointees(
+      level, shallower, assigns_targets, wrapper, location, func_name, result);
+}
+
+std::vector<code_contractst::field_pointer_t>
+code_contractst::snapshot_field_pointees(
+  const std::vector<field_pointer_t> &level,
+  std::vector<expr2tc> &shallower,
+  const std::vector<expr2tc> &assigns_targets,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name,
+  std::vector<global_ptr_snapshot_t> &result)
+{
+  auto capture = [&](const std::string &tag, const expr2tc &rhs) {
+    return capture_pre_state(
+      "__ESBMC_frame_fptr_" + tag + "_" + func_name + "_" +
+        std::to_string(ptr_deref_snap_counter++),
+      rhs,
+      wrapper,
+      location,
+      "frame: capture field pointee pre-state");
+  };
+
+  std::vector<field_pointer_t> fields;
+  for (const field_pointer_t &node : level)
+  {
+    const struct_type2t &st = to_struct_type(node.pointee);
+    for (size_t f = 0; f < st.members.size(); ++f)
+    {
+      const type2tc &ftype = st.members[f];
+      const type2tc target =
+        is_pointer_type(ftype) ? snapshot_pointee(ftype, ns) : type2tc();
+      if (!target)
+        continue;
+      field_pointer_t field = node;
+      field.path.push_back(st.member_names[f]);
+      field.ptr = capture(
+        "p",
+        if2tc(
+          ftype,
+          node.reached,
+          member2tc(
+            ftype, dereference2tc(node.pointee, node.ptr), st.member_names[f]),
+          gen_zero(ftype)));
+      field.pointee = target;
+      fields.push_back(field);
+    }
+  }
+
+  std::vector<field_pointer_t> next;
+  for (field_pointer_t &field : fields)
+  {
+    expr2tc valid = and2tc(
+      notequal2tc(field.ptr, gen_zero(field.ptr->type)),
+      valid_object2tc(field.ptr));
+    for (const expr2tc &q : shallower)
+      valid = and2tc(valid, not2tc(same_object2tc(field.ptr, q)));
+    field.reached = capture("v", valid);
+
+    const irep_idt &param = to_symbol2t(field.param).thename;
+    if (std::none_of(
+          assigns_targets.begin(),
+          assigns_targets.end(),
+          [&](const expr2tc &t) {
+            return derefs_param_path(t, param, field.path);
+          }))
+    {
+      global_ptr_snapshot_t entry;
+      entry.pointee = field.pointee;
+      entry.label = "*" + id2string(param);
+      for (const irep_idt &name : field.path)
+        entry.label += "->" + id2string(name);
+      entry.ptr_snap = field.ptr;
+      entry.valid_snap = field.reached;
+      entry.val_snap = capture(
+        "x",
+        if2tc(
+          field.pointee,
+          field.reached,
+          dereference2tc(field.pointee, field.ptr),
+          gen_zero(field.pointee)));
+      result.push_back(entry);
+    }
+
+    // A struct type already on the path, as in a list, ends the walk.
+    if (
+      is_struct_type(field.pointee) &&
+      std::find(field.seen.begin(), field.seen.end(), field.pointee) ==
+        field.seen.end())
+    {
+      field.seen.push_back(field.pointee);
+      next.push_back(field);
+    }
+  }
+  for (const field_pointer_t &field : fields)
+    shallower.push_back(field.ptr);
+  return next;
+}
+
 // ========== Phase 2B: array element assigns compliance ==========
 
 namespace
@@ -3952,10 +4145,9 @@ code_contractst::materialize_arr_elem_snapshots(
     //
     // That path maps the index through `in_pre_state`, which resolves a symbol
     // against `active_snapshots` -- the globals snapshotted at 3b-i. Not enough
-    // here: `collect_global_variables` skips pointer types, so an index reached
-    // through one (`__ESBMC_assigns(buf[*p], *p)`, the same idiom with the
-    // cursor passed in rather than global) resolves to nothing and is read back
-    // live. Capturing each index outright covers both.
+    // here: an index reached through a pointer (`__ESBMC_assigns(buf[*p], *p)`,
+    // the same idiom with the cursor passed in rather than global) is still
+    // read back live. Capturing each index outright covers both.
     std::vector<expr2tc> declared_indices;
     for (const expr2tc &idx : group.indices)
     {
@@ -4492,6 +4684,11 @@ code_contractst::materialize_old_snapshots_at_callsite(
     code_contractst::old_snapshot_t snap_entry;
     snap_entry.original_expr = temp_var;    // what to find in ensures
     snap_entry.snapshot_var = snapshot_var; // what to replace with
+    // A region snapshot is an array: replace_old_in_expr must index it rather
+    // than put it where the old pointer was, which leaves pointer arithmetic
+    // on an array that the SMT encoding rejects (#7057).
+    snap_entry.is_ptr_region = old_snapshots[i].is_ptr_region;
+    snap_entry.region_elem_type = old_snapshots[i].region_elem_type;
     callsite_snapshots.push_back(snap_entry);
   }
 
@@ -4546,9 +4743,7 @@ expr2tc code_contractst::remove_incorrect_casts(
   if (is_typecast2t(expr))
   {
     // Peel off typecasts until we reach a non-cast expression.
-    expr2tc inner = expr;
-    while (is_typecast2t(inner))
-      inner = to_typecast2t(inner).from;
+    expr2tc inner = strip_typecasts(expr);
 
     // If the innermost expression is a return_value symbol, discard all casts.
     if (is_symbol2t(inner) && is_return_value_symbol(to_symbol2t(inner)))
@@ -4826,10 +5021,11 @@ expr2tc code_contractst::fix_comparison_types(
     return new_expr;
   }
 
-  // Step 2: Handle logical operators (AND, OR) that may contain comparisons.
-  // Recurse into every operand so that nested logical sub-expressions (e.g.
-  // and(or(equality(rv, 0), ...), equality(...))) are fully processed.
-  if (is_and2t(expr) || is_or2t(expr))
+  // Step 2: Handle logical operators (AND, OR) and quantifiers that may
+  // contain comparisons. Recurse into every operand so that nested logical
+  // sub-expressions (e.g. and(or(equality(rv, 0), ...), equality(...))) are
+  // fully processed.
+  if (is_and2t(expr) || is_or2t(expr) || is_forall2t(expr) || is_exists2t(expr))
     return transform_operands_if_changed(
       expr, [this, &ret_val](const expr2tc &op) {
         return fix_comparison_types(op, ret_val);
@@ -5281,9 +5477,7 @@ bool code_contractst::find_callsite_is_fresh_extent(
     if (!call)
       continue;
 
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     if (!is_symbol2t(ptr) || to_symbol2t(ptr).thename != target_name)
       continue;
@@ -5390,12 +5584,38 @@ static void collect_clause_globals(
     [&ns, &out](const expr2tc &op) { collect_clause_globals(op, ns, out); });
 }
 
+/// Whether [a, a+na) and [b, b+nb) share no byte, for two pointers into one
+/// object. Both extents fit the object, as the lowered is_fresh asserts, so the
+/// comparison is made without an addition that could wrap.
+static expr2tc byte_ranges_disjoint(
+  const expr2tc &a,
+  const expr2tc &na,
+  const expr2tc &b,
+  const expr2tc &nb)
+{
+  auto offset = [](const expr2tc &p) {
+    return typecast2tc(
+      size_type2(),
+      pointer_offset2tc(get_int_type(config.ansi_c.address_width), p));
+  };
+  auto ends_before =
+    [&](const expr2tc &x, const expr2tc &nx, const expr2tc &y) {
+      return and2tc(
+        lessthanequal2tc(offset(x), offset(y)),
+        lessthanequal2tc(
+          typecast2tc(size_type2(), nx),
+          sub2tc(size_type2(), offset(y), offset(x))));
+    };
+  return or2tc(ends_before(a, na, b), ends_before(b, nb, a));
+}
+
 static std::vector<expr2tc> is_fresh_separations(
   const code_type2t &params,
   const std::vector<expr2tc> &actual_args,
-  const std::set<size_t> &fresh_params,
+  const std::map<size_t, expr2tc> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
-  const std::vector<expr2tc> &clause_globals)
+  const std::vector<expr2tc> &clause_globals,
+  const std::vector<expr2tc> &relief)
 {
   std::vector<expr2tc> obligations;
 
@@ -5423,7 +5643,7 @@ static std::vector<expr2tc> is_fresh_separations(
     separate_from_globals(fresh_others[a]);
   }
 
-  for (size_t i : fresh_params)
+  for (const auto &[i, size] : fresh_params)
   {
     if (i >= actual_args.size())
       continue;
@@ -5437,8 +5657,17 @@ static std::vector<expr2tc> is_fresh_separations(
       if (fresh_params.count(j) && j < i)
         continue;
 
-      obligations.push_back(
-        not2tc(same_object2tc(actual_args[i], actual_args[j])));
+      expr2tc separate = not2tc(same_object2tc(actual_args[i], actual_args[j]));
+      // Two fresh extents within one object, such as two rows of an array,
+      // are as separate as the harness's two objects.
+      if (fresh_params.count(j))
+        separate = or2tc(
+          separate,
+          byte_ranges_disjoint(
+            actual_args[i], size, actual_args[j], fresh_params.at(j)));
+      // A parameter that is fresh only under a condition owes the separation
+      // only where the clause needs that freshness (#12148).
+      obligations.push_back(or2tc(relief[j], separate));
     }
 
     separate_from_globals(actual_args[i]);
@@ -5469,9 +5698,13 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
 
   const code_type2t &params = to_code_type(func_type);
 
-  std::set<size_t> fresh_params;
+  std::map<size_t, expr2tc> fresh_params;
   std::vector<expr2tc> fresh_others;
   std::vector<is_fresh_mapping_t> req_is_fresh;
+  // Temps of the is_fresh calls on a parameter that the clause asks for only
+  // under a condition, keyed by that parameter.
+  std::map<size_t, std::vector<expr2tc>> conditional_temps;
+  const expr2tc original_clause = requires_clause;
 
   forall_goto_program_instructions (it, function_body)
   {
@@ -5482,9 +5715,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
     // Recover the guarded pointer, stripping the void* cast the frontend
     // inserts, then rebind the callee's formal parameter to the actual
     // argument passed at this call site.
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     const size_t fresh_param = fresh_param_index(ptr, params);
 
@@ -5512,7 +5743,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
       asserted_unconditionally(requires_clause, to_symbol2t(call->ret).thename))
     {
       if (fresh_param != params.arguments.size())
-        fresh_params.insert(fresh_param);
+        fresh_params.emplace(fresh_param, size);
       else
         // A global, `s->p`, `*out`: the enforce harness allocates that lvalue
         // on its own just as it does a bare parameter, so the separation has
@@ -5520,6 +5751,10 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
         // than a parameter position, which these have none of.
         fresh_others.push_back(ptr);
     }
+    else if (
+      fresh_param != params.arguments.size() &&
+      mentions_symbol(requires_clause, to_symbol2t(call->ret).thename))
+      conditional_temps[fresh_param].push_back(call->ret);
 
     // valid_object() takes a pointer operand (cf. the canonical
     // valid_object2tc(address_of(obj)) in dereference.cpp), so pass the
@@ -5542,8 +5777,19 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
   collect_clause_globals(
     extract_ensures_from_body(function_body), ns, clause_globals);
 
+  // Where the clause holds without a conditionally fresh parameter being fresh,
+  // that parameter may alias the others.
+  std::vector<expr2tc> relief(params.arguments.size(), gen_false_expr());
+  for (const auto &[param, temps] : conditional_temps)
+  {
+    expr2tc without = original_clause;
+    for (const expr2tc &temp : temps)
+      without = replace_symbol_in_expr(without, temp, gen_zero(temp->type));
+    relief[param] = replace_is_fresh_temps(without, req_is_fresh, false);
+  }
+
   separation = is_fresh_separations(
-    params, actual_args, fresh_params, fresh_others, clause_globals);
+    params, actual_args, fresh_params, fresh_others, clause_globals, relief);
   return requires_clause;
 }
 
@@ -5560,13 +5806,23 @@ static bool havoc_pointed_to_array(
     return false;
 
   const array_type2t &at = to_array_type(target->type);
-  if (!is_constant_int2t(at.array_size))
+  if (
+    !is_constant_int2t(at.array_size) ||
+    to_constant_int2t(at.array_size).value <= 0)
   {
-    // A symbolic extent has no element count to write out, so the frame cannot
-    // be havocked at all. Saying so beats a silent partial havoc.
-    log_warning(
-      "__ESBMC_assigns: array of unknown size reached through a pointer is "
-      "not havocked; the caller keeps its pre-call value");
+    // A VLA's extent is symbolic and a flexible array member's is 0, so there
+    // is no element count to write out. Havoc the whole object the array lives
+    // in instead: it may also havoc the struct's other fields, but the caller
+    // never keeps a value the callee may have overwritten.
+    const expr2tc first = index2tc(at.subtype, target, gen_ulong(0));
+    goto_programt::targett t = replacement.add_instruction(FUNCTION_CALL);
+    t->code = code_function_call2tc(
+      expr2tc(),
+      havoc_object_function(),
+      std::vector<expr2tc>{typecast2tc(
+        pointer_type2tc(get_empty_type()), address_of2tc(at.subtype, first))});
+    t->location = call_location;
+    t->location.comment("contract havoc assigns");
     return true;
   }
 
@@ -5858,20 +6114,10 @@ void code_contractst::generate_replacement_at_call(
 
       if (target_is_pointer_param && !names_place_directly)
       {
-        if (havoc_void_pointee(instantiated_target, call_location, replacement))
-          continue;
-
-        instantiated_target = havoc_through_pointer(instantiated_target, ns);
+        instantiated_target =
+          havoc_pointees(instantiated_target, ns, call_location, replacement);
         if (is_nil_expr(instantiated_target))
-        {
-          // The frame the contract named cannot be written, so say so: a
-          // dropped target reads exactly like one that was havocked.
-          log_warning(
-            "__ESBMC_assigns: nothing can be written through the pointer "
-            "parameter named at {}; the caller keeps its pre-call value",
-            call_location.as_string());
           continue;
-        }
       }
 
       // Skip pointer havoc in value-set mode (consistent with loop invariant).
@@ -5922,6 +6168,9 @@ void code_contractst::generate_replacement_at_call(
     // 2.3. Conservative havoc: No assigns clause, so havoc all globals
     // This is the old behavior - safe but may introduce false positives
     havoc_static_globals(replacement, call_location);
+    // Neither this nor 2.4 covers a write through a void pointer, or one passed
+    // as an integer or in a struct.
+    config.ansi_c.has_hidden_writes = true;
 
     log_debug(
       "contracts",
@@ -5968,14 +6217,18 @@ void code_contractst::generate_replacement_at_call(
       if (!assigns_target_exprs.empty())
         continue;
 
-      // Build  *actual_arg  dereference expression
-      expr2tc deref = dereference2tc(pointee_type, actual_args[i]);
-
-      // Generate NONDET rhs of the pointee type
-      expr2tc rhs = gen_nondet(pointee_type);
-
-      goto_programt::targett t = replacement.add_instruction(ASSIGN);
-      t->code = code_assign2tc(deref, rhs);
+      // The callee may write anywhere in the object the argument points
+      // into, not only at the element it names: f(a) may write a[1]. Havoc
+      // every object the argument may point to, without the write checks of
+      // the checked form, since a contract without assigns makes no claim
+      // that the callee writes at all.
+      goto_programt::targett t = replacement.add_instruction(FUNCTION_CALL);
+      t->code = code_function_call2tc(
+        expr2tc(),
+        symbol2tc(
+          to_symbol2t(havoc_object_function()).type,
+          "c:@F@__ESBMC_havoc_object_unchecked"),
+        std::vector<expr2tc>{actual_args[i]});
       t->location = call_location;
       t->location.comment("contract havoc pointer param");
 

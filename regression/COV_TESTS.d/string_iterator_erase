@@ -1,0 +1,2 @@
+regression/esbmc-cpp11/cpp/string_iterator_erase
+regression/esbmc-cpp11/cpp/string_iterator_erase_fail

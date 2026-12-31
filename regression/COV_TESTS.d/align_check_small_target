@@ -1,0 +1,3 @@
+regression/esbmc/align_check_small_target
+regression/esbmc/align_check_small_target_fail
+regression/esbmc/align_check_small_target_vcc

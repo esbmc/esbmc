@@ -157,14 +157,14 @@ public:
   void foreach_operand_in_order(T &&t) const
   {
     const_symbol_delegate wrapped(std::cref(t));
-    foreach_operand_impl_in_order_const(wrapped);
+    foreach_operand_impl_const(wrapped);
   }
 
   template <typename T>
   void Foreach_operand_in_order(T &&t)
   {
     symbol_delegate wrapped(std::ref(t));
-    foreach_operand_impl_in_order(wrapped);
+    foreach_operand_impl(wrapped);
   }
 
   template <typename T>
@@ -191,9 +191,6 @@ private:
 
   void foreach_operand_impl_const(const_symbol_delegate &expr) const;
   void foreach_operand_impl(symbol_delegate &expr);
-
-  void foreach_operand_impl_in_order_const(const_symbol_delegate &expr) const;
-  void foreach_operand_impl_in_order(symbol_delegate &expr);
 };
 
 #endif

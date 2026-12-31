@@ -122,6 +122,13 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_overflow2t(expr))
     return true;
 
+  // Past its extent a lambda array is unconstrained in the solver, while the
+  // simplifier reads the body there; the bounds claims decide such a read, not
+  // the rewrite. The solver's witness is an out-of-range index, and finding it
+  // took over 85 s at extent 250 (array_loop_summary_*).
+  if (is_index2t(expr) && is_array_lambda2t(to_index2t(expr).source_value))
+    return true;
+
   if (!convertible_rounding_mode(expr))
     return true;
 
@@ -131,7 +138,7 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_constant_fixedbv2t(expr) && expr->type->get_width() > 64)
     return true;
 
-  // Byte ops over an aggregate. convert_byte_extract() asserts outright on an
+  // Byte ops over an aggregate. convert_byte_extract() reads an
   // array source, and over a struct the simplifier reasons about members while
   // conversion reasons about a flat bitvector -- the two disagree on shapes
   // this check cannot arbitrate. The pipeline lowers aggregates before

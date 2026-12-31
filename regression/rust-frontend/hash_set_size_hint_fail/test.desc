@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: only\.size_hint\(\) == \(0, Some\(1\)\)
+^VERIFICATION FAILED$

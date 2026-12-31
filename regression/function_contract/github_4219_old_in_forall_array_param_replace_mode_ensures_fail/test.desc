@@ -1,0 +1,5 @@
+CORE
+main.c
+--replace-call-with-contract bump --unwind 8
+^VERIFICATION FAILED$
+must fail -- the ensures gives arr\[3\] == 5

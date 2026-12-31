@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:1:0: unsupported: importing array\.array under another name$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --multi-property
+^\s+UNKNOWN\s+\[main\.assertion\.\d+\]\s+line\s+17\s+p\[3\] still 0
+^VERIFICATION UNKNOWN$

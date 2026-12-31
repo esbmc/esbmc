@@ -1,0 +1,8 @@
+regression/esbmc-unix/partial_order_race_struct_two_parts
+regression/esbmc-unix/partial_order_race_struct_two_parts_fail
+regression/esbmc-unix/partial_order_race_thread_arg_local_two_parts
+regression/esbmc-unix/partial_order_race_thread_arg_local_two_parts_fail
+regression/esbmc-unix/partial_order_race_two_parts
+regression/esbmc-unix/partial_order_race_two_parts_atomic
+regression/esbmc-unix/partial_order_race_two_parts_atomic_fail
+regression/esbmc-unix/partial_order_race_two_parts_fail

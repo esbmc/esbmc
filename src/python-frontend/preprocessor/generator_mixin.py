@@ -7,12 +7,21 @@ methods.
 """
 import ast
 import copy
+from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
+from preprocessor.binding_sites import has_yield
+from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
+from preprocessor.unread_loop_targets import keeps_target
 
 CONTRACT_CLAUSES = ("__ESBMC_requires", "__ESBMC_ensures")
+
+
+def load(name):
+    """A read of the variable `name`."""
+    return ast.Name(id=name, ctx=ast.Load())
 
 
 def _is_contract_clause_call(expr):
@@ -33,6 +42,35 @@ def _is_generator_binding(n, gen_defs):
     return (isinstance(n, ast.Assign) and len(n.targets) == 1
             and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
             and isinstance(n.value.func, ast.Name) and n.value.func.id in gen_defs)
+
+
+def _param_bindings(params, call, stores):
+    """`p = arg` for each parameter of a generator bound by `call`, or None when
+    an argument is not a constant or a name bound at most once, so its value at
+    the first next() could differ from its value at the call."""
+    positional = params.posonlyargs + params.args
+    if params.vararg or params.kwarg or params.kwonlyargs or call.keywords:
+        return None
+    missing = len(positional) - len(call.args)
+    if missing < 0 or missing > len(params.defaults):
+        return None
+    args = call.args + params.defaults[len(params.defaults) - missing:]
+    if not all(
+            isinstance(a, ast.Constant) or (isinstance(a, ast.Name) and stores.get(a.id, 0) <= 1)
+            for a in args):
+        return None
+    bindings = []
+    for param, arg in zip(positional, args):
+        target = ast.Name(id=param.arg, ctx=ast.Store())
+        if param.annotation is None:
+            stmt = ast.Assign(targets=[target], value=copy.deepcopy(arg))
+        else:
+            stmt = ast.AnnAssign(target=target,
+                                 annotation=copy.deepcopy(param.annotation),
+                                 value=copy.deepcopy(arg),
+                                 simple=1)
+        bindings.append(ast.fix_missing_locations(ast.copy_location(stmt, call)))
+    return bindings
 
 
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
@@ -222,7 +260,8 @@ class GeneratorMixin:
 
     @staticmethod
     def _outer_stored_names(module):
-        """The names that @p module stores other than as a comprehension target."""
+        """The names that @p module binds other than as a comprehension target:
+        by assignment, import, def or class (#12901)."""
         in_comprehension = {}
         stored = {}
         for node in ast.walk(module):
@@ -232,6 +271,11 @@ class GeneratorMixin:
                         in_comprehension[name.id] = in_comprehension.get(name.id, 0) + 1
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 stored[node.id] = stored.get(node.id, 0) + 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stored[node.name] = stored.get(node.name, 0) + 1
+            elif isinstance(node, ast.alias) and node.name != "*":
+                bound = node.asname or node.name.split(".")[0]
+                stored[bound] = stored.get(bound, 0) + 1
         return {name for name, count in stored.items() if count > in_comprehension.get(name, 0)}
 
     def _rename_shadowing_targets(self, node):
@@ -378,6 +422,9 @@ class GeneratorMixin:
                 body=loop_body,
                 orelse=[],
             )
+            if (isinstance(generator.target, ast.Name)
+                    and not keeps_target(node, generator.target.id)):
+                for_stmt.esbmc_unread_target = True
             self.ensure_all_locations(for_stmt, node)
             loop_body = iter_prefix + [for_stmt]
 
@@ -956,17 +1003,12 @@ class GeneratorMixin:
         return stmts
 
     @staticmethod
-    def _has_yield(node):
-        """Return True if node contains a Yield or YieldFrom expression."""
-        return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-
-    @staticmethod
     def _collect_post(stmts, start):
         """Collect stmts[start:] up to (not including) the first yield-containing statement."""
         post = []
         j = start
         while j < len(stmts):
-            if GeneratorMixin._has_yield(stmts[j]):
+            if has_yield(stmts[j]):
                 break
             post.append(stmts[j])
             j += 1
@@ -1003,9 +1045,10 @@ class GeneratorMixin:
         A blacklisted next(g) is left alone, so it stays unsupported."""
         gen_defs = {
             n.name: n
-            for n in ast.walk(node) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and self._has_yield(n) and not self._is_recursive_call(n.name, n.body)
-            and not self._has_early_return_before_yield(n.body)
+            for n in ast.walk(node)
+            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and has_yield(n)
+                and not self._is_recursive_call(n.name, n.body)
+                and not self._has_early_return_before_yield(n.body))
         }
         self._split_next_augassigns(node, gen_defs)
         whole_value = {
@@ -1022,6 +1065,30 @@ class GeneratorMixin:
             var
             for var in scan.bindings if not self._consumers_in_order(var, scan, gen_defs)
         }
+        self._gen_dynamic = {
+            var
+            for var in self._gen_next_blacklist if self._consumers_on_state(var, scan, gen_defs)
+        }
+        self._gen_next_blacklist -= self._gen_dynamic
+        self._record_param_bindings(node, gen_defs, scan)
+
+    def _record_param_bindings(self, node, gen_defs, scan):
+        """Record the parameter bindings each inlined generator needs, and
+        blacklist one whose arguments cannot be bound."""
+        instances = Counter(func_name for binds in scan.bindings.values()
+                            for _, _, func_name in binds)
+        for n in ast.walk(node):
+            if not _is_generator_binding(n,
+                                         gen_defs) or n.targets[0].id in self._gen_next_blacklist:
+                continue
+            func_name = n.value.func.id
+            bindings = _param_bindings(gen_defs[func_name].args, n.value, scan.stores)
+            # Instances of one generator would share its parameters.
+            if bindings is None or (bindings and instances[func_name] > 1):
+                self._gen_next_blacklist.add(n.targets[0].id)
+                self._gen_dynamic.discard(n.targets[0].id)
+            else:
+                self._gen_param_bindings[n.targets[0].id] = bindings
 
     def _split_next_augassigns(self, node, gen_defs):
         """Rewrite `x op= next(g)` on a name x as `t = next(g)` then `x op= t`.
@@ -1049,18 +1116,32 @@ class GeneratorMixin:
                 stmts[:] = split
 
     def _consumers_in_order(self, var, scan, gen_defs):
+        """Whether every next(var) can be inlined at its place in the source."""
+        uses = scan.calls.get(var, [])
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        only_loop = len(yields) == 1 and yields[0][3]
+        return self._consumers_fit(var, scan) and all(
+            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            for i, (_, c, kind) in enumerate(uses))
+
+    def _consumers_on_state(self, var, scan, gen_defs):
+        """Whether every next(var) can read a state kept in var, which does
+        not depend on their order but needs every yield outside a loop."""
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        return not any(y[3] for y in yields) and self._consumers_fit(var, scan)
+
+    def _consumers_fit(self, var, scan):
+        """var is bound once in straight-line code, every next(var) is the
+        whole value of a statement in that scope, and the generator and the
+        caller share no name."""
         binds = scan.bindings[var]
         scope, ctx, func_name = binds[0]
         uses = scan.calls.get(var, [])
-        _, yields = self._collect_yields(gen_defs[func_name].body)
-        only_loop = len(yields) == 1 and yields[0][3]
         gen_scope = scan.scopes[scan.func_scope[func_name]]
         caller = scan.scopes[scope]
         return (len(binds) == 1 and scan.stores.get(var) == 1 and ctx == "linear"
-                and all(s == scope and kind is not None for s, _, kind in uses) and all(
-                    self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
-                    for i, (_, c, kind) in enumerate(uses))
-                and not gen_scope["stored"] & caller["all"]
+                and all(s == scope and kind is not None
+                        for s, _, kind in uses) and not gen_scope["stored"] & caller["all"]
                 and not (caller["function"] and gen_scope["all"] & caller["stored"]))
 
     @staticmethod
@@ -1078,7 +1159,7 @@ class GeneratorMixin:
         if isinstance(stmt, ast.While):
             guard = ast.If(
                 test=ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(stmt.test)),
-                body=[self._make_stop_iteration_raise(stmt)],
+                body=[self._build_stop_iteration_raise(stmt)],
                 orelse=[],
             )
             self.ensure_all_locations(guard, stmt)
@@ -1178,20 +1259,6 @@ class GeneratorMixin:
             i += 1
         return outer_init, yields
 
-    def _make_stop_iteration_raise(self, template_node):
-        """Build `raise StopIteration('StopIteration')` AST node."""
-        raise_node = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id="StopIteration", ctx=ast.Load()),
-                args=[ast.Constant(value="StopIteration")],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        ast.copy_location(raise_node, template_node)
-        ast.fix_missing_locations(raise_node)
-        return raise_node
-
     def _resolve_next_yield(self, gen_var, func_name):
         """Look up the next yield to inline for ``gen_var``.
 
@@ -1225,19 +1292,20 @@ class GeneratorMixin:
         Returns list of statements, or None if inlining is not possible.
         """
 
+        if gen_var in self._gen_dynamic:
+            return self._dynamic_next_call(targets, func_name, gen_var, template_node)
         outer_init, entry = self._resolve_next_yield(gen_var, func_name)
         if entry is None:
             return None
         if entry == "stop":
-            return [self._make_stop_iteration_raise(template_node)]
+            return [self._build_stop_iteration_raise(template_node)]
 
         pre_stmts, yield_val, post_stmts, _ = entry
 
         result = []
         # Emit init code once per generator variable
-        if outer_init and gen_var not in self.generator_emitted_init:
-            result.extend([copy.deepcopy(s) for s in outer_init])
-            self.generator_emitted_init.add(gen_var)
+        if gen_var not in self.generator_emitted_init:
+            result.extend(self._generator_setup(gen_var, outer_init))
 
         result.extend([copy.deepcopy(s) for s in pre_stmts])
         if targets is not None:
@@ -1250,6 +1318,32 @@ class GeneratorMixin:
             self.ensure_all_locations(stmt, template_node)
             ast.fix_missing_locations(stmt)
         return result
+
+    def _dynamic_next_call(self, targets, func_name, gen_var, template_node):
+        """Inline `x = next(g)` as a chain on the state kept in `g`: state k
+        runs the pre-statements, the k-th yield and its post-statements, and
+        moves to k + 1; the first state also runs the generator's setup.
+        Past the last yield the call raises StopIteration."""
+        outer_init, yields = self._collect_yields(self.generator_func_defs[func_name])
+        chain = [self._build_stop_iteration_raise(template_node)]
+        for k in reversed(range(len(yields))):
+            pre_stmts, yield_val, post_stmts, _ = yields[k]
+            body = self._generator_setup(gen_var, outer_init) if k == 0 else []
+            body += [copy.deepcopy(s) for s in pre_stmts]
+            if targets is not None:
+                body.append(ast.Assign(targets=targets, value=copy.deepcopy(yield_val)))
+            body += [copy.deepcopy(s) for s in post_stmts]
+            body.append(
+                ast.Assign(targets=[ast.Name(id=gen_var, ctx=ast.Store())],
+                           value=ast.Constant(value=k + 1)))
+            test = ast.Compare(left=ast.Name(id=gen_var, ctx=ast.Load()),
+                               ops=[ast.Eq()],
+                               comparators=[ast.Constant(value=k)])
+            chain = [ast.If(test=test, body=body, orelse=chain)]
+        for stmt in chain:
+            self.ensure_all_locations(stmt, template_node)
+            ast.fix_missing_locations(stmt)
+        return chain
 
     def _lower_listcomp_in_expr(self, expr):
         """Lower all list comprehensions inside an expression node.
@@ -1627,13 +1721,13 @@ class GeneratorMixin:
         return key_kw
 
     def _key_indexes_element(self, key_value):
-        """True when applying ``key_value`` subscripts the element it is given.
+        """True when applying ``key_value`` indexes the element it is given.
 
         A key bound by assignment rather than by a def reads as not indexing,
         so such a call is still lowered to a scan.
         """
         if isinstance(key_value, ast.Lambda):
-            return self.subscripts_name(key_value.body, key_value.args.args[0].arg)
+            return self.indexes_name(key_value.body, key_value.args.args[0].arg)
         return isinstance(key_value, ast.Name) and key_value.id in self._param_subscripting_funcs
 
     def _is_scan_supported(self, iterable_expr, key_value):
@@ -1642,7 +1736,8 @@ class GeneratorMixin:
         The scan copies the iterable with a full slice and applies the key to
         each element, and two shapes exceed what the frontend models: copying a
         dict view does not terminate at the default unwind, and an element the
-        key subscripts raises a spurious IndexError. Declining leaves
+        key indexes raises a spurious IndexError. A key reading a dict entry
+        by a string constant is scanned. Declining leaves
         reject_unfoldable_key to report the unsupported key, which beats a hang
         or a wrong verdict.
         """
@@ -1698,12 +1793,6 @@ class GeneratorMixin:
         cur_key = f"ESBMC_srtck_{n}"
         keys = f"ESBMC_srtk_{n}"
         rev = f"ESBMC_srtr_{n}"
-
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
 
         def num(value):
             return ast.Constant(value=value)
@@ -1849,12 +1938,6 @@ class GeneratorMixin:
         cur = f"ESBMC_mmcur_{n}"
         cur_key = f"ESBMC_mmcurk_{n}"
         default_name = f"ESBMC_mmdef_{n}"
-
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
 
         bind_key = self._binds_key(key_kw.value)
 
@@ -2297,16 +2380,17 @@ class GeneratorMixin:
 
         Instead of a struct-to-struct equality (which requires identical Z3
         sorts and fails when the function-return struct type differs from the
-        literal tuple struct type), we **unpack** the tuple and compare each
-        element individually:
+        literal tuple struct type), we compare each element individually:
 
-            _u0, _u1, ... = expr
-            assert _u0 == c0 and _u1 == c1 and ...
+            _t = expr
+            assert len(_t) == n and _t[0] == c0 and _t[1] == c1 and ...
 
-        Tuple unpacking is implemented in ESBMC via struct member access
-        (``element_0``, ``element_1``, ...), so each unpacked variable carries
-        the correct element type (e.g. ``double_floatbv``).  Element-wise scalar
-        comparisons then avoid the struct-sort mismatch entirely.
+        A constant index of a tuple is a struct member access (``element_0``,
+        ``element_1``, ...), so each element carries its own type (e.g.
+        ``double_floatbv``), and element-wise scalar comparisons avoid the
+        struct-sort mismatch entirely. The length comes first: an ``expr`` of
+        another length fails the assertion, as in CPython, and its elements
+        are not read.
 
         Returns ``(prefix_stmts, new_test)`` when the pattern matches, or
         ``(None, None)`` when it does not.  Only applies when *tuple_side* is a
@@ -2320,46 +2404,41 @@ class GeneratorMixin:
         if not all(self._is_assert_literal_shape(e) for e in tuple_side.elts):
             return None, None
 
-        n = len(tuple_side.elts)
         counter = self.listcomp_counter
         self.listcomp_counter += 1
+        whole_name = f"ESBMC_assert_unpack_{counter}"
 
-        # Generate unique names for the unpacked elements.
-        unpack_names = [f"ESBMC_assert_unpack_{counter}_{i}" for i in range(n)]
-
-        # Build: ESBMC_assert_unpack_N_0, ESBMC_assert_unpack_N_1, ... = expr
-        unpack_targets = [ast.Name(id=name, ctx=ast.Store()) for name in unpack_names]
-        unpack_target_tuple = ast.Tuple(elts=unpack_targets, ctx=ast.Store())
-        ast.copy_location(unpack_target_tuple, source_node)
-
-        unpack_assign = ast.Assign(
-            targets=[unpack_target_tuple],
+        whole_assign = ast.Assign(
+            targets=[ast.Name(id=whole_name, ctx=ast.Store())],
             value=copy.deepcopy(expr_side),
             type_comment=None,
         )
-        ast.copy_location(unpack_assign, source_node)
-        ast.fix_missing_locations(unpack_assign)
+        ast.copy_location(whole_assign, source_node)
+        ast.fix_missing_locations(whole_assign)
 
-        # Build element-wise comparisons: _u0 == c0 and _u1 == c1 ...
-        comparisons = []
+        # len(_t) == n and _t[0] == c0 and _t[1] == c1 ...
+        length = ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                          args=[ast.Name(id=whole_name, ctx=ast.Load())],
+                          keywords=[])
+        checks = [
+            ast.Compare(left=length,
+                        ops=[ast.Eq()],
+                        comparators=[ast.Constant(value=len(tuple_side.elts))])
+        ]
         for i, elt in enumerate(tuple_side.elts):
-            cmp = ast.Compare(
-                left=ast.Name(id=unpack_names[i], ctx=ast.Load()),
-                ops=[ast.Eq()],
-                comparators=[copy.deepcopy(elt)],
-            )
-            ast.copy_location(cmp, source_node)
-            ast.fix_missing_locations(cmp)
-            comparisons.append(cmp)
+            checks.append(
+                ast.Compare(
+                    left=ast.Subscript(value=ast.Name(id=whole_name, ctx=ast.Load()),
+                                       slice=ast.Constant(value=i),
+                                       ctx=ast.Load()),
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(elt)],
+                ))
+        new_test = ast.BoolOp(op=ast.And(), values=checks)
+        ast.copy_location(new_test, source_node)
+        ast.fix_missing_locations(new_test)
 
-        if len(comparisons) == 1:
-            new_test = comparisons[0]
-        else:
-            new_test = ast.BoolOp(op=ast.And(), values=comparisons)
-            ast.copy_location(new_test, source_node)
-            ast.fix_missing_locations(new_test)
-
-        return [unpack_assign], new_test
+        return [whole_assign], new_test
 
     def _is_assert_literal_shape(self, node):
         if isinstance(node, ast.Constant):
@@ -2460,19 +2539,23 @@ class GeneratorMixin:
             gen_var, func_name = info
             if func_name in self.early_return_generator_funcs:
                 continue
-            if gen_var in self.generator_emitted_init:
+            if gen_var in self.generator_emitted_init or gen_var in self._gen_dynamic:
                 continue
             body_stmts = self.generator_func_defs.get(func_name)
             if body_stmts is None:
                 continue
             outer_init, _ = self._collect_yields(body_stmts)
-            for s in outer_init:
-                s_copy = copy.deepcopy(s)
-                self.ensure_all_locations(s_copy, template_node)
-                ast.fix_missing_locations(s_copy)
-                pre_stmts.append(s_copy)
-            self.generator_emitted_init.add(gen_var)
+            for s in self._generator_setup(gen_var, outer_init):
+                self.ensure_all_locations(s, template_node)
+                ast.fix_missing_locations(s)
+                pre_stmts.append(s)
         return pre_stmts
+
+    def _generator_setup(self, gen_var, outer_init):
+        """Copies of the parameter bindings and setup that run before the first
+        yield of `gen_var`, marked as emitted."""
+        self.generator_emitted_init.add(gen_var)
+        return [copy.deepcopy(s) for s in self._gen_param_bindings.get(gen_var, []) + outer_init]
 
     def _get_dict_expr_from_items_call(self, call_node):
         """If call_node is d.items() on a known dict, return the dict expression. Else None."""
@@ -2856,23 +2939,20 @@ class GeneratorMixin:
             )
         ]
 
+        # A whole row is compared, so a row that is a list or of another
+        # length is not equal to the tuple.
         for row_idx, tuple_node in enumerate(tuple_rows):
-            for col_idx, value_node in enumerate(tuple_node.elts):
-                lhs = ast.Subscript(
-                    value=ast.Subscript(
-                        value=ast.Name(id=left_side.id, ctx=ast.Load()),
-                        slice=ast.Constant(value=row_idx),
-                        ctx=ast.Load(),
-                    ),
-                    slice=ast.Constant(value=col_idx),
-                    ctx=ast.Load(),
-                )
-                checks.append(
-                    ast.Compare(
-                        left=lhs,
-                        ops=[ast.Eq()],
-                        comparators=[copy.deepcopy(value_node)],
-                    ))
+            lhs = ast.Subscript(
+                value=ast.Name(id=left_side.id, ctx=ast.Load()),
+                slice=ast.Constant(value=row_idx),
+                ctx=ast.Load(),
+            )
+            checks.append(
+                ast.Compare(
+                    left=lhs,
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(tuple_node)],
+                ))
 
         # An empty literal (``x == []``) yields a single ``len(x) == 0`` check.
         # A one-value ``BoolOp(And)`` is degenerate AST that lowers to a

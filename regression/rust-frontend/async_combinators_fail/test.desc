@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: block_on\(f\(x\)\) == expected$
+^VERIFICATION FAILED$

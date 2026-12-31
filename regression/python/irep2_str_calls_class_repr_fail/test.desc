@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^\s*PASSED\s+\[global\.assertion\.\d+\]\s+line\s+10\s
+^\s*FAILED\s+\[global\.assertion\.\d+\]\s+line\s+11\s
+^VERIFICATION FAILED$

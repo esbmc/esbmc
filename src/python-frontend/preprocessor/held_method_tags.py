@@ -13,6 +13,7 @@ it cannot type keeps the refusal.
 
 import ast
 
+from preprocessor.binding_sites import parent_map
 from preprocessor.function_value_types import _TAGGABLE, _Analysis, _differ
 
 _HOOKS = {"setattr", "delattr", "getattr", "vars", "__dict__", "__setattr__", "__getattr__"}
@@ -49,7 +50,7 @@ def _self_method(store, method, methods):
 def _held(module, methods):
     """`attr -> methods` for each attribute whose every store or delete in `module` is
     `self.attr = self.m` in one of `methods`."""
-    parents = {id(c): n for n in ast.walk(module) for c in ast.iter_child_nodes(n)}
+    parents = parent_map(module)
     owner = {id(n): m for m in methods.values() for n in ast.walk(m)}
     held = {}
     for node in ast.walk(module):

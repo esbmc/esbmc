@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: list.pop_front\(\) == Some\(x\)
+^VERIFICATION FAILED$

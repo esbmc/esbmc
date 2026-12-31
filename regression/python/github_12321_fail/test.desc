@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 20
+^VERIFICATION FAILED$
+AssertionError|assertion

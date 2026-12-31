@@ -1,0 +1,7 @@
+regression/esbmc-solidity/github_12834
+regression/esbmc-solidity/github_12834_constructor
+regression/esbmc-solidity/github_12834_constructor_fail
+regression/esbmc-solidity/github_12834_fail
+regression/esbmc-solidity/github_12834_library
+regression/esbmc-solidity/github_12834_return
+regression/esbmc-solidity/github_12834_struct_value

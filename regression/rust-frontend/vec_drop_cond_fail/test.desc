@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:\n\s+file .*main\.rs line 22 function .*\n\s+assertion failed: trace\.get\(\) != 12$
+^VERIFICATION FAILED$

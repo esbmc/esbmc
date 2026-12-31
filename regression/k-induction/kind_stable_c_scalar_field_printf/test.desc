@@ -1,0 +1,5 @@
+CORE
+../kind_stable_c_scalar_field_unsupported/main.c
+--64 --k-induction --max-k-step 5 --add-symex-value-sets --no-pointer-check --no-bounds-check -DPRINTF
+^WARNING: k-induction cannot havoc what a loop writes through a pointer. Disabling inductive step$
+^VERIFICATION UNKNOWN$

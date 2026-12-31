@@ -1,0 +1,7 @@
+regression/esbmc-solidity/github_13064
+regression/esbmc-solidity/github_13064_arg
+regression/esbmc-solidity/github_13064_arg_fail
+regression/esbmc-solidity/github_13064_cast
+regression/esbmc-solidity/github_13064_cast_fail
+regression/esbmc-solidity/github_13064_cast_self
+regression/esbmc-solidity/github_13064_fail

@@ -220,6 +220,17 @@ static std::vector<std::string> ctor_seeded_names(const nlohmann::json &stmt)
   return names;
 }
 
+/// Whether \p e is `a.b...` built from names alone, ending in `__doc__`.
+static bool is_docstring_read(const nlohmann::json &e)
+{
+  if (!e.is_object() || e.value("_type", "") != "Attribute")
+    return false;
+  const nlohmann::json *base = &e["value"];
+  while (base->value("_type", "") == "Attribute")
+    base = &(*base)["value"];
+  return e.value("attr", "") == "__doc__" && base->value("_type", "") == "Name";
+}
+
 static bool is_droppable_class_statement(const nlohmann::json &stmt)
 {
   const auto is_constant = [](const nlohmann::json &e) {
@@ -232,7 +243,17 @@ static bool is_droppable_class_statement(const nlohmann::json &stmt)
     return is_inert_async_def(stmt);
   if (kind == "Expr")
     return is_constant(stmt["value"]);
-  if (kind != "Assign" || !is_constant(stmt["value"]))
+  if (kind != "Assign")
+    return false;
+  // Docstrings are not modelled, so `f.__doc__ = A.f.__doc__` (#12382)
+  // changes nothing a program can observe.
+  if (
+    stmt["targets"].size() == 1 &&
+    stmt["targets"][0].value("_type", "") == "Attribute" &&
+    stmt["targets"][0].value("attr", "") == "__doc__" &&
+    (is_constant(stmt["value"]) || is_docstring_read(stmt["value"])))
+    return true;
+  if (!is_constant(stmt["value"]))
     return false;
   for (const auto &target : stmt["targets"])
     if (target.value("_type", "") != "Name")
@@ -265,13 +286,7 @@ void python_class_builder::get_members(
   symbolt *const class_sym = ensure_sym(pc_.name());
   std::string saved_class_name = conv_.current_class_name_;
   if (conv_.current_class_name_.empty())
-  {
-    // Extract class name from struct tag (e.g., "tag-int" -> "int")
-    std::string class_name = st.tag().as_string();
-    if (class_name.starts_with("tag-"))
-      class_name = class_name.substr(4);
-    conv_.current_class_name_ = class_name;
-  }
+    conv_.current_class_name_ = python_converter::class_name_of(st);
 
   refuse_dropped_statements(conv_, cls_);
   for (const auto &n : cls_.at("body"))
@@ -493,16 +508,20 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
 
       // Seed from the class attribute, not the class body's value: a store
       // such as `C.attr = v`, e.g. from a class decorator, may have rebound
-      // it.
+      // it, and the value may read a name only the class body binds. A str
+      // attribute is a char array and its component a char*.
       symbol_id attr_sid;
       attr_sid.set_filename(mod);
       attr_sid.set_class(conv_.current_class_name_);
       attr_sid.set_object(attr);
       const symbolt *class_attr =
         conv_.symbol_table_.find_symbol(attr_sid.to_string());
+      const bool by_address =
+        class_attr && (is_unpacking_assign(n) ||
+                       type_utils::is_string_type(class_attr->get_type()));
       exprt value = class_attr && class_attr->get_type() == comp_type
                       ? symbol_expr(*class_attr)
-                    : class_attr && is_unpacking_assign(n)
+                    : by_address
                       ? conv_.get_string_handler().get_array_base_address(
                           symbol_expr(*class_attr))
                       : conv_.get_expr(n["value"]);

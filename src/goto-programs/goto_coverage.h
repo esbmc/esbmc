@@ -213,6 +213,7 @@ public:
   size_t k_path_max_goals = 10000;
 
 protected:
+  std::unordered_set<std::string> verified_files() const;
   void load_covered_set();
   void instrument_branch_instruction(
     goto_programt &goto_program,

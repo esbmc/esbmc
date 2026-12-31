@@ -1,0 +1,3 @@
+regression/esbmc-cpp11/cpp/function_binders
+regression/esbmc-cpp11/cpp/function_binders_fail
+regression/esbmc-cpp11/cpp/invoke_member

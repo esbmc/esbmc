@@ -1,0 +1,6 @@
+assert {1, 2}.issubset({1, 2, 3})
+assert not {1, 4}.issubset({1, 2, 3})
+assert {1, 2, 3}.issuperset({1, 2})
+assert not {1}.issuperset({1, 2})
+assert {1, 2}.isdisjoint({3, 4})
+assert not {1, 2}.isdisjoint({2, 4})

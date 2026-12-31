@@ -1,5 +1,6 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/dynamic_type/dynamic_type_handler.h>
@@ -19,8 +20,10 @@ static typet unary_numeric_type(
   const typet &operand_type,
   const typet &fallback)
 {
-  const bool integral = type_utils::is_integer_type(operand_type);
-  if ((op == "USub" || op == "UAdd") && (integral || operand_type.is_floatbv()))
+  const type2tc probe = python_expr::scalar_probe_type(operand_type);
+  const bool integral = is_bv_type(probe);
+  const bool floating = is_floatbv_type(probe);
+  if ((op == "USub" || op == "UAdd") && (integral || floating))
     return operand_type;
   if (op == "Invert" && integral)
     return operand_type;
@@ -29,132 +32,42 @@ static typet unary_numeric_type(
 
 // The emptiness test behind Python truthiness (`not x`, and `bool(x)`
 // negated) for a dict, str, list or tuple literal, or nil for any other value.
-// A dict or list needs a statement context: its size is read into a temporary.
 exprt python_converter::build_emptiness_check(
   const exprt &value,
   const nlohmann::json &element)
 {
-  typet list_type = type_handler_.get_list_type();
-
   // A tuple literal's length is its type's. A tuple variable keeps its first
   // binding's type when rebound (x = (1,); x = ()), so its length is unknown.
   if (tuple_handler_->is_tuple_type(value.type()))
   {
-    if (!value.is_constant())
+    // A literal comes back from IREP2 as a struct expression.
+    if (!value.is_constant() && value.id() != irep_idt("struct"))
       throw std::runtime_error(
         "truthiness of a tuple that is not a literal is not yet supported");
     return value.operands().empty() ? exprt(true_exprt())
                                     : exprt(false_exprt());
   }
 
-  if (dict_handler_->is_dict_type(value.type()))
-  {
-    if (!current_block)
-      throw std::runtime_error(
-        "Dictionary truthiness check requires a statement context");
-
-    locationt location = get_location_from_decl(element);
-
-    // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
-    // member_exprt); `value` is dict-typed (is_dict_type ⇒ struct), so the
-    // member2t source precondition holds.
-    expr2tc dict2;
-    migrate_expr(value, dict2);
-    exprt keys_member =
-      migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
-
-    // Find __ESBMC_list_size function
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for dict truthiness check");
-
-    // Create temporary variable to store the size result
-    symbolt &size_result = create_tmp_symbol(
-      element, "$dict_size$", size_type(), gen_zero(size_type()));
-    code_declt size_decl(symbol_expr(size_result));
-    size_decl.location() = location;
-    current_block->copy_to_operands(size_decl);
-
-    // Call __ESBMC_list_size(dict.keys)
-    code_function_callt size_call;
-    size_call.function() = symbol_expr(*size_func);
-    size_call.lhs() = symbol_expr(size_result);
-    size_call.arguments().push_back(keys_member);
-    size_call.type() = size_type();
-    size_call.location() = location;
-    current_block->copy_to_operands(size_call);
-
-    // Return comparison: size == 0 (empty dict is truthy for 'not'). Phase 4.4:
-    // build the returned comparison in IREP2 and lower once at the return. The
-    // size_decl/size_call statements above stay legacy — their operands feed
-    // legacy code_*t shells, so moving them in isolation buys nothing (P1).
-    expr2tc is_empty2 = equality2tc(
-      symbol_expr2tc(size_result), gen_zero(migrate_type(size_type())));
-    exprt is_empty = migrate_expr_back(is_empty2);
-    is_empty.location() = location;
-    return is_empty;
-  }
+  const exprt dict_truth =
+    dict_truthiness(value, get_location_from_decl(element));
+  if (dict_truth.is_not_nil())
+    return not_exprt(dict_truth);
 
   // A string is empty when strlen(a) == 0.
   // In Python, a non-empty string is truthy; only "" is falsy.
   const locationt str_location = get_location_from_decl(element);
   const exprt str_truth = apply_string_truthiness(value, str_location);
-  if (!value.type().is_bool() && str_truth.type().is_bool())
+  if (
+    !is_bool_type(python_expr::scalar_probe_type(value.type())) &&
+    is_bool_type(python_expr::scalar_probe_type(str_truth.type())))
   {
     exprt is_empty = not_exprt(str_truth);
     is_empty.location() = str_location;
     return is_empty;
   }
 
-  // A list is empty when __ESBMC_list_size(list) == 0.
-  if (
-    value.type() == list_type ||
-    (value.type().is_pointer() && value.type().subtype() == list_type))
-  {
-    if (!current_block)
-      throw std::runtime_error(
-        "List truthiness check requires a statement context");
-
-    locationt location = get_location_from_decl(element);
-
-    // Find __ESBMC_list_size function
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for list truthiness check");
-
-    // Create temporary variable to store the size result
-    symbolt &size_result = create_tmp_symbol(
-      element, "$list_size$", size_type(), gen_zero(size_type()));
-    code_declt size_decl(symbol_expr(size_result));
-    size_decl.location() = location;
-    current_block->copy_to_operands(size_decl);
-
-    // Call __ESBMC_list_size(list)
-    code_function_callt size_call;
-    size_call.function() = symbol_expr(*size_func);
-    size_call.lhs() = symbol_expr(size_result);
-    // Pass address if not already a pointer
-    if (value.type().is_pointer())
-      size_call.arguments().push_back(value);
-    else
-      size_call.arguments().push_back(address_of_exprt(value));
-    size_call.type() = size_type();
-    size_call.location() = location;
-    current_block->copy_to_operands(size_call);
-
-    // Return comparison: size == 0 (empty list is falsy, so 'not list' is true
-    // when empty). Phase 4.4: build in IREP2, lower once at the return; the
-    // size_decl/size_call statements above stay legacy (P1).
-    expr2tc is_empty2 = equality2tc(
-      symbol_expr2tc(size_result), gen_zero(migrate_type(size_type())));
-    exprt is_empty = migrate_expr_back(is_empty2);
-    is_empty.location() = location;
-    return is_empty;
-  }
+  if (is_list_value(value.type()))
+    return not_exprt(list_truthiness(value, get_location_from_decl(element)));
 
   return nil_exprt();
 }

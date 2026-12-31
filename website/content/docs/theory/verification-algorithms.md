@@ -20,14 +20,42 @@ formula](/docs/theory/smt-formula-generation) [2], and asks the solver whether
 any property can be violated. A satisfiable formula yields a counterexample; an
 unsatisfiable one means no property is violated *within the bound K*.
 
+Without `--unwind`, ESBMC unrolls each loop until its condition is false on
+every path, so a loop with no bound on its iteration count never finishes
+unrolling.
+
 Because a fixed bound can cut a loop short, ESBMC adds an **unwinding assertion**
-after each loop that fails if the loop needed more than *K* iterations — so an
-incompletely unrolled loop is reported rather than silently assumed safe. This
-makes a `VERIFICATION SUCCESSFUL` under `--unwind K` a *bounded* proof. The
-checks can be relaxed with `--no-unwinding-assertions` (turn unwinding
-assertions into assumptions) or `--partial-loops` (permit partial loop paths),
-and per-loop bounds can be set with `--unwindset L:nr`. The strategies below
-remove the need to pick *K* by hand by iterating the bound automatically.
+at each loop that fails if the loop can run more than *K* iterations. A
+`VERIFICATION SUCCESSFUL` under `--unwind K` therefore means that every loop
+finished within *K* iterations on every path and that no property is violated:
+the bound covered every execution. If an unwinding assertion fails, ESBMC
+reports `VERIFICATION FAILED` on it, and you need a larger bound or one of the
+strategies below.
+
+`--no-unwinding-assertions` (drop the unwinding assertions) and
+`--partial-loops` (let paths continue past a cut loop) remove that guarantee: a
+`VERIFICATION SUCCESSFUL` then covers only the executions in which no loop runs
+more than *K* iterations. For example, a loop that runs up to 10 times gives
+`VERIFICATION FAILED` on its unwinding assertion under `--unwind 5`,
+`VERIFICATION SUCCESSFUL` under `--unwind 5 --no-unwinding-assertions`, and
+`VERIFICATION SUCCESSFUL` under `--unwind 11`; only the last result covers every
+execution. Per-loop bounds can be set with `--unwindset L:nr`. The strategies
+below remove the need to pick *K* by hand by iterating the bound automatically.
+
+### What a verdict means {#verdicts}
+
+| Strategy | `VERIFICATION FAILED` | `VERIFICATION SUCCESSFUL` |
+|---|---|---|
+| `--unwind K` | a real violation (or an unwinding assertion that needs a larger *K*) | every execution, if the unwinding assertions are on and hold |
+| `--unwind K --no-unwinding-assertions` or `--partial-loops` | a real violation | only executions within *K* iterations of each loop |
+| `--falsification` | a real violation | never reported; the run ends `VERIFICATION UNKNOWN` |
+| `--incremental-bmc` | a real violation | every execution: all unwinding assertions hold at some *k* |
+| `--k-induction`, `--k-induction-parallel` | a real violation (base case) | every execution: forward condition or inductive step holds at some *k* |
+
+A strategy that reaches `--max-k-step` without a verdict reports
+`VERIFICATION UNKNOWN`. Every verdict is relative to the properties ESBMC
+checks (the options that enable or disable checks) and to its models of the
+library and the environment.
 
 ## Falsification {#falsification}
 
@@ -50,7 +78,8 @@ current number of unwindings leads to a property violation.
 
 Falsification can also change the granularity of the increment (default 1) via
 `--k-step N`. A larger increment can slow verification and may not produce the
-shortest counterexample.
+shortest counterexample. When no bound up to the maximum finds a violation, the
+run ends `VERIFICATION UNKNOWN`.
 
 ## Incremental BMC {#incremental-bmc}
 
@@ -105,27 +134,45 @@ the next, by assigning non-deterministic values to all variables written in a
 loop body, assuming *k-1* invariants and checking the invariant at the *k*th
 iteration.
 
-In ESBMC, sequential `--k-induction` assumes a program claim on the first *k-1*
-unwindings of a loop and asserts it only on the last when the base case at the
-same *k* has already checked those iterations: the loop is the outermost one
-around the claim in a function that runs once per execution, and the base case
-cut no other loop at the bound. Elsewhere, and under `--k-induction-parallel`,
-`--termination` or a depth limit, the claim is asserted on every unwinding, so a
-property that is only *k*-inductive can stay `UNKNOWN`
-([#11191](https://github.com/esbmc/esbmc/pull/11191)).
+ESBMC's inductive step assumes a program claim on the first *k-1* unwindings of
+a loop and asserts it only on the last when the base case at the same *k* has
+already checked those iterations: the loop is the outermost one around the
+claim in a function that runs once per execution, and the base case cut no
+other loop at the bound. Elsewhere, and under `--termination` or a depth limit,
+the claim is asserted on every unwinding, so a property that is only
+*k*-inductive can stay `UNKNOWN`
+([#11191](https://github.com/esbmc/esbmc/pull/11191)). This applies to
+`--k-induction-parallel` too: it records which loops the base case at *k* cuts
+before running the inductive step at *k*, and reports the step's proof only
+after the base case has checked *k*
+([#11863](https://github.com/esbmc/esbmc/pull/11863)).
 
 When the havoc cannot soundly stand for what earlier iterations did, ESBMC
 prints a warning ending `Disabling inductive step`, and only the base case and
 forward condition run: a violation is still found, but a correct program whose
 loops cannot be fully unwound ends `VERIFICATION UNKNOWN` at the last k-step.
-One such case is a loop that may `free`, `delete` or
-`realloc` heap memory, unless `--no-pointer-check` is given
-([#11400](https://github.com/esbmc/esbmc/pull/11400)).
+The cases are:
+
+- recursion, a call through a function pointer, or a thread creation;
+- a loop that may `free`, `delete` or `realloc` heap memory, unless
+  `--no-pointer-check` is given
+  ([#11400](https://github.com/esbmc/esbmc/pull/11400));
+- a loop that writes through a pointer whose targets cannot be named, or that a
+  jump enters past its head;
+- a call to `__VERIFIER_nondet_memory`;
+- under `--memory-leak-check`, a loop that allocates memory.
+
+If the base case runs out of memory at some *k*, ESBMC prints `The base case
+ran out of memory at k = N` and ends `VERIFICATION UNKNOWN` instead of trying
+larger bounds ([#11593](https://github.com/esbmc/esbmc/pull/11593)).
 
 The algorithm starts at *k = 1* and increases it, incrementally analysing the
 program until it finds a bug (base case satisfiable), proves correctness (base
 case unsatisfiable and either the forward condition or inductive step
-unsatisfiable), or exhausts the time or memory limit.
+unsatisfiable), reaches `--max-k-step` (default 50; `--unlimited-k-steps`
+removes it), or exhausts the time or memory limit. `--k-induction` runs the
+three checks one after another at each *k*; `--k-induction-parallel` runs them
+in separate processes.
 
 For loops whose termination matters as a property in its own right, the same
 machinery is reused to prove (or refute) that loops halt — see
@@ -173,6 +220,18 @@ proof are unaffected. Each hypothesis is applied only where it provably
 over-approximates the reachable loop-head states; where that cannot be
 guaranteed, the inductive step falls back to the plain havoc (sound, if less
 precise).
+
+## Transition-system engines (experimental) {#transition-systems}
+
+`--ts-bmc` and `--ts-pdr` extract a program whose `main` is one unbounded loop as
+a transition system and check it directly. `--ts-bmc` only finds violations: a
+run that reaches the last bound without one ends `VERIFICATION UNKNOWN`.
+`--ts-pdr` runs IC3/PDR and reports `VERIFICATION SUCCESSFUL` only after the
+inductive invariant it found passes a check in a separate solver, so that
+verdict covers every execution. Both report `VERIFICATION UNKNOWN` for a program
+that is not a transition system, unless `--ts-fallback` names another engine;
+see [Extracting a transition
+system](/docs/usage#extracting-a-transition-system-experimental).
 
 ## References
 

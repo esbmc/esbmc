@@ -1,0 +1,11 @@
+regression/esbmc-solidity/github_12864
+regression/esbmc-solidity/github_12864_delete
+regression/esbmc-solidity/github_12864_delete_fail
+regression/esbmc-solidity/github_12864_fail
+regression/esbmc-solidity/github_12864_getter
+regression/esbmc-solidity/github_12864_getter_fail
+regression/esbmc-solidity/github_12864_library
+regression/esbmc-solidity/github_12864_library_fail
+regression/esbmc-solidity/github_12864_other_mapping
+regression/esbmc-solidity/github_12864_other_mapping_fail
+regression/esbmc-solidity/github_12864_struct_value

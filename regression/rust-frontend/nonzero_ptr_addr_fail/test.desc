@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 7 function .*
+^VERIFICATION FAILED$

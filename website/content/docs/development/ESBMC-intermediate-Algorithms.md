@@ -2,13 +2,12 @@
 title: Intermediate Algorithms
 ---
 
-In ESBMC, we have the following byproducts for each phase:
+Each phase of ESBMC produces an intermediate artifact that later phases, and
+the algorithms on this page, work on:
 
-- GOTO program (after the frontend generation).
-- SSA trace (after the symbolic execution).
-- SMT formula (after translating the SSA trace).
-
-This provides the tool with modularization opportunities.
+- the GOTO program, produced by the frontend;
+- the SSA steps, produced by symbolic execution;
+- the SMT formula, produced from the SSA steps.
 
 # GOTO Programs
 
@@ -21,66 +20,91 @@ This provides the tool with modularization opportunities.
 
 - Value Set Analysis
 
-## GOTO Functions Algorithm (`goto-programs/goto_functions_algorithm.h`).
+## GOTO Functions Algorithm (`goto-programs/goto_functions_algorithm.h`)
 
 ![classgoto__functions__algorithm](https://user-images.githubusercontent.com/8601807/195880520-f4d333c4-a0f9-4fca-8645-c3d329f23d09.png)
 
-- Goto Contractor
-- Unsound Loop Unroller
-- Bounded Loop Unroller
-- Mark Declarations as Non Deterministic
+Passes built on `goto_functions_algorithm` include:
+
+- Goto Contractor (`goto_contractort`)
+- Loop unrollers (`unsound_loop_unroller`, `bounded_loop_unroller`,
+  `apply_intrinsic_unroller` in `loop_unroll.h`)
+- Mark declarations or parameters as nondeterministic (`mark_decl_as_non_det`,
+  `assign_params_as_non_det`)
+- Common subexpression elimination (`goto_cse`, `--gcse`)
+- Opt-in checks: dead stores, excessive allocation, unchecked return values and
+  uninitialised variables (`goto_check_dead_store`,
+  `goto_check_excessive_alloc`, `goto_check_unchecked_return`,
+  `goto_check_uninit_vars`)
 
 ## Other GOTO algorithms
 
-There are few algorithms that could be turned into explicit algorithms. However, right now they are independent functions:
+Several other passes are independent functions rather than
+`goto_functions_algorithm` subclasses:
 
-- Add Race Assertions
-- Goto Check
-- Goto Inline
-- Goto K-Induction
-- Goto Loops
-- Remove Skips
-- Remove Unreachable
+- Add Race Assertions (`add_race_assertions.h`)
+- Goto Check (`goto_check.h`)
+- Goto Inline (`goto_inline.h`)
+- Goto K-Induction (`goto_k_induction.h`)
+- Goto Loops (`goto_loops.h`)
+- Remove No-ops (`remove_no_op.h`)
+- Remove Unreachable (`remove_unreachable.h`)
 
 # SSA Algorithms
 
-ESBMC uses a modular algorithm system for processing SSA (Static Single Assignment) steps during verification. The core architecture is built around the `ssa_step_algorithm` base class defined in `src/goto-symex/equation/ssa_step_algorithm.h`.
+ESBMC processes the SSA steps produced by symbolic execution with a sequence of
+passes built on the `ssa_step_algorithm` base class
+(`src/goto-symex/equation/ssa_step_algorithm.h`).
 
 ## Algorithm Architecture
 
-The SSA algorithm system follows these key design patterns:
+1. **Base interface.** Every pass derives from `ssa_step_algorithm`, which
+   provides:
+   - virtual methods per SSA step type (`run_on_assignment`, `run_on_assert`,
+     and so on);
+   - `ignored()`, the number of steps the pass removed;
+   - `run()`, which processes the SSA steps.
 
-1. **Base Interface**: All SSA algorithms inherit from `ssa_step_algorithm` which provides:
-   - Virtual methods for different SSA step types (`run_on_assignment`, `run_on_assert`, etc.).
-   - An `ignored()` method to track how many steps were optimized away.
-   - A `run()` method that processes SSA step collections.
-
-2. **Algorithm Registration**: In the BMC constructor, algorithms are initialized based on command-line options:
-   - `assertion_cache` for caching assertions (when not using k-induction or forward conditions).
-   - `symex_slicet` or `simple_slice` for program slicing.
+2. **Registration.** The `bmct` constructor (`src/esbmc/bmc.cpp`) adds the
+   passes the options select, in this order:
+   - the `--partial-order` memory model, under `--partial-order`;
+   - `assertion_cache`, unless `--no-cache-asserts`, `--forward-condition`,
+     `--k-induction` or `--ltl` is given;
+   - `symex_slicet`, or `simple_slice` under `--no-slice`;
+   - `symmetry_breakingt`, unless `--no-symmetry-breaking` is given;
+   - `ssa_features`, under `--ssa-features-dump`.
 
 ## Key SSA Algorithms
 
-### 1. Assertion Caching
+### 1. Assertion caching
 
-The `assertion_cache` algorithm stores verification results between runs to avoid redundant checks.
+`assertion_cache` (`src/util/ssa/cache.h`) drops an assertion that an earlier
+one in the same equation implies: the same claim under the same guard, or,
+outside `--multi-property` and `--check-vacuity`, under a subset of its guard
+conjuncts. The cache lasts for one equation only.
 
-### 2. Program Slicing
+### 2. Program slicing
 
-Two slicing algorithms are available:
+- `symex_slicet` removes assignments that no remaining assertion depends on.
+- `simple_slice` is used under `--no-slice`: it removes only the steps after
+  the last assertion (`src/goto-symex/equation/slice.cpp`).
 
-- `symex_slicet`: Advanced slicing with dependency analysis.
-- `simple_slice`: A no-op placeholder used when slicing is disabled via `--no-slice`, allowing the pipeline to run without performing any slice optimizations.
+### 3. Symmetry breaking
 
-### 3. SSA Feature Analysis
+`symmetry_breakingt` (`src/goto-symex/equation/symex_symmetry.h`) recognises
+`lhs = ite(cond, t, e)` maximum and minimum idioms and adds the bounds they
+imply (`t <= lhs` and `e <= lhs` for a maximum) as assumptions. The bounds
+follow from the definition, so they do not change satisfiability;
+floating-point values are excluded because comparisons with NaN are not a
+total order.
 
-The `ssa_features` class analyzes SSA programs to detect specific features like non-linear operations, bitwise operations, arrays, and structs. This is **not** part of the standard verification pipeline — it is only loaded when the `--ssa-features-dump` flag is passed.
+### 4. SSA feature analysis
+
+`ssa_features` detects features such as non-linear operations, bitwise
+operations, arrays and structs. It is not part of the standard pipeline and
+runs only under `--ssa-features-dump`.
 
 ## Algorithm Execution
 
-During verification, algorithms run on each SSA step in sequence via the `run_thread` method.
-
-# SMT Algorithms
-
-TODO
-
+During verification, the passes run in sequence over the SSA steps, in the
+order above.

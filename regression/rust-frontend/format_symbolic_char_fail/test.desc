@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("\{c\}"\)\.len\(\) < 4
+^VERIFICATION FAILED$

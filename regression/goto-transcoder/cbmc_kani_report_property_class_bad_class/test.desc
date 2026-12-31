@@ -1,4 +1,4 @@
 CORE
 main.c
 --report-property-class assertion
-^ERROR: --report-property-class takes reachability_check or cover, not 'assertion'$
+^ERROR: --report-property-class takes reachability_check, cover or panic, not 'assertion'$

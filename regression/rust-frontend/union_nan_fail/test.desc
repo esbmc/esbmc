@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: unsafe { b.wide } == 0x7fc0_0000
+^VERIFICATION FAILED$

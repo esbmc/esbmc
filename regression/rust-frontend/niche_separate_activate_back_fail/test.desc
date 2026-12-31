@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  write to a niche activates a variant that holds data \(unsupported\)$
+^VERIFICATION FAILED$

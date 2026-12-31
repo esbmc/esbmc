@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --k-step-factor 2 --max-inductive-step 1 --max-k-step 2000
+^Solution found by the forward condition; all states are reachable \(k = 1023\)$
+^VERIFICATION SUCCESSFUL$

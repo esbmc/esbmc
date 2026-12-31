@@ -24,7 +24,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Only check specific claims"},
     {"instruction",
      boost::program_options::value<int>()->value_name("nr"),
-     "Limit the number of instructions executed during symbolic execution"},
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"git-hash", NULL, "Show ESBMC version with git hash and exit"},
     {"version", NULL, "Show current ESBMC version and exit"},
     {"verbosity",
@@ -50,7 +50,9 @@ const struct group_opt_templ all_cmd_options[] = {
     {"ssa-symbol-table", NULL, "Show symbol table along with SSA"},
     {"ssa-guards", NULL, "Print guard expressions in SSA output"},
     {"ssa-sliced", NULL, "Print the sliced SSAs"},
-    {"ssa-no-location", NULL, "Omit location info from SSA output"},
+    {"ssa-no-location",
+     NULL,
+     "Deprecated no-op (accepted for backward compatibility)"},
     {"smt-formula-only",
      NULL,
      "Only show SMT formula (not supported by all solvers)"},
@@ -173,15 +175,20 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "class"),
      "Check the assertions a CBMC goto-binary tags with this property class "
-     "(reachability_check or cover, repeatable) and report them apart from "
-     "the verdict, as reachable or satisfiable or not. Implies "
+     "(reachability_check, cover or panic, repeatable) and report them apart "
+     "from the verdict, as reachable or satisfiable or not. Implies "
      "--multi-property"},
+    {"should-panic",
+     NULL,
+     "Verify a Kani #[kani::should_panic] harness: SUCCESSFUL only if an "
+     "assertion of property class panic fails and no other assertion does. "
+     "Implies --report-property-class panic"},
     {"dont-care-about-missing-extensions",
      NULL,
      "Don't crash on unsupported extensions"},
     {"old-frontend",
      NULL,
-     "Parse source files using the old frontend (deprecated)"},
+     "Deprecated: always an error, since no frontend has an old version now"},
     {"funsigned-char", NULL, "Make \"char\" unsigned by default"},
     {"fms-extensions", NULL, "Enable microsoft C extensions"},
     {"argv-max-args",
@@ -331,6 +338,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Tolerated iterations before the --ld-scan-watchdog assertion fails "
      "(default 8); keep <= the BMC --unwind so the assertion is reachable"}}},
 #endif
+#ifdef ENABLE_RUST_FRONTEND
+  {"Rust frontend",
+   {{"rust-edition",
+     boost::program_options::value<std::string>()->value_name(
+       "2015|2018|2021|2024"),
+     "Set the Rust edition of the source file (default: 2021)"}}},
+#endif
 #ifdef ENABLE_SOLIDITY_FRONTEND
   {"Solidity frontend",
    {{"sol",
@@ -360,10 +374,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Model inter-contract function calls within a bounded system"},
     {"reentry-check",
      NULL,
-     "Detect reentrancy behavior during contract execution"},
-    {"negating-property",
-     boost::program_options::value<std::string>()->value_name("fname"),
-     "Convert the assert(cond) to assert(!cond)"}}},
+     "Detect reentrancy behavior during contract execution"}}},
 #endif
   {"Architecture",
    {
@@ -505,6 +516,10 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Translate the GOTO program reachable from the entry function to Lean 4 "
      "(prototype; scalar fragment)"},
+    {"goto2lean-program",
+     NULL,
+     "With --goto2lean, print the entry function as data for the Lean "
+     "soundness proof in src/goto2lean/lean, with calls inlined"},
     {"generate-testcase",
      NULL,
      "If a solution is found, generates a testcase in XML"},
@@ -576,10 +591,31 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Treat a function-pointer call with no compatible target as unreachable "
      "rather than assuming an external definition may supply one"},
+    {"havoc-undefined-functions",
+     NULL,
+     "Write a nondeterministic value to each non-const object a call to a "
+     "function with no body may reach through its pointer arguments, and to "
+     "each C or C++ global with external linkage and what a pointer global "
+     "points to; by "
+     "default such a call writes no memory"},
     {"no-slice", NULL, "Do not remove unused equations"},
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
      "Stop after first n VCC violations in multi-property mode"},
+    {"loop-write-check",
+     NULL,
+     "Check that a write through a pointer in a loop checked against its\n"
+     "invariant lands in storage the loop-head havoc covered (needs\n"
+     "--loop-invariant-check)"},
+    {"loop-declared-assigns",
+     NULL,
+     "Havoc only what a CBMC loop contract's assigns clause names (and the\n"
+     "loop's own variables), as CBMC does, and check the writes stay inside\n"
+     "(implies --loop-write-check; needs --loop-invariant-check)"},
+    {"multi-stop-at-violation",
+     NULL,
+     "End a k-step strategy at the first k with a violated property, after\n"
+     "reporting every property violated there (needs --multi-property)"},
     {"no-slice-name",
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "name"),
@@ -652,6 +688,15 @@ const struct group_opt_templ all_cmd_options[] = {
     {"k-step",
      boost::program_options::value<int>()->default_value(1)->value_name("nr"),
      "Set k increment (default is 1)"},
+    {"k-step-factor",
+     boost::program_options::value<int>()->default_value(1)->value_name("nr"),
+     "Multiply k by nr before adding --k-step (default is 1); with 2 and "
+     "--k-step 1, k is 1, 3, 7, 15, ..."},
+    {"k-step-max-jump",
+     boost::program_options::value<int>()->default_value(0)->value_name("nr"),
+     "Apply --k-step-factor only after a base case that ended with every path "
+     "still inside a loop, and raise k by at most nr (default is 0: always, "
+     "by any amount)"},
     {"max-k-step",
      boost::program_options::value<int>()->default_value(50)->value_name("nr"),
      "Set max number of iteration (default is 50)"},
@@ -669,6 +714,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"unlimited-k-steps",
      NULL,
      "Remove the upper bound on the number of k-induction steps"},
+    {"abstract-nonlinear-step",
+     NULL,
+     "Try each inductive step first with products, quotients and remainders of "
+     "two non-constant integers as uninterpreted functions, and exactly only "
+     "if that proves nothing and a quotient or remainder was replaced"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},
@@ -726,11 +776,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Disable the vacuity probe (overrides default-on behavior)."}}},
   {"Concurrency and Scheduling",
-   {{"schedule",
-     NULL,
-     "Encode every interleaving in one formula; it grows exponentially with "
-     "--context-bound and gets no partial-order reduction"},
-    {"partial-order",
+   {{"partial-order",
      NULL,
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
@@ -751,7 +797,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "unwinding beyond its productive iterations"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
-     "Limit number of context switches for each thread"},
+     "Limit number of context switches for each thread; implies --no-por"},
     {"incremental-context-bound",
      NULL,
      "Re-explore with the context bound raised by one each round, stopping at "
@@ -773,7 +819,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Prune schedules with sleep sets; only fires where the search is "
      "exhaustive, so pair it with --no-por and no context bound. Ignored under "
-     "--schedule, --direct-interleavings, --interactive-ileaves and "
+     "--direct-interleavings, --interactive-ileaves and "
      "--data-races-check-only (experimental, off by default)"},
     {"cswitch-skip-readonly-globals",
      NULL,
@@ -786,6 +832,10 @@ const struct group_opt_templ all_cmd_options[] = {
    {{"list-solvers", NULL, "List available solvers and exit"},
     {"boolector", NULL, "Use Boolector"},
     {"z3", NULL, "Use Z3"},
+    {"z3-opt",
+     boost::program_options::value<std::vector<std::string>>()->value_name(
+       "name=value"),
+     "Set a Z3 solver parameter, e.g. relevancy=2 (repeatable)"},
     {"z3-debug", NULL, "Extracts Z3 dump and SMT2 formula"},
     {"z3-debug-dump-file",
      boost::program_options::value<std::string>()->value_name("z3.log"),
@@ -885,7 +935,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "Disable return value optimization to compute the stack size"}}},
 
   {"Incremental SMT",
-   {{"smt-during-symex", NULL, "Enable incremental SMT solving"},
+   {{"smt-during-symex",
+     NULL,
+     "Enable incremental SMT solving (needs one of the options below)"},
     {"smt-thread-guard",
      NULL,
      "Check the thread guard during thread exploration"},
@@ -900,7 +952,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "Check assertion statements during symbolic execution"},
     {"smt-symex-assume",
      NULL,
-     "Check assume statements during symbolic execution"}}},
+     "Check assume statements during symbolic execution"},
+    {"smt-symex-probe-time-limit",
+     boost::program_options::value<int>()->value_name("ms"),
+     "Give up on each solver check the options above make after ms "
+     "milliseconds and keep both outcomes (Bitwuzla and Z3 only; the final "
+     "check has no limit)"}}},
   {"Property checking",
    {{"multi-property",
      NULL,
@@ -952,6 +1009,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "Affects --memory-leak-check; if both are enabled, the check for memory "
      "leaks is only performed for normal termination, that is, not for "
      "abort()"},
+    {"exit-memory-leak",
+     NULL,
+     "Affects --memory-leak-check; if both are enabled, the check for memory "
+     "leaks is also performed at exit() without an atexit() handler and at "
+     "_exit()"},
     {"no-reachable-memory-leak",
      NULL,
      "Exclude still reachable objects from --memory-leak-check"},
@@ -995,6 +1057,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "print the answer and exit (status 0: no data race, 2: unknown); it "
      "answers no data race only when it can prove it, for executions free "
      "of out-of-bounds accesses, and unknown otherwise"},
+    {"static-reachability-check",
+     NULL,
+     "Decide on the GOTO program, before any unwinding, whether variable "
+     "ranges rule out every failing claim, print the answer and exit (status "
+     "0: no claim can fail, 2: unknown); needs --no-pointer-check"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",
@@ -1042,8 +1109,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "from a small integer never aliases one"},
     {"max-symbolic-realloc-copy",
      boost::program_options::value<int>()->default_value(128)->value_name("nr"),
-     "Set maximum number of elements to copy symbolically in realloc (default "
-     "is 128)"},
+     "Set maximum number of elements realloc copies when their count is not "
+     "a constant (default is 128)"},
     {"max-quantifier-summary-nodes",
      boost::program_options::value<int>()->value_name("nr"),
      "Set maximum expression size when summarizing a function called inside "
@@ -1078,6 +1145,10 @@ const struct group_opt_templ all_cmd_options[] = {
      "Enable interval analysis for integer and float variables and add "
      "assumes to the "
      "program"},
+    {"check-interval-bounds",
+     NULL,
+     "With --k-induction, prove each bound that --interval-analysis adds to "
+     "the inductive step before the step assumes it, and drop the others"},
     {"interval-analysis-dump",
      NULL,
      "Dump resulting intervals for the analysis"},
@@ -1121,6 +1192,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Number of times a loop head may change before it is widened (default "
      "is 3)"},
+    {"interval-analysis-extrapolate-return-limit",
+     boost::program_options::value<int>()->default_value(10000)->value_name(
+       "nr"),
+     "Number of times the point where a call returns may change before it is "
+     "widened (default is 10000)"},
     {"interval-analysis-extrapolate-under-approximate",
      NULL,
      "Assume integers will not overflow (Integers)"},
@@ -1209,6 +1285,9 @@ const struct group_opt_templ all_cmd_options[] = {
      {"cov-report-json",
       NULL,
       "Output coverage report as JSON file (cov-report.json)"},
+     {"negating-property",
+      boost::program_options::value<std::string>()->value_name("fname"),
+      "Convert the assert(cond) to assert(!cond)"},
    }},
   {"Miscellaneous options",
    {{"memlimit",
@@ -1238,8 +1317,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "variable of its own, so that writing a field does not copy the struct"},
     {"field-sensitive-ssa",
      NULL,
-     "Experimental: give each field of a local struct whose address is never "
-     "taken its own SSA name in symex (single-threaded programs only)"},
+     "Give each field of a struct object that pointers reach only as a whole "
+     "or through one member its own SSA name in symex (single-threaded "
+     "programs only; on by default)"},
+    {"no-field-sensitive-ssa",
+     NULL,
+     "Keep every struct object a single SSA variable in symex"},
     {"gcse",
      NULL,
      "Adds intermediate variables to precompute common sub-expressions between "

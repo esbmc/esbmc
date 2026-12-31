@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_array_of_pointers
+regression/esbmc-unix/partial_order_array_of_pointers_fail
+regression/esbmc-unix/partial_order_array_of_pointers_struct
+regression/esbmc-unix/partial_order_array_of_pointers_struct_fail
+regression/esbmc-unix/partial_order_race_array_of_pointers
+regression/esbmc-unix/partial_order_race_array_of_pointers_fail

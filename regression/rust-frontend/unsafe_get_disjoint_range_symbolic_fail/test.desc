@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  get_disjoint_unchecked_mut: indices overlap
+^VERIFICATION FAILED$

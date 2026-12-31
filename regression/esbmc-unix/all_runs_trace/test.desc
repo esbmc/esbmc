@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-runs --context-bound 2
+^Number of failed interleavings: 0$
+^VERIFICATION SUCCESSFUL$

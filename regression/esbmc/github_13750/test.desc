@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^WARNING: .*main\.c line 21 .*: memory that inline assembly writes under a "memory" clobber is not modeled and keeps its old value$
+^VERIFICATION SUCCESSFUL$

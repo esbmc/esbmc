@@ -29,8 +29,9 @@ import functools
 import itertools
 import re
 
+from preprocessor.binding_sites import parent_map, stored_names
 from preprocessor.function_value_lift import lift_nested_defs
-from preprocessor.function_value_methods import lift_bound_methods
+from preprocessor.function_value_methods import _always_returns, lift_bound_methods
 from preprocessor.function_value_imports import copy_imported_functions
 from preprocessor.function_value_modules import DEFINED_NAME, lift_module_functions
 from preprocessor.function_value_params import (specialise_function_parameters,
@@ -287,7 +288,7 @@ def _lambda_args_as_defs(module, analysis, roots):
         for root in roots
         for member in analysis.members[root].values() if isinstance(member[0], ast.Lambda)
     }
-    parents, taken = _parents(module), _bound_names([module])
+    parents, taken = parent_map(module), _bound_names([module])
     defs, first = [], None
     for i, stmt in enumerate(module.body):
         if isinstance(stmt, _NESTED):
@@ -381,7 +382,7 @@ def _binds_elsewhere(module, name, target):
 
 def _only_called(module, name):
     """Every read of `name` in `module` is the callee of a call."""
-    parents = _parents(module)
+    parents = parent_map(module)
     return all(
         isinstance(parents[id(n)], ast.Call) and parents[id(n)].func is n for n in ast.walk(module)
         if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
@@ -452,14 +453,6 @@ def _nested_members(module, analysis, roots):
             for member in analysis.members[root].values()
             for outer in module.body
             if isinstance(outer, ast.FunctionDef) and any(member[0] is s for s in outer.body)}
-
-
-def _parents(module):
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
-    return parents
 
 
 def _rebinds(module, name):
@@ -639,16 +632,6 @@ def _is_pure_index(index):
 def _is_pure_slice(sl):
     return isinstance(sl, ast.Slice) and all(part is None or _is_pure_index(part)
                                              for part in (sl.lower, sl.upper, sl.step))
-
-
-def _always_returns(block):
-    """Whether every path through `block` ends in a `return` or a `raise`."""
-    if not block:
-        return False
-    last = block[-1]
-    if isinstance(last, (ast.Return, ast.Raise)):
-        return True
-    return isinstance(last, ast.If) and _always_returns(last.body) and _always_returns(last.orelse)
 
 
 def _fixed_arity(fn):
@@ -837,7 +820,7 @@ class _Plan:
 
     def __init__(self, module, analysis, roots, lifted=frozenset()):
         self.module = module
-        self.parents = _parents(module)
+        self.parents = parent_map(module)
         self.functions = {}
         self.groups = []
         self.holders = {}
@@ -1649,7 +1632,7 @@ class _Dispatch:
         return stmts[:i] + [ast.copy_location(ast.If(stmt.test, *branches), stmt)], total
 
     def _split(self, stmts, i, site, before):
-        end = i + _joined_from(stmts[i:], before | _assigned(stmts[:i]))
+        end = i + _joined_from(stmts[i:], before | stored_names(stmts[:i]))
         rest = stmts[i:end]
         stored = self._renamed(stmts[:end], i, before)
         group = getattr(site, _SITE)
@@ -1674,11 +1657,7 @@ class _Dispatch:
         rest = stmts[i:]
         if any(isinstance(n, _UNCOPYABLE) for s in rest for n in ast.walk(s)):
             raise _Refused
-        stored = {
-            n.id
-            for s in rest
-            for n in ast.walk(s) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-        } - self.holders
+        stored = stored_names(rest) - self.holders
         if stored & (before | _visible_names(stmts[:i])):
             raise _Refused
         return stored
@@ -1692,21 +1671,12 @@ class _Dispatch:
                     node.id = f"{_PREFIX}{self.arms}_{base}"
 
 
-def _assigned(stmts):
-    """The names that `stmts` assign, in any scope."""
-    return {
-        n.id
-        for s in stmts
-        for n in ast.walk(s) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
-
-
 def _joined_from(rest, earlier):
     """The first position of `rest`, after the call at its start, from which no statement names
     what the statements before it assign or `earlier` holds. The arms of a dispatch join there,
     so what follows is not copied. `len(rest)` when there is no such position."""
     for end in range(1, len(rest)):
-        if not (_assigned(rest[:end]) | earlier) & _bound_names(rest[end:]):
+        if not (stored_names(rest[:end]) | earlier) & _bound_names(rest[end:]):
             return end
     return len(rest)
 

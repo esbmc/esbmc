@@ -5,6 +5,7 @@
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/function_call/builder.h>
+#include <python-frontend/function_call/expr.h>
 #include <python-frontend/model_path.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
@@ -13,6 +14,7 @@
 #include <util/irep/migrate.h>
 
 #include <algorithm>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <set>
@@ -34,6 +36,7 @@ std::string python_converter::op_to_dunder(const std::string &op)
     {"Div", "__truediv__"},
     {"FloorDiv", "__floordiv__"},
     {"Mod", "__mod__"},
+    {"Pow", "__pow__"},
   };
   auto it = dunder_map.find(op);
   return it != dunder_map.end() ? it->second : "";
@@ -56,6 +59,7 @@ std::string python_converter::op_to_rdunder(const std::string &op)
     {"Div", "__rtruediv__"},
     {"FloorDiv", "__rfloordiv__"},
     {"Mod", "__rmod__"},
+    {"Pow", "__rpow__"},
   };
   auto it = rdunder_map.find(op);
   return it != rdunder_map.end() ? it->second : "";
@@ -327,14 +331,7 @@ nlohmann::json python_converter::build_dunder_call(
     {"_type", "Attribute"}, {"value", object}, {"attr", dunder_name}};
   call_node["args"] = args;
   call_node["keywords"] = nlohmann::json::array();
-  if (source_node.contains("lineno"))
-    call_node["lineno"] = source_node["lineno"];
-  if (source_node.contains("col_offset"))
-    call_node["col_offset"] = source_node["col_offset"];
-  if (source_node.contains("end_lineno"))
-    call_node["end_lineno"] = source_node["end_lineno"];
-  if (source_node.contains("end_col_offset"))
-    call_node["end_col_offset"] = source_node["end_col_offset"];
+  json_utils::copy_location(source_node, call_node);
   return call_node;
 }
 
@@ -352,7 +349,7 @@ static bool is_excluded_struct_tag(const struct_typet &st)
   // but they own their own operator paths and must not be routed through
   // user-dunder dispatch. They are not stamped with the aggregate kind, so
   // exclude them by tag here.
-  return st.tag().as_string().find("__ESBMC_Py") != std::string::npos;
+  return struct_name_of(st).as_string().contains("__ESBMC_Py");
 }
 
 static typet resolve_operand_type(
@@ -407,7 +404,9 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
+  if (
+    python_expr::is_void_pointer(param_type) &&
+    is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -434,23 +433,29 @@ static bool is_other_param_compatible(
       subtype = ns.follow(subtype);
 
     if (subtype.is_struct() && operand_type.is_struct())
-      return to_struct_type(subtype).tag() ==
-             to_struct_type(operand_type).tag();
+      return struct_name_of(subtype) == struct_name_of(operand_type);
   }
   return true;
 }
 
-std::string python_converter::class_name_of(const typet &t)
+std::string python_converter::class_name_of(const type2tc &t)
 {
   // Read the class tag directly from a struct or an unresolved `tag-<Class>`
   // symbol reference — do not require the struct to be built yet (function
   // signatures are typed before some referenced classes are completed).
-  if (t.id() == "symbol")
+  if (is_symbol_type(t))
     return extract_class_name_from_tag(
-      to_symbol_type(t).get_identifier().as_string());
-  if (t.is_struct())
-    return extract_class_name_from_tag(to_struct_type(t).tag().as_string());
+      to_symbol_type(t).symbol_name.as_string());
+  if (is_struct_type(t))
+    return extract_class_name_from_tag(to_struct_type(t).name.as_string());
   return {};
+}
+
+std::string python_converter::class_name_of(const typet &t)
+{
+  if (t.is_struct())
+    return class_name_of(migrate_struct_name(to_struct_type(t)));
+  return t.is_symbol() ? class_name_of(migrate_type(t)) : std::string();
 }
 
 bool python_converter::is_user_class_struct_type(const typet &t)
@@ -552,6 +557,74 @@ bool python_converter::refuse_skipped_hash(
   return refuse_skipped_dunder(t, {"__hash__", "__eq__"}, operation, loc);
 }
 
+// The unhashable built-in type @p node is sure to have, or "". A frozenset and
+// some tuples are converted to the type a list is, so the source decides. A
+// name tells by its annotation, given or inferred, if it is bound only once.
+static std::string unhashable_type(
+  const nlohmann::json &node,
+  const std::string &function,
+  const nlohmann::json &ast)
+{
+  static const std::map<std::string, std::string> types = {
+    {"List", "list"},
+    {"ListComp", "list"},
+    {"list", "list"},
+    {"Set", "set"},
+    {"SetComp", "set"},
+    {"set", "set"},
+    {"Dict", "dict"},
+    {"DictComp", "dict"},
+    {"dict", "dict"}};
+  const auto type_of = [](const std::string &name) {
+    const auto it = types.find(name);
+    return it == types.end() ? std::string() : it->second;
+  };
+
+  const std::string kind = node.value("_type", "");
+  if (kind == "Tuple")
+  {
+    for (const auto &element : node["elts"])
+      if (
+        std::string type = unhashable_type(element, function, ast);
+        !type.empty())
+        return type;
+    return {};
+  }
+  if (kind != "Name")
+    return type_of(kind);
+
+  const std::string name = node.value("id", "");
+  if (json_utils::count_name_bindings(ast, name) != 1)
+    return {};
+  const nlohmann::json decl = json_utils::find_var_decl(name, function, ast);
+  if (!decl.is_object() || !decl.contains("annotation"))
+    return {};
+  // The annotation inferred for a frozenset may be that of a set.
+  const nlohmann::json value = decl.value("value", nlohmann::json());
+  if (value.is_object() && value.value("_type", "") == "Call")
+    return {};
+  const nlohmann::json &annotation = decl["annotation"];
+  const bool subscripted =
+    annotation.is_object() && annotation.value("_type", "") == "Subscript";
+  const nlohmann::json &base = subscripted ? annotation["value"] : annotation;
+  return base.is_object() && !json_utils::is_class(base.value("id", ""), ast)
+           ? type_of(base.value("id", ""))
+           : std::string();
+}
+
+void python_converter::raise_if_unhashable(const nlohmann::json &key)
+{
+  const std::string type = unhashable_type(key, current_func_name_, *ast_json);
+  if (type.empty())
+    return;
+  codet raise("expression");
+  raise.copy_to_operands(
+    get_exception_handler().gen_exception_raise(
+      "TypeError", "unhashable type: '" + type + "'"));
+  raise.location() = get_location_from_decl(key);
+  add_instruction(raise);
+}
+
 bool python_converter::refuse_skipped_element_dunder(
   const std::string &container_id,
   const std::vector<std::string> &dunders,
@@ -612,11 +685,12 @@ void python_converter::retype_placeholder_to_class(
   const typet &new_type)
 {
   const typet &existing = sym.get_type();
+  const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() ||
-    (existing.is_pointer() && existing.subtype().id() == "empty") ||
-    existing.is_signedbv() || existing.is_unsignedbv() ||
-    existing.is_floatbv() || existing.is_bool();
+    type_utils::is_none_type(existing) ||
+    python_expr::is_void_pointer(existing) || is_signedbv_type(existing2) ||
+    is_unsignedbv_type(existing2) || is_floatbv_type(existing2) ||
+    is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -663,8 +737,9 @@ exprt python_converter::refuse_mixed_constructor_arg(
   end_path_as_unsupported(message, loc);
   const typet &number =
     holds_mixed_constructor_arg(lhs) ? rhs.type() : lhs.type();
+  const type2tc probe = python_expr::scalar_probe_type(number);
   return side_effect_expr_nondett(
-    number.is_signedbv() || number.is_floatbv()
+    is_signedbv_type(probe) || is_floatbv_type(probe)
       ? number
       : type_handler::python_int_typet());
 }
@@ -682,6 +757,39 @@ void python_converter::end_path_as_unsupported(
   check.location().comment(message);
   add_instruction(check);
   add_instruction(code_assumet(never));
+}
+
+// The class whose constructor call made the instance @p operand holds; empty
+// when it is anything else, or of a class this file does not fully define.
+std::string python_converter::new_instance_class(const exprt &operand) const
+{
+  if (
+    !operand.is_symbol() ||
+    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    return "";
+  const std::string class_name = class_name_of(ns.follow(operand.type()));
+  return class_mro(class_name) ? class_name : "";
+}
+
+exprt python_converter::compare_new_instances(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const bool identity = op == "Is" || op == "IsNot";
+  if (!identity && op != "Eq" && op != "NotEq")
+    return nil_exprt();
+  for (const exprt *operand : {&lhs, &rhs})
+  {
+    const std::string class_name = new_instance_class(*operand);
+    if (
+      class_name.empty() ||
+      (!identity && (find_dunder_method(class_name, "__eq__") ||
+                     find_dunder_method(class_name, "__ne__"))))
+      return nil_exprt();
+  }
+  const bool same = lhs.identifier() == rhs.identifier();
+  return gen_boolean(same == (op == "Eq" || op == "Is"));
 }
 
 exprt python_converter::dispatch_dunder_operator(
@@ -702,14 +810,13 @@ exprt python_converter::dispatch_dunder_operator(
   if (lhs_type.is_struct())
   {
     const struct_typet &lhs_struct = to_struct_type(lhs_type);
-    std::string lhs_tag = lhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(lhs_struct))
     {
       std::string dunder = op_to_dunder(op);
       if (!dunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(lhs_tag);
+        std::string class_name = class_name_of(lhs_type);
         symbolt *method = find_dunder_method(class_name, dunder);
         if (method)
         {
@@ -736,14 +843,13 @@ exprt python_converter::dispatch_dunder_operator(
     !(lhs_defines_dunder && type_utils::is_relational_op(op)))
   {
     const struct_typet &rhs_struct = to_struct_type(rhs_type);
-    std::string rhs_tag = rhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(rhs_struct))
     {
       std::string rdunder = op_to_rdunder(op);
       if (!rdunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(rhs_tag);
+        std::string class_name = class_name_of(rhs_type);
         symbolt *method = find_dunder_method(class_name, rdunder);
         if (method)
         {
@@ -763,14 +869,15 @@ exprt python_converter::dispatch_dunder_operator(
   }
 
   if (!lacks_binary_dunder(op, lhs, rhs))
-    return nil_exprt();
+    return compare_new_instances(op, lhs, rhs);
   static const std::map<std::string, std::string> symbols = {
     {"Add", "+"},
     {"Sub", "-"},
     {"Mult", "*"},
     {"Div", "/"},
     {"FloorDiv", "//"},
-    {"Mod", "%"}};
+    {"Mod", "%"},
+    {"Pow", "**"}};
   return get_exception_handler().gen_exception_raise(
     "TypeError",
     "unsupported operand type(s) for " + symbols.at(op) + ": '" +
@@ -782,8 +889,8 @@ exprt python_converter::dispatch_dunder_operator(
 static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
-    is_number(param_type) ||
-    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
+    is_number(param_type) || (python_expr::is_void_pointer(param_type) &&
+                              is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }
@@ -947,7 +1054,10 @@ bool python_converter::lacks_binary_dunder(
   for (const exprt *operand : {&lhs, &rhs})
   {
     const typet t = resolve_operand_type(*operand, symbol_table_, ns);
-    if (t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() || t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (
+      is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_floatbv_type(t2) ||
+      is_bool_type(t2))
       continue;
     if (
       !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
@@ -1015,7 +1125,6 @@ exprt python_converter::dispatch_unary_dunder_operator(
     return nil_exprt();
 
   const struct_typet &struct_type = to_struct_type(operand_type);
-  std::string tag = struct_type.tag().as_string();
 
   if (is_excluded_struct_tag(struct_type))
     return nil_exprt();
@@ -1041,8 +1150,9 @@ exprt python_converter::dispatch_unary_dunder_operator(
   if (it == unary_dunder_map.end())
     return nil_exprt();
 
-  std::string class_name = extract_class_name_from_tag(tag);
-  symbolt *method = find_dunder_method(class_name, it->second);
+  std::string class_name = class_name_of(operand_type);
+  symbolt *method = op == "bool" ? truth_dunder(class_name)
+                                 : find_dunder_method(class_name, it->second);
   if (!method)
     return nil_exprt();
 
@@ -1052,5 +1162,166 @@ exprt python_converter::dispatch_unary_dunder_operator(
   exprt call = build_call_expr(
     *method, method_type.return_type(), {dunder_ref_arg(operand)});
   call.location() = loc;
+  return op == "bool" ? dunder_result_truth(call, loc) : call;
+}
+
+/// The first of @p names that class @p cls of the main module has, when every
+/// instance typed @p cls runs it: the class has no subclass and the method is
+/// the program's own. Null otherwise.
+symbolt *python_converter::own_text_method(
+  const std::string &cls,
+  std::initializer_list<const char *> names)
+{
+  if (
+    json_utils::find_class((*ast_json)["body"], cls).empty() ||
+    json_utils::has_subclass(cls, *ast_json))
+    return nullptr;
+  symbolt *method = nullptr;
+  for (const char *name : names)
+    if (!method)
+      method = find_dunder_method(cls, name);
+  // A model's __str__ (an exception's message, an enum member's name) is not
+  // always what CPython prints.
+  if (
+    !method ||
+    model_path::in_models(
+      model_path::normalised(method->location.get_file().as_string())))
+    return nullptr;
+  // The __repr__ generated for a dataclass, at the line of its class, calls
+  // repr(), which has no model.
+  const std::string line = method->location.get_line().as_string();
+  for (const nlohmann::json &stmt : (*ast_json)["body"])
+    if (
+      stmt["_type"] == "ClassDef" &&
+      std::to_string(stmt["lineno"].get<int>()) == line)
+      return nullptr;
+  return method;
+}
+
+/// The call of the __str__, or else the __repr__, that str() of @p value runs,
+/// when @p value is an instance of a class of the main module that has no
+/// subclass, so that its type names its runtime class, and that method is
+/// the program's own. Nil otherwise.
+exprt python_converter::str_dunder_call(
+  const exprt &value,
+  const locationt &loc)
+{
+  const typet t = resolve_operand_type(value, symbol_table_, ns);
+  if (
+    !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
+    python_file() != main_python_filename())
+    return nil_exprt();
+  const symbolt *method =
+    own_text_method(class_name_of(t), {"__str__", "__repr__"});
+  if (!method)
+    return nil_exprt();
+  exprt call = build_call_expr(
+    *method,
+    to_code_type(method->get_type()).return_type(),
+    {dunder_ref_arg(value)});
+  call.location() = loc;
   return call;
+}
+
+/// The __repr__ of the instance that @p node, an element of a list display,
+/// evaluates to, when the source fixes its class: a constructor call, or a name
+/// bound once, to one. Null otherwise.
+const symbolt *python_converter::exact_repr_method(const nlohmann::json &node)
+{
+  if (node["_type"] == "Name")
+  {
+    // The annotation pass writes each such assignment with an annotation.
+    const nlohmann::json *binding =
+      sole_binding(node["id"].get<std::string>(), "AnnAssign");
+    return binding && (*binding)["target"]["_type"] == "Name" &&
+               json_utils::is_named_call((*binding)["value"])
+             ? exact_repr_method((*binding)["value"])
+             : nullptr;
+  }
+  if (!json_utils::is_named_call(node))
+    return nullptr;
+  const std::string cls = node["func"]["id"].get<std::string>();
+  if (
+    !sole_binding(cls, "ClassDef") || !is_plain_user_class(cls) ||
+    find_dunder_method(cls, "__new__") || rebinds_repr_attribute(*ast_json))
+    return nullptr;
+  const symbolt *method = own_text_method(cls, {"__repr__"});
+  return method && to_code_type(method->get_type()).arguments().size() == 1
+           ? method
+           : nullptr;
+}
+
+/// Runs the __repr__ of each instance in @p list, converted from the list
+/// display @p node, as the text of a list does (#13733). The ids stored in a
+/// list do not tell classes apart, so unless the source fixes the class of
+/// every element, none is run.
+void python_converter::run_element_reprs(
+  const exprt &list,
+  const nlohmann::json &node)
+{
+  if (
+    node.value("_type", "") != "List" || !list.is_symbol() ||
+    !type_handler::is_list_type(list.type()) || !can_emit_operand_statement() ||
+    python_file() != main_python_filename())
+    return;
+
+  std::vector<std::pair<size_t, const symbolt *>> methods;
+  for (size_t i = 0; i < node["elts"].size(); ++i)
+  {
+    const nlohmann::json &element = node["elts"][i];
+    if (element["_type"] == "Constant")
+      continue;
+    const symbolt *method = exact_repr_method(element);
+    if (!method)
+      return;
+    methods.emplace_back(i, method);
+  }
+
+  const locationt loc = get_location_from_decl(node);
+  const typet item_type =
+    gen_pointer_type(type_handler_.get_list_element_type());
+  for (const auto &[i, method] : methods)
+  {
+    exprt at_call = build_call_expr(
+      *symbol_table_.find_symbol("c:@F@__ESBMC_list_at"),
+      item_type,
+      {list.type().is_pointer() ? list : build_address_of(list),
+       from_integer(i, size_type())});
+    at_call.location() = loc;
+    const exprt item =
+      string_handler_.bind_string_to_tmp(at_call, "$repr_item$", loc);
+    const typet self_type =
+      to_code_type(method->get_type()).arguments()[0].type();
+    exprt call = build_call_expr(
+      *method,
+      to_code_type(method->get_type()).return_type(),
+      {build_dereference(
+        build_typecast(
+          build_deref_member(item, "value", gen_pointer_type(empty_typet())),
+          gen_pointer_type(self_type)),
+        self_type)});
+    call.location() = loc;
+    add_instruction(convert_expression_to_code(call));
+  }
+}
+
+/// The method Python reads an instance's truth from: its class's __bool__,
+/// or else its __len__. Null when the class defines neither.
+symbolt *python_converter::truth_dunder(const std::string &class_name)
+{
+  symbolt *method = find_dunder_method(class_name, "__bool__");
+  return method ? method : find_dunder_method(class_name, "__len__");
+}
+
+/// The truth of @p result, what truth_dunder's method returned: a __bool__
+/// result as it is, a __len__ result when it is not 0.
+exprt python_converter::dunder_result_truth(
+  const exprt &result,
+  const locationt &location)
+{
+  if (is_bool_type(python_expr::scalar_probe_type(result.type())))
+    return result;
+  const exprt size =
+    result.is_symbol() ? result : store_call_result(result, location, "len");
+  return not_exprt(equality_exprt(size, gen_zero(size.type())));
 }

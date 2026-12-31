@@ -1,0 +1,5 @@
+CORE
+main.c
+
+  assertion __real__ z == 1
+^VERIFICATION FAILED$

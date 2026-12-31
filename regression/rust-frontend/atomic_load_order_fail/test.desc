@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^\s+there is no such thing as a release load$
+^VERIFICATION FAILED$

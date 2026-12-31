@@ -20,10 +20,10 @@ add_library(util_esbmc irep/xml_irep.cpp base/xml.cpp
         lang/fallible_calls.cpp
         expr/expr_util.cpp base/i2string.cpp irep/location.cpp
         arith/mp_arith.cpp symtab/namespace.cpp config/parseoptions.cpp symtab/rename.cpp
-        base/threeval.cpp lang/typecheck.cpp arith/bitvector.cpp lang/parser.cpp symtab/replace_symbol.cpp
+        base/threeval.cpp lang/typecheck.cpp arith/bitvector.cpp symtab/replace_symbol.cpp
         base/string_pool.cpp config/options.cpp lang/c_misc.cpp
         expr/expr_simplifier.cpp expr/expr_reassociate.cpp
-        expr/string2array.cpp expr/array2string.cpp base/time_stopping.cpp symtab/symbol.cpp
+        expr/string2array.cpp base/time_stopping.cpp symtab/symbol.cpp
         symtab/symbol_generator.cpp expr/symbolic_types.cpp
         expr/array_name.cpp expr/shared_subexpr.cpp base/union_find.cpp
         irep/std_types.cpp irep/std_code.cpp arith/format_constant.cpp

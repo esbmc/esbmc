@@ -1,0 +1,8 @@
+regression/cbmc/01_cbmc_BV_Arithmetic4
+regression/cbmc/01_cbmc_BV_Arithmetic4_unsigned
+regression/cstd/strstr_bug
+regression/cstd/strstr_bug_fail
+regression/llvm/compound_literal
+regression/llvm/compound_literal_fail
+regression/loop-invariants/7-not_conjunct_invariant
+regression/loop-invariants/7-not_conjunct_invariant_fail

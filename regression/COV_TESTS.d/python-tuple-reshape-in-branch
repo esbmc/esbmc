@@ -1,0 +1,3 @@
+regression/python/tuple_reshape_in_branch_refused
+regression/python/tuple_reshape_in_loop_refused
+regression/python/tuple_retype_in_branch_refused

@@ -1,0 +1,5 @@
+CORE
+main.c
+--64 --k-induction --max-k-step 5 --add-symex-value-sets --no-pointer-check --no-bounds-check -DFLOAT_FIELD
+^WARNING: k-induction cannot havoc what a loop writes through a pointer. Disabling inductive step$
+^VERIFICATION UNKNOWN$

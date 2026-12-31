@@ -88,6 +88,22 @@ bool solidity_convertert::convert_bool_literal(
   return true;
 }
 
+// solc emits "value" only for a string that is valid UTF-8; "hexValue" is
+// always there.
+std::string
+solidity_convertert::get_literal_value(const nlohmann::json &literal)
+{
+  if (literal.contains("value") && !literal["value"].is_null())
+    return literal["value"].get<std::string>();
+
+  const std::string hex = literal["hexValue"].get<std::string>();
+  std::string bytes;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2)
+    bytes.push_back(
+      static_cast<char>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+  return bytes;
+}
+
 // TODO: Character literal
 /**
  * @brief Converts the string literal to a string_constt
@@ -134,6 +150,9 @@ bool solidity_convertert::convert_hex_literal(
   exprt &dest,
   const int n)
 {
+  the_value.erase(
+    std::remove(the_value.begin(), the_value.end(), '_'), the_value.end());
+
   // remove "0x" prefix
   if (the_value.length() >= 2)
     if (the_value.substr(0, 2) == "0x")

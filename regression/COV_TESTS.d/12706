@@ -1,0 +1,9 @@
+regression/python/github_12706
+regression/python/github_12706_bool_fail
+regression/python/github_12706_fail
+regression/python/github_12706_infinite_fail
+regression/python/github_12706_lambda_fail
+regression/python/github_12706_lazy_fail
+regression/python/github_12706_order
+regression/python/github_12706_order_fail
+regression/python/github_12706_pow_fail

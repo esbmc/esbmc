@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 8 function .*\n\s+assertion failed: Rc::strong_count\(&r\) == 3$
+^VERIFICATION FAILED$

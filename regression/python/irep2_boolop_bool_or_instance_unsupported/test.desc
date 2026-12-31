@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: an and/or whose value may be a class instance next to another type is not supported$

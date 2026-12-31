@@ -113,6 +113,8 @@ public:
   typet witness_type;
   std::string verified_file;
   std::vector<edget> edges;
+  /// Whether the violated claim is an invalid dereference or free.
+  bool invalid_memory_access = false;
   grapht(typet t)
   {
     witness_type = t;
@@ -148,6 +150,8 @@ public:
   /// waypoints on the thread-creating calls.
   bool thread_ids = false;
   std::vector<invariant> invariants;
+  /// Whether the violated claim is an invalid dereference or free.
+  bool invalid_memory_access = false;
 
   yamlt(typet t)
   {
@@ -167,6 +171,10 @@ public:
  */
 void create_graphml(xmlnodet &graphml);
 
+/// Whether a violated claim with this comment is an invalid dereference or
+/// free, i.e. a valid-deref or valid-free violation; a leak is not one.
+bool is_invalid_memory_access(const std::string &comment);
+
 /**
  * Create a violation graph node.
  *
@@ -176,7 +184,8 @@ void create_graphml(xmlnodet &graphml);
 void create_violation_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode);
+  xmlnodet &graphnode,
+  bool invalid_memory_access);
 
 /**
  * Create a correctness graph node.
@@ -197,7 +206,8 @@ void create_violation_yaml_emitter(
   std::string &verifiedfile,
   optionst &options,
   YAML::Emitter &root,
-  const std::string &format_version);
+  const std::string &format_version,
+  bool invalid_memory_access);
 
 /// @p any_thread writes `thread_id: any`, which format 2.4 allows only on a
 /// target waypoint.
@@ -241,10 +251,6 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step);
  * ESBMC-internal object, or spelling anything but a C scalar expression.
  */
 void check_replace_invalid_assignment(std::string &assignment);
-
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp);
 
 /// The ')' of the __VERIFIER_nondet_*() call starting at @p call, read from
 /// the source; nullopt when the text there is not such a call. A YAML
@@ -293,6 +299,8 @@ struct collected_nondet_value
   expr2tc symbol_expr;     // The (renamed) symbol2tc as it appears in the SSA
   expr2tc value_expr;      // The concrete value expression
   type2tc type;            // The type
+  // Whether the run depends on padding, so that inputs may differ there only.
+  bool padding_read = false;
 };
 
 /// Collect all nondet values from SSA. `harness_inputs_only` drops the
@@ -304,7 +312,7 @@ std::vector<collected_nondet_value> collect_nondet_values(
 
 /// The inputs --all-witnesses blocks, in call order: collect_nondet_values
 /// plus every nondet an on-trace assume or assert outside library sources
-/// reads directly.
+/// reads directly, then the uninitialised_heap_reads.
 std::vector<collected_nondet_value> collect_enumeration_inputs(
   const symex_target_equationt &target,
   smt_convt &smt_conv);

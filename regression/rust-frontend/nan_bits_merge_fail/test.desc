@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: !divide \|\| unsafe \{ \*p == \*q \}$
+^VERIFICATION FAILED$

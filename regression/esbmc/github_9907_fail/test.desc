@@ -1,5 +1,6 @@
 CORE
 main.c
 --32
+REQUIRES arch32
 ^  dereference failure: array bounds violated: heap object$
 ^VERIFICATION FAILED$

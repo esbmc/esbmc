@@ -100,7 +100,8 @@ public:
   /// \p cond_neg is `exec_guard -> !(guard -> claim)`, so a probe can ask
   /// whether some execution avoids the violation, by holding the claim or by
   /// leaving its path untaken, in the encoding the violation query uses
-  /// (issues #7585, #10642).
+  /// (issues #7585, #10642). \p pointer is the source-level pointer a
+  /// dereference check is about, nil for any other claim.
   virtual void assertion(
     const expr2tc &guard,
     const expr2tc &cond,
@@ -109,14 +110,16 @@ public:
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
     unsigned loop_number,
-    const irep_idt &instance) = 0;
+    const irep_idt &instance,
+    const expr2tc &pointer) = 0;
 
   /// Record a --partial-order event. \p symbol is the SSA symbol a shared
   /// read or write accesses, the thread id a spawn creates or a join waits
   /// for, and nil for an atomic-section event or a halt. A write that updates
   /// part of an object also reads it: \p old names the value it updates.
   /// \p footprint is the element or field of the object the access touches,
-  /// with its indices renamed, or nil for all of it. \p touches is when an
+  /// with its indices renamed, or nil for all of it; for a lock event on a
+  /// heap object, the byte offset of the mutex it names. \p touches is when an
   /// access through a pointer that may reach several objects reaches this
   /// one, or nil if it always does.
   virtual void event(
@@ -134,22 +137,6 @@ public:
     const expr2tc &symbol,
     const expr2tc &size,
     const sourcet &source) = 0;
-
-  /**
-   * @brief Replaces trace symbols from expression with their values
-   *
-   * For example, for a trace `a0 = nondet_symbol(0); a1 = a0 + 1; guard = a1 >
-   * 5)` calling this function with "guard" will result in:
-   *
-   * - keep_local_variables(true): a1 > 5
-   * - keep_local_variables(false): nondet_symbol(0) + 1 > 5
-   *
-   * @param expr
-   * @param keep_local_variables
-   */
-  virtual void reconstruct_symbolic_expression(
-    expr2tc &expr,
-    bool keep_local_variables) const = 0;
 
   // Abstract method, with the purpose of duplicating a symex_targett from the
   // subclass.

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--rust-edition 2018
+^  Box<dyn Any>$
+^VERIFICATION FAILED$

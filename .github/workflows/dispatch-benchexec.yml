@@ -17,7 +17,8 @@ on:
       svbenchmarks:
         description: 'Git branch, tag, or commit of SV-Benchmarks to use'
         required: true
-        default: 'svcomp27-freeze'
+        # main of 2026-12-23: has the task corrections made after svcomp27-freeze.
+        default: '7d5d1ce458121b383d148d42a2981422c8436d8d'
       mode:
         type: choice
         description: Benchexec run mode

@@ -125,21 +125,67 @@ instructionst instructions_of(const loopst &loop)
   return inside;
 }
 
-/// Whether every way into the loop passes its head, where the reset goes. A
-/// jump into the body (`goto test;` before a rotated loop) would leave the
-/// saved state of an earlier entry, or none, to compare against.
-bool entered_at_head(
+/// Where every way into the loop goes first, which is where the reset goes:
+/// its head or, when nothing falls into the head, the one place the jumps into
+/// the loop reach (`goto test;` before a loop tested at the bottom). Nothing
+/// for two ways in: one past the reset would leave the saved state of an
+/// earlier entry, or none, to compare against.
+std::optional<targett> loop_entry(
   const goto_programt &body,
   const loopst &loop,
   const instructionst &inside)
 {
-  const auto head = loop.get_original_loop_head();
+  const targett head = loop.get_original_loop_head();
+  std::optional<targett> entry;
   for (const auto &i : body.instructions)
     if (!inside.count(&i))
-      for (const auto &t : i.targets)
-        if (t != head && inside.count(&*t))
-          return false;
-  return true;
+      for (const targett &t : i.targets)
+        if (inside.count(&*t))
+        {
+          if (entry && *entry != t)
+            return {};
+          entry = t;
+        }
+  if (!entry || *entry == head)
+    return head;
+  if (head == body.instructions.begin())
+    return {};
+  const auto before = std::prev(head);
+  if (!before->is_goto() || !is_true(before->guard))
+    return {};
+  return entry;
+}
+
+/// Where each of @p loops gets its check, in their order, or nothing.
+std::vector<std::optional<targett>>
+check_points(const goto_programt &body, const std::list<loopst> &loops)
+{
+  // ponytail: loops sharing a head (nested do-whiles) are skipped; giving
+  // each its own reset needs the inner one's entries told from its back edge.
+  // A loop entered past its head is skipped where another loop has its head
+  // or entry, as one reset would sit between the other's entries and check.
+  std::unordered_map<const goto_programt::instructiont *, unsigned> heads;
+  std::vector<std::optional<targett>> entries;
+  for (const loopst &loop : loops)
+  {
+    ++heads[&*loop.get_original_loop_head()];
+    entries.push_back(loop_entry(body, loop, instructions_of(loop)));
+  }
+  std::vector<std::optional<targett>> points;
+  auto entry = entries.begin();
+  for (const loopst &loop : loops)
+  {
+    const targett head = loop.get_original_loop_head();
+    std::optional<targett> point = *entry++;
+    if (
+      heads[&*head] != 1 ||
+      (point && *point != head &&
+       (heads.count(&**point) ||
+        std::count(entries.begin(), entries.end(), point) != 1)))
+      point.reset();
+    points.push_back(point);
+  }
+  return points;
 }
 
 expr2tc same_value(const expr2tc &a, const expr2tc &b)
@@ -154,8 +200,9 @@ expr2tc same_value(const expr2tc &a, const expr2tc &b)
   return equality2tc(a, b);
 }
 
-/// Before the loop's head:
+/// Before the loop's @p entry:
 ///
+///          GOTO check, when the entry is past the head
 ///   reset: stored = false
 ///   check: ASSERT !(stored && saved == vars)
 ///          flag = nondet; saved = flag ? vars : saved
@@ -165,23 +212,26 @@ expr2tc same_value(const expr2tc &a, const expr2tc &b)
 targett instrument(
   goto_programt &body,
   const loopst &loop,
+  const targett entry,
   const instructionst &inside,
   const symbol_sett &state,
   const std::function<expr2tc(const type2tc &, const std::string &)> &fresh)
 {
-  const targett head = loop.get_original_loop_head();
-
   goto_programt block;
   auto add = [&](goto_program_instruction_typet type, const expr2tc &code) {
     targett t = block.add_instruction(type);
     t->code = code;
-    t->location = head->location;
-    t->function = head->function;
+    t->location = entry->location;
+    t->function = entry->function;
     return t;
   };
   const expr2tc stored = fresh(get_bool_type(), "stored");
   const expr2tc flag = fresh(get_bool_type(), "save");
 
+  // An entry past the head is fallen into from inside the loop.
+  const bool past_head = entry != loop.get_original_loop_head();
+  if (past_head)
+    add(GOTO, expr2tc());
   const targett reset = add(ASSIGN, code_assign2tc(stored, gen_false_expr()));
   const targett check = add(ASSERT, expr2tc());
   add(ASSIGN, code_assign2tc(flag, gen_nondet(get_bool_type())));
@@ -195,11 +245,13 @@ targett instrument(
   add(ASSIGN, code_assign2tc(stored, or2tc(stored, flag)));
   check->guard = not2tc(same);
   check->location.comment("recurrent state");
+  if (past_head)
+    block.instructions.front().targets.push_back(check);
 
-  body.instructions.splice(head, block.instructions);
+  body.instructions.splice(entry, block.instructions);
   for (auto &i : body.instructions)
     for (auto &t : i.targets)
-      if (t == head)
+      if (t == entry)
         t = inside.count(&i) ? check : reset;
   return check;
 }
@@ -231,23 +283,23 @@ goto_recurrent_state(goto_functionst &goto_functions, contextt &context)
       continue;
 
     goto_loopst function_loops(it->first, goto_functions, function);
-    // ponytail: loops sharing a head (nested do-whiles) are skipped; giving
-    // each its own reset needs the inner one's entries told from its back edge.
-    std::unordered_map<const goto_programt::instructiont *, unsigned> heads;
-    for (const loopst &loop : function_loops.get_loops())
-      ++heads[&*loop.get_original_loop_head()];
-
+    const auto points = check_points(function.body, function_loops.get_loops());
+    auto point = points.begin();
     for (const loopst &loop : function_loops.get_loops())
     {
-      const instructionst inside = instructions_of(loop);
-      if (
-        heads[&*loop.get_original_loop_head()] != 1 ||
-        !entered_at_head(function.body, loop, inside))
+      const auto entry = *point++;
+      if (!entry)
         continue;
       if (const auto state = loop_state(goto_functions, loop))
         loops.push_back(
-          {loop.get_original_loop_head()->location,
-           instrument(function.body, loop, inside, *state, fresh)});
+          {(*entry)->location,
+           instrument(
+             function.body,
+             loop,
+             *entry,
+             instructions_of(loop),
+             *state,
+             fresh)});
     }
 
     function.body.update();

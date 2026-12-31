@@ -151,12 +151,41 @@ public:
     exprt &rhs,
     const nlohmann::json &element);
 
+  /// Whether the declaration of the name @p node makes it a frozenset, which
+  /// has no method or operator that changes it.
+  bool is_declared_frozenset(const nlohmann::json &node) const;
+
+  /// The argument @p node of a set method, as the list that the methods read:
+  /// the items of a tuple, the characters of a str or the keys of a dict.
+  exprt iterable_argument(const nlohmann::json &node);
+
 private:
+  /// The set of @p items. An iterable that is not a set can repeat an item.
+  exprt build_unique_items(const exprt &items, const nlohmann::json &element);
+
   /**
    * @brief Create an internal list representation for the set
    * @return Symbol representing the underlying list structure
    */
   symbolt &create_set_list();
+
+  /// The set the augmented set operator @p op updates in place, @p lhs being
+  /// its target; null for any other statement or operator, or when the target
+  /// may be a frozenset, which `|=` and the others rebind.
+  const symbolt *in_place_target(const std::string &op, const exprt &lhs);
+
+  /// `s op= t` for the set operator @p op: updates @p target, which @p lhs
+  /// names, in place so an alias of it sees the change, and returns @p lhs.
+  exprt update_in_place(
+    const symbolt &target,
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// Whether python_list::contains tells elements of @p type apart by value.
+  /// It cannot for a function, a value of erased or tagged type, a str
+  /// holding a NUL (#12762), or a tuple holding a str.
+  bool compares_by_value(const typet &type) const;
 
   /**
    * @brief Walk @p source list, push every element into @p sink whose

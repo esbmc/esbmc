@@ -1,0 +1,7 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --function v
+^    \.goto \(\.cmp \.ne x0 \(\.lit 0#32\)\) 3, -- 1$
+^    \.assign \(t := \(\.bv 32\)\) 0 \(\.lit 2#32\), -- 2$
+^    \.skip, -- 3$
+^    \.halt \] -- 4$

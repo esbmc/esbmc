@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: f\.width\(\) == Some\(0\)
+^VERIFICATION FAILED$

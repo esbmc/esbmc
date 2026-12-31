@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --std c11
+^ERROR: goto2lean: unsupported type struct$

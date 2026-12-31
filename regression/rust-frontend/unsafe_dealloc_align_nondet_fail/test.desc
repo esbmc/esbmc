@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 10 function rust::std::alloc::dealloc
+  the layout's alignment differs from the allocation's
+^VERIFICATION FAILED$

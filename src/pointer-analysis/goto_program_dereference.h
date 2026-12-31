@@ -42,12 +42,11 @@ protected:
   value_setst &value_sets;
   dereferencet dereference;
 
-  bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
-
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 

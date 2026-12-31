@@ -1,0 +1,12 @@
+properties:
+  # IEC 61131-3 F_TRIG: Q is true in the scan CLK falls, so it fires whenever a
+  # falling-edge contact on the same variable does, and never while CLK is
+  # true (#7483).
+  - id: P1
+    kind: invariant
+    expression: "!Edge || Pulse"
+    description: "The F_TRIG fires whenever the falling contact does"
+  - id: P2
+    kind: invariant
+    expression: "!(Pulse && Btn)"
+    description: "The F_TRIG never fires while Btn is true"

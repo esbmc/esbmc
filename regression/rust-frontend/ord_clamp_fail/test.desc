@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function rust::std::cmp::impls::<impl std::cmp::Ord for u8>::clamp$
+min > max\. min = \{\}, max = \{\}
+^VERIFICATION FAILED$

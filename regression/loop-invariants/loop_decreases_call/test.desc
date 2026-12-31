@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^WARNING: __ESBMC_loop_decreases with a side effect is not supported; ignored$
+^VERIFICATION SUCCESSFUL$

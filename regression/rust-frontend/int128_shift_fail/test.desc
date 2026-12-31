@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+attempt to shift left with overflow
+^VERIFICATION FAILED$

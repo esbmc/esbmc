@@ -93,6 +93,13 @@ result first, and the other operand is then treated as the pointer side with a
 nondet offset. The four `github_426_*` / `ptr_int_multiply_roundtrip` tests are
 `CORE` as a result, and the two witnesses above stay `CORE` and still fail.
 
+An integer variable that holds a constant has a set of only `null` (for 0) or
+`invalid` (any other value), and vetoed the other operand the same way:
+`*(T *)(off + base)`, with `off` such a variable and `base` a `uintptr_t`
+address, reported `invalid pointer` (esbmc/esbmc#695). Such an operand is
+retired too when the other names an object, and enters the result as
+`unknown`: kept as `null`, it would leave the set exhaustive.
+
 ## What full provenance would still need
 
 Object recovery is now a may-approximation, not an exact reconstruction: the

@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: constructor parameter 'o' is passed a 'C' and a 'D', which overrides 'val'

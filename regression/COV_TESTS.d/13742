@@ -1,0 +1,4 @@
+regression/esbmc/github_13742
+regression/esbmc/github_13742_end_fail
+regression/esbmc/github_13742_hex_fail
+regression/esbmc/github_13742_overflow_fail

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+is_char_boundary
+^VERIFICATION FAILED$

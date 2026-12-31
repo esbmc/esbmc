@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: rest\.and_then\(\|s\| s\.strip_prefix\(inner\)\) == Some\(",\\n    \}"\)
+^VERIFICATION FAILED$

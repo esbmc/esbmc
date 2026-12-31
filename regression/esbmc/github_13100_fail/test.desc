@@ -1,0 +1,7 @@
+CORE
+main.c
+--incremental-bmc --multi-property --max-k-step 6
+^VERIFICATION FAILED$
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+13\s+assertion \*p == 0$
+^\s+FAILED\s+\[main\.null-pointer-dereference\.1\]\s+line\s+13\s+dereference failure: NULL pointer$
+^Solution found by the forward condition; all states are reachable \(k = 4\)$

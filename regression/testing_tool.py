@@ -244,6 +244,26 @@ def _run_check_file(check, base_dir):
     return True, None
 
 
+# CHECK_EXIT directive: assert ESBMC's exit status. A run killed by signal N
+# has status -N, so this tells a clean error exit from an abort that printed
+# the same message.
+CHECK_EXIT_KEYWORD = "CHECK_EXIT"
+
+
+def _is_check_exit_line(stripped):
+    """True iff the first whitespace-delimited token is CHECK_EXIT."""
+    head = stripped.split(maxsplit=1)
+    return bool(head) and head[0] == CHECK_EXIT_KEYWORD
+
+
+def _parse_check_exit(line):
+    """Parse one CHECK_EXIT directive into the expected status."""
+    parts = line.split()
+    if len(parts) != 2 or not re.fullmatch(r"[0-9]+", parts[1]):
+        raise ValueError(f"CHECK_EXIT expects: CHECK_EXIT <status>; got: {line!r}")
+    return int(parts[1])
+
+
 # SEED_FILE directive: create a file in ESBMC's working directory before the
 # run, so a test can establish a precondition CHECK_FILE then asserts on --
 # e.g. that ESBMC refuses to overwrite a file it did not generate.
@@ -259,6 +279,8 @@ REQUIRES_KEYWORD = "REQUIRES"
 STATIC_CAPABILITIES = {
     # <uchar.h> is present. Not in the C standard library on macOS.
     "uchar_h",
+    # <error.h> is present. A glibc extension, not on macOS or Windows.
+    "error_h",
     # The 32-bit target (--32) is usable: multi-arch headers exist and the
     # frontend's type model matches them. See issue #1400.
     "arch32",
@@ -273,6 +295,9 @@ STATIC_CAPABILITIES = {
     # The bundled musl libm is reached rather than shadowed by the host's own
     # <math.h>. Not so on Windows, where the UCRT declares cosf/pow itself.
     "bundled_libm",
+    # Clang's own resource headers are embedded in the binary rather than read
+    # from the LLVM installation (ESBMC_CLANG_HEADERS_BUNDLED).
+    "bundled_clang_headers",
     # The host's `unsigned long` is 64 bits. Value-set descriptor offsets are
     # materialised through it, so a negative offset is a different constant --
     # and draws the opposite out-of-bounds verdict -- on LLP64 hosts.
@@ -289,6 +314,12 @@ STATIC_CAPABILITIES = {
     # whose solve genuinely takes minutes: the PR leg caps every test at 120s,
     # where such a test can only ever report a timeout.
     "long_timeout",
+    # The cvc5 backend is built in, for tests that select it with --cvc5. It is
+    # off on aarch64 Linux and macOS (scripts/build.sh).
+    "cvc5",
+    # The Boolector backend is built in, for tests that select it with
+    # --boolector.
+    "boolector",
 }
 
 # Capabilities of the frontend itself, which the build system cannot answer:
@@ -358,6 +389,11 @@ DYNAMIC_CAPABILITY_PROBES = {
         "source": "#include <cassert>\nint main() { return 0; }\n",
         "suffix": ".cpp",
         "args": ["--no-abstracted-cpp-includes"],
+    },
+    # Boost is on clang's default search path; Homebrew installs it elsewhere.
+    "boost_headers": {
+        "source": "#include <boost/version.hpp>\nint main() { return 0; }\n",
+        "suffix": ".cpp",
     },
 }
 
@@ -479,10 +515,11 @@ class TestCase:
             self.test_args = fp.readline().strip()
 
             # Line 4+: stdout/stderr regexes and optional CHECK_JSON /
-            # CHECK_FILE lines.
+            # CHECK_FILE / CHECK_EXIT lines.
             self.test_regex = []
             self.check_json = []
             self.check_file = []
+            self.check_exit = None
             self.seed_file = []
             self.requires = []
             for line in fp:
@@ -509,6 +546,13 @@ class TestCase:
                 elif _is_check_file_line(stripped):
                     try:
                         self.check_file.append(_parse_check_file(stripped))
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"{self.test_dir}/test.desc: {exc}"
+                        ) from exc
+                elif _is_check_exit_line(stripped):
+                    try:
+                        self.check_exit = _parse_check_exit(stripped)
                     except ValueError as exc:
                         raise ValueError(
                             f"{self.test_dir}/test.desc: {exc}"
@@ -558,6 +602,7 @@ class TestCase:
         self.test_mode = "CORE"
         self.check_json = []
         self.check_file = []
+        self.check_exit = None
         self.seed_file = []
         self._initialize_test_case()
 
@@ -578,6 +623,8 @@ class TestCase:
                 )
             for file, op, pattern in self.check_file:
                 f.write(f"{CHECK_FILE_KEYWORD} {file} {op} {pattern}\n")
+            if self.check_exit is not None:
+                f.write(f"{CHECK_EXIT_KEYWORD} {self.check_exit}\n")
 
     """Ignore regex and only check for crashes"""
     RUN_ONLY = False
@@ -791,6 +838,9 @@ def _add_test(test_case, executor):
                 passed, msg = _run_check_file(check, tmp_dir)
                 if not passed:
                     check_failures.append(msg)
+            if test_case.check_exit not in (None, rc):
+                check_failures.append(
+                    f"CHECK_EXIT: status is {rc}; expected {test_case.check_exit}")
             all_checks_pass = matches_regex and not check_failures
 
             if (test_case.test_mode in FAIL_MODES) and all_checks_pass:

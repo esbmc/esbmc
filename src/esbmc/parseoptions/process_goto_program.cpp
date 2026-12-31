@@ -26,6 +26,7 @@
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
 #include <goto-programs/static_race_check.h>
+#include <goto-programs/abstract-interpretation/static_reachability.h>
 #include <goto-programs/add_restrict_assertions.h>
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
@@ -283,6 +284,52 @@ static void answer_static_race_check(
   exit(result.race_free ? 0 : 2);
 }
 
+/// With --static-reachability-check, prints the check's answer and exits: 0
+/// when it proves every claim, 2 when it cannot decide.
+static void answer_static_reachability_check(
+  const cmdlinet &cmdline,
+  optionst &options,
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  if (!cmdline.isset("static-reachability-check"))
+    return;
+  // These add claims or writes that the check does not see.
+  static const char *const uncovered[] = {
+    "memory-leak-check",
+    "printf-check",
+    "restrict-check",
+    "deadlock-check",
+    "data-races-check",
+    "data-races-check-only",
+    "lock-order-check",
+    "termination",
+    "havoc-undefined-functions"};
+  const auto option = std::find_if(
+    std::begin(uncovered), std::end(uncovered), [&](const char *name) {
+      return cmdline.isset(name);
+    });
+  static_reachability_resultt result;
+  if (!options.get_bool_option("no-pointer-check"))
+    result.reason = "the pointer checks need --no-pointer-check";
+  else if (option != std::end(uncovered))
+    result.reason = fmt::format("--{} is not covered", *option);
+  else if (
+    atol(options.get_option("stack-limit").c_str()) > 0 ||
+    atol(options.get_option("total-stack-limit").c_str()) > 0)
+    result.reason = "a stack limit is not covered";
+  else
+    result = static_reachability_check(goto_functions, ns, options);
+  if (result.unreachable)
+  {
+    write_correctness_witnesses(options, ns, goto_tracet());
+    log_status("Static reachability check: no claim can fail");
+  }
+  else
+    log_status("Static reachability check: unknown, {}", result.reason);
+  exit(result.unreachable ? 0 : 2);
+}
+
 /// --partial-order checks races on its events after symex instead.
 static bool adds_race_assertions(const cmdlinet &cmdline)
 {
@@ -386,7 +433,6 @@ static bool early_answer_allowed(
     "check-vacuity",
     "memstats",
     "cov-report-json",
-    "schedule",
     "ts-bmc",
     "ts-pdr",
     "abort-on-recursion",
@@ -640,6 +686,15 @@ bool esbmc_parseoptionst::process_goto_program(
 
     if (cmdline.isset("gcse"))
       apply_gcse(goto_functions, context, cmdline);
+
+    // The ranges it infers hold for one thread only: another thread may write
+    // between two reads (#12004).
+    if (cmdline.isset("interval-analysis") && spawns_threads(goto_functions))
+    {
+      log_warning(
+        "--interval-analysis is ignored: the program may create threads");
+      cmdline.vm.erase("interval-analysis");
+    }
 
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
@@ -902,6 +957,7 @@ bool esbmc_parseoptionst::process_goto_program(
     }
 
     answer_static_race_check(cmdline, goto_functions, context);
+    answer_static_reachability_check(cmdline, options, goto_functions, ns);
 
     if (adds_race_assertions(cmdline))
     {
@@ -1190,8 +1246,8 @@ bool esbmc_parseoptionst::process_goto_program(
 /// attached, which a TS strategy cannot discharge. Only conjuncts its check
 /// proved are kept, so the assumes are facts about every visit to the head.
 void esbmc_parseoptionst::seed_ts_with_llm_invariants(
-  goto_functionst &goto_functions,
-  const optionst &options)
+  [[maybe_unused]] goto_functionst &goto_functions,
+  [[maybe_unused]] const optionst &options)
 {
 #ifdef ENABLE_LLM
   remove_no_op(goto_functions);

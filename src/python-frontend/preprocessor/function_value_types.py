@@ -105,6 +105,11 @@ class _Scope:
         self.names -= declared
 
 
+def _reflective(module):
+    return any((isinstance(n, ast.Name) and n.id in _REFLECTIVE) or (
+        isinstance(n, ast.Attribute) and n.attr in _REFLECTIVE_ATTRS) for n in ast.walk(module))
+
+
 def _own_nodes(node):
     """The nodes of `node`'s own scope, with nested definitions but not their bodies."""
     body = node.body if isinstance(node.body, list) else [node.body]

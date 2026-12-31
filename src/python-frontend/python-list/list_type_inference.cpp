@@ -25,13 +25,8 @@ bool is_empty_user_class_object_type(const typet &type, const namespacet &ns)
   if (!resolved.is_struct())
     return false;
 
-  const std::string tag = to_struct_type(resolved).tag().as_string();
-  if (tag.empty())
-    return false;
-
-  if (
-    tag.find("__ESBMC_") != std::string::npos ||
-    tag.rfind("tag-struct __ESBMC_", 0) == 0)
+  const irep_idt name = struct_name_of(resolved);
+  if (name.empty() || name.as_string().contains("__ESBMC_"))
     return false;
 
   if (is_excluded_struct_tag_for_object_ref(to_struct_type(resolved)))
@@ -389,10 +384,10 @@ typet python_list::infer_literal_element_type(
     bool has_int = false, has_float = false;
     for (const auto &e : list_literal["elts"])
     {
-      const typet t = element_type(e);
-      if (t.is_floatbv())
+      const type2tc t = scalar_probe_type(element_type(e));
+      if (is_floatbv_type(t))
         has_float = true;
-      else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+      else if (is_signedbv_type(t) || is_unsignedbv_type(t) || is_bool_type(t))
         has_int = true;
     }
     if (has_int && has_float)

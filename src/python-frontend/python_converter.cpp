@@ -159,6 +159,22 @@ void python_converter::load_c_intrisics(code_blockt &)
 
   auto type2 = array_typet(size_type(), exprt("infinity"));
   add_global_static_variable(symbol_table_, type2, "__ESBMC_alloc_size");
+
+  symbolt *int_type_id = symbol_table_.find_symbol("c:@__ESBMC_int_type_id");
+  if (int_type_id && config.options.get_bool_option("int-encoding"))
+    int_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(long_long_int_type()));
+
+  symbolt *ptr_type_id = symbol_table_.find_symbol("c:@__ESBMC_ptr_type_id");
+  if (ptr_type_id)
+    ptr_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(pointer_typet(empty_typet())));
+
+  symbolt *float_type_id =
+    symbol_table_.find_symbol("c:@__ESBMC_float_type_id");
+  if (float_type_id)
+    float_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(double_type()));
 }
 
 ///  Creates ``__name__`` and ``__file__``; ``__doc__`` / ``__package__``
@@ -534,15 +550,7 @@ void python_converter::pre_collect_module_asts(
   if (!module_ast.contains("body") || !module_ast["body"].is_array())
     return;
 
-  for (const auto &elem : module_ast["body"])
-  {
-    try_collect(elem);
-    if (
-      elem["_type"] == "FunctionDef" && elem.contains("body") &&
-      elem["body"].is_array())
-      for (const auto &stmt : elem["body"])
-        try_collect(stmt);
-  }
+  json_utils::for_each_import(module_ast["body"], try_collect);
 }
 
 void python_converter::convert_module_imports(code_blockt &all_imports_block)
@@ -601,22 +609,14 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
       locator.module_path(module_name));
   };
 
-  for (const auto &elem : (*ast_json)["body"])
-    if (elem["_type"] == "ImportFrom" || elem["_type"] == "Import")
-      convert_import(elem);
-
-  // Do the same for imports that appear directly inside functions.
-  for (const auto &elem : (*ast_json)["body"])
-  {
-    if (
-      elem["_type"] != "FunctionDef" || !elem.contains("body") ||
-      !elem["body"].is_array())
-      continue;
-
-    for (const auto &stmt : elem["body"])
-      if (stmt["_type"] == "ImportFrom" || stmt["_type"] == "Import")
-        convert_import(stmt);
-  }
+  // numpy goes first: a class imported ahead of it may hold an array its
+  // importer assigns, typed by probing the numpy call (numpy_call_type).
+  for (const bool numpy : {true, false})
+    json_utils::for_each_import(
+      (*ast_json)["body"], [&](const nlohmann::json &elem) {
+        if ((import_module_name(elem) == "numpy") == numpy)
+          convert_import(elem);
+      });
 
   is_importing_module = false;
   current_python_file = main_python_file;
@@ -1009,11 +1009,14 @@ void python_converter::convert()
     for (const code_typet::argumentt &arg : arguments)
     {
       const typet &arg_type = arg.type();
-      const bool is_scalar_pointee =
-        arg_type.is_pointer() &&
-        (arg_type.subtype().is_signedbv() ||
-         arg_type.subtype().is_unsignedbv() || arg_type.subtype().is_bool() ||
-         arg_type.subtype().is_floatbv());
+      const type2tc arg_type2 = migrate_type(arg_type);
+      bool is_scalar_pointee = false;
+      if (is_pointer_type(arg_type2))
+      {
+        const type2tc &pointee = to_pointer_type(arg_type2).subtype;
+        is_scalar_pointee = is_bv_type(pointee) || is_bool_type(pointee) ||
+                            is_floatbv_type(pointee);
+      }
 
       if (is_scalar_pointee)
       {
@@ -1022,11 +1025,17 @@ void python_converter::convert()
         symbolt len_sym;
         len_sym.id = "__ESBMC_harness_arg_len_" + idx;
         len_sym.name = len_sym.id;
-        len_sym.set_type(migrate_type(size_type()));
+        len_sym.set_type(size_type2());
         len_sym.static_lifetime = true;
         len_sym.lvalue = true;
         symbolt *len_ptr = symbol_table_.move_symbol_to_context(len_sym);
         exprt len = symbol_expr(*len_ptr);
+
+        // A symbol without a value is unranged under --ir; a nondet
+        // assignment gets the unsigned range constraint.
+        exprt len_value = exprt("sideeffect", size_type());
+        len_value.statement("nondet");
+        block.copy_to_operands(code_assignt(len, len_value));
 
         exprt le_max("<=", bool_type());
         le_max.copy_to_operands(len, from_integer(4, size_type()));
@@ -1144,9 +1153,6 @@ void python_converter::convert()
    */
   if (!init_code.operands().empty())
   {
-    code_typet init_type;
-    init_type.return_type() = empty_typet();
-
     // The blob's initialisation and a program's own must coexist:
     // __ESBMC_main calls python_models_init then python_init.
     const char *const init_name =
@@ -1154,7 +1160,7 @@ void python_converter::convert()
     symbolt init_symbol;
     init_symbol.id = init_name;
     init_symbol.name = init_name;
-    init_symbol.set_type(migrate_type(init_type));
+    init_symbol.set_type(function_type2(get_empty_type()));
     init_symbol.lvalue = true;
     init_symbol.is_extern = false;
     init_symbol.file_local = false;
@@ -1186,13 +1192,10 @@ void python_converter::convert()
   define_tagged_callee();
 
   // Create python_user_main function containing only user code
-  code_typet user_main_type;
-  user_main_type.return_type() = empty_typet();
-
   symbolt user_main_symbol;
   user_main_symbol.id = "python_user_main";
   user_main_symbol.name = "python_user_main";
-  user_main_symbol.set_type(migrate_type(user_main_type));
+  user_main_symbol.set_type(function_type2(get_empty_type()));
   user_main_symbol.lvalue = true;
   user_main_symbol.is_extern = false;
   user_main_symbol.file_local = false;
@@ -1206,13 +1209,10 @@ void python_converter::convert()
   }
 
   // Create __ESBMC_main that initializes and calls user code
-  code_typet main_type;
-  main_type.return_type() = empty_typet();
-
   symbolt main_symbol;
   main_symbol.id = "__ESBMC_main";
   main_symbol.name = "__ESBMC_main";
-  main_symbol.set_type(migrate_type(main_type));
+  main_symbol.set_type(function_type2(get_empty_type()));
   main_symbol.lvalue = true;
   main_symbol.is_extern = false;
   main_symbol.file_local = false;

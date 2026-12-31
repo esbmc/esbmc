@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: bytes\[3\] == bytes\[7\]$
+^VERIFICATION FAILED$

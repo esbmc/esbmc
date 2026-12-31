@@ -10,6 +10,7 @@ answer is known for each class reads a tag the bindings store instead (#9330).
 import ast
 import itertools
 
+from preprocessor.binding_sites import classes_by_name, mentions
 from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _located
 
@@ -105,6 +106,34 @@ def _defining_class(cls, attr, classes):
         return cls
     return next((c for c in mro if any(
         isinstance(s, ast.FunctionDef) and s.name == attr for s in classes[c].body)), None)
+
+
+def _self_dispatch_diverges(found, defining, classes):
+    """Whether the method `defining` defines, run for each of `found`, reads a
+    `self` attribute that these classes define differently, directly or through
+    the methods it calls on `self`: the one copy of it that the receiver's C
+    type selects would then run the wrong class's definition."""
+    pending, seen = [defining], set()
+    while pending:
+        cls, attr = pending.pop()
+        if (cls, attr) in seen:
+            continue
+        seen.add((cls, attr))
+        method = next(s for s in classes[cls].body
+                      if isinstance(s, ast.FunctionDef) and s.name == attr)
+        if not method.args.args:
+            continue
+        self_name = method.args.args[0].arg
+        for node in ast.walk(method):
+            if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id == self_name):
+                continue
+            owners = {_defining_class(c, node.attr, classes) for c in found}
+            if len(owners) > 1:
+                return True
+            if None not in owners:
+                pending.append((owners.pop(), node.attr))
+    return False
 
 
 def _scope_nodes(body):
@@ -419,7 +448,7 @@ def _read_in_nested_scope(name, module, scope):
         if node is scope or not isinstance(
                 node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
-        if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node)):
+        if mentions(node, name):
             return True
     return False
 
@@ -656,7 +685,10 @@ def _check_scope(scope, module, classes, returns, module_name):
             continue
         found = receivers[node.value.id]
         defining = {_defining_class(c, node.attr, classes) for c in found}
-        if id(node) in called and len(defining) == 1:
+        owner = next(iter(defining))
+        if (id(node) in called and len(defining) == 1
+                and (owner is None or not _self_dispatch_diverges(found,
+                                                                  (owner, node.attr), classes))):
             continue
         names = " or ".join(sorted(found))
         exc = NotImplementedError(
@@ -688,7 +720,7 @@ def _check_inline_constructions(module, classes, returns, module_name):
 def _module_classes(module):
     """The classes of `module` by name, and the class each of its functions
     is annotated to return."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     returns = {
         s.name: s.returns.id
         for s in module.body if isinstance(s, ast.FunctionDef) and isinstance(s.returns, ast.Name)

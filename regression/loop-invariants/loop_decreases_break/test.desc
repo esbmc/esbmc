@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check
+^\s+PASSED\s+\[main\.assertion\.\d+\]\s+line\s+\d+\s+loop variant decreases$
+^\s+PASSED\s+\[main\.assertion\.\d+\]\s+line\s+\d+\s+loop variant non-negative$
+^VERIFICATION SUCCESSFUL$

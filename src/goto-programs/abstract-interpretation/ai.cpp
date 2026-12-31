@@ -14,6 +14,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/base/prefix.h>
+#include <util/config/config.h>
 #include <string_view>
 
 void ai_baset::output(const goto_functionst &goto_functions, std::ostream &out)
@@ -75,6 +76,8 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
 {
   forall_goto_functions (it, goto_functions)
     initialize(it->second);
+  build_pointer_call(goto_functions);
+  pointer_call_reached = false;
   find_call_cycles(goto_functions);
   taken.emplace();
   forall_goto_functions (f_it, goto_functions)
@@ -84,6 +87,60 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
       get_address_taken(i_it->guard, *taken);
     }
   find_writes(goto_functions);
+}
+
+std::set<irep_idt> address_taken_functions(const goto_functionst &functions)
+{
+  std::unordered_set<irep_idt, irep_id_hash> taken;
+  const auto reachable = reachable_functions(functions);
+  forall_goto_functions (f, functions)
+    if (reachable.count(f->first))
+      forall_goto_program_instructions (it, f->second.body)
+      {
+        get_address_taken(it->code, taken);
+        get_address_taken(it->guard, taken);
+      }
+  std::erase_if(taken, [&functions](const irep_idt &id) {
+    return !functions.function_map.count(id);
+  });
+  return {taken.begin(), taken.end()};
+}
+
+const irep_idt ai_baset::pointer_call_id = "ai::pointer_call";
+
+const irep_idt &ai_baset::callee_of(const code_function_call2t &call)
+{
+  return is_symbol2t(call.function) ? to_symbol2t(call.function).thename
+                                    : pointer_call_id;
+}
+
+void ai_baset::build_pointer_call(const goto_functionst &goto_functions)
+{
+  goto_programt &body = pointer_call.body;
+  body.clear();
+  if (!enter_pointer_calls)
+    return;
+  pointer_call.body_available = true;
+  const goto_programt::targett end = body.add_instruction(END_FUNCTION);
+  for (const irep_idt &id : address_taken_functions(goto_functions))
+  {
+    const goto_functiont &target = goto_functions.function_map.at(id);
+    if (!target.body_available)
+      continue;
+    const goto_programt::targett skip_target = body.insert(end);
+    const goto_programt::targett call = body.insert(end);
+    // Nil arguments leave the parameters unknown.
+    call->make_function_call(code_function_call2tc(
+      expr2tc(),
+      symbol2tc(target.type, id),
+      std::vector<expr2tc>(to_code_type(target.type).arguments.size())));
+    body.insert(end)->make_goto(end, gen_true_expr());
+    const goto_programt::targett next = body.insert(end);
+    next->make_skip();
+    skip_target->make_goto(next, gen_nondet(get_bool_type()));
+  }
+  body.update();
+  initialize(body);
 }
 
 /* The first argument a body-less call that symex models may write through,
@@ -111,9 +168,33 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
-/// Adds to @p w what assigning to @p target writes.
+static bool contains_printf(const expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool found = is_code_printf2t(expr);
+  expr->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_printf(op); });
+  return found;
+}
+
+bool contains_printf(const goto_programt::instructiont &instruction)
+{
+  return contains_printf(instruction.code) ||
+         contains_printf(instruction.guard);
+}
+
+/// Whether symex lets a call to a function with no body write memory (#12005).
+static bool bodyless_call_writes()
+{
+  return config.options.get_bool_option("havoc-undefined-functions");
+}
+
+/// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
+  if (is_nil_expr(target))
+    return;
   if (is_if2t(target))
   {
     add_target(to_if2t(target).true_value, w);
@@ -135,7 +216,7 @@ static void add_target(const expr2tc &target, ai_baset::writest &w)
 void ai_baset::find_writes(const goto_functionst &goto_functions)
 {
   function_writes.clear();
-  std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
+  function_writes[pointer_call_id].anything = !enter_pointer_calls;
   forall_goto_functions (f_it, goto_functions)
   {
     writest &w = function_writes[f_it->first];
@@ -143,6 +224,8 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     // havocs what their arguments point to on the way in.
     w.through_pointer = first_written_argument(f_it->first).has_value();
     forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      w.through_pointer |= contains_printf(*i_it);
       switch (i_it->type)
       {
       case ASSIGN:
@@ -166,20 +249,18 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       case FUNCTION_CALL:
       {
         const code_function_call2t &call = to_code_function_call2t(i_it->code);
-        if (!is_nil_expr(call.ret))
-          add_target(call.ret, w);
+        add_target(call.ret, w);
         if (!is_symbol2t(call.function))
-        {
-          w.anything = true;
           break;
-        }
         const irep_idt &name = to_symbol2t(call.function).thename;
-        callees[f_it->first].push_back(name);
         // A body-less callee may write what its pointer arguments reach.
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
+        {
+          w.anything |= bodyless_call_writes();
           for (const expr2tc &arg : call.operands)
-            w.through_pointer |= is_pointer_type(arg);
+            w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
+        }
         break;
       }
       case GOTO:
@@ -197,6 +278,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       default:
         w.through_pointer = true;
       }
+    }
   }
 
   // A local another function writes by name, as a Python nonlocal does, is
@@ -216,10 +298,6 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     std::vector<irep_idt> &ids = private_locals[f_it->first];
     for (const expr2tc &decl : function_locals[f_it->first])
       ids.push_back(to_code_decl2t(decl).value);
-    if (!is_nil_type(f_it->second.type))
-      for (const irep_idt &name :
-           to_code_type(f_it->second.type).argument_names)
-        ids.push_back(name);
     std::erase_if(ids, [&](const irep_idt &id) {
       return taken->count(id) || shared.count(id);
     });
@@ -246,25 +324,26 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
   }
 }
 
-/// Tarjan's strongly connected components over the direct calls; a call
-/// through a function pointer never enters a body here (see
-/// do_function_call_rec), so it cannot close a cycle.
+/// Tarjan's strongly connected components over the calls that enter a body.
 void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
 {
   call_site_function.clear();
   call_cycle.clear();
   function_locals.clear();
+  callees.clear();
 
-  std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
-  forall_goto_functions (f_it, goto_functions)
-    forall_goto_program_instructions (i_it, f_it->second.body)
+  const auto add_calls = [this](const irep_idt &f, const goto_programt &body) {
+    forall_goto_program_instructions (i_it, body)
       if (i_it->is_function_call())
       {
-        call_site_function[&*i_it] = f_it->first;
-        const expr2tc &function = to_code_function_call2t(i_it->code).function;
-        if (is_symbol2t(function))
-          callees[f_it->first].push_back(to_symbol2t(function).thename);
+        call_site_function[&*i_it] = f;
+        callees[f].insert(callee_of(to_code_function_call2t(i_it->code)));
       }
+  };
+  forall_goto_functions (f_it, goto_functions)
+    add_calls(f_it->first, f_it->second.body);
+  add_calls(pointer_call_id, pointer_call.body);
+  function_locals[pointer_call_id];
 
   struct numbert
   {
@@ -280,8 +359,8 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
     stack.push_back(f);
     on_stack.insert(f);
     auto calls = callees.find(f);
-    const std::vector<irep_idt> none;
-    const std::vector<irep_idt> &called =
+    const std::set<irep_idt> none;
+    const std::set<irep_idt> &called =
       calls == callees.end() ? none : calls->second;
     for (const irep_idt &g : called)
     {
@@ -302,9 +381,7 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
       on_stack.erase(stack.back());
       stack.pop_back();
     } while (component.back() != f);
-    if (
-      component.size() == 1 &&
-      std::find(called.begin(), called.end(), f) == called.end())
+    if (component.size() == 1 && !called.count(f))
       return;
     for (const irep_idt &g : component)
       call_cycle[g] = cycles;
@@ -317,6 +394,13 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
   forall_goto_functions (f_it, goto_functions)
   {
     std::vector<expr2tc> &locals = function_locals[f_it->first];
+    if (!is_nil_type(f_it->second.type))
+    {
+      const code_type2t &type = to_code_type(f_it->second.type);
+      for (size_t i = 0; i < type.arguments.size(); i++)
+        locals.push_back(
+          code_decl2tc(type.arguments[i], type.argument_names[i]));
+    }
     forall_goto_program_instructions (i_it, f_it->second.body)
       if (i_it->is_decl())
         locals.push_back(i_it->code);
@@ -426,6 +510,19 @@ bool ai_baset::visit(
     {
       new_data = true;
       put_in_working_set(working_set, to_l);
+
+      // A recursive call site read the exit state before this change; revisit
+      // it so the new state reaches the code after the call.
+      if (to_l->is_end_function())
+        forall_goto_program_instructions (c, goto_program)
+          if (c->is_function_call())
+          {
+            const expr2tc &callee = to_code_function_call2t(c->code).function;
+            if (
+              is_symbol2t(callee) &&
+              reentered_locals(function_of(c), to_symbol2t(callee).thename))
+              put_in_working_set(working_set, c);
+          }
     }
   }
 
@@ -436,7 +533,7 @@ bool ai_baset::do_function_call(
   goto_programt::const_targett l_call,
   goto_programt::const_targett l_return,
   const goto_functionst &goto_functions,
-  const goto_functionst::function_mapt::const_iterator f_it,
+  const goto_functiont &goto_function,
   const namespacet &ns)
 {
   // initialize state, if necessary
@@ -444,13 +541,14 @@ bool ai_baset::do_function_call(
 
   assert(l_call->is_function_call());
 
-  const goto_functiont &goto_function = f_it->second;
-
   if (!goto_function.body_available)
   {
     // if we don't have a body, we just do an edge call -> return
     std::unique_ptr<statet> tmp_state(make_temporary_state(get_state(l_call)));
-    tmp_state->transform(l_call, l_return, *this, ns);
+    if (bodyless_call_writes())
+      tmp_state->make_entry();
+    else
+      tmp_state->transform(l_call, l_return, *this, ns);
 
     return merge(*tmp_state, l_call, l_return);
   }
@@ -521,8 +619,11 @@ bool ai_baset::do_function_call_rec(
 
     assert(it != goto_functions.function_map.end());
 
-    return do_function_call(l_call, l_return, goto_functions, it, ns);
+    return do_function_call(l_call, l_return, goto_functions, it->second, ns);
   }
+  if (enter_pointer_calls)
+    return do_function_call(l_call, l_return, goto_functions, pointer_call, ns);
+
   /* As we do not have a points-to analysis, we can't know where a function
      pointer will point-to. For now we will assume that it always points to a
      valid place. However we will assume that the function will result the state
@@ -537,6 +638,7 @@ bool ai_baset::do_function_call_rec(
      affect global state. However, I do not think its a good idea to optimize
      for a hacky behavior. Let's first fix the AI. */
   tmp_state->make_entry();
+  pointer_call_reached = true;
   return merge(*tmp_state, l_call, l_return);
 }
 
@@ -549,4 +651,47 @@ void ai_baset::sequential_fixedpoint(
 
   if (f_it != goto_functions.function_map.end())
     fixedpoint(f_it->second.body, goto_functions, ns);
+
+  bool targets_entered = false;
+  bool changed;
+  const auto repeat = [&](const goto_programt &body) {
+    forall_goto_program_instructions (l, body)
+      if (!get_state(l).is_bottom())
+      {
+        working_sett successors;
+        changed |= visit(l, successors, body, goto_functions, ns);
+      }
+  };
+  do
+  {
+    changed = false;
+    // Any function whose address is taken may be the callee, in any state.
+    // Enter them only now: during the fixedpoint of another function, a target
+    // that calls it would read its unfinished exit state.
+    if (pointer_call_reached && !targets_entered)
+    {
+      targets_entered = true;
+      for (const irep_idt &id : *taken)
+      {
+        const auto target = goto_functions.function_map.find(id);
+        if (
+          target == goto_functions.function_map.end() ||
+          !target->second.body_available)
+          continue;
+        entry_state(target->second.body);
+        fixedpoint(target->second.body, goto_functions, ns);
+      }
+    }
+
+    // A call inside a call cycle may have read the exit state of its callee
+    // before it settled, and visit() only repeats the calls of one body. Repeat
+    // every reached edge until no state changes, which may be what reaches the
+    // first call through a pointer.
+    if (!call_cycle.empty())
+    {
+      forall_goto_functions (it, goto_functions)
+        repeat(it->second.body);
+      repeat(pointer_call.body);
+    }
+  } while (changed || pointer_call_reached != targets_entered);
 }

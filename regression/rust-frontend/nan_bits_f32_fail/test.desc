@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: bits\(&nan\) == bits\(&other\)$
+^VERIFICATION FAILED$

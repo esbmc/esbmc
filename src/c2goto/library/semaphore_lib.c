@@ -12,6 +12,7 @@
 extern unsigned short int __ESBMC_num_threads_running;
 extern unsigned short int __ESBMC_blocked_threads_count;
 extern void __ESBMC_release_blocked_threads(unsigned int waiters);
+extern _Bool __ESBMC_cancel_pending(void);
 _Bool nondet_bool(void);
 
 /************************* Sem manipulation routines ************************/
@@ -50,15 +51,16 @@ __ESBMC_HIDE:;
 
   __ESBMC_atomic_begin();
   sem_init_check(__sem);
+  _Bool cancel = __ESBMC_cancel_pending();
   unlocked = (__ESBMC_sem_lock_field(*__sem) == 0);
-  if (unlocked)
+  if (unlocked && !cancel)
   {
     __ESBMC_sem_count_field(*__sem) -= 1;
     __ESBMC_assume(!__ESBMC_sem_lock_field(*__sem));
     if (!__ESBMC_sem_count_field(*__sem))
       __ESBMC_sem_lock_field(*__sem) = 1;
   }
-  else
+  else if (!cancel)
   {
     // Deadlock foo
     __ESBMC_sem_waiters(*__sem)++;
@@ -70,6 +72,8 @@ __ESBMC_HIDE:;
   }
   __ESBMC_atomic_end();
 
+  if (cancel)
+    pthread_exit(PTHREAD_CANCELED);
   __ESBMC_assume(unlocked);
   return 0;
 }
@@ -79,11 +83,17 @@ int sem_wait_nocheck(sem_t *__sem)
 __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   sem_init_check(__sem);
-  __ESBMC_sem_count_field(*__sem) -= 1;
-  __ESBMC_assume(!__ESBMC_sem_lock_field(*__sem));
-  if (!__ESBMC_sem_count_field(*__sem))
-    __ESBMC_sem_lock_field(*__sem) = 1;
+  _Bool cancel = __ESBMC_cancel_pending();
+  if (!cancel)
+  {
+    __ESBMC_sem_count_field(*__sem) -= 1;
+    __ESBMC_assume(!__ESBMC_sem_lock_field(*__sem));
+    if (!__ESBMC_sem_count_field(*__sem))
+      __ESBMC_sem_lock_field(*__sem) = 1;
+  }
   __ESBMC_atomic_end();
+  if (cancel)
+    pthread_exit(PTHREAD_CANCELED);
   return 0;
 }
 
@@ -121,7 +131,8 @@ __ESBMC_HIDE:;
   _Bool timed_out = 0;
   __ESBMC_atomic_begin();
   sem_init_check(__sem);
-  if (__ESBMC_sem_lock_field(*__sem) != 0)
+  // sem_wait_nocheck acts on a pending cancellation.
+  if (__ESBMC_sem_lock_field(*__sem) != 0 && !__ESBMC_cancel_pending())
     timed_out = nondet_bool();
   __ESBMC_atomic_end();
   if (timed_out)

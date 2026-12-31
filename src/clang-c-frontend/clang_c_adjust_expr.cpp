@@ -519,6 +519,43 @@ void clang_c_adjust::adjust_member(member_exprt &expr)
   }
 }
 
+/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
+/// integer.
+static bool is_bit_precise(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint");
+}
+
+/// An operation clang typed as _BitInt(N) on _BitInt(N) operands runs at N
+/// bits. Promoting it to int moves the boundary --overflow-check tests (#7363).
+static bool is_bit_precise_operation(
+  const typet &type,
+  const exprt &op0,
+  const exprt &op1,
+  const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return is_bit_precise(t, ns) && ns.follow(op0.type()) == t &&
+         ns.follow(op1.type()) == t;
+}
+
+/// C11 6.5.7p3: each operand is promoted on its own (#9436). The count of a
+/// bit-precise shift is still promoted: that keeps its value, and a narrow
+/// _BitInt count could not hold the width the shift checks compare it with.
+/// `type` is the type clang gave the shift: folding a constant cast drops
+/// #extint from the operand itself.
+static void promote_shift_operands(
+  const namespacet &ns,
+  const typet &type,
+  exprt &value,
+  exprt &count)
+{
+  if (!is_bit_precise(type, ns))
+    gen_typecast_arithmetic(ns, value);
+  gen_typecast_arithmetic(ns, count);
+}
+
 void clang_c_adjust::adjust_expr_shifts(exprt &expr)
 {
   assert(is_shift_id(expr.id()));
@@ -531,8 +568,7 @@ void clang_c_adjust::adjust_expr_shifts(exprt &expr)
   const typet type0 = ns.follow(op0.type());
   const typet type1 = ns.follow(op1.type());
 
-  gen_typecast_arithmetic(ns, op0);
-  gen_typecast_arithmetic(ns, op1);
+  promote_shift_operands(ns, expr.type(), op0, op1);
 
   if (is_number(op0.type()) && is_number(op1.type()))
   {
@@ -871,19 +907,30 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
   return true;
 }
 
-/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
-/// integer, so an operation clang typed as _BitInt(N) on _BitInt(N) operands
-/// runs at N bits. Promoting it to int moves the boundary --overflow-check
-/// tests (#7363).
-static bool is_bit_precise_operation(
-  const typet &type,
-  const exprt &op0,
-  const exprt &op1,
-  const namespacet &ns)
+/// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
+/// the element pointer type and the offset would be scaled by the element, not
+/// by the array. Restore the type clang gave the sum (#12691).
+static void restore_array_pointer_operand(
+  const namespacet &ns,
+  const exprt &expr,
+  exprt &op0,
+  exprt &op1)
 {
-  const typet &t = ns.follow(type);
-  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint") &&
-         ns.follow(op0.type()) == t && ns.follow(op1.type()) == t;
+  const typet type = ns.follow(expr.type());
+  if (
+    (expr.id() != "+" && expr.id() != "-") || !type.is_pointer() ||
+    !ns.follow(type.subtype()).is_array())
+    return;
+  const bool is_add = expr.id() == "+";
+  for (exprt *op : {&op0, is_add ? &op1 : &op0})
+  {
+    const typet t = ns.follow(op->type());
+    if (t.is_pointer() && t != type)
+    {
+      gen_typecast(ns, *op, expr.type());
+      return;
+    }
+  }
 }
 
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
@@ -898,6 +945,8 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
+
+  restore_array_pointer_operand(ns, expr, op0, op1);
 
   if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
     gen_typecast_arithmetic(ns, op0, op1);
@@ -1111,9 +1160,21 @@ void clang_c_adjust::adjust_float_arith(exprt &expr)
 
 void clang_c_adjust::adjust_address_of(exprt &expr)
 {
+  const bool is_function = expr.op0().type().is_code();
   adjust_operands(expr);
 
   exprt &op = expr.op0();
+
+  // Adjusting a function, be it `f`, `*p` or `c ? f : g`, has already made it a
+  // pointer to the function, which is its address (C17 6.3.2.1p4).
+  if (is_function && op.type().is_pointer())
+  {
+    exprt tmp;
+    tmp.swap(op);
+    tmp.implicit(false);
+    expr.swap(tmp);
+    return;
+  }
 
   // &(cond ? a : b) is (cond ? &a : &b). In C++ a conditional whose arms are
   // lvalues of the same type is itself an lvalue ([expr.cond]), so its address
@@ -1165,21 +1226,6 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
     exprt referent = dereference_exprt(op, op.type());
     referent.location() = op.location();
     op.swap(referent);
-  }
-
-  // special case: address of function designator
-  // ANSI-C 99 section 6.3.2.1 paragraph 4
-
-  if (
-    op.is_address_of() && op.implicit() && op.operands().size() == 1 &&
-    op.op0().id() == "symbol" && op.op0().type().is_code())
-  {
-    // make the implicit address_of an explicit address_of
-    exprt tmp;
-    tmp.swap(op);
-    tmp.implicit(false);
-    expr.swap(tmp);
-    return;
   }
 
   expr.type() = typet("pointer");
@@ -1267,6 +1313,11 @@ void clang_c_adjust::adjust_sizeof(exprt &expr)
   adjust_type(measured);
   expr.op0().type() = measured;
 
+  // Clang's value describes its own layout; an object using "@vbaseoff@"
+  // storage is allocated at ESBMC's size, which is larger.
+  if (expr.operands().size() == 2 && has_vbase_offset_layout(ns, measured))
+    expr.operands().pop_back();
+
   if (expr.operands().size() == 1)
   {
     exprt value = vla_sizeof(measured, ns);
@@ -1320,9 +1371,13 @@ void clang_c_adjust::adjust_type(typet &type)
     }
     adjust_type(type.subtype());
   }
-  else if ((type.is_struct() || type.is_union()) && !type.incomplete())
+  else if (type.is_struct() || type.is_union())
   {
-    /* components only exist for complete types */
+    /* A type that is only declared has another id. One marked incomplete here
+     * is a copy that a method made of the class it is defined in: the fields
+     * are converted before the methods, so the copy has them all. */
+    type.remove(irept::a_incomplete);
+
     for (auto &f : to_struct_union_type(type).components())
       adjust_expr(f);
 
@@ -1416,9 +1471,7 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
     statement == "assign_shl" || statement == "assign_shr" ||
     statement == "assign_lshr" || statement == "assign_ashr")
   {
-    // C11 6.5.7p3: each operand is promoted on its own (#9436).
-    gen_typecast_arithmetic(ns, op0);
-    gen_typecast_arithmetic(ns, op1);
+    promote_shift_operands(ns, type0, op0, op1);
 
     if (is_number(op1.type()))
     {
@@ -1579,9 +1632,14 @@ void clang_c_adjust::adjust_function_call_arguments(
   // conversion that loses which lvalue it was: adjust_address_of rewrites `&a`
   // to `&a[0]`, after which the clause is indistinguishable from one that
   // named the first element, and the frame silently shrinks to it (#7010).
-  // Keep the pointer-to-array `&a` C already gave us for this callee alone.
+  // `__ESBMC_old(a)` hits the same rewrite through its `&(x)` and would
+  // snapshot `a[0]` alone. Keep the pointer-to-array `&a` C already gave us
+  // for these callees alone.
   const bool keeps_array_lvalues =
-    f_op.is_symbol() && f_op.identifier() == "c:@F@__ESBMC_assigns_impl";
+    f_op.is_symbol() &&
+    (f_op.identifier() == "c:@F@__ESBMC_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_loop_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_old_raw");
 
   for (unsigned i = 0; i < arguments.size(); i++)
   {
@@ -1823,7 +1881,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       isnormal_expr.operands() = expr.arguments();
       expr.swap(isnormal_expr);
     }
-    else if (compare_unscore_builtin(identifier, "signbit"))
+    else if (is_signbit_name(identifier))
     {
       exprt sign_expr("signbit", int_type());
       sign_expr.operands() = expr.arguments();
@@ -1971,8 +2029,11 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
     }
     else if (compare_float_suffix(identifier, "sqrt"))
     {
-      // Skip Python user-defined functions
-      if (!has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
+      // Skip Python user-defined functions. Under --fixedbv the call keeps
+      // the Babylonian body in libm/sqrt.c: ieee_sqrt needs a floatbv operand.
+      if (
+        !config.ansi_c.use_fixed_for_float &&
+        !has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
       {
         exprt new_expr("ieee_sqrt", expr.type());
         new_expr.operands() = expr.arguments();
@@ -2251,6 +2312,10 @@ void clang_c_adjust::adjust_if(exprt &expr)
 {
   // Check all operands
   adjust_operands(expr);
+
+  // In C++, `c ? f : g` is a function too, and the arms are now pointers.
+  if (expr.type().is_code())
+    expr.type() = expr.op1().type();
 
   // If the condition is not of boolean type, it must be casted
   gen_typecast(ns, expr.op0(), bool_type());

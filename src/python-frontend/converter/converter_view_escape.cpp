@@ -74,6 +74,7 @@ const char *const escaped_write_error =
   "TypeError: writing to a numpy view after it escaped to an unknown call is "
   "not supported";
 
+using json_utils::contains_name;
 using json_utils::is_name;
 using json_utils::is_named_call;
 
@@ -88,13 +89,6 @@ void for_each_name(
     visit(node);
   for (const auto &child : node)
     for_each_name(child, visit);
-}
-
-bool contains_name(const nlohmann::json &node)
-{
-  bool found = false;
-  for_each_name(node, [&](const nlohmann::json &) { found = true; });
-  return found;
 }
 
 bool references_name(const nlohmann::json &node, const std::string &name)
@@ -1310,10 +1304,7 @@ python_converter::numpy_view_method_callee(const nlohmann::json &call) const
       typet type = symbol ? ns.follow(symbol->get_type()) : typet();
       if (type.is_pointer())
         type = ns.follow(type.subtype());
-      if (type.is_struct())
-        cls = to_struct_type(type).tag().as_string();
-      if (cls.rfind("tag-", 0) == 0)
-        cls = cls.substr(4);
+      cls = class_name_of(type);
     }
   }
   const nlohmann::json def = json_utils::find_class((*ast_json)["body"], cls);
@@ -1709,7 +1700,7 @@ python_converter::numpy_view_layout_vars(
       symbol.file_local = true;
       symbol.static_lifetime = current_func_name_.empty();
       if (symbol.static_lifetime)
-        symbol.set_value(migrate_expr(gen_zero(ll_type)));
+        symbol.set_value(gen_zero(get_int64_type()));
       else
         numpy_view_layout_locals_.push_back(view_id + suffix);
       symbol_table_.add(symbol);

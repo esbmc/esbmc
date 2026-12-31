@@ -1,0 +1,4 @@
+regression/python/dict_mixed_number_key
+regression/python/dict_mixed_number_key_in_fail
+regression/python/dict_mixed_number_key_assign_fail
+regression/python/dict_mixed_number_key_get_fail
