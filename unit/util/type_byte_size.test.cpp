@@ -407,6 +407,10 @@ TEST_CASE(
   overaligned.set("packed", true);
   overaligned.set("alignment", from_integer(8, size_type()));
   REQUIRE(object_base_alignment(overaligned, gen_ulong(9), ns) == 8);
+
+  // `packed` packs the members only: aligned(n) holds above their alignment.
+  overaligned.set("alignment", from_integer(32, size_type()));
+  REQUIRE(alignment(overaligned, ns) == 32);
 }
 
 TEST_CASE(

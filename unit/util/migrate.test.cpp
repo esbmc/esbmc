@@ -1320,6 +1320,22 @@ TEST_CASE("migrate carries the explicit alignment of a union", "[migrate]")
   REQUIRE(migrate_type_back(carried) == aligned);
 }
 
+TEST_CASE("migrate carries the packed flag of a union", "[migrate]")
+{
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = union_type2tc(members, names, names, "u");
+
+  typet packed = migrate_type_back(plain);
+  REQUIRE(packed.find("packed").is_nil());
+  packed.set("packed", true);
+  const type2tc carried = migrate_type(packed);
+
+  REQUIRE(to_union_type(carried).packed);
+  REQUIRE(carried != plain);
+  REQUIRE(migrate_type_back(carried) == packed);
+}
+
 // A declared member cannot be mistaken for padding: every reserved pad name
 // contains '#', which no C or C++ identifier may (util/irep/pad_names.h).
 TEST_CASE("migrate_type_back leaves a look-alike member unflagged", "[migrate]")

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust global allocator at .*main\.rs:21:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

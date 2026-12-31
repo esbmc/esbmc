@@ -10,6 +10,8 @@ empty dict filled by a loop over the same `zip`.
 import ast
 import itertools
 
+from preprocessor.binding_sites import mentions
+
 
 def _bound_names(module):
     names = set()
@@ -36,8 +38,7 @@ def _zip_build(stmt):
         return None
     inner = stmt.value.args[0]
     target = stmt.targets[0].id
-    if not _plain_call(inner, "zip", 2) or any(
-            isinstance(n, ast.Name) and n.id == target for n in ast.walk(inner)):
+    if not _plain_call(inner, "zip", 2) or mentions(inner, target):
         return None
     return target, inner
 
