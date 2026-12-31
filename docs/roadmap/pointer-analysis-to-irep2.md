@@ -1,6 +1,7 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2026-12-29:** steps 1-3 done; steps 4-8 wait. Parent record:
+**Status at 2026-12-30:** steps 1-3 done; step 4 done for
+the alignment of unions, its other attributes are open; steps 5-8 wait. Parent record:
 [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
@@ -11,7 +12,11 @@
 1. **Remove dead code.** `has_failed_symbol` has two overrides and no caller, and nothing sets `#failed_symbol`. Drop both overrides, the virtual, the `irept` accessors and unused legacy includes. The constant `a_failed_symbol` stays: removing it renumbers the interned strings, which reorders hash-ordered output, e.g. the loop-invariant havocs.
 2. **Build failed symbols natively.** `make_failed_symbol` (`dereference.cpp:934`) went through `symbol_expr` + `migrate_expr` and swapped `migrate_namespace_lookup`. It now calls `symbol_expr2tc`, which gives the same type, name and level.
 3. **Port `value_set_analysist`.** `get_entries_rec` and `check_type` take `type2tc`, reading `get_type2()`, and the leak check (`symex_main.cpp`) passes its `type2tc` without migrating back. `migrate_type` maps `c_enum`, which only the CBMC reader produces, to an integer of `int` width, so on 32-bit targets such a global now counts as able to hold an address, as an enum from Clang does.
-4. **Carry alignment in IREP2.** `struct_type2t` has `alignment`; unions lack it, and `max_field_alignment` (`#pragma pack`) and `#exact_alignment` do not cross. Add them as unreflected fields, like `struct_type2t::alignment`, and fill them in `migrate.cpp` both ways.
+4. **Carry alignment in IREP2.** Add the missing attributes as unreflected fields, like `struct_type2t::alignment`, and fill them in `migrate.cpp` both ways.
+   - *Done:* `union_type2t::alignment`, so `new` of an over-aligned union returns an address of its alignment. Before C++17 `new` ignores an extended alignment, which `cpp_memory.cpp` now models for structs too.
+   - *Open:* `#exact_alignment`. The Rust frontend sets it on every object, scalars included, whose types have no room for it, so it describes the object and fits step 7's accessors better. A field filled by `migrate_type` also interns the key early, which renumbers later strings and reorders hash-ordered output (the value sets `regression/csmith/csmith07` prints).
+   - *Open:* `max_field_alignment` (`#pragma pack(n)`). A temporary built from an IREP2 type would then be only n-aligned, like a declared object of the type. Reading a member of that through a pointer is a false alarm until #14125 merges. `new` (`cpp_memory.cpp`) must not take the lower base alignment from it.
+   - *Open, before step 5:* a union's `packed` is dropped by `migrate_type`. It is a reflected field, so carrying it changes equality and hashing.
 5. **Add `type2tc` overloads** of `alignment()` and `object_base_alignment()` in `type_byte_size.cpp`. Assert in a debug build that they agree with the legacy ones across the regression suite.
 6. **Switch the alignment sites** (`dereference.cpp:600, 1170, 2743, 3518, 3533, 4361`). Switch the other callers of `object_base_alignment` in the same PR, the solver (`smt_memspace.cpp:857`) and the simplifier (`expr_simplifier.cpp:5138`): all three must get the same number.
 7. **Move object attributes off the type.** `alignment` (`value_set.cpp:1631`), `#constant` (`dereference.h:876`) and `#immutable_binding` (`dereference.cpp:4050`) describe the object, so expose them through `symbolt` accessors.

@@ -1254,6 +1254,15 @@ pub mod format {
             self.result
         }
     }
+    /// Stands for the `fmt::Arguments` of a literal behind a `&dyn Debug`. As in core, the
+    /// options of the placeholder do not apply to its text.
+    pub struct Literal<'a>(pub &'a str);
+    impl fmt::Debug for Literal<'_> {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
     pub fn forward<T: Append + ?Sized, const STYLE: u8>(
@@ -1644,5 +1653,17 @@ pub mod rotation {
             reverse::<T, BYTES>(mid, right, len);
             reverse::<T, BYTES>(first, len, len);
         }
+    }
+}
+
+/// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
+pub mod boxed_str {
+    #[inline]
+    pub fn clone(text: &Box<str>) -> Box<str> {
+        Box::from(&**text)
+    }
+    #[inline]
+    pub fn default() -> Box<str> {
+        Box::from("")
     }
 }
