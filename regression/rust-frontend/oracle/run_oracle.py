@@ -41,6 +41,8 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
+A `main` that returns `Err` has not failed: std prints the error and exits with status 1.
+
 A loop invariant is evaluated natively on entry to the loop only, and becomes
 Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
 `esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
@@ -129,6 +131,16 @@ KANI_UNWIND = {
     "format_debug_ref_cell_pretty_pass": 60,
     "format_debug_ref_cell_symbolic_fail": 34,
     "format_debug_ref_cell_symbolic_pass": 34,
+    "io_read_to_string_fail": 4,
+    "io_read_to_string_pass": 6,
+    "io_read_until_fail": 6,
+    "io_read_until_pass": 6,
+    "io_user_reader_fail": 4,
+    "io_user_reader_pass": 6,
+    "io_user_writer_fail": 4,
+    "io_user_writer_pass": 4,
+    "io_vec_deque_pass": 4,
+    "io_write_slice_pass": 5,
     "vecdeque_append_box_pass": 6,
     "vecdeque_box_grow_fail": 6,
     "vecdeque_box_grow_pass": 6,
@@ -503,6 +515,7 @@ KANI_UNWIND = {
     "to_string_limits_fail": 22,
     "to_string_limits_pass": 22,
     "to_string_map_fail": 8,
+    "to_string_map_fn_pass": 8,
     "to_string_map_pass": 8,
     "to_string_wide_fail": 8,
     "to_string_wide_pass": 8,
@@ -689,7 +702,10 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
                           timeout=timeout)
     if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
         raise RuntimeError(f"oracle harness error: {proc.stderr}")
-    return proc.returncode, proc.stderr
+    # A `main` that returns `Err` exits with status 1, which is no panic.
+    returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
+                    and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
+    return 0 if returned_err else proc.returncode, proc.stderr
 
 
 class Fixture:

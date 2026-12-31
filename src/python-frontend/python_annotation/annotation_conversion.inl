@@ -1479,7 +1479,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       // Handle arg nodes (function parameters)
       if (var_node["_type"] == "arg")
       {
-        return json_utils::get_annotation_type_name(var_node["annotation"]);
+        const std::string type =
+          json_utils::get_annotation_type_name(var_node["annotation"]);
+        return rebinds_param_type(var_name, type) ? "" : type;
       }
       // Handle generic type annotations like list[int] (Subscript nodes)
       else if (
@@ -1998,14 +2000,17 @@ static bool names(const Json &node, const std::string &name)
          node.value("id", std::string()) == name;
 }
 
-/// The argument of @p call when it is `<name>.append(arg)`, else empty.
+/// The argument of @p call when it is `<name>.<method>(arg)`, else empty.
 template <class Json>
-static Json append_arg(const Json &call, const std::string &name)
+static Json append_arg(
+  const Json &call,
+  const std::string &name,
+  const std::string &method = "append")
 {
   const Json &func = call["func"];
   if (
     func.value("_type", std::string()) == "Attribute" &&
-    func.value("attr", std::string()) == "append" &&
+    func.value("attr", std::string()) == method &&
     names(func["value"], name) && call["args"].size() == 1)
     return call["args"][0];
   return Json();
@@ -2411,6 +2416,29 @@ std::string python_annotation<Json>::heap_list_type(
   return is_builtin_scalar_or_tuple(elem_type) ? "list[" + elem_type + "]" : "";
 }
 
+/// `list[T]` for an empty list @p var_name that grows only by `extend` calls,
+/// each passing a list[T]; "" otherwise.
+template <class Json>
+std::string python_annotation<Json>::extend_list_type(
+  const Json &body,
+  const std::string &var_name)
+{
+  std::string type;
+  const Json other = find_first_item_arg(body, [&](const Json &call) {
+    const Json item = append_arg(call, var_name, "extend");
+    if (item.empty())
+      return Json();
+    const std::string item_type = get_argument_type(item);
+    if (
+      item_type.rfind("list[", 0) != 0 || item_type == "list[Any]" ||
+      (!type.empty() && item_type != type))
+      return item;
+    type = item_type;
+    return Json();
+  });
+  return other.empty() ? type : "";
+}
+
 template <class Json>
 std::string python_annotation<Json>::recover_list_type_from_appends(
   const std::string &var_name)
@@ -2428,7 +2456,10 @@ std::string python_annotation<Json>::recover_list_type_from_appends(
 
   Json append_arg = find_first_append_arg(body, var_name);
   if (append_arg.empty())
-    return heap_list_type(body, var_name);
+  {
+    const std::string extended = extend_list_type(body, var_name);
+    return extended.empty() ? heap_list_type(body, var_name) : extended;
+  }
 
   // Only commit to a parameterised list when the element type resolves to a
   // concrete type. An unresolved ("") or dynamic ("Any") element keeps the
@@ -5260,6 +5291,30 @@ bool python_annotation<Json>::is_rebound_in_scope(const std::string &var_name)
     return true;
 
   return json_utils::has_multiple_assignments_in_block(var_name, ast_);
+}
+
+/// Whether the current function assigns parameter @p name a value whose type
+/// is known and is not @p type, so the annotation no longer types every read.
+template <class Json>
+bool python_annotation<Json>::rebinds_param_type(
+  const std::string &name,
+  const std::string &type)
+{
+  // `axis = [axis]` reads the parameter while its rebinding is typed.
+  if (!params_in_rebind_check_.insert(name).second)
+    return false;
+  const Json func = json_utils::find_function_by_path(
+    ast_, json_utils::split_function_path(get_current_func_name()));
+  std::vector<const Json *> values;
+  if (func.contains("body"))
+    json_utils::collect_plain_assigned_values(func["body"], name, values, true);
+  const bool rebinds =
+    std::any_of(values.begin(), values.end(), [&](const Json *value) {
+      const std::string value_type = get_argument_type(*value);
+      return !value_type.empty() && value_type != "Any" && value_type != type;
+    });
+  params_in_rebind_check_.erase(name);
+  return rebinds;
 }
 
 template <class Json>
