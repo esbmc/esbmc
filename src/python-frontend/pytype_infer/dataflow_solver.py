@@ -36,6 +36,7 @@ class InferenceContext:
     constructor_call_types: dict = field(default_factory=dict)
     static_method_keys: set[str] = field(default_factory=set)
     runtime_tuple_call_functions: set[str] = field(default_factory=set)
+    keep_plain_assignments: set[ast.Assign] = field(default_factory=set)
 
 
 @dataclass
@@ -1896,7 +1897,7 @@ def transfer_augassign(
         return env
 
     if isinstance(target, ast.Subscript):
-        return transfer_augassign_subscript
+        return transfer_augassign_subscript(stmt, env, context,)
 
 
 def transfer_augassign_subscript(
@@ -2145,9 +2146,40 @@ def function_parameter_environment(
         if (has_implicit_receiver(func_node, context) and i == 0):
             env[arg.arg] = InstanceType(owner)
             continue
-
         if arg.annotation is not None:
-            env[arg.arg] = infer_annotation_type_with_classes(arg.annotation, context.known_classes)
+            declared_type = infer_annotation_type_with_classes(
+                arg.annotation,
+                context.known_classes,
+            )
+
+            env[arg.arg] = declared_type
+
+            if (
+                isinstance(declared_type, InstanceType)
+                and i < len(inferred_params)
+                and isinstance(inferred_params[i], InstanceType)
+            ):
+                observed_type = inferred_params[i]
+
+                class_info = context.known_classes.get(
+                    observed_type.class_name
+                )
+
+                if (
+                    class_info is not None
+                    and declared_type.class_name in class_info.bases
+                ):
+                    print(
+                        "[PYTYPE SUBCLASS REFINEMENT]",
+                        key,
+                        arg.arg,
+                        "declared=",
+                        declared_type,
+                        "observed=",
+                        observed_type,
+                    )
+
+                    env[arg.arg] = observed_type
 
         elif i < len(inferred_params):
             env[arg.arg] = inferred_params[i]
@@ -2274,6 +2306,17 @@ def update_subscript_assignment(
             is_slice=is_slice,
         )
         return
+
+    if isinstance(current, InstanceType):
+        print(
+            "[PYTYPE INSTANCE SUBSCRIPT ASSIGNMENT]",
+            container,
+            "container=", current,
+            "key=", key_type,
+            "value=", value_type,
+        )
+
+        return    
 
     if isinstance(current, Unknown):
         # env[container] = infer_subscript_container(key_type, value_type,)
@@ -3044,6 +3087,42 @@ def infer_binop_type(expr, env, context):
     if isinstance(expr.op, ast.Mod) and isinstance(left, StrType):
         return StrType()
 
+    if (
+        isinstance(expr.op, ast.Pow)
+        and isinstance(left, (IntType, BoolType))
+        and isinstance(right, (IntType, BoolType))
+    ):
+        exponent = expr.right
+
+        if isinstance(exponent, ast.Constant):
+            if isinstance(exponent.value, int):
+                if exponent.value < 0:
+                    return FloatType()
+
+                return IntType()
+
+        if isinstance(exponent, ast.UnaryOp):
+            if (
+                isinstance(exponent.operand, ast.Constant)
+                and isinstance(exponent.operand.value, int)
+            ):
+                if isinstance(exponent.op, ast.USub):
+                    if exponent.operand.value > 0:
+                        return FloatType()
+
+                    return IntType()
+
+                if isinstance(exponent.op, ast.UAdd):
+                    return IntType()
+
+        # Boolean exponents can only be zero or one.
+        if isinstance(right, BoolType):
+            return IntType()
+
+        # An integer exponent of unknown sign can produce
+        # either an integer or a floating-point result.
+        return IntType().join(FloatType())    
+
     numeric_result = infer_numeric_binop_type(
         left,
         right,
@@ -3458,8 +3537,36 @@ def infer_subscript_type(expr, env, context):
         context,
     )
 
-    result = infer_container_subscript_type(container_type, expr.slice, env, context)
+    if isinstance(container_type, InstanceType):
+        method_key = resolve_method_key(
+            container_type.class_name,
+            "__getitem__",
+            context,
+        )
 
+        if (
+            method_key is not None
+            and method_key in context.function_returns
+        ):
+            result = context.function_returns[method_key]
+
+            print(
+                "[PYTYPE INSTANCE SUBSCRIPT]",
+                ast.unparse(expr),
+                "container=", container_type,
+                "index=", index_type,
+                "method=", method_key,
+                "result=", result,
+            )
+
+            return result
+
+    result = infer_container_subscript_type(
+        container_type,
+        expr.slice,
+        env,
+        context,
+    )
     print(
         "[PYTYPE SUBSCRIPT]",
         ast.unparse(expr),
@@ -4153,7 +4260,64 @@ def infer_type_from_expr(expr, env, context):
     if isinstance(expr, ast.BinOp):
         return infer_binop_type(expr, env, context)
 
+    if isinstance(expr, ast.Compare):
+
+        if all(
+            isinstance(op, (ast.In, ast.NotIn, ast.Is, ast.IsNot))
+            for op in expr.ops
+        ):
+            return BoolType()
+
+        # Later comparators can be skipped at runtime.
+        if any(
+            not isinstance(node, (ast.Name, ast.Constant))
+            for node in expr.comparators[1:]
+        ):
+            return Unknown()
+
+        numeric = (IntType, FloatType, BoolType)
+
+        if all(
+            isinstance(
+                infer_type_from_expr(node, env, context),
+                numeric,
+            )
+            for node in (expr.left, *expr.comparators)
+        ):
+            return BoolType()
+
+        return Unknown()
+
     if isinstance(expr, ast.Subscript):
+        container_type = infer_type_from_expr(
+            expr.value,
+            env,
+            context,
+        )
+
+        if isinstance(container_type, InstanceType):
+            method_key = resolve_method_key(
+                container_type.class_name,
+                "__getitem__",
+                context,
+            )
+
+            if (
+                method_key is not None
+                and method_key in context.function_returns
+            ):
+                result = context.function_returns[method_key]
+
+                print(
+                    "[PYTYPE INSTANCE SUBSCRIPT]",
+                    ast.unparse(expr),
+                    "container=", container_type,
+                    "method=", method_key,
+                    "result=", result,
+                )
+
+                return result
+
         return infer_subscript_type(expr, env, context)
 
     if isinstance(expr, ast.Call):

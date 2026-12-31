@@ -147,6 +147,10 @@ class Counter:
         self.data = {}
         self.count = 0
 
+    def __contains__(self, key: tuple[int, int]) -> bool:
+        """Return whehter key has been recorded."""
+        return key in self.data
+
     def __bool__(self) -> bool:
         """Return True iff at least one key has been recorded."""
         return self.count != 0

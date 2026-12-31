@@ -6331,20 +6331,6 @@ exprt python_list::extract_pyobject_value(
   // correct real value.
   if (is_floatbv_type(scalar_probe_type(elem_type)))
   {
-
-    std::cerr
-      << "[PYTYPE FLOAT EXTRACTION]"
-      << "\n  elem_type: "
-      << elem_type.pretty()
-      << "\n  double_type: "
-      << double_type().pretty()
-      << "\n  mixed_numeric: "
-      << mixed_numeric
-      << "\n  same_as_double: "
-      << (elem_type == double_type())
-      << "\n  same_as_scalar: "
-      << (migrate_type(elem_type) == scalar_probe_type(elem_type))
-      << '\n';
     // Helper: build (*pyobject_expr).field for a given field/type.
     auto member_of = [&](const char *field, const typet &ftype) -> exprt {
       return build_deref_member(pyobject_expr, field, ftype);
@@ -6390,29 +6376,6 @@ exprt python_list::extract_pyobject_value(
     migrate_expr(int_as_float, iaf2);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, migrate_type(size_type())));
-    
-    std::cerr
-      << "[PYTYPE NUMERIC DISPATCH]"
-      << "\n  float_val type: "
-      << float_val.type().pretty()
-      << "\n  int_as_float type: "
-      << int_as_float.type().pretty()
-      << "\n  expected type: "
-      << elem_type.pretty()
-      << "\n  branches agree: "
-      << (float_val.type() == int_as_float.type())
-      << "\n  float matches expected: "
-      << (float_val.type() == elem_type)
-      << "\n  cast matches expected: "
-      << (int_as_float.type() == elem_type)
-      << "\n  IREP2 branches agree: "
-      << (fv2->type == iaf2->type)
-      << "\n  IREP2 float matches expected: "
-      << (fv2->type == et2)
-      << "\n  IREP2 cast matches expected: "
-      << (iaf2->type == et2)      
-      << '\n';
-    
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
 

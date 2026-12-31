@@ -1489,6 +1489,10 @@ std::string type_handler::get_operand_type(const nlohmann::json &operand) const
   {
     return "set";
   }
+  else if (operand["_type"] == "Tuple")
+  {
+    return "tuple";
+  }
   else if (operand["_type"] == "BinOp")
   {
     std::string lhs_type = get_operand_type(operand["left"]);

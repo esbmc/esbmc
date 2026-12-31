@@ -6,5 +6,6 @@ def test(x):
    else:
       y = str(x)
       assert isinstance(y, str)
-
    return y
+
+assert test(5) == 6

@@ -5,7 +5,7 @@ from .dataflow_solver import analyze_function, resolve_method_key, is_static_met
 from .lattice import *
 from .lattice import IntType, ListType, StrType, TupleType, BoolType, UnionType, InstanceType, NoneType, AnyType, Unknown, Bottom, Type, CallableType, ComplexType, FloatType
 from .cfg_builder import UnsupportedCFGError
-
+from preprocessor.binding_sites import (binding_sites,)
 
 def derive_param_and_return_types(
     func_node,
@@ -125,6 +125,172 @@ def safe_parameter_to_annotate(function_name, index, observed_params):
 
     return len(distinct_types) <= 1
 
+def float_list_contains_tagged_values( fn: ast.FunctionDef,
+    receiver: str, env: dict,) -> bool:
+
+    """Check whether an inferred float list may contain
+    runtime-tagged values from a heterogeneous list"""
+
+    stack = env.get(receiver)
+
+    if not (
+        isinstance(stack, ListType)
+        and isinstance(stack.elem, FloatType)
+    ):
+        return False
+
+    if not any(
+        is_simple_assignment(s)
+        and isinstance(s.targets[0], ast.Name)
+        and s.targets[0].id == receiver
+        and isinstance(s.value, ast.List)
+        and not s.value.elts
+        for s in fn.body
+    ):
+        return False
+
+    nodes = list(ast.walk(fn))
+
+    scopes = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.Lambda,
+        ast.ClassDef,
+    )
+
+    if any(n is not fn and isinstance(n, scopes) for n in nodes):
+        return False
+
+    sites = binding_sites(fn)
+
+    if (
+        sites[receiver] != 1
+        or sum(isinstance(n, ast.Return) for n in nodes) != 1
+    ):
+        return False
+
+    # A lowered loop reads an Any from the input.
+    # Narrowing it to float does not unbox the value
+    # the converter pushes onto the list.
+
+    reads: set[str] = set()
+
+    for node in nodes:
+
+        if not (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and isinstance(node.annotation, ast.Name)
+            and node.annotation.id == "Any"
+            and isinstance(node.value, ast.Subscript)
+            and isinstance(node.value.value, ast.Name)
+        ):
+            continue
+
+        source = env.get(node.value.value.id)
+
+        if (
+            isinstance(source, ListType)
+            and isinstance(source.elem, UnionType)
+            and {type(t) for t in source.elem.members}
+            == {FloatType, StrType}
+            and sites[node.target.id] == 1
+        ):
+            reads.add(node.target.id)
+
+    return any(
+        isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == receiver
+        and n.func.attr == "append"
+        and len(n.args) == 1
+        and isinstance(n.args[0], ast.Name)
+        and n.args[0].id in reads
+        for n in nodes
+    )
+
+
+def collect_tagged_pop_returns(
+    module: ast.Module,
+    out_envs_by_func,
+    context: InferenceContext,
+) -> set[str]:
+    """Leave tagged list pops and direct forwarding returns unannotated."""
+
+    tagged: set[str] = set()
+    forwards: dict[str, str] = {}
+
+    for fn in module.body:
+
+        if (
+            not isinstance(fn, ast.FunctionDef)
+            or fn.returns is not None
+            or fn.decorator_list
+            or not fn.body
+        ):
+            continue
+
+        key = function_key(fn, context)
+
+        if not isinstance(
+            context.function_returns.get(key),
+            FloatType,
+        ):
+            continue
+
+        last = fn.body[-1]
+
+        if not isinstance(last, ast.Return) or not isinstance(
+            last.value,
+            ast.Call,
+        ):
+            continue
+
+        call = last.value
+
+        if isinstance(call.func, ast.Name) and len(fn.body) == 1:
+            forwards[key] = call.func.id
+
+        elif (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr == "pop"
+            and isinstance(call.func.value, ast.Name)
+            and not call.args
+            and not call.keywords
+        ):
+            env = merge_out_envs(
+                out_envs_by_func.get(fn, ())
+            )
+
+            if float_list_contains_tagged_values(
+                fn,
+                call.func.value.id,
+                env,
+            ):
+                tagged.add(key)
+
+    # Propagate only through unambiguous calls
+    # in single-return wrappers.
+
+    if tagged and forwards:
+
+        sites = binding_sites(module)
+
+        while True:
+
+            new = {
+                caller
+                for caller, callee in forwards.items()
+                if callee in tagged and sites[callee] == 1
+            } - tagged
+
+            if not new:
+                break
+
+            tagged.update(new)
+
+    return tagged
 
 def collect_unsafe_optional_method_returns(
     ast_node,
@@ -935,7 +1101,7 @@ def convert_lambda_assignment(stmt):
     return ann
 
 
-def is_simple_assignment(stmt):
+def is_simple_assignment(stmt: ast.AST) -> TypeGuard[ast.Assign]:
     return (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name))
 
@@ -1287,16 +1453,21 @@ def annotate_function_with_env_and_signatures(
         print("[PYTYPE DEBUG] Keeping grade signature internal")
         safe_signature = False
 
-    if key == "first":
-        for arg in func_node.args.args:
-            if arg.annotation is None:
-                skip_parameters.add(arg.arg)
+   # if key == "first":
+    #    for arg in func_node.args.args:
+     #       if arg.annotation is None:
+     #           skip_parameters.add(arg.arg)
 
         print(
             "[PYTYPE DEBUG] Keeping inferred parameters internal:",
             key,
         )
 
+     #   print(
+     #       "[PYTYPE DEBUG] Keeping inferred parameters internal:",
+      #      key,
+      #  )
+    
     if (key not in skip_function_signatures and safe_signature and not is_overload):
 
         annotate_parameters(
@@ -1439,6 +1610,7 @@ def annotate_function_with_env_and_signatures(
                 stmt,
                 merged,
                 already_annotated,
+                context.keep_plain_assignments,
         ):
             if not isinstance(stmt, ast.Assign):
                 new_body.append(stmt)
@@ -1527,9 +1699,48 @@ def can_materialize_optional_assignment(stmt, inferred_type):
 
     return body_is_none != else_is_none
 
+def _counter_assignments(module: ast.Module) -> set[ast.Assign]:
+    """Make empty collections.Counter bindings eligible
+    for typed dictionary lowering"""
 
-def is_typed_assignment(stmt, merged, already_annotated) -> TypeGuard[ast.Assign]:
-    if not isinstance(stmt, ast.Assign):
+    names = {
+        alias.asname or alias.name
+        for node in module.body
+        if isinstance(node, ast.ImportFrom)
+        and node.level == 0
+        and node.module == "collections"
+        for alias in node.names
+        if alias.name == "Counter"
+    }
+
+    if not names:
+        return set()
+
+    sites = binding_sites(module)
+
+    if any(
+        isinstance(n, ast.alias) and n.name == "*"
+        for n in ast.walk(module)
+    ):
+        return set()
+
+    names = {
+        name for name in names
+        if sites[name] == 1
+    }
+
+    return {
+        stmt for stmt in ast.walk(module)
+        if is_simple_assignment(stmt)
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name)
+        and stmt.value.func.id in names
+        and not stmt.value.args
+        and not stmt.value.keywords
+    }
+
+def is_typed_assignment(stmt, merged, already_annotated, keep_plain=(),) -> TypeGuard[ast.Assign]:
+    if not isinstance(stmt, ast.Assign) or stmt in keep_plain:
         return False
 
     if len(stmt.targets) != 1:
@@ -1824,7 +2035,7 @@ def process_statements(statements, merged, already_annotated, context):
             new_body.append(stmt)
             continue
 
-        if is_typed_assignment(stmt, merged, already_annotated):
+        if is_typed_assignment(stmt, merged, already_annotated, context.keep_plain_assignments):
             assert isinstance(stmt, ast.Assign)
 
             target = stmt.targets[0]
@@ -1833,24 +2044,93 @@ def process_statements(statements, merged, already_annotated, context):
             name = target.id
             t = merged[name]
 
-            preserve_container_subscript = (isinstance(stmt.value, ast.Subscript)
-                                            and isinstance(t, (ListType, DictType, TupleType)))
+            preserve_container_subscript = (
+                isinstance(stmt.value, ast.Subscript)
+                and isinstance(t, (ListType, DictType, TupleType))
+            )
 
-            if (not preserve_container_subscript and not module_annotation_adds_information(
+            if (
+                not preserve_container_subscript 
+            and not module_annotation_adds_information(
                     stmt,
                     t,
                     context,
                     merged,
-            )):
+                )
+            ):
                 new_body.append(stmt)
                 continue
 
             print(f"[ANNOTATE DEBUG] converting assignment "
                   f"{name} -> {t.to_ann_name()}")
+            
+            name = target.id
+            t = merged[name]
+
+            if isinstance(t, InstanceType):
+                print(
+                    "[PYTYPE CONSTRUCTOR CHECK]",
+                    "assignment=", ast.unparse(stmt),
+                    "inferred=", t,
+                    "class_name=", t.class_name,
+                    "known_classes=", list(context.known_classes),
+                )
+
+                if (
+                    isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Name)
+                    and stmt.value.func.id == t.class_name
+                ):
+                    print(
+                        "[PYTYPE PRESERVE INSTANCE CONSTRUCTOR]",
+                        ast.unparse(stmt),
+                    )
+
+                    already_annotated.add(name)
+                    new_body.append(stmt)
+                    continue
+
+            if (isinstance(t, InstanceType)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Name)
+                and stmt.value.func.id == t.class_name
+                and t.class_name in context.known_classes
+                ):
+                    print ("[PYTYPE PRESERVE INSTANCE CONSTRUCTOR]",
+                        ast.unparse(stmt),
+                        "inferred=", t,)
+
+                    already_annotated.add(name)
+                    new_body.append(stmt)
+                    continue
+
+            preserve_container_subscript = (
+                isinstance(stmt.value, ast.Subscript)
+                and isinstance(t, (ListType, DictType, TupleType))
+            )
+
+            if (
+                not preserve_container_subscript
+                and not module_annotation_adds_information(
+                    stmt,
+                    t,
+                    context,
+                    merged,
+                )
+            ):
+                new_body.append(stmt)
+                continue
+
+            print(
+                f"[ANNOTATE DEBUG] converting assignment "
+                f"{name} -> {t.to_ann_name()}"
+            )
 
             new_body.append(convert_assign_to_annassign(stmt, t))
             already_annotated.add(name)
             continue
+
+            
 
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
 
@@ -2272,6 +2552,7 @@ def annotate_module_assignments(
                 stmt,
                 merged,
                 already_annotated,
+                context.keep_plain_assignments,
         )):
             if (len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name)):
                 new_body.append(stmt)
@@ -3068,6 +3349,19 @@ def annotate_ast(ast_node, opts=None):
             context,
         ))
 
+    skip_return_annotations.update(
+        collect_tagged_pop_returns(
+            ast_node,
+            out_envs_by_func,
+            context,
+            )
+        )
+
+    print(
+        "[PYTYPE SKIPPED RETURN ANNOTATIONS]",
+        skip_return_annotations,
+    )
+
     for func_node in ast.walk(ast_node):
 
         if not isinstance(
@@ -3171,6 +3465,10 @@ def annotate_ast(ast_node, opts=None):
     # Only materialise annotations after both
     # function and module information have
     # reached the fixpoint.
+
+    if not defer_function_signatures:
+       context.keep_plain_assignments = _counter_assignments(ast_node)
+
     annotate_module_with_outenvs(
         ast_node,
         out_envs_by_func,
