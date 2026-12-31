@@ -1,0 +1,4 @@
+regression/esbmc-cpp11/cpp/github_14241
+regression/esbmc-cpp11/cpp/github_14241_fail
+regression/esbmc-cpp11/cpp/github_14241_copy_only
+regression/esbmc-cpp11/cpp/github_14241_copy_only_fail
