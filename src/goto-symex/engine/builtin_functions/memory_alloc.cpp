@@ -560,7 +560,8 @@ void goto_symext::finalize_realloc_result(
     result_copy,
     alloc_guard,
     false,
-    new_context.find_symbol(to_symbol2t(new_array).thename)->name.as_string());
+    new_context.find_symbol(to_symbol2t(new_array).thename)->name.as_string(),
+    cur_state->instance_key());
 }
 
 expr2tc goto_symext::symex_mem_inf(
@@ -630,7 +631,11 @@ expr2tc goto_symext::symex_mem_inf(
 
   alloc_guard.append(guard);
   dynamic_memory.emplace_back(
-    rhs_copy, alloc_guard, true, symbol.name.as_string());
+    rhs_copy,
+    alloc_guard,
+    true,
+    symbol.name.as_string(),
+    cur_state->instance_key());
 
   return to_address_of2t(rhs_addrof).ptr_obj;
 }
@@ -915,7 +920,11 @@ expr2tc goto_symext::symex_mem(
 
   alloc_guard.append(guard);
   dynamic_memory.emplace_back(
-    rhs_copy, alloc_guard, !is_malloc, symbol.name.as_string());
+    rhs_copy,
+    alloc_guard,
+    !is_malloc,
+    symbol.name.as_string(),
+    cur_state->instance_key());
   record_frame_alloca(lhs, rhs_copy, is_malloc);
 
   return to_address_of2t(rhs_addrof).ptr_obj;

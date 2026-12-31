@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --memory-leak-check --max-k-step 5
+^\*\* 1 of 1 properties failed$
+^VERIFICATION FAILED$

@@ -100,7 +100,8 @@ void goto_symext::symex_cpp_new(
 
   guard2tc g(cur_state->guard);
   g.append(guard);
-  dynamic_memory.emplace_back(rhs_copy, g, false, symbol.name.as_string());
+  dynamic_memory.emplace_back(
+    rhs_copy, g, false, symbol.name.as_string(), cur_state->instance_key());
 }
 
 void goto_symext::symex_cpp_delete(const expr2tc &expr)
