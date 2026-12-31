@@ -37,6 +37,11 @@ def is_name(node, name):
     return isinstance(node, ast.Name) and node.id == name
 
 
+def mentions(tree, name):
+    """Whether `tree` holds an `ast.Name` for `name`, in any context."""
+    return any(is_name(n, name) for n in ast.walk(tree))
+
+
 def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
