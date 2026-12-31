@@ -1,0 +1,5 @@
+regression/esbmc-cpp/cpp/new_scalar_branch_write_fail
+regression/esbmc-cpp/cpp/new_scalar_indeterminate_fail
+regression/esbmc-cpp/cpp/new_scalar_pointer_indeterminate_fail
+regression/esbmc-cpp/cpp/new_scalar_value_init
+regression/esbmc-cpp/cpp/operator_new_indeterminate_fail

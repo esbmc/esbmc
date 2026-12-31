@@ -1,4 +1,5 @@
 THOROUGH
 main.c
 --unwind 34 --overflow-check --boolector
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$

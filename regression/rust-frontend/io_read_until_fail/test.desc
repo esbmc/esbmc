@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: read == 3$
+^VERIFICATION FAILED$
