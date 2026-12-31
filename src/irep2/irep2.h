@@ -56,12 +56,10 @@ template <typename R, typename... Args>
 class function_ref<R(Args...)>
 {
 public:
-  template <
-    typename F,
-    typename = std::enable_if_t<
-      !std::is_same_v<std::decay_t<F>, function_ref> &&
-      std::is_invocable_r_v<R, F &, Args...>>>
+  template <typename F>
   function_ref(F &&fn) noexcept
+    requires(!std::is_same_v<std::decay_t<F>, function_ref> &&
+             std::is_invocable_r_v<R, F &, Args...>)
     : invoke_(&function_ref::call<std::remove_reference_t<F>>),
       ctx_(const_cast<void *>(static_cast<const void *>(std::addressof(fn))))
   {
