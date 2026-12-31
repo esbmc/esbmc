@@ -1,0 +1,6 @@
+CORE
+main.cpp
+--havoc-undefined-functions --multi-property
+^  FAILED .*assertion S::count == 1$
+^  FAILED .*assertion s\.m == 1$
+^VERIFICATION FAILED$

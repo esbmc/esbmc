@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: a\[1\] == 5 && a\[0\] != v\[1\]$
+^VERIFICATION FAILED$
