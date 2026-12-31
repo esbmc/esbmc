@@ -1,4 +1,5 @@
 CORE
 main.py
 --ir-ieee --cvc5
+REQUIRES cvc5
 ^VERIFICATION SUCCESSFUL$
