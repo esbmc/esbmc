@@ -1,0 +1,3 @@
+regression/esbmc/static_reachability_check_pointer_signature
+regression/esbmc/static_reachability_check_pointer_signature_unknown
+regression/esbmc/static_reachability_check_pointer_signature_cast_unknown

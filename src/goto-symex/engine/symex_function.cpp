@@ -2,6 +2,7 @@
 #include <cassert>
 #include <string_view>
 #include <unordered_set>
+#include <goto-programs/call_compatibility.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/scheduler/reachability_tree.h>
@@ -873,70 +874,6 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
       frame.va_index + std::max(arguments.size(), params) - params;
 
   havoc_parameters(interval_domain_state, function_type);
-}
-
-// Whether calls through @p type must pass exactly its parameters. A C
-// prototype fixes them even when there are none, as in `int (*)(void)`; an
-// unprototyped `int (*)()` or a variadic type does not (#40).
-static bool fixes_arity(const code_type2t &type)
-{
-  if (type.ellipsis)
-    return false;
-  return !type.arguments.empty() ||
-         (type.prototyped && config.language.lid == language_idt::C);
-}
-
-// Whether one return type is floating-point and the other an integer, so the
-// caller would read the value in the wrong format. Pointer and integer returns
-// keep the interchange the arguments allow (#40).
-static bool returns_differ_in_kind(const type2tc &a, const type2tc &b)
-{
-  auto is_float = [](const type2tc &t) {
-    return is_floatbv_type(t) || is_fixedbv_type(t);
-  };
-  return is_number_type(a) && is_number_type(b) && is_float(a) != is_float(b);
-}
-
-// Whether a function of type `candidate` may be called through a pointer to
-// `declared_type`; follows CBMC's remove_function_pointers. An unprototyped
-// `void (*)()` matches any target (regression/esbmc/function_deref_{2,3,4}); in
-// C, a prototyped `void (*)(void)` does not. Return types are compared only in
-// C, and only an integer against a floating-point type, so the common casts
-// between void* and typed pointers still match.
-static bool function_is_type_compatible(
-  const code_type2t &declared_type,
-  const code_type2t &candidate,
-  const namespacet &ns)
-{
-  if (
-    config.language.lid == language_idt::C &&
-    returns_differ_in_kind(declared_type.ret_type, candidate.ret_type))
-    return false;
-
-  if (!fixes_arity(declared_type))
-    return true;
-
-  // A target that is variadic or lists no parameters accepts any arguments.
-  if (candidate.arguments.empty() || candidate.ellipsis)
-    return true;
-
-  // The counts must match (#5296).
-  if (candidate.arguments.size() != declared_type.arguments.size())
-    return false;
-
-  // Allow the conversions between numbers and pointers that
-  // argument_assignments makes.
-  for (std::size_t i = 0; i < declared_type.arguments.size(); ++i)
-  {
-    const type2tc &a = declared_type.arguments[i];
-    const type2tc &b = candidate.arguments[i];
-    if (base_type_eq(a, b, ns))
-      continue;
-    if (!((is_number_type(a) || is_pointer_type(a)) &&
-          (is_number_type(b) || is_pointer_type(b))))
-      return false;
-  }
-  return true;
 }
 
 // Whether a dereferenced function pointer designates anything callable: the

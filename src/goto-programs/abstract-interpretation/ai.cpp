@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <sstream>
+#include <goto-programs/call_compatibility.h>
 #include <irep2/irep2_utils.h>
 #include <unordered_set>
 
@@ -72,11 +73,13 @@ void ai_baset::initialize(const goto_programt &goto_program)
     get_state(i_it).make_bottom();
 }
 
-void ai_baset::initialize(const goto_functionst &goto_functions)
+void ai_baset::initialize(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
 {
   forall_goto_functions (it, goto_functions)
     initialize(it->second);
-  build_pointer_call(goto_functions);
+  build_pointer_calls(goto_functions, ns);
   pointer_call_reached = false;
   find_call_cycles(goto_functions);
   taken.emplace();
@@ -108,21 +111,118 @@ std::set<irep_idt> address_taken_functions(const goto_functionst &functions)
 
 const irep_idt ai_baset::pointer_call_id = "ai::pointer_call";
 
-const irep_idt &ai_baset::callee_of(const code_function_call2t &call)
+const irep_idt &ai_baset::callee_of(const code_function_call2t &call) const
 {
-  return is_symbol2t(call.function) ? to_symbol2t(call.function).thename
-                                    : pointer_call_id;
+  if (is_symbol2t(call.function))
+    return to_symbol2t(call.function).thename;
+  return enter_pointer_calls ? pointer_call_of.at(call.function->type)
+                             : pointer_call_id;
 }
 
-void ai_baset::build_pointer_call(const goto_functionst &goto_functions)
+/// The type of the functions that an expression of type @p type designates, or
+/// nullptr.
+static const code_type2t *called_type(const type2tc &type)
 {
-  goto_programt &body = pointer_call.body;
-  body.clear();
+  const type2tc &t =
+    is_pointer_type(type) ? to_pointer_type(type).subtype : type;
+  return is_code_type(t) ? &to_code_type(t) : nullptr;
+}
+
+/// Adds to @p recast the functions whose address @p expr casts to a type that
+/// does not tell how they are called.
+static void get_recast_functions(
+  const expr2tc &expr,
+  const namespacet &ns,
+  std::set<irep_idt> &recast)
+{
+  if (is_nil_expr(expr))
+    return;
+  if (is_typecast2t(expr))
+  {
+    expr2tc from = to_typecast2t(expr).from;
+    while (is_typecast2t(from))
+      from = to_typecast2t(from).from;
+    if (is_address_of2t(from) && is_symbol2t(to_address_of2t(from).ptr_obj))
+    {
+      const symbol2t &f = to_symbol2t(to_address_of2t(from).ptr_obj);
+      const code_type2t *to = called_type(expr->type);
+      if (
+        is_code_type(f.type) &&
+        (!to || !fixes_arity(*to) ||
+         !function_is_type_compatible(*to, to_code_type(f.type), ns)))
+        recast.insert(f.thename);
+    }
+  }
+  expr->foreach_operand(
+    [&](const expr2tc &op) { get_recast_functions(op, ns, recast); });
+}
+
+/// A call through a pointer enters the functions that symex would call: those
+/// whose type fits the pointer's, or all if none does. A function whose address
+/// is cast to a type that it does not fit is one more target of every call, as
+/// symex enters it if the pointer can hold nothing else.
+void ai_baset::build_pointer_calls(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  pointer_calls.clear();
+  pointer_call_of.clear();
   if (!enter_pointer_calls)
     return;
+
+  const std::set<irep_idt> taken_functions =
+    address_taken_functions(goto_functions);
+  std::set<irep_idt> recast;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      get_recast_functions(i_it->code, ns, recast);
+      get_recast_functions(i_it->guard, ns, recast);
+    }
+
+  std::map<std::vector<irep_idt>, irep_idt> body_of;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      if (!i_it->is_function_call())
+        continue;
+      const expr2tc &function = to_code_function_call2t(i_it->code).function;
+      if (is_symbol2t(function) || pointer_call_of.count(function->type))
+        continue;
+
+      const code_type2t *type = called_type(function->type);
+      bool one_fits = false;
+      std::vector<irep_idt> targets;
+      for (const irep_idt &id : taken_functions)
+      {
+        const bool fits =
+          !type ||
+          function_is_type_compatible(
+            *type, to_code_type(goto_functions.function_map.at(id).type), ns);
+        one_fits |= fits;
+        if (fits || recast.count(id))
+          targets.push_back(id);
+      }
+      if (!one_fits)
+        targets.assign(taken_functions.begin(), taken_functions.end());
+
+      const auto [it, added] = body_of.emplace(
+        targets, fmt::format("{}::{}", pointer_call_id, body_of.size()));
+      pointer_call_of.emplace(function->type, it->second);
+      if (added)
+        build_pointer_call(pointer_calls[it->second], targets, goto_functions);
+    }
+}
+
+void ai_baset::build_pointer_call(
+  goto_functiont &pointer_call,
+  const std::vector<irep_idt> &targets,
+  const goto_functionst &goto_functions)
+{
+  goto_programt &body = pointer_call.body;
   pointer_call.body_available = true;
   const goto_programt::targett end = body.add_instruction(END_FUNCTION);
-  for (const irep_idt &id : address_taken_functions(goto_functions))
+  for (const irep_idt &id : targets)
   {
     const goto_functiont &target = goto_functions.function_map.at(id);
     if (!target.body_available)
@@ -306,8 +406,10 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
   for (bool changed = true; changed;)
   {
     changed = false;
-    for (auto &[f, w] : function_writes)
-      for (const irep_idt &g : callees[f])
+    for (const auto &[f, called] : callees)
+    {
+      writest &w = function_writes[f];
+      for (const irep_idt &g : called)
       {
         const auto it = function_writes.find(g);
         if (g == f || it == function_writes.end())
@@ -321,6 +423,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         w.through_pointer |= c.through_pointer;
         w.anything |= c.anything;
       }
+    }
   }
 }
 
@@ -333,17 +436,19 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
   callees.clear();
 
   const auto add_calls = [this](const irep_idt &f, const goto_programt &body) {
+    function_locals[f];
+    std::set<irep_idt> &called = callees[f];
     forall_goto_program_instructions (i_it, body)
       if (i_it->is_function_call())
       {
         call_site_function[&*i_it] = f;
-        callees[f].insert(callee_of(to_code_function_call2t(i_it->code)));
+        called.insert(callee_of(to_code_function_call2t(i_it->code)));
       }
   };
   forall_goto_functions (f_it, goto_functions)
     add_calls(f_it->first, f_it->second.body);
-  add_calls(pointer_call_id, pointer_call.body);
-  function_locals[pointer_call_id];
+  for (const auto &[id, pointer_call] : pointer_calls)
+    add_calls(id, pointer_call.body);
 
   struct numbert
   {
@@ -358,10 +463,7 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
     number[f] = {index, index};
     stack.push_back(f);
     on_stack.insert(f);
-    auto calls = callees.find(f);
-    const std::set<irep_idt> none;
-    const std::set<irep_idt> &called =
-      calls == callees.end() ? none : calls->second;
+    const std::set<irep_idt> &called = callees[f];
     for (const irep_idt &g : called)
     {
       if (!number.count(g))
@@ -622,7 +724,12 @@ bool ai_baset::do_function_call_rec(
     return do_function_call(l_call, l_return, goto_functions, it->second, ns);
   }
   if (enter_pointer_calls)
-    return do_function_call(l_call, l_return, goto_functions, pointer_call, ns);
+    return do_function_call(
+      l_call,
+      l_return,
+      goto_functions,
+      pointer_calls.at(callee_of(to_code_function_call2t(l_call->code))),
+      ns);
 
   /* As we do not have a points-to analysis, we can't know where a function
      pointer will point-to. For now we will assume that it always points to a
@@ -691,7 +798,8 @@ void ai_baset::sequential_fixedpoint(
     {
       forall_goto_functions (it, goto_functions)
         repeat(it->second.body);
-      repeat(pointer_call.body);
+      for (const auto &[_, pointer_call] : pointer_calls)
+        repeat(pointer_call.body);
     }
   } while (changed || pointer_call_reached != targets_entered);
 }
