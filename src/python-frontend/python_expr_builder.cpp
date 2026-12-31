@@ -149,13 +149,18 @@ exprt decay_function_to_pointer(const exprt &value)
   return build_address_of(value);
 }
 
+expr2tc build_dereference2(const exprt &ptr, const type2tc &t)
+{
+  expr2tc ptr2;
+  migrate_expr(ptr, ptr2);
+  return dereference2tc(t, ptr2);
+}
+
 exprt build_dereference(const exprt &ptr, const typet &t)
 {
   if (contains_dyn_array(t))
     return dereference_exprt(ptr, t);
-  expr2tc ptr2;
-  migrate_expr(ptr, ptr2);
-  exprt result = migrate_expr_back(dereference2tc(migrate_type(t), ptr2));
+  exprt result = migrate_expr_back(build_dereference2(ptr, migrate_type(t)));
   // migrate_type carries #cpp_type (§10) but not every attribute; restore the
   // exact target type
   // so legacy dereference_exprt(t)+op0=ptr is reproduced faithfully.
@@ -432,6 +437,28 @@ exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_)
   return result;
 }
 
+static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
+{
+  std::vector<expr2tc> args2;
+  args2.reserve(args.size());
+  for (const exprt &a : args)
+  {
+    expr2tc a2;
+    migrate_expr(a, a2);
+    args2.push_back(std::move(a2));
+  }
+  return args2;
+}
+
+expr2tc build_call_expr2(
+  const symbolt &fn,
+  const type2tc &return_type,
+  const std::vector<exprt> &args)
+{
+  return side_effect_function_call2tc(
+    return_type, symbol_expr2tc(fn), migrate_args(args));
+}
+
 // Expression-context call `fn(args...)` returning return_type. If the return
 // type or any argument type contains a dyn-sized array (which does not
 // round-trip), build the legacy side_effect_expr_function_callt instead.
@@ -452,16 +479,8 @@ exprt build_call_expr(
     call.type() = return_type;
     return call;
   }
-  std::vector<expr2tc> args2;
-  args2.reserve(args.size());
-  for (const exprt &a : args)
-  {
-    expr2tc a2;
-    migrate_expr(a, a2);
-    args2.push_back(std::move(a2));
-  }
-  return migrate_expr_back(side_effect_function_call2tc(
-    migrate_type(return_type), symbol_expr2tc(fn), args2));
+  return migrate_expr_back(
+    build_call_expr2(fn, migrate_type(return_type), args));
 }
 
 exprt build_call_expr(
@@ -470,6 +489,16 @@ exprt build_call_expr(
   const std::vector<exprt> &args)
 {
   return build_call(symbol_exprt(fn_id, code_typet()), return_type, args);
+}
+
+expr2tc build_call2(
+  const exprt &callee,
+  const type2tc &return_type,
+  const std::vector<exprt> &args)
+{
+  expr2tc callee2;
+  migrate_expr(callee, callee2);
+  return side_effect_function_call2tc(return_type, callee2, migrate_args(args));
 }
 
 exprt build_call(
@@ -488,17 +517,7 @@ exprt build_call(
       call.arguments().push_back(a);
     return call;
   }
-  expr2tc callee2;
-  migrate_expr(callee, callee2);
-  std::vector<expr2tc> args2;
-  args2.reserve(args.size());
-  for (const exprt &a : args)
-  {
-    expr2tc a2;
-    migrate_expr(a, a2);
-    args2.push_back(std::move(a2));
-  }
   return migrate_expr_back(
-    side_effect_function_call2tc(migrate_type(return_type), callee2, args2));
+    build_call2(callee, migrate_type(return_type), args));
 }
 } // namespace python_expr

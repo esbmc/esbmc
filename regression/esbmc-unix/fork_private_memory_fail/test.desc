@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --max-k-step 4
+^  assertion \*p == 1$
+^VERIFICATION FAILED$
