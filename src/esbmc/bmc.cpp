@@ -156,15 +156,6 @@ static bool strategy_owns_property_table(const optionst &options)
   return options.get_bool_option("k-step-property-table");
 }
 
-/// Whether this phase may report a --multi-property result of its own. Under a
-/// k-step strategy it may not: its phases deepen the search rather than
-/// conclude it, and the strategy reports for all of them.
-static bool reports_multi_property_verdict(const optionst &options)
-{
-  return options.get_bool_option("multi-property") &&
-         !strategy_owns_property_table(options);
-}
-
 /// Whether a strategy that raises the unwind bound k runs, so a later step may
 /// reach what this one does not.
 static bool has_larger_k(const optionst &options)
@@ -173,6 +164,27 @@ static bool has_larger_k(const optionst &options)
          options.get_bool_option("k-induction-parallel") ||
          options.get_bool_option("incremental-bmc") ||
          options.get_bool_option("falsification");
+}
+
+/// Whether the user ran the forward condition or the inductive step on its own.
+static bool is_lone_proof_phase(const optionst &options)
+{
+  return (options.get_bool_option("forward-condition") ||
+          options.get_bool_option("inductive-step")) &&
+         !options.get_bool_option("base-case") && !has_larger_k(options) &&
+         !options.get_bool_option("termination");
+}
+
+/// Whether this phase may report a --multi-property result of its own. Under a
+/// k-step strategy it may not: its phases deepen the search rather than
+/// conclude it, and the strategy reports for all of them.
+/// A phase run alone solves one formula, so unless that proves every claim it
+/// says nothing about any of them (#14398).
+static bool reports_multi_property_verdict(const optionst &options)
+{
+  return options.get_bool_option("multi-property") &&
+         !strategy_owns_property_table(options) &&
+         !is_lone_proof_phase(options);
 }
 
 /// Record the proof a solver's UNSAT earned \p property, unless
