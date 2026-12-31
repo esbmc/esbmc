@@ -14,7 +14,7 @@ int main(void)
   if (3 == deep)
     *(int *)(base + 4 * j) = 2;
   unsigned k = __VERIFIER_nondet_uint();
-  int either = c ? (k < 9 ? 5 : 2) : (d ? 1 : -1);
+  int either = c ? (k < 9 ? 5 : 2) : (d ? d > 0 : -1);
   if (either == 5)
     *(int *)(base + 4 * k) = 3;
   __ESBMC_assert(g[0] <= 3, "last store");

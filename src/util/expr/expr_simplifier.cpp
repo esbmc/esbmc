@@ -4613,13 +4613,18 @@ static void narrow_by_either(
     raise_lower(std::min(alo, blo), lo, have_lo);
 }
 
-/// Whether \p value is a constant, or a nest of `?:` over constants, that never
-/// differs from \p k if \p differs, and never equals it otherwise.
+/// Whether \p value is a constant, a cast of a boolean, or a nest of `?:` over
+/// them, that never differs from \p k if \p differs, and never equals it
+/// otherwise. `c ? 1 : 0` is simplified to such a cast.
 static bool no_arm_holds(const expr2tc &value, const expr2tc &k, bool differs)
 {
   if (is_if2t(value))
     return no_arm_holds(to_if2t(value).true_value, k, differs) &&
            no_arm_holds(to_if2t(value).false_value, k, differs);
+  if (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from))
+    return !differs && is_constant_int2t(k) &&
+           !to_constant_int2t(k).value.is_zero() &&
+           k != from_integer(1, k->type);
   return is_constant_int2t(value) && (value != k) != differs;
 }
 
