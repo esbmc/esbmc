@@ -548,8 +548,7 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
       name.as_string());
 }
 
-/* The alignment of a struct or union in bytes, from its symbol's type: a
- * record's `#pragma pack(n)` does not survive migrate_type_back(). */
+/* The alignment of a struct or union in bytes, from its symbol's type. */
 static BigInt record_alignment(const type2tc &type, const namespacet &ns)
 {
   const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
@@ -4283,9 +4282,8 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
    * back to the object it lives in before its alignment means anything. */
   const expr2tc &base = get_base_object(object);
 
-  /* The legacy typet, not migrate_type_back(): `max_field_alignment` is an
-   * irep attribute that does not survive migration, and without it a
-   * `#pragma pack(n)` record reads as naturally aligned. */
+  /* The symbol's legacy typet, not migrate_type_back(): `#exact_alignment` and
+   * the alignment of an object do not survive migration. */
   const symbolt *sym =
     is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
   const typet type = sym ? sym->get_type() : migrate_type_back(base->type);
