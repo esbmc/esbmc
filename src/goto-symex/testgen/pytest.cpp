@@ -42,7 +42,7 @@ std::string pytest_generator::extract_module_name(const std::string &input_file)
     module_name.resize(dot_pos);
 
   // Remove directory path
-  size_t slash_pos = module_name.rfind("/");
+  size_t slash_pos = module_name.rfind('/');
   if (slash_pos != std::string::npos)
     module_name = module_name.substr(slash_pos + 1);
 
@@ -563,7 +563,7 @@ pytest_generator::convert_array_to_python_list(const expr2tc &array_expr) const
     }
   }
 
-  result += "]";
+  result += ']';
   return result;
 }
 
@@ -667,7 +667,7 @@ std::string pytest_generator::convert_struct_to_python_dict(
     result += key_str + ": " + value_str;
   }
 
-  result += "}";
+  result += '}';
   return result;
 }
 
@@ -698,7 +698,7 @@ pytest_generator::build_param_list(const std::vector<std::string> &params)
   for (size_t i = 0; i < params.size(); ++i)
   {
     if (i > 0)
-      param_list += ",";
+      param_list += ',';
     param_list += params[i];
   }
   return param_list;

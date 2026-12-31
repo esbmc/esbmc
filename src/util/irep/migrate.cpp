@@ -880,8 +880,8 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
   }
 
   // Renamed to at least level 1,
-  size_t at_pos = thestr.rfind("?");
-  size_t exm_pos = thestr.rfind("!");
+  size_t at_pos = thestr.rfind('?');
+  size_t exm_pos = thestr.rfind('!');
   size_t end_of_name_pos = at_pos;
 
   // A renaming suffix follows the base name, which for a C++ symbol (a clang

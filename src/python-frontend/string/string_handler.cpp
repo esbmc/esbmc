@@ -1540,11 +1540,11 @@ exprt string_handler::apply_format_specification(
   }
 
   // Handle float formatting with precision
-  else if (format.find(".") != std::string::npos && format.back() == 'f')
+  else if (format.find('.') != std::string::npos && format.back() == 'f')
   {
     // Extract precision from format string (e.g., ".2f" -> 2)
-    size_t dot_pos = format.find(".");
-    size_t f_pos = format.find("f");
+    size_t dot_pos = format.find('.');
+    size_t f_pos = format.find('f');
     if (
       dot_pos != std::string::npos && f_pos != std::string::npos &&
       f_pos > dot_pos)
@@ -3498,7 +3498,7 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     {
       const std::string &file = converter_.python_file();
       size_t last_slash = file.find_last_of("/\\");
-      size_t last_dot = file.find_last_of(".");
+      size_t last_dot = file.find_last_of('.');
       if (
         last_slash != std::string::npos && last_dot != std::string::npos &&
         last_dot > last_slash)

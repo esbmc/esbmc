@@ -139,7 +139,7 @@ exprt function_call_expr::build_nondet_call() const
   const std::string &func_name = function_id_.get_function();
 
   // Function name pattern: nondet_(type). e.g: nondet_bool(), nondet_int()
-  size_t underscore_pos = func_name.rfind("_");
+  size_t underscore_pos = func_name.rfind('_');
   std::string type = func_name.substr(underscore_pos + 1);
 
   if (type == "str")

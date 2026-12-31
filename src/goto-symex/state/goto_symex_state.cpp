@@ -1930,7 +1930,7 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
   unsigned int i;
 
   for (i = 0; i < indent; i++)
-    spaces += " ";
+    spaces += ' ';
 
   // Iterate through each call frame printing func name and location.
   src = source;

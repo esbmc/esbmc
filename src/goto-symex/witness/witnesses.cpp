@@ -1018,7 +1018,7 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
     assignment += from_expr(ns, "", step.value, presentationt::WITNESS);
-    assignment += ";";
+    assignment += ';';
 
     std::replace(assignment.begin(), assignment.end(), '$', '_');
     check_replace_invalid_assignment(assignment);
@@ -1370,7 +1370,7 @@ void generate_testcase_metadata()
     boost::posix_time::microsec_clock::universal_time();
 
   std::string tmp = boost::posix_time::to_iso_extended_string(creation_time);
-  std::string new_creation_time = tmp.substr(0, tmp.find(".", 0));
+  std::string new_creation_time = tmp.substr(0, tmp.find('.', 0));
   metadata.put("test-metadata.creationtime", new_creation_time);
 
   std::ofstream file("metadata.xml");

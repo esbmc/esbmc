@@ -7439,7 +7439,7 @@ void python_converter::preregister_global_variables(
 
     locationt location = get_location_from_decl(element);
     std::string module_name =
-      current_python_file.substr(0, current_python_file.find_last_of("."));
+      current_python_file.substr(0, current_python_file.find_last_of('.'));
 
     symbolt symbol =
       create_symbol(module_name, var_name, sid.to_string(), location, var_type);

@@ -125,7 +125,7 @@ std::string type2name(const typet &type)
     forall_subtypes (it, type)
     {
       result += type2name(*it);
-      result += "|";
+      result += '|';
     }
     result.resize(result.size() - 1);
     result += '$';

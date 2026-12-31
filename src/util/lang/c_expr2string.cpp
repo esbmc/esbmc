@@ -21,7 +21,7 @@ std::string c_expr2stringt::id_shorthand(const exprt &expr) const
 
   std::string sh = id2string(identifier);
 
-  std::string::size_type pos = sh.rfind("@");
+  std::string::size_type pos = sh.rfind('@');
   if (pos != std::string::npos)
     sh.erase(0, pos + 1);
 
@@ -197,7 +197,7 @@ std::string c_expr2stringt::convert_rec(
       dest += " (*)";
 
       // arguments
-      dest += "(";
+      dest += '(';
       const irept &arguments = src.subtype().arguments();
 
       forall_irep (it, arguments.get_sub())
@@ -210,7 +210,7 @@ std::string c_expr2stringt::convert_rec(
         dest += convert(argument_type);
       }
 
-      dest += ")";
+      dest += ')';
 
       return dest;
     }
@@ -273,7 +273,7 @@ std::string c_expr2stringt::convert_rec(
 
     std::string dest = convert(return_type) + " ";
 
-    dest += "(";
+    dest += '(';
     const irept &arguments = src.arguments();
 
     forall_irep (it, arguments.get_sub())
@@ -286,7 +286,7 @@ std::string c_expr2stringt::convert_rec(
       dest += convert(argument_type);
     }
 
-    dest += ")";
+    dest += ')';
     return dest;
   }
 
@@ -473,7 +473,7 @@ std::string c_expr2stringt::convert_quantifier(
         dest += ", ";
       dest += inst;
     }
-    dest += ")";
+    dest += ')';
   }
 
   dest += ':';
@@ -538,7 +538,7 @@ std::string c_expr2stringt::convert_with(const exprt &src, unsigned precedence)
     dest += op2;
   }
 
-  dest += "]";
+  dest += ']';
 
   return dest;
 }
@@ -1117,7 +1117,7 @@ std::string c_expr2stringt::convert_object_descriptor(
   result += ", ";
   result += convert(src.type());
 
-  result += ">";
+  result += '>';
 
   return result;
 }
@@ -1272,12 +1272,12 @@ std::string c_expr2stringt::convert_struct_union_body(
       first = false;
     else
     {
-      dest += ",";
+      dest += ',';
 
       if (newline)
         dest += "\n    ";
       else
-        dest += " ";
+        dest += ' ';
     }
 
     std::string tmp = convert(operand);
@@ -1290,9 +1290,9 @@ std::string c_expr2stringt::convert_struct_union_body(
     else
       newline = false;
 
-    dest += ".";
+    dest += '.';
     dest += component.pretty_name().as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
   }
 
@@ -1335,9 +1335,9 @@ c_expr2stringt::convert_union(const exprt &src, unsigned &precedence)
 
     std::string tmp = convert(src.op0());
 
-    dest += ".";
+    dest += '.';
     dest += init.as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
 
     dest += " }";
@@ -1432,7 +1432,7 @@ std::string c_expr2stringt::convert_function_call(const exprt &src, unsigned &)
     dest += function_str;
   }
 
-  dest += "(";
+  dest += '(';
 
   unsigned i = 0;
 
@@ -1449,7 +1449,7 @@ std::string c_expr2stringt::convert_function_call(const exprt &src, unsigned &)
     i++;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -1461,7 +1461,7 @@ c_expr2stringt::convert_overflow(const exprt &src, unsigned &precedence)
 
   std::string dest = "overflow(\"";
   dest += src.id().c_str() + 9;
-  dest += "\"";
+  dest += '\"';
 
   forall_operands (it, src)
   {
@@ -1473,7 +1473,7 @@ c_expr2stringt::convert_overflow(const exprt &src, unsigned &precedence)
     dest += arg_str;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -1513,7 +1513,7 @@ c_expr2stringt::convert_code_while(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.op1()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1540,7 +1540,7 @@ c_expr2stringt::convert_code_dowhile(const codet &src, unsigned indent)
 
   dest += "while(" + convert(src.op0()) + ");\n";
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1572,7 +1572,7 @@ c_expr2stringt::convert_code_ifthenelse(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.operands().back()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1660,7 +1660,7 @@ c_expr2stringt::convert_code_switch(const codet &src, unsigned indent)
     }
   }
 
-  dest += "\n";
+  dest += '\n';
   dest += indent_str(indent);
   dest += '}';
 
@@ -1685,7 +1685,7 @@ c_expr2stringt::convert_code_decl_block(const codet &src, unsigned indent)
   forall_operands (it, src)
   {
     dest += convert_code(to_code(*it), indent);
-    dest += "\n";
+    dest += '\n';
   }
 
   return dest;
@@ -1774,12 +1774,12 @@ std::string c_expr2stringt::convert_code_for(const codet &src, unsigned indent)
     if (!src.operands()[i].is_nil())
     {
       if (i != 0)
-        dest += " ";
+        dest += ' ';
       dest += convert(src.operands()[i]);
     }
 
     if (i != 2)
-      dest += ";";
+      dest += ';';
   }
 
   if (src.op3().is_nil())
@@ -1790,7 +1790,7 @@ std::string c_expr2stringt::convert_code_for(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.op3()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1807,11 +1807,11 @@ c_expr2stringt::convert_code_block(const codet &src, unsigned indent)
       dest += convert_code_block(to_code(*it), indent + 2);
     else
       dest += convert_code(to_code(*it), indent);
-    dest += "\n";
+    dest += '\n';
   }
 
   dest += indent_str(indent);
-  dest += "}";
+  dest += '}';
 
   return dest;
 }
@@ -1832,7 +1832,7 @@ c_expr2stringt::convert_code_expression(const codet &src, unsigned indent)
 
   dest += expr_str + ";";
 
-  dest += "\n";
+  dest += '\n';
   return dest;
 }
 
@@ -1933,7 +1933,7 @@ c_expr2stringt::convert_code_assign(const codet &src, unsigned indent)
 {
   unsigned int precedent = 15;
   std::string tmp = convert(src.op0(), precedent);
-  tmp += "=";
+  tmp += '=';
   tmp += convert(src.op1(), precedent);
 
   std::string dest = indent_str(indent) + tmp + ";";
@@ -2001,7 +2001,7 @@ std::string c_expr2stringt::convert_code_function_call(
 
     // TODO: [add] brackets, if necessary, depending on p
     dest += lhs_str;
-    dest += "=";
+    dest += '=';
   }
 
   {
@@ -2010,7 +2010,7 @@ std::string c_expr2stringt::convert_code_function_call(
     dest += function_str;
   }
 
-  dest += "(";
+  dest += '(';
 
   unsigned i = 0;
 
@@ -2029,7 +2029,7 @@ std::string c_expr2stringt::convert_code_function_call(
     i++;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -2086,7 +2086,7 @@ c_expr2stringt::convert_code_label(const code_labelt &src, unsigned indent)
 
   irep_idt label = src.get_label();
 
-  labels_string += "\n";
+  labels_string += '\n';
   labels_string += indent_str(indent);
   labels_string += name2string(label);
   labels_string += ":\n";
@@ -2104,13 +2104,13 @@ std::string c_expr2stringt::convert_code_switch_case(
 
   if (src.is_default())
   {
-    labels_string += "\n";
+    labels_string += '\n';
     labels_string += indent_str(indent);
     labels_string += "default:\n";
   }
   else
   {
-    labels_string += "\n";
+    labels_string += '\n';
     labels_string += indent_str(indent);
     labels_string += "case ";
     labels_string += convert(src.case_op());
@@ -2146,7 +2146,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
   const codet &code = static_cast<const codet &>(src.code());
 
   std::string dest = "\n";
-  dest += "{";
+  dest += '{';
 
   if (!assumption.is_nil())
   {
@@ -2156,7 +2156,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
     dest += ");\n";
   }
   else
-    dest += "\n";
+    dest += '\n';
 
   {
     std::string code_str = convert_code(code);
@@ -2171,7 +2171,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
     dest += ");\n";
   }
 
-  dest += "}";
+  dest += '}';
 
   return dest;
 }

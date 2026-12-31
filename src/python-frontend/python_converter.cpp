@@ -182,7 +182,7 @@ void python_converter::load_c_intrisics(code_blockt &)
 void python_converter::create_builtin_symbols()
 {
   const std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
 
   locationt location;
   location.set_file(current_python_file.c_str());
@@ -231,7 +231,7 @@ void python_converter::create_builtin_symbols()
   else
   {
     size_t last_slash = current_python_file.find_last_of("/\\");
-    size_t last_dot = current_python_file.find_last_of(".");
+    size_t last_dot = current_python_file.find_last_of('.');
     if (
       last_slash != std::string::npos && last_dot != std::string::npos &&
       last_dot > last_slash)
@@ -852,7 +852,7 @@ void python_converter::build_models_block(
     model_file.close();
 
     bool imported = false;
-    size_t pos = file.rfind("/");
+    size_t pos = file.rfind('/');
     if (pos != std::string::npos)
     {
       std::string filename = file.substr(pos + 1);

@@ -1367,7 +1367,7 @@ solidity_convertert::build_canonical_signature(const nlohmann::json &func_def)
   for (const auto &p : params)
   {
     if (!first)
-      sig += ",";
+      sig += ',';
     first = false;
     if (!p.contains("typeDescriptions"))
       return "";
@@ -1376,7 +1376,7 @@ solidity_convertert::build_canonical_signature(const nlohmann::json &func_def)
       return "";
     sig += strip_spaces(td["typeString"].get<std::string>());
   }
-  sig += ")";
+  sig += ')';
   return sig;
 }
 

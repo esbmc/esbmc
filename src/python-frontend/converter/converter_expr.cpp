@@ -961,7 +961,7 @@ symbolt *python_converter::forward_function_global(
   symbol_id sid(current_python_file, "", "");
   sid.set_object(name);
   const std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
   symbolt symbol = create_symbol(
     module_name,
     name,

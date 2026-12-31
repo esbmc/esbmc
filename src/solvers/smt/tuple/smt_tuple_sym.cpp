@@ -14,7 +14,7 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
   std::string name = ctx->mk_fresh_name("tuple_create::");
 
   // Add a . suffix because this is of tuple type.
-  name += ".";
+  name += '.';
 
   smt_astt result =
     new tuple_sym_smt_ast(ctx, ctx->convert_sort(structdef->type), name);
@@ -48,7 +48,7 @@ smt_tuple_sym_flattener::mk_tuple_symbol(const std::string &name, smt_sortt s)
   // again, thus accumulating dots. So don't.
   std::string name2 = name;
   if (name2[name2.size() - 1] != '.')
-    name2 += ".";
+    name2 += '.';
 
   assert(s->id != SMT_SORT_ARRAY);
   return new tuple_sym_smt_ast(ctx, s, name2);

@@ -551,7 +551,7 @@ static std::string sources_to_cmake_list(const std::vector<std::string> &srcs)
   for (const auto &src : srcs)
   {
     if (!list.empty())
-      list += " ";
+      list += ' ';
     // Non-throwing: this runs after the verdict is computed, so a failure here
     // must degrade to the path as given rather than abort the run.
     std::error_code ec;

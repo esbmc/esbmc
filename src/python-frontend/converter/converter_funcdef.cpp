@@ -7638,7 +7638,7 @@ void python_converter::get_function_definition(
   symbol_id id = create_symbol_id();
 
   std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
 
   // Process function arguments
   process_function_arguments(function_node, type, id, location);

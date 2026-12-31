@@ -1660,7 +1660,7 @@ static nlohmann::json parse_claim_location(const std::string &loc)
     while (i < words.size() && !is_key(words[i]))
     {
       if (!val.empty())
-        val += " ";
+        val += ' ';
       val += words[i++];
     }
     if (key == "line" || key == "column")

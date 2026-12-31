@@ -13,7 +13,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
   // a fresh name and assigning members into it.
   std::string name = ctx->mk_fresh_name("tuple_create::");
   // Add a . suffix because this is of tuple type.
-  name += ".";
+  name += '.';
 
   tuple_node_smt_ast *result = new tuple_node_smt_ast(
     *this, ctx, ctx->convert_sort(structdef->type), name);
@@ -60,7 +60,7 @@ smt_tuple_node_flattener::mk_tuple_symbol(const std::string &name, smt_sortt s)
   // again, thus accumulating dots. So don't.
   std::string name2 = name;
   if (name2[name2.size() - 1] != '.')
-    name2 += ".";
+    name2 += '.';
 
   assert(s->id != SMT_SORT_ARRAY);
   return new tuple_node_smt_ast(*this, ctx, s, name2);

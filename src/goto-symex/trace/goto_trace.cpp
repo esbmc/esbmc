@@ -956,7 +956,7 @@ void appendInfo(
   if (!value.empty())
   {
     if (!dest.empty())
-      dest += " ";
+      dest += ' ';
     // Append in place rather than `label + " " + id2string(value)`, which
     // builds two throwaway temporaries per trace label (this scales with
     // counterexample size).

@@ -3696,7 +3696,7 @@ void execution_statet::print_stack_traces(unsigned int indent) const
   unsigned int i;
 
   for (i = 0; i < indent; i++)
-    spaces += " ";
+    spaces += ' ';
 
   i = 0;
   for (it = threads_state.begin(); it != threads_state.end(); ++it)

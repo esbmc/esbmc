@@ -438,7 +438,7 @@ bool solidity_convertert::get_type_description(
     // e.g. ContractName tmp = new ContractName(Args);
 
     std::string constructor_name = typeString;
-    size_t pos = constructor_name.find(" ");
+    size_t pos = constructor_name.find(' ');
     std::string cname = constructor_name.substr(pos + 1);
     std::string id = prefix + cname;
 
@@ -474,7 +474,7 @@ bool solidity_convertert::get_type_description(
       typeIdentifier.substr(begin + 2, end - begin - 2);
 
     begin = typeString.find("type(");
-    end = typeString.rfind(")");
+    end = typeString.rfind(')');
     std::string new_typeString = typeString.substr(begin + 5, end - begin - 5);
 
     new_json["typeIdentifier"] = new_typeIdentifier;

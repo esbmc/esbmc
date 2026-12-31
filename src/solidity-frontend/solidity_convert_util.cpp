@@ -104,7 +104,7 @@ unsigned int solidity_convertert::get_line_number(
                       ? ast_node["src"].get<std::string>()
                       : get_src_from_json(ast_node);
 
-  std::string position = src.substr(0, src.find(":"));
+  std::string position = src.substr(0, src.find(':'));
   // size_t, not unsigned int: narrowing here would wrap an out-of-range offset
   // back into the buffer and silently bypass the clamp below.
   size_t byte_position = std::stoul(position) + 1;
@@ -133,7 +133,7 @@ size_t
 solidity_convertert::add_offset(const std::string &src, size_t start_position)
 {
   // extract the length from "start:length:index"
-  const std::string length = src.substr(src.find(":") + 1);
+  const std::string length = src.substr(src.find(':') + 1);
   // start_position is already one past the first byte
   return start_position + std::stoul(length) - 1;
 }
@@ -510,7 +510,7 @@ std::string
 solidity_convertert::get_data_location(const nlohmann::json &type_descrpt)
 {
   const std::string id = type_descrpt.value("typeIdentifier", "");
-  const auto pos = id.find("_", id.rfind('$') + 1);
+  const auto pos = id.find('_', id.rfind('$') + 1);
   return pos == std::string::npos ? "" : id.substr(pos + 1);
 }
 

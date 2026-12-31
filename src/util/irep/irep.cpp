@@ -419,7 +419,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_named_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -431,7 +431,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_comments())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -445,7 +445,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_irep (it, get_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += i2string(count++);

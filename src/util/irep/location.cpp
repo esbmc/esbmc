@@ -12,25 +12,25 @@ std::string locationt::as_string() const
   if (file != "")
   {
     if (dest != "")
-      dest += " ";
+      dest += ' ';
     dest += "file " + id2string(file);
   }
   if (line != "")
   {
     if (dest != "")
-      dest += " ";
+      dest += ' ';
     dest += "line " + id2string(line);
   }
   if (column != "")
   {
     if (dest != "")
-      dest += " ";
+      dest += ' ';
     dest += "column " + id2string(column);
   }
   if (function != "")
   {
     if (dest != "")
-      dest += " ";
+      dest += ' ';
     dest += "function " + id2string(function);
   }
 

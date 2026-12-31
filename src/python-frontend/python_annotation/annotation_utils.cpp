@@ -224,7 +224,7 @@ std::string invert_substrings(const std::string &input)
   for (size_t i = 0; i < substrings.size(); ++i)
   {
     if (i != 0)
-      result += "."; // Add the dot separator
+      result += '.'; // Add the dot separator
     result += substrings[i];
   }
 

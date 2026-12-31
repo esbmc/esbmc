@@ -1571,7 +1571,7 @@ symbolt *python_converter::find_symbol_in_global_scope(
     sid.erase(class_start_pos, func_start_pos - class_start_pos);
 
   func_start_pos = sid.find("@F@");
-  std::size_t func_end_pos = sid.rfind("@");
+  std::size_t func_end_pos = sid.rfind('@');
 
   // Remove function name from symbol
   if (func_start_pos != std::string::npos)

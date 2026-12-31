@@ -148,7 +148,7 @@ std::string own_lock(const irep_idt &pointer)
 
 bool is_own_lock(const std::string &lock)
 {
-  return lock.starts_with("?");
+  return lock.starts_with('?');
 }
 
 /// \p s without its own locks, whose pointers mean nothing in another

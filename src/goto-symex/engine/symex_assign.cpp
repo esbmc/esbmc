@@ -193,10 +193,10 @@ goto_symext::goto_symext(
 
   for (unsigned int idx = 0; idx < length; idx++)
   {
-    std::string::size_type next = set.find(",", idx);
+    std::string::size_type next = set.find(',', idx);
     std::string val = set.substr(idx, next - idx);
-    unsigned long id = atoi(val.substr(0, val.find(":", 0)).c_str());
-    BigInt uw(val.substr(val.find(":", 0) + 1).c_str());
+    unsigned long id = atoi(val.substr(0, val.find(':', 0)).c_str());
+    BigInt uw(val.substr(val.find(':', 0) + 1).c_str());
     unwind_set[id] = uw;
     if (next == std::string::npos)
       break;
@@ -210,17 +210,17 @@ goto_symext::goto_symext(
     std::string::size_type start = 0;
     while (start < func_set.length())
     {
-      std::string::size_type comma = func_set.find(",", start);
+      std::string::size_type comma = func_set.find(',', start);
       std::string val = func_set.substr(
         start, comma == std::string::npos ? std::string::npos : comma - start);
 
       // Parse name:index:bound from the right: only the last two fields are
       // fixed, and a USR name is itself colon-prefixed (`c:@F@f#`).
-      std::string::size_type bound_colon = val.rfind(":");
+      std::string::size_type bound_colon = val.rfind(':');
       std::string::size_type index_colon =
         bound_colon == std::string::npos || bound_colon == 0
           ? std::string::npos
-          : val.rfind(":", bound_colon - 1);
+          : val.rfind(':', bound_colon - 1);
 
       if (index_colon != std::string::npos)
       {

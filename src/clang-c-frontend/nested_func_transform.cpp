@@ -380,7 +380,7 @@ static bool try_parse_func_def(
     if (t.kind == tok_kind::identifier && is_type_keyword(t.text))
     {
       if (!return_type.empty())
-        return_type += " ";
+        return_type += ' ';
       return_type += t.text;
       has_type_keyword = true;
       idx = next + 1;
@@ -552,7 +552,7 @@ static size_t parse_decl_at(
     if (t.kind == tok_kind::identifier && is_type_keyword(t.text))
     {
       if (!type_str.empty())
-        type_str += " ";
+        type_str += ' ';
       type_str += t.text;
       found_type = true;
       try_idx = next + 1;
@@ -838,7 +838,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           for (const auto &tp : type_parts)
           {
             if (!type.empty())
-              type += " ";
+              type += ' ';
             type += tp;
           }
           vars.push_back({type, last_ident});
@@ -863,7 +863,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           for (const auto &tp : type_parts)
           {
             if (!type.empty())
-              type += " ";
+              type += ' ';
             type += tp;
           }
           vars.push_back({type, last_ident});
@@ -2191,7 +2191,7 @@ static std::string transform_one_pass(const std::string &src)
             new_params += ", ";
           new_params += trimmed_params;
         }
-        new_params += ")";
+        new_params += ')';
       }
 
       preamble += "static " + nf.return_type + " " + lname + new_params + " " +

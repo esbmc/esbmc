@@ -72,13 +72,13 @@ void value_sett::output(std::ostream &out) const
         if (obj.offset_is_set)
           result += integer2string(obj.offset) + "";
         else
-          result += "*";
+          result += '*';
 
         result += ", " + std::to_string(obj.offset_alignment);
 
         result += ", " + from_type(ns, identifier, o->type);
 
-        result += ">";
+        result += '>';
       }
 
       // Actually print.
