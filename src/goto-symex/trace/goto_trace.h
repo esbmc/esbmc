@@ -223,13 +223,13 @@ void counterexample_value(
   const expr2tc &value);
 
 void generate_html_report(
-  const std::string_view uuid,
+  std::string_view uuid,
   const namespacet &ns,
   const goto_tracet &goto_trace,
   const optionst &options);
 
 void generate_json_report(
-  const std::string_view uuid,
+  std::string_view uuid,
   const namespacet &ns,
   const goto_tracet &goto_trace);
 

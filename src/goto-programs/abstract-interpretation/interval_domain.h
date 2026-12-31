@@ -353,7 +353,7 @@ protected:
    *
    * @param assignment
    */
-  void assign(const expr2tc &assignment, const bool recursive = false);
+  void assign(const expr2tc &assignment, bool recursive = false);
 
   /**
    * @brief Applies LHS <= RHS and RHS <= LHS from assignment instructions
@@ -505,7 +505,7 @@ protected:
   bool join(
     IntervalMap &new_map,
     const IntervalMap &previous_map,
-    const bool is_guard_instruction = true);
+    bool is_guard_instruction = true);
 
   /**
    * @brief Sets new interval for symbol

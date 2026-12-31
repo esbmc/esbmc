@@ -121,7 +121,7 @@ public:
   smt_sortt mk_fbv_sort(std::size_t width) override;
   smt_sortt mk_bvfp_sort(std::size_t ew, std::size_t sw) override;
   smt_sortt mk_bvfp_rm_sort() override;
-  smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw) override;
+  smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw) override;
   smt_sortt mk_fpbv_rm_sort() override;
 
   smt_astt mk_smt_int(const BigInt &theint) override;

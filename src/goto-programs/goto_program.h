@@ -809,8 +809,8 @@ public:
 };
 
 bool operator<(
-  const goto_programt::const_targett i1,
-  const goto_programt::const_targett i2);
+  goto_programt::const_targett i1,
+  goto_programt::const_targett i2);
 
 /// Whether \p it is the last case test of a switch, so failing it takes the
 /// default. convert_switch emits the tests back to back, separated only by

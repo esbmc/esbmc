@@ -209,8 +209,8 @@ public:
    * bias, denormalized numbers and NaNs are performed. */
   void unpack(const BigInt &i);
 
-  void from_double(const double d);
-  void from_float(const float f);
+  void from_double(double d);
+  void from_float(float f);
   double to_double() const;
   float to_float() const;
   bool is_double() const;

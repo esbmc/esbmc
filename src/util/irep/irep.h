@@ -130,7 +130,7 @@ public:
     add(name).id(value);
   }
 
-  void set(const irep_idt &name, const long value);
+  void set(const irep_idt &name, long value);
   void set(const irep_idt &name, const irept &irep);
   // public:
   void remove(const irep_idt &name);

@@ -231,10 +231,8 @@ public:
    *  @param hidden Whether the assignment is hidden from the trace.
    *  @param guard A guard for the assignment.
    */
-  void symex_assign(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard) override;
+  void symex_assign(const expr2tc &code, bool hidden, const guard2tc &guard)
+    override;
 
   void symex_decl(const expr2tc &code) override;
 
@@ -447,10 +445,8 @@ public:
    *  pointer that may reach a shared global, as an update of each object
    *  written, whose old value is a fresh L2 name the memory model ties to
    *  the latest write. Returns false if \p code writes no such object. */
-  bool partial_order_update(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard);
+  bool
+  partial_order_update(const expr2tc &code, bool hidden, const guard2tc &guard);
 
   /** --partial-order: the shared globals, at L0, that an assignment to
    *  \p target updates: the array or struct it writes part of, or what the

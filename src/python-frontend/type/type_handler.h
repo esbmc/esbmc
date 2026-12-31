@@ -291,7 +291,7 @@ public:
    * @param size The number of elements in the array.
    * @return The constructed array typet.
    */
-  typet build_array(const typet &sub_type, const size_t size) const;
+  typet build_array(const typet &sub_type, size_t size) const;
 
   std::vector<int> get_array_type_shape(const typet &array_type) const;
 

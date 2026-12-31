@@ -271,8 +271,8 @@ static expr2tc gen_value_by_byte(
   const type2tc &type,
   const expr2tc &src,
   const expr2tc &value,
-  const size_t num_of_bytes,
-  const size_t offset);
+  size_t num_of_bytes,
+  size_t offset);
 
 /* Arm of gen_value_by_byte for arrays: get the total number_of_bytes and keep
  * subtracting until the end. */

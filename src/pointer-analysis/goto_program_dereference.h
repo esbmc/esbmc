@@ -64,10 +64,8 @@ protected:
     bool checks_only = false);
 
 protected:
-  void dereference_expr(
-    expr2tc &expr,
-    const bool checks_only,
-    const dereferencet::modet mode);
+  void
+  dereference_expr(expr2tc &expr, bool checks_only, dereferencet::modet mode);
 
   locationt dereference_location;
   goto_programt::const_targett current_target;

@@ -188,7 +188,7 @@ protected:
   void do_function_call(
     locationt l_call,
     const goto_functionst &goto_functions,
-    const goto_functionst::function_mapt::const_iterator f_it,
+    goto_functionst::function_mapt::const_iterator f_it,
     const std::vector<expr2tc> &arguments,
     statet &new_state);
 

@@ -1531,7 +1531,7 @@ private:
 
   symbolt &create_tmp_symbol(
     const nlohmann::json &element,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1540,7 +1540,7 @@ private:
   /// rather than an AST node to derive one from.
   symbolt &create_tmp_symbol(
     const locationt &location,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 

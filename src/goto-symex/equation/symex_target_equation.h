@@ -44,7 +44,7 @@ public:
     const expr2tc &original_rhs,
     const sourcet &source,
     std::vector<stack_framet> stack_trace,
-    const bool hidden,
+    bool hidden,
     unsigned loop_number,
     const expr2tc &havoc_entry) override;
 
@@ -59,7 +59,7 @@ public:
     const expr2tc &guard,
     const expr2tc &cond,
     const sourcet &source,
-    const bool hidden,
+    bool hidden,
     unsigned loop_number) override;
 
   // record an assumption
