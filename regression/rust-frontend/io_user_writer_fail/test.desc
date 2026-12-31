@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: sink\.write_all\(&\[1, 2\]\)\.is_ok\(\)$
+^VERIFICATION FAILED$
