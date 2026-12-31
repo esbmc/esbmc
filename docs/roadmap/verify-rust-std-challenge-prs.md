@@ -5199,7 +5199,7 @@ length may be provable; `collect` and elements with a `Clone` need an invariant 
 
 ### Challenge 21 (`StrSearcher`): harnesses measured, enum tags under `--incremental-bmc` (esbmc#14367)
 
-Status: in progress, draft (`vrs/fix-14367-rust-enum-tag-incremental`, esbmc#14406): the fix costs Z3 three existing
+Status: done in this PR (`vrs/fix-14367-rust-enum-tag-incremental`, esbmc#14406). The fix makes Z3 slower on three existing
 fixtures, see below. Chosen because Ch21 is the last open challenge that was not measured with this frontend, and because one cause,
 esbmc#14367, stops most of its crates.
 
@@ -5232,9 +5232,9 @@ the ESBMC `--binary` workflow, as for Challenge 30.
 **First obstacle of the rest.** The 41 crates without a verdict under Z3 are the 33 that go through the pieces or the matches, and 8 of the 12 that
 trim.
 
-**What keeps the PR a draft.** Of the existing Rust fixtures with `--incremental-bmc` or `--k-induction`, Bitwuzla decides all as before, in less
-time. Z3 decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` in 14, 43 and 35 s on master and not
-in 110 s with this PR. For `chars_count_nondet_pass` the claims are the same and the formula has 2 assignments fewer, but Z3 needs 18.3 s instead of 1.6 s
+**What it costs Z3.** Of the existing Rust fixtures with `--incremental-bmc` or `--k-induction`, Bitwuzla decides all as before, in less
+time. Z3 decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` in 14, 43 and 35 s on master, and
+in 127, 243 and 147 s with this PR. The first and the third now have the limit of 300 s of `THOROUGH`; the second is pinned to Bitwuzla. For `chars_count_nondet_pass` the claims are the same and the formula has 2 assignments fewer, but Z3 needs 18.3 s instead of 1.6 s
 at the forward condition of k = 2. Rules tried, Bitwuzla on the 66 crates, and Z3 on `chars_count_nondet_*`:
 
 | Structs that keep their constants | Bitwuzla | Z3, 45 to 110 s |
@@ -5245,8 +5245,7 @@ at the forward condition of k = 2. Rules tried, Bitwuzla on the 66 crates, and Z
 | either of the two | 66 | no verdict after k = 2 in 50 s (`_pass` only) |
 | either of the two, only constants carried, with or without addresses | 66 | none |
 
-Open question: accept the cost under Z3, carry only when another solver is used, or fold only the guards of branches with the constants, which
-leaves the formula as it is.
+The maintainer accepted this cost. To fold only the guards of branches with the constants would leave the formula as it is; that was not tried.
 
-Next: settle that question; then a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
+Next: a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
 that copy for a text of any length.

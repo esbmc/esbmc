@@ -8335,8 +8335,8 @@ Challenge 21 of verify-rust-std needs it; the numbers for its crates are in `doc
 
 - With `--incremental-bmc` or `--k-induction` symex dropped all constants of a struct once one field got a symbolic value, an enum's tag
   included, and unwound the loops of variants the program never has. It now keeps them, as without these options. The lowering is unchanged.
-- Status: draft. Z3 no longer decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` within 110 s
-  (14, 43 and 35 s before). The ledger has the rules tried and the open question.
+- Cost: Z3 decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` in 127, 243 and 147 s (14, 43 and 35 s
+  before). The first and the third are now `THOROUGH`, the second is pinned to Bitwuzla. The ledger has the narrower rules tried.
 - Fixtures (new, 7): `github_14367_pass` and `_fail` also require that the loop of the other variant is not unwound; `github_14367_search_pass` and
   `_fail` are the program of the issue. The passing one is pinned to Bitwuzla, as Z3 gives no verdict in 40 s.
   `github_14367_kinduction_{pass,fail,unknown}` also pass without the fix: a tag kept over the havoc of the inductive step would prove the last.
