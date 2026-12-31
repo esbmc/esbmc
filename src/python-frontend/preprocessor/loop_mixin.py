@@ -12,6 +12,8 @@ import copy
 import sys
 from typing import Dict, Optional, Set
 
+from preprocessor.binding_sites import mentions
+
 __all__ = ["LoopMixin"]
 
 
@@ -2120,18 +2122,15 @@ class LoopMixin:
                 return self.known_variable_types.get(operand.id) == "float"
             return False
 
-        def mentions_var(operand):
-            return any(isinstance(n, ast.Name) and n.id == var_name for n in ast.walk(operand))
-
         module = ast.Module(body=list(body), type_ignores=[])
         for node in ast.walk(module):
             if (isinstance(node, ast.AugAssign) and isinstance(node.op, arith_ops)
-                    and is_float_operand(node.target) and mentions_var(node.value)):
+                    and is_float_operand(node.target) and mentions(node.value, var_name)):
                 return True
             if isinstance(node, ast.BinOp) and isinstance(node.op, arith_ops):
                 left, right = node.left, node.right
-                if ((mentions_var(left) and is_float_operand(right))
-                        or (mentions_var(right) and is_float_operand(left))):
+                if ((mentions(left, var_name) and is_float_operand(right))
+                        or (mentions(right, var_name) and is_float_operand(left))):
                     return True
         return False
 
