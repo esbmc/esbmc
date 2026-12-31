@@ -4477,7 +4477,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // `copy_from_slice`, `ptr::swap`, `VecDeque`, `Vec::insert`, `remove`, `swap_remove`, `split_off`,
 // `<[T]>::repeat`, the drop of a `Drain`, core's sorts and the conversion of a slice or
 // `Vec` to an `Rc`, `Arc` or `Box` are modelled for every sized element: a loop if it is
-// not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value.
+// not an integer. `make_mut` and `from` a `Box` of `Rc` and `Arc` copy the bytes of the value,
+// and `clone_one` the value that `make_mut` or the `clone` of a `Box` clones.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let owner = body.source.def_id();
@@ -4505,6 +4506,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::sync::Arc::<[T]>::copy_from_slice"
             | "<std::rc::Rc<[T], A> as std::convert::From<std::vec::Vec<T, A>>>::from"
             | "<std::sync::Arc<[T], A> as std::convert::From<std::vec::Vec<T, A>>>::from"
+            | "<T as std::clone::uninit::CopySpec>::clone_one"
             | "<T as std::clone::uninit::CopySpec>::clone_slice"
     ) || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl"
         || core_sort_item(tcx, owner)
