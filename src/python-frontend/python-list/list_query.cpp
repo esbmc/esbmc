@@ -124,10 +124,8 @@ void python_list::require_stored_types(
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
-    expr2tc stored;
-    migrate_expr(build_deref_member(at, "type_id", size_type()), stored);
     return equality2tc(
-      stored,
+      build_deref_member2(at, "type_id", size_type2()),
       from_integer(
         std::hash<std::string>{}(th.type_to_string(type)), size_type2()));
   };
@@ -250,10 +248,8 @@ exprt python_list::compare_sets(
   converter_.add_instruction(set_eq_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-  expr2tc er2;
-  migrate_expr(build_symbol(eq_ret), er2);
-  return migrate_expr_back(
-    equality2tc(er2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+  return migrate_expr_back(equality2tc(
+    symbol_expr2tc(eq_ret), op == "Eq" ? gen_true_expr() : gen_false_expr()));
 }
 
 exprt python_list::compare_with_set(
@@ -402,13 +398,10 @@ exprt python_list::compare(
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
     assert(list_size_sym);
     auto size_is = [&](const exprt &list, std::size_t n) {
-      expr2tc size;
-      migrate_expr(
-        build_call_expr(
-          *list_size_sym,
-          size_type(),
-          {list.type().is_pointer() ? list : build_address_of(list)}),
-        size);
+      const expr2tc size = build_call_expr2(
+        *list_size_sym,
+        size_type2(),
+        {list.type().is_pointer() ? list : build_address_of(list)});
       return equality2tc(size, constant_int2tc(size->type, BigInt(n)));
     };
     // ...and while no store changed an element's type (#8131).
@@ -418,16 +411,12 @@ exprt python_list::compare(
     const expr2tc not_retyped = not2tc(symbol_expr2tc(*retyped_sym));
     // A tuple never equals a list, whatever their elements.
     auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
-      expr2tc lhs_tuple, rhs_tuple;
-      migrate_expr(build_is_tuple_call(lhs), lhs_tuple);
-      migrate_expr(build_is_tuple_call(rhs), rhs_tuple);
-      return equality2tc(lhs_tuple, rhs_tuple);
+      return equality2tc(build_is_tuple_call2(lhs), build_is_tuple_call2(rhs));
     };
     auto unless_resized = [&](const expr2tc &fast, const expr2tc &sizes_ok) {
       const code_function_callt call = build_list_eq_call(BigInt(0));
-      expr2tc slow;
-      migrate_expr(
-        build_call(call.function(), bool_type(), call.arguments()), slow);
+      const expr2tc slow =
+        build_call2(call.function(), get_bool_type(), call.arguments());
       const expr2tc eq = if2tc(
         get_bool_type(),
         and2tc(not_retyped, sizes_ok),

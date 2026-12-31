@@ -527,23 +527,6 @@ expr2tc in_heap(const expr2tc &pointer)
     pointer_object2tc(pointer_type2(), pointer));
 }
 
-// Whether `pointer` is the start of a live heap object of `size` bytes.
-expr2tc allocation_start(const expr2tc &pointer, const expr2tc &size)
-{
-  const auto as_size = [](const expr2tc &value) {
-    return typecast2tc(size_type2(), value);
-  };
-  return and2tc(
-    in_heap(pointer),
-    and2tc(
-      valid_object2tc(pointer),
-      and2tc(
-        equality2tc(as_size(dynamic_size2tc(pointer)), size),
-        equality2tc(
-          as_size(pointer_offset2tc(signed_size_type2(), pointer)),
-          gen_zero(size_type2())))));
-}
-
 // Reading memory that was never written is undefined behaviour ("Behavior
 // considered undefined", Rust reference). One arbitrary byte of the heap or of
 // a `MaybeUninit` stands for all: `uninit` says that it was not written since
@@ -826,6 +809,8 @@ private:
   expr2tc heap_size(const expr2tc &size) const;
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
+  expr2tc allocated_size(const expr2tc &pointer) const;
+  expr2tc allocation_start(const expr2tc &pointer, const expr2tc &size) const;
   expr2tc extent(const expr2tc &pointer) const;
   expr2tc within_extent(const expr2tc &pointer) const;
   void record_extent(
@@ -847,8 +832,9 @@ private:
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
   expr2tc same_address(const rust_statementt &value) const;
   void pointer_to_fn(const rust_statementt &object);
-  void align_allocation(
+  void record_layout(
     const expr2tc &pointer,
+    const expr2tc &size,
     const expr2tc &align,
     const locationt &loc);
   expr2tc dangling(const expr2tc &align, const type2tc &pointer);
@@ -3364,6 +3350,30 @@ expr2tc convertert::allocated_alignment(const expr2tc &pointer) const
   return object_entry("c:@__ESBMC_alloc_align", pointer);
 }
 
+// The size in that layout, which is rustc's. The object can be larger, as the
+// type it holds can be larger here.
+expr2tc convertert::allocated_size(const expr2tc &pointer) const
+{
+  return object_entry("c:@__ESBMC_rust_layout_size", pointer);
+}
+
+// Whether `pointer` is the start of a live heap object allocated with `size`
+// bytes.
+expr2tc
+convertert::allocation_start(const expr2tc &pointer, const expr2tc &size) const
+{
+  return and2tc(
+    in_heap(pointer),
+    and2tc(
+      valid_object2tc(pointer),
+      and2tc(
+        equality2tc(allocated_size(pointer), size),
+        equality2tc(
+          typecast2tc(
+            size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
+          gen_zero(size_type2())))));
+}
+
 // `GlobalAlloc::dealloc` and `realloc`: "layout is the same layout that was
 // used to allocate that block of memory".
 void convertert::check_layout(
@@ -3372,11 +3382,10 @@ void convertert::check_layout(
   const expr2tc &align,
   const locationt &loc)
 {
-  if (heap_scale == 1)
-    body.push_back(assertion(
-      equality2tc(typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
-      "the layout's size differs from the allocation's",
-      loc));
+  body.push_back(assertion(
+    equality2tc(allocated_size(pointer), size),
+    "the layout's size differs from the allocation's",
+    loc));
   body.push_back(assertion(
     equality2tc(allocated_alignment(pointer), align),
     "the layout's alignment differs from the allocation's",
@@ -3638,15 +3647,17 @@ void convertert::pointer_to_fn(const rust_statementt &object)
   body.push_back(code_assign2tc(dst, cast(dst->type, pointer), loc));
 }
 
-// Records the alignment of the layout `pointer` was allocated with. The global
-// allocator returns a pointer aligned as its layout asks
+// Records the size and alignment of the layout `pointer` was allocated with.
+// The global allocator returns a pointer aligned as its layout asks
 // (`GlobalAlloc::alloc`); `malloc` aligns only to max_alignment(). Each call
 // yields a new object, so the assumption is about no other pointer.
-void convertert::align_allocation(
+void convertert::record_layout(
   const expr2tc &pointer,
+  const expr2tc &size,
   const expr2tc &align,
   const locationt &loc)
 {
+  body.push_back(code_assign2tc(allocated_size(pointer), size, loc));
   body.push_back(code_assign2tc(allocated_alignment(pointer), align, loc));
   const BigInt guaranteed(config.ansi_c.max_alignment());
   if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
@@ -3717,9 +3728,14 @@ void convertert::box_new(const rust_terminatort &object)
     pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-  const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
-  align_allocation(
-    pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("box without a size and an alignment");
+  record_layout(
+    pointer,
+    operand(object.args.data[0]).first,
+    operand(object.args.data[1]).first,
+    loc);
   record_extent(
     pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
   if (value)
@@ -3777,6 +3793,8 @@ void convertert::allocation(const rust_terminatort &object)
   const expr2tc align =
     alignment_value(operand(object.args.data[object.args.size - 1]).first);
   std::vector<expr2tc> arguments;
+  // The size in the new layout.
+  expr2tc requested = size;
   // Whether a reallocation keeps the tracked byte.
   expr2tc moved;
   std::string name = "malloc";
@@ -3787,19 +3805,19 @@ void convertert::allocation(const rust_terminatort &object)
     if (object.args.size != 3)
       invalid("realloc takes a pointer, two sizes and an alignment");
     name = "realloc";
-    const expr2tc new_size = operand(object.args.data[0]).first;
+    requested = operand(object.args.data[0]).first;
     body.push_back(assertion(
-      notequal2tc(new_size, gen_zero(new_size->type)),
+      notequal2tc(requested, gen_zero(requested->type)),
       "realloc to a zero size",
       loc));
     check_layout(size, operand(object.args.data[1]).first, align, loc);
     arguments.push_back(size);
-    arguments.push_back(heap_size(new_size));
+    arguments.push_back(heap_size(requested));
     if (track_uninit)
     {
       moved = arbitrary(get_bool_type(), loc);
       body.push_back(
-        code_assign2tc(moved, tracked_within(size, new_size), loc));
+        code_assign2tc(moved, tracked_within(size, requested), loc));
     }
   }
   else
@@ -3814,7 +3832,7 @@ void convertert::allocation(const rust_terminatort &object)
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-  align_allocation(pointer, align, loc);
+  record_layout(pointer, requested, align, loc);
   record_extent(pointer, arguments.back(), loc);
   if (track_uninit && object.op != rust_opt::alloc_zeroed)
   {
@@ -6511,9 +6529,7 @@ void convertert::rc_raw(const rust_statementt &object)
     return constant_int2tc(size_type2(), BigInt(value));
   };
   const expr2tc in_allocation = and2tc(
-    equality2tc(
-      typecast2tc(size_type2(), dynamic_size2tc(pointer)),
-      number(object.overflow)),
+    equality2tc(allocated_size(pointer), number(object.overflow)),
     and2tc(
       equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
       equality2tc(
@@ -6784,6 +6800,7 @@ std::vector<expr2tc> convertert::add_symex_globals()
     {"__ESBMC_is_dynamic", flags},
     {"__ESBMC_alloc_size", sizes},
     {"__ESBMC_alloc_align", sizes},
+    {"__ESBMC_rust_layout_size", sizes},
     {"__ESBMC_rust_extent", sizes},
     {"__ESBMC_rounding_mode", get_int32_type()}};
   if (track_uninit)

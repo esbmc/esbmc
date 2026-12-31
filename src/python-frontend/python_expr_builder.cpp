@@ -149,13 +149,18 @@ exprt decay_function_to_pointer(const exprt &value)
   return build_address_of(value);
 }
 
+expr2tc build_dereference2(const exprt &ptr, const type2tc &t)
+{
+  expr2tc ptr2;
+  migrate_expr(ptr, ptr2);
+  return dereference2tc(t, ptr2);
+}
+
 exprt build_dereference(const exprt &ptr, const typet &t)
 {
   if (contains_dyn_array(t))
     return dereference_exprt(ptr, t);
-  expr2tc ptr2;
-  migrate_expr(ptr, ptr2);
-  exprt result = migrate_expr_back(dereference2tc(migrate_type(t), ptr2));
+  exprt result = migrate_expr_back(build_dereference2(ptr, migrate_type(t)));
   // migrate_type carries #cpp_type (§10) but not every attribute; restore the
   // exact target type
   // so legacy dereference_exprt(t)+op0=ptr is reproduced faithfully.
@@ -163,38 +168,54 @@ exprt build_dereference(const exprt &ptr, const typet &t)
   return result;
 }
 
-// member2t needs a struct/union/symbol source; fall back to the legacy node
-// otherwise (and for dyn-array result/base types).
-exprt build_member(const exprt &base, const irep_idt &name, const typet &t)
+// member2t needs a struct/union/symbol source.
+expr2tc build_member2(const exprt &base, const irep_idt &name, const typet &t)
 {
-  if (contains_dyn_array(t) || contains_dyn_array(base.type()))
-    return member_exprt(base, name, t);
   expr2tc base2;
   migrate_expr(base, base2);
   if (
     is_struct_type(base2->type) || is_union_type(base2->type) ||
     is_symbol_type(base2->type))
-  {
-    exprt result = migrate_expr_back(member2tc(migrate_type(t), base2, name));
-    // migrate_type carries #cpp_type (§10) but not every attribute; restore the
-    // exact member type.
-    result.type() = t;
-    return result;
-  }
-  return member_exprt(base, name, t);
+    return member2tc(migrate_type(t), base2, name);
+  return expr2tc();
+}
+
+// Fall back to the legacy node for another source, and for dyn-array
+// result/base types.
+exprt build_member(const exprt &base, const irep_idt &name, const typet &t)
+{
+  if (contains_dyn_array(t) || contains_dyn_array(base.type()))
+    return member_exprt(base, name, t);
+  const expr2tc member2 = build_member2(base, name, t);
+  if (is_nil_expr(member2))
+    return member_exprt(base, name, t);
+  exprt result = migrate_expr_back(member2);
+  // migrate_type carries #cpp_type (§10) but not every attribute; restore the
+  // exact member type.
+  result.type() = t;
+  return result;
 }
 
 // Build (*obj).field : field_type. `obj` is a pointer to a struct, so the
 // dereferenced struct is the resolved member source.
+expr2tc build_deref_member2(
+  const exprt &obj,
+  const irep_idt &field,
+  const type2tc &field_type)
+{
+  expr2tc obj2;
+  migrate_expr(obj, obj2);
+  expr2tc deref2 = dereference2tc(migrate_type(obj.type().subtype()), obj2);
+  return member2tc(field_type, deref2, field);
+}
+
 exprt build_deref_member(
   const exprt &obj,
   const irep_idt &field,
   const typet &field_type)
 {
-  expr2tc obj2;
-  migrate_expr(obj, obj2);
-  expr2tc deref2 = dereference2tc(migrate_type(obj.type().subtype()), obj2);
-  return migrate_expr_back(member2tc(migrate_type(field_type), deref2, field));
+  return migrate_expr_back(
+    build_deref_member2(obj, field, migrate_type(field_type)));
 }
 
 // index2t needs an array/vector/symbol source; fall back to the legacy node
@@ -416,6 +437,28 @@ exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_)
   return result;
 }
 
+static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
+{
+  std::vector<expr2tc> args2;
+  args2.reserve(args.size());
+  for (const exprt &a : args)
+  {
+    expr2tc a2;
+    migrate_expr(a, a2);
+    args2.push_back(std::move(a2));
+  }
+  return args2;
+}
+
+expr2tc build_call_expr2(
+  const symbolt &fn,
+  const type2tc &return_type,
+  const std::vector<exprt> &args)
+{
+  return side_effect_function_call2tc(
+    return_type, symbol_expr2tc(fn), migrate_args(args));
+}
+
 // Expression-context call `fn(args...)` returning return_type. If the return
 // type or any argument type contains a dyn-sized array (which does not
 // round-trip), build the legacy side_effect_expr_function_callt instead.
@@ -436,16 +479,8 @@ exprt build_call_expr(
     call.type() = return_type;
     return call;
   }
-  std::vector<expr2tc> args2;
-  args2.reserve(args.size());
-  for (const exprt &a : args)
-  {
-    expr2tc a2;
-    migrate_expr(a, a2);
-    args2.push_back(std::move(a2));
-  }
-  return migrate_expr_back(side_effect_function_call2tc(
-    migrate_type(return_type), symbol_expr2tc(fn), args2));
+  return migrate_expr_back(
+    build_call_expr2(fn, migrate_type(return_type), args));
 }
 
 exprt build_call_expr(
@@ -454,6 +489,16 @@ exprt build_call_expr(
   const std::vector<exprt> &args)
 {
   return build_call(symbol_exprt(fn_id, code_typet()), return_type, args);
+}
+
+expr2tc build_call2(
+  const exprt &callee,
+  const type2tc &return_type,
+  const std::vector<exprt> &args)
+{
+  expr2tc callee2;
+  migrate_expr(callee, callee2);
+  return side_effect_function_call2tc(return_type, callee2, migrate_args(args));
 }
 
 exprt build_call(
@@ -472,17 +517,7 @@ exprt build_call(
       call.arguments().push_back(a);
     return call;
   }
-  expr2tc callee2;
-  migrate_expr(callee, callee2);
-  std::vector<expr2tc> args2;
-  args2.reserve(args.size());
-  for (const exprt &a : args)
-  {
-    expr2tc a2;
-    migrate_expr(a, a2);
-    args2.push_back(std::move(a2));
-  }
   return migrate_expr_back(
-    side_effect_function_call2tc(migrate_type(return_type), callee2, args2));
+    build_call2(callee, migrate_type(return_type), args));
 }
 } // namespace python_expr
