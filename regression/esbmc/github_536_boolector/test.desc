@@ -1,4 +1,5 @@
 THOROUGH
 main.c
 --smt-model --boolector -Wno-error=implicit-function-declaration
+REQUIRES boolector
 ^VERIFICATION FAILED$
