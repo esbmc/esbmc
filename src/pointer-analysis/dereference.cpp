@@ -549,8 +549,7 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
 }
 
 /* The alignment of a struct or union in bytes, from its symbol's type: a
- * union's `packed` and a record's `#pragma pack(n)` do not survive
- * migrate_type_back(). */
+ * record's `#pragma pack(n)` does not survive migrate_type_back(). */
 static BigInt record_alignment(const type2tc &type, const namespacet &ns)
 {
   const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
@@ -562,9 +561,15 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
   if (!is_member2t(expr))
     return false;
 
-  const expr2tc &structure = to_member2t(expr).source_value;
+  const member2t &member = to_member2t(expr);
+  const expr2tc &structure = member.source_value;
+  const BigInt align = alignment(migrate_type_back(member.type), ns);
 
-  if (struct_union_packed(structure->type))
+  // A packed union with an explicit alignment still aligns some members.
+  if (
+    struct_union_packed(structure->type) &&
+    (is_struct_type(structure->type) ||
+     to_union_type(structure->type).alignment < align))
   {
     /* Very (too?) conservative approach: all members of packed structures are
      * to be accessed in a known-unaligned way. Note, that's not true for
@@ -580,8 +585,6 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
    *
    * TODO: For a non-packed struct this holds only for non-padding members, as
    *       padding is not actually a member. We just treat it as one. */
-  const member2t &member = to_member2t(expr);
-  const BigInt align = alignment(migrate_type_back(member.type), ns);
   if (record_alignment(structure->type, ns) < align)
     return false;
 
