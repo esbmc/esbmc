@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: b\.len\(\) == 2 && b\.as_bytes\(\)\[1\] == b'a'$
+^VERIFICATION FAILED$

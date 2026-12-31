@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: \*Box::from\(x\) != x$
+^VERIFICATION FAILED$

@@ -3437,6 +3437,15 @@ static void check_chain_points_forward(
     "MPOR dependency chain leaves the newest transition");
 }
 
+bool execution_statet::switch_would_drop_paths() const
+{
+  size_t parked = 0;
+  for (const auto &frame : threads_state[active_thread].call_stack)
+    for (const auto &[target, paths] : frame.merge_state_map)
+      parked += paths.size();
+  return parked > (last_transition.parked ? 1 : 0);
+}
+
 void execution_statet::calculate_mpor_constraints()
 {
   // Run at the end of a transition, to update the dependency chain (MPOR paper,

@@ -678,7 +678,11 @@ bool reachability_treet::check_thread_viable(unsigned int tid, bool quiet) const
 {
   const execution_statet &ex = get_cur_state();
 
-  if (get_cur_scheduler_frame().is_explored(tid))
+  // A transition that MPOR blocked is kept only for the parked paths, so
+  // another schedule explores every switch away from it.
+  if (
+    get_cur_scheduler_frame().is_explored(tid) ||
+    (ex.is_transition_blocked_by_mpor() && tid != ex.active_thread))
   {
     if (!quiet)
       log_status("Thread unschedulable as it's already been explored");
@@ -811,14 +815,18 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
       get_cur_state().calculate_mpor_constraints();
       if (get_cur_state().is_transition_blocked_by_mpor())
       {
-        ++reduction_stats.pruned_by_mpor;
-        // This transition is pruned by MPOR. If we already recorded its state
-        // hash above, drop it again so the seen set reflects the state explored
-        // before this transition rather than the pruned state.
+        // If we already recorded the state hash above, drop it again so the
+        // seen set reflects the state explored before this transition.
         if (state_hashing)
           remove_hash_collision_entry();
         mark_search_truncated();
-        break;
+        // MPOR judged only the current path. The parked ones may survive on
+        // this schedule alone, so stay on the thread for them (#14333).
+        if (!get_cur_state().switch_would_drop_paths())
+        {
+          ++reduction_stats.pruned_by_mpor;
+          break;
+        }
       }
     }
     next_thread_id = decide_ileave_direction(get_cur_state());

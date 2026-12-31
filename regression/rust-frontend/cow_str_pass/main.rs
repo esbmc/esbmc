@@ -8,12 +8,18 @@ fn label(n: u8) -> Cow<'static, str> {
     }
 }
 
-fn main() {
-    let n = esbmc::any_u8();
+fn check(n: u8, text: &str) {
     let c = label(n);
     assert_eq!(matches!(c, Cow::Borrowed(_)), n < 2);
-    assert!(c.len() == if n == 1 { 3 } else { 4 });
-    let first = c.as_bytes()[0];
-    assert!(first == if n == 0 { b'z' } else if n == 1 { b'o' } else { b'm' });
-    assert!(label(1).into_owned() == "one" && label(2).into_owned() == "many");
+    assert!(c.len() == text.len() && c.as_bytes()[0] == text.as_bytes()[0]);
+    assert!(c.into_owned() == text);
+}
+
+// One call per arm of `label` keeps the text constant, which Z3 needs to finish in time.
+fn main() {
+    match esbmc::any_u8() {
+        0 => check(0, "zero"),
+        1 => check(1, "one"),
+        n => check(n, "many"),
+    }
 }
