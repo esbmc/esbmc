@@ -1,0 +1,5 @@
+regression/esbmc-cpp/cpp/alignas_union_new
+regression/esbmc-cpp/cpp/alignas_union_new_fail
+regression/esbmc-cpp/cpp/alignas_union_new_cxx14_fail
+regression/esbmc-cpp/cpp/alignas_struct_new_cxx14_fail
+regression/esbmc-cpp/cpp/alignas_struct_new_cxx14
