@@ -133,11 +133,14 @@ is_strict_prefix(const std::vector<irep_idt> &p, const std::vector<irep_idt> &q)
 }
 
 /// \p e with each subexpression equal to a key of \p values replaced, in one
-/// pass: a replacement is not searched again.
+/// pass: a replacement is not searched again. An address names an object, not
+/// the value stored in it, so nothing under an address_of is replaced.
 static expr2tc replace_subexprs(
   expr2tc e,
   const std::vector<std::pair<expr2tc, expr2tc>> &values)
 {
+  if (is_address_of2t(e))
+    return e;
   for (const auto &[from, to] : values)
     if (e == from)
       return to;
