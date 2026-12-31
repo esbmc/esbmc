@@ -5,6 +5,11 @@ use std::rc::Rc;
 struct Node(RefCell<Option<Rc<Node>>>);
 fn main() {
     let node = Rc::new(Node(RefCell::new(None)));
-    *node.0.borrow_mut() = Some(node.clone());
     println!("{:?}", node);
+    let mut next = node.0.borrow_mut();
+    *next = Some(node.clone());
+    println!("{:?}", node);
+    *next = None;
+    drop(next);
+    assert!(Rc::strong_count(&node) == 1);
 }
