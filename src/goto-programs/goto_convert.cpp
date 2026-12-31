@@ -25,7 +25,7 @@ void goto_convertt::finish_gotos(goto_programt &dest)
 {
   for (const auto &it : targets.gotos)
   {
-    goto_programt::instructiont &i = *(it.first);
+    goto_programt::instructiont &i = *it.first;
 
     if (is_code_goto2t(i.code))
     {

@@ -2163,9 +2163,8 @@ expr2tc pointer_offset2t::do_simplify() const
     // Can't have pointer-on-pointer arith.
     assert(!(is_pointer_type(add.side_1) && is_pointer_type(add.side_2)));
 
-    expr2tc ptr_op = (is_pointer_type(add.side_1)) ? add.side_1 : add.side_2;
-    expr2tc non_ptr_op =
-      (is_pointer_type(add.side_1)) ? add.side_2 : add.side_1;
+    expr2tc ptr_op = is_pointer_type(add.side_1) ? add.side_1 : add.side_2;
+    expr2tc non_ptr_op = is_pointer_type(add.side_1) ? add.side_2 : add.side_1;
 
     // p + 0 has the same offset as p. Skip the rewrite-and-resimplify loop.
     if (
@@ -3461,9 +3460,7 @@ expr2tc bitor2t::do_simplify() const
       return make_all_ones(type);
 
     // 0 | x = x, all1 | x = all1
-    if (
-      (is_constant_int2t(side_1)) &&
-      (to_constant_int2t(side_1).value.is_zero()))
+    if (is_constant_int2t(side_1) && to_constant_int2t(side_1).value.is_zero())
 
       return side_2; // 0 | x = x
 
@@ -3471,9 +3468,7 @@ expr2tc bitor2t::do_simplify() const
       return side_1; // all1 | x = all1
 
     // x | 0 = x, x | all1 = all1
-    if (
-      (is_constant_int2t(side_2)) &&
-      (to_constant_int2t(side_2).value.is_zero()))
+    if (is_constant_int2t(side_2) && to_constant_int2t(side_2).value.is_zero())
 
       return side_1; // x | 0 = x
 
@@ -3816,7 +3811,7 @@ expr2tc bitnot2t::do_simplify() const
       bitnot2tc(bor.side_2->type, bor.side_2));
   }
 
-  auto op = [](uint64_t op1, uint64_t) { return ~(op1); };
+  auto op = [](uint64_t op1, uint64_t) { return ~op1; };
 
   if (is_constant_vector2t(value))
   {
@@ -4274,9 +4269,9 @@ simplify_pointer_to_pointer(const type2tc &type, const expr2tc &simp)
   try
   {
     unsigned int to_width =
-      (is_empty_type(ptr_to.subtype)) ? 8 : ptr_to.subtype->get_width();
+      is_empty_type(ptr_to.subtype) ? 8 : ptr_to.subtype->get_width();
     unsigned int from_width =
-      (is_empty_type(ptr_from.subtype)) ? 8 : ptr_from.subtype->get_width();
+      is_empty_type(ptr_from.subtype) ? 8 : ptr_from.subtype->get_width();
 
     if (to_width == from_width)
       return simp;
@@ -8005,13 +8000,13 @@ static expr2tc simplify_floatbv_2ops(
 
   // Try to handle NaN
   if (
-    (is_constant_floatbv2t(simplified_side_1)) &&
-    (to_constant_floatbv2t(simplified_side_1).value.is_NaN()))
+    is_constant_floatbv2t(simplified_side_1) &&
+    to_constant_floatbv2t(simplified_side_1).value.is_NaN())
     return simplified_side_1;
 
   if (
-    (is_constant_floatbv2t(simplified_side_2)) &&
-    (to_constant_floatbv2t(simplified_side_2).value.is_NaN()))
+    is_constant_floatbv2t(simplified_side_2) &&
+    to_constant_floatbv2t(simplified_side_2).value.is_NaN())
     return simplified_side_2;
 
   if (

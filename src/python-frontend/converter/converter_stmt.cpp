@@ -9169,8 +9169,8 @@ void python_converter::get_var_assign(
   // symbol.
   bool lhs_already_declared = false;
 
-  const auto &target = (ast_node.contains("targets")) ? ast_node["targets"][0]
-                                                      : ast_node["target"];
+  const auto &target =
+    ast_node.contains("targets") ? ast_node["targets"][0] : ast_node["target"];
 
   if (
     ast_node.contains("value") && ast_node["value"].is_object() &&

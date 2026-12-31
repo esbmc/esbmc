@@ -390,7 +390,7 @@ void goto_contractort::goto_contractor_condition(
 
             insert_assume_at(f_it->second, next);
           }
-          delete (vars);
+          delete vars;
         }
       }
       if (
@@ -437,7 +437,7 @@ void goto_contractort::goto_contractor_condition(
         next++;
 
         insert_assume_at(f_it->second, next);
-        delete (vars);
+        delete vars;
       }
     }
   }

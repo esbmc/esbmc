@@ -513,9 +513,9 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   int ret_is_ptr;
   int op1_is_ptr;
   int op2_is_ptr;
-  ret_is_ptr = (is_pointer_type(type)) ? 4 : 0;
-  op1_is_ptr = (is_pointer_type(side1)) ? 2 : 0;
-  op2_is_ptr = (is_pointer_type(side2)) ? 1 : 0;
+  ret_is_ptr = is_pointer_type(type) ? 4 : 0;
+  op1_is_ptr = is_pointer_type(side1) ? 2 : 0;
+  op2_is_ptr = is_pointer_type(side2) ? 1 : 0;
 
   switch (ret_is_ptr | op1_is_ptr | op2_is_ptr)
   {
@@ -579,8 +579,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   case 1:
   case 2:
   { // Block required to give a variable lifetime to the cast/add variables
-    expr2tc ptr_op = (op1_is_ptr) ? side1 : side2;
-    expr2tc non_ptr_op = (op1_is_ptr) ? side2 : side1;
+    expr2tc ptr_op = op1_is_ptr ? side1 : side2;
+    expr2tc non_ptr_op = op1_is_ptr ? side2 : side1;
 
     expr2tc add = add2tc(ptr_op->type, ptr_op, non_ptr_op);
     // That'll generate the correct pointer arithmetic; now typecast
@@ -590,8 +590,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   case 5:
   case 6:
   {
-    expr2tc ptr_op = (op1_is_ptr) ? side1 : side2;
-    expr2tc non_ptr_op = (op1_is_ptr) ? side2 : side1;
+    expr2tc ptr_op = op1_is_ptr ? side1 : side2;
+    expr2tc non_ptr_op = op1_is_ptr ? side2 : side1;
 
     // Actually perform some pointer arith
     const pointer_type2t &ptr_type = to_pointer_type(ptr_op->type);
@@ -616,8 +616,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
     else
     {
       // Preserve order for subtraction.
-      expr2tc tmp_op1 = (op1_is_ptr) ? ptr_offset : mul;
-      expr2tc tmp_op2 = (op1_is_ptr) ? mul : ptr_offset;
+      expr2tc tmp_op1 = op1_is_ptr ? ptr_offset : mul;
+      expr2tc tmp_op2 = op1_is_ptr ? mul : ptr_offset;
       newexpr = sub2tc(inttype, tmp_op1, tmp_op2);
     }
 

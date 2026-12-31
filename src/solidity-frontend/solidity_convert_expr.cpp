@@ -804,7 +804,7 @@ bool solidity_convertert::get_decl_ref_expr(
           if (get_func_decl_this_ref(*current_functionDecl, new_expr))
             return true;
         }
-        else if ((!expr.empty()) && (get_ctor_decl_this_ref(expr, new_expr)))
+        else if ((!expr.empty()) && get_ctor_decl_this_ref(expr, new_expr))
 
           return true;
       }
@@ -2793,7 +2793,7 @@ bool solidity_convertert::get_binary_operator_expr(
 {
   // preliminary step for recursive BinaryOperation
   StackGuard<const nlohmann::json *> binop_guard(
-    current_BinOp_type, &(expr["typeDescriptions"]));
+    current_BinOp_type, &expr["typeDescriptions"]);
 
   // 1. Convert LHS and RHS
   // For "Assignment" expression, it's called "leftHandSide" or "rightHandSide".
@@ -2946,14 +2946,14 @@ bool solidity_convertert::get_binary_operator_expr(
   // 2. Get type
   typet t;
   assert(!current_BinOp_type.empty());
-  const nlohmann::json &binop_type = *(current_BinOp_type.top());
+  const nlohmann::json &binop_type = *current_BinOp_type.top();
   if (get_type_description(binop_type, t))
     return true;
 
   typet common_type;
   if (
-    (expr.contains("commonType")) &&
-    (get_type_description(expr["commonType"], common_type)))
+    expr.contains("commonType") &&
+    get_type_description(expr["commonType"], common_type))
 
     return true;
 

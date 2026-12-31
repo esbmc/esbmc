@@ -30,7 +30,7 @@ public:
       assert(vec.size() == numbers.size());
     }
 
-    return (result.first)->second;
+    return result.first->second;
   }
 
   void clear()
@@ -84,7 +84,7 @@ public:
       assert(vec.size() == numbers.size());
     }
 
-    return (result.first)->second;
+    return result.first->second;
   }
 
   void clear()

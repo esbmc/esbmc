@@ -43,7 +43,7 @@ fine_timet current_time()
 void output_time(const fine_timet &fine_time, std::ostream &out)
 {
   out << std::setiosflags(std::ios::fixed) << std::setprecision(3)
-      << (double)(fine_time) / 1000;
+      << (double)fine_time / 1000;
 }
 
 std::string time2string(const fine_timet &fine_time)

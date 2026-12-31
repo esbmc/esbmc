@@ -544,8 +544,8 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
   // statements
   //    and check if any sub-expr is already available
   std::unordered_set<expr2tc, irep2_hash> expressions_set;
-  for (auto it = (F.second.body).instructions.begin();
-       it != (F.second.body).instructions.end();
+  for (auto it = F.second.body.instructions.begin();
+       it != F.second.body.instructions.end();
        ++it)
   {
     const cse_domaint &state = available_expressions[it];
@@ -559,7 +559,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
 
   // 2. Instrument new tmp symbols at the start of the function
   std::unordered_map<expr2tc, expr2tc, irep2_hash> expr2symbol;
-  auto it = (F.second.body).instructions.begin();
+  auto it = F.second.body.instructions.begin();
   const cse_domaint &state = available_expressions[it];
   for (const expr2tc &e : expressions_set)
   {
@@ -590,8 +590,8 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
   std::unordered_set<expr2tc, irep2_hash> initialized;
   bool after_call = false;
   // 3. Final step, let's initialize the symbols and replace the expressions!
-  for (auto it = (F.second.body).instructions.begin();
-       it != (F.second.body).instructions.end();
+  for (auto it = F.second.body.instructions.begin();
+       it != F.second.body.instructions.end();
        ++it)
   {
     if (!available_expressions.target_is_mapped(it))

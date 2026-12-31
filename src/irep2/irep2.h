@@ -473,8 +473,8 @@ public:
       return; // already mine, common fast path
     if (
       (prev == 0) &&
-      (writer_thread.compare_exchange_strong(
-        prev, me, std::memory_order_release, std::memory_order_acquire)))
+      writer_thread.compare_exchange_strong(
+        prev, me, std::memory_order_release, std::memory_order_acquire))
 
       // Race-free attempt to claim the slot. If we lose the CAS to a
       // concurrent writer we fall through to the mismatch assert

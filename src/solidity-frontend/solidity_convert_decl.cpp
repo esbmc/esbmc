@@ -1005,7 +1005,7 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
       // this will be used in ctor initialization
       nlohmann::json *based_contracts = nullptr;
       if ((*itr).contains("baseContracts") && !(*itr)["baseContracts"].empty())
-        based_contracts = &((*itr)["baseContracts"]);
+        based_contracts = &(*itr)["baseContracts"];
 
       nlohmann::json &ast_nodes = (*itr)["nodes"];
       for (nlohmann::json::iterator ittr = ast_nodes.begin();
@@ -1147,7 +1147,7 @@ bool solidity_convertert::get_noncontract_decl_ref(
     std::string id;
     id = prefix + "struct " + decl["canonicalName"].get<std::string>();
 
-    if ((context.find_symbol(id) == nullptr) && (get_struct_class(decl)))
+    if ((context.find_symbol(id) == nullptr) && get_struct_class(decl))
 
       return true;
 
@@ -1188,7 +1188,7 @@ bool solidity_convertert::get_noncontract_decl_ref(
 // definition of event/error/interface/struct/library/...
 bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
 {
-  std::string node_type = (ast_node)["nodeType"].get<std::string>();
+  std::string node_type = ast_node["nodeType"].get<std::string>();
   log_debug(
     "solidity", "@@@ Expecting non-contract definition, got {}", node_type);
 

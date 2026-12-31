@@ -139,7 +139,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
 
     if (
       (fd.getFriendDecl() != nullptr) &&
-      (get_decl(*fd.getFriendDecl(), new_expr)))
+      get_decl(*fd.getFriendDecl(), new_expr))
       return true;
     break;
   }
@@ -285,7 +285,7 @@ void clang_cpp_convertert::get_decl_name(
     if (
       const auto *ctor = llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(
         pd.getParentFunctionOrMethod());
-      ctor && (ctor->isInheritingConstructor()))
+      ctor && ctor->isInheritingConstructor())
 
     {
       std::string parent_name;
@@ -1851,7 +1851,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet inc = code_skipt();
     const clang::Stmt *inc_stmt = cxxfor.getInc();
-    if ((inc_stmt) && (get_expr(*inc_stmt, inc)))
+    if (inc_stmt && get_expr(*inc_stmt, inc))
       return true;
     convert_expression_to_code(inc);
 
@@ -1875,12 +1875,12 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet body = code_skipt();
     const clang::Stmt *body_stmt = cxxfor.getBody();
-    if ((body_stmt) && (get_expr(*body_stmt, body)))
+    if (body_stmt && get_expr(*body_stmt, body))
       return true;
 
     const clang::Stmt *loop_var = cxxfor.getLoopVarStmt();
     exprt loop;
-    if ((loop_var) && (get_expr(*loop_var, loop)))
+    if (loop_var && get_expr(*loop_var, loop))
       return true;
 
     // When body is not a block (single-statement without braces), it is a raw
@@ -2939,7 +2939,7 @@ bool clang_cpp_convertert::get_function_body(
   // function (issue #4077).
   if (
     const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd);
-    md && (md->isLambdaStaticInvoker()))
+    md && md->isLambdaStaticInvoker())
     return build_lambda_static_invoker(*md, new_expr);
 
   // For implicit or explicitly-defaulted destructors, Clang does not
@@ -3330,8 +3330,8 @@ bool clang_cpp_convertert::get_function_body(
   // and base-subobject destructor calls.
   else if (
     (fd.getKind() == clang::Decl::CXXDestructor) &&
-    (build_destructor_chain(
-      static_cast<const clang::CXXDestructorDecl &>(fd), body)))
+    build_destructor_chain(
+      static_cast<const clang::CXXDestructorDecl &>(fd), body))
 
     return true;
 
@@ -4095,7 +4095,7 @@ symbolt *clang_cpp_convertert::get_fd_symbol(const clang::FunctionDecl &fd)
   std::string name;
   get_decl_name(fd, name, id);
   // if not found, nullptr is returned
-  return (context.find_symbol(id));
+  return context.find_symbol(id);
 }
 
 bool clang_cpp_convertert::get_base_map(
@@ -4110,7 +4110,7 @@ bool clang_cpp_convertert::get_base_map(
   {
     // The base class is always a CXXRecordDecl
     const clang::CXXRecordDecl &base_cxxrd =
-      *(base.getType().getTypePtr()->getAsCXXRecordDecl());
+      *base.getType().getTypePtr()->getAsCXXRecordDecl();
 
     if (get_struct_union_class(base_cxxrd))
       return true;
@@ -4118,7 +4118,7 @@ bool clang_cpp_convertert::get_base_map(
     // recursively get more bases for this `base`
     if (
       (base_cxxrd.bases_begin() != base_cxxrd.bases_end()) &&
-      (get_base_map(base_cxxrd, map)))
+      get_base_map(base_cxxrd, map))
       return true;
 
     // get base class id

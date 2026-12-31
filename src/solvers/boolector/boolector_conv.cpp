@@ -519,7 +519,7 @@ smt_astt boolector_convt::mk_smt_bv(const BigInt &theint, smt_sortt s)
 
 smt_astt boolector_convt::mk_smt_bool(bool val)
 {
-  BoolectorNode *node = (val) ? boolector_true(btor) : boolector_false(btor);
+  BoolectorNode *node = val ? boolector_true(btor) : boolector_false(btor);
   const smt_sort *sort = boolean_sort;
   return new_ast(node, sort);
 }

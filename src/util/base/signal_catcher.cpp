@@ -18,7 +18,7 @@ void install_signal_catcher()
 
   act.sa_handler = signal_catcher;
   act.sa_flags = 0;
-  sigfillset(&(act.sa_mask));
+  sigfillset(&act.sa_mask);
 
   // install signal handler
   sigaction(SIGTERM, &act, nullptr);
@@ -160,7 +160,7 @@ bool install_altstack_handler(int sig, void (*handler)(int), bool keep_existing)
   struct sigaction act = {};
   act.sa_handler = handler;
   act.sa_flags = ensure_alt_stack() ? SA_ONSTACK : 0;
-  sigemptyset(&(act.sa_mask));
+  sigemptyset(&act.sa_mask);
 
   return sigaction(sig, &act, nullptr) == 0;
 #endif

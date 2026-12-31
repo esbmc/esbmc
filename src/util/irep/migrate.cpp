@@ -137,9 +137,9 @@ static threads_mutex<std::mutex> bin2int_map_signed_mutex,
 const BigInt &binary2bigint(irep_idt binary, bool is_signed)
 {
   std::map<irep_idt, BigInt> &ref =
-    (is_signed) ? bin2int_map_signed : bin2int_map_unsigned;
+    is_signed ? bin2int_map_signed : bin2int_map_unsigned;
   threads_mutex<std::mutex> &ref_mutex =
-    (is_signed) ? bin2int_map_signed_mutex : bin2int_map_unsigned_mutex;
+    is_signed ? bin2int_map_signed_mutex : bin2int_map_unsigned_mutex;
 
   std::scoped_lock lock(ref_mutex);
 
@@ -5482,8 +5482,8 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
     const byte_extract2t &ref2 = to_byte_extract2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt byte_extract(
-      (ref2.big_endian) ? "byte_extract_big_endian"
-                        : "byte_extract_little_endian",
+      ref2.big_endian ? "byte_extract_big_endian"
+                      : "byte_extract_little_endian",
       thetype);
     byte_extract.copy_to_operands(
       migrate_expr_back(ref2.source_value),
@@ -5495,8 +5495,7 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
     const byte_update2t &ref2 = to_byte_update2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt byte_update(
-      (ref2.big_endian) ? "byte_update_big_endian"
-                        : "byte_update_little_endian",
+      ref2.big_endian ? "byte_update_big_endian" : "byte_update_little_endian",
       thetype);
     byte_update.copy_to_operands(
       migrate_expr_back(ref2.source_value),

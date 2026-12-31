@@ -280,9 +280,9 @@ exprt python_converter::handle_type_mismatches(
   {
     // Check if these are different semantic types (list vs string)
     bool lhs_is_string_array =
-      (type_utils::is_char_storage(lhs.type().subtype()));
+      type_utils::is_char_storage(lhs.type().subtype());
     bool rhs_is_string_array =
-      (type_utils::is_char_storage(rhs.type().subtype()));
+      type_utils::is_char_storage(rhs.type().subtype());
 
     // If one is a string array and the other is not, they're different types
     if (lhs_is_string_array != rhs_is_string_array)

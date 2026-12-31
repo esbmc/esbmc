@@ -614,7 +614,7 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_library_assertions(goto_functions);
 
     // Start by removing all no-op instructions and unreachable code
-    if (!(cmdline.isset("no-remove-no-op")))
+    if (!cmdline.isset("no-remove-no-op"))
       remove_no_op(goto_functions);
 
     // We should skip this 'remove-unreachable' removal in goto-cov and
@@ -910,12 +910,12 @@ bool esbmc_parseoptionst::process_goto_program(
     bool has_replace_all = cmdline.isset("replace-all-contracts");
     if (
       (has_enforce || has_replace || has_enforce_all || has_replace_all) &&
-      (process_function_contracts(
+      process_function_contracts(
         goto_functions,
         has_replace,
         has_enforce,
         has_enforce_all,
-        has_replace_all)))
+        has_replace_all))
 
       return true;
 

@@ -1444,7 +1444,7 @@ void solidity_convertert::convert_type_expr(
       return;
     }
     else if (
-      (SolidityGrammar::is_address_type(dest_sol_type)) &&
+      SolidityGrammar::is_address_type(dest_sol_type) &&
       (src_sol_type == SolidityGrammar::SolType::CONTRACT ||
        src_sol_type == SolidityGrammar::SolType::UNSET))
     {

@@ -305,7 +305,7 @@ std::string type_handler::get_python_type_name(const typet &t) const
   if (t.id() == "symbol")
   {
     std::string tag = t.get_string("identifier");
-    return (tag.starts_with("tag-")) ? tag.substr(4) : tag;
+    return tag.starts_with("tag-") ? tag.substr(4) : tag;
   }
   return type_to_string(t);
 }
@@ -405,7 +405,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       return "";
 
     const std::string class_name =
-      (name.starts_with("tag-")) ? name.substr(4) : name;
+      name.starts_with("tag-") ? name.substr(4) : name;
     const std::string class_tag = "tag-" + class_name;
     return converter_.symbol_table().find_symbol(class_tag) ? class_name : "";
   };
@@ -1165,7 +1165,7 @@ bool type_handler::has_multiple_types(const nlohmann::json &container) const
     if (
       (element["_type"] == "List" && element.contains("elts") &&
        !element["elts"].empty()) &&
-      (has_multiple_types(element["elts"])))
+      has_multiple_types(element["elts"]))
 
       return true;
 
@@ -1310,9 +1310,9 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
     exprt left_expr = get_expr_helper(list_value["left"]);
     exprt right_expr = get_expr_helper(list_value["right"]);
 
-    typet list_type = (left_expr.is_symbol()) ? left_expr.type().subtype()
-                                              : right_expr.type().subtype();
-    exprt size = (left_expr.is_symbol()) ? right_expr : left_expr;
+    typet list_type = left_expr.is_symbol() ? left_expr.type().subtype()
+                                            : right_expr.type().subtype();
+    exprt size = left_expr.is_symbol() ? right_expr : left_expr;
     // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
     // at the seam. Unlike build_array the size here is a runtime expression
     // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.

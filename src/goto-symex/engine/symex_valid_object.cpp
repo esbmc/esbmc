@@ -173,9 +173,8 @@ bool goto_symext::resolve_dynamic_size_by_value_set(expr2tc &expr)
 /// Decide VALID_OBJECT / DEALLOCATED_OBJ against the object the pointer names.
 void goto_symext::replace_valid_object(expr2tc &expr)
 {
-  expr2tc &obj_ref = (is_valid_object2t(expr))
-                       ? to_valid_object2t(expr).value
-                       : to_deallocated_obj2t(expr).value;
+  expr2tc &obj_ref = is_valid_object2t(expr) ? to_valid_object2t(expr).value
+                                             : to_deallocated_obj2t(expr).value;
 
   if (is_valid_object2t(expr) && is_address_of2t(obj_ref))
   {

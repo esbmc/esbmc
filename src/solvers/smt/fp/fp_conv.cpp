@@ -212,7 +212,7 @@ smt_astt fp_convt::mk_smt_nearbyint_from_float(smt_astt x, smt_astt rm)
 
   smt_astt e_shift = (ebits + 2 <= sbits + 1)
                        ? ctx->mk_extract(shift, ebits + 1, 0)
-                       : ctx->mk_sign_ext(shift, (ebits + 2) - (sbits));
+                       : ctx->mk_sign_ext(shift, (ebits + 2) - sbits);
   assert(e_shift->sort->get_data_width() == ebits + 2);
   res_exp = ctx->mk_bvadd(ctx->mk_zero_ext(res_exp, 2), e_shift);
 

@@ -440,7 +440,7 @@ void call_type_delegate<std::vector<type2tc>, type2t::subtype_delegate>(
 
 std::string type_to_string(const bool &thebool, int)
 {
-  return (thebool) ? "true" : "false";
+  return thebool ? "true" : "false";
 }
 
 std::string type_to_string(const sideeffect_allockind &data, int)

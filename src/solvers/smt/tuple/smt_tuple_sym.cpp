@@ -32,7 +32,7 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
 smt_astt smt_tuple_sym_flattener::tuple_fresh(smt_sortt s, std::string name)
 {
   std::string n =
-    (name.empty()) ? ctx->mk_fresh_name("tuple_fresh::") + "." : name;
+    name.empty() ? ctx->mk_fresh_name("tuple_fresh::") + "." : name;
 
   if (s->id == SMT_SORT_ARRAY)
     return new array_sym_smt_ast(ctx, s, n);
@@ -131,7 +131,7 @@ expr2tc smt_tuple_sym_flattener::tuple_get(const expr2tc &expr)
   std::string name = sym.get_symbol_name();
 
   const type2tc &thetype =
-    (is_structure_type(expr->type)) ? expr->type : ctx->pointer_struct;
+    is_structure_type(expr->type) ? expr->type : ctx->pointer_struct;
   const std::vector<type2tc> &members = struct_union_members(thetype);
   const std::vector<irep_idt> &member_names =
     struct_union_member_names(thetype);

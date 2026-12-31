@@ -72,7 +72,7 @@ execution_statet::execution_statet(
     abort();
   }
 
-  const goto_programt *goto_program = &(it->second.body);
+  const goto_programt *goto_program = &it->second.body;
 
   goto_symex_statet state(
     *state_level2, global_value_set, ns, no_propagation, art->split_structs);
@@ -128,7 +128,7 @@ execution_statet::execution_statet(
   node_count = 0;
   nondet_count = 0;
 
-  thread_cswitch_threshold = (options.get_bool_option("ltl")) ? 3 : 2;
+  thread_cswitch_threshold = options.get_bool_option("ltl") ? 3 : 2;
   // Ordinary SSA storage lets replay progress follow deferred-path merges.
   if (validate_witness)
     witness_cursor = materialise_old_snapshot(

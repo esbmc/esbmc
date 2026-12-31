@@ -53,7 +53,7 @@ bool clang_cpp_convertert::perform_virtual_dispatch(
     if (
       member.performsVirtualDispatch(langOpts) &&
       cxxmd.getKind() != clang::Decl::CXXConstructor &&
-      (is_md_virtual_or_overriding(cxxmd)))
+      is_md_virtual_or_overriding(cxxmd))
       return true;
 
     break;

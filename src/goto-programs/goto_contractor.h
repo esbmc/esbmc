@@ -199,7 +199,7 @@ public:
   ~Contractors()
   {
     for (auto cont : contractors)
-      delete (cont);
+      delete cont;
   }
   Contractor *get_contractors()
   {
@@ -210,8 +210,8 @@ public:
     ibex::Array<ibex::Ctc> inner[size];
     for (auto const &ctc : contractors)
     {
-      outer->add(*(ctc->get_outer()));
-      inner->add(*(ctc->get_inner()));
+      outer->add(*ctc->get_outer());
+      inner->add(*ctc->get_inner());
     }
     c->set_outer(new ibex::CtcCompo(*outer));
     c->set_inner(new ibex::CtcUnion(*inner));
@@ -603,7 +603,7 @@ public:
   }
   ~interval_analysis_ibex_contractor()
   {
-    delete (vars);
+    delete vars;
   }
 
   bool parse_guard(expr2tc &guard)

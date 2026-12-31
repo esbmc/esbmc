@@ -87,7 +87,7 @@ void goto_trace_stept::output(const namespacet &ns, std::ostream &out) const
     out << "  " << identifier << " = " << from_expr(ns, identifier, value)
         << "\n";
   }
-  else if ((pc->is_assert()) && (!guard))
+  else if (pc->is_assert() && (!guard))
 
   {
     out << "Violated property:"
@@ -861,7 +861,7 @@ void correctness_graphml_goto_trace(
   {
     /* checking restrictions for correctness GraphML */
     if (
-      (!(is_valid_witness_step(ns, step))) ||
+      (!is_valid_witness_step(ns, step)) ||
       (!(step.is_assume() || step.is_assert())))
       continue;
 
@@ -1157,7 +1157,7 @@ void show_goto_trace(
         (step.pc->is_other() && is_nil_expr(step.lhs)) ||
         step.pc->is_function_call() || binds_parameter(ns, step))
       {
-        if ((simplify_trace) && (!input_file_check(step.pc->location)))
+        if (simplify_trace && (!input_file_check(step.pc->location)))
 
           // if the file is empty then it's probably internally created and
           // should not print out

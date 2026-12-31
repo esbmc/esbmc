@@ -1499,7 +1499,7 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     std::string name;
     get_decl_name(rd, name, id);
     symbolt *s = context.find_symbol(id);
-    if ((!s) && (get_struct_union_class(rd)))
+    if ((!s) && get_struct_union_class(rd))
 
       /* record in context if not already there */
       return true;
@@ -2305,7 +2305,7 @@ bool clang_c_convertert::get_array_filler(
   // ([dcl.init]/8).
   if (
     const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e);
-    ce && (ce->getConstructor()->isTrivial()))
+    ce && ce->getConstructor()->isTrivial())
     return false;
 
   return get_expr(*e, filler);
@@ -4074,13 +4074,13 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet init = code_skipt();
     const clang::Stmt *init_stmt = for_stmt.getInit();
-    if ((init_stmt) && (get_expr(*init_stmt, init)))
+    if (init_stmt && get_expr(*init_stmt, init))
       return true;
 
     convert_expression_to_code(init);
 
     exprt cond = true_exprt();
-    if (const clang::Stmt *c = for_stmt.getCond(); c && (get_expr(*c, cond)))
+    if (const clang::Stmt *c = for_stmt.getCond(); c && get_expr(*c, cond))
       return true;
 
     codet inc = code_skipt();
@@ -4092,7 +4092,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
-    if ((body_stmt) && (get_scoped_body(*body_stmt, body)))
+    if (body_stmt && get_scoped_body(*body_stmt, body))
       return true;
 
     convert_expression_to_code(body);
@@ -5908,7 +5908,7 @@ bool clang_c_convertert::get_member_expr(
 
   if (
     const auto *bitfield = memb.getSourceBitField();
-    bitfield && (wrap_bitfield_type_if_needed(*bitfield, comp_type)))
+    bitfield && wrap_bitfield_type_if_needed(*bitfield, comp_type))
 
     return true;
 
@@ -6607,7 +6607,7 @@ bool clang_c_convertert::check_alignment_attributes(
 bool clang_c_convertert::is_field_global_storage(const clang::FieldDecl *field)
 {
   if (const clang::VarDecl *nd = llvm::dyn_cast<clang::VarDecl>(field))
-    return (nd->hasGlobalStorage());
+    return nd->hasGlobalStorage();
 
   return false;
 }

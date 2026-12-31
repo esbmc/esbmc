@@ -2130,8 +2130,8 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
       // (#8472, #8670). The converter types such a parameter from its call
       // sites instead.
       if (
-        (element_type.starts_with("list")) !=
-          (current_type.starts_with("list")) ||
+        element_type.starts_with("list") !=
+          current_type.starts_with("list") ||
         (element_type == "str") != (current_type == "str"))
         return "";
       // An empty inner list is spelled a bare "list", which the list[T]

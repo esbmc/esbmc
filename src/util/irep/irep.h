@@ -139,11 +139,11 @@ public:
 
   typet &type()
   {
-    return (typet &)(add(s_type));
+    return (typet &)add(s_type);
   }
   const typet &type() const
   {
-    return (typet &)(find(s_type));
+    return (typet &)find(s_type);
   }
 
   const irep_idt &identifier() const

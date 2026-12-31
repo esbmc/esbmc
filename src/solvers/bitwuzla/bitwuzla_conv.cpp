@@ -634,7 +634,7 @@ smt_astt bitwuzla_convt::mk_smt_bv(const BigInt &theint, smt_sortt s)
 
 smt_astt bitwuzla_convt::mk_smt_bool(bool val)
 {
-  bitwuzla::Term node = (val) ? tm.mk_true() : tm.mk_false();
+  bitwuzla::Term node = val ? tm.mk_true() : tm.mk_false();
   const smt_sort *sort = boolean_sort;
   return new_ast(node, sort);
 }

@@ -222,7 +222,7 @@ void goto2ct::check_guard(const expr2tc &expr)
 {
   check_if_sideeffect_or_assign_expr(expr);
   for (size_t i = 0; i < expr->get_num_sub_exprs(); i++)
-    check_guard(*(expr->get_sub_expr(i)));
+    check_guard(*expr->get_sub_expr(i));
 }
 
 void goto2ct::check_loop_invariant(goto_programt::instructiont instruction)

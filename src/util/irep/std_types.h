@@ -167,12 +167,12 @@ public:
 
   const componentst &components() const
   {
-    return (const componentst &)(find(a_components).get_sub());
+    return (const componentst &)find(a_components).get_sub();
   }
 
   componentst &components()
   {
-    return (componentst &)(add(a_components).get_sub());
+    return (componentst &)add(a_components).get_sub();
   }
 
   bool has_component(const irep_idt &component_name) const
@@ -187,12 +187,12 @@ public:
 
   const componentst &methods() const
   {
-    return (const componentst &)(find(a_methods).get_sub());
+    return (const componentst &)find(a_methods).get_sub();
   }
 
   componentst &methods()
   {
-    return (componentst &)(add(a_methods).get_sub());
+    return (componentst &)add(a_methods).get_sub();
   }
 };
 

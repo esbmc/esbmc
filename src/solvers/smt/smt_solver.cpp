@@ -2383,7 +2383,7 @@ static std::string fixed_point(const std::string &v, unsigned width)
 
   integer = atof(i.c_str());
   fraction = atof(f.c_str());
-  base = (atof(b.c_str()));
+  base = atof(b.c_str());
 
   fraction = (fraction / base);
 
@@ -3086,10 +3086,9 @@ smt_astt smt_solver_baset::make_bool_bit(smt_astt a)
     a->sort->id == SMT_SORT_BOOL &&
     "Wrong sort fed to "
     "smt_solver_baset::make_bool_bit");
-  smt_astt one =
-    (int_encoding) ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
+  smt_astt one = int_encoding ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
   smt_astt zero =
-    (int_encoding) ? mk_smt_int(BigInt(0)) : mk_smt_bv(BigInt(0), 1);
+    int_encoding ? mk_smt_int(BigInt(0)) : mk_smt_bv(BigInt(0), 1);
   return mk_ite(a, one, zero);
 }
 
@@ -3100,8 +3099,7 @@ smt_astt smt_solver_baset::make_bit_bool(smt_astt a)
      (int_encoding && a->sort->id == SMT_SORT_INT)) &&
     "Wrong sort fed to smt_solver_baset::make_bit_bool");
 
-  smt_astt one =
-    (int_encoding) ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
+  smt_astt one = int_encoding ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
   return mk_eq(a, one);
 }
 

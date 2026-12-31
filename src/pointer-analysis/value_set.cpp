@@ -1321,9 +1321,9 @@ void value_sett::get_value_set_rec(
     // find the pointer operand
     // XXXjmorse - polymorphism.
     const expr2tc &op0 =
-      (is_add2t(expr)) ? to_add2t(expr).side_1 : to_sub2t(expr).side_1;
+      is_add2t(expr) ? to_add2t(expr).side_1 : to_sub2t(expr).side_1;
     const expr2tc &op1 =
-      (is_add2t(expr)) ? to_add2t(expr).side_2 : to_sub2t(expr).side_2;
+      is_add2t(expr) ? to_add2t(expr).side_2 : to_sub2t(expr).side_2;
 
     assert(
       (!is_pointer_type(expr) ||
@@ -1695,9 +1695,8 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
           // Extract an offset from the old offset if set, otherwise the
           // alignment field.
-          uint64_t old_align = (o.offset_is_set)
-                                 ? offset2align(object, o.offset)
-                                 : o.offset_alignment;
+          uint64_t old_align = o.offset_is_set ? offset2align(object, o.offset)
+                                               : o.offset_alignment;
 
           o.offset_alignment = std::min(index_align, old_align);
           o.offset_is_set = false;
@@ -1787,7 +1786,7 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
     // This may or may not have a constant offset
     objectt o =
-      (is_constant_int2t(extract.source_offset))
+      is_constant_int2t(extract.source_offset)
         ? objectt(true, to_constant_int2t(extract.source_offset).value)
         // Unclear what to do about alignments; default to nothing.
         : objectt(false, 1);
