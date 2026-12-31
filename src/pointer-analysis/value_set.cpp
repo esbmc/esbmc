@@ -684,7 +684,18 @@ void value_sett::get_constant_union_value_set(
       rest = rest.substr(1 + comp->second);
   }
 
-  get_value_set_rec_cached(cu.datatype_members[0], dest, rest, original_type);
+  get_union_arm_value_set(cu.datatype_members[0], dest, rest, original_type);
+}
+
+void value_sett::get_union_arm_value_set(
+  const expr2tc &arm,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type) const
+{
+  get_value_set_rec_cached(arm, dest, suffix, original_type);
+  if (!suffix.empty())
+    get_value_set_rec_cached(arm, dest, "", original_type);
 }
 
 std::optional<BigInt> value_sett::constant_pointer_arith_offset(
@@ -1162,51 +1173,32 @@ void value_sett::get_value_set_rec(
       with.source_value, tmp_map0, suffix, original_type);
     make_union(dest, tmp_map0);
 
-    // Only consider the update value if we're actually accessing an element
-    // that could be the updated one
-    bool should_include_update = false;
-
-    if (is_array_type(with.source_value->type))
+    // Read the update value with what follows the component it replaces, and
+    // skip it if the suffix names another component (#14423).
+    const type2tc &source_type = with.source_value->type;
+    std::string rest;
+    if (!suffix.empty() && is_array_or_vector_type(source_type))
     {
-      // For arrays: if suffix indicates array access, we might hit the updated
-      // element
-      if (suffix.empty() || suffix.find("[]") == 0)
-        should_include_update = true;
+      if (suffix.compare(0, 2, "[]") != 0)
+        return;
+      rest = suffix.substr(2);
     }
-    else if (
-      is_struct_type(with.source_value->type) ||
-      is_union_type(with.source_value->type))
+    else if (!suffix.empty() && is_constant_string2t(with.update_field))
     {
-      // For structs: check if the suffix matches the updated field
-      if (is_constant_string2t(with.update_field))
-      {
-        const std::string &updated_field =
-          to_constant_string2t(with.update_field).value.as_string();
-        std::string expected_suffix = "." + updated_field;
-
-        // Include update if suffix matches the updated field or is empty
-        if (suffix.empty() || suffix.find(expected_suffix) == 0)
-          should_include_update = true;
-      }
-      else
-      {
-        // Unknown which field is being updated, be conservative
-        should_include_update = true;
-      }
+      auto comp = match_leading_component(
+        {to_constant_string2t(with.update_field).value}, suffix.substr(1));
+      if (!comp)
+        return;
+      rest = suffix.substr(1 + comp->second);
     }
+
+    object_mapt tmp_map2;
+    if (is_union_type(source_type))
+      get_union_arm_value_set(with.update_value, tmp_map2, rest, original_type);
     else
-    {
-      // Unknown type, be conservative
-      should_include_update = true;
-    }
-
-    if (should_include_update)
-    {
-      object_mapt tmp_map2;
-      get_value_set_rec_cached(with.update_value, tmp_map2, "", original_type);
-      make_union(dest, tmp_map2);
-    }
-
+      get_value_set_rec_cached(
+        with.update_value, tmp_map2, rest, original_type);
+    make_union(dest, tmp_map2);
     return;
   }
 
