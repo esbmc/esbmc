@@ -1881,7 +1881,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       isnormal_expr.operands() = expr.arguments();
       expr.swap(isnormal_expr);
     }
-    else if (compare_unscore_builtin(identifier, "signbit"))
+    else if (is_signbit_name(identifier))
     {
       exprt sign_expr("signbit", int_type());
       sign_expr.operands() = expr.arguments();
