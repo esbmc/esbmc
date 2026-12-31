@@ -3732,8 +3732,8 @@ exprt string_handler::build_partition_tuple(
     for (size_t i = 0; i < elems.size(); ++i)
     {
       const std::string comp_name = "element_" + std::to_string(i);
-      tuple_type.components().push_back(
-        struct_typet::componentt(comp_name, comp_name, elems[i]->type()));
+      tuple_type.components().emplace_back(
+        comp_name, comp_name, elems[i]->type());
       tag += "_" + elems[i]->type().to_string();
     }
     tuple_type.tag(tag);

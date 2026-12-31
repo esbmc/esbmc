@@ -496,7 +496,7 @@ bool esbmc_parseoptionst::create_goto_program(
     // positional argument", options.cpp), but its value was never copied
     // into cmdline.args.
     if (cmdline.args.empty() && cmdline.isset("sol"))
-      cmdline.args.push_back(cmdline.getval("sol"));
+      cmdline.args.emplace_back(cmdline.getval("sol"));
 
     if (cmdline.args.size() == 0)
     {

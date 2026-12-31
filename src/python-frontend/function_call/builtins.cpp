@@ -1918,7 +1918,7 @@ static std::vector<std::string> class_ancestors(
     ancestors.push_back(c);
 
     if (c == "bool")
-      work.push_back("int");
+      work.emplace_back("int");
 
     const auto cls_node = json_utils::find_class(ast["body"], c);
     if (!cls_node.empty() && cls_node.contains("bases"))

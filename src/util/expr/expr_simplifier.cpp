@@ -2274,7 +2274,7 @@ static expr2tc resolve_with_chain_lookup(
   while (is_with2t(current))
   {
     const with2t &with_op = to_with2t(current);
-    updates.push_back({with_op.update_field, with_op.update_value});
+    updates.emplace_back(with_op.update_field, with_op.update_value);
     current = with_op.source_value;
   }
 

@@ -706,10 +706,8 @@ exprt python_list::build_bool_mask_row_select_symbolic(
   const array_typet rows_buffer_type(
     row_type, from_integer(num_rows, size_type()));
   struct_typet result_type;
-  result_type.components().push_back(
-    struct_typet::componentt("rows", "rows", rows_buffer_type));
-  result_type.components().push_back(
-    struct_typet::componentt("count", "count", size_type()));
+  result_type.components().emplace_back("rows", "rows", rows_buffer_type);
+  result_type.components().emplace_back("count", "count", size_type());
   result_type.tag(
     "tag-numpy_bool_mask_rows_" + row_type.to_string() + "_" +
     integer2string(num_rows));

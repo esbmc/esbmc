@@ -719,7 +719,7 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
     "Preserving paths for the wrong transition thread");
 
   if (!ls.guard.is_false() || !is_cur_state_guard_false(ls.guard.as_expr()))
-    pp.push_back(std::make_pair(ls.source.pc, merge_statet(ls)));
+    pp.emplace_back(ls.source.pc, merge_statet(ls));
 
   if (transition.parked)
   {
@@ -957,9 +957,8 @@ unsigned int execution_statet::add_thread(const goto_programt *prog)
 
   // The new thread might not run immediately, so its initial path must be
   // preserved:
-  preserved_paths[thread_nr].push_back(
-    std::make_pair(
-      prog->instructions.begin(), merge_statet(threads_state[thread_nr])));
+  preserved_paths[thread_nr].emplace_back(
+    prog->instructions.begin(), merge_statet(threads_state[thread_nr]));
 
   return threads_state.size() - 1; // thread ID, zero based
 }

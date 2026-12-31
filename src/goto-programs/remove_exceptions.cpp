@@ -936,7 +936,7 @@ private:
   {
     std::set<irep_idt> reachable;
     std::vector<irep_idt> work(address_taken.begin(), address_taken.end());
-    work.push_back(irep_idt("__ESBMC_main"));
+    work.emplace_back("__ESBMC_main");
     while (!work.empty())
     {
       const irep_idt fn = work.back();

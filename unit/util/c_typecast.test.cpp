@@ -284,7 +284,7 @@ TEST_CASE("admission pins from the C standard", "[c_typecast]")
 
   // No implicit conversion joins an aggregate and an arithmetic type.
   struct_typet st;
-  st.components().push_back(struct_typet::componentt("f", int_type()));
+  st.components().emplace_back("f", int_type());
 
   REQUIRE_FALSE(legacy_admits(st, int_type()));
   REQUIRE_FALSE(native_admits(st, int_type()));
@@ -510,7 +510,7 @@ TEST_CASE(
   // A genuine difference in the signature is a conversion, and the two copies
   // must still agree on it.
   code_typet two_args = unnamed;
-  two_args.arguments().push_back(code_typet::argumentt(int_type()));
+  two_args.arguments().emplace_back(int_type());
   require_overloads_agree(ns, addr, pointer_typet(two_args));
 
   code_typet other_return = unnamed;

@@ -1798,7 +1798,7 @@ typet type_handler::class_value_type()
 {
   struct_typet type;
   type.tag("__ESBMC_PyClass");
-  type.components().push_back(struct_typet::componentt("id", "id", int_type()));
+  type.components().emplace_back("id", "id", int_type());
   return type;
 }
 

@@ -1744,7 +1744,7 @@ bool goto_convert_functionst::convert_native_rec(
     cases_mapt::iterator entry = targets.cases_map.find(target);
     if (entry == targets.cases_map.end())
     {
-      targets.cases.push_back(std::make_pair(target, caset()));
+      targets.cases.emplace_back(target, caset());
       entry =
         targets.cases_map.insert(std::make_pair(target, --targets.cases.end()))
           .first;
@@ -1915,7 +1915,7 @@ bool goto_convert_functionst::convert_native_rec(
     t->make_goto();
     t->location = g.location;
     t->code = code2;
-    targets.gotos.push_back(std::make_pair(t, targets.destructor_stack));
+    targets.gotos.emplace_back(t, targets.destructor_stack);
     return true;
   }
 

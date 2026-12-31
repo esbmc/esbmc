@@ -144,7 +144,7 @@ struct composite_inputst
     else
     {
       params.push_back(dict_literal());
-      param_names.push_back("dict0");
+      param_names.emplace_back("dict0");
     }
   }
 
@@ -160,7 +160,7 @@ private:
       for (const auto &elem : list_elems)
         elems.push_back(elem.second);
       params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
-      param_names.push_back("list0");
+      param_names.emplace_back("list0");
       return;
     }
 
@@ -1052,8 +1052,8 @@ void pytest_generator::collect(
           if (is_dict_size)
             composites.dict_sizes.push_back(int_value);
           else
-            composites.list_sizes.push_back(
-              {sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue; // Don't add as regular param - will be combined later
         }
       }
@@ -1095,17 +1095,17 @@ void pytest_generator::collect(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        composites.list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue; // Don't add as regular param - will be combined later
       }
       if (is_dict_key)
       {
-        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        composites.dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
 
@@ -1180,7 +1180,7 @@ void pytest_generator::collect(
         param_names.push_back(new_name);
         // Add default value to all existing test cases
         for (auto &test_case : test_cases)
-          test_case.push_back("0");
+          test_case.emplace_back("0");
       }
     }
 
@@ -1447,8 +1447,8 @@ void pytest_generator::generate_single(
           if (is_dict_size)
             composites.dict_sizes.push_back(int_value);
           else
-            composites.list_sizes.push_back(
-              {sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue;
         }
       }
@@ -1490,17 +1490,17 @@ void pytest_generator::generate_single(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        composites.list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_key)
       {
-        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        composites.dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
 

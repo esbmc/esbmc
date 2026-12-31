@@ -248,7 +248,7 @@ void goto_convertt::convert_switch_case(
     cases_mapt::iterator cases_entry = targets.cases_map.find(target);
     if (cases_entry == targets.cases_map.end())
     {
-      targets.cases.push_back(std::make_pair(target, caset()));
+      targets.cases.emplace_back(target, caset());
       cases_entry =
         targets.cases_map.insert(std::make_pair(target, --targets.cases.end()))
           .first;
@@ -713,7 +713,7 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
     std::any_of(
       stack.begin() + old_throw_stack_size, stack.end(), runs_at_exit))
   {
-    exception_list.push_back("ellipsis");
+    exception_list.emplace_back("ellipsis");
     convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
     catch_push_instruction->targets.push_back(tmp.instructions.begin());
     dest.destructive_append(tmp);
@@ -2644,7 +2644,7 @@ void goto_convertt::convert_goto(const codet &code, goto_programt &dest)
   migrate_expr(code, t->code);
 
   // remember it to do the target later
-  targets.gotos.push_back(std::make_pair(t, targets.destructor_stack));
+  targets.gotos.emplace_back(t, targets.destructor_stack);
 }
 
 void goto_convertt::convert_non_deterministic_goto(

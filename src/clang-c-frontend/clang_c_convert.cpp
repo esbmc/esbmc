@@ -3314,7 +3314,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_expr(*convertVector.getSrcExpr(), e))
       return true;
 
-    t.arguments().push_back(code_typet::argumentt(e.type()));
+    t.arguments().emplace_back(e.type());
     fake_call.arguments().push_back(e);
 
     fake_call.function() = symbol_exprt("c:@F@__ESBMC_convertvector", t);
@@ -3344,7 +3344,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       if (get_expr(*shuffle.getExpr(j), e))
         return true;
 
-      t.arguments().push_back(code_typet::argumentt(e.type()));
+      t.arguments().emplace_back(e.type());
       fake_call.arguments().push_back(e);
     }
 

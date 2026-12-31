@@ -886,8 +886,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("element_0", "element_0", long_long_int_type()));
+    t.components().emplace_back("element_0", "element_0", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -941,8 +940,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("keys", "keys", long_long_int_type()));
+    t.components().emplace_back("keys", "keys", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1013,8 +1011,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("value", "value", long_long_int_type()));
+    t.components().emplace_back("value", "value", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1078,7 +1075,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("v", "v", int_type()));
+    t.components().emplace_back("v", "v", int_type());
     t.tag(tag);
     return t;
   };
@@ -1169,7 +1166,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("id", "id", int_type()));
+    t.components().emplace_back("id", "id", int_type());
     t.tag(tag);
     return t;
   };
@@ -1457,7 +1454,7 @@ TEST_CASE(
          long_long_int_type(),
          signedbv_typet(64),
          size_type()})
-    scalars.arguments().push_back(code_typet::argumentt(t));
+    scalars.arguments().emplace_back(t);
   const type2tc char_ptr = pointer_type2tc(char_type2());
   same(
     function_type2(

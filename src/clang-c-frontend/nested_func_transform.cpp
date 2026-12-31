@@ -879,7 +879,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           type_parts.push_back(last_ident);
           last_ident.clear();
         }
-        type_parts.push_back("*");
+        type_parts.emplace_back("*");
         continue;
       }
     }
@@ -1144,7 +1144,7 @@ struct scope_walker
     bool scope = is_block_brace(idx);
     brace_pushed_scope.push_back(scope);
     if (scope)
-      scopes.push_back({});
+      scopes.emplace_back();
     else
       ++nonscope_depth;
   }
@@ -1166,7 +1166,7 @@ struct scope_walker
   }
   void enter_for_scope(size_t stmt_end)
   {
-    scopes.push_back({});
+    scopes.emplace_back();
     for_pop_at.push_back(stmt_end);
   }
 };
@@ -1651,7 +1651,7 @@ static void compute_effective_captures(
       {
         auto pit = pos_of.find(name);
         if (pit != pos_of.end())
-          ordered.push_back({pit->second, &enc_vars[pit->second]});
+          ordered.emplace_back(pit->second, &enc_vars[pit->second]);
       }
       std::sort(
         ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {

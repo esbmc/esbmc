@@ -301,8 +301,7 @@ TEST_CASE("a struct component keeps its base name", "[migrate]")
   // irept::operator== and the round trip would stop being the identity.
   struct_typet plain;
   plain.tag("P");
-  plain.components().push_back(
-    struct_typet::componentt("P::g", "pretty_g", int_type()));
+  plain.components().emplace_back("P::g", "pretty_g", int_type());
   const typet plain_back = migrate_type_back(migrate_type(plain));
   REQUIRE(
     to_struct_type(plain_back).components().at(0).find("base_name").is_nil());
@@ -1584,13 +1583,12 @@ TEST_CASE("migrating a member access naming a method keeps it", "[migrate]")
 
   struct_typet st;
   st.tag("slice");
-  st.components().push_back(
-    struct_typet::componentt("slice::_start", "_start", int_type()));
+  st.components().emplace_back("slice::_start", "_start", int_type());
 
   code_typet mt;
   mt.return_type() = int_type();
-  mt.arguments().push_back(code_typet::argumentt(pointer_typet(st)));
-  st.methods().push_back(struct_typet::componentt("slice::size", "size", mt));
+  mt.arguments().emplace_back(pointer_typet(st));
+  st.methods().emplace_back("slice::size", "size", mt);
 
   symbolt obj;
   obj.id = obj.name = "sl";

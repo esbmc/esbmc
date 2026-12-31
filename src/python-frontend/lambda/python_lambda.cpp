@@ -992,7 +992,7 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
     collect_call_arguments(*scope, bound_name, i, false, scan);
     if (scan.foreign_scope_call)
     {
-      types.push_back(std::nullopt);
+      types.emplace_back(std::nullopt);
       continue;
     }
 
@@ -1074,7 +1074,7 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
       is_floatbv_type(python_expr::scalar_probe_type(params[i].type())) &&
       is_int_arithmetic(passed, is_int);
     narrowed |= narrows;
-    types.push_back(
+    types.emplace_back(
       narrows ? argument_type(passed).value_or(
                   type_handler_.get_typet(std::string("int")))
               : params[i].type());

@@ -763,7 +763,7 @@ private:
       scope = nullptr;
 
     if (is_untyped_store(node, var))
-      items.push_back(nlohmann::json());
+      items.emplace_back();
     else if (is_node(node, "Call"))
     {
       const std::optional<nlohmann::json> item = stored_item(node, var, module);

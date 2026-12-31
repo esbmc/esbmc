@@ -409,7 +409,7 @@ void goto_loopst::create_function_loop(
   goto_programt::instructionst::iterator loop_head,
   goto_programt::instructionst::iterator loop_exit)
 {
-  function_loops.push_front(loopst());
+  function_loops.emplace_front();
   function_loopst::iterator it1 = function_loops.begin();
 
   // Set original iterators

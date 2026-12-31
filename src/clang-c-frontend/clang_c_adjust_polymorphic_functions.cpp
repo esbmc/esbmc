@@ -413,21 +413,20 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
     const exprt &ptr_arg = arguments.front();
 
     code_typet::argumentst parameters;
-    parameters.push_back(code_typet::argumentt(ptr_arg.type()));
-    parameters.push_back(code_typet::argumentt(ptr_arg.type()));
+    parameters.emplace_back(ptr_arg.type());
+    parameters.emplace_back(ptr_arg.type());
 
     // __atomic_compare_exchange_n takes `desired` by value; the non-_n variant
     // takes a pointer. has_prefix("__atomic_compare_exchange") also matches
     // the _n suffix, so check the more specific name first.
     if (has_prefix(identifier.as_string(), "c:@F@__atomic_compare_exchange_n"))
-      parameters.push_back(
-        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()));
+      parameters.emplace_back(to_pointer_type(ptr_arg.type()).subtype());
     else
-      parameters.push_back(code_typet::argumentt(ptr_arg.type()));
+      parameters.emplace_back(ptr_arg.type());
 
-    parameters.push_back(code_typet::argumentt(bool_type()));
-    parameters.push_back(code_typet::argumentt(int_type()));
-    parameters.push_back(code_typet::argumentt(int_type()));
+    parameters.emplace_back(bool_type());
+    parameters.emplace_back(int_type());
+    parameters.emplace_back(int_type());
     code_typet t(std::move(parameters), bool_type());
     symbol_exprt result(identifier, t);
     return result;

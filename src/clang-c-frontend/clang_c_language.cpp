@@ -44,8 +44,8 @@ void clang_c_languaget::build_include_args(
 {
   if (config.options.get_bool_option("nostdinc"))
   {
-    compiler_args.push_back("-nostdinc");
-    compiler_args.push_back("-ibuiltininc");
+    compiler_args.emplace_back("-nostdinc");
+    compiler_args.emplace_back("-ibuiltininc");
   }
 
   for (auto const &inc : config.ansi_c.include_paths)
@@ -54,17 +54,17 @@ void clang_c_languaget::build_include_args(
   const std::string *libc_headers = internal_libc_header_dir();
   if (libc_headers)
   {
-    compiler_args.push_back("-isystem");
+    compiler_args.emplace_back("-isystem");
     compiler_args.push_back(*libc_headers);
-    compiler_args.push_back("-Wno-implicit-function-declaration");
+    compiler_args.emplace_back("-Wno-implicit-function-declaration");
   }
 
-  compiler_args.push_back("-resource-dir");
+  compiler_args.emplace_back("-resource-dir");
   compiler_args.push_back(clang_resource_dir());
 
   for (const auto &dir : config.ansi_c.idirafter_paths)
   {
-    compiler_args.push_back("-idirafter");
+    compiler_args.emplace_back("-idirafter");
     compiler_args.push_back(dir);
   }
 }
@@ -257,7 +257,7 @@ void clang_c_languaget::build_compiler_args(
 
   for (const auto &inc : config.ansi_c.include_files)
   {
-    compiler_args.push_back("-include");
+    compiler_args.emplace_back("-include");
     compiler_args.push_back(inc);
   }
 
@@ -277,12 +277,12 @@ void clang_c_languaget::build_compiler_args(
 
   if (config.ansi_c.target.is_macos())
   {
-    compiler_args.push_back("-D_EXTERNALIZE_CTYPE_INLINES_");
-    compiler_args.push_back("-D_DONT_USE_CTYPE_INLINE_");
-    compiler_args.push_back("-D_SECURE__STRING_H_");
-    compiler_args.push_back("-U__BLOCKS__");
-    compiler_args.push_back("-Wno-nullability-completeness");
-    compiler_args.push_back("-Wno-deprecated-register");
+    compiler_args.emplace_back("-D_EXTERNALIZE_CTYPE_INLINES_");
+    compiler_args.emplace_back("-D_DONT_USE_CTYPE_INLINE_");
+    compiler_args.emplace_back("-D_SECURE__STRING_H_");
+    compiler_args.emplace_back("-U__BLOCKS__");
+    compiler_args.emplace_back("-Wno-nullability-completeness");
+    compiler_args.emplace_back("-Wno-deprecated-register");
     /*
      * The float ABI on macOS is 'softfp', but for AArch64 clang defaults
      * to armv4t in 32-bit mode and the default for that is the incompatible
@@ -292,28 +292,28 @@ void clang_c_languaget::build_compiler_args(
     {
       compiler_args.emplace_back("-arch");
       compiler_args.emplace_back("armv6");
-      compiler_args.push_back("-mfloat-abi=softfp");
+      compiler_args.emplace_back("-mfloat-abi=softfp");
     }
   }
 
   if (config.ansi_c.target.is_windows_abi())
   {
-    compiler_args.push_back("-D_INC_TIME_INL");
-    compiler_args.push_back("-D__CRT__NO_INLINE");
-    compiler_args.push_back("-D_USE_MATH_DEFINES");
-    compiler_args.push_back("-Wno-implicit-function-declaration");
+    compiler_args.emplace_back("-D_INC_TIME_INL");
+    compiler_args.emplace_back("-D__CRT__NO_INLINE");
+    compiler_args.emplace_back("-D_USE_MATH_DEFINES");
+    compiler_args.emplace_back("-Wno-implicit-function-declaration");
   }
 
   if (config.options.get_bool_option("sv-comp"))
   {
-    compiler_args.push_back("-D__ESBMC_SVCOMP");
+    compiler_args.emplace_back("-D__ESBMC_SVCOMP");
     // No longer show compiler warnings for SV-COMP
-    compiler_args.push_back("-w");
-    compiler_args.push_back("-Wno-incompatible-function-pointer-types");
+    compiler_args.emplace_back("-w");
+    compiler_args.emplace_back("-Wno-incompatible-function-pointer-types");
   }
 
   // Increase maximum bracket depth
-  compiler_args.push_back("-fbracket-depth=1024");
+  compiler_args.emplace_back("-fbracket-depth=1024");
 
   // Suppress -Wunknown-attributes: GCC-preprocessed files carry a bunch of
   // __leaf__ etc. attributes that we don't care about
@@ -351,8 +351,8 @@ void clang_c_languaget::force_file_type(std::vector<std::string> &compiler_args)
   // Force clang see all files as .c
   // This forces the preprocessor to be called even in preprocessed files
   // which allow us to perform transformations using -D
-  compiler_args.push_back("-x");
-  compiler_args.push_back("c");
+  compiler_args.emplace_back("-x");
+  compiler_args.emplace_back("c");
 
   // C language standard
   assert(config.language.lid == language_idt::C);
@@ -809,7 +809,7 @@ void clang_c_languaget::show_parse(std::ostream &)
 bool clang_c_languaget::preprocess(const std::string &path)
 {
   std::vector<std::string> args = compiler_args("clang-tool");
-  args.push_back("-E");
+  args.emplace_back("-E");
   args.push_back(path);
   return print_preprocessed(args);
 }

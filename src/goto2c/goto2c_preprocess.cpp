@@ -351,7 +351,7 @@ void goto2ct::assign_scope_ids(goto_programt &goto_program)
         // !!! Also probably need to check whether it == instructions.rend()
         if (std::next(it)->type != DEAD)
         {
-          scope_syms_stack.push_back({});
+          scope_syms_stack.emplace_back();
         }
       }
     }
@@ -386,7 +386,7 @@ void goto2ct::assign_scope_ids(goto_programt &goto_program)
           scope_ids_stack.pop_back();
       }
       // Finally, push back empty set
-      scope_syms_stack.push_back({});
+      scope_syms_stack.emplace_back();
     }
     it->scope_id = cur_scope_id;
     it->parent_scope_id = parent_scope_id;

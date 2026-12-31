@@ -583,7 +583,7 @@ void esbmc_parseoptionst::imply_should_panic_report()
   if (cmdline.isset("report-property-class"))
     classes = cmdline.get_values("report-property-class");
   if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
-    classes.push_back("panic");
+    classes.emplace_back("panic");
   cmdline.set(
     "report-property-class",
     std::vector<std::string>(classes.begin(), classes.end()),

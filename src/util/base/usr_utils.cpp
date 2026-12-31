@@ -40,10 +40,10 @@ std::string user_name_to_usr(std::string_view user_name)
     std::string::size_type next = user_name.find('@', pos);
     if (next == std::string::npos)
     {
-      parts.push_back(std::string(user_name.substr(pos)));
+      parts.emplace_back(user_name.substr(pos));
       break;
     }
-    parts.push_back(std::string(user_name.substr(pos, next - pos)));
+    parts.emplace_back(user_name.substr(pos, next - pos));
     pos = next + 1;
   }
 

@@ -637,8 +637,8 @@ void html_report::print_file_table(
 
     auto &list = steps.insert({line, std::list<code_steps>()}).first->second;
 
-    list.push_back(
-      code_steps(++counter, oss.str(), step.is_assume() || step.is_assert()));
+    list.emplace_back(
+      ++counter, oss.str(), step.is_assume() || step.is_assert());
 
     // Is this step the violation?
     if (step.is_assert() && !step.guard)

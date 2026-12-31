@@ -2245,8 +2245,8 @@ bool measure_from_disequality(
     return false;
   type2tc wide = get_int_type(64);
   expr2tc L = constant_int2tc(wide, BigInt(1));
-  out.push_back({m_ab, L});
-  out.push_back({m_ba, L});
+  out.emplace_back(m_ab, L);
+  out.emplace_back(m_ba, L);
   return true;
 }
 
@@ -2271,7 +2271,7 @@ bool measure_candidates_from_guard(
     expr2tc m, L;
     if (measure_from_relational(atom, m, L))
     {
-      out.push_back({m, L});
+      out.emplace_back(m, L);
       continue;
     }
     // Disequality `a != b` yields two direction candidates.

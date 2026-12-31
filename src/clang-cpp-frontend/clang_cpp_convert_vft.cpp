@@ -348,7 +348,7 @@ void clang_cpp_convertert::add_vtable_type_entry(
     std::vector<irep_idt> base_names = vt.member_base_names;
 
     members.push_back(pointer_type2tc(migrate_type(comp.type())));
-    names.push_back(vt_name.as_string() + "::" + comp.name().as_string());
+    names.emplace_back(vt_name.as_string() + "::" + comp.name().as_string());
     pretty_names.push_back(entry_pretty_name);
     base_names.push_back(comp.base_name());
 
@@ -1139,7 +1139,7 @@ bool clang_cpp_convertert::build_dynamic_cast(
         result.set("#derived_to_base", T_id);
       }
       gen_typecast(ns, result, result_ptr_type);
-      arms.push_back({vt_addr, result});
+      arms.emplace_back(vt_addr, result);
     }
   }
 

@@ -257,9 +257,8 @@ typet python_converter::get_callable_type(
     {
       // A str parameter is a char pointer, as a def's own is (#12998).
       const typet type = get_type_from_annotation(arg, stmt);
-      fn_type.arguments().push_back(
-        code_typet::argumentt(
-          type.is_array() ? gen_pointer_type(type.subtype()) : type));
+      fn_type.arguments().emplace_back(
+        type.is_array() ? gen_pointer_type(type.subtype()) : type);
     }
     fn_type.return_type() = get_type_from_annotation(slice["elts"][1], stmt);
   }

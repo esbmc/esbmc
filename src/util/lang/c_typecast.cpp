@@ -917,7 +917,7 @@ bool c_typecastt::convert_to_pointer(
                                   : to_array_type(src_type).subtype;
 
     if (!pointer_subtypes_compatible(src_subtype, dest_ptr_type.subtype, ns))
-      warnings.push_back("incompatible pointer types");
+      warnings.emplace_back("incompatible pointer types");
 
     if (same_c_type(src_type, dest_type))
       // Re-attach the source type so any qualifier differences are discarded
@@ -962,7 +962,7 @@ void c_typecastt::implicit_typecast_followed(
   }
 
   if (check_c_implicit_typecast(src_type, dest_type))
-    errors.push_back("implicit conversion not permitted");
+    errors.emplace_back("implicit conversion not permitted");
   else if (!same_c_type(src_type, dest_type))
     do_typecast(expr, dest_type);
 }

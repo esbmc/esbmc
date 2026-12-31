@@ -2291,7 +2291,7 @@ exprt function_call_builder::build_c_intrinsic_call(
   code_typet fn_type;
   fn_type.return_type() = empty_typet();
   if (is_unroll)
-    fn_type.arguments().push_back(code_typet::argumentt(int_type()));
+    fn_type.arguments().emplace_back(int_type());
 
   locationt location = converter_.get_location_from_decl(call_);
   const std::string symbol_name = "c:@F@" + func_name;
@@ -2578,7 +2578,7 @@ exprt function_call_builder::build() const
 
       code_typet fn_type;
       fn_type.return_type() = uint_type();
-      fn_type.arguments().push_back(code_typet::argumentt(param_type));
+      fn_type.arguments().emplace_back(param_type);
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2622,7 +2622,7 @@ exprt function_call_builder::build() const
       code_typet fn_type;
       fn_type.return_type() = empty_typet();
       if (takes_uint_arg)
-        fn_type.arguments().push_back(code_typet::argumentt(uint_type()));
+        fn_type.arguments().emplace_back(uint_type());
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2665,7 +2665,7 @@ exprt function_call_builder::build() const
     {
       code_typet code_type;
       code_type.return_type() = long_long_int_type();
-      code_type.arguments().push_back(pointer_typet(empty_typet()));
+      code_type.arguments().emplace_back(pointer_typet(empty_typet()));
 
       const std::string &python_file = converter_.python_file();
       const std::string &func_name = function_id.get_function();

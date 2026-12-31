@@ -41,7 +41,7 @@ inline expr2tc invoke_intrinsic(
   code_type.return_type() = type;
   code_type.type() = type;
   for (const exprt &arg : args)
-    code_type.arguments().push_back(arg.type());
+    code_type.arguments().emplace_back(arg.type());
 
   exprt fn("symbol", code_type);
   fn.identifier(name);

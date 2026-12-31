@@ -62,10 +62,8 @@ inline const struct_typet &get_complex64_struct_type()
   static const struct_typet instance = []() {
     struct_typet t;
     t.tag("complex64");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", float_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", float_type()));
+    t.components().emplace_back("real", "real", float_type());
+    t.components().emplace_back("imag", "imag", float_type());
     return t;
   }();
   return instance;

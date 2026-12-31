@@ -186,7 +186,7 @@ void value_sett::get_cast_value_set(
   // An aggregate read back from a byte buffer is a cast of its stitched bytes
   // to it (#13564): any of its members may hold any address among those bytes.
   if (is_scalar_type(from) && !is_scalar_type(expr))
-    paths.push_back("");
+    paths.emplace_back("");
   for (const std::string &path : paths)
     get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
   // The address may also have been stored in pieces, which no member's set

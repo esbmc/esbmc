@@ -43,7 +43,7 @@ void remove_unreachable(
   std::set<goto_programt::const_targett> reachable;
   std::stack<goto_programt::const_targett> working;
 
-  working.push(goto_program.instructions.begin());
+  working.emplace(goto_program.instructions.begin());
 
   // Building a set of reachable instructions.
   // Note that the first instruction in the GOTO program is considered to be

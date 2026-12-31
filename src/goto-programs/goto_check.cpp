@@ -708,7 +708,7 @@ void goto_checkt::input_overflow_check(
       // %ms allocates its buffer (POSIX), so a field width cannot overflow it.
       if (conv_pos < fmt.length() && fmt[conv_pos] == 'm')
       {
-        limits.push_back("BOUNDED");
+        limits.emplace_back("BOUNDED");
         tmp_str = "";
         continue;
       }
@@ -719,7 +719,7 @@ void goto_checkt::input_overflow_check(
       if (tmp_str != "")
         limits.push_back(tmp_str);
       else
-        limits.push_back(is_string_conv ? "INF" : "BOUNDED");
+        limits.emplace_back(is_string_conv ? "INF" : "BOUNDED");
       tmp_str = "";
     }
   }

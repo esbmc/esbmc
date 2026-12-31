@@ -1930,7 +1930,7 @@ void clang_c_adjust_irep2::declare_polymorphic_builtin(expr2tc &expr)
   {
     if (is_nil_expr(arg))
       return;
-    arg_types.emplace_back(exprt("nil", migrate_type_back(arg->type)));
+    arg_types.emplace_back("nil", migrate_type_back(arg->type));
   }
 
   const irep_idt id = to_symbol2t(callee).thename;

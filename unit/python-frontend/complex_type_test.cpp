@@ -128,8 +128,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("real", "real", double_type()));
+    t.components().emplace_back("real", "real", double_type());
     t.tag(tag);
     return t;
   };

@@ -28,7 +28,7 @@ ts_enginet::ts_enginet(
       return o.rfind("preprocess=", 0) == 0;
     });
   if (no_preprocess)
-    bitwuzla.push_back("preprocess=0");
+    bitwuzla.emplace_back("preprocess=0");
   solver.reset(create_solver("", ns, options));
   if (no_preprocess)
     bitwuzla.pop_back();

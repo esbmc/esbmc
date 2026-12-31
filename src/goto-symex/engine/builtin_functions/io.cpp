@@ -1664,7 +1664,7 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     if (scanf_allocates(conversions[i], operand))
     {
       cur_state->rename(operand);
-      allocations.push_back([this, operand, c = conversions[i], stored]() {
+      allocations.emplace_back([this, operand, c = conversions[i], stored]() {
         symex_scanf_allocate(operand, c.bytes, c.field_width, stored);
       });
       continue;

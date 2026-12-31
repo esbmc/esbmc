@@ -781,8 +781,8 @@ exprt bounded_math::bounded_call(
   const std::string id = "c:@F@" + name;
   code_typet type;
   type.return_type() = double_type();
-  type.arguments().push_back(code_typet::argumentt(double_type()));
-  type.arguments().push_back(code_typet::argumentt(bool_type()));
+  type.arguments().emplace_back(double_type());
+  type.arguments().emplace_back(bool_type());
   if (!converter_.symbol_table_.find_symbol(id))
     converter_.add_symbol(converter_.create_symbol(
       converter_.python_file(),
@@ -812,8 +812,8 @@ exprt bounded_math::bounded_binary_call(
   const std::string id = "c:@F@" + name;
   code_typet type;
   type.return_type() = double_type();
-  type.arguments().push_back(code_typet::argumentt(double_type()));
-  type.arguments().push_back(code_typet::argumentt(double_type()));
+  type.arguments().emplace_back(double_type());
+  type.arguments().emplace_back(double_type());
   if (!converter_.symbol_table_.find_symbol(id))
     converter_.add_symbol(converter_.create_symbol(
       converter_.python_file(),

@@ -228,7 +228,7 @@ ts_pdrt::cubet ts_pdrt::model_cube()
     if (is_nil_expr(v))
       throw std::runtime_error("state value missing from the model");
     if (is_constant_bool2t(v))
-      values.push_back(to_constant_bool2t(v).value ? 1 : 0);
+      values.emplace_back(to_constant_bool2t(v).value ? 1 : 0);
     else if (is_constant_int2t(v))
       values.push_back(to_constant_int2t(v).value);
     else

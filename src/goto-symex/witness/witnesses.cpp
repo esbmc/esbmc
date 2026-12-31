@@ -103,7 +103,7 @@ void grapht::create_initial_edge()
   edget first_edge(first_node, initial_node);
   first_edge.enter_function = "main";
   first_edge.create_thread = std::to_string(0);
-  this->threads.push_back(0);
+  this->threads.emplace_back(0);
   this->edges.push_back(first_edge);
 }
 
