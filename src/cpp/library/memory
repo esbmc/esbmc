@@ -200,6 +200,39 @@ constexpr T *addressof(T &r) noexcept
   return &r;
 }
 
+template <class Ptr>
+struct pointer_traits;
+
+template <class T>
+struct pointer_traits<T *>
+{
+  using pointer = T *;
+  using element_type = T;
+  using difference_type = ptrdiff_t;
+  template <class U>
+  using rebind = U *;
+
+  struct __void_placeholder
+  {
+  };
+  using __pointee =
+    typename conditional<is_void<T>::value, __void_placeholder, T>::type;
+  static pointer pointer_to(__pointee &r) noexcept
+  {
+    return std::addressof(r);
+  }
+};
+
+inline void *align(size_t alignment, size_t size, void *&ptr, size_t &space)
+{
+  const size_t padding =
+    -reinterpret_cast<__UINTPTR_TYPE__>(ptr) & (alignment - 1);
+  if (size > space || padding > space - size)
+    return nullptr;
+  ptr = static_cast<unsigned char *>(ptr) + padding;
+  space -= padding;
+  return ptr;
+}
 
 template <class T>
 struct default_delete
