@@ -8459,6 +8459,7 @@ Named next by the nested array equality increment. No irep2 extension, no FFI ch
   `n=_3 | 2`, then `_5.pointer=( tag-() { } *)addr.0.0`; `decode_error_kind` starts with `IF _1 == 1 THEN GOTO 1`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 3905/3905, Z3 3885/3885; 20 are pinned to
   Bitwuzla. `memrchr_rfind_pass` ran out of time with Bitwuzla beside other jobs and passes alone in 72 s. Unit tests: 1028/1028. Built with LLVM 18.1.3.
+  With #14426 merged: the 101 fixtures of the two PRs pass under both solvers, and the driver writes the same MIR as master for the 3940 others.
 - The driver writes the same MIR as master `fed1184f4`, or the same rejection, for the 3872 other fixtures.
 - Native oracle: 26/26 agree with Bitwuzla's counterexamples, 13/13 of the `_fail` ones with Z3's. 11 of the 13 passing ones run on every input.
 - Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`): 26/26 agree.
