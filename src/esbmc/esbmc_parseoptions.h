@@ -181,7 +181,7 @@ protected:
   uint64_t read_time_spec(std::string_view str);
   uint64_t read_mem_spec(std::string_view str);
 
-  void preprocessing();
+  bool preprocessing();
 
   void add_property_monitors(goto_functionst &goto_functions, namespacet &ns);
   expr2tc calculate_a_property_monitor(

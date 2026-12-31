@@ -70,9 +70,7 @@ void record_checkpoint(
   const auto &pc = *state.source.pc;
   if (!pc.loop_number || pc.is_backwards_goto() || state.guard.is_false())
     return;
-  const auto it = state.loop_iterations.find(pc.loop_number);
-  const uint64_t iteration =
-    it == state.loop_iterations.end() ? 0 : it->second.to_uint64();
+  const uint64_t iteration = state.loop_unwinds(pc.loop_number).to_uint64();
   if (!suffix.head && (iteration || !select_loop(functions, state, suffix)))
     return;
   if (suffix.head != &pc)
@@ -123,7 +121,6 @@ void bmct::setup_bidirectional()
     !options.get_bool_option("bidirectional") ||
     !options.get_bool_option("k-induction") ||
     options.get_bool_option("multi-property") ||
-    options.get_bool_option("schedule") ||
     options.get_bool_option("partial-order") ||
     options.get_bool_option("smt-during-symex") ||
     effective_solver_name(options) == "smtlib")

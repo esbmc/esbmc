@@ -344,7 +344,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   code_blockt *saved_block = converter_.current_block;
   code_blockt pair_block;
   converter_.current_block = &pair_block;
-  exprt key_expr = converter_.get_expr(element["key"]);
+  exprt key_expr = get_key_expr(element["key"]);
   exprt value_expr = converter_.get_expr(element["value"]);
 
   // Reuse the normal dict assignment path for each generated pair
@@ -475,7 +475,7 @@ exprt python_dict_handler::build_range_dict_comprehension(
   code_blockt loop_body;
   code_blockt *saved_block = converter_.current_block;
   converter_.current_block = &loop_body;
-  exprt key_expr = converter_.get_expr(element["key"]);
+  exprt key_expr = get_key_expr(element["key"]);
   exprt value_expr = converter_.get_expr(element["value"]);
 
   code_blockt pair_block;
@@ -657,7 +657,7 @@ exprt python_dict_handler::create_dict_from_literal(
   for (size_t i = 0; i < keys.size(); ++i)
   {
     const std::string key_id = dict_key_id(keys[i], converter_.get_ast_json());
-    exprt key_expr = converter_.get_expr(keys[i]);
+    exprt key_expr = get_key_expr(keys[i]);
     converter_.refuse_skipped_hash(
       key_expr.type(), "set or dict hashing", location);
 

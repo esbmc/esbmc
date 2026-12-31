@@ -124,13 +124,10 @@ void python_list::require_stored_types(
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
-    expr2tc stored, expected;
-    migrate_expr(build_deref_member(at, "type_id", size_type()), stored);
-    migrate_expr(
+    return equality2tc(
+      build_deref_member2(at, "type_id", size_type2()),
       from_integer(
-        std::hash<std::string>{}(th.type_to_string(type)), size_type()),
-      expected);
-    return equality2tc(stored, expected);
+        std::hash<std::string>{}(th.type_to_string(type)), size_type2()));
   };
   sizes_ok = and2tc(
     sizes_ok,
@@ -192,6 +189,105 @@ static exprt set_ordering(
   return and_exprt(contained, not_exprt(subset(large, small)));
 }
 
+exprt python_list::compare_sets(
+  const symbolt &lhs,
+  const symbolt &rhs,
+  const std::string &op)
+{
+  if (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
+    return set_ordering(converter_, list_value_, lhs, rhs, op);
+
+  symbolt *set_eq_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
+  if (!set_eq_func)
+  {
+    symbolt new_symbol;
+    new_symbol.name = "__ESBMC_list_set_eq";
+    new_symbol.id = "c:@F@__ESBMC_list_set_eq";
+    new_symbol.mode = "C";
+    new_symbol.is_extern = true;
+
+    const type2tc list_ptr = converter_.get_type_handler().get_list_type2();
+    // The last three are the int, float and bool type ids.
+    new_symbol.set_type(function_type2(
+      get_bool_type(),
+      {list_ptr, list_ptr, size_type2(), size_type2(), size_type2()}));
+
+    converter_.symbol_table().add(new_symbol);
+    set_eq_func =
+      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
+  }
+
+  locationt loc = converter_.get_location_from_decl(list_value_);
+  symbolt &eq_ret = converter_.create_tmp_symbol(
+    list_value_,
+    "set_eq_tmp",
+    bool_type(),
+    migrate_expr_back(gen_false_expr())); // V.3
+  code_declt eq_ret_decl(build_symbol(eq_ret));
+  converter_.add_instruction(eq_ret_decl);
+
+  code_function_callt set_eq_call;
+  set_eq_call.function() = build_symbol(*set_eq_func);
+  set_eq_call.lhs() = build_symbol(eq_ret);
+  set_eq_call.arguments().push_back(
+    is_pointer_type(migrate_symbol_type(lhs))
+      ? build_symbol(lhs)
+      : build_address_of(build_symbol(lhs)));
+  set_eq_call.arguments().push_back(
+    is_pointer_type(migrate_symbol_type(rhs))
+      ? build_symbol(rhs)
+      : build_address_of(build_symbol(rhs)));
+  const type_handler &th = converter_.get_type_handler();
+  set_eq_call.arguments().push_back(
+    th.tagged_scalar_type_id(long_long_int_type()));
+  set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
+  set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
+  set_eq_call.type() = bool_type();
+  set_eq_call.location() = loc;
+  converter_.add_instruction(set_eq_call);
+
+  // V.3: build `eq_ret == (op == "Eq")` in IREP2.
+  return migrate_expr_back(equality2tc(
+    symbol_expr2tc(eq_ret), op == "Eq" ? gen_true_expr() : gen_false_expr()));
+}
+
+exprt python_list::compare_with_set(
+  const symbolt &lhs,
+  const symbolt &rhs,
+  const symbolt &other,
+  const std::string &op)
+{
+  const locationt location = converter_.get_location_from_decl(list_value_);
+  const auto declare = [&](const char *name, const exprt &value) {
+    symbolt &symbol =
+      converter_.create_tmp_symbol(list_value_, name, bool_type(), exprt());
+    code_declt decl(build_symbol(symbol));
+    decl.copy_to_operands(value);
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    return build_symbol(symbol);
+  };
+  const exprt is_set =
+    declare("$is_set$", build_is_set_call(build_symbol(other)));
+  const exprt result = declare("$set_compare$", gen_boolean(op == "NotEq"));
+
+  code_blockt both_sets;
+  code_blockt *const outer = converter_.current_block;
+  converter_.current_block = &both_sets;
+  code_assignt assign(result, compare_sets(lhs, rhs, op));
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  converter_.current_block = outer;
+
+  code_ifthenelset guard;
+  guard.cond() = is_set;
+  guard.then_case() = both_sets;
+  guard.location() = location;
+  converter_.add_instruction(guard);
+  return result;
+}
+
 exprt python_list::compare(
   const exprt &l1,
   const exprt &l2,
@@ -202,7 +298,10 @@ exprt python_list::compare(
   assert(list_eq_func_sym);
 
   // Convert member expressions into temporary symbols
-  auto materialize_if_needed = [&](const exprt &e) -> exprt {
+  auto materialize_if_needed = [&](const exprt &operand) -> exprt {
+    // A call to a function is a statement: bind its result by calling it.
+    const exprt e = converter_.materialize_list_function_call(
+      operand, list_value_, *converter_.current_block);
     // Anything that is not already a symbol -- a member, or a call result such
     // as list(zip(...)) -- has no entry in the symbol table, and every use
     // below dereferences the looked-up symbol (#7555).
@@ -242,72 +341,10 @@ exprt python_list::compare(
   if (lhs_is_set || rhs_is_set)
   {
     reject_items_view_vs_tuple_set(l1, l2, converted_l1, converted_l2);
-    if (!(lhs_is_set && rhs_is_set))
-      return gen_boolean(op == "NotEq");
-
-    if (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
-      return set_ordering(
-        converter_, list_value_, *lhs_symbol, *rhs_symbol, op);
-
-    symbolt *set_eq_func =
-      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
-    if (!set_eq_func)
-    {
-      symbolt new_symbol;
-      new_symbol.name = "__ESBMC_list_set_eq";
-      new_symbol.id = "c:@F@__ESBMC_list_set_eq";
-      new_symbol.mode = "C";
-      new_symbol.is_extern = true;
-
-      code_typet func_type;
-      func_type.return_type() = bool_type();
-      typet list_ptr = converter_.get_type_handler().get_list_type();
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      // The int, float and bool type ids.
-      func_type.arguments().insert(
-        func_type.arguments().end(), 3, code_typet::argumentt(size_type()));
-      new_symbol.set_type(migrate_type(func_type));
-
-      converter_.symbol_table().add(new_symbol);
-      set_eq_func =
-        converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
-    }
-
-    locationt loc = converter_.get_location_from_decl(list_value_);
-    symbolt &eq_ret = converter_.create_tmp_symbol(
-      list_value_,
-      "set_eq_tmp",
-      bool_type(),
-      migrate_expr_back(gen_false_expr())); // V.3
-    code_declt eq_ret_decl(build_symbol(eq_ret));
-    converter_.add_instruction(eq_ret_decl);
-
-    code_function_callt set_eq_call;
-    set_eq_call.function() = build_symbol(*set_eq_func);
-    set_eq_call.lhs() = build_symbol(eq_ret);
-    set_eq_call.arguments().push_back(
-      is_pointer_type(migrate_symbol_type(*lhs_symbol))
-        ? build_symbol(*lhs_symbol)
-        : build_address_of(build_symbol(*lhs_symbol)));
-    set_eq_call.arguments().push_back(
-      is_pointer_type(migrate_symbol_type(*rhs_symbol))
-        ? build_symbol(*rhs_symbol)
-        : build_address_of(build_symbol(*rhs_symbol)));
-    const type_handler &th = converter_.get_type_handler();
-    set_eq_call.arguments().push_back(
-      th.tagged_scalar_type_id(long_long_int_type()));
-    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
-    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
-    set_eq_call.type() = bool_type();
-    set_eq_call.location() = loc;
-    converter_.add_instruction(set_eq_call);
-
-    // V.3: build `eq_ret == (op == "Eq")` in IREP2.
-    expr2tc er2;
-    migrate_expr(build_symbol(eq_ret), er2);
-    return migrate_expr_back(
-      equality2tc(er2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+    if (lhs_is_set && rhs_is_set)
+      return compare_sets(*lhs_symbol, *rhs_symbol, op);
+    return compare_with_set(
+      *lhs_symbol, *rhs_symbol, lhs_is_set ? *rhs_symbol : *lhs_symbol, op);
   }
 
   // __ESBMC_list_eq(l1, l2, ...) without a result; elem_size_bytes 0 makes the
@@ -361,13 +398,10 @@ exprt python_list::compare(
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
     assert(list_size_sym);
     auto size_is = [&](const exprt &list, std::size_t n) {
-      expr2tc size;
-      migrate_expr(
-        build_call_expr(
-          *list_size_sym,
-          size_type(),
-          {list.type().is_pointer() ? list : build_address_of(list)}),
-        size);
+      const expr2tc size = build_call_expr2(
+        *list_size_sym,
+        size_type2(),
+        {list.type().is_pointer() ? list : build_address_of(list)});
       return equality2tc(size, constant_int2tc(size->type, BigInt(n)));
     };
     // ...and while no store changed an element's type (#8131).
@@ -377,16 +411,12 @@ exprt python_list::compare(
     const expr2tc not_retyped = not2tc(symbol_expr2tc(*retyped_sym));
     // A tuple never equals a list, whatever their elements.
     auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
-      expr2tc lhs_tuple, rhs_tuple;
-      migrate_expr(build_is_tuple_call(lhs), lhs_tuple);
-      migrate_expr(build_is_tuple_call(rhs), rhs_tuple);
-      return equality2tc(lhs_tuple, rhs_tuple);
+      return equality2tc(build_is_tuple_call2(lhs), build_is_tuple_call2(rhs));
     };
     auto unless_resized = [&](const expr2tc &fast, const expr2tc &sizes_ok) {
       const code_function_callt call = build_list_eq_call(BigInt(0));
-      expr2tc slow;
-      migrate_expr(
-        build_call(call.function(), bool_type(), call.arguments()), slow);
+      const expr2tc slow =
+        build_call2(call.function(), get_bool_type(), call.arguments());
       const expr2tc eq = if2tc(
         get_bool_type(),
         and2tc(not_retyped, sizes_ok),
@@ -709,14 +739,9 @@ exprt python_list::compare(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet func_type;
-      func_type.return_type() = bool_type();
-      typet list_ptr = converter_.get_type_handler().get_list_type();
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(list_ptr));
-      func_type.arguments().push_back(code_typet::argumentt(int_type()));
-      func_type.arguments().push_back(code_typet::argumentt(size_type()));
-      new_symbol.set_type(migrate_type(func_type));
+      const type2tc list_ptr = converter_.get_type_handler().get_list_type2();
+      new_symbol.set_type(function_type2(
+        get_bool_type(), {list_ptr, list_ptr, int_type2(), size_type2()}));
 
       converter_.symbol_table().add(new_symbol);
       list_lt_func_sym =
@@ -860,6 +885,24 @@ python_list::tuples_as_marked_lists(const symbolt &tuples, const symbolt &other)
     build_list_from_exprs(lists).identifier().as_string());
 }
 
+// A tuple struct searched for in a list of tuples stored as marked lists, as
+// tuples of different sizes are, built as one of them; nil otherwise.
+exprt python_list::tuple_as_marked_list(const exprt &item, const exprt &list)
+{
+  if (!tuple_handler::is_tuple_type(item.type()) || !list.is_symbol())
+    return nil_exprt();
+  const auto *rows = elem_types().find(list.identifier().as_string());
+  if (
+    !rows || rows->empty() ||
+    !std::all_of(rows->begin(), rows->end(), [](const auto &e) {
+      return type_handler::is_list_type(e.second);
+    }))
+    return nil_exprt();
+  const exprt row = build_list_from_tuple(converter_, item, list_value_);
+  build_mark_tuple_call(row);
+  return row;
+}
+
 // Lists, tuples, dicts and class instances share one element type id, so the
 // model can only tell a nested list from them by what the frontend recorded.
 bool python_list::holds_list_lookalike(
@@ -894,16 +937,17 @@ bool python_list::compares_as_lists(
            holds_list_lookalike(item.identifier().as_string(), false, depth));
 }
 
-exprt python_list::contains_list(const exprt &item, const exprt &list)
+exprt python_list::call_list_model(
+  const std::string &model,
+  const typet &type,
+  const exprt &item,
+  const exprt &list,
+  const nlohmann::json &node)
 {
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_list");
+  const symbolt *func = converter_.symbol_table().find_symbol(model);
   assert(func);
-  symbolt &ret = converter_.create_tmp_symbol(
-    list_value_,
-    "contains_tmp",
-    bool_type(),
-    migrate_expr_back(gen_false_expr()));
+  symbolt &ret =
+    converter_.create_tmp_symbol(node, "list_model_ret", type, gen_zero(type));
   converter_.add_instruction(code_declt(build_symbol(ret)));
 
   const type_handler &th = converter_.get_type_handler();
@@ -919,10 +963,20 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
     th.tagged_scalar_type_id(list.type()),
     from_integer(get_list_compare_depth(), size_type()),
     th.tagged_scalar_type_id(double_type())};
-  call.type() = bool_type();
-  call.location() = converter_.get_location_from_decl(list_value_);
+  call.type() = type;
+  call.location() = converter_.get_location_from_decl(node);
   converter_.add_instruction(call);
   return build_symbol(ret);
+}
+
+exprt python_list::list_needle(
+  const exprt &item,
+  const symbolt &item_copy,
+  const exprt &list)
+{
+  if (compares_as_lists(item, item_copy, list))
+    return build_symbol(item_copy);
+  return tuple_as_marked_list(item, list);
 }
 
 exprt python_list::find_number(
@@ -1161,8 +1215,15 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   // Get type and size information for the item
   list_elem_info item_info = get_list_element_info(list_value_, item);
 
-  if (compares_as_lists(item, *item_info.elem_symbol, list))
-    return contains_list(build_symbol(*item_info.elem_symbol), list);
+  if (
+    const exprt needle = list_needle(item, *item_info.elem_symbol, list);
+    !needle.is_nil())
+    return call_list_model(
+      "c:@F@__ESBMC_list_contains_list",
+      bool_type(),
+      needle,
+      list,
+      list_value_);
 
   // Find the list_contains function
   const symbolt *list_contains_func =
@@ -1332,6 +1393,16 @@ exprt python_list::build_count_index_list_call(
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.count()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return call_list_model(
+      "c:@F@__ESBMC_list_count_list",
+      size_type(),
+      needle,
+      build_symbol(list),
+      op);
 
   const symbolt *func = converter_.symbol_table().find_symbol(func_id);
   if (!func)
@@ -1411,6 +1482,18 @@ exprt python_list::build_index_list_call(
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.index()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return raise_if_absent(
+      call_list_model(
+        "c:@F@__ESBMC_list_find_list",
+        size_type(),
+        needle,
+        build_symbol(list),
+        op),
+      elem_info.location);
 
   const symbolt *find_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_try_find_index");

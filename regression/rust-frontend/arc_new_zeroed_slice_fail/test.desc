@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: r\.len\(\) == 3 && r\[i\] != 0$
+^VERIFICATION FAILED$

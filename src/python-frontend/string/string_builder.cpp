@@ -390,34 +390,11 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
       count = casted;
     }
 
-    std::string func_name = "__python_str_repeat";
-    std::string func_symbol_id = "c:@F@" + func_name;
-
-    symbolt *repeat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-    if (!repeat_symbol)
-    {
-      symbolt new_symbol;
-      new_symbol.name = func_name;
-      new_symbol.id = func_symbol_id;
-      new_symbol.mode = "C";
-      new_symbol.is_extern = true;
-
-      code_typet repeat_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      repeat_type.return_type() = char_ptr;
-
-      code_typet::argumentt arg1(char_ptr);
-      code_typet::argumentt arg2(long_long_int_type());
-      repeat_type.arguments().push_back(arg1);
-      repeat_type.arguments().push_back(arg2);
-
-      new_symbol.set_type(migrate_type(repeat_type));
-      get_symbol_table().add(new_symbol);
-      repeat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-    }
-
+    const symbolt &repeat_symbol = char_ptr_model_function(
+      "__python_str_repeat",
+      {pointer_type2tc(char_type2()), long_long_int_type2()});
     return build_call_expr(
-      *repeat_symbol, gen_pointer_type(char_type()), {str_addr, count});
+      repeat_symbol, gen_pointer_type(char_type()), {str_addr, count});
   };
 
   // Get size (e.g.: "a" * 3)
@@ -549,39 +526,13 @@ exprt string_builder::concatenate_strings_via_c_function(
   exprt lhs_addr = str_handler_->get_array_base_address(lhs_str);
   exprt rhs_addr = str_handler_->get_array_base_address(rhs_str);
 
-  // Find or create the __python_str_concat function symbol
-  std::string func_name = "__python_str_concat";
-  std::string func_symbol_id = "c:@F@" + func_name;
-
-  symbolt *concat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!concat_symbol)
-  {
-    // Create the function symbol if it doesn't exist
-    symbolt new_symbol;
-    new_symbol.name = func_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    // Build function type: char* __python_str_concat(const char*, const char*)
-    code_typet concat_type;
-    typet char_ptr = gen_pointer_type(char_type());
-    concat_type.return_type() = char_ptr;
-
-    code_typet::argumentt arg1(char_ptr);
-    code_typet::argumentt arg2(char_ptr);
-    concat_type.arguments().push_back(arg1);
-    concat_type.arguments().push_back(arg2);
-
-    new_symbol.set_type(migrate_type(concat_type));
-
-    get_symbol_table().add(new_symbol);
-    concat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  const symbolt &concat_symbol =
+    char_ptr_model_function("__python_str_concat", {char_ptr, char_ptr});
 
   // Create the function call: __python_str_concat(lhs, rhs)
   exprt concat_call = build_call_expr(
-    *concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
+    concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
   concat_call.location() = location;
 
   return concat_call;
@@ -592,35 +543,19 @@ exprt string_builder::build_runtime_str_conversion_call(
   const typet &arg_type,
   const exprt &arg)
 {
-  const std::string func_symbol_id = "c:@F@" + fn_name;
-  symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!fn_symbol)
-  {
-    symbolt new_symbol;
-    new_symbol.name = fn_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    code_typet fn_type;
-    fn_type.return_type() = gen_pointer_type(char_type());
-    fn_type.arguments().push_back(code_typet::argumentt(arg_type));
-    new_symbol.set_type(migrate_type(fn_type));
-
-    get_symbol_table().add(new_symbol);
-    fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
+  const symbolt &fn_symbol =
+    char_ptr_model_function(fn_name, {migrate_type(arg_type)});
 
   exprt arg_expr = arg;
   if (arg_expr.type() != arg_type)
     arg_expr = build_typecast(arg_expr, arg_type);
 
-  return build_call_expr(*fn_symbol, gen_pointer_type(char_type()), {arg_expr});
+  return build_call_expr(fn_symbol, gen_pointer_type(char_type()), {arg_expr});
 }
 
 const symbolt &string_builder::char_ptr_model_function(
   const std::string &fn_name,
-  const std::vector<typet> &arg_types)
+  const std::vector<type2tc> &arg_types)
 {
   const std::string func_symbol_id = "c:@F@" + fn_name;
   if (const symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id))
@@ -631,11 +566,7 @@ const symbolt &string_builder::char_ptr_model_function(
   new_symbol.id = func_symbol_id;
   new_symbol.mode = "C";
   new_symbol.is_extern = true;
-  code_typet fn_type;
-  fn_type.return_type() = gen_pointer_type(char_type());
-  for (const typet &arg_type : arg_types)
-    fn_type.arguments().push_back(code_typet::argumentt(arg_type));
-  new_symbol.set_type(migrate_type(fn_type));
+  new_symbol.set_type(function_type2(pointer_type2tc(char_type2()), arg_types));
   get_symbol_table().add(new_symbol);
   return *get_symbol_table().find_symbol(func_symbol_id);
 }
@@ -664,11 +595,11 @@ exprt string_builder::build_runtime_str_join_call(
   const typet char_ptr = gen_pointer_type(char_type());
   const symbolt &fn_symbol = char_ptr_model_function(
     "__python_str_join",
-    {char_ptr,
-     get_type_handler().get_list_type(),
-     size_type(),
-     size_type(),
-     size_type()});
+    {pointer_type2tc(char_type2()),
+     get_type_handler().get_list_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2()});
 
   const type_handler &types = get_type_handler();
   return build_call_expr(
@@ -685,26 +616,28 @@ exprt string_builder::build_str_join_chars_call(
   const exprt &separator,
   const exprt &str)
 {
-  const typet char_ptr = gen_pointer_type(char_type());
+  const type2tc char_ptr = pointer_type2tc(char_type2());
   const symbolt &fn_symbol =
     char_ptr_model_function("__python_str_join_chars", {char_ptr, char_ptr});
   return build_call_expr(
     fn_symbol,
-    char_ptr,
+    gen_pointer_type(char_type()),
     {str_handler_->get_array_base_address(separator),
      str_handler_->get_array_base_address(str)});
 }
 
-exprt string_builder::build_runtime_list_repr_call(const exprt &list_expr)
+exprt string_builder::build_runtime_list_repr_call(
+  const exprt &list_expr,
+  const std::string &model)
 {
   const symbolt &fn_symbol = char_ptr_model_function(
-    "__python_list_repr",
-    {get_type_handler().get_list_type(),
-     size_type(),
-     size_type(),
-     size_type(),
-     size_type(),
-     size_type()});
+    model,
+    {get_type_handler().get_list_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2()});
 
   const type_handler &types = get_type_handler();
   return build_call_expr(

@@ -10,6 +10,12 @@ char     *inet_ntoa(struct in_addr in);
 int       inet_pton(int af, const char *src, void *dst);
 const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
 
+/* <sys/types.h> defines these as macros on macOS. */
+#undef htonl
+#undef htons
+#undef ntohl
+#undef ntohs
+
 uint32_t htonl(uint32_t hostlong);
 uint16_t htons(uint16_t hostshort);
 uint32_t ntohl(uint32_t netlong);

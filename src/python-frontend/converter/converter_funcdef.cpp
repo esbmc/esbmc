@@ -5786,7 +5786,7 @@ python_converter::runtime_numpy_view_statics(
       symbol.lvalue = true;
       symbol.file_local = true;
       symbol.static_lifetime = true;
-      symbol.set_value(migrate_expr(gen_zero(ll_type)));
+      symbol.set_value(gen_zero(get_int64_type()));
       symbol_table_.add(symbol);
       ids->push_back(id);
     }
@@ -6068,6 +6068,18 @@ names_class_receiver(const std::string &arg_name, const std::string &class_name)
   return (arg_name == "self" || arg_name == "cls") && !class_name.empty();
 }
 
+/// The type of the annotated parameter \p element. An Optional[dict] is a dict,
+/// so that each operation on a dict takes it: None is one with no lists
+/// (dict_argument).
+typet python_converter::parameter_type(const nlohmann::json &element)
+{
+  const typet type = get_type_from_annotation(element["annotation"], element);
+  if (!is_optional_dict(type))
+    return type;
+  return type.is_pointer() ? nullable_dict_pointee(type)
+                           : dict_handler_->get_dict_struct_type();
+}
+
 size_t python_converter::register_function_argument(
   const nlohmann::json &element,
   code_typet &type,
@@ -6101,7 +6113,7 @@ size_t python_converter::register_function_argument(
       // first so the copy of its instance attributes below finds its symbol.
       code_blockt class_block;
       process_forward_reference(element["annotation"], class_block);
-      arg_type = get_type_from_annotation(element["annotation"], element);
+      arg_type = parameter_type(element);
     }
   }
 
@@ -7257,7 +7269,8 @@ static void collect_nested_local_decls(
   exprt &code,
   bool nested,
   std::vector<codet> &hoisted,
-  std::set<irep_idt> &seen)
+  std::set<irep_idt> &seen,
+  const std::unordered_set<std::string> &kept)
 {
   for (exprt &op : code.operands())
   {
@@ -7268,18 +7281,19 @@ static void collect_nested_local_decls(
     // which exception lowering reads, so only the try body is entered.
     if (stmt.get_statement() == "cpp-catch")
     {
-      collect_nested_local_decls(stmt.op0(), true, hoisted, seen);
+      collect_nested_local_decls(stmt.op0(), true, hoisted, seen, kept);
       continue;
     }
     if (stmt.get_statement() != "decl")
     {
-      collect_nested_local_decls(stmt, true, hoisted, seen);
+      collect_nested_local_decls(stmt, true, hoisted, seen, kept);
       continue;
     }
     const exprt &var = stmt.op0();
     if (
       !nested || !var.is_symbol() ||
-      id2string(var.identifier()).find('$') != std::string::npos)
+      (id2string(var.identifier()).find('$') != std::string::npos &&
+       !kept.count(id2string(var.identifier()))))
       continue;
     if (seen.insert(var.identifier()).second)
     {
@@ -7298,7 +7312,7 @@ static void collect_nested_local_decls(
   }
 }
 
-exprt python_converter::hoist_local_declarations(exprt body)
+exprt python_converter::hoist_local_declarations(exprt body) const
 {
   if (body.id() != "code" || to_code(body).get_statement() != "block")
     return body;
@@ -7309,7 +7323,7 @@ exprt python_converter::hoist_local_declarations(exprt body)
       op.id() == "code" && to_code(op).get_statement() == "decl" &&
       op.op0().is_symbol())
       seen.insert(op.op0().identifier());
-  collect_nested_local_decls(body, false, hoisted, seen);
+  collect_nested_local_decls(body, false, hoisted, seen, spine_slots_);
   exprt::operandst &ops = body.operands();
   ops.insert(ops.begin(), hoisted.begin(), hoisted.end());
   return body;

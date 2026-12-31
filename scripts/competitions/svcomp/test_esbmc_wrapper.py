@@ -856,9 +856,10 @@ class IntegerEncodingConfirmationTest(unittest.TestCase):
 
     def test_a_c_violation_is_never_rerun(self):
         with tempfile.NamedTemporaryFile("w", suffix=".c") as c_file:
-            verdict, calls = self.verify(wrapper.Property.reach, REACH_WITH_UNCHECKED_UNWINDING, self.PASSED, benchmark=c_file.name)
+            verdict, calls = self.verify(wrapper.Property.reach, "", REACH_WITH_UNCHECKED_UNWINDING, self.PASSED, benchmark=c_file.name)
         self.assertEqual(verdict, "FALSE_REACH")
-        self.assertEqual(len(calls), 1)
+        self.assertIn("--static-reachability-check", calls[0][0])
+        self.assertEqual(len(calls), 2)
 
 
 def write_task(directory, source, files=None):
@@ -1612,6 +1613,15 @@ class PartialOrderCommandLineTest(unittest.TestCase):
             for rejected in ("--k-induction", "--falsification", "--state-hashing"):
                 self.assertNotIn(rejected, words)
 
+    def test_datarace_keeps_the_race_check(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.datarace)
+            for kept in ("--partial-order", "--incremental-bmc", "--data-races-check-only",
+                         "--no-assertions"):
+                self.assertIn(kept, words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
     def test_missing_strategy_flags_give_no_command(self):
         self.assertIsNone(
             wrapper.partial_order_command_line("./esbmc task.c --no-assertions ", "kinduction"))
@@ -1652,7 +1662,7 @@ class PartialOrderVerifyTest(unittest.TestCase):
     SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
 
     def run_wrapper(self, po_output, default_output, po_delay=0, extra_args=()):
-        """Run the wrapper with --partial-order on a stand-in esbmc that
+        """Run the wrapper on a stand-in esbmc that
         answers a --partial-order run with po_output, or sleeps po_delay
         seconds without answering, and any other with default_output."""
         with tempfile.TemporaryDirectory() as d:
@@ -1669,8 +1679,8 @@ class PartialOrderVerifyTest(unittest.TestCase):
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
-                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", "--partial-order",
-                 *extra_args, "task.c"],
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", *extra_args,
+                 "task.c"],
                 capture_output=True, text=True, check=True, cwd=d).stdout
             with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
                 calls = f.read().splitlines()
@@ -1682,6 +1692,13 @@ class PartialOrderVerifyTest(unittest.TestCase):
             self.assertEqual(verdict, expected)
             self.assertEqual(len(calls), 1)
             self.assertIn("--partial-order", calls[0])
+
+    def test_no_partial_order_runs_only_the_default_command(self):
+        verdict, calls = self.run_wrapper(self.SUCCESSFUL, self.FAILED,
+                                          extra_args=("--no-partial-order",))
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--partial-order", calls[0])
 
     def test_no_verdict_falls_back_to_the_default_command(self):
         verdict, calls = self.run_wrapper("ERROR: Timed out\n", self.FAILED)
@@ -1723,21 +1740,21 @@ class PartialOrderScopeTest(unittest.TestCase):
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
                                                            f.name, None, 900))
 
-    def test_only_reach_runs_partial_order(self):
+    def test_reach_and_datarace_run_partial_order(self):
         with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
                 mock.patch.object(wrapper, "run",
                                   return_value=b"VERIFICATION SUCCESSFUL\n") as esbmc:
             f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
             f.flush()
             self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
-                                                           "incr", wrapper.Property.datarace,
+                                                           "incr", wrapper.Property.overflow,
                                                            f.name, None, 900))
             esbmc.assert_not_called()
-            self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
-                                                          "incr", wrapper.Property.reach,
-                                                          f.name, None, 900),
-                             wrapper.Result.success)
-            esbmc.assert_called_once()
+            for prop in (wrapper.Property.reach, wrapper.Property.datarace):
+                self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                              "incr", prop, f.name, None, 900),
+                                 wrapper.Result.success)
+            self.assertEqual(esbmc.call_count, 2)
 
 
 class PointerArithCheckTest(unittest.TestCase):
@@ -1934,8 +1951,9 @@ VERIFICATION FAILED
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
-        self.assertEqual(len(calls), 1)
-        self.assertIn("--k-step 2 ", calls[0])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--static-reachability-check", calls[0])
+        self.assertIn("--k-step 2 ", calls[1])
         _, calls, _ = self.run_wrapper("",
                                        self.DEREF,
                                        extra=("--witness", "witness.yml",
@@ -2018,6 +2036,52 @@ VERIFICATION FAILED
                            witness.name, "violation")
         self.assertFalse(
             any("--static-race-check" in c.args[0] for c in esbmc.call_args_list))
+
+
+class StaticReachabilityCheckTest(unittest.TestCase):
+    """An unreach-call task asks --static-reachability-check first; only its
+    exact line is a TRUE, and anything else goes on to BMC."""
+
+    SAFE = b"Static reachability check: no claim can fail\n"
+    UNKNOWN = (b"Static reachability check: unknown, a claim that may fail is reached at file "
+               b"no claim can fail line 3\n")
+    BMC = b"Violated property:\n  file t.c line 1\n  reach_error\n\nVERIFICATION FAILED\n"
+
+    def verify(self, prop, *outputs, witness=None, source=b"int main() { return 0; }\n"):
+        """The verdict and the ESBMC command lines when ESBMC prints outputs
+        in turn, the last one repeated."""
+        with mock.patch.object(wrapper, "run") as run, \
+                tempfile.NamedTemporaryFile(suffix=".c") as task:
+            task.write(source)
+            task.flush()
+            run.side_effect = lambda *_: outputs[min(run.call_count, len(outputs)) - 1]
+            result = wrapper.verify("kinduction", prop, 64, task.name, "", False, witness, "violation")
+        return result, [call.args[0] for call in run.call_args_list]
+
+    def test_a_safe_answer_is_true_without_bmc(self):
+        result, calls = self.verify(wrapper.Property.reach, self.SAFE)
+        self.assertEqual(result, wrapper.Result.success)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--witness-output witness --static-reachability-check", calls[0])
+
+    def test_an_unknown_answer_goes_on_to_bmc(self):
+        result, calls = self.verify(wrapper.Property.reach, self.UNKNOWN, self.BMC)
+        self.assertEqual(result, wrapper.Result.fail_reach)
+        self.assertNotIn("--static-reachability-check", calls[1])
+
+    def test_a_threaded_task_does_not_run_the_check(self):
+        _, calls = self.verify(wrapper.Property.reach, self.BMC,
+                               source=b"int main() { pthread_create(&t, 0, f, 0); }\n")
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
+
+    def test_other_properties_do_not_run_the_check(self):
+        _, calls = self.verify(wrapper.Property.overflow, b"VERIFICATION SUCCESSFUL\n")
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
+
+    def test_witness_validation_does_not_run_the_check(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml") as witness:
+            _, calls = self.verify(wrapper.Property.reach, self.BMC, witness=witness.name)
+        self.assertFalse(any("--static-reachability-check" in c for c in calls))
 
 
 if __name__ == "__main__":

@@ -517,17 +517,21 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
     /* The parent reads back its own max_k_step as "this child gave no answer"
      * (see the crash check beside solution[FORWARD_CONDITION]). The loop below
-     * raises max_k_step when the parent asks for a larger k, so snapshot the
-     * value the parent still holds -- reporting the raised one is read as a
-     * bug at that k. */
+     * sets max_k_step to the k the parent asks for, so snapshot the value the
+     * parent still holds -- reporting the new one is read as a bug at that k.
+     */
     const uint64_t no_answer_k = max_k_step;
     bool unknown_base_case = false;
 
     // Run bmc and only send results in two occasions:
     // 1. A bug was found, we send the step where it was found
     // 2. It couldn't find a bug
-    for (uint64_t k_step = k_step_base; k_step <= max_k_step;
-         k_step += k_step_inc)
+    // The other processes start one k later, so with --k-step above 1 they can
+    // prove a k past the last step here that is within max_k_step. Go on until
+    // the checked k covers max_k_step, and with it every such proof (#13378).
+    uint64_t checked_k = 0;
+    for (uint64_t k_step = k_step_base; checked_k < max_k_step;
+         checked_k = k_step, k_step += k_step_inc)
     {
       bmct bmc(goto_functions, options, context);
       bmc.options.set_option("unwind", integer2string(k_step));
@@ -597,14 +601,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       // We only receive messages from the parent
       assert(a_result.type == PARENT);
 
-      // If the value being asked is greater or equal the current step,
-      // then we can stop the base case. It can be equal, because we
-      // have just checked the current value of k
-      if (a_result.k < k_step)
-        break;
-
-      // Otherwise, we just need to check the base case for k = a_result.k
-      max_k_step = a_result.k + k_step_inc;
+      // The base case only needs to cover the k of the proof
+      max_k_step = a_result.k;
     }
 
     report_base_case_end(forward_pipe[1], r, no_answer_k, unknown_base_case);

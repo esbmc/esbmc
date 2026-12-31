@@ -478,6 +478,11 @@ public:
     vector(std::move(x)).swap(*this);
     return *this;
   }
+
+  void assign(std::initializer_list<T> init)
+  {
+    vector(init).swap(*this);
+  }
 #endif
 
   void assign(size_type n, const T &u)
@@ -850,6 +855,14 @@ public:
   {
     return insert(buf + (position - buf), T(std::forward<Args>(args)...));
   }
+
+  iterator insert(const_iterator position, std::initializer_list<T> init)
+  {
+    size_type at = position - buf;
+    for (size_type i = 0; i < init.size(); i++)
+      insert(buf + at + i, *(init.begin() + i));
+    return buf + at;
+  }
 #endif
 
   // Non-binding request to reduce capacity; leaving the buffer as-is is a
@@ -858,7 +871,7 @@ public:
   {
   }
 
-  iterator insert(iterator position, const T &x)
+  iterator insert(const_iterator position, const T &x)
   {
     // x may be an element of this vector, which the growth and shift below
     // would move or free before it is read ([vector.modifiers]).
@@ -897,37 +910,26 @@ public:
     return buf + at;
   }
 
-  void insert(iterator position, iterator first, iterator last)
+  // Not for a number or an enumerator, so that insert(pos, 3, 0) inserts three
+  // copies of 0 ([sequence.reqmts]).
+  template <typename InputIt>
+  typename enable_if<
+    !is_arithmetic<InputIt>::value && !is_enum<InputIt>::value,
+    iterator>::type
+  insert(const_iterator position, InputIt first, InputIt last)
   {
-    // Handle self-insertion by copying the range first
-    size_type count = 0;
-    iterator temp = first;
-    while (temp != last)
-    {
-      count++;
-      temp++;
-    }
+    size_type at = position - buf;
+    if (first == last)
+      return buf + at;
 
-    if (count == 0)
-      return;
-
-    // Copy the range to avoid iterator invalidation
-    T *temp_array = static_cast<T *>(malloc(sizeof(T) * count));
-    __ESBMC_assume(temp_array);
-
-    for (size_type i = 0; i < count; i++)
-    {
-      __construct_at(temp_array + i, *(first + i));
-    }
-
-    // Insert from the temporary array
-    for (size_type i = 0; i < count; i++)
-    {
-      position = insert(position, temp_array[i]);
-      position++;
-    }
-
-    free(temp_array);
+    // The range may lie in this vector, which the insertions below move. An
+    // input iterator allows a single pass over it.
+    vector range;
+    for (; first != last; ++first)
+      range.push_back(*first);
+    for (size_type i = 0; i < range._size; i++)
+      insert(buf + at + i, range.buf[i]);
+    return buf + at;
   }
 
   iterator insert(const_iterator pos, size_type count, const T &value)
@@ -1009,10 +1011,19 @@ public:
     v1._capacity = old_capacity;
   }
 
+  // A new buffer, since clear() invalidates every iterator, pointer and
+  // reference to the elements ([sequence.reqmts]).
   void clear()
   {
+    if (_size == 0)
+      return;
+    const int capacity = _capacity;
+    free(buf);
+    buf = static_cast<T *>(malloc(sizeof(T) * capacity));
+    __ESBMC_assume(buf);
+    // Written after buf, so that symex still sees both as constants.
     _size = 0;
-    return;
+    _capacity = capacity;
   }
 
   // comparators:

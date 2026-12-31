@@ -1,5 +1,4 @@
-/* #86: --schedule never ran the memory-leak check on a schedule that took a
- * context switch, so this leak was reported as VERIFICATION SUCCESSFUL. */
+/* #86: a leak on a schedule that takes a context switch. */
 #include <pthread.h>
 #include <stdlib.h>
 

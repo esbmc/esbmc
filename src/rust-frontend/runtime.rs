@@ -76,7 +76,7 @@ pub mod format {
     }
     pub trait Output {
         /// Announces an argument of at most `most` bytes, a constant unless it is text of
-        /// a symbolic length.
+        /// a symbolic length or an argument gives its width.
         fn expect(&mut self, _most: usize) {}
         fn write(&mut self, piece: &[u8]);
         /// Writes a piece byte by byte: best if it is short and of constant length.
@@ -85,8 +85,8 @@ pub mod format {
             self.write(piece);
         }
         fn write_byte(&mut self, byte: u8);
-        /// Writes `count <= width` bytes, a piece each. `width` is constant and
-        /// bounds the loop.
+        /// Writes `count <= width` bytes, a piece each. `width` bounds the loop, and
+        /// is constant unless an argument gives it.
         fn fill(&mut self, byte: u8, count: usize, width: usize) {
             let mut i = 0;
             while i < width {
@@ -201,8 +201,8 @@ pub mod format {
         }
     }
 
-    /// The text of a `format!`, in room of a constant size, as a symbolic index into an
-    /// object of a symbolic size is expensive for Z3.
+    /// The text of a `format!`, in room of a constant size if `expect` gets one, as a
+    /// symbolic index into an object of a symbolic size is expensive for Z3.
     pub struct Text {
         room: Vec<u8>,
         len: usize,
@@ -462,6 +462,18 @@ pub mod format {
                     }
                 }
             }
+            impl Specialized for $t {
+                const MOST: usize = 1 + <$unsigned>::DECIMAL;
+                #[inline]
+                #[allow(unused_comparisons)]
+                fn capacity(&self, len: usize) -> usize {
+                    if <$t>::MIN == 0 {
+                        return len;
+                    }
+                    let digits = const { <$t>::MAX.ilog10() as usize + 1 };
+                    digits + usize::from(*self < 0)
+                }
+            }
         )*};
     }
     macro_rules! signed {
@@ -609,6 +621,19 @@ pub mod format {
         out.write_byte(b'"');
     }
 
+    pub trait Specialized: Append {
+        /// The length of the longest text.
+        const MOST: usize;
+        /// The capacity that alloc gives the `String` of this value, of `len` bytes.
+        fn capacity(&self, len: usize) -> usize;
+    }
+    impl Specialized for bool {
+        const MOST: usize = 5;
+        #[inline]
+        fn capacity(&self, len: usize) -> usize {
+            len
+        }
+    }
     impl Append for bool {
         #[inline]
         fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16, precision: u16) {
@@ -1254,6 +1279,15 @@ pub mod format {
             self.result
         }
     }
+    /// Stands for the `fmt::Arguments` of a literal behind a `&dyn Debug`. As in core, the
+    /// options of the placeholder do not apply to its text.
+    pub struct Literal<'a>(pub &'a str);
+    impl fmt::Debug for Literal<'_> {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
     pub fn forward<T: Append + ?Sized, const STYLE: u8>(
@@ -1308,13 +1342,13 @@ pub mod format {
         // SAFETY: the pieces are UTF-8.
         unsafe { String::from_utf8_unchecked(bytes) }
     }
-    /// The check in core's `Argument::from_usize`, for a width or precision that a `print!`
-    /// takes from an argument.
+    /// core's `Argument::from_usize`, for a width or precision given by an argument.
     #[inline]
-    pub fn check_count(count: &usize) {
+    pub fn count(count: &usize) -> u16 {
         if *count > usize::from(u16::MAX) {
             panic!("Formatting argument out of range");
         }
+        *count as u16
     }
     /// The end of a `print!`, whose output is not modelled.
     #[inline]
@@ -1325,6 +1359,18 @@ pub mod format {
                  stream did not"
             );
         }
+    }
+    /// alloc's `to_string` of an integer or `bool`, which does not use the `Display` impl.
+    #[inline]
+    pub fn specialized_to_string<T: Specialized>(value: &T) -> String {
+        let mut text = Text {
+            room: vec![0; T::MOST],
+            len: 0,
+            capacity: 0,
+        };
+        value.append(&mut text, b'd', PLAIN, 0, 0);
+        text.capacity = value.capacity(text.len);
+        string(text)
     }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
@@ -1440,6 +1486,38 @@ pub mod locks {
     }
 }
 
+/// `call` and `wait` of the futex `Once`, for which rustc exports no MIR. Without
+/// threads only the closure that is running can find the `Once` running, and then
+/// neither returns. A panic does not unwind, so no `Once` is ever poisoned.
+pub mod once {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceState;
+
+    const RUNNING: u32 = 1;
+    const COMPLETE: u32 = 0;
+
+    #[allow(unsafe_code)]
+    #[inline]
+    pub fn call(state: &AtomicU32, f: &mut dyn FnMut(&OnceState)) {
+        match state.load(Ordering::Acquire) {
+            COMPLETE => {}
+            RUNNING => panic!("deadlock: Once initialized again by its own closure"),
+            _ => {
+                state.store(RUNNING, Ordering::Relaxed);
+                // SAFETY: all zeros is `poisoned: false` and the state `COMPLETE`.
+                f(&unsafe { std::mem::zeroed() });
+                state.store(COMPLETE, Ordering::Release);
+            }
+        }
+    }
+    #[inline]
+    pub fn wait(state: &AtomicU32) {
+        if state.load(Ordering::Acquire) != COMPLETE {
+            panic!("deadlock: waiting for a Once that no other thread completes");
+        }
+    }
+}
+
 /// alloc's bodies of `String::from_utf16` and its byte-order forms, for which
 /// rustc exports no MIR. Only `error` differs: alloc builds it from a private
 /// field.
@@ -1511,4 +1589,118 @@ pub mod utf16 {
         u16::from_le_bytes
     );
     byte_order!(from_utf16be, from_utf16be_lossy, "big", u16::from_be_bytes);
+}
+
+/// alloc's bodies of `+=` of a `Cow<str>` and of `String::from(cow)`, for which rustc
+/// exports no MIR.
+pub mod cow {
+    use std::borrow::Cow;
+
+    #[inline]
+    fn append(cow: &mut Cow<'_, str>, text: &str) {
+        if let Cow::Borrowed(lhs) = *cow {
+            let mut s = String::with_capacity(lhs.len() + text.len());
+            s.push_str(lhs);
+            *cow = Cow::Owned(s);
+        }
+        cow.to_mut().push_str(text);
+    }
+    #[inline]
+    pub fn add_text<'a>(cow: &mut Cow<'a, str>, rhs: &'a str) {
+        if cow.is_empty() {
+            *cow = Cow::Borrowed(rhs)
+        } else if !rhs.is_empty() {
+            append(cow, rhs)
+        }
+    }
+    #[inline]
+    pub fn add_cow<'a>(cow: &mut Cow<'a, str>, rhs: Cow<'a, str>) {
+        if cow.is_empty() {
+            *cow = rhs
+        } else if !rhs.is_empty() {
+            append(cow, &rhs)
+        }
+    }
+    #[inline]
+    pub fn into_string(cow: Cow<'_, str>) -> String {
+        cow.into_owned()
+    }
+}
+
+/// alloc's `rc_inner_layout_for_value_layout` and `arcinner_layout_for_value_layout`,
+/// for which rustc exports no MIR: two counts, then the value.
+pub mod counted {
+    use std::alloc::Layout;
+
+    #[inline]
+    pub fn layout(value: Layout) -> Layout {
+        let counts = Layout::new::<[usize; 2]>();
+        counts.extend(value).unwrap().0.pad_to_align()
+    }
+}
+
+/// core's `ptr_rotate` for elements that are not integers: the same permutation, in place.
+pub mod rotation {
+    use std::ptr;
+
+    /// Reverses the `n` elements at `first`. For a symbolic distance `n` is symbolic too, so
+    /// the loop is bounded by the length of the whole slice, which symex can often fold.
+    ///
+    /// `BYTES` also moves the padding of an element, which only `unsafe` code can observe.
+    /// Those copies through a `MaybeUninit` cost the solver much more.
+    ///
+    /// # Safety
+    /// The `n` elements must be valid for reads and writes, and `n <= len`.
+    #[allow(unsafe_code)]
+    #[inline]
+    unsafe fn reverse<T, const BYTES: bool>(first: *mut T, n: usize, len: usize) {
+        let mut i = 0;
+        while i < len / 2 {
+            if i < n / 2 {
+                // SAFETY: both offsets are below `n`, and each element is written once
+                // for each time it is read.
+                unsafe {
+                    let (a, b) = (first.add(i), first.add(n - 1 - i));
+                    if BYTES {
+                        ptr::swap(a, b);
+                    } else {
+                        let element = ptr::read(a);
+                        ptr::write(a, ptr::read(b));
+                        ptr::write(b, element);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    /// # Safety
+    /// As for `ptr_rotate`: the `left` elements before `mid` and the `right` ones from it
+    /// must be valid for reads and writes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn rotate<T, const BYTES: bool>(left: usize, mid: *mut T, right: usize) {
+        if size_of::<T>() == 0 || left == 0 || right == 0 {
+            return;
+        }
+        let len = left + right;
+        // SAFETY: the parts are the caller's.
+        unsafe {
+            let first = mid.sub(left);
+            reverse::<T, BYTES>(first, left, len);
+            reverse::<T, BYTES>(mid, right, len);
+            reverse::<T, BYTES>(first, len, len);
+        }
+    }
+}
+
+/// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
+pub mod boxed_str {
+    #[inline]
+    pub fn clone(text: &Box<str>) -> Box<str> {
+        Box::from(&**text)
+    }
+    #[inline]
+    pub fn default() -> Box<str> {
+        Box::from("")
+    }
 }

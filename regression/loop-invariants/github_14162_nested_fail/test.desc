@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^  UNKNOWN .* a is written \(loop invariant too weak
+^VERIFICATION UNKNOWN$

@@ -199,9 +199,7 @@ bool goto_symext::claim_is_induction_hypothesis()
       return false;
 
   const BigInt bound = loop_unwind_bound(loop);
-  const auto it = cur_state->loop_iterations.find(loop);
-  const BigInt unwind = it == cur_state->loop_iterations.end() ? 0 : it->second;
-  return bound != 0 && unwind < bound - 1;
+  return bound != 0 && cur_state->loop_unwinds(loop) < bound - 1;
 }
 
 bool goto_symext::claim_strengthens_inductive_step()
@@ -210,5 +208,5 @@ bool goto_symext::claim_strengthens_inductive_step()
   // asserted on all but the last unwinding: this strengthens the step without
   // dropping the obligation (#2328).
   return inductive_step && first_loop &&
-         cur_state->loop_iterations[first_loop] < max_unwind - 1;
+         cur_state->loop_unwinds(first_loop) < max_unwind - 1;
 }

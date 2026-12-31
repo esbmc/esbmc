@@ -1,0 +1,6 @@
+regression/numpy/irep2_mask_rows_direct_size
+regression/numpy/irep2_mask_rows_direct_size_fail
+regression/python/irep2_dict_param_key
+regression/python/irep2_dict_param_key_fail
+regression/python/irep2_range_counter_join
+regression/python/irep2_range_counter_join_fail

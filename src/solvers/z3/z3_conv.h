@@ -236,7 +236,6 @@ private:
   parse_rational_bigint(Z3_string str, BigInt &numerator, BigInt &denominator);
 
 public:
-  virtual void output_smt();
   //  Must be first member; that way it's the last to be destroyed.
   z3::context z3_ctx;
   z3::solver solver;
