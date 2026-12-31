@@ -8503,6 +8503,8 @@ language. Trait objects also lead the priority list. No irep2 extension, no FFI 
   `const#77={ .name=const#72, .handler=const#76 }`; the call of `handle` starts with `IF _1.vtable == 0 THEN GOTO 1`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3958/3958, Z3 4.8.12 3937/3938; 20 are pinned to Bitwuzla.
   `format_debug_hash_map_order_pass` ran out of time with Z3, as on master, and passes alone in 185 s.
+  With master `4053fdfc1` merged: the 63 fixtures of this PR and of those merged pass under both solvers, and the driver writes the same MIR as
+  master for the 3977 others.
   Unit tests: 1029/1029. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master, or the same rejection, for the 3938 other fixtures.
 - Native oracle: 16/16 agree with Bitwuzla's counterexamples and 8/8 of the `_fail` ones with Z3's; the passing ones run on every input.
