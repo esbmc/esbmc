@@ -1,0 +1,5 @@
+regression/esbmc-cpp/map/map_storage_folds
+regression/esbmc-cpp/map/map_storage_folds_fail
+regression/esbmc-cpp/map/map_storage_null_new_fail
+regression/esbmc-cpp/map/map_storage_own_new
+regression/esbmc-cpp/map/map_storage_own_new_fail

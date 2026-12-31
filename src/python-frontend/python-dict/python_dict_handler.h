@@ -417,8 +417,7 @@ public:
    * @param annotation_node The annotation AST node (Subscript with slice)
    * @return The value type, or empty_typet if cannot be determined
    */
-  typet
-  get_dict_value_type_from_annotation(const nlohmann::json &annotation_node);
+  typet get_dict_value_type_from_annotation(const nlohmann::json &annotation);
 
   /**
    * @brief Returns the tuple type (key_type, value_type) for dict.popitem().
