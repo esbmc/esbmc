@@ -365,7 +365,6 @@ void goto_symext::assume(const expr2tc &the_assumption)
 
   record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
-  esbmct::hash_combine(cur_state->assumed_hash, assumption->crc());
 
   expr2tc tmp_guard = cur_state->guard.as_expr();
   target->assumption(tmp_guard, assumption, cur_state->source, first_loop);
@@ -391,7 +390,6 @@ void goto_symext::defer_assumption(const expr2tc &the_assumption)
   }
 
   cur_state->guard.guard_expr(assumption);
-  esbmct::hash_combine(cur_state->assumed_hash, assumption->crc());
   deferred_assumptions.push_back(
     {cur_state->guard.as_expr(), assumption, cur_state->source, first_loop});
 }

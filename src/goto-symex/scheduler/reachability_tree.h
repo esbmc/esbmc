@@ -302,8 +302,9 @@ public:
   /**
    *  Record that the subtree below the frame being explored was cut short --
    *  by the context bound, by MPOR, by a state-hash collision, by an unwind
-   *  bound truncating a loop, or by __ESBMC_switch_away_from -- rather than
-   *  exhausted. Sleep sets are sound only over an exhausted subtree:
+   *  bound truncating a loop, by a switch that drops parked paths, or by
+   *  __ESBMC_switch_away_from -- rather than exhausted. Sleep sets are sound
+   *  only over an exhausted subtree:
    *  skipping thread t at a node claims an already-explored schedule covers
    *  the interleaving, which a truncated search may never have produced. The
    *  two orders also differ in cost, so under --context-bound the covering
@@ -359,9 +360,10 @@ protected:
   scheduler_framet &get_cur_scheduler_frame();
   const scheduler_framet &get_cur_scheduler_frame() const;
 
-  /** Wake any sleeping thread the transition just taken is dependent on.
+  /** Wake any sleeping thread the transition just taken is dependent on, and
+   *  mark the search truncated if a switch would now drop parked paths.
    *  A no-op unless --sleep-sets is set. */
-  void wake_dependent_sleepers();
+  void update_sleep_set();
 
   bool dfs_explore_thread(unsigned int tid);
   void erase_current_frame();
