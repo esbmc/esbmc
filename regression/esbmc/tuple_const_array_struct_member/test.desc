@@ -1,4 +1,5 @@
 THOROUGH
 main.c
 --boolector --multi-property
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$

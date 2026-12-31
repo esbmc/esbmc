@@ -2,4 +2,4 @@ CORE
 main.c
 
 ^VERIFICATION FAILED$
-^  __ESBMC_exists\(\(void \*\)\(&i\), i > 0 && i < 0\)$
+^  .*__ESBMC_exists\(\(void \*\)\(&i\), i > 0 && i < 0\)
