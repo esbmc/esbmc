@@ -65,8 +65,8 @@ public:
   {
     id = "E" + integer2string(_id);
     _id += 1;
-    from_node = NULL;
-    to_node = NULL;
+    from_node = nullptr;
+    to_node = nullptr;
   }
   edget(nodet *from_node, nodet *to_node)
   {

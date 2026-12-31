@@ -33,8 +33,8 @@ const struct group_opt_templ python2goto_options[] = {
       "either a decimal N or 'module:N' to set the log-level of debug messages "
       "of the module to N; without module, it sets the global log-level"},
    }},
-  {"end", {{"", NULL, "end of options"}}},
-  {"Hidden Options", {{"", NULL, ""}}}};
+  {"end", {{"", nullptr, "end of options"}}},
+  {"Hidden Options", {{"", nullptr, ""}}}};
 
 class python2goto_parseopt : public parseoptions_baset, public language_uit
 {

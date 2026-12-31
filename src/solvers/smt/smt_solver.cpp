@@ -145,7 +145,7 @@ void smt_solver_baset::set_array_iface(array_iface *iface)
 
 void smt_solver_baset::set_fp_conv(fp_convt *iface)
 {
-  assert(fp_api == NULL && "set_fp_iface should only be called once");
+  assert(fp_api == nullptr && "set_fp_iface should only be called once");
   fp_api = iface;
 }
 
@@ -169,7 +169,7 @@ void smt_solver_baset::set_fp_conv(std::unique_ptr<fp_convt> iface)
 
 void smt_solver_baset::set_ra_conv(ra_apit *iface)
 {
-  assert(ra_api == NULL && "set_ra_conv should only be called once");
+  assert(ra_api == nullptr && "set_ra_conv should only be called once");
   ra_api = iface;
 }
 

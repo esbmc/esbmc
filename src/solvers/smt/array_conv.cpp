@@ -318,7 +318,7 @@ smt_astt array_convt::mk_unbounded_select(
   sel.converted = false;
   sel.src_array_update_num = ma->array_update_num;
   sel.idx = real_idx;
-  sel.val = NULL;
+  sel.val = nullptr;
   sel.ctx_level = ctx->ctx_level;
 
   // Record this index

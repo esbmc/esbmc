@@ -465,7 +465,7 @@ static FILE *fopen_exclusive(const std::string &path, const char *mode)
   int fd = open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
 #endif
   if (fd < 0)
-    return NULL;
+    return nullptr;
 
 #ifdef _WIN32
   FILE *f = _fdopen(fd, mode);
@@ -494,7 +494,7 @@ static inline std::string with_unique_tmp_path(F &&f, const std::string &format)
 tmp_file
 file_operations::create_tmp_file(const std::string &format, const char *mode)
 {
-  FILE *r = NULL;
+  FILE *r = nullptr;
   std::string path = with_unique_tmp_path(
     [&r, mode](auto path) {
       r = fopen_exclusive(path.string(), mode);
