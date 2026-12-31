@@ -1,5 +1,6 @@
 THOROUGH
 main.c
 --boolector --multi-property
+REQUIRES boolector
 ^\s*FAILED\s+\[main\.assertion\.1\]
 ^VERIFICATION FAILED$
