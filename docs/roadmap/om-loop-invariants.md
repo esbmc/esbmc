@@ -14,12 +14,12 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0b | a call whose target a havoc drops disables the inductive step (soundness) | in review |
 | 1 | no property checks on the entry condition k-induction assumes | not started; ready |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | #14515, open |
 
 ## Findings
 
