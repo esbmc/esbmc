@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--unwind 4
+^VERIFICATION FAILED$
+^  the loop can stop before p\[0\]$

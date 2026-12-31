@@ -1254,6 +1254,15 @@ pub mod format {
             self.result
         }
     }
+    /// Stands for the `fmt::Arguments` of a literal behind a `&dyn Debug`. As in core, the
+    /// options of the placeholder do not apply to its text.
+    pub struct Literal<'a>(pub &'a str);
+    impl fmt::Debug for Literal<'_> {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
     pub fn forward<T: Append + ?Sized, const STYLE: u8>(
