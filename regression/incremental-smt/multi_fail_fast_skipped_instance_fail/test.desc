@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --multi-fail-fast 1 --unwind 5 --smt-during-symex --smt-symex-guard
+^  NOT CHECKED +\[main\.assertion\.1\] +line 10 +a is not i$
+^  FAILED +\[main\.assertion\.2\] +line 12 +a is not 6$
+^VERIFICATION FAILED$

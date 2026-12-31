@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --multi-fail-fast 1 --unwind 5
+^  PASSED +\[main\.assertion\.1\] +line +9 +a is not i$
+^  PASSED +\[main\.assertion\.2\] +line 11 +a is not 6$
+^VERIFICATION SUCCESSFUL$

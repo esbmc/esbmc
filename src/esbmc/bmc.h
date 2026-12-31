@@ -287,6 +287,13 @@ private:
   /// reported check always, any other under --report-unreached-claims.
   void seed_unreached_claims(const symex_target_equationt &eq) const;
 
+  /// Takes back the proof of a property that has an instance among the claims
+  /// numbered in \p skipped, which this run did not solve. Call it once every
+  /// claim is done, as a proof of another instance would restore the row.
+  void withdraw_skipped_claims(
+    const symex_target_equationt &eq,
+    const std::unordered_set<size_t> &skipped) const;
+
   /// Record the verdict a satisfiable answer earns for one claim: Failed, or
   /// Unknown when the model witnesses only the invariant abstraction rather
   /// than a reachable state (issue #7480). Returns the solver whose model to

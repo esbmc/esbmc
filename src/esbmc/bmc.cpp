@@ -3749,6 +3749,8 @@ smt_resultt bmct::multi_property_check(
   // / overflow checks ahead of the user's real bugs.
   std::vector<size_t> jobs;
   proof_tallyt proof_tally;
+  // The claims --multi-fail-fast left unsolved.
+  std::unordered_set<size_t> skipped_claims;
 
   // For coverage info
   auto &reached_claims = symex->goto_functions.reached_claims;
@@ -3907,6 +3909,7 @@ smt_resultt bmct::multi_property_check(
                        &withhold_proofs,
                        &clears_proved_claims,
                        &proof_tally,
+                       &skipped_claims,
                        &runtime_solver](const size_t &i) {
     //"multi-fail-fast n": stop after first n SATs found. A coverage run has
     // to identify the claim first: only instrumented probes count towards the
@@ -3919,7 +3922,11 @@ smt_resultt bmct::multi_property_check(
       // of the program's properties and must say so.
       report_incomplete = true;
       if (!is_cov_run)
+      {
+        std::lock_guard lock(result_mutex);
+        skipped_claims.insert(i);
         return;
+      }
     }
 
     claim_slice_buffert slice(eq);
@@ -4487,6 +4494,8 @@ smt_resultt bmct::multi_property_check(
     },
     emit_partial);
 
+  withdraw_skipped_claims(eq, skipped_claims);
+
   // Only now is every instance of an assertion decided.
   proof_tally.for_each_proved([this](const claim_slicer &claim) {
     clear_verified_claims_in_goto(claim, claim.is_goto_cov);
@@ -4562,6 +4571,26 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
     options.get_bool_option("report-unreached-claims") ||
     !options.get_option("report-property-class").empty())
     seed_unreached_claims(eq);
+}
+
+void bmct::withdraw_skipped_claims(
+  const symex_target_equationt &eq,
+  const std::unordered_set<size_t> &skipped) const
+{
+  if (skipped.empty())
+    return;
+
+  size_t claim = 0;
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (!step.is_assert() || !skipped.count(++claim))
+      continue;
+    const std::string description = id2string(step.comment);
+    const property_locationt loc =
+      classified_location(options, *step.source.pc, description, step.pointer);
+    verdict_table(loc).record_undecided(
+      property_key(*step.source.pc, description, step.pointer), loc);
+  }
 }
 
 void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
