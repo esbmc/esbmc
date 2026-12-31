@@ -312,7 +312,7 @@ std::vector<collected_nondet_value> collect_nondet_values(
 
 /// The inputs --all-witnesses blocks, in call order: collect_nondet_values
 /// plus every nondet an on-trace assume or assert outside library sources
-/// reads directly.
+/// reads directly, then the uninitialised_heap_reads.
 std::vector<collected_nondet_value> collect_enumeration_inputs(
   const symex_target_equationt &target,
   smt_convt &smt_conv);
