@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^unsupported Rust assembly at .*main\.rs:1[06]:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
