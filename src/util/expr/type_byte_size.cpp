@@ -909,11 +909,8 @@ BigInt alignment(const typet &type, const namespacet &ns)
 {
   // we need to consider a number of different cases:
   // - alignment specified in the source, which will be recorded in
-  // "alignment"
-  // - alignment induced by packing ("The alignment of a member will
-  // be on a boundary that is either a multiple of n or a multiple of
-  // the size of the member, whichever is smaller."); both
-  // "alignment" and "packed" will be set
+  // "alignment"; it holds for a "packed" type too, whose members alone are
+  // packed
   // - natural alignment, when neither "alignment" nor "packed"
   // are set
   // - dense packing with only "packed" set.
@@ -929,11 +926,9 @@ BigInt alignment(const typet &type, const namespacet &ns)
   if (given_alignment.is_not_nil())
     to_integer(given_alignment, a_int);
 
-  // alignment but no packing
-  if (a_int > 0 && !type.get_bool("packed"))
+  if (a_int > 0)
     return a_int;
-  // no alignment, packing
-  else if (a_int == 0 && type.get_bool("packed"))
+  if (type.get_bool("packed"))
     return 1;
 
   // compute default
@@ -963,11 +958,6 @@ BigInt alignment(const typet &type, const namespacet &ns)
     result = alignment(ns.follow(type), ns);
   else
     result = 1;
-
-  // if an alignment had been provided and packing was requested, take
-  // the smallest alignment
-  if (a_int > 0 && a_int < result)
-    result = a_int;
 
   return result;
 }
