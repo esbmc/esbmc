@@ -911,6 +911,19 @@ protected:
     const expr2tc &src_arg,
     const expr2tc &n_arg);
 
+  /** Whether @p ptr's value set holds an unknown or invalid target. */
+  bool has_unnamed_target(const expr2tc &ptr);
+
+  /** The guard a memory builtin's assignment needs for @p item, one of the
+   *  targets @p items of @p ptr. An only target needs none if @p ptr can
+   *  otherwise only be NULL, as for a store: with one, the value assigned is a
+   *  conditional, which is not propagated. The path guard is left out for the
+   *  same reason: symex_assign adds it to the step. */
+  expr2tc target_guard(
+    const expr2tc &ptr,
+    const std::list<dereference_callbackt::internal_item> &items,
+    const dereference_callbackt::internal_item &item);
+
   /** An INTERNAL dereference drops an unknown or invalid target without a
    *  claim, so the memory builtins claim it themselves when @p ptr's value
    *  set holds one and @p n is nonzero. */

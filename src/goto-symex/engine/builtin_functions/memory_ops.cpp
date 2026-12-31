@@ -948,21 +948,32 @@ void goto_symext::claim_not_code(const expr2tc &guard)
     "dereference failure: trying to deref a ptr code");
 }
 
+bool goto_symext::has_unnamed_target(const expr2tc &ptr)
+{
+  expr2tc l1_ptr = ptr;
+  cur_state->top().level1.rename(l1_ptr);
+  value_setst::valuest targets;
+  cur_state->value_set.get_value_set(l1_ptr, targets);
+  return std::any_of(targets.begin(), targets.end(), [](const expr2tc &t) {
+    return is_unknown2t(t) || is_invalid2t(t);
+  });
+}
+
+expr2tc goto_symext::target_guard(
+  const expr2tc &ptr,
+  const std::list<dereference_callbackt::internal_item> &items,
+  const dereference_callbackt::internal_item &item)
+{
+  return items.size() == 1 && !has_unnamed_target(ptr) ? gen_true_expr()
+                                                       : item.guard;
+}
+
 void goto_symext::claim_valid_operand(
   const expr2tc &ptr,
   const expr2tc &n,
   const std::string &func)
 {
-  if (options.get_bool_option("no-pointer-check"))
-    return;
-
-  expr2tc l1_ptr = ptr;
-  cur_state->top().level1.rename(l1_ptr);
-  value_setst::valuest targets;
-  cur_state->value_set.get_value_set(l1_ptr, targets);
-  if (std::none_of(targets.begin(), targets.end(), [](const expr2tc &t) {
-        return is_unknown2t(t) || is_invalid2t(t);
-      }))
+  if (options.get_bool_option("no-pointer-check") || !has_unnamed_target(ptr))
     return;
 
   expr2tc check =
@@ -1534,8 +1545,7 @@ void goto_symext::intrinsic_memcpy_impl(
 
   for (dereference_callbackt::internal_item &item : internal_deref_items)
   {
-    guard2tc guard = ex_state.cur_state->guard;
-    guard.add(item.guard);
+    const expr2tc guard = target_guard(dst_arg, internal_deref_items, item);
     // expr2tc &item_object = item.object;
     // expr2tc &item_offset = item.offset;
 
@@ -1612,8 +1622,9 @@ void goto_symext::intrinsic_memcpy_impl(
         write_checked = true;
       }
 
-      guard2tc assignment_guard = guard;
-      assignment_guard.add(src_item.guard);
+      guard2tc assignment_guard;
+      assignment_guard.add(guard);
+      assignment_guard.add(target_guard(src_arg, src_items, src_item));
 
       symex_assign(
         code_assign2tc(item.object, new_object), false, assignment_guard);
@@ -2177,10 +2188,10 @@ void goto_symext::intrinsic_memset(
   // Where are we pointing to?
   for (auto &item : internal_deref_items)
   {
-    guard2tc guard = ex_state.cur_state->guard;
+    guard2tc guard;
     expr2tc item_object = item.object;
     expr2tc item_offset = item.offset;
-    guard.add(item.guard);
+    guard.add(target_guard(arg0, internal_deref_items, item));
 
     cur_state->rename(item_object);
     cur_state->rename(item_offset);
@@ -2512,13 +2523,7 @@ void goto_symext::intrinsic_havoc_object(
   {
     // An INTERNAL dereference drops an unknown or invalid target without a
     // claim. Check it as the byte write it stands for.
-    expr2tc l1_ptr = call.operands[0];
-    cur_state->top().level1.rename(l1_ptr);
-    value_setst::valuest targets;
-    cur_state->value_set.get_value_set(l1_ptr, targets);
-    if (std::any_of(targets.begin(), targets.end(), [](const expr2tc &t) {
-          return is_unknown2t(t) || is_invalid2t(t);
-        }))
+    if (has_unnamed_target(call.operands[0]))
     {
       expr2tc write = dereference2tc(get_uint8_type(), call.operands[0]);
       dereference(write, dereferencet::WRITE);
