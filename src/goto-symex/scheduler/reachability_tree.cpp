@@ -628,10 +628,10 @@ void reachability_treet::switch_to_next_execution_state()
 
 void reachability_treet::drain_to_unexplored()
 {
-  while (exploration_frames.size() > 0 && !step_next_state())
+  while (!exploration_frames.empty() && !step_next_state())
     erase_current_frame();
 
-  if (exploration_frames.size() > 0)
+  if (!exploration_frames.empty())
     cur_frame_it++;
 }
 
@@ -644,7 +644,7 @@ bool reachability_treet::reset_to_unexplored_state()
   erase_current_frame();
   drain_to_unexplored();
 
-  if (exploration_frames.size() && !smt_during_symex)
+  if (!exploration_frames.empty() && !smt_during_symex)
   {
     // The assertions up to here were all checked in the trace we just
     // backtracked from, so don't check them again.
@@ -658,7 +658,7 @@ bool reachability_treet::reset_to_unexplored_state()
     cur_frame_it->state->remaining_claims -= num_asserts;
   }
 
-  return exploration_frames.size();
+  return !exploration_frames.empty();
 }
 
 void reachability_treet::print_ileave_trace() const

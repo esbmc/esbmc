@@ -15,7 +15,7 @@
 
 void tuple_node_smt_ast::make_free(smt_solver_baset *ctx)
 {
-  if (elements.size() != 0)
+  if (!elements.empty())
     return;
 
   const std::vector<type2tc> &members =

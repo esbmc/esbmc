@@ -25,7 +25,7 @@ std::string type2name(const typet &type)
   if (type.cmt_volatile())
     result += 'v';
 
-  if (type.id() == "")
+  if (type.id().empty())
   {
     log_error("Empty type encountered when creating struct irep");
     abort();

@@ -3299,7 +3299,7 @@ void dereferencet::construct_struct_ref_from_dyn_offset(
   construct_struct_ref_from_dyn_offs_rec(
     value, offs, type, guard, gen_true_expr(), mode, resolved_list);
 
-  if (resolved_list.size() == 0)
+  if (resolved_list.empty())
   {
     // No legal accesses.
     value = expr2tc();

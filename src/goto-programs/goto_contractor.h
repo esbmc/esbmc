@@ -616,7 +616,7 @@ public:
 
     if (c == nullptr)
       return false;
-    else if (map.var_map.size() == 0)
+    else if (map.var_map.empty())
       return false;
 
     contractor = Contractor(c);

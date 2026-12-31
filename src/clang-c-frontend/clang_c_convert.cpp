@@ -1146,7 +1146,7 @@ bool clang_c_convertert::get_function_params(
   const clang::FunctionDecl &fd,
   code_typet::argumentst &params)
 {
-  if (!fd.parameters().size()) // return if no parameter
+  if (fd.parameters().empty()) // return if no parameter
     return false;
 
   for (auto const &pdecl : fd.parameters())

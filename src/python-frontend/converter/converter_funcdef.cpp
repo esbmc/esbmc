@@ -436,7 +436,7 @@ code_blockt python_converter::bind_capture_cells(
 static bool sizes_target_by_first_argument(const nlohmann::json &value)
 {
   return value.contains("args") && value["args"].is_array() &&
-         value["args"].size() > 0 && value["args"][0].contains("value") &&
+         !value["args"].empty() && value["args"][0].contains("value") &&
          value["args"][0]["value"].is_string() &&
          value["func"].value("_type", "") != "Attribute";
 }

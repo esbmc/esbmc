@@ -463,7 +463,7 @@ python_converter::simple_call_return_value(const nlohmann::json &call) const
     (*ast_json)["body"], call["func"]["id"].get<std::string>());
   if (
     func_node.empty() ||
-    call.value("keywords", nlohmann::json::array()).size() ||
+    !call.value("keywords", nlohmann::json::array()).empty() ||
     func_node["args"]["args"].size() != call["args"].size())
     return std::nullopt;
   for (const auto &arg : call["args"])

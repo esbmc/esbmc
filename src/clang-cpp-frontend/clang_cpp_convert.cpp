@@ -4001,7 +4001,7 @@ void clang_cpp_convertert::gen_typecast_base_ctor_call(
   exprt &initializer)
 {
   // sanity checks
-  assert(initializer.derived_this_arg() != "");
+  assert(!initializer.derived_this_arg().empty());
   assert(initializer.base_ctor_derived());
 
   // get base ctor this type
@@ -4009,7 +4009,7 @@ void clang_cpp_convertert::gen_typecast_base_ctor_call(
   const code_typet::argumentst &base_ctor_arguments =
     base_ctor_code_type.arguments();
   // at least one argument representing `this` in base class ctor
-  assert(base_ctor_arguments.size() >= 1);
+  assert(!base_ctor_arguments.empty());
   // Get the type of base `this` represented by the base class ctor
   const typet base_ctor_this_type = base_ctor_arguments.at(0).type();
 

@@ -175,7 +175,7 @@ exprt python_converter::resolve_function_call(
   exprt arg = args_expr.operands()[0];
 
   // Handle address_of wrapper
-  if (arg.is_address_of() && arg.operands().size() > 0)
+  if (arg.is_address_of() && !arg.operands().empty())
     arg = arg.operands()[0];
 
   // If the argument is itself a function call, recursively resolve it

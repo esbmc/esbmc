@@ -175,14 +175,14 @@ void check_solver_availability(const optionst &options)
 static solver_creator &
 pick_solver(std::string &solver_name, const optionst &options)
 {
-  if (solver_name == "")
+  if (solver_name.empty())
     solver_name = resolve_user_solver_choice(options);
 
   // --ir and --ir-ieee both request integer/real arithmetic (both set the
   // "int-encoding" option). Default to Z3, which supports the Int/Real sorts,
   // when no solver was chosen. Keying off "int-encoding" rather than the raw
   // "ir" flag is what lets --ir-ieee auto-select too (issue #5179).
-  if (solver_name == "" && options.get_bool_option("int-encoding"))
+  if (solver_name.empty() && options.get_bool_option("int-encoding"))
   {
 #ifdef Z3
     if (esbmc_solvers.contains("z3"))
@@ -202,7 +202,7 @@ pick_solver(std::string &solver_name, const optionst &options)
       "integer/real mode");
 #endif
   }
-  if (solver_name == "")
+  if (solver_name.empty())
     solver_name = pick_default_solver();
 
   // Integer/real encoding is incompatible with bit-vector-only backends

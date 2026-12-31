@@ -597,7 +597,7 @@ unsigned int bytesn_type_name_to_size(ElementaryTypeNameT type)
 // rule parameter-list
 ParameterListT get_parameter_list_t(const nlohmann::json &type_name)
 {
-  if (type_name["parameters"].size() == 0)
+  if (type_name["parameters"].empty())
   {
     return EMPTY;
   }
@@ -1220,7 +1220,7 @@ FunctionDeclRefT get_func_decl_ref_t(const nlohmann::json &decl)
     decl["nodeType"] == "FunctionDefinition" ||
     decl["nodeType"] == "EventDefinition");
   if (
-    decl["parameters"]["parameters"].size() == 0 ||
+    decl["parameters"]["parameters"].empty() ||
     (decl.contains("kind") && decl["kind"] == "constructor"))
   {
     return FunctionNoProto;

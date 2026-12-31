@@ -1391,7 +1391,7 @@ void goto_symext::run_intrinsic(
   // fresh infinite array of what the result points to.
   if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
-    assert(func_call.operands.size() == 0 && "Wrong signature");
+    assert(func_call.operands.empty() && "Wrong signature");
     // The guard is added to the path guard, so passing that guard here made
     // the binding `guard ? new : old` and the list's size non-constant.
     symex_mem_inf(
@@ -1994,7 +1994,7 @@ void goto_symext::add_memory_leak_checks()
       sym_expr2 = sym_expr2->with_type(migrate_symbol_type(*sym));
       const expr2tc object = sym_expr2;
 
-      assert(cur_state->call_stack.size() >= 1);
+      assert(!cur_state->call_stack.empty());
       cur_state->rename(sym_expr2);
 
       /* The suffix says which pointers of the object the entry stands for; it

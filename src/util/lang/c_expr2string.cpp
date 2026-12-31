@@ -76,7 +76,7 @@ std::string c_expr2stringt::convert_rec(
 
   std::string q = new_qualifiers.as_string();
 
-  std::string d = declarator == "" ? declarator : " " + declarator;
+  std::string d = declarator.empty() ? declarator : " " + declarator;
 
   if (src.is_bool())
   {
@@ -129,7 +129,7 @@ std::string c_expr2stringt::convert_rec(
     std::string dest = q;
 
     const irep_idt &tag = struct_type.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + id2string(tag);
 
     dest += " {";
@@ -150,7 +150,7 @@ std::string c_expr2stringt::convert_rec(
   {
     std::string dest = q;
     const std::string &tag = src.tag().as_string();
-    if (tag == "")
+    if (tag.empty())
       dest += "struct";
     else
       dest += " " + tag;
@@ -164,7 +164,7 @@ std::string c_expr2stringt::convert_rec(
     std::string dest = q;
 
     const irep_idt &tag = union_type.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + id2string(tag);
     dest += " {";
     for (auto const &it : union_type.components())
@@ -180,7 +180,7 @@ std::string c_expr2stringt::convert_rec(
   else if (src.id() == "c_enum" || src.id() == "incomplete_c_enum")
   {
     std::string result = q + "enum";
-    if (src.name() != "")
+    if (!src.name().empty())
       result += " " + src.tag().as_string();
     result += d;
     return result;
@@ -217,7 +217,7 @@ std::string c_expr2stringt::convert_rec(
 
     std::string tmp = convert(src.subtype());
 
-    if (q == "")
+    if (q.empty())
       return tmp + " *" + d;
 
     return q + " (" + tmp + " *)" + d;
@@ -249,7 +249,7 @@ std::string c_expr2stringt::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -259,7 +259,7 @@ std::string c_expr2stringt::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -317,7 +317,7 @@ c_expr2stringt::convert_typecast(const exprt &src, unsigned &precedence)
   {
     std::string dest;
     const std::string &tag = type.tag().as_string();
-    assert(tag != "");
+    assert(!tag.empty());
     dest += " " + tag;
     return dest;
   }
@@ -325,7 +325,7 @@ c_expr2stringt::convert_typecast(const exprt &src, unsigned &precedence)
   {
     std::string dest;
     const std::string &tag = type.tag().as_string();
-    assert(tag != "");
+    assert(!tag.empty());
     dest += " " + tag;
   }
   else
@@ -720,7 +720,7 @@ c_expr2stringt::convert_malloc(const exprt &src, unsigned &precedence)
 std::string
 c_expr2stringt::convert_nondet(const exprt &src, unsigned &precedence)
 {
-  if (src.operands().size() != 0)
+  if (!src.operands().empty())
     return convert_norep(src, precedence);
 
   return "NONDET(" + convert(src.type()) + ")";
@@ -1136,7 +1136,7 @@ c_expr2stringt::convert_constant(const exprt &src, unsigned &precedence)
   const std::string &value = src.value().as_string();
   std::string dest;
 
-  if (cformat != "")
+  if (!cformat.empty())
     dest = cformat;
   else if (src.id() == "string-constant")
   {
@@ -1201,14 +1201,14 @@ c_expr2stringt::convert_constant(const exprt &src, unsigned &precedence)
     }
     dest = flt.format(format);
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (type.id() == "fixedbv")
   {
     dest = fixedbvt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (is_array_like(type))
@@ -1586,7 +1586,7 @@ c_expr2stringt::convert_code_ifthenelse(const codet &src, unsigned indent)
 std::string
 c_expr2stringt::convert_code_return(const codet &src, unsigned indent)
 {
-  if (src.operands().size() != 0 && src.operands().size() != 1)
+  if (!src.operands().empty() && src.operands().size() != 1)
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -1636,7 +1636,7 @@ std::string c_expr2stringt::convert_code_break(const codet &, unsigned indent)
 std::string
 c_expr2stringt::convert_code_switch(const codet &src, unsigned indent)
 {
-  if (src.operands().size() < 1)
+  if (src.operands().empty())
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -1741,14 +1741,14 @@ std::string c_expr2stringt::convert_code_decl(const codet &src, unsigned indent)
   if (followed.id() == "struct")
   {
     const std::string &tag = followed.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += tag + " ";
     dest += declarator;
   }
   else if (followed.id() == "union")
   {
     const std::string &tag = followed.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += tag + " ";
     dest += declarator;
   }

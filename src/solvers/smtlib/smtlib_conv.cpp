@@ -180,7 +180,7 @@ smtlib_convt::file_emitter::file_emitter(const std::string &path)
   : out_stream(nullptr)
 {
   // We may be being instructed to just output to a file.
-  if (path == "")
+  if (path.empty())
     return;
 
   // Open a file, do nothing else.
@@ -204,7 +204,7 @@ smtlib_convt::process_emitter::process_emitter(const std::string &cmd)
     org_sigpipe_handler(nullptr),
     solver_proc_pid(-1)
 {
-  if (cmd == "")
+  if (cmd.empty())
     return;
 
   // Setup: open a pipe to the smtlib solver. There seems to be no standard C++

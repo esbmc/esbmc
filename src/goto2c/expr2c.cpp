@@ -138,7 +138,7 @@ std::string expr2ct::convert_rec(
   if (new_qualifiers.is_restricted)
     rst_q += "__restrict ";
 
-  std::string d = declarator == "" ? declarator : " " + declarator;
+  std::string d = declarator.empty() ? declarator : " " + declarator;
 
   if (src.is_bool())
   {
@@ -244,7 +244,7 @@ std::string expr2ct::convert_rec(
   else if (src.id() == "c_enum" || src.id() == "incomplete_c_enum")
   {
     std::string result = q + "enum";
-    if (src.name() != "")
+    if (!src.name().empty())
       result += " " + src.tag().as_string();
     result += d;
     return result;
@@ -253,7 +253,7 @@ std::string expr2ct::convert_rec(
   {
     std::string dest = q + "struct";
     const std::string &tag = src.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + tag;
     dest += d;
     return dest;
@@ -285,7 +285,7 @@ std::string expr2ct::convert_rec(
       }
       // Before finishing with the parameters list,
       // check if it is a variadic function
-      if (type.has_ellipsis() && type.arguments().size() > 0)
+      if (type.has_ellipsis() && !type.arguments().empty())
         dest += ", ... ";
       dest += ')';
 
@@ -337,7 +337,7 @@ std::string expr2ct::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -369,7 +369,7 @@ std::string expr2ct::convert_rec(
     }
     // Before finishing with the parameters list,
     // check if it is a variadic function
-    if (type.has_ellipsis() && type.arguments().size() > 0)
+    if (type.has_ellipsis() && !type.arguments().empty())
       dest += ", ... ";
     dest += ')';
 
@@ -421,7 +421,7 @@ std::string expr2ct::convert_code_free(const codet &src, unsigned indent)
 
 std::string expr2ct::convert_code_return(const codet &src, unsigned indent)
 {
-  if (src.operands().size() != 0 && src.operands().size() != 1)
+  if (!src.operands().empty() && src.operands().size() != 1)
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -1213,7 +1213,7 @@ std::string expr2ct::convert_constant(const exprt &src, unsigned &precedence)
   const std::string &value = src.value().as_string();
   std::string dest;
 
-  if (cformat != "")
+  if (!cformat.empty())
     dest = cformat;
   else if (src.id() == "string-constant")
   {
@@ -1258,14 +1258,14 @@ std::string expr2ct::convert_constant(const exprt &src, unsigned &precedence)
   {
     dest = ieee_floatt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (type.id() == "fixedbv")
   {
     dest = fixedbvt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (is_array_like(type))
@@ -1415,7 +1415,7 @@ std::string expr2ct::convert_alloca(const exprt &src, unsigned &precedence)
 // that appear in "esbmc_intrinsics.h".
 std::string expr2ct::convert_nondet(const exprt &src, unsigned &precedence)
 {
-  if (src.operands().size() != 0)
+  if (!src.operands().empty())
     return convert_norep(src, precedence);
 
   std::string type_str = "";

@@ -79,7 +79,7 @@ exprt gen_zero(const typet &type, bool array_as_array_of)
   else if (type_id == "union")
   {
     union_exprt new_result(type);
-    if (to_union_type(type).components().size() > 0)
+    if (!to_union_type(type).components().empty())
     {
       new_result.set_component_name(
         to_union_type(type).components().begin()->name());
@@ -198,7 +198,7 @@ exprt gen_or(const exprt &op1, const exprt &op2, const exprt &op3)
 
 void gen_binary(exprt &expr, const std::string &id, bool default_value)
 {
-  if (expr.operands().size() == 0)
+  if (expr.operands().empty())
   {
     if (default_value)
       expr.make_true();

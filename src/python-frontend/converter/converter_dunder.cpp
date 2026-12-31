@@ -498,7 +498,7 @@ bool python_converter::refuse_skipped_dunder(
     dunders.begin(), dunders.end(), [&](const std::string &dunder) {
       const std::optional<std::string> owner =
         family_method_owner(name, dunder);
-      return owner ? *owner != std::string()
+      return owner ? !(*owner).empty()
                    : imported_family_may_define(name, dunder);
     });
   if (defined == dunders.end())

@@ -66,7 +66,7 @@ goto_cfg::goto_cfg(goto_functionst &goto_functions)
         bb->end = start;
       }
 
-      if (bbs.size() > 0)
+      if (!bbs.empty())
       {
         bbs.back()->successors.insert(bb);
         bb->predecessors.insert(bbs.back());

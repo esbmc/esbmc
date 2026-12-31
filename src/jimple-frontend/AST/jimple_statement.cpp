@@ -279,7 +279,7 @@ expr2tc jimple_invoke::to_code2t(
 
   // The @this / @parameterN assignments mirror to_exprt: the arguments alone
   // do not bind the callee's parameter symbols.
-  if (variable != "")
+  if (!variable.empty())
   {
     expr2tc this_expression =
       jimple_symbol(variable).to_expr2t(ctx, class_name, function_name);

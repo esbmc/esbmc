@@ -1689,7 +1689,7 @@ bool goto_convert_functionst::convert_native_rec(
       x->location = sw.location;
       if (
         options.get_bool_option("validate-violation-witness") ||
-        options.get_option("witness-output-yaml") != "")
+        !options.get_option("witness-output-yaml").empty())
         for (const auto &op : it.second)
         {
           BigInt val;
@@ -2217,7 +2217,7 @@ void goto_convert_functionst::collect_type(
 
   if (type.id() == "symbol")
   {
-    assert(type.identifier() != "");
+    assert(!type.identifier().empty());
     deps.insert(type.identifier());
     return;
   }
@@ -2460,7 +2460,7 @@ void goto_convert_functionst::wallop_type_impl(
   std::set<irep_idt> &deps = it->second;
 
   // If this type doesn't depend on anything, no need to rename anything.
-  if (deps.size() == 0)
+  if (deps.empty())
     return;
 
   // Check if we're already processing this type (cycle detection)

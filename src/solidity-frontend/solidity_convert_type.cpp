@@ -635,7 +635,7 @@ bool solidity_convertert::get_func_decl_ref_type(
 
     type.return_type() = std::move(return_type);
 
-    if (!type.arguments().size())
+    if (type.arguments().empty())
       type.make_ellipsis();
 
     new_type = std::move(type);

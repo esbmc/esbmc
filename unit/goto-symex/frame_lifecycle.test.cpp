@@ -117,7 +117,7 @@ int main(void) { return mid(2); }
   REQUIRE(e.call_stack_depth() == 1);
 
   auto eq = e.run();
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 
@@ -154,7 +154,7 @@ int main(void)
 )");
 
   auto eq = e.run();
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 
@@ -172,7 +172,7 @@ int main(void)
 )");
 
   auto eq = e.run();
-  REQUIRE(l1_activations(*eq, "step").size() >= 1);
+  REQUIRE(!l1_activations(*eq, "step").empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 

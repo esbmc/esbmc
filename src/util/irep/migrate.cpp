@@ -383,7 +383,7 @@ static type2tc migrate_type0(const typet &type)
     }
 
     irep_idt name = type.get("tag");
-    if (name.as_string() == "")
+    if (name.as_string().empty())
       name = type.get("name"); // C++
 
     bool packed = type.get_bool("packed");
@@ -419,7 +419,7 @@ static type2tc migrate_type0(const typet &type)
     }
 
     irep_idt name = type.get("tag");
-    if (name.as_string() == "")
+    if (name.as_string().empty())
       name = type.get("name"); // CBMC serializes the aggregate tag under "name"
     return union_type2tc(
       members,
@@ -1673,7 +1673,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::typecast)
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -1696,7 +1696,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "bitcast")
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -1708,7 +1708,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "nearbyint")
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -2913,7 +2913,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     if (expr.operands().size() == 1)
       migrate_expr(expr.op0(), theop);
     else
-      assert(expr.operands().size() == 0);
+      assert(expr.operands().empty());
     new_expr_ref = code_return2tc(theop, expr.location());
     return;
   }
@@ -3794,7 +3794,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     name.identifier(ref2.name);
     thetype.get_sub().push_back(name);
 
-    if (ref2.template_args.size() != 0)
+    if (!ref2.template_args.empty())
     {
       exprt args("template_args");
       exprt &arglist = static_cast<exprt &>(args.add("arguments"));

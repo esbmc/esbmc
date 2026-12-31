@@ -388,7 +388,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   const not2t *old_not = try_to_not2t(old_guard);
   if (
-    options.get_option("witness-output-yaml") != "" && forward &&
+    !options.get_option("witness-output-yaml").empty() && forward &&
     !is_constant(old_guard) && !(old_not && is_constant(old_not->value)))
   {
     // Make cond=true mean that the branch body was reached. This holds for

@@ -248,8 +248,7 @@ symbolt *python_converter::find_method_in_imported_base(
       base_class_node["value"]["id"].get<std::string>());
   // A class this file defines itself shadows an import of the same name;
   // reaching into the module would bind the method off an unrelated class.
-  else if (
-    json_utils::find_class((*ast_json)["body"], base_class) == nlohmann::json())
+  else if (json_utils::find_class((*ast_json)["body"], base_class).empty())
   {
     const auto binding = from_import_binding(*ast_json, base_class);
     module_path = binding.first;
@@ -1089,7 +1088,7 @@ symbolt *python_converter::find_function_in_base_classes(
   // Find class node in the AST
   auto class_node = json_utils::find_class((*ast_json)["body"], class_name);
 
-  if (class_node == nlohmann::json())
+  if (class_node.empty())
     return nullptr;
 
   // Name of the callee under the current class: for a constructor it is the

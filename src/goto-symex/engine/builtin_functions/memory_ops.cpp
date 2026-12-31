@@ -1444,14 +1444,14 @@ void goto_symext::intrinsic_memcpy_impl(
   internal_deref_items.clear();
   dereference(src_deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
   }
 
   src_items.splice(src_items.end(), internal_deref_items);
-  assert(internal_deref_items.size() == 0);
+  assert(internal_deref_items.empty());
 
   // Sane checks here
   for (dereference_callbackt::internal_item &item : src_items)
@@ -1955,7 +1955,7 @@ void goto_symext::intrinsic_memchr(
   expr2tc deref = dereference2tc(get_empty_type(), buf_arg);
   dereference(deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
@@ -2144,7 +2144,7 @@ void goto_symext::intrinsic_memset(
   cur_state->rename(arg1);
   cur_state->rename(arg2);
   if (
-    !internal_deref_items.size() || !arg1 || !arg2 ||
+    internal_deref_items.empty() || !arg1 || !arg2 ||
     options.get_bool_option("no-simplify"))
   {
     /* Not sure what to do here, let's rely

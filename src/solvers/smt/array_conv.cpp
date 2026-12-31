@@ -173,7 +173,7 @@ smt_astt array_convt::mk_select(
   if (is_unbounded_array(ma->sort))
     return mk_unbounded_select(ma, idx, ressort);
 
-  assert(ma->array_fields.size() != 0);
+  assert(!ma->array_fields.empty());
 
   // If this is a constant index, then simply access the designated element.
   if (is_constant_int2t(idx))
@@ -195,7 +195,7 @@ smt_astt array_convt::mk_select(
   smt_astt real_idx = ctx->convert_ast(idx);
   size_t dom_width = ma->sort->get_domain_width();
 
-  assert(ma->array_fields.size() >= 1);
+  assert(!ma->array_fields.empty());
   smt_astt theval = fresh; // Failed-to-look-up value
   for (unsigned long i = 0; i < ma->array_fields.size(); i++)
   {
@@ -218,7 +218,7 @@ smt_astt array_convt::mk_store(
   if (is_unbounded_array(ma->sort))
     return mk_unbounded_store(ma, idx, value, ressort);
 
-  assert(ma->array_fields.size() != 0);
+  assert(!ma->array_fields.empty());
 
   array_ast *mast = new_ast(ressort, ma->array_fields);
 
@@ -387,7 +387,7 @@ smt_astt array_convt::array_ite(
 
   // For each element, make an ite.
   assert(
-    true_arr->array_fields.size() != 0 &&
+    !true_arr->array_fields.empty() &&
     true_arr->array_fields.size() == false_arr->array_fields.size());
   array_ast *mast = new_ast(thesort);
   unsigned long i;
@@ -989,7 +989,7 @@ void array_convt::execute_new_updates()
       rit++;
     }
 
-    if (withs.size() == 0)
+    if (withs.empty())
       continue;
 
     // We've identified where to start encoding transitions -- from rit back

@@ -48,7 +48,7 @@ bool read_bin_goto_object(
 
       if (hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F')
       {
-        if (filename != "")
+        if (!filename.empty())
           str << "Sorry, but I can't read ELF binary `" << filename << "'";
         else
           str << "Sorry, but I can't read ELF binaries";
@@ -132,7 +132,7 @@ bool read_bin_goto_object(
       goto_functions->function_map.emplace(fname, goto_functiont());
     goto_functiont &f = goto_functions->function_map.at(fname);
     convert(t, f.body);
-    f.body_available = f.body.instructions.size() > 0;
+    f.body_available = !f.body.instructions.empty();
   }
 
   return false;

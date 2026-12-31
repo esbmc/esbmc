@@ -16,7 +16,7 @@ void goto2ct::check(
 
   // Checks for when the function body is available
   assert(
-    goto_function.body.instructions.size() > 0 &&
+    !goto_function.body.instructions.empty() &&
     "A non-empty GOTO must contain at least one instruction");
   assert(
     goto_function.body.instructions.back().type == END_FUNCTION &&

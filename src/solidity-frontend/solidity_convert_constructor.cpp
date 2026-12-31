@@ -128,7 +128,7 @@ void solidity_convertert::convert_unboundcall_nondet(
 {
   if (
     new_expr.is_code() && new_expr.statement() == "function_call" &&
-    new_expr.operands().size() >= 1 &&
+    !new_expr.operands().empty() &&
     new_expr.op1().name() == "_ESBMC_Nondet_Extcall")
   {
     move_to_front_block(new_expr);
@@ -523,7 +523,7 @@ bool solidity_convertert::move_initializer_to_ctor(
 
       // we might need to insert some expression
       // due to the convert_type_expr and get_string_assignment
-      if (ctor_frontBlockDecl.operands().size() != 0)
+      if (!ctor_frontBlockDecl.operands().empty())
       {
         for (auto &op : ctor_frontBlockDecl.operands())
         {

@@ -208,9 +208,9 @@ class_defines_init(const nlohmann::json &ast, const std::string &class_name)
 {
   auto class_node = json_utils::find_class(ast["body"], class_name);
   // A class defined in a function, which the module body does not list.
-  if (class_node == nlohmann::json())
+  if (class_node.empty())
     class_node = find_class_def(ast, class_name);
-  if (class_node == nlohmann::json())
+  if (class_node.empty())
     return false;
 
   for (const auto &member : class_node["body"])
@@ -770,7 +770,7 @@ static bool try_extract_complex_parts_from_json(
       arg.contains("args") ? arg["args"] : nlohmann::json::array();
     real_val = 0.0;
     imag_val = 0.0;
-    if (args.size() >= 1)
+    if (!args.empty())
     {
       auto r = get_numeric(args[0]);
       if (!r)

@@ -859,7 +859,7 @@ void runtime_encoded_equationt::pre_register_addresses(
 
 void runtime_encoded_equationt::flush_latest_instructions()
 {
-  if (SSA_steps.size() == 0)
+  if (SSA_steps.empty())
     return;
 
   SSA_stepst::iterator run_it = cvt_progress;
@@ -969,7 +969,7 @@ std::shared_ptr<symex_targett> runtime_encoded_equationt::clone() const
   // reachability_treet can take a template equation and clone it ever time it
   // sets up a new exploration.
   assert(
-    SSA_steps.size() == 0 &&
+    SSA_steps.empty() &&
     "runtime_encoded_equationt shouldn't be "
     "cloned when it contains data");
   return std::shared_ptr<symex_targett>(

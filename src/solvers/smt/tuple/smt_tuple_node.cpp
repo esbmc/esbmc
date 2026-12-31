@@ -30,7 +30,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
 
 smt_astt smt_tuple_node_flattener::tuple_fresh(smt_sortt s, std::string name)
 {
-  if (name == "")
+  if (name.empty())
     name = ctx->mk_fresh_name("tuple_fresh::") + ".";
 
   if (s->id == SMT_SORT_ARRAY)
@@ -211,7 +211,7 @@ expr2tc smt_tuple_node_flattener::tuple_get_rec(tuple_node_smt_astt tuple)
 
   // If this tuple was free and never read, don't attempt to extract data from
   // it. There isn't any.
-  if (tuple->elements.size() == 0)
+  if (tuple->elements.empty())
   {
     for (unsigned int i = 0; i < members.size(); i++)
       outmem.emplace_back();

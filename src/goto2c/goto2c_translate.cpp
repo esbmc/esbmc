@@ -102,14 +102,14 @@ goto2ct::translate(std::string function_id, goto_functiont &goto_function)
   // Translating the function body
   out << "{\n";
   // Translating local types if there are any
-  if (local_types[fun_name_short].size() > 0)
+  if (!local_types[fun_name_short].empty())
   {
     out << "////////////////////   LOCAL TYPES  ///////////////////////\n";
     for (auto type : local_types[fun_name_short])
       out << typedef2c(type, ns) << "; // " << type.location() << "\n";
   }
   // Translating local static variables if there are any
-  if (local_static_vars[fun_name_short].size() > 0)
+  if (!local_static_vars[fun_name_short].empty())
   {
     out << "///////////////   LOCAL STATIC VARIABLES /////////////////\n";
     for (const auto &s : local_static_vars[fun_name_short])

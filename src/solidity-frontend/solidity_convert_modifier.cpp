@@ -36,12 +36,12 @@ bool solidity_convertert::get_function_definition(
 
   current_functionDecl = &ast_node;
 
-  bool is_ctor = (*current_functionDecl)["name"].get<std::string>() == "" &&
+  bool is_ctor = (*current_functionDecl)["name"].get<std::string>().empty() &&
                  (*current_functionDecl).contains("kind") &&
                  (*current_functionDecl)["kind"] == "constructor";
 
   bool is_receive_fallback =
-    (*current_functionDecl)["name"].get<std::string>() == "" &&
+    (*current_functionDecl)["name"].get<std::string>().empty() &&
     (*current_functionDecl).contains("kind") &&
     ((*current_functionDecl)["kind"] == "receive" ||
      (*current_functionDecl)["kind"] == "fallback");
@@ -458,7 +458,7 @@ bool solidity_convertert::has_modifier_invocation(
     }
   }
   // if there is no modifier invocation, return
-  if (modifiers.size() == 0)
+  if (modifiers.empty())
     return false;
 
   return true;

@@ -88,7 +88,7 @@ exprt jimple_method::to_exprt(
   }
 
   // Apparently, if the type has no arguments, we assume ellipsis
-  if (!method_type.arguments().size())
+  if (method_type.arguments().empty())
     method_type.make_ellipsis();
 
   added_symbol.set_type(migrate_type(method_type));

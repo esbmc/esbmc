@@ -543,7 +543,7 @@ bool solidity_convertert::get_var_decl(
     if (
       init_value.contains("nodeType") &&
       init_value["nodeType"] == "FunctionCall" &&
-      init_value.contains("arguments") && init_value["arguments"].size() > 0)
+      init_value.contains("arguments") && !init_value["arguments"].empty())
     {
       nlohmann::json callee_arg_json = init_value["arguments"][0];
       exprt size_expr;

@@ -499,7 +499,7 @@ bool esbmc_parseoptionst::create_goto_program(
     if (cmdline.args.empty() && cmdline.isset("sol"))
       cmdline.args.emplace_back(cmdline.getval("sol"));
 
-    if (cmdline.args.size() == 0)
+    if (cmdline.args.empty())
     {
       log_error("Please provide a program to verify");
       return true;

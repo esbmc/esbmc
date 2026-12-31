@@ -196,7 +196,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
 
   goto_programt::targett target;
 
-  if (error_label != "" && label == error_label)
+  if (!error_label.empty() && label == error_label)
   {
     goto_programt::targett t = dest.add_instruction(ASSERT);
     t->guard = gen_false_expr();
@@ -2346,7 +2346,7 @@ void goto_convertt::case_guard(
     dest.move_to_operands(eq_expr);
   }
 
-  assert(dest.operands().size() != 0);
+  assert(!dest.operands().empty());
 
   if (dest.operands().size() == 1)
   {
@@ -2427,7 +2427,7 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
     x->location = code.location();
     if (
       options.get_bool_option("validate-violation-witness") ||
-      options.get_option("witness-output-yaml") != "")
+      !options.get_option("witness-output-yaml").empty())
       for (const auto &op : case_ops)
       {
         // A GNU case range is named by its low bound.
@@ -2658,7 +2658,7 @@ void goto_convertt::convert_non_deterministic_goto(
 
 void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_begin expects no operands");
     abort();
@@ -2673,7 +2673,7 @@ void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 
 void goto_convertt::convert_atomic_end(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_end expects no operands");
     abort();

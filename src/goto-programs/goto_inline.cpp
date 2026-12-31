@@ -54,7 +54,7 @@ void goto_inlinet::parameter_assignments(
         "modelled as nondet",
         id2string(identifier));
 
-      if (identifier != "")
+      if (!identifier.empty())
       {
         goto_programt::targett decl = dest.add_instruction();
         decl->make_decl();
@@ -66,7 +66,7 @@ void goto_inlinet::parameter_assignments(
     }
 
     // Don't assign arguments if they have no name, see regression spec21
-    if (identifier == "")
+    if (identifier.empty())
     {
       ++actual_it;
       continue;

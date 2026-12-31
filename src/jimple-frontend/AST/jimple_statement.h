@@ -51,7 +51,7 @@ public:
   {
     // TODO: use some hashing to also use the types
     // TODO: DRY
-    auto increment = variable != "" ? 1 : 0;
+    auto increment = !variable.empty() ? 1 : 0;
     return std::to_string(parameters.size() + increment);
   }
   std::string base_class;

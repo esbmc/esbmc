@@ -2018,7 +2018,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     // Built-in: round()
     if (func_name == "round")
     {
-      if (node["args"].size() < 1 || node["args"].size() > 2)
+      if (node["args"].empty() || node["args"].size() > 2)
         return std::nullopt;
       auto arg = eval_expr(node["args"][0], env);
       if (!arg)

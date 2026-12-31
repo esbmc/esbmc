@@ -32,7 +32,7 @@ void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
     if (it->source.pc->location.is_not_nil())
       out << it->source.pc->location << "\n";
 
-    if (it->comment != "")
+    if (!it->comment.empty())
       out << it->comment << "\n";
 
     symex_target_equationt::SSA_stepst::const_iterator p_it =

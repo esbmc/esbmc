@@ -174,7 +174,7 @@ bool clang_c_maint::clang_main()
 {
   irep_idt main_symbol;
 
-  std::string main = (config.main != "") ? config.main : "main";
+  std::string main = (!config.main.empty()) ? config.main : "main";
 
   // find main symbol
   std::list<irep_idt> matches;
@@ -260,7 +260,7 @@ bool clang_c_maint::clang_main()
 
   if (symbol.name == "main")
   {
-    if (arguments.size() == 0)
+    if (arguments.empty())
     {
       // ok
     }

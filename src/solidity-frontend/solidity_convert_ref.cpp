@@ -665,7 +665,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             exprt idx_expr = index_exprt(base, len_ref, elem_type);
             exprt assign_elem = side_effect_exprt("assign", elem_type);
 
-            if (func["arguments"].size() == 0)
+            if (func["arguments"].empty())
             {
               // push() with no args: zero value
               exprt zero_val = gen_zero(elem_type);
@@ -712,7 +712,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             find_last_parent(src_ast_json["nodes"], expr);
           assert(!func.empty());
           exprt args;
-          if (func["arguments"].size() == 0)
+          if (func["arguments"].empty())
           {
             // Generate a default value for the element type
             exprt default_value = gen_zero(base_t.subtype());
@@ -820,7 +820,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               find_last_parent(src_ast_json["nodes"], expr);
             assert(!func.empty());
 
-            if (func["arguments"].size() == 0)
+            if (func["arguments"].empty())
               // x.push() == x.push(0x00)
               value_expr = gen_zero(uint_type());
             else

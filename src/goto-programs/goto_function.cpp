@@ -253,7 +253,7 @@ void get_local_identifiers(
   // add parameters
   for (const irep_idt &identifier :
        to_code_type(goto_function.type).argument_names)
-    if (identifier != "")
+    if (!identifier.empty())
       dest.insert(identifier);
 }
 

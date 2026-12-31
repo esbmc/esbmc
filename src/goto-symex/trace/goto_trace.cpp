@@ -184,7 +184,7 @@ void counterexample_value(
 bool input_file_check(const locationt &l)
 {
   // probably esbmc internally converted stuff
-  if (l.as_string() == "" || l.location().user_provided())
+  if (l.as_string().empty() || l.location().user_provided())
     return true;
   const irep_idt &f_name = l.get_file();
   if (f_name.empty())
@@ -973,11 +973,11 @@ void show_simplified_location(std::ostream &out, const locationt &location)
   const irep_idt &line = location.get_line();
   const irep_idt &function = location.get_function();
 
-  if (file != "")
+  if (!file.empty())
     appendInfo(dest, "file", id2string(file));
-  if (line != "")
+  if (!line.empty())
     appendInfo(dest, "line", id2string(line));
-  if (function != "")
+  if (!function.empty())
     appendInfo(dest, "function", id2string(function));
   out << dest << "\n";
 }

@@ -1083,7 +1083,7 @@ bool solidity_convertert::get_bound_low_level_call(
   exprt arg = nil_exprt();
   assert((*func_call).contains("arguments"));
 
-  if ((*func_call)["arguments"].size() > 0)
+  if (!(*func_call)["arguments"].empty())
   {
     auto &arguments = (*func_call)["arguments"][0];
     if (get_expr(arguments, expr["argumentTypes"][0], arg))

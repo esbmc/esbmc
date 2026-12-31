@@ -149,7 +149,7 @@ std::string ctest_generator::extract_function_name(
     if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
       continue;
 
-    if (SSA_step.source.pc->location.function() != "")
+    if (!SSA_step.source.pc->location.function().empty())
     {
       std::string full_func =
         SSA_step.source.pc->location.function().as_string();

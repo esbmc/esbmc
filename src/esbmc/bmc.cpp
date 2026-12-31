@@ -615,7 +615,7 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
       violated_claim = step.comment;
 
   std::string output_file = options.get_option("cex-output");
-  if (output_file != "")
+  if (!output_file.empty())
   {
     std::ofstream out(output_file);
     show_goto_trace(out, ns, goto_trace);
@@ -624,10 +624,10 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
   std::string witness_graphml_output =
     options.get_option("witness-output-graphml");
   std::string witness_yaml_output = options.get_option("witness-output-yaml");
-  if (witness_graphml_output != "")
+  if (!witness_graphml_output.empty())
     violation_graphml_goto_trace(options, ns, goto_trace);
 
-  if (witness_yaml_output != "")
+  if (!witness_yaml_output.empty())
     violation_yaml_goto_trace(options, ns, goto_trace, program);
 
   if (!options.get_option("sarif-output").empty())
@@ -3013,7 +3013,7 @@ void bmct::bidirectional_search(
     // Find function loops
     goto_loopst loops(f.function, symex->goto_functions, fit->second);
 
-    if (!loops.get_loops().size())
+    if (loops.get_loops().empty())
       continue;
 
     auto lit = loops.get_loops().begin();
@@ -3064,7 +3064,7 @@ void bmct::bidirectional_search(
         ssait.original_lhs, ssait.rhs};
     }
 
-    if (!var_ssa_list.size())
+    if (var_ssa_list.empty())
       return;
 
     // Query the solver for the value of each variable

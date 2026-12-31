@@ -414,7 +414,7 @@ public:
   bool is_dynamic_set() const
   {
     const irep_idt &c = get(a_dynamic);
-    return (c != "");
+    return (!c.empty());
   }
 
   bool dynamic() const

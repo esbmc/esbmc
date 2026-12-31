@@ -1121,7 +1121,7 @@ void value_sett::get_value_set_rec(
     case sideeffect2t::allockind::realloc:
     case sideeffect2t::allockind::malloc:
     {
-      assert(suffix == "");
+      assert(suffix.empty());
       const type2tc &dynamic_type = side.alloctype;
 
       expr2tc locnum = gen_ulong(location_number);
@@ -1134,7 +1134,7 @@ void value_sett::get_value_set_rec(
     case sideeffect2t::allockind::cpp_new:
     case sideeffect2t::allockind::cpp_new_arr:
     {
-      assert(suffix == "");
+      assert(suffix.empty());
       assert(is_pointer_type(side.type));
 
       expr2tc locnum = gen_ulong(location_number);
@@ -2308,7 +2308,7 @@ void value_sett::do_function_call(
        ++it, ++it2)
   {
     const std::string &identifier = it->as_string();
-    if (identifier == "")
+    if (identifier.empty())
       continue;
 
     add_var(identifier, "");

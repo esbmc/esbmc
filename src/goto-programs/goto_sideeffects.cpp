@@ -1309,7 +1309,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
   if (const exprt *se = find_sideeffect_on_bound_var(body, bound_vars))
   {
     const bool is_call = se->statement() == "function_call" &&
-                         se->operands().size() >= 1 && se->op0().is_symbol();
+                         !se->operands().empty() && se->op0().is_symbol();
     std::string why;
     if (is_call)
     {
@@ -2667,7 +2667,7 @@ void goto_convertt::drop_destructor(
 
 void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
 {
-  if (expr.operands().size() != 1 && expr.operands().size() != 0)
+  if (expr.operands().size() != 1 && !expr.operands().empty())
     throw "temporary_object takes 0 or 1 operands";
 
   // A temporary whose value is already materialized in a symbol (e.g. the

@@ -669,7 +669,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
       }
     }
 
-    if (!matched_post_expressions.size())
+    if (matched_post_expressions.empty())
       continue;
 
     // So far, only assignments are supported

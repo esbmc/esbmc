@@ -744,7 +744,7 @@ void clang_cpp_convertert::build_vtable_map(
       continue;
 
     const code_typet &code_type = to_code_type(method.type());
-    assert(code_type.arguments().size() >= 1); // because of `this` param
+    assert(!code_type.arguments().empty()); // because of `this` param
 
     const pointer_typet &pointer_type =
       static_cast<const pointer_typet &>(code_type.arguments()[0].type());

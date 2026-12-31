@@ -161,7 +161,7 @@ public:
 
   bool empty() const
   {
-    return s_.size() == 0;
+    return s_.empty();
   }
 
   // 1 if present, 0 otherwise.

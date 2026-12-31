@@ -327,7 +327,7 @@ std::string pytest_generator::extract_function_name(
     if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
       continue;
 
-    if (SSA_step.source.pc->location.function() != "")
+    if (!SSA_step.source.pc->location.function().empty())
     {
       std::string full_func =
         SSA_step.source.pc->location.function().as_string();
@@ -963,7 +963,7 @@ void pytest_generator::collect(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string func_name =
           SSA_step.source.pc->location.function().as_string();
@@ -1363,7 +1363,7 @@ void pytest_generator::generate_single(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string inner_func_name =
           SSA_step.source.pc->location.function().as_string();

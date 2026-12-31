@@ -718,7 +718,7 @@ void goto_checkt::input_overflow_check(
         conv_pos < fmt.length() &&
         (fmt[conv_pos] == 's' || fmt[conv_pos] == 'S' || fmt[conv_pos] == '[');
 
-      if (tmp_str != "")
+      if (!tmp_str.empty())
         limits.push_back(tmp_str);
       else
         limits.emplace_back(is_string_conv ? "INF" : "BOUNDED");

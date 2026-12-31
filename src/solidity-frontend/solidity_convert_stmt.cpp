@@ -47,11 +47,12 @@ bool solidity_convertert::get_function_params(
   // 2a. get id and name
   std::string id;
   std::string name;
-  assert(current_functionName != ""); // we are converting a function param now
+  assert(
+    !current_functionName.empty()); // we are converting a function param now
   assert(current_functionDecl);
   get_local_var_decl_name(pd, cname, name, id);
   // 2b. handle Omitted Names in Function Definitions
-  if (name == "")
+  if (name.empty())
   {
     // Items with omitted names will still be present on the stack, but they are
     // inaccessible by name. e.g. ~omitted1, ~omitted2. which is a invalid name

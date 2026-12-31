@@ -335,7 +335,7 @@ void goto_convertt::do_atomic_begin(
     abort();
   }
 
-  if (arguments.size() != 0)
+  if (!arguments.empty())
   {
     log_error("atomic_begin takes zero argument");
     abort();

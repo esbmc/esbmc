@@ -1936,7 +1936,7 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
   src = source;
   for (it = call_stack.rbegin(); it != call_stack.rend(); ++it)
   {
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       os << spaces << "init" << "\n";
     }
@@ -1995,7 +1995,7 @@ std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
   {
     src = it->calling_location;
 
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       break;
     }

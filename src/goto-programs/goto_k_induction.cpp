@@ -585,7 +585,7 @@ bool contains_rec(const expr2tc &expr, const loopst::loop_varst &vars)
 void remove_unrelated_loop_cond(guardst &guards, const loopst &loop)
 {
   auto const &loop_vars = loop.get_modified_loop_vars();
-  if (!loop_vars.size())
+  if (loop_vars.empty())
   {
     guards.clear();
     return;

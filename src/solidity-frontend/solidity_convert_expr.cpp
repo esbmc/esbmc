@@ -2948,7 +2948,7 @@ bool solidity_convertert::get_binary_operator_expr(
 
   // 2. Get type
   typet t;
-  assert(current_BinOp_type.size());
+  assert(!current_BinOp_type.empty());
   const nlohmann::json &binop_type = *(current_BinOp_type.top());
   if (get_type_description(binop_type, t))
     return true;
@@ -3044,7 +3044,7 @@ bool solidity_convertert::get_binary_operator_expr(
       }
       else
       {
-        assert(common_type.id() != "");
+        assert(!common_type.id().empty());
         // try to convert non-bytes operand to matching type
         // e.g. data2 == 0x00746573
         if (!is_byte_type(rhs.type()))
@@ -3785,14 +3785,14 @@ void solidity_convertert::convert_operand_types(
   bool is_shift,
   const nlohmann::json &expr)
 {
-  if (common_type.id() != "")
+  if (!common_type.id().empty())
     convert_type_expr(ns, lhs, common_type, expr);
 
   // A shift's commonType is its left operand's type, but the count must not
   // be truncated to it (Solidity docs, Types, "Shifts").
   if (is_shift)
     convert_type_expr(ns, rhs, unsignedbv_typet(256), expr);
-  else if (common_type.id() != "")
+  else if (!common_type.id().empty())
     convert_type_expr(ns, rhs, common_type, expr);
   else if (lhs.type() != rhs.type())
     convert_type_expr(ns, rhs, lhs, expr);

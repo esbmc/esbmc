@@ -116,7 +116,7 @@ void goto_symext::symex_cpp_delete(const expr2tc &expr)
 
   // we need to check the memory deallocation operator:
   // new and delete, new[] and delete[]
-  if (internal_deref_items.size())
+  if (!internal_deref_items.empty())
   {
     bool is_arr = is_array_type(internal_deref_items.front().object->type);
     bool is_del_arr = is_code_cpp_del_array2t(expr);

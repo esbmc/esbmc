@@ -522,7 +522,7 @@ public:
 
     while (p->id() == exprt::member || p->id() == exprt::index)
     {
-      assert(p->operands().size() != 0);
+      assert(!p->operands().empty());
       p = &p->op0();
     }
 

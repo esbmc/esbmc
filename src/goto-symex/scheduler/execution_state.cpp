@@ -712,7 +712,7 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
 
   auto &pp = preserved_paths[last_active_thread];
   auto &ls = threads_state[last_active_thread];
-  assert(pp.size() == 0 && "Unmerged preserved paths in ex_state");
+  assert(pp.empty() && "Unmerged preserved paths in ex_state");
   assert(
     transition.thread_id == last_active_thread &&
     "Preserving paths for the wrong transition thread");
@@ -732,7 +732,7 @@ void execution_statet::preserve_last_paths(const transition_resultt &transition)
       transition.parked->target, merge_statet(*transition.parked->snapshot));
   }
 
-  if (pp.size() == 0)
+  if (pp.empty())
   {
     // Something like assume(0) made the guard false: no path of this thread can
     // continue, and any thread we switch to gets a false guard too. Ideally we
@@ -791,7 +791,7 @@ void execution_statet::restore_last_paths()
     // merge at a location.
     if (
       options.get_bool_option("no-goto-merge") &&
-      cur_state->top().merge_state_map[loc].size() != 0)
+      !cur_state->top().merge_state_map[loc].empty())
     {
       log_error(
         "There are goto statements that shouldn't be merged at this point");
@@ -976,7 +976,7 @@ void execution_statet::analyze_assign(const expr2tc &code)
   get_expr_globals(ns, assign.target, global_writes, access_kindt::WRITE);
   get_expr_globals(ns, assign.source, global_reads, access_kindt::READ);
 
-  if (global_reads.size() > 0 || global_writes.size() > 0)
+  if (!global_reads.empty() || !global_writes.empty())
   {
     thread_last_reads[active_thread].insert(
       global_reads.begin(), global_reads.end());
@@ -993,7 +993,7 @@ void execution_statet::analyze_read(const expr2tc &code)
   std::set<expr2tc> global_reads;
   get_expr_globals(ns, code, global_reads, access_kindt::READ);
 
-  if (global_reads.size() > 0)
+  if (!global_reads.empty())
   {
     thread_last_reads[active_thread].insert(
       global_reads.begin(), global_reads.end());

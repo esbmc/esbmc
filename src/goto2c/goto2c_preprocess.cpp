@@ -145,7 +145,7 @@ void goto2ct::extract_symbol_tables()
     // or with an empty location.
     if (
       s.location.file().as_string() == "esbmc_intrinsics.h" ||
-      s.location.as_string() == "")
+      s.location.as_string().empty())
       return;
 
     // Extracting the name of the function where this symbol is declared.

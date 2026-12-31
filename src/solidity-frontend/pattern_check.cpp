@@ -34,7 +34,7 @@ void pattern_checker::do_pattern_check()
         (*itr)["kind"].get<std::string>() == "function" &&
         (*itr)["nodeType"].get<std::string>() == "FunctionDefinition")
       {
-        if (target_func != "")
+        if (!target_func.empty())
         {
           log_progress("Checking function {} ...", target_func.c_str());
           start_pattern_based_check(*itr);

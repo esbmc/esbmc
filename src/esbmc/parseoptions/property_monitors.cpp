@@ -89,7 +89,7 @@ void esbmc_parseoptionst::add_property_monitors(
     monitors[prop_name] = std::pair{used_syms, main_expr};
   });
 
-  if (monitors.size() == 0)
+  if (monitors.empty())
     return;
 
   warn_if_monitor_never_switches_back(goto_functions);

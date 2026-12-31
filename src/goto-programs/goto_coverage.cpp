@@ -1934,7 +1934,7 @@ bool goto_coveraget::filter(
   const goto_programt &goto_program) const
 {
   // "--function" mode
-  if (target_function != "" && !is_target_func(func_name, target_function))
+  if (!target_function.empty() && !is_target_func(func_name, target_function))
     return true;
 
   // Skip the function that is labelled with "__ESBMC_HIDE"

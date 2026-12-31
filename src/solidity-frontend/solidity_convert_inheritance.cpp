@@ -133,7 +133,7 @@ void solidity_convertert::merge_inheritance_ast(
 
         // for virtual/override function
         assert(i.contains("name"));
-        std::string i_name = i["name"].get<std::string>() == ""
+        std::string i_name = i["name"].get<std::string>().empty()
                                ? i["kind"].get<std::string>()
                                : i["name"].get<std::string>();
         assert(!i_name.empty());
@@ -157,7 +157,7 @@ void solidity_convertert::merge_inheritance_ast(
               c_i["nodeType"] == "FunctionDefinition")
             {
               assert(c_i.contains("name"));
-              std::string c_iname = c_i["name"].get<std::string>() == ""
+              std::string c_iname = c_i["name"].get<std::string>().empty()
                                       ? c_i["kind"].get<std::string>()
                                       : c_i["name"].get<std::string>();
               assert(!c_iname.empty());

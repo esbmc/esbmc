@@ -302,7 +302,7 @@ bool recognize_eca_main_loop(
     }
     return false;
   }
-  if (callee == irep_idt() || is_nil_expr(input_sym) || values.empty())
+  if (callee.empty() || is_nil_expr(input_sym) || values.empty())
     return false;
   input_arg = input_sym;
   valid_inputs = std::move(values);

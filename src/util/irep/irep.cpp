@@ -413,7 +413,7 @@ std::string irept::pretty(unsigned indent) const
 {
   std::string result;
 
-  if (id() != "")
+  if (!id().empty())
   {
     result += id_string();
     indent += 2;

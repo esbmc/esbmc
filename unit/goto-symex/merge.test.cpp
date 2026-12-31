@@ -319,7 +319,7 @@ int main(void) { return guarded(nondet_int()); }
 )");
 
   auto eq = e.run();
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(e.pending_merges() == 0);
 }
 
@@ -422,7 +422,7 @@ int main(void)
 
   auto eq = e.run();
   // Non-vacuity: the equation exists and assigns, there is just no join in it.
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(phi_variables(*eq).empty());
 }
 

@@ -59,7 +59,7 @@ public:
         std::make_shared<symex_target_equationt>(ns),
         prog.context)
   {
-    REQUIRE(prog.functions.function_map.size() > 0);
+    REQUIRE(!prog.functions.function_map.empty());
     rt.setup_for_new_explore();
   }
 

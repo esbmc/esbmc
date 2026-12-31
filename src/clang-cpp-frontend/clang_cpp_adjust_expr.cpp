@@ -403,10 +403,10 @@ void clang_cpp_adjust::align_se_function_call_return_type(
 void clang_cpp_adjust::adjust_side_effect_throw(side_effect_exprt &expr)
 {
   // throw or rethrow
-  assert(expr.operands().size() == 1 || expr.operands().size() == 0);
+  assert(expr.operands().size() == 1 || expr.operands().empty());
 
   // no ajustment for rethrow
-  if (expr.operands().size() == 0)
+  if (expr.operands().empty())
     return;
 
   // Adjust the thrown expression like any other operand. In particular, when

@@ -465,7 +465,7 @@ unsigned goto_symext::argument_assignments(
         id2string(function_identifier),
         id2string(identifier));
 
-      if (identifier != "")
+      if (!identifier.empty())
       {
         const type2tc &arg_type = function_type.arguments[name_idx];
         expr2tc lhs = symbol2tc(arg_type, identifier);
@@ -483,7 +483,7 @@ unsigned goto_symext::argument_assignments(
     }
 
     // Don't assign arguments if they have no name, see regression spec21
-    if (identifier == "")
+    if (identifier.empty())
     {
       ++it1;
       continue;
@@ -990,7 +990,7 @@ void goto_symext::claim_compatible_target(const guard2tc &guard)
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
 {
   const code_function_call2t &call = to_code_function_call2t(expr);
-  assert(cur_state->top().cur_function_ptr_targets.size() == 0);
+  assert(cur_state->top().cur_function_ptr_targets.empty());
 
   if (is_nil_expr(call.function))
   {
@@ -1171,7 +1171,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   if (cur_state->call_stack.empty())
     return false;
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     return false;
 
   // Merge the state after each target at the instruction that follows the call.
@@ -1206,7 +1206,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   to_code_function_call2t(state_call).function = target_symbol;
   goto_symex_statet::framet &cur_frame = cur_state->top();
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     cur_frame.orig_func_ptr_call = expr2tc();
 
   const size_t depth = cur_state->call_stack.size();

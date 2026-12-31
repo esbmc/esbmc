@@ -268,7 +268,7 @@ bool try_inline_pure_helper(
   for (size_t i = 0; i < ct.argument_names.size(); ++i)
   {
     const irep_idt &formal_name = ct.argument_names[i];
-    if (formal_name == irep_idt())
+    if (formal_name.empty())
       return false;
     expr2tc lhs = symbol2tc(ct.arguments[i], formal_name);
     expr2tc rhs = c.operands[i];
