@@ -8338,7 +8338,8 @@ A false proof on master, found by the `to_string` increment (#14397). No irep2 e
   what the frontend supports only without such code (`print!` of floats, calls of `extern` functions).
 - GOTO (`global_allocator_system_extern_pass`): `ASSIGN b.0.pointer.pointer=MALLOC(signed int, sizeof(signed int))`, `ASSUME b.0.pointer.pointer
   != 0`, `ASSIGN *b.0.pointer.pointer=5`, as without the attribute.
-- Rust fixtures and unit tests: full run in progress.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3827/3827, Z3 3807/3807; 20 are pinned to Bitwuzla.
+  Unit tests: 1027/1027. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `df153f9ba`, or the same rejection, for the 3818 other fixtures.
 - Native oracle: 6/6 agree, with the counterexamples of either solver.
 - Kani 0.69.0: 4/4 agree. `global_allocator_system_print_*` ran out of time, as `print_symbolic_length_*` does.
