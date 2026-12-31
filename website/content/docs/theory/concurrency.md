@@ -162,7 +162,11 @@ esbmc file.c --state-hashing
 State hashing records a fingerprint of each explored state and skips
 re-exploring states already seen, pruning duplicate work across interleavings.
 The fingerprint includes which thread is active, so two states that differ only
-in the scheduled thread are explored separately rather than conflated.
+in the scheduled thread are explored separately rather than conflated. It also
+includes the assumptions made and the guard of each path a thread can continue
+on, so a state that no execution reaches does not prune one that some execution
+does, and it keeps the locals of threads that run the same function apart
+([#14416](https://github.com/esbmc/esbmc/issues/14416)).
 
 By default ESBMC stops at the first interleaving that violates a property; pass
 `--all-runs` to keep checking the remaining interleavings even after a bug is
