@@ -217,7 +217,10 @@ struct pointer_traits<T *>
   };
   using __pointee =
     typename conditional<is_void<T>::value, __void_placeholder, T>::type;
-  static pointer pointer_to(__pointee &r) noexcept
+#  if __cplusplus >= 202002L
+  constexpr
+#  endif
+    static pointer pointer_to(__pointee &r) noexcept
   {
     return std::addressof(r);
   }
