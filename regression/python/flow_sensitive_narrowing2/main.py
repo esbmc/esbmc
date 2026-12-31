@@ -25,11 +25,6 @@ def normalize(x):
 
         i += 1
 
-    assert isinstance(first, str)
-    assert isinstance(second, list)
-    assert isinstance(third, int)
-    assert isinstance(fourth, str)
-
     strings = []
     numbers = []
     lists = []
@@ -39,13 +34,16 @@ def normalize(x):
     numbers.append(third)
     lists.append(second)
 
-    assert isinstance(strings[0], str)
-    assert isinstance(strings[1], str)
-    assert isinstance(numbers[0], int)
-    assert isinstance(lists[0], list)
+    text = strings[0] + strings[1]
+    number = numbers[0] + 10
+    nested = lists[0][0] + strings[1]
 
-    return first
+    assert text == "51"
+    assert number == 11
+    assert nested == "51"
+
+    return nested
 
 
 value = normalize(5)
-assert value == "5"
+assert value == "51"

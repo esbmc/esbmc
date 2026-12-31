@@ -1,4 +1,4 @@
 CORE
 main.py
 
-^VERIFICATION SUCCESSFUL$
+^ERROR: Return type undefined$

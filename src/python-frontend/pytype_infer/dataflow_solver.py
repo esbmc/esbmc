@@ -2397,9 +2397,26 @@ def transfer_annassign(
                 inferred_type,
             (AnyType, Unknown, Bottom, TopType),
         ):
-            if (isinstance(declared_type, (AnyType, Unknown)) or (
-                (isinstance(declared_type, numeric_types) and isinstance(inferred_type, StrType)) or
-                (isinstance(declared_type, StrType) and isinstance(inferred_type, numeric_types)))):
+            if (
+                isinstance(declared_type, (AnyType, Unknown))
+                or (
+                    isinstance(declared_type, numeric_types)
+                    and isinstance(inferred_type, StrType)
+                )
+                or (
+                    isinstance(declared_type, StrType)
+                    and isinstance(inferred_type, numeric_types)
+                )
+                or (
+                    isinstance(stmt.target, ast.Name)
+                    and stmt.target.id.startswith("ESBMC_iter_")
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(declared_type, ListType)
+                    and isinstance(declared_type.elem, (Unknown, AnyType))
+                    and isinstance(inferred_type, ListType)
+                    and isinstance(inferred_type.elem, TupleType)
+                )
+            ):
                 final_type = inferred_type
 
         print(
@@ -2425,30 +2442,6 @@ def transfer_annassign(
         return env
 
     return env
-
-
-""" def transfer_expr(stmt, env, context):
-    expr = stmt.value
-
-    if isinstance(expr, ast.Call):
-        handle_call_effect(expr, env, context, )
-
-        if (isinstance(expr.func, ast.Attribute)
-            and expr.func.attr == "setdefault"
-            and isinstance(expr.func.value, ast. Name)
-            ):
-            dict_name = expr.func.value.id
-            current = env.get(dict_name, Unknown())
-
-            if isinstance(current, DictType):
-                if len(expr.args) >=2:
-                    default_type = infer_type_from_expr(expr.args[1], env, context,)
-                    return current.val_t.join(default_type)
-
-                return current.val_t
-            
-
-    return env    """
 
 
 def collect_function_argument_types(

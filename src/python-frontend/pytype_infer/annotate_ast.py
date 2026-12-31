@@ -976,6 +976,9 @@ def annotate_return(
         unavailable_classes: frozenset[str] = frozenset(),
 ):
 
+    if func_node.returns is not None:
+        return
+
     if ret_type is None:
         return
 
@@ -1176,119 +1179,6 @@ def collect_rebound_parameters(func_node):
     return rebound
 
 
-# def collect_unsafe_optional_method_returns(ast_node, module_out_envs, context,):
-
-#     unsafe_returns = set()
-
-#     merged = merge_out_envs(module_out_envs)
-
-#     optional_methods = set()
-
-#     for func_node in ast.walk(ast_node):
-
-#         if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef),):
-#             continue
-
-#         owner = function_owner(func_node, context)
-
-#         if owner is None:
-#             continue
-
-#         if not func_node.args.args:
-#             continue
-
-#         receiver_name = func_node.args.args[0].arg
-
-#         key = function_key(func_node, context)
-
-#         if func_node.returns is not None:
-#             continue
-
-#         receiver_name = { receiver_name: InstanceType(owner)
-#         }
-
-#         for node in ast.walk(func_node):
-#             if not isinstance(node, ast.Return):
-#                 continue
-
-#             if not isinstance(node.value, ast.Attribute):
-#                 continue
-
-#             if not isinstance(node.value.value, ast.Name):
-#                 continue
-
-#             if node.value.value.id != receiver_name:
-#                 continue
-
-#             attribute_type = infer_type_from_expr(node.value, receiver_env, context,)
-
-#             if not isinstance(attribute_type, UnionType):
-#                 continue
-
-#             has_none = any(isinstance(member, NoneType) for member in attribute_type.members)
-
-#             if has_none:
-#                 optional_methods.add(key)
-
-#     pending = list(ast_node.body)
-
-#     while pending:
-#         node = pending.pop()
-
-#         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),):
-#             continue
-
-#         pending.extend(ast.iter_child_nodes(node))
-
-#         if not isinstance(node, ast.Assign):
-#             continue
-
-#         if not isinstance(node.value, ast.Call):
-#             continue
-
-#         callee = node.value.func
-
-#         if not isinstance(callee, ast.Attribute):
-#             continue
-
-#         receiver_type = infer_type_from_expr(callee.value, merged, context,)
-
-#         if not isinstance(receiver_type, InstanceType):
-#             continue
-
-#         method_key = resolve_method_key(receiver_type.class_name, callee.attr, context,)
-
-#         if method_key not in optional_methods:
-#             continue
-
-#         return_type = context.function_returns.get(method_key)
-
-#         if return_type is None:
-#             continue
-
-#         if isinstance(return_type, (Unknown, Bottom, AnyType, UnionType),):
-#             continue
-
-#         for target in node.targets:
-
-#             if not isinstance(target, ast.Name):
-#                 continue
-
-#             target_type = merged.get(target.id)
-
-#             if not isinstance(target_type, UnionType):
-#                 continue
-
-#             incompatible = any(member != return_type and not isinstance(member, NoneType) for member in target_type.members)
-
-#             if incompatible:
-#                 unsafe_returns.add(method_key)
-
-#     print("[PYTYPE UNSAFE OPTIONAL METHOD RETURNS]", unsafe_returns)
-
-#     return unsafe_returns
-
-
 def annotate_function_with_env_and_signatures(
         func_node,
         out_envs,
@@ -1453,20 +1343,6 @@ def annotate_function_with_env_and_signatures(
         print("[PYTYPE DEBUG] Keeping grade signature internal")
         safe_signature = False
 
-   # if key == "first":
-    #    for arg in func_node.args.args:
-     #       if arg.annotation is None:
-     #           skip_parameters.add(arg.arg)
-
-        print(
-            "[PYTYPE DEBUG] Keeping inferred parameters internal:",
-            key,
-        )
-
-     #   print(
-     #       "[PYTYPE DEBUG] Keeping inferred parameters internal:",
-      #      key,
-      #  )
     
     if (key not in skip_function_signatures and safe_signature and not is_overload):
 
@@ -1651,14 +1527,6 @@ def annotate_function_with_env_and_signatures(
 
     func_node.body = new_body
 
-    # if key == "Op.compute":
-    #      func_node.returns = None
-
-    #   print(
-    #       "[DEBUG] Final method without return annotation:",
-    #      ast.unparse(func_node),
-    #  )
-
     return func_node
 
 
@@ -1782,10 +1650,6 @@ def is_typed_assignment(stmt, merged, already_annotated, keep_plain=(),) -> Type
             and not can_materialize_optional_assignment(stmt, inferred_type)):
         return False
 
-
-# if isinstance(stmt.value, ast.List):
-# if len(stmt.value.elts) == 0:
-#    return False
 
     if isinstance(inferred_type, CallableType):
         for param_type in inferred_type.param_types:
@@ -2411,19 +2275,9 @@ def annotate_module_with_outenvs(
         for stmt in module_node.body if isinstance(stmt, ast.ClassDef)
     }
 
-    #available_classes = set()
-
     for node, out_envs in out_envs_by_func.items():
         return_types = return_types_by_func.get(node, {})
-        # if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        #        continue
-        #if node.name not in out_envs_by_func:
-        #       continue
 
-        # out_envs = out_envs_by_func[node.name]
-        #return_types = return_types_by_func.get(node.name, {})
-        #print(ast.dump(module_node, indent=4))
-        #print(ast.unparse(module_node))
         owner = context.function_owners.get(id(node))
 
         unavailable_classes = frozenset(class_name
@@ -2431,7 +2285,7 @@ def annotate_module_with_outenvs(
                                         if class_node.lineno >= node.lineno or class_name == owner)
 
         print(f"\n[ANNOTATE DEBUG] BEFORE function: {node.name}")
-        #print(ast.unparse(node))
+        
 
         print("[ANNOTATE DEBUG] outenvs:")
         print(out_envs)
@@ -2506,14 +2360,6 @@ def analyze_module_body(
             exc,
         )
         return None
-
-    #wrapper = wrapper_node
-
-    #wrapper.body = list(module_statements)
-
-    #ast.fix_missing_locations(wrapper)
-
-    #return analyze_function(wrapper, context)
 
 
 def annotate_module_assignments(
@@ -2622,12 +2468,19 @@ def collect_module_reassigned_names(module_node: ast.Module, ) -> set[str]:
             pending.extend(stmt.orelse)
             continue
 
+        if isinstance(stmt, ast.Try):
+            pending.extend(stmt.body)
+            for handler in stmt.handlers:
+                pending.extend(handler.body)
+            pending.extend(stmt.orelse)
+            pending.extend(stmt.finalbody)
+            continue
+
         if isinstance(stmt, ast.Assign):
             targets = stmt.targets
 
         elif isinstance(stmt, ast.AnnAssign):
             targets = [stmt.target]
-
         else:
             continue
 
@@ -2639,31 +2492,6 @@ def collect_module_reassigned_names(module_node: ast.Module, ) -> set[str]:
                 seen.add(target.id)
 
     return reassigned
-
-
-# def collect_module_reassigned_names(module_node: ast.Module,):
-#     counts = {}
-
-#     for stmt in module_node.body:
-#         if isinstance(stmt, ast.Assign):
-#             for target in stmt.targets:
-#                 if isinstance(target, ast.Name):
-#                     name = target.id
-#                     counts[name] = counts.get(name, 0) + 1
-
-#                 elif isinstance(stmt, ast.AnnAssign):
-#                     if isinstance(stmt.target, ast.Name):
-#                         name = stmt.target.id
-#                         counts[name] = counts.get(name, 0) + 1
-
-#         reassigned = set()
-
-#         for name, count in counts.items():
-#             if count > 1:
-#                 reassigned.add(name)
-
-#         return reassigned
-
 
 def receiver_attribute_environment(
     receiver_name,

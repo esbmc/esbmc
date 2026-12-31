@@ -12,7 +12,7 @@ from preprocessor import *
 
 
 class ModuleLifecycleMixin:
-    pytype_module_name: str | None
+    module_name: str | None
     is_entry_module: bool
 
     def adopt_module_signatures(self, other, imported_names, include_methods=False):
@@ -98,20 +98,11 @@ class ModuleLifecycleMixin:
             node = self.generic_visit(node)
             self._import_used_vararg_specs(node)
 
-            #print("Before pytype module annotations:")
-            print(ast.unparse(ast.fix_missing_locations(node)))
-            print(
-                "[PREPROCESSOR PYTYPE MODULE]",
-                repr(self.pytype_module_name),
-            )
             node = pytype_infer.annotate_tree(
                 node,
-                module_name=self.pytype_module_name,
+                module_name=self.module_name,
                 defer_function_signatures=(not self.is_entry_module),
             )
-
-            # print("After pytype annotation module:")
-            #print(ast.unparse(node))
 
             if self._needs_dataclass_initvar_import:
                 self._ensure_dataclass_initvar_import(node)
