@@ -3177,11 +3177,8 @@ bool prove_loop_terminates(
   // every iteration). For loops that need no extra facts this is just true.
   expr2tc inv = synthesize_invariant(rl, body, options, ns, loop_skip);
 
-  for (const auto &cand : candidates)
+  for (const auto &[m, L] : candidates)
   {
-    const expr2tc &m = cand.first;
-    const expr2tc &L = cand.second;
-
     // Bounded-below obligation: inv ∧ guard ∧ (m < L) must be UNSAT.
     if (!is_unsat(
           and2tc(and2tc(inv, rl.guard), lessthan2tc(m, L)), options, ns))

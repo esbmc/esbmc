@@ -787,11 +787,8 @@ void execution_statet::restore_last_paths()
   // which other threads may have changed since we left this one.
 
   auto &list = preserved_paths[active_thread];
-  for (auto const &p : list)
+  for (const auto &[loc, gs] : list)
   {
-    const auto &loc = p.first;
-    const auto &gs = p.second;
-
     // --no-goto-merge (experimental): stop if there is more than one state to
     // merge at a location.
     if (
