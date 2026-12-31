@@ -142,7 +142,6 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
     auto s = to_constant_int2t(vec_type.array_size);
 
     std::vector<expr2tc> members;
-    members.reserve(s.as_long());
     for (long int i = 0; i < s.as_long(); i++)
       members.push_back(
         gen_zero(to_vector_type(type).subtype, array_as_array_of));
@@ -159,7 +158,6 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
     auto s = to_constant_int2t(arr_type.array_size);
 
     std::vector<expr2tc> members;
-    members.reserve(s.as_long());
     for (long int i = 0; i < s.as_long(); i++)
       members.push_back(
         gen_zero(to_array_type(type).subtype, array_as_array_of));
