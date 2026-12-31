@@ -129,7 +129,7 @@ for type checking.)
   enforces this).
 - **Cyclomatic complexity.** `python3 scripts/complexity/ccn_report.py --gate`
   reports what the branch adds against its merge base, the same check the
-  Complexity workflow runs on the PR (needs `pip install lizard==1.23.0`). It is
+  PR workflow runs (needs `pip install lizard==1.23.0`). It is
   advisory while the thresholds are being calibrated. To bring a function under
   it, reuse existing code: a helper that already exists (search the file, its
   module, `src/util` and `src/irep2`), one exposed from another file, an

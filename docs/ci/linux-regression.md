@@ -6,7 +6,7 @@ run as:
 ```
 Linux / Build ESBMC (llvm-22 DebugOpt) ─► 9 regression executors ─┐
 Linux / CPython regression check ─────────────────────────────┼─► Linux / Regression summary
-Linux / CI helper tests ──────────────────────────────────────┘
+Style and CI helper checks ───────────────────────────────────┘
 ```
 
 - `linux-build` and `cpython-check` start together.
@@ -17,10 +17,11 @@ Linux / CI helper tests ──────────────────�
   summary, so a test failure does not suppress the module jobs. Build,
   planning and bundle failures still block them.
 - `Linux / Regression summary` always runs and is the required check of the Linux
-  tests. It fails unless the build, the CPython check, `ci-helpers` and every
+  tests. It fails unless the build, the CPython check, `checks` and every
   module job succeeded, and every report holds the producer's plan and bundle
-  with no problem. `ci-helpers` runs the partition, bundle, gate, harness-skip
-  and timing-report tests independently of the build.
+  with no problem. `checks` runs the partition, bundle, gate, harness-skip
+  and timing-report tests and the style checks independently of the build, so a
+  style failure fails the summary too; its complexity report is advisory.
 
 This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
@@ -45,7 +46,7 @@ timing profile.
 When only the Rust frontend changed (`src/rust-frontend/` and
 `regression/rust-frontend/`), the Rust job is the only build and test job that
 runs, since no other builds that frontend. The summary then requires the Rust job, `changes` and
-`ci-helpers` instead of the build and its reports.
+`checks` instead of the build and its reports.
 
 ## What runs where
 
@@ -163,7 +164,7 @@ truncated file fails it. The JUnit counters are not used: CTest counts a
 missing executable as skipped.
 
 `Linux / Regression summary` fails unless the build, the CPython check,
-`ci-helpers` and every module job succeeded, the producer published its plan and bundle digests,
+`checks` and every module job succeeded, the producer published its plan and bundle digests,
 and the latest report of the producer and of
 every shard carries the producer's plan digest and bundle digest with no
 problem. A successful `linux-build` is not proof that producer tests passed:
@@ -248,7 +249,7 @@ An administrator must update branch protection or the applicable ruleset:
 | `build-ubuntu-numpy` | `static llvm-22 DebugOpt (numpy) / Build ESBMC (ubuntu-24.04)` |
 | `build-ubuntu-pyother` | `static llvm-22 DebugOpt (pyother) / Build ESBMC (ubuntu-24.04)` |
 
-The summary includes `ci-helpers`; a separate required helper check is not
+The summary includes `checks`; a separate required helper check is not
 necessary. A failed, cancelled, skipped or missing helper job fails the summary.
 For rollback, revert the replacement commits and restore the previous required
 checks together, without leaving a period with no Linux test gate.

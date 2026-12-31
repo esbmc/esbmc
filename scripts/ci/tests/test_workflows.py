@@ -22,7 +22,7 @@ class WorkflowTest(unittest.TestCase):
     def test_linux_check_names_are_stable(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         expected = {
-            "ci-helpers": "Linux / CI helper tests",
+            "checks": "Style and CI helper checks",
             "linux-build": "Linux / Build ESBMC (llvm-22 DebugOpt)",
             "linux-regression": "Linux / Regression shards",
             "cpython-check": "Linux / CPython regression check",
@@ -56,13 +56,22 @@ class WorkflowTest(unittest.TestCase):
             {name: f"${{{{ steps.paths.outputs.{name} }}}}"
              for name in ci_changes.affected([])})
         for job, output in (("linux-build", "build"), ("cpython-check", "build"),
-                            ("coverage", "build"), ("rust-frontend", "rust")):
+                            ("rust-frontend", "rust")):
             self.assertEqual(jobs[job]["needs"], ["changes"], job)
             self.assertEqual(
                 jobs[job]["if"],
                 f"${{{{ !cancelled() && needs.changes.outputs.{output} != 'false' }}}}")
         self.assertEqual(jobs["linux-regression"]["if"],
                          "${{ !cancelled() && needs.linux-build.result == 'success' }}")
+
+    def test_coverage_never_runs_fork_code_or_holds_the_pr_run(self):
+        self.assertNotIn("coverage", workflow("ci-pull-request.yml")["jobs"])
+        coverage = workflow("ci-coverage.yml")
+        self.assertNotEqual(coverage["concurrency"]["group"],
+                            workflow("ci-pull-request.yml")["concurrency"]["group"])
+        condition = coverage["jobs"]["coverage"]["if"]
+        self.assertIn("head.repo.full_name == github.repository", condition)
+        self.assertIn("github.event.action != 'closed'", condition)
 
     def test_plan_and_gate_get_the_same_scope(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
