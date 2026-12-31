@@ -1,0 +1,4 @@
+CORE
+main.c
+--ts-bmc --forward-condition --max-k-step 8
+^VERIFICATION FAILED$

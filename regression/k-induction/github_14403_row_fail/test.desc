@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --smt-symex-guard --forward-condition --max-k-step 8
+^  FAILED +\[main\.assertion\.2\] .*x not 6$
+^VERIFICATION FAILED$

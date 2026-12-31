@@ -109,6 +109,9 @@ protected:
     goto_functionst &goto_functions,
     const std::string &reason);
   bool ts_strategy_requested() const;
+  /// Whether the command line names a strategy, which runs the base case,
+  /// forward condition and inductive step itself.
+  bool strategy_requested() const;
 
   int do_context_bound_deepening(
     optionst &options,

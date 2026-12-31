@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --forward-condition --max-k-step 8 --z3
+^Bug found \(k = 5\)$
+^VERIFICATION FAILED$

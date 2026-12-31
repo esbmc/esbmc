@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --forward-condition --max-k-step 8
+^Bug found \(k = 5\)$
+^VERIFICATION FAILED$
