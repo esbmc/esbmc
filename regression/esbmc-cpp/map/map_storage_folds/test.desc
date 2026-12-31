@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 6
+, \d{1,2} remaining after simplification
+^VERIFICATION SUCCESSFUL$

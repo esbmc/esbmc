@@ -206,6 +206,40 @@ bool points_to_const(const symbolt *symbol, size_t i)
     to_code_type(symbol->get_type()).arguments();
   return i < params.size() && params[i].type().subtype().cmt_constant();
 }
+
+// Whether a function defined in another translation unit can name the object
+// @p s. clang puts the file name after "c:" in the USR of a declaration with
+// internal or no linkage (C11 6.2.2), so "c:@" marks external linkage, also for
+// a C++ static data member, which file_local does not tell from a file static.
+// The objects of the standard library, such as std::cout, are left out.
+bool is_external_object(const symbolt &s)
+{
+  return s.static_lifetime && s.lvalue && !s.is_type &&
+         !s.get_type().is_code() && !is_reference(s.get_type()) &&
+         has_prefix(s.id.as_string(), "c:@") &&
+         !has_prefix(s.id.as_string(), "c:@N@std@") &&
+         s.id.as_string().find("__ESBMC_") == std::string::npos;
+}
+
+// A nondet value for @p object that keeps its vtable pointers: they are set
+// when it is constructed, and no write to a member changes them.
+expr2tc nondet_object(const namespacet &ns, const expr2tc &object)
+{
+  const type2tc type = ns.follow(object->type);
+  if (!is_struct_type(type))
+    return gen_nondet(object->type);
+  const struct_type2t &s = to_struct_type(type);
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < s.members.size(); ++i)
+  {
+    const expr2tc member = member2tc(s.members[i], object, s.member_names[i]);
+    members.push_back(
+      id2string(s.member_names[i]).ends_with("::@vtable_pointer")
+        ? member
+        : nondet_object(ns, member));
+  }
+  return constant_struct2tc(type, members);
+}
 } // namespace
 
 void goto_symext::havoc_bodyless_call_writes(
@@ -228,16 +262,31 @@ void goto_symext::havoc_bodyless_call_writes(
   // object and is not reported.
   const symbolt *symbol = ns.lookup(identifier);
   std::vector<write_targett> targets;
+  const auto add_pointees = [&](const expr2tc &pointer) {
+    if (!is_pointer_type(pointer))
+      return;
+    internal_deref_items.clear();
+    expr2tc deref = dereference2tc(get_empty_type(), pointer);
+    dereference(deref, dereferencet::INTERNAL, true);
+    collect_write_targets(cur_state->guard, targets);
+  };
   for (size_t i = 0; i < call.operands.size(); ++i)
   {
     const expr2tc &arg = call.operands[i];
-    if (is_nil_expr(arg) || !is_pointer_type(arg) || points_to_const(symbol, i))
-      continue;
-    internal_deref_items.clear();
-    expr2tc deref = dereference2tc(get_empty_type(), arg);
-    dereference(deref, dereferencet::INTERNAL, true);
-    collect_write_targets(cur_state->guard, targets);
+    if (!is_nil_expr(arg) && !points_to_const(symbol, i))
+      add_pointees(arg);
   }
+
+  // A compiler builtin writes only through its arguments.
+  if (!has_prefix(name, "__builtin_"))
+    ns.get_context().foreach_operand_in_order([&](const symbolt &s) {
+      if (!is_external_object(s))
+        return;
+      const expr2tc global = symbol2tc(migrate_symbol_type(s), s.id);
+      if (!s.get_type().subtype().cmt_constant())
+        add_pointees(global);
+      targets.push_back({global, cur_state->guard});
+    });
 
   for (const write_targett &target : targets)
   {
@@ -247,7 +296,7 @@ void goto_symext::havoc_bodyless_call_writes(
       is_read_only(target.object))
       continue;
     symex_assign(
-      code_assign2tc(target.object, gen_nondet(target.object->type)),
+      code_assign2tc(target.object, nondet_object(ns, target.object)),
       false,
       target.guard);
     // The online interval domain sees only the call's result.

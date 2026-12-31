@@ -1,0 +1,6 @@
+CORE
+main.c
+--falsify-context-bound 1 --k-induction --max-k-step 8
+^WARNING: fork after mmap with MAP_SHARED is not supported: paths that reach it are not verified$
+^VERIFICATION FAILED$
+(?s)\A(?!.*VERIFICATION UNKNOWN)

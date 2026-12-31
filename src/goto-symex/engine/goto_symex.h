@@ -635,7 +635,8 @@ protected:
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
-   *  value in each object its pointer arguments may reach (#12005). */
+   *  value in each object its pointer arguments may reach, each global with
+   *  external linkage and what a pointer global points to (#12005). */
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
@@ -1681,6 +1682,10 @@ protected:
     const type2tc &base_type,
     const guard2tc &guard);
 
+  /** Give the new object @p id an SSA record. phi_function skips a name without
+   *  one at the branch, so a write in a branch would apply on both paths
+   *  (#6798). */
+  void declare_dynamic_object(const irep_idt &id);
   /** Record a newly allocated object in the arrays that model pointers. */
   void track_new_pointer(
     const expr2tc &ptr_obj,
