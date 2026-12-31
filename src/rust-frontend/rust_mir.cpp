@@ -1599,7 +1599,8 @@ expr2tc convertert::aggregate(
 }
 
 // `intrinsics::aggregate_raw_ptr`: a pointer to a slice, or to a struct that
-// ends in one, from its data pointer and its length; a thin pointer is its data
+// ends in one, from its data pointer and its length; a pointer to a `dyn` from
+// its data pointer and its vtable tag; a thin pointer is its data
 // pointer retyped (the metadata is `()`). The data pointer may have any thin
 // pointee: rustc's GVN drops a cast of it, as in `Vec::spare_capacity_mut`
 // (esbmc#12779).
@@ -1616,7 +1617,10 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
       invalid("raw pointer aggregate type mismatch");
     return cast(types[type], thin);
   }
-  if (tail_kind(info.pointee) != rust_typet::slice || value.operands.size != 2)
+  const bool dyn = kind(info.pointee) == rust_typet::dyn_;
+  if (
+    (!dyn && tail_kind(info.pointee) != rust_typet::slice) ||
+    value.operands.size != 2)
     invalid("raw pointer aggregate of a non-slice");
   const auto [data, data_kind] = operand(value.operands.data[0]);
   const auto [len, len_kind] = operand(value.operands.data[1]);
@@ -2318,11 +2322,14 @@ expr2tc convertert::length(const rust_operandt &value) const
 {
   const auto [slice, type] = place(value);
   const auto &info = mir.types.data[type];
-  if (
-    info.kind != rust_typet::reference ||
-    tail_kind(info.pointee) != rust_typet::slice)
-    invalid("length of a non-slice");
-  return member2tc(size_type2(), slice, "len");
+  if (info.kind == rust_typet::reference)
+  {
+    if (tail_kind(info.pointee) == rust_typet::slice)
+      return member2tc(size_type2(), slice, "len");
+    if (kind(info.pointee) == rust_typet::dyn_)
+      return member2tc(size_type2(), slice, "vtable");
+  }
+  invalid("metadata of a thin pointer");
 }
 
 // The pointer type drops the parameter names of the function's signature.
