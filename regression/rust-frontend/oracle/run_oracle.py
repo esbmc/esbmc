@@ -107,6 +107,8 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "box_new_fn_value_collect_fail": 4,
+    "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
     "format_debug_lazy_cell_pass": 34,
     "format_debug_lazy_lock_fail": 34,
@@ -758,15 +760,18 @@ class Fixture:
         out.write_text(text + defs)
         return out
 
+    def edition(self):
+        """The Rust edition ESBMC compiles the fixture for."""
+        if "--rust-edition" in self.flags:
+            return self.flags[self.flags.index("--rust-edition") + 1]
+        return "2021"
+
     def compile(self, workdir):
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
-        edition = "2021"
-        if "--rust-edition" in self.flags:
-            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            self.args.rustc, *RUSTFLAGS, f"--edition={self.edition()}", *sanitizer, "--extern",
             f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
@@ -968,8 +973,10 @@ class Fixture:
             text = KANI_DBG + text
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
+        env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}
         proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *flags],
                               cwd=workdir,
+                              env=env,
                               capture_output=True,
                               text=True,
                               check=False,
