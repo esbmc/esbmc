@@ -94,6 +94,14 @@ schedules, exploring one representative per equivalence class. POR is on by
 default; disable it with `--no-por` (for example, to cross-check that the
 reduction is not hiding a schedule).
 
+`--context-bound K` turns POR off. The schedule that POR keeps can need more
+context switches than an equivalent one it prunes, so with both on, a violation
+that fits the bound could be missed
+([#14415](https://github.com/esbmc/esbmc/issues/14415)).
+`--incremental-context-bound` and `--falsify-context-bound` keep POR, as they
+claim no proof from a round that the bound cut; they may find such a violation
+only at a higher bound.
+
 Shared state is keyed by object. Every **address-taken local** is keyed as a
 global is, alongside static and heap-typed objects. Keying only the latter two
 meant a mutex or a datum in `main`'s frame, handed to a worker through a pointer,
