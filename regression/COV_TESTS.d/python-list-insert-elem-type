@@ -1,3 +1,4 @@
 regression/python/list_insert_function
 regression/python/list_insert_function_fail
 regression/python/list_insert_front_tuple
+regression/python/list_insert_front_int
