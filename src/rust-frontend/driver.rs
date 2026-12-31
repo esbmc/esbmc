@@ -542,7 +542,7 @@ impl<'tcx> Types<'tcx> {
         if let Some(&i) = self.ids.get(&t) {
             return Some(i);
         }
-        if self.visiting.contains(&t) {
+        if self.visiting.contains(&t) || other_allocator(tcx, t, true) {
             return None;
         }
         self.visiting.push(t);
@@ -1538,6 +1538,30 @@ fn allocator_shim(tcx: TyCtxt<'_>, id: LocalDefId) -> bool {
 fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_body_owners()
         .any(|id| !allocator_shim(tcx, id) && user_unsafe(tcx, id.to_def_id()))
+}
+// Whether the type `t` of std has an allocator other than `Global`, the only one that
+// is lowered: as `malloc`, `realloc` and `free`. A `LinkedList` uses `&Global` too,
+// which is accepted with `references`.
+fn other_allocator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, references: bool) -> bool {
+    let global = |t: Ty<'tcx>| {
+        t.ty_adt_def()
+            .is_some_and(|a| tcx.is_lang_item(a.did(), LangItem::GlobalAlloc))
+    };
+    let ty::Adt(def, args) = t.kind() else {
+        return false;
+    };
+    let is_allocator = |p: &&ty::GenericParamDef| {
+        p.default_value(tcx)
+            .and_then(|d| d.instantiate_identity().skip_normalization().as_type())
+            .is_some_and(global)
+    };
+    let mut allocators = tcx
+        .generics_of(def.did())
+        .own_params
+        .iter()
+        .filter(is_allocator)
+        .map(|p| args.type_at(p.index as usize));
+    allocators.any(|a| !global(if references { a.peel_refs() } else { a }))
 }
 // Where the crate declares a `#[global_allocator]` that is not `System`, the default.
 // Library allocations are lowered as `malloc` and never call the crate's allocator.
@@ -3401,6 +3425,12 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T, A>::leak"
                 | "std::boxed::Box::<T, A>::into_pin"
                 | "std::boxed::Box::<T>::pin"
+                | "std::boxed::Box::<T, A>::pin_in"
+                | "std::boxed::Box::<T>::from_non_null"
+                | "std::boxed::Box::<T>::into_non_null"
+                | "std::boxed::Box::<T, A>::from_non_null_in"
+                | "std::boxed::Box::<T, A>::into_boxed_slice"
+                | "std::boxed::Box::<[T], A>::into_array"
         )
         || box_downcast(tcx, def)
         || box_deref_method(tcx, def)
@@ -3417,6 +3447,11 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             "std::boxed::Box::<std::mem::MaybeUninit<T>, A>::write"
                 | "<std::boxed::Box<T> as std::default::Default>::default"
                 | "<std::boxed::Box<T, A> as std::clone::Clone>::clone"
+                | "std::boxed::Box::<T, A>::new_in"
+                | "std::boxed::Box::<T, A>::try_new_in"
+                | "std::boxed::Box::<T>::try_new"
+                | "std::boxed::Box::<T>::try_new_uninit"
+                | "std::boxed::Box::<T>::try_new_zeroed"
                 | "std::boxed::Box::<T, A>::new_uninit_in"
                 | "std::boxed::Box::<T, A>::try_new_uninit_in"
                 | "std::boxed::Box::<T>::new_zeroed"
@@ -3424,6 +3459,12 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T, A>::try_new_zeroed_in"
                 | "std::boxed::Box::<[T]>::new_uninit_slice"
                 | "std::boxed::Box::<[T]>::new_zeroed_slice"
+                | "std::boxed::Box::<[T]>::try_new_uninit_slice"
+                | "std::boxed::Box::<[T]>::try_new_zeroed_slice"
+                | "std::boxed::Box::<[T], A>::new_uninit_slice_in"
+                | "std::boxed::Box::<[T], A>::new_zeroed_slice_in"
+                | "std::boxed::Box::<[T], A>::try_new_uninit_slice_in"
+                | "std::boxed::Box::<[T], A>::try_new_zeroed_slice_in"
         )
         || assume_init_owner(tcx, def).is_some()
 }
@@ -3532,11 +3573,18 @@ fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     heap_layout(tcx, inner).filter(|_| !layout.is_zst())
 }
-// `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
-// that the pointer is the start of a heap object of `T`'s size and alignment.
+// `Box::from_raw` of a sized `T` and its forms that take an allocator or a
+// `NonNull`: the caller's `unsafe` call, which asserts that the pointer is the
+// start of a heap object of `T`'s size and alignment.
 fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.def_path_str(def) == "std::boxed::Box::<T>::from_raw"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::boxed::Box::<T>::from_raw"
+                | "std::boxed::Box::<T, A>::from_raw_in"
+                | "std::boxed::Box::<T>::from_non_null"
+                | "std::boxed::Box::<T, A>::from_non_null_in"
+        )
         && fn_args
             .type_at(0)
             .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
@@ -9331,6 +9379,20 @@ fn lower<'tcx>(
             ));
         }
     }
+    if instance.def_id().is_local() {
+        let other = |local: &&LocalDecl<'tcx>| {
+            let mut types = local.ty.walk().filter_map(|arg| arg.as_type());
+            types.any(|t| other_allocator(tcx, t, false))
+        };
+        if let Some(local) = body.local_decls.iter().find(other) {
+            return Err(format!(
+                "unsupported Rust allocator at {}",
+                tcx.sess
+                    .source_map()
+                    .span_to_diagnostic_string(local.source_info.span)
+            ));
+        }
+    }
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
         for s in &bb.statements {
@@ -10277,13 +10339,23 @@ fn lower<'tcx>(
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let layout = element_layout(fn_args)?;
+                        let boxed = fn_args.type_at(0);
+                        let non_null = !pointer.node.ty(&body.local_decls, tcx).is_raw_ptr();
                         if layout.is_uninhabited() {
                             let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                            projection.extend(non_null.then_some(Projection::Field(0)));
                             projection.push(Projection::Deref);
-                            let boxed = fn_args.type_at(0);
                             ctx.push_validity(ctx.slot(local, projection), boxed, false)?;
                         }
-                        let pointer = ctx.operand(&pointer.node)?;
+                        let pointer = if non_null {
+                            let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                            projection.push(Projection::Field(0));
+                            let field = ctx.slot(local, projection);
+                            ctx.build(Ty::new_imm_ptr(tcx, boxed), 0, Op::Use, field)
+                                .map_or_else(|| ctx.fail(term.source_info.span, "type"), Ok)?
+                        } else {
+                            ctx.operand(&pointer.node)?
+                        };
                         let check = if layout.is_zst() {
                             aligned(pointer, layout.align.abi)
                         } else {
@@ -11333,10 +11405,12 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     // The node of a `LinkedList`: a `Box<T, &Global>`, made as
-                    // `Box::new` makes a `Box<T>`, and its allocator.
+                    // `Box::new` makes a `Box<T>`, and its allocator. A call in
+                    // the crate runs alloc's body.
                     ("alloc", "std::boxed::Box::<T, A>::new_in", [value, allocator], Some(target))
-                        if freed_globally(tcx, destination.ty(&body.local_decls, tcx).ty)
-                            .is_some() =>
+                        if !body.source.def_id().is_local()
+                            && freed_globally(tcx, destination.ty(&body.local_decls, tcx).ty)
+                                .is_some() =>
                     {
                         let (dst, projection) = ctx.place(*destination)?;
                         let field = |path: &[Projection]| {
@@ -12050,7 +12124,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_from_mut,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
