@@ -1222,6 +1222,9 @@ def has_invariants(witness_path):
 STATIC_PROOF = re.compile(
   r"^Static (race check: no data race|reachability check: no claim can fail)$", re.MULTILINE)
 STATIC_CHECK_TIMEOUT = 120
+# Below benchexec's 6 GB, so running out goes on to BMC instead of ending the
+# task. The largest drivers proved within the timeout need up to 3.3 GB (#13249).
+STATIC_CHECK_MEMLIMIT = "4g"
 
 
 def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
@@ -1239,7 +1242,7 @@ def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
     cmd_line += ("--no-pointer-check --no-bounds-check "
                  "--no-align-check --no-div-by-zero-check --no-vla-size-check "
                  "--no-library-assertions --enable-unreachability-intrinsic "
-                 f"--memlimit {KIND_OVERFLOW_MEMLIMIT} "
+                 f"--memlimit {STATIC_CHECK_MEMLIMIT} "
                  f"--witness-output {witness_name(benchmark, esbmc_ci)} --static-reachability-check")
   else:
     return False
