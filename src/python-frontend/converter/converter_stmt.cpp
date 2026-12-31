@@ -3847,6 +3847,23 @@ bool python_converter::call_passes_numpy_array(
   return false;
 }
 
+/// Whether @p call gives the parameter @p name of @p params no value to read an
+/// element of: it passes None, or leaves the parameter to its default.
+static bool passes_no_value(
+  const nlohmann::json &call,
+  const nlohmann::json &params,
+  const std::string &name)
+{
+  const nlohmann::json &args = call["args"];
+  for (std::size_t i = 0; i < params.size() && i < args.size(); ++i)
+    if (params[i].value("arg", "") == name)
+      return json_utils::is_none_literal(args[i]);
+  for (const auto &keyword : call.value("keywords", nlohmann::json::array()))
+    if (keyword.value("arg", nlohmann::json()) == name)
+      return json_utils::is_none_literal(keyword["value"]);
+  return true;
+}
+
 bool python_converter::return_value_uses_call_argument(
   const nlohmann::json &return_value,
   const nlohmann::json &call_node) const
@@ -3870,7 +3887,7 @@ bool python_converter::return_value_uses_call_argument(
   if (
     return_value.value("_type", "") == "Subscript" &&
     return_value.contains("value") && is_param_name(return_value["value"]))
-    return true;
+    return !passes_no_value(call_node, params, return_value["value"]["id"]);
 
   // return <call>(<param>, ...): e.g. `def transposed(a): return
   // np.transpose(a)`. Split out to keep this function's own decision count

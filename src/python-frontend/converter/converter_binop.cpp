@@ -6559,15 +6559,10 @@ expr2tc python_converter::member_equal(const expr2tc &a, const expr2tc &b) const
   const symbolt *model =
     symbol_table_.find_symbol("c:@F@__ESBMC_float_is_or_eq");
   assert(model);
-  expr2tc result;
-  migrate_expr(
-    python_expr::build_call(
-      python_expr::build_symbol(*model),
-      bool_type(),
-      {python_expr::build_typecast(migrate_expr_back(a), double_type()),
-       python_expr::build_typecast(migrate_expr_back(b), double_type())}),
-    result);
-  return result;
+  return side_effect_function_call2tc(
+    get_bool_type(),
+    symbol_expr2tc(*model),
+    {typecast2tc(double_type2(), a), typecast2tc(double_type2(), b)});
 }
 
 /// The strict order and equality of two tuple components that are numbers (a
@@ -7038,10 +7033,10 @@ exprt python_converter::handle_tuple_operations(
 
     // Strict lexicographic less-than over the first `limit` components of two
     // tuple-typed expressions; `all_eq` receives their pairwise equality.
-    std::function<exprt(const exprt &, const exprt &, size_t, expr2tc &)>
+    std::function<expr2tc(const exprt &, const exprt &, size_t, expr2tc &)>
       lex_lt =
         [&](const exprt &ta, const exprt &tb, size_t limit, expr2tc &all_eq)
-      -> exprt {
+      -> expr2tc {
       const struct_typet &sa = to_struct_type(ta.type());
       const struct_typet &sb = to_struct_type(tb.type());
       const size_t na = sa.components().size();
@@ -7063,20 +7058,20 @@ exprt python_converter::handle_tuple_operations(
         if (ai_tuple && bi_tuple)
         {
           expr2tc nested_eq;
-          migrate_expr(lex_lt(ai, bi, SIZE_MAX, nested_eq), lt);
+          lt = lex_lt(ai, bi, SIZE_MAX, nested_eq);
           eq = tuple_equality(ai, bi, element);
         }
         else if (!scalar_order(ai, bi, element, lt, eq))
         {
           ok = false; // unsupported / mismatched component kinds
-          return migrate_expr_back(gen_false_expr());
+          return gen_false_expr();
         }
 
         // result = lt || (eq && result)
         result = or2tc(lt, and2tc(eq, result));
         all_eq = and2tc(eq, all_eq);
       }
-      return migrate_expr_back(result);
+      return result;
     };
 
     const size_t unordered = unordered_tuple_component(lhs, rhs, element);
@@ -7086,7 +7081,7 @@ exprt python_converter::handle_tuple_operations(
     exprt &b = swap ? lhs : rhs;
 
     expr2tc prefix_eq;
-    exprt result = lex_lt(a, b, unordered, prefix_eq);
+    exprt result = migrate_expr_back(lex_lt(a, b, unordered, prefix_eq));
     if (!ok)
       return nil_exprt(); // a non-orderable component: leave unchanged
 
