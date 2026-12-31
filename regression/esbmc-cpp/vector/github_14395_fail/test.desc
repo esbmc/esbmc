@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 10
+^  assertion v\[3\] == .b.$
+^VERIFICATION FAILED$

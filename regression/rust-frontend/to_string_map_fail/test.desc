@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: texts\[0\].len\(\) == 2
+^VERIFICATION FAILED$
