@@ -555,6 +555,16 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
   options.set_option("multi-property", true);
 }
 
+// A phase the user selected stays the only one. With base-case set as well, the
+// inductive step would explore the first k iterations and report the claims
+// they do not violate as proved (#14398).
+static void enable_multi_property(const cmdlinet &cmdline, optionst &options)
+{
+  options.set_option("multi-property", true);
+  if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
+    options.set_option("base-case", true);
+}
+
 // This method creates a set of options based on the CMD arguments passed to
 // ESBMC. Also, it sets some options that are used across various
 // ESBMC stages but which are not available via CMD.
@@ -978,10 +988,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // parallel solving activates "--multi-property"
   if (cmdline.isset("parallel-solving"))
-  {
-    options.set_option("base-case", true);
-    options.set_option("multi-property", true);
-  }
+    enable_multi_property(cmdline, options);
 
   // --all-witnesses also activates --multi-property
   if (cmdline.isset("all-witnesses"))
@@ -1000,18 +1007,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
                            cmdline.isset("multi-property");
     if (!was_multi)
       log_status("--all-witnesses: auto-enabling --multi-property");
-    options.set_option("multi-property", true);
-    // Don't disturb base-case if the user explicitly picked a different
-    // k-induction phase (forward-condition-only or inductive-step-only).
-    if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
-      options.set_option("base-case", true);
+    enable_multi_property(cmdline, options);
   }
 
-  // If multi-property is on, we should set base-case
   if (cmdline.isset("multi-property"))
-  {
-    options.set_option("base-case", true);
-  }
+    enable_multi_property(cmdline, options);
 
   /* compatibility: --cvc maps to --cvc4 */
   if (cmdline.isset("cvc"))
