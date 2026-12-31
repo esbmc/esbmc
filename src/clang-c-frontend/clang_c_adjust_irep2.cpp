@@ -526,7 +526,7 @@ bool clang_c_adjust_irep2::adjust_float_builtin(
     expr = isinf2tc(arg);
   else if (compare_unscore_builtin(name, "isnormal"))
     expr = isnormal2tc(arg);
-  else if (compare_unscore_builtin(name, "signbit"))
+  else if (is_signbit_name(name))
     expr = signbit2tc(arg);
   // Exact spelling: `isinf_sign` is reserved, and compare_unscore_builtin's
   // "isinf" arm above matches a base name a program may reuse. Left as a call
