@@ -5,5 +5,5 @@ fn main() {
     esbmc::assume(n <= 3);
     let mut input: &[u8] = &[1, 2, 3][..n];
     let mut buffer = [0u8; 2];
-    input.read_exact(&mut buffer).unwrap();
+    assert!(input.read_exact(&mut buffer).is_ok());
 }

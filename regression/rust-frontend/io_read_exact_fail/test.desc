@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  called `Result::unwrap\(\)` on an `Err` value: 
+^  assertion failed: input\.read_exact\(&mut buffer\)\.is_ok\(\)$
 ^VERIFICATION FAILED$

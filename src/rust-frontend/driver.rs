@@ -8230,12 +8230,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // `NonNull::without_provenance` inlined in `io::Error`, which encodes an
             // `ErrorKind` or an `errno` in the address and never reads through it.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if io_item(self.tcx, self.body.source.def_id()) && to.is_adt() =>
+                if io_item(self.tcx, self.body.source.def_id())
+                    && matches!(to.kind(), ty::Adt(def, _)
+                        if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+                    && let Some(depth) = wrapped(
+                        self.tcx,
+                        o.ty(&self.body.local_decls, self.tcx),
+                        self.tcx.types.usize,
+                        false,
+                    ) =>
             {
-                let from = o.ty(&self.body.local_decls, self.tcx);
-                let Some(depth) = wrapped(self.tcx, from, self.tcx.types.usize, false) else {
-                    return self.fail(span, "expression");
-                };
                 let (id, mut address) = self.operand_place(o)?;
                 address.extend(std::iter::repeat_n(Projection::Field(0), depth));
                 s.lhs = self.slot(id, address);

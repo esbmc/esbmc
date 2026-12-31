@@ -1,5 +1,5 @@
 CORE
 main.rs
---incremental-bmc
-^  assertion failed: text\.is_ok\(\)$
+
+^  assertion failed: x != 7 \|\| text\.is_ok\(\)$
 ^VERIFICATION FAILED$
