@@ -10,7 +10,7 @@ int main ()
   string str2="Writing ";
   string str3="print 10 and then 5 more";
 
-  str.append<int>(5,0x2E);                // "....."
+  str.append(5, 0x2E);
   assert(str == ".....");
   
   cout << str << endl;

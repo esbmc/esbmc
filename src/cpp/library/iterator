@@ -34,14 +34,37 @@ public:
  * iterator_traits<It>::value_type on any class-type iterator failed with
  * "'value_type' is a private member". Only the T* specialisation below --
  * already a struct -- worked. */
+#if __cplusplus >= 201103L
+// Let missing iterator typedefs exclude range overloads by substitution.
+template <class It, class = void>
+struct __iterator_traits
+{
+};
+
 template <class Iterator>
-struct iterator_traits
+struct __iterator_traits<
+  Iterator,
+  void_t<
+    typename Iterator::difference_type,
+    typename Iterator::value_type,
+    typename Iterator::pointer,
+    typename Iterator::reference,
+    typename Iterator::iterator_category>>
+#else
+template <class Iterator>
+struct __iterator_traits
+#endif
 {
   typedef typename Iterator::difference_type difference_type;
   typedef typename Iterator::value_type value_type;
   typedef typename Iterator::pointer pointer;
   typedef typename Iterator::reference reference;
   typedef typename Iterator::iterator_category iterator_category;
+};
+
+template <class Iterator>
+struct iterator_traits : __iterator_traits<Iterator>
+{
 };
 
 template <class T>

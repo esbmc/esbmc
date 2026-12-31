@@ -29,6 +29,9 @@ extern "C" void itoa(int value, char *str, int base);
 
 namespace std
 {
+template <class Iterator>
+struct iterator_traits;
+
 template <class CharT, class Traits, class Alloc>
 class basic_string
 {
@@ -728,49 +731,20 @@ public:
     size_t n = npos);
   basic_string<CharT, Traits, Alloc> &append(const char *s);
   basic_string<CharT, Traits, Alloc> &append(size_t n, char c);
-  basic_string<CharT, Traits, Alloc> &append(iterator one, iterator two)
+  template <class InputIterator>
+#if __cplusplus >= 201103L
+  typename enable_if<
+    is_convertible<
+      typename iterator_traits<InputIterator>::iterator_category,
+      input_iterator_tag>::value,
+    basic_string &>::type
+#else
+  typename enable_if<!is_integral<InputIterator>::value, basic_string &>::type
+#endif
+  append(InputIterator first, InputIterator last)
   {
   __ESBMC_HIDE:
-    char *s = one.it_str;
-    int sLen = strlen(s);
-    int pos = one.pos;
-    int n = two.pos;
-    __ESBMC_assert(pos >= 0, "basic_string overflow");
-    __ESBMC_assert(pos <= sLen, "basic_string overflow");
-    __ESBMC_assert(n <= sLen, "basic_string overflow");
-    __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-    if ((pos > sLen) || (pos > n))
-    {
-      // TODO: when we support try-catch, replace the assert with the throw statement below
-      //throw out_of_range();
-      __ESBMC_assert(0, "basic_string append failed, out_of_range");
-    }
-
-    int totalLength = this->size();
-    /* [one, two) -- two is not itself appended. */
-    totalLength += (n - pos);
-    int i, j, k;
-    basic_string<CharT, Traits, Alloc> result;
-    for (i = 0; i < this->_size; i++)
-    {
-      result.str[i] = this->str[i];
-    }
-    for (j = i, k = pos; j < totalLength; j++, k++)
-    {
-      result.str[j] = s[k];
-    }
-    result.str[j] = '\0';
-    this->_size = totalLength;
-    {
-      int _q = 0;
-      while (result.str[_q] != '\0' && _q < STRING_CAPACITY - 1)
-      {
-        this->str[_q] = result.str[_q];
-        ++_q;
-      }
-      this->str[_q] = '\0';
-    }
-    return *this;
+    return append(basic_string(first, last));
   }
   void swap(basic_string<CharT, Traits, Alloc> &s);
   void resize(size_t n, char c);
@@ -1014,15 +988,6 @@ public:
     }
     this->str[i] = '\0';
     return *this;
-  }
-
-  template <class InputIterator>
-  basic_string<CharT, Traits, Alloc> &
-  append(InputIterator first, InputIterator last)
-  {
-    __ESBMC_assert(first >= 0, "The first parameter must be greater than zero");
-    __ESBMC_assert(last >= 0, "The second parameter must be greater than zero");
-    return append(static_cast<size_t>(first), static_cast<char>(last));
   }
 
 #if __cplusplus >= 201103L
