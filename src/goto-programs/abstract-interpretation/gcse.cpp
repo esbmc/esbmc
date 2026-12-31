@@ -8,6 +8,7 @@
 #include <ostream>
 #include <sstream>
 #include <util/base/prefix.h>
+#include <util/expr/type_byte_size.h>
 #include <fmt/format.h>
 // TODO: Do an points-to abstract interpreter
 std::shared_ptr<value_setst> cse_domaint::vsa = nullptr;
@@ -41,6 +42,7 @@ void cse_domaint::transform(
     collect_reallocs(code.source, reallocs);
     for (const expr2tc &r : reallocs)
       havoc_pointee(to_sideeffect2t(r).operand, to);
+    havoc_printf(code.source, to);
     make_expression_available(code.source);
     // Expressions that contain the target will need to be recomputed
     havoc_expr(code.target, to);
@@ -78,6 +80,7 @@ void cse_domaint::transform(
     // check still runs (#8006).
     if (is_code_free2t(instruction.code))
       havoc_pointee(to_code_free2t(instruction.code).operand, to);
+    havoc_printf(instruction.code, to);
     break;
   case FUNCTION_CALL:
   {
@@ -195,7 +198,7 @@ void cse_domaint::make_expression_available(const expr2tc &E)
     return;
   }
   // Skip sideeffects
-  if (is_sideeffect2t(E))
+  if (is_sideeffect2t(E) || is_code_printf2t(E))
     return;
 
   // TODO: I hate floats
@@ -410,6 +413,20 @@ void cse_domaint::havoc_pointee(
   }
 
   havoc_expr(dereference2tc(to_pointer_type(ptr->type).subtype, ptr), i_it);
+}
+
+void cse_domaint::havoc_printf(
+  const expr2tc &code,
+  const goto_programt::const_targett &i_it)
+{
+  if (!is_code_printf2t(code))
+    return;
+
+  for (const expr2tc &operand : to_code_printf2t(code).operands)
+    if (
+      is_pointer_type(operand) &&
+      !is_constant_string2t(get_base_object(operand)))
+      havoc_pointee(operand, i_it);
 }
 
 bool goto_cse::runOnProgram(goto_functionst &F)
