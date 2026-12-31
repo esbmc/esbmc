@@ -347,7 +347,7 @@ bool configt::set(const cmdlinet &cmdline)
  * Kept out of that chain, which is already over the complexity gate. */
 #if defined(__riscv) && __riscv_xlen == 64
 #  define ESBMC_OTHER_HOST_ARCH "riscv64"
-#elif defined(__riscv)
+#elifdef __riscv
 #  define ESBMC_OTHER_HOST_ARCH "riscv32"
 #else
 #  define ESBMC_OTHER_HOST_ARCH "unknown"

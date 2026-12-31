@@ -16,7 +16,7 @@
 #include <string>
 
 // Windows lacks fork() and <sys/wait.h>, so the death tests are POSIX-only.
-#if !defined(_WIN32)
+#ifndef _WIN32
 #  include <csignal>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -80,7 +80,7 @@ expr2tc l1_symbol(
   return symbol2tc(int_type2(), irep_idt(name), lev, 0, 0, 0, 0);
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 /** Require `fn` to abort, and its diagnostic to name the invariant. */
 void require_invariant_abort(
   const std::function<void()> &fn,
@@ -142,7 +142,7 @@ TEST_CASE("a well-formed run trips no invariant", "[symex][invariant]")
   REQUIRE(to_symbol2t(lhs).level2_num == 1);
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST_CASE("previous_frame with no caller aborts (R7)", "[symex][invariant]")
 {
   // Pre-M3 this formed `begin() - 1` and read it: undefined by [expr.add]/4.
