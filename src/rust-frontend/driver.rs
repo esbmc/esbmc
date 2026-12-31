@@ -4573,6 +4573,10 @@ fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
 }
+// Whether `t` is, holds or points to a `TypeId`, or may do so.
+fn holds_type_id<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    is_type_id(tcx, t) || reaches(tcx, t, |t| is_type_id(tcx, t)) != Some(false)
+}
 // The two halves of a `TypeId`'s 128-bit hash, declared as pointers in core.
 fn type_id_data<'tcx>(tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
     Ty::new_array(tcx, tcx.types.usize, 2)
@@ -6685,7 +6689,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if !memory.inner().mutability.is_mut() && !self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
-            let before = (self.pending.borrow().len(), self.temps.borrow().len());
+            let before = (
+                self.pending.borrow().len(),
+                self.temps.borrow().len(),
+                self.types.borrow().dyn_sources.len(),
+            );
             // rustc reads no discriminant from a mutable allocation.
             let mut initial = memory.inner().clone();
             initial.mutability = ty::Mutability::Not;
@@ -6706,6 +6714,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 types.statics.insert(def_id, object);
                 types.mutable_statics.insert(def_id);
             } else {
+                types.dyn_sources.truncate(before.2);
                 drop(types);
                 self.pending.borrow_mut().truncate(before.0);
                 self.temps.borrow_mut().truncate(before.1);
@@ -7016,9 +7025,50 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = name;
         Some(object)
     }
+    // The type of the value behind a `&dyn Trait` constant, which its vtable names.
+    fn vtable_type(&self, value: ConstValue, object: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        let ConstValue::Indirect { alloc_id, offset } = value else {
+            return None;
+        };
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let size = self.tcx.data_layout.pointer_size();
+        let range = interpret::alloc_range(offset + size, size);
+        let vtable = memory.inner().read_scalar(&self.tcx, range, true).ok()?;
+        let interpret::Scalar::Ptr(vtable, _) = vtable else {
+            return None;
+        };
+        let vtable = vtable.into_raw_parts().0.alloc_id();
+        let interpret::GlobalAlloc::VTable(concrete, _) = self.tcx.global_alloc(vtable) else {
+            return None;
+        };
+        // As for a coercion (`exposes_type_id`).
+        let exposed = self.crate_unsafe && holds_type_id(self.tcx, concrete);
+        (!exposed && !forwards_dyn(concrete, object))
+            .then(|| self.tcx.erase_and_anonymize_regions(concrete))
+    }
+    // `borrow`, a reference to `object`, as the `t` that refers to `pointee`.
+    fn unsize_borrow(
+        &self,
+        borrow: FfiOperand,
+        object: Ty<'tcx>,
+        pointee: Ty<'tcx>,
+        t: Ty<'tcx>,
+    ) -> Option<FfiOperand> {
+        if object == pointee {
+            return Some(borrow);
+        }
+        let reference = self.build(t, 0, Op::Unsize, borrow)?;
+        if pointee.is_trait() {
+            let tag = self.dyn_tag(self.tcx.erase_and_anonymize_regions(pointee), object);
+            self.pending.borrow_mut().last_mut()?.rhs = tag;
+        }
+        Some(reference)
+    }
     // The pointee lives in rustc's allocation for the constant or static; a
-    // slice or `str` borrows it as an array of its length. References to
-    // mutable statics and `dyn` are rejected.
+    // slice or `str` borrows it as an array of its length, a `dyn` as the type
+    // of its value.
     fn borrow_constant(
         &self,
         value: ConstValue,
@@ -7039,9 +7089,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty::Str => Some(self.tcx.types.u8),
             _ => None,
         };
-        // A dyn constant's coercion is never lowered, so its tag is unknown.
+        let sized = if pointee.is_trait() {
+            self.vtable_type(value, pointee)?
+        } else {
+            pointee
+        };
         // A constant that ends in a slice has no sized object to borrow.
-        if pointee.is_trait() || unsized_tail(self.tcx, pointee).is_some() {
+        if unsized_tail(self.tcx, sized).is_some() {
             return None;
         }
         let (place, object) = match (value, element) {
@@ -7069,10 +7123,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         let length = length.to_target_usize(&self.tcx).discard_err()?;
                         (data, array(element, length))
                     }
-                    None => (data, pointee),
+                    None => (data, sized),
                 }
             }
-            (ConstValue::Scalar(pointer), _) => (target(pointer), pointee),
+            (ConstValue::Scalar(pointer), _) => (target(pointer), sized),
             _ => return None,
         };
         let env = ty::TypingEnv::fully_monomorphized();
@@ -7099,10 +7153,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                             .borrow_mut()
                             .push(extent_of(holder, extent(self.tcx, object)));
                     }
-                    return if object == pointee || t.is_raw_ptr() {
+                    return if t.is_raw_ptr() {
                         Some(borrow)
                     } else {
-                        self.build(t, 0, Op::Unsize, borrow)
+                        self.unsize_borrow(borrow, object, pointee, t)
                     };
                 }
             }
@@ -7157,10 +7211,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 .borrow_mut()
                 .push(extent_of(holder, extent(self.tcx, object)));
         }
-        if object == pointee {
-            return Some(borrow);
-        }
-        self.build(t, 0, Op::Unsize, borrow)
+        self.unsize_borrow(borrow, object, pointee, t)
     }
     // Moves the statements building constants read at line into stmts.
     fn flush(&self, stmts: &mut Vec<Statement>, line: usize) {
@@ -7930,8 +7981,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             && from != to
             && (from.builtin_deref(true).is_none()
                 || from.builtin_deref(true) != to.builtin_deref(true))
-            && (is_type_id(self.tcx, from)
-                || reaches(self.tcx, from, |t| is_type_id(self.tcx, t)) != Some(false))
+            && holds_type_id(self.tcx, from)
             && !core_eq
     }
     fn unsized_operand(&self, op: &Operand<'tcx>) -> bool {
