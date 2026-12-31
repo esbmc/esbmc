@@ -8530,8 +8530,9 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
   verifies now.
 - GOTO (`box_error_send_sync_downcast_fail`, `downcast::<Code>` of the `Send + Sync` type): `ASSIGN s=self.Err.0`, `ASSIGN _7.0.pointer.pointer={
   .data=(void *)s.0.pointer.pointer.data, .vtable=s.0.pointer.pointer.vtable }`, `ASSIGN _0={ .discriminant=1, .Ok={...}, .Err={ .0=_7 } }`.
-@SUITE@
-- The driver writes the same MIR as master `2ca7d0308`, or the same rejection, for the 3996 other fixtures.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), with master `ccc00d2f2` merged: Bitwuzla 0.9.0 4013/4013, Z3 4.13.3 3993/3993;
+  20 are pinned to Bitwuzla. Unit tests: 1029/1029. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `ccc00d2f2`, or the same rejection, for the 4006 other fixtures.
 - Native oracle: 6/6 agree with the counterexamples of either solver; the 3 passing ones run on every input. Kani 0.69.0: 6/6 agree.
 - Mutation (both solvers): master's driver fails the 6 with a verdict. A cast that sets the tag to 0 fails 5, and the sixth with Bitwuzla's
   counterexample. Accepting any `transmute` in the crate fails `unsupported_box_dyn_transmute`. No fixture needs the `same_vtable` condition: no other
