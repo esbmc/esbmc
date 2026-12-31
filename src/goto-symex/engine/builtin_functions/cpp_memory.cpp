@@ -57,6 +57,17 @@ void goto_symext::symex_cpp_new(
       t.set(
         "alignment",
         constant_exprt(config.ansi_c.max_alignment(), size_type()));
+    // Storage from new is aligned for any object of its size
+    // ([basic.stc.dynamic.allocation]), also when its type is packed.
+    const type2tc element =
+      is_array_type(newtype) ? get_base_array_subtype(newtype) : newtype;
+    if (is_structure_type(element) && struct_union_packed(element))
+    {
+      const BigInt a = object_base_alignment(
+        char_type(), type_byte_size_expr(newtype, &ns), ns);
+      if (alignment(t, ns) < a)
+        t.set("alignment", constant_exprt(a, size_type()));
+    }
     symbol.set_type(std::move(t));
   }
 

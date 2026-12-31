@@ -1,0 +1,7 @@
+CORE
+main.cpp
+--std c++17
+^  k = 2 
+^  first = 1$
+^  assertion ports\[j\]\.m2 == \(k == 2 \? 7 : 0\)$
+^VERIFICATION FAILED$
