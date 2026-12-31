@@ -202,6 +202,7 @@ enum Op {
     SameAddress = 117,
     LoopInvariant = 118,
     InitialisedSlice = 119,
+    HasTag = 120,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -3550,6 +3551,19 @@ fn box_downcast(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .opt_item_name(def)
             .is_some_and(|n| matches!(n.as_str(), "downcast" | "downcast_unchecked"))
 }
+// `downcast_unchecked` of a `Box`, `Rc` or `Arc` of a `dyn Any`, and
+// `downcast_unchecked_ref` and `_mut` of `dyn Any`: whether the first argument owns
+// the value or is a reference to it.
+fn downcast_unchecked(tcx: TyCtxt<'_>, def: DefId) -> Option<bool> {
+    match (
+        tcx.crate_name(def.krate).as_str(),
+        tcx.opt_item_name(def)?.as_str(),
+    ) {
+        ("alloc", "downcast_unchecked") => Some(true),
+        ("core", "downcast_unchecked_ref" | "downcast_unchecked_mut") => Some(false),
+        _ => None,
+    }
+}
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -3967,7 +3981,11 @@ fn assume_init_owner(tcx: TyCtxt<'_>, id: DefId) -> Option<Vec<Projection>> {
     if !maybe_uninit(tcx, contents) && !contents.is_slice() {
         return None;
     }
-    match tcx.def_path_str(def.did()).as_str() {
+    owner_contents(tcx, def.did())
+}
+// The way from a `Box`, `Rc` or `Arc` to its contents.
+fn owner_contents(tcx: TyCtxt<'_>, owner: DefId) -> Option<Vec<Projection>> {
+    match tcx.def_path_str(owner).as_str() {
         "std::boxed::Box" => Some([&BOX_POINTER[..], &[Projection::Deref]].concat()),
         // `RcInner` and `ArcInner` hold two counts, then the value.
         "std::rc::Rc" | "std::sync::Arc" => Some(vec![
@@ -10259,6 +10277,7 @@ fn lower<'tcx>(
                     && !assume_init_method(tcx, id)
                     && !assume_init_slice(tcx, id, fn_args)
                     && assume_init_owner(tcx, id).is_none()
+                    && downcast_unchecked(tcx, id).is_none()
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -10525,6 +10544,50 @@ fn lower<'tcx>(
                         });
                     }
                     ctx.flush(&mut stmts, line);
+                }
+                // `downcast_unchecked` and its siblings in the crate's `unsafe` code: std
+                // compiles out the `debug_assert!` of their contract, that the
+                // value is of type `T`. The vtable tag names that type.
+                if let ([receiver], true, Some(owned)) =
+                    (&args[..], ctx.user_unsafe, downcast_unchecked(tcx, id))
+                {
+                    let span = term.source_info.span;
+                    let t = receiver.node.ty(&body.local_decls, tcx);
+                    let (object, value) = match t.kind() {
+                        ty::Adt(owner, owner_args) if owned => {
+                            let object = owner_args.type_at(0);
+                            let (local, mut projection) = ctx.operand_place(&receiver.node)?;
+                            projection.extend(
+                                owner_contents(tcx, owner.did())
+                                    .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?,
+                            );
+                            let place = ctx.slot(local, projection);
+                            let pointer = Ty::new_imm_ptr(tcx, object);
+                            let value = ctx
+                                .build(pointer, 0, Op::Ref, place)
+                                .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?;
+                            (object, value)
+                        }
+                        ty::Ref(_, object, _) => (*object, ctx.operand(&receiver.node)?),
+                        _ => return ctx.fail(span, "unsafe call"),
+                    };
+                    let object = tcx.erase_and_anonymize_regions(object);
+                    // The allocator, an argument of the impl, comes before `T`.
+                    let concrete = fn_args.types().last().unwrap_or(tcx.types.unit);
+                    let concrete = tcx.erase_and_anonymize_regions(concrete);
+                    // As for a coercion: its drop glue calls itself.
+                    if forwards_dyn(concrete, object) {
+                        return ctx.fail(span, "downcast to a pointer to a dyn");
+                    }
+                    let rhs = ctx.dyn_tag(object, concrete);
+                    ctx.flush(&mut stmts, line);
+                    stmts.push(Statement {
+                        op: Op::HasTag,
+                        line,
+                        lhs: value,
+                        rhs,
+                        ..Default::default()
+                    });
                 }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
@@ -12312,7 +12375,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=downcast_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
