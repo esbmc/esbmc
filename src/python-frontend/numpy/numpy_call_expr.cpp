@@ -2621,7 +2621,7 @@ materialize_arange_dtype(const nlohmann::json &args, const std::string &dtype)
 // Defined further down (dtype parsing/casting lives next to get_dtype());
 // forward-declared here so materialize_numpy_constructor_array can apply a
 // dtype= keyword instead of just tolerating its absence.
-static bool is_numpy_integer_dtype(const std::string &dtype);
+
 static nlohmann::json cast_numpy_literal_to_dtype(
   const nlohmann::json &node,
   const std::string &dtype);

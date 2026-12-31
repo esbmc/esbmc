@@ -116,7 +116,7 @@ static const std::array smt_func_name_table = {
 // clang-format on
 
 // Dec of external lexer input stream
-int smtlibparse(int startval);
+
 extern int smtlib_send_start_code;
 extern sexpr *smtlib_output;
 

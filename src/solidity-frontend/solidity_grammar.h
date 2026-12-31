@@ -225,7 +225,6 @@ ElementaryTypeNameT get_elementary_type_name_t(const nlohmann::json &type_name);
 const char *elementary_type_name_to_str(ElementaryTypeNameT type);
 unsigned int uint_type_name_to_size(ElementaryTypeNameT);
 
-unsigned int uint_type_name_to_size(ElementaryTypeNameT);
 unsigned int int_type_name_to_size(ElementaryTypeNameT);
 unsigned int bytesn_type_name_to_size(ElementaryTypeNameT);
 
