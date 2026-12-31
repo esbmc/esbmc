@@ -610,6 +610,11 @@ public:
     const std::string &exception,
     const std::string &message,
     const locationt &location);
+  void emit_guarded_raise(
+    const expr2tc &cond,
+    const std::string &exception,
+    const std::string &message,
+    const locationt &location);
 
   exprt handle_tuple_add(
     const exprt &lhs,
