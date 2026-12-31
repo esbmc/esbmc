@@ -515,6 +515,7 @@ KANI_UNWIND = {
     "to_string_limits_fail": 22,
     "to_string_limits_pass": 22,
     "to_string_map_fail": 8,
+    "to_string_map_fn_pass": 8,
     "to_string_map_pass": 8,
     "to_string_wide_fail": 8,
     "to_string_wide_pass": 8,
