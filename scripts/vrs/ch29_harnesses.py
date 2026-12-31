@@ -405,6 +405,40 @@ for t in ("u8", "u32", "i64"):
     std::mem::forget(unsafe {{ {back} }});
 """)
 
+# `Box::clone` of the primitive types that are not integers of at most 64 bits, and of a
+# struct and an enum: each value, and one that differs from it (none for a type of one value).
+for name, (t, value, other) in {
+    "bool": ("bool", "x > 5", "x <= 5"),
+    "char": ("char", "if x > 5 { 'a' } else { '\\u{10ffff}' }", "'b'"),
+    "f64": ("f64", "x as f64", "x as f64 + 1.0"),
+    "u128": ("u128", "(x as u128) << 90", "1"),
+    "unit": ("()", "()", None),
+    "array": ("[u32; 2]", "[x, 7]", "[x, 8]"),
+    "array_nested": ("[[u8; 2]; 2]", "[[x as u8, 1], [2, 3]]", "[[x as u8, 1], [2, 4]]"),
+    "array_empty": ("[u32; 0]", "[]", None),
+    "array_bool": ("[bool; 2]", "[x > 5, true]", "[x > 5, false]"),
+    "tuple": ("(u8, u32)", "(1, x)", "(2, x)"),
+    "reference": ("&u32", "&x", "&y"),
+    "pointer": ("*const u32", "&raw const x", "&raw const y"),
+    "struct": ("S", "S { a: 1, b: x }", "S { a: 2, b: x }"),
+    "enum": ("E", "if x > 5 { E::A(x) } else { E::B(1, 2) }", "E::C"),
+}.items():
+    setup = f"""    let x = esbmc::any_u32();
+    let y = x ^ 1;
+    let v: {t} = {value};
+    let a = Box::new(v);
+    let mut b = a.clone();
+"""
+    write = "" if other is None else f"    *b = {other};\n    assert!(*a == v && *b != v);\n"
+    types = """
+#[derive(Copy, Clone, PartialEq)]
+struct S { a: u8, b: u32 }
+#[derive(Copy, Clone, PartialEq)]
+enum E { A(u32), B(u8, u16), C }
+"""
+    case(f"clone_{name}", f"{types}fn main() {{\n{setup}    assert!(*a == v && *b == v);\n{write}}}\n")
+    case(f"clone_{name}_fail", f"{types}fn main() {{\n{setup}    assert!(*b != v);\n}}\n")
+
 if __name__ == "__main__":
     out = Path(sys.argv[1])
     for name, body in cases.items():

@@ -1873,6 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#14461 | `vrs/fix-14439-box-clone-one` | this PR (fixes esbmc#14439): `Box::clone`, `Rc::make_mut` and `Arc::make_mut` of `Copy` types that are not integers; Ch29 has the expected verdict on 289 of 290 crates under Bitwuzla and Z3 (277 on master, 12 wrong). 10 fixtures |
 | esbmc#13483 | `vrs/fix-13446-dangling-box` | this PR (fixes esbmc#13446): a read of a dangling or misaligned `Box` fails; 24 of 28 new crates with the expected verdict under both solvers (12 on master, which proves 12 wrongly). 16 fixtures |
 | esbmc#13342 | `vrs/fix-13310-stale-pointer-havoc` | this PR (fixes esbmc#13310, esbmc#13349): the loop-invariant havoc follows the pointers a loop assigns, and `--llm-invariants` reports the violations its own check finds; `for` over an integer range proved for any length with a stand-in model. 16 fixtures in `loop-invariants` and `llm` |
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
@@ -5281,3 +5282,36 @@ needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challen
 
 Next: `ThinBox` (9 functions, which would pass 75%): with its feature and module admitted in a scratch build, the driver lowers `thin_box`; its header
 arithmetic, its drop and its layouts still need checks and fixtures. Then the `downcast` forms.
+
+### Challenge 29 (`Box`): `clone` of a `Box` of an array, tuple or other `Copy` type (esbmc#14439)
+
+Status: done in this PR (`vrs/fix-14439-box-clone-one`, esbmc#14461). Chosen because a wrong verdict outranks the entry above's next item,
+`ThinBox`: `Box::clone` is a safe function the challenge lists, and it failed the verification of valid programs for every `T` with a trivial
+`Clone` that is neither an integer nor of size 0 and alignment 1.
+
+core clones such a value with one `ptr::copy_nonoverlapping` in `CopySpec::clone_one`, which was `copy_nonoverlapping is not modelled`. It is now the
+checked copy that `clone_slice` had. `Rc::make_mut` and `Arc::make_mut` (Ch26, Ch27) call the same function.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `5f8e33c26` with and without this PR's driver, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). `scripts/vrs/ch29_harnesses.py` gains 28 crates, `clone`
+of 14 types and a `_fail` twin of each. Plain `esbmc main.rs`, 60 s, 7 GB, 2 jobs beside other work:
+
+| 290 crates | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 277 (95.5%) | 289 (99.7%), at most 10 s | 289 (99.7%), at most 32 s |
+| wrong verdict | 12 (4.1%) | 0 | 0 |
+| rejected, by rustc | 1 (`thin_box`) | 1 | 1 |
+
+12 of the 14 new `_fail` crates read FAILED on master too, but at the unmodelled copy and not at their assertion.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for the 34 `clone` crates; `clone_array` needs unwind 10, for the 8 bytes
+that `==` compares.
+
+**What is proved.** With the allocator `Global`, for the values each crate builds from any `u32`: `clone` of a `bool`, `char`, `f64`, `u128`, `()`, array,
+tuple, reference, raw pointer, struct or enum keeps the value in a separate allocation, with no undefined behaviour that ESBMC checks. **Bounded
+evidence:** the arrays have 0 or 2 elements. The clone of uninitialised memory stays uninitialised.
+
+**Limitations.** The clone of a `[u8; 256]` with a symbolic index has no verdict from Z3 in 60 s (Bitwuzla has one; with 32 elements Z3 needs 0.5 s). The
+functions covered are those of the entry above, 30 of the 46 safe ones (65%; the challenge asks for 75%). No challenge is solved.
+
+Next: `ThinBox`, as in the entry above.
