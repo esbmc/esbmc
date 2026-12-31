@@ -316,6 +316,7 @@ limitations.
 | validity of a value read through a pointer, reference or box (`*p`, `ptr::read`, `mem::replace`, `ptr::read_volatile`), of a type whose layout is not rustc's (`Result<char, String>`, `enum E<'a> { A(char), B(&'a u32) }`) | the `rust_opt::valid_value` assertion of the rows above, before the read. No irep2 extension | supported (this PR) | `validity_layout_*` | in a crate with `unsafe` code. The crate cannot cast a pointer to such a type, but one to a field reaches the value. A `HashMap` points at its entries, so moving it checks none of them (`validity_layout_map_pass`), but an entry overwritten with an invalid value is reported, a false alarm as std does not read it, where the model's `len` reads the tag of a slot, which may be a niche of the entry, and where a growing table moves its entries. A finished future that has dropped a captured box is no value either (`validity_layout_coroutine_fail`) |
 | `#[global_allocator]` | `System`, std's default, lowers like a crate without the attribute. Any other type is rejected (`own_global_allocator` in the driver finds it in the functions that the attribute expands to). No irep2 extension | supported (`System`, this PR), rejected (others) | `global_allocator_system_*`, `unsupported_global_allocator`, `unsupported_global_allocator_{in_function,named_system}` | the functions that the attribute generates are not `unsafe` or exported code of the crate (`global_allocator_system_{print,extern}_*`). alloc's allocations are lowered as `malloc` and never call the crate's allocator, so on master an assertion about what it does (a count, a refused size) read SUCCESSFUL although it fails natively. Calling it instead would not be exact either: the models of `HashMap`, `HashSet` and `format!` do not allocate as std does |
 | `to_string` of integers, `bool`, `char` and references to `&str` (`&&str`, ...), also through `T: ToString`, `ToString::to_string` as a function and `map` | alloc's own MIR for `char` and the references (`specialized_to_string` in the driver). For an integer or `bool`, whose text has a symbolic length that alloc's copy would unwind without bound, and whose digits come from core's `_fmt`, which has no MIR, `specialized_to_string` of `runtime.rs`: the text of `format!` in room for the longest one, then a `String` with alloc's capacity | supported (this PR) | `to_string_{integer,wide,limits,128,capacity,bool,char,generic,map}_*`, `unsupported_to_string_{float,dyn}` | the capacity is alloc's: the length for an unsigned integer or `bool`, the most digits (and one for the sign of a negative value) for a signed one. A loop over text of a symbolic length has no bound, as for `format!`. Rejected: floats, a `&dyn Display`, `format_args!` |
+| functions of the crate that run before `main` (`#[link_section = ".init_array"]`), and allocator functions that the crate defines (`#[no_mangle] fn malloc`) | to be rejected by the driver. No irep2 extension | in progress (this PR) | | |
 
 ## Kani suite
 
@@ -1630,8 +1631,6 @@ changed line were each reported as disagreements.
 - A function of the crate that runs before `main` (a static with `#[link_section = ".init_array"]`) is ignored, and alloc's
   allocations do not call a `malloc`, `realloc`, `calloc` or `free` that the crate defines with `#[no_mangle]`. An assertion about
   what either does (`N == 0` after `N.store(1)`) reads SUCCESSFUL although it fails natively. Both are false proofs.
-- A crate with its own `#[global_allocator]` is accepted, but alloc's allocations do not call it, so an assertion about what it
-  does (a count of the allocations, say) can read SUCCESSFUL although it fails natively. A false proof.
 - Padding read through a raw pointer to a field and stepped out of that field (`(&raw const s.0).add(1)`) reads SUCCESSFUL in
   a crate without a pointer cast that turns on the check of padding. Miri reports the access itself, as an aliasing violation.
 - The conditions for the padding of nested enums grow with the number of paths through their variants: an enum that holds the
@@ -8352,6 +8351,7 @@ A false proof on master, found by the `to_string` increment (#14397). No irep2 e
   the same output as master for all: 355 (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only.
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Next run: reject the two false proofs listed first in Open limitations. Then `==` of nested arrays of integers, which stops at core's `raw_eq`.
+
 ## `to_string` of integers, `bool` and `char` increment
 
 No construct stops more than 5 harnesses of the Kani suite, so probes chose it: of 132 short programs of common std idioms, master rejects 27.
