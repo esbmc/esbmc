@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: rest == 1$
+^VERIFICATION FAILED$
