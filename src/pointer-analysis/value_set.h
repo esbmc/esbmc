@@ -268,7 +268,7 @@ public:
    *  For arrays, this is the element size, or 1 if the elements have no size.
    *  For anything else it is 8.
    */
-  inline unsigned int get_natural_alignment(const expr2tc &e) const
+  unsigned int get_natural_alignment(const expr2tc &e) const
   {
     const type2tc &t = e->type;
 
@@ -288,7 +288,7 @@ public:
     return 8;
   }
 
-  inline unsigned int offset2align(const expr2tc &e, const BigInt &m) const
+  unsigned int offset2align(const expr2tc &e, const BigInt &m) const
   {
     unsigned int nat_align = get_natural_alignment(e);
     if (m == 0)

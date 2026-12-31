@@ -249,12 +249,12 @@ public:
   void execute_new_updates();
   void apply_new_selects();
 
-  inline array_ast *new_ast(smt_sortt _s)
+  array_ast *new_ast(smt_sortt _s)
   {
     return new array_ast(this, ctx, _s);
   }
 
-  inline array_ast *new_ast(smt_sortt _s, const std::vector<smt_astt> &_a)
+  array_ast *new_ast(smt_sortt _s, const std::vector<smt_astt> &_a)
   {
     return new array_ast(this, ctx, _s, _a);
   }
@@ -397,7 +397,7 @@ public:
 
   std::vector<array_update_containert> array_updates;
 
-  inline const array_with &get_array_update(unsigned int id, unsigned int up)
+  const array_with &get_array_update(unsigned int id, unsigned int up)
   {
     array_update_containert::nth_index<0>::type &updated_idx =
       array_updates[id].get<0>();

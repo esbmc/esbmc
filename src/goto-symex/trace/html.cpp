@@ -422,7 +422,7 @@ private:
     std::string to_html(size_t last) const;
   };
 
-  static inline const std::string
+  static const std::string
   tag_body_str(const std::string_view tag, const std::string_view body)
   {
     return fmt::format("<{0}>{1}</{0}>", tag, body);

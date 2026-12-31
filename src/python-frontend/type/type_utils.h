@@ -650,7 +650,7 @@ public:
            element.contains("value");
   }
 
-  static inline bool is_type_identifier(const std::string &name)
+  static bool is_type_identifier(const std::string &name)
   {
     static const std::unordered_set<std::string> type_identifiers = {
       "int",

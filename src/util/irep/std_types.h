@@ -77,27 +77,26 @@ extern inline symbol_typet &to_symbol_type(typet &type)
 class struct_union_typet : public typet
 {
 public:
-  inline explicit struct_union_typet() = default;
+  explicit struct_union_typet() = default;
 
-  inline explicit struct_union_typet(const irep_idt &_id) : typet(_id)
+  explicit struct_union_typet(const irep_idt &_id) : typet(_id)
   {
   }
 
   class componentt : public exprt
   {
   public:
-    inline componentt() : exprt(a_component)
+    componentt() : exprt(a_component)
     {
     }
 
-    inline componentt(const irep_idt &_name, const typet &_type)
-      : exprt(a_component)
+    componentt(const irep_idt &_name, const typet &_type) : exprt(a_component)
     {
       set_name(_name);
       type() = _type;
     }
 
-    inline componentt(
+    componentt(
       const irep_idt &_name,
       const irep_idt &_pretty_name,
       const typet &_type)
@@ -118,27 +117,27 @@ public:
       return set(a_name, name);
     }
 
-    inline const irep_idt &get_base_name() const
+    const irep_idt &get_base_name() const
     {
       return get("base_name");
     }
 
-    inline void set_base_name(const irep_idt &base_name)
+    void set_base_name(const irep_idt &base_name)
     {
       return set("base_name", base_name);
     }
 
-    inline void set_access(const irep_idt &access)
+    void set_access(const irep_idt &access)
     {
       return set("access", access);
     }
 
-    inline const irep_idt &get_pretty_name() const
+    const irep_idt &get_pretty_name() const
     {
       return get("pretty_name");
     }
 
-    inline void set_pretty_name(const irep_idt &name)
+    void set_pretty_name(const irep_idt &name)
     {
       return set("pretty_name", name);
     }
@@ -355,7 +354,7 @@ public:
     return (argumentst &)add(a_arguments).get_sub();
   }
 
-  inline bool get_inlined() const
+  bool get_inlined() const
   {
     return get_bool("#inlined");
   }
