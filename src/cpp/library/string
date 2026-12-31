@@ -1927,7 +1927,8 @@ __ESBMC_HIDE:
   int rhsLen = n;
   int totalLen = this->_size + rhsLen;
   basic_string<CharT, Traits, Alloc> temp;
-  temp.reserve(totalLen);
+  __ESBMC_assert(
+    totalLen >= 0, "the parameter must be greater or equal than zero");
   temp._size = totalLen;
   int i, j, k;
   for (i = 0; i < this->_size; i++)
