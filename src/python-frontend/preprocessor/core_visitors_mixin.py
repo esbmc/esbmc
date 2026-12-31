@@ -1975,6 +1975,65 @@ class CoreVisitorsMixin:
         # dict-comp handler, which cannot consume a dict struct (#5444).
         return self.known_variable_types.get(name) == "dict"
 
+    def _is_dict_items_call(self, node):
+        """Whether node is `d.items()` with d a dict. A class of the program may
+        have an items() too, so then only a name known as a dict is one."""
+        base = self._get_dict_expr_from_items_call(node)
+        if base is None:
+            return False
+        return (isinstance(base, ast.Dict) or not self._class_defines_items
+                or isinstance(base, ast.Name) and self._is_known_dict_name(base.id))
+
+    def _dict_item_pairs(self, items_call):
+        """`d.items()` as `[(k, v) for k, v in d.items()]`.
+
+        As a value, the converter takes d.items() for the list of the keys,
+        which has the right length only. A loop over it reads the pairs.
+        """
+        names = [
+            f"ESBMC_{part}_{items_call.lineno}_{items_call.col_offset}" for part in ("key", "value")
+        ]
+
+        def pair(ctx):
+            return ast.Tuple(elts=[self._load_name(name, ctx()) for name in names], ctx=ctx())
+
+        loop = ast.comprehension(target=pair(ast.Store),
+                                 iter=copy.deepcopy(items_call),
+                                 ifs=[],
+                                 is_async=0)
+        pairs = ast.ListComp(elt=pair(ast.Load), generators=[loop])
+        self.ensure_all_locations(pairs, items_call)
+        return pairs
+
+    _TAKES_DICT_ITEMS = ("list", "tuple", "set", "frozenset", "sorted")
+
+    def _with_dict_item_pairs(self, node):
+        """list(d.items()) as the list of the pairs, and likewise the argument of
+        tuple(), set(), frozenset() and sorted() without a key (#14259). None for
+        any other node."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in self._TAKES_DICT_ITEMS and len(node.args) == 1
+                and self._is_dict_items_call(node.args[0])):
+            return None
+        if any(keyword.arg != "reverse" for keyword in node.keywords):
+            return None
+        pairs = self._dict_item_pairs(node.args[0])
+        if node.func.id == "list":
+            return pairs
+        return ast.copy_location(ast.Call(func=node.func, args=[pairs], keywords=node.keywords),
+                                 node)
+
+    def _maybe_rewrite_dict_items_call(self, node):
+        """Rewrite as _with_dict_item_pairs() does. The new node keeps the call,
+        for the rewrites of an equality."""
+        rewritten = self._with_dict_item_pairs(node)
+        if rewritten is None:
+            return None
+        written = copy.deepcopy(node)
+        rewritten = self.visit(rewritten)
+        rewritten._esbmc_items_of = written  # pylint: disable=protected-access
+        return rewritten
+
     def _maybe_rewrite_dict_to_list_call(self, node):
         """Rewrite iterating builtins over a dict to use d.keys().
 
@@ -2240,7 +2299,7 @@ class CoreVisitorsMixin:
             self.generic_visit(rewritten_nondet)
             return rewritten_nondet
         for rewrite in (self._maybe_rewrite_operator_dunder_call,
-                        self._maybe_rewrite_dict_to_list_call,
+                        self._maybe_rewrite_dict_items_call, self._maybe_rewrite_dict_to_list_call,
                         self._maybe_rewrite_list_over_iterator,
                         self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
                         self._maybe_rewrite_sorted_over_str):

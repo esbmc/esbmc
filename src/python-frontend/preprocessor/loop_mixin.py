@@ -220,6 +220,7 @@ class LoopMixin:
         remember to preserve the original `orelse`.
         """
         self._inline_generator_iterable(node)
+        node.iter = self._with_dict_item_pairs(node.iter) or node.iter
         prefix = self._lower_nested_comprehensions(node)
         result = self._visit_for(node)
         if not prefix:
