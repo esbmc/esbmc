@@ -4243,14 +4243,32 @@ static bool rejects_str_operand(
   return !(op == "Add" && lhs == rhs) && !(op == "Mult" && lhs != rhs);
 }
 
+/// Whether \p value, read from \p node, is a char pointer that may hold no
+/// str: one also stands in for a multi-type union with None.
+bool python_converter::may_be_union(
+  const exprt &value,
+  const nlohmann::json &node) const
+{
+  if (!value.type().is_pointer() || !type_utils::is_string_type(value.type()))
+    return false;
+  // The library functions that return a char pointer all build a str.
+  if (
+    value.id() == "sideeffect" && value.statement() == "function_call" &&
+    has_prefix(value.op0().identifier().as_string(), "c:@F@__python_"))
+    return false;
+  return type_handler_.get_operand_type(node) != "str";
+}
+
 // A 1-char str from indexing or chr() is modelled as an 8-bit int, so an
 // operator CPython rejects on a str would otherwise run as int arithmetic.
-// `+` and `*` are checked for every str: they would reach pointer arithmetic
-// and the repetition lowering.
+// `+` and `*` are checked for every known str: they would reach pointer
+// arithmetic and the repetition lowering.
 exprt python_converter::char_operand_type_error(
   const std::string &op,
   const exprt &lhs,
-  const exprt &rhs)
+  const exprt &rhs,
+  const nlohmann::json &left,
+  const nlohmann::json &right)
 {
   static const std::map<std::string, std::string> symbols = {
     {"Add", "+"},
@@ -4273,8 +4291,10 @@ exprt python_converter::char_operand_type_error(
                                  get_python_type_category(rhs.type())))
     return nil_exprt();
   if (
-    op != "Add" && op != "Mult" && !type_utils::is_char_type(lhs.type()) &&
-    !type_utils::is_char_type(rhs.type()))
+    op == "Add" || op == "Mult"
+      ? may_be_union(lhs, left) || may_be_union(rhs, right)
+      : !type_utils::is_char_type(lhs.type()) &&
+          !type_utils::is_char_type(rhs.type()))
     return nil_exprt();
 
   const auto name = [this](const typet &t) {
@@ -6218,7 +6238,9 @@ exprt python_converter::numpy_or_array_operation(
   const nlohmann::json &right,
   const nlohmann::json &element)
 {
-  if (exprt raised = char_operand_type_error(op, lhs, rhs); raised.is_not_nil())
+  if (
+    exprt raised = char_operand_type_error(op, lhs, rhs, left, right);
+    raised.is_not_nil())
     return raised;
   cast_weak_float_compare(op, lhs, rhs, left, right);
   reject_opaque_array_operator(op, lhs.type(), rhs.type());
@@ -7444,32 +7466,7 @@ exprt python_converter::handle_string_binary_operations(
       op, lhs, rhs, left, right, element);
   }
 
-  return str_pointer_add_error(op, lhs, rhs, left, right);
-}
-
-exprt python_converter::str_pointer_add_error(
-  const std::string &op,
-  const exprt &lhs,
-  const exprt &rhs,
-  const nlohmann::json &left,
-  const nlohmann::json &right)
-{
-  // Char arrays were already handled by handle_array_operations; a char
-  // pointer would otherwise fall into C pointer arithmetic.
-  const bool lhs_str = type_utils::is_string_type(lhs.type());
-  if (op != "Add" || lhs_str == type_utils::is_string_type(rhs.type()))
-    return nil_exprt();
-  const exprt &other = lhs_str ? rhs : lhs;
-  // A char pointer also stands in for a multi-type union with None.
-  const std::string declared =
-    type_handler_.get_operand_type(lhs_str ? left : right);
-  if (get_python_type_category(other.type()) != "numeric" || declared != "str")
-    return nil_exprt();
-  return get_exception_handler().gen_exception_raise(
-    "TypeError",
-    "unsupported operand type(s) for +: '" +
-      type_handler_.get_python_type_name(lhs.type()) + "' and '" +
-      type_handler_.get_python_type_name(rhs.type()) + "'");
+  return nil_exprt();
 }
 
 // A Python int is signed, so an unsigned operand meeting one (a len() result)
