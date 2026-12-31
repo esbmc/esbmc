@@ -171,7 +171,7 @@ irep_idt irep_serializationt::read_string(std::istream &in)
     read_buffer.resize(read_buffer.size() * 2, 0);
   read_buffer[i] = 0;
 
-  return irep_idt(&(read_buffer[0]));
+  return irep_idt(read_buffer.data());
 }
 
 void irep_serializationt::write_string_ref(std::ostream &out, const irep_idt &s)

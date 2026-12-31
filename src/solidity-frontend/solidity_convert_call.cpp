@@ -2196,7 +2196,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
     // are left to the fallback path for now.
     exprt ret_lvalue = nil_exprt();
     std::string end_label = "$dl_end$" + std::to_string(slot) + "$" +
-                            std::to_string(&cand - &candidates[0]);
+                            std::to_string(&cand - candidates.data());
     {
       const auto &ret_params_node =
         (*cand.func_decl).value("returnParameters", nlohmann::json::object());
@@ -2211,7 +2211,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
           return true;
         }
         std::string rname = "$dl_ret$" + std::to_string(slot) + "$" +
-                            std::to_string(&cand - &candidates[0]);
+                            std::to_string(&cand - candidates.data());
         std::string rid = "sol:@C@" + caller_cname + "@F@" + rname + "#0";
         symbolt rs;
         get_default_symbol(rs, debug_modulename, rt, rname, rid, loc);

@@ -1272,7 +1272,7 @@ void fix_type(
     if (has_sub(self, "subtype"))
       pointee = &self.add("subtype");
     else if (!self.get_sub().empty())
-      pointee = &self.get_sub()[0];
+      pointee = self.get_sub().data();
     if (
       pointee &&
       (pointee->id() == "struct_tag" || pointee->id() == "union_tag") &&

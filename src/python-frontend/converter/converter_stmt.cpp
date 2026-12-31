@@ -12795,7 +12795,7 @@ exprt python_converter::get_block(
         test.operands()[0].id() == "code" &&
         test.operands()[0].get("statement") == "function_call")
       {
-        func_call_expr = &test.operands()[0];
+        func_call_expr = test.operands().data();
         is_negated = true;
       }
 

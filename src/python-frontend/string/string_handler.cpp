@@ -1176,7 +1176,7 @@ std::string string_handler::float_to_string(
   if (n < 0)
     throw std::runtime_error("float formatting failed");
   std::string out(static_cast<std::size_t>(n), '\0');
-  std::snprintf(&out[0], out.size() + 1, "%.*f", precision, val);
+  std::snprintf(out.data(), out.size() + 1, "%.*f", precision, val);
   return out;
 }
 

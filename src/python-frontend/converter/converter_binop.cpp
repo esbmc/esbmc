@@ -389,11 +389,11 @@ std::string py_percent_format(
         return b;
       b.resize(static_cast<size_t>(n));
       if (conv == 'f' || conv == 'F')
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*f", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*f", p, d);
       else if (conv == 'e' || conv == 'E')
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*e", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*e", p, d);
       else
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*g", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*g", p, d);
       if (conv == 'F' || conv == 'E' || conv == 'G')
         for (char &ch : b)
           ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));

@@ -502,11 +502,11 @@ std::string apply_format_spec(
       throw std::runtime_error("format spec float error");
     std::string num(static_cast<size_t>(n), '\0');
     if (t == 'f' || t == 'F')
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*f", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*f", pr, dval);
     else if (t == 'e' || t == 'E')
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*e", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*e", pr, dval);
     else
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*g", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*g", pr, dval);
     if (t == 'F' || t == 'E' || t == 'G')
       for (char &ch : num)
         ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -532,7 +532,7 @@ std::string apply_format_spec(
     if (n < 0)
       throw std::runtime_error("format spec percent error");
     std::string num(static_cast<size_t>(n), '\0');
-    std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*f", pr, pct);
+    std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*f", pr, pct);
     if (!num.empty() && num[0] != '-')
     {
       if (sign == '+')

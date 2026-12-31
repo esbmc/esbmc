@@ -1098,7 +1098,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
         if (n < 0)
           return std::nullopt;
         digits.resize(static_cast<size_t>(n));
-        std::snprintf(&digits[0], static_cast<size_t>(n) + 1, f, p, ad);
+        std::snprintf(digits.data(), static_cast<size_t>(n) + 1, f, p, ad);
       }
       if (type == 'F' || type == 'E' || type == 'G')
         for (char &ch : digits)
