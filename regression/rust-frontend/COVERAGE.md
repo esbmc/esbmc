@@ -103,6 +103,7 @@ limitations.
 | non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
 | `fn` pointer constants (`const F: fn(u8) -> u8 = inc;`, an inline `const { .. }` block that selects a fn, fn pointers in constant arrays and structs): a fn item or core fn with exported MIR | `GlobalAlloc::Function` pointer constants lower as `FunctionAddress` of the instance, as a fn item coerced to a `fn` pointer does | supported (this PR) | `fn_pointer_const_*` | the address is the function's own; comparing two fn pointers stays rejected |
 | tuple-struct and enum-variant constructors used as `Fn`/`FnMut`/`FnOnce` values (`opt.map(Some)`, `.map(Wrapper)`, `apply(E::B, x)`), local or from core | a Fn-trait call on the constructor's fn item (rustc's `FnPtrShim`) is an `Aggregate` statement into the destination: the variant index of the constructor (`variant_index_with_ctor_id`) and the untupled arguments, as for a direct `Some(x)`; core exports no MIR for a constructor | supported (#12215) | `ctor_fn_value_*` | the variant index is what `ctor_fn_value_variant_fail` pins (variant 0 for every constructor reads SUCCESSFUL); a constructor coerced to a `fn` pointer stays rejected (`unsupported_ctor_fn_pointer`) |
+| `Box::new` as a function value: `map(Box::new)`, `map_err(Box::new)`, an `F: Fn` argument, a `fn` pointer, a `dyn Fn` | rustc's `FnPtrShim` calls it as a `code_function_call2t`, a `fn` pointer through `address_of2t` of its symbol. The driver builds its body with `BodyBuilder`: one direct call of `Box::new`, which is the `malloc` and `code_assign2t` of the row for `Box<T>` | supported (this PR) | `box_new_fn_value_*` | the body holds the direct call, so the checks of one hold: one object per call (`_alias_fail`), the value dropped once (`_drop_*`), freed with the box (`_freed_fail`, `_leak_fail`), unwritten bytes stay unwritten (`_uninit_fail`). `Box::from` a sized value, called or passed, stays rejected |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `core::hint::black_box` (identity intrinsic) on scalars, aggregates, arrays and `()` | the intrinsic call is a plain assignment of its argument, like `likely`/`unlikely` | supported | `black_box_pass`, `black_box_unit_pass`, `black_box_fail` | no optimisation barrier is modelled: symex has no optimiser to hide values from; the result is exactly the argument |
@@ -8166,6 +8167,36 @@ Named next by the last two increments. No irep2 extension, no FFI change, no C++
 - Limitations: those in the matrix row.
 - Next run: `make_contiguous` and `Vec::from` a `VecDeque`, or `{:?}` of `OnceLock` and `LazyLock`, which stops at the `format_args!` of
   `<uninit>`.
+
+## `Box::new` as a function value increment
+
+Named next by three earlier increments. No construct stops more than 5 harnesses of the Kani suite, so probes chose it: of 59 short programs of
+common std idioms, master rejects 22, 6 of them at `Box::new` passed as a function. No irep2 extension, no FFI change, no C++ change and no
+shared code.
+
+- `make_contiguous` and `Vec::from` a `VecDeque`, named next by the last increment, already lower on master for integers, tuples, `Box`, `Rc` and `String`.
+- Fixtures (new, 15): `box_new_fn_value_*` (14) and `unsupported_box_from_value`.
+- GOTO (`box_new_fn_value_fail`, `Option::map`): `_5=rust::std::boxed::Box::<u8>::new(_7.0)`; in `Box::<u8>::new`: `ASSIGN
+  _0.0.pointer.pointer=MALLOC(unsigned char, sizeof(unsigned char))`, `ASSUME _0.0.pointer.pointer != 0`, `ASSIGN
+  alloc_align[POINTER_OBJECT(_0.0.pointer.pointer)]=1`, `ASSIGN *_0.0.pointer.pointer=_1`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3691/3692, Z3 4.8.12 3670/3672; 20 are pinned to Bitwuzla. The
+  other 3 ran out of time and give the expected verdict with a longer limit: `memrchr_rfind_pass` in 52 s (Bitwuzla), and
+  `format_debug_hash_map_order_pass` in 240 s and `arc_weak_vec_pass` in 296 s (Z3), which also exceed 120 s with Z3 4.8.12 in an earlier entry.
+  Unit tests: 1026/1026. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `176cbd4a3`, or the same rejection, for the 3677 other fixtures.
+- Native oracle: 12/14 agree, and 5/7 of the `_fail` ones with Z3's counterexamples. `box_new_fn_value_uninit_fail` and `box_new_fn_value_freed_fail` are
+  undefined behaviour without a panic; Miri (nightly-2026-05-01) reports both at the same read.
+- Kani 0.69.0: 11/13 agree, not run on `box_new_fn_value_leak_fail` (no leak check). It fails `box_new_fn_value_freed_fail` at the same line, as `deallocated
+  dynamic object` where ESBMC says `invalidated`, and does not check initialisation. The oracle compiled Kani's copies for edition 2015, where
+  `[x].into_iter()` yields references; it now passes the fixture's edition.
+- Mutation (both solvers): master's driver fails all 14. A body without the call fails 11 (Bitwuzla) and 12 (Z3), one that allocates twice
+  fails `box_new_fn_value_drop_pass`.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none passes `Box::new` as a function, and the driver
+  writes the same output as master for all: 354 (43.8%) lower, the frontend rejects 22 (2.7%) and rustc 433 (53.5%). Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `Box::from` a sized value (`impl From<T> for Box<T>`, whose body is `Box::new`), then `io::Write` and `io::Read` of `Vec<u8>` and `&[u8]`, or
+  `DefaultHasher`, which the other probes stop at.
 
 ## Pointers in an assigned array element increment (esbmc#14317)
 
