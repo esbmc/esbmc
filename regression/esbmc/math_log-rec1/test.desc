@@ -1,4 +1,5 @@
 THOROUGH
 main.c
 --unwind 10 --boolector
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$
