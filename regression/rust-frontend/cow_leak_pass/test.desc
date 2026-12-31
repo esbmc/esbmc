@@ -1,4 +1,4 @@
 CORE
 main.rs
---memory-leak-check --incremental-bmc
+--memory-leak-check
 ^VERIFICATION SUCCESSFUL$

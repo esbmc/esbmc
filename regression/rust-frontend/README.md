@@ -13,7 +13,7 @@ scalars, `array::from_fn`, `map`, `each_ref`, `each_mut`, `clone`), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration (also over zero-sized elements) with `iter`, `iter_mut` and
 core's iterator adaptors, `sort`, `sort_by`, `sort_by_key` and their `_unstable`
-forms, the stable ones on at most 20 elements unless they are scalars; `concat` and `join` of strings, slices, arrays and `Vec`s; `repeat`), string slices (`&str` literals, `len`, `as_bytes`,
+forms, the stable ones on at most 20 elements unless they are scalars; `concat` and `join` of strings, slices, arrays and `Vec`s; `repeat`; `rotate_left` and `rotate_right`), string slices (`&str` literals, `len`, `as_bytes`,
 `bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` or `&str` pattern, `find`, `rfind`, `contains`, `replace`, `replacen`, `repeat`, `to_ascii_uppercase`, `to_ascii_lowercase`), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address
 (`==` and `!=` also between different live objects, `ptr::eq`, `Rc::ptr_eq`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
@@ -25,7 +25,7 @@ lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, `Clone` of tuples and closures, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items and non-capturing closures coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
-as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values, `Box::new` as either), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
 traits, on core traits outside `core::fmt` (`dyn Iterator`, `dyn Error`) and on `Fn`/`FnMut` (closures and fn items), `dyn` of auto traits (`Box<dyn Send>`), `TypeId` equality and the downcasts of `dyn Any` and `dyn Error`, `Box<T>` (allocation, dereference, drop, `==`, `<` and `cmp` of the contents, `Box::default`, `Box::clone`, `Box::write` of `Box::new_uninit`, `new_zeroed`, `new_uninit_slice`, `new_zeroed_slice`), `Box<[T]>` and `Box<str>` from an array, a `Vec`, a `String` or an iterator and back (`into_boxed_slice`, `into_boxed_str`, `collect`, `into_vec`, `into_string`), `From` for `Box<dyn Error>` (`?`) from an error type, a `String`, a `Cow<str>` or a `&str`, `Box<dyn Trait>` (with upcasts to supertraits) of

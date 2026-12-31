@@ -6068,6 +6068,18 @@ names_class_receiver(const std::string &arg_name, const std::string &class_name)
   return (arg_name == "self" || arg_name == "cls") && !class_name.empty();
 }
 
+/// The type of the annotated parameter \p element. An Optional[dict] is a dict,
+/// so that each operation on a dict takes it: None is one with no lists
+/// (dict_argument).
+typet python_converter::parameter_type(const nlohmann::json &element)
+{
+  const typet type = get_type_from_annotation(element["annotation"], element);
+  if (!is_optional_dict(type))
+    return type;
+  return type.is_pointer() ? nullable_dict_pointee(type)
+                           : dict_handler_->get_dict_struct_type();
+}
+
 size_t python_converter::register_function_argument(
   const nlohmann::json &element,
   code_typet &type,
@@ -6101,7 +6113,7 @@ size_t python_converter::register_function_argument(
       // first so the copy of its instance attributes below finds its symbol.
       code_blockt class_block;
       process_forward_reference(element["annotation"], class_block);
-      arg_type = get_type_from_annotation(element["annotation"], element);
+      arg_type = parameter_type(element);
     }
   }
 

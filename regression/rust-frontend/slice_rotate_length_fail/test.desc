@@ -1,0 +1,5 @@
+CORE
+main.rs
+--k-induction
+assertion failed: a\[1\] == \(n == 3\)
+^VERIFICATION FAILED$
