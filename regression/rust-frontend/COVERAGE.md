@@ -314,7 +314,7 @@ limitations.
 | `str::replace`, `replacen`, `repeat`, `to_ascii_uppercase` and `to_ascii_lowercase`; `[T]::repeat`; `[u8]::to_ascii_uppercase` and `to_ascii_lowercase` | alloc's own MIR (`str_builder_item`). `repeat` copies the buffer onto its own tail with the checked copy of `ptr::copy_nonoverlapping`: the non-overlap `code_assert2t`, then `code_assign2t` through a `dereference2t` for each element, or `__ESBMC_memcpy` for integers. `replace` of a `char` makes an `ascii::Char` from a byte with a `transmute`: a `code_assign2t` of the discriminant, as core has checked the range | supported (this PR) | `str_replace_*`, `str_replacen_*`, `str_repeat_*`, `slice_repeat_*`, `str_to_ascii_case_*`, `slice_to_ascii_case_*`, `unsupported_str_replace_string`, `unsupported_str_to_uppercase` | an uninitialised element may be repeated and stays uninitialised (`slice_repeat_uninit_fail`). Plain BMC gives no verdict when symex cannot fold a length: a symbolic count of `repeat`, a text chosen by a nondet value, and any `char` pattern unless both it and the replacement are one ASCII character. `--incremental-bmc` decides small cases (`str_replace_char_*`). Rejected: a `&String` as the pattern, as in `find`, `to_uppercase` and `to_lowercase`, and patterns that need Unicode tables (`char::is_alphabetic`) |
 | validity of the two values that `mem::swap` exchanges (`Cell::swap`, `RefCell::swap` and library code that calls it included) | the `rust_opt::valid_value` assertion of the rows above on `*x` and on `*y`, before the overlap check and the three assignments. No irep2 extension | supported (this PR) | `mem_swap_invalid_*`, `mem_swap_valid_types_pass`, `cell_swap_invalid_*`, `refcell_swap_invalid_fail` | in a crate with `unsafe` code. Core's `typed_swap_nonoverlapping` requires both to be values of `T`. Types whose layout is not rustc's are checked too (`mem_swap_invalid_payload_*`): a pointer to a field reaches the value. `ptr::swap` copies bytes, so it is not checked, nor are the bytes of a `MaybeUninit` (`mem_swap_invalid_untyped_pass`) |
 | validity of a value read through a pointer, reference or box (`*p`, `ptr::read`, `mem::replace`, `ptr::read_volatile`), of a type whose layout is not rustc's (`Result<char, String>`, `enum E<'a> { A(char), B(&'a u32) }`) | the `rust_opt::valid_value` assertion of the rows above, before the read. No irep2 extension | supported (this PR) | `validity_layout_*` | in a crate with `unsafe` code. The crate cannot cast a pointer to such a type, but one to a field reaches the value. A `HashMap` points at its entries, so moving it checks none of them (`validity_layout_map_pass`), but an entry overwritten with an invalid value is reported, a false alarm as std does not read it, where the model's `len` reads the tag of a slot, which may be a niche of the entry, and where a growing table moves its entries. A finished future that has dropped a captured box is no value either (`validity_layout_coroutine_fail`) |
-| `#[global_allocator]` | none | in progress (this PR) | | alloc's allocations do not call it, a false proof on master |
+| `#[global_allocator]` | `System`, std's default, lowers like a crate without the attribute. Any other type is rejected (`own_global_allocator` in the driver finds it in the functions that the attribute expands to). No irep2 extension | supported (`System`, this PR), rejected (others) | `global_allocator_system_*`, `unsupported_global_allocator`, `unsupported_global_allocator_{in_function,named_system}` | the functions that the attribute generates are not `unsafe` or exported code of the crate (`global_allocator_system_{print,extern}_*`). alloc's allocations are lowered as `malloc` and never call the crate's allocator, so on master an assertion about what it does (a count, a refused size) read SUCCESSFUL although it fails natively. Calling it instead would not be exact either: the models of `HashMap`, `HashSet` and `format!` do not allocate as std does |
 
 ## Kani suite
 
@@ -1626,6 +1626,9 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
+- A function of the crate that runs before `main` (a static with `#[link_section = ".init_array"]`) is ignored, and alloc's
+  allocations do not call a `malloc`, `realloc`, `calloc` or `free` that the crate defines with `#[no_mangle]`. An assertion about
+  what either does (`N == 0` after `N.store(1)`) reads SUCCESSFUL although it fails natively. Both are false proofs.
 - Padding read through a raw pointer to a field and stepped out of that field (`(&raw const s.0).add(1)`) reads SUCCESSFUL in
   a crate without a pointer cast that turns on the check of padding. Miri reports the access itself, as an aliasing violation.
 - The conditions for the padding of nested enums grow with the number of paths through their variants: an enum that holds the
@@ -8325,3 +8328,23 @@ extension, no FFI change and no shared code.
   of a `Box<str>` that drops text 1, a `default` that is not empty 1.
 - Coverage: the C++ line changed runs in `rc_str_from_pass`; gcov was not run. The driver's is unmeasured. The Kani suite was not run again.
 - Limitations: those in the matrix row. An invalid value in a slice, such as a `bool` of 2, is reported when it is read, not at `assume_init`.
+
+## Global allocator increment
+
+A false proof on master, found by the `to_string` increment (#14397). No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 9): those in the matrix row. The 3 rejected programs read SUCCESSFUL with master's driver under both solvers and panic natively.
+- Found in review: the `unsafe fn`s that the attribute generates counted as `unsafe` and exported code of the crate, so a crate with `System` lost
+  what the frontend supports only without such code (`print!` of floats, calls of `extern` functions).
+- GOTO (`global_allocator_system_extern_pass`): `ASSIGN b.0.pointer.pointer=MALLOC(signed int, sizeof(signed int))`, `ASSUME b.0.pointer.pointer
+  != 0`, `ASSIGN *b.0.pointer.pointer=5`, as without the attribute.
+- Rust fixtures and unit tests: full run in progress.
+- The driver writes the same MIR as master `df153f9ba`, or the same rejection, for the 3818 other fixtures.
+- Native oracle: 6/6 agree, with the counterexamples of either solver.
+- Kani 0.69.0: 4/4 agree. `global_allocator_system_print_*` ran out of time, as `print_symbolic_length_*` does.
+- Mutation (both solvers): master's driver fails 7 fixtures. Rejecting `System` too fails 6, taking a `std::alloc::System` of the crate for std's 1,
+  counting the generated functions as `unsafe` code 2, or as exported code 2.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): none declares a global allocator, and the driver writes
+  the same output as master for all: 355 (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Next run: reject the two false proofs listed first in Open limitations. Then `==` of nested arrays of integers, which stops at core's `raw_eq`.
