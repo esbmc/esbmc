@@ -868,16 +868,21 @@ class CoreVisitorsMixin:
                           for name in self._literals_changed_by(node))
         return {name for name in outer if changes[name] > 1}
 
+    @staticmethod
+    def _sorted_argument(node):
+        """The argument of sorted(x) with no key, or None for any other node."""
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "sorted" and len(node.args) == 1
+                and all(kw.arg != "key" for kw in node.keywords)):
+            return node.args[0]
+        return None
+
     def _is_sorted_over_str(self, node):
         """Whether node is sorted(s), with no key, of a str constant or name."""
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id
-                == "sorted" and len(node.args) == 1 and all(kw.arg != "key"
-                                                            for kw in node.keywords)):
-            return False
-        arg = node.args[0]
+        arg = self._sorted_argument(node)
         if isinstance(arg, ast.Constant):
             return isinstance(arg.value, str)
-        return self._is_str_name(arg)
+        return arg is not None and self._is_str_name(arg)
 
     def _is_deque_over_str_or_tuple(self, node):
         """Whether node is deque(s) of a str or tuple constant or name."""
