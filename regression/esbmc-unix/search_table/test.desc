@@ -1,0 +1,4 @@
+CORE
+main.c
+--unwind 6 --force-malloc-success --memory-leak-check
+^VERIFICATION SUCCESSFUL$

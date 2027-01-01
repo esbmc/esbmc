@@ -1040,54 +1040,25 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   }
 
   // --closed-world-fnptr: the whole program is given, so a call with no
-  // compatible target cannot happen and its path is dead. Decide that on a
-  // copy, without the pointer-safety claims: the dereference below would first
-  // claim that the pointer is invalid (#604). If there is a target, nothing is
-  // skipped.
-  if (options.get_bool_option("closed-world-fnptr"))
-  {
-    expr2tc probe = call.function;
-    dereference(probe, dereferencet::READ, true);
-    if (!has_call_target(probe))
-    {
-      log_status(
-        "No target candidate for function call {}; assuming unreachable "
-        "(--closed-world-fnptr)",
-        from_expr(ns, "", call.function));
-      assume(gen_false_expr());
-      cur_state->source.pc++;
-      return;
-    }
-  }
-
+  // compatible target cannot happen and its path is dead. Decide that without
+  // the pointer-safety claims: they would first claim that the pointer is
+  // invalid (#604). If there is a target, nothing is skipped.
+  const bool closed_world = options.get_bool_option("closed-world-fnptr");
   expr2tc func_ptr = call.function;
-  dereference(func_ptr, dereferencet::READ);
-
-  // Either spelling of a failed symbol.
-  if (
-    is_symbol2t(func_ptr) &&
-    (has_prefix(
-       to_symbol2t(func_ptr).thename.as_string(), "symex::invalid_object") ||
-     to_symbol2t(func_ptr).thename.as_string().contains("$object")))
+  dereference(func_ptr, dereferencet::READ, closed_world);
+  const bool has_target = has_call_target(func_ptr);
+  if (closed_world && has_target)
   {
-    // XXX jmorse - no location information any more.
-    log_status(
-      "No target candidate for function call {}",
-      from_expr(ns, "", call.function));
-    // By default the definition may be in a translation unit we were not given,
-    // so skip the call and leave its result nondeterministic.
-    if (options.get_bool_option("closed-world-fnptr"))
-      assume(gen_false_expr());
-    else
-      assign_nondet_call_result(call.ret);
-    cur_state->source.pc++;
-    return;
+    func_ptr = call.function;
+    dereference(func_ptr, dereferencet::READ);
   }
 
-  // A call with a target is not modelled by the inductive step; a call with
-  // none is skipped the same way in both steps and costs the proof nothing.
+  // A call with a target is not modelled by the inductive step. One that never
+  // has a target is skipped the same way in both steps and costs the proof
+  // nothing. For any other, the step may have lost the target to a havoc.
   if (
     (k_induction || inductive_step) &&
+    (has_target || !cur_state->source.pc->never_has_target) &&
     !options.get_bool_option("disable-inductive-step"))
   {
     log_warning(
@@ -1098,6 +1069,29 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     // See get_unwind_recursion for the reason.
     if (inductive_step)
       throw inductive_step_disabled_exceptiont("function pointer call");
+  }
+
+  if (!has_target)
+  {
+    // XXX jmorse - no location information any more.
+    const std::string call_expr = from_expr(ns, "", call.function);
+    if (closed_world)
+    {
+      log_status(
+        "No target candidate for function call {}; assuming unreachable "
+        "(--closed-world-fnptr)",
+        call_expr);
+      assume(gen_false_expr());
+    }
+    else
+    {
+      // The definition may be in a translation unit we were not given, so skip
+      // the call and leave its result nondeterministic.
+      log_status("No target candidate for function call {}", call_expr);
+      assign_nondet_call_result(call.ret);
+    }
+    cur_state->source.pc++;
+    return;
   }
 
   std::list<std::pair<guard2tc, expr2tc>> l = get_function_list(func_ptr);
@@ -1200,7 +1194,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   if (!run_next_function_ptr_target(true))
   {
     // As for a failed symbol above.
-    if (options.get_bool_option("closed-world-fnptr"))
+    if (closed_world)
       assume(gen_false_expr());
     cur_state->source.pc++;
   }

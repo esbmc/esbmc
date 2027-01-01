@@ -40,6 +40,9 @@ preserves every per-stage plan and decision rationale.
 > - Links to `scope-v2-w3-attribute-carriage.md`, `scope-v1k-adjuster.md`
 >   (deleted 2026-08-03) and `spike-v1k-w1loc.md` (deleted 2026-07-30) resolve
 >   only in git history. V.5's only record is this document.
+> - `pointer-analysis/` has no legacy types left since 2027-01-01, where the
+>   surface table below counts 10 mentions (`pointer-analysis-to-irep2.md`).
+>   `scripts/irep2-migration/check_legacy_free.sh` keeps it so in CI.
 
 ## Headline
 

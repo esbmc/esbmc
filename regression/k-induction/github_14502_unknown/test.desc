@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --bidirectional --smt-symex-guard --max-k-step 3
+^Diagnosing unresolved properties \(inductive step, k = 3\):$
+^  UNKNOWN .*x is not 21
+^VERIFICATION UNKNOWN$

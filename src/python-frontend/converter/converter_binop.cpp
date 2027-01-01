@@ -10,6 +10,7 @@
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/math/python_math.h>
+#include <util/expr/type_byte_size.h>
 #include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/string/string_handler.h>
@@ -2788,6 +2789,13 @@ exprt python_converter::list_or_range_contains(
     range_membership(unwrap_optional_if_needed(lhs, element), element);
   if (in_range.is_not_nil())
     return in_range;
+  if (rhs.is_function_call())
+  {
+    // The item is evaluated before the list.
+    convert_function_call_to_side_effect(lhs);
+    lhs = hoist_side_effecting_operand(lhs, element, "$in_item$");
+    rhs = hold_list_call(rhs, element);
+  }
   if (may_hold_none(lhs))
     return nullable_item_in_list(lhs, rhs, element);
   return python_list(*this, element).contains(lhs, rhs);
@@ -3791,6 +3799,15 @@ void python_converter::forgive_retypable_int_read(
     --reads->second;
 }
 
+/// Whether @p element is an `in` or `not in` comparison.
+static bool is_membership_test(const nlohmann::json &element)
+{
+  if (!element.contains("ops"))
+    return false;
+  const std::string op = element["ops"][0].value("_type", "");
+  return op == "In" || op == "NotIn";
+}
+
 exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
 {
   if (std::optional<exprt> bound = try_lowered_compare(element))
@@ -3842,7 +3859,8 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
   numpy_view_operands_as_arrays(element, left, right, lhs, rhs);
 
   // Resolve dictionary subscript types for proper comparison
-  dict_handler_->resolve_dict_subscript_types(left, right, lhs, rhs);
+  dict_handler_->resolve_dict_subscript_types(
+    left, right, lhs, rhs, is_membership_test(element));
 
   // Extract operator
   std::string op;
@@ -7010,6 +7028,98 @@ expr2tc python_converter::tuple_equality(
     result = and2tc(result, eq);
   }
   return result;
+}
+
+void python_converter::note_stored_tuple(const typet &type)
+{
+  if (tuple_handler::is_tuple_type(type))
+    stored_tuples_.emplace(type_handler_.element_type_name(type), type);
+}
+
+exprt python_converter::stored_tuple_equality(
+  const typet &a,
+  const typet &b,
+  const exprt &a_ptr,
+  const exprt &b_ptr)
+{
+  const tuple_handler::equality told_by = tuple_handler::equality_of(a, b);
+  if (told_by == tuple_handler::equality::members)
+  {
+    auto tuple_at = [](const exprt &ptr, const typet &type) {
+      return python_expr::build_dereference(
+        typecast_exprt(ptr, pointer_typet(type)), type);
+    };
+    return typecast_exprt(
+      migrate_expr_back(
+        tuple_equality(tuple_at(a_ptr, a), tuple_at(b_ptr, b), *ast_json)),
+      int_type());
+  }
+  // The model tells tuples of one type, or of two sizes, by itself.
+  if (
+    a == b || type_byte_size(migrate_type(a), &ns) !=
+                type_byte_size(migrate_type(b), &ns))
+    return nil_exprt();
+  return from_integer(
+    told_by == tuple_handler::equality::never ? 0 : 3, int_type());
+}
+
+void python_converter::define_tuple_equality()
+{
+  symbolt *const model = symbol_table_.find_symbol("c:@F@__ESBMC_tuple_equal");
+  symbolt *const flag =
+    symbol_table_.find_symbol("c:@__ESBMC_tuples_by_member");
+  if (!model || !flag)
+    return;
+
+  // The library only declares the function, so its parameters have no symbols.
+  code_typet type;
+  type.return_type() = int_type();
+  std::vector<exprt> params;
+  const typet pointer = pointer_typet(empty_typet());
+  for (const char *const name : {"a", "a_type_id", "b", "b_type_id"})
+  {
+    const std::string id = model->id.as_string() + "@" + name;
+    symbolt symbol = create_symbol(
+      "", name, id, locationt(), params.size() % 2 ? size_type() : pointer);
+    symbol.lvalue = symbol.is_parameter = symbol.file_local = true;
+    code_typet::argumentt param(symbol.get_type());
+    param.cmt_base_name(name);
+    param.cmt_identifier(id);
+    param.identifier(id);
+    type.arguments().push_back(param);
+    symbol_table_.add(symbol);
+    params.push_back(symbol_expr(symbol));
+  }
+  model->set_type(type);
+
+  code_blockt body;
+  code_blockt *const outer = current_block;
+  auto type_is = [](const exprt &id, const std::string &name) {
+    return equality_exprt(
+      id, from_integer(std::hash<std::string>{}(name), size_type()));
+  };
+  for (const auto &[a_name, a] : stored_tuples_)
+    for (const auto &[b_name, b] : stored_tuples_)
+    {
+      code_blockt compare;
+      current_block = &compare;
+      code_returnt result;
+      result.return_value() = stored_tuple_equality(a, b, params[0], params[2]);
+      if (result.return_value().is_nil())
+        continue;
+      compare.copy_to_operands(result);
+      code_ifthenelset branch;
+      branch.cond() =
+        and_exprt(type_is(params[1], a_name), type_is(params[3], b_name));
+      branch.then_case() = compare;
+      body.copy_to_operands(branch);
+      flag->set_value(true_exprt());
+    }
+  current_block = outer;
+  code_returnt other;
+  other.return_value() = from_integer(2, int_type());
+  body.copy_to_operands(other);
+  model->set_value(body);
 }
 
 exprt python_converter::handle_tuple_operations(

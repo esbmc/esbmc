@@ -23,13 +23,16 @@ void python_dict_handler::resolve_dict_subscript_types(
   const nlohmann::json &left,
   const nlohmann::json &right,
   exprt &lhs,
-  exprt &rhs)
+  exprt &rhs,
+  bool membership)
 {
-  bool lhs_is_dict_subscript = is_retypable_subscript(left);
-  bool rhs_is_dict_subscript = is_retypable_subscript(right);
+  const bool lhs_is_dict_subscript = is_retypable_subscript(left);
+  // The container of `x in d[k]` does not have the type of x.
+  const bool rhs_is_dict_subscript =
+    !membership && is_retypable_subscript(right);
 
-  bool lhs_is_ptr = lhs.type().is_pointer();
-  bool rhs_is_ptr = rhs.type().is_pointer();
+  const bool lhs_is_ptr = lhs.type().is_pointer();
+  const bool rhs_is_ptr = rhs.type().is_pointer();
 
   auto is_primitive_type = [](const typet &t) {
     const type2tc t2 = scalar_probe_type(t);
@@ -37,34 +40,27 @@ void python_dict_handler::resolve_dict_subscript_types(
            is_floatbv_type(t2);
   };
 
-  bool lhs_is_primitive = is_primitive_type(lhs.type());
-  bool rhs_is_primitive = is_primitive_type(rhs.type());
+  const bool lhs_is_primitive = is_primitive_type(lhs.type());
+  const bool rhs_is_primitive = is_primitive_type(rhs.type());
+
+  // Reads the value of the subscript @p node again, as a @p type.
+  auto read_as =
+    [this](const nlohmann::json &node, exprt &value, const typet &type) {
+      const exprt dict_expr = converter_.get_expr(node["value"]);
+      if (!is_dict_type(dict_expr.type()))
+        return;
+      value = handle_dict_subscript(dict_expr, node["slice"], type);
+      if (value.type().is_pointer())
+        value = build_dereference(value, value.type().subtype());
+    };
 
   // Case 1: LHS is dict subscript (returning pointer) and RHS is primitive
   if (lhs_is_dict_subscript && lhs_is_ptr && rhs_is_primitive)
-  {
-    exprt dict_expr = converter_.get_expr(left["value"]);
-    if (is_dict_type(dict_expr.type()))
-    {
-      lhs = handle_dict_subscript(dict_expr, left["slice"], rhs.type());
-      // Dereference the pointer to get the actual value
-      if (lhs.type().is_pointer())
-        lhs = build_dereference(lhs, lhs.type().subtype());
-    }
-  }
+    read_as(left, lhs, rhs.type());
 
   // Case 2: RHS is dict subscript (returning pointer) and LHS is primitive
   if (rhs_is_dict_subscript && rhs_is_ptr && lhs_is_primitive)
-  {
-    exprt dict_expr = converter_.get_expr(right["value"]);
-    if (is_dict_type(dict_expr.type()))
-    {
-      rhs = handle_dict_subscript(dict_expr, right["slice"], lhs.type());
-      // Dereference the pointer to get the actual value
-      if (rhs.type().is_pointer())
-        rhs = build_dereference(rhs, rhs.type().subtype());
-    }
-  }
+    read_as(right, rhs, lhs.type());
 
   // Case 3: Both sides are dict subscripts (returning pointers)
   // Default to long_int_type for dict-to-dict comparisons
@@ -72,27 +68,8 @@ void python_dict_handler::resolve_dict_subscript_types(
     lhs_is_dict_subscript && rhs_is_dict_subscript &&
     is_untyped_value_ptr(lhs.type()) && is_untyped_value_ptr(rhs.type()))
   {
-    typet default_type = long_int_type();
-
-    exprt lhs_dict = converter_.get_expr(left["value"]);
-    if (is_dict_type(lhs_dict.type()))
-    {
-      lhs = handle_dict_subscript(lhs_dict, left["slice"], default_type);
-      // Dereference the pointer to get the actual value
-      if (lhs.type().is_pointer())
-        lhs = build_dereference(lhs, lhs.type().subtype());
-    }
-
-    exprt rhs_dict = converter_.get_expr(right["value"]);
-    if (is_dict_type(rhs_dict.type()))
-    {
-      rhs = handle_dict_subscript(rhs_dict, right["slice"], default_type);
-      // Dereference the pointer to get the actual value
-      if (rhs.type().is_pointer())
-      {
-        rhs = build_dereference(rhs, rhs.type().subtype());
-      }
-    }
+    read_as(left, lhs, long_int_type());
+    read_as(right, rhs, long_int_type());
   }
 }
 
@@ -668,6 +645,21 @@ typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
   return empty_typet();
 }
 
+/// The number or bool type that every key recorded for the dict has; empty
+/// when there is no such type.
+typet python_dict_handler::recorded_number_key_type(
+  const exprt &dict_expr) const
+{
+  if (!dict_expr.is_symbol())
+    return empty_typet();
+  const typet uniform =
+    converter_.get_element_type_registry().uniform_element_type(
+      get_internal_list_id(dict_expr.identifier().as_string(), true));
+  return is_number(uniform) || uniform.is_bool()
+           ? uniform
+           : static_cast<typet>(empty_typet());
+}
+
 typet python_dict_handler::key_type_or_default(
   const typet &key_type,
   const exprt &dict_expr)
@@ -675,6 +667,8 @@ typet python_dict_handler::key_type_or_default(
   typet key = key_type;
   if (key.is_nil() || key.is_empty())
     key = resolve_stored_key_type(dict_expr);
+  if (key.is_nil() || key.is_empty())
+    key = recorded_number_key_type(dict_expr);
   if (key.is_nil() || key.is_empty())
     key = gen_pointer_type(char_type());
   return key;
@@ -1248,4 +1242,29 @@ typet python_dict_handler::get_dict_key_type_from_annotation(
   }
 
   return empty_typet();
+}
+
+void python_dict_handler::seed_param_key_type(
+  const std::string &param_id,
+  const nlohmann::json &annotation)
+{
+  if (
+    annotation.value("_type", "") != "Subscript" ||
+    !annotation["value"].is_object() || !annotation["slice"].is_object())
+    return;
+  const std::string container = annotation["value"].value("id", "");
+  const nlohmann::json &slice = annotation["slice"];
+  if (
+    (container != "dict" && container != "Dict") || !slice.contains("elts") ||
+    slice["elts"].empty())
+    return;
+
+  const std::string key = slice["elts"][0].value("id", "");
+  if (key != "int" && key != "str" && key != "float" && key != "bool")
+    return;
+  const typet key_type = key == "str" ? gen_pointer_type(char_type())
+                                      : type_handler_.get_typet(key, 0);
+  const std::string keys_id = param_id + "$keys";
+  dict_keys_list_id_[param_id] = keys_id;
+  converter_.get_element_type_registry().record(keys_id, "", key_type);
 }

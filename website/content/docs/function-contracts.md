@@ -214,14 +214,15 @@ snapshots cover:
   [Known limitations](#known-limitations));
 - for each pointer-typed global `g` that no target mentions, the object `*g`
   points at on entry ([#12600](https://github.com/esbmc/esbmc/pull/12600)). If
-  every target that mentions `g` goes through a member of `*g`, as `g->x` does,
+  the targets that go through `g` name members of `*g` only, as `g->x` does,
   the other members are checked, except arrays;
 - for each pointer field of a parameter's struct, followed up to three
   pointer fields deep (`p->f`, `p->f->g`, `p->f->g->h`), the object it points
-  at on entry, unless a target writes through that path, as
-  `__ESBMC_assigns(p->f->x)` does for `p->f`
-  ([#12891](https://github.com/esbmc/esbmc/pull/12891),
-  [#12977](https://github.com/esbmc/esbmc/pull/12977)). A struct type already
+  at on entry ([#12891](https://github.com/esbmc/esbmc/pull/12891),
+  [#12977](https://github.com/esbmc/esbmc/pull/12977)). If a target names a
+  member of that object, as `__ESBMC_assigns(p->f->x)` does for `p->f`, the
+  other members are checked, except arrays, and `p->f` itself is. The fields of
+  a global pointer that a target goes through are followed too. A struct type already
   on the path, as in a linked list, ends the walk, so in
   `struct node { int v; struct node *next; }` a write to `n->next->v` is
   checked and a write to `n->next->next->v` is not.
@@ -982,16 +983,11 @@ array-typed element back out of a snapshot, the gap tracked in
 [#7057](https://github.com/esbmc/esbmc/issues/7057). Below the cap,
 and for one-dimensional globals, the element-wise check applies.
 
-**A multi-level assigns target exempts the whole path it writes through.**
-`__ESBMC_assigns(o->sub->a)`, for a pointer parameter `o`, holds every other
-field of `*o` unchanged, so a write to `o->x` is caught. Because the target
-writes through `o->sub`, the object `o->sub` points at is not snapshotted: a
-write to `o->sub->b` is not reported, and neither is a body that reassigns
-`o->sub` itself. When `o->sub` points at a global object, that global's own
-check still applies and reports the permitted write to `o->sub->a` as a
-violation. For a global pointer, a target that mentions `g` at all, such as
-`__ESBMC_assigns(g->sub->a)`, turns off the check of `*g`, so writes to `g->x`
-and `g->sub->b` are not reported.
+**Nothing is checked behind a pointer that may point at no object.** With
+`__ESBMC_requires(o->sub != NULL)` alone, a write to `o->sub->b` is reported as
+an invalid pointer, and under `--no-pointer-check` it is not reported at all.
+Require `__ESBMC_is_fresh(o->sub, sizeof(*o->sub))` to have the members
+checked.
 
 **Quantifiers need a solver that supports them**; see [Quantified
 conditions](#quantified-conditions).

@@ -1111,6 +1111,9 @@ for {i} in range(0, len({seq})):
         return node
 
     def visit_Compare(self, node):
+        for i, (op, right) in enumerate(zip(node.ops, node.comparators)):
+            if isinstance(op, (ast.In, ast.NotIn)) and self._is_dict_items_call(right):
+                node.comparators[i] = self._dict_item_pairs(right)
         node = self.generic_visit(node)
         return self._distribute_over_conditional(node)
 

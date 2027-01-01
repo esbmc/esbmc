@@ -1,0 +1,5 @@
+regression/esbmc/github_14560
+regression/esbmc/github_14560_and_fail
+regression/esbmc/github_14560_or_fail
+regression/esbmc/github_14560_signed_fail
+regression/esbmc/github_14560_xor_fail

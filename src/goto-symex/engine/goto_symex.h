@@ -229,6 +229,13 @@ public:
    */
   void record_copy_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
 
+  /**
+   *  record_copy_definition for a phi of @p renamed_lhs that is a condition or
+   *  chooses between constants, as a status code set in both arms of an `if`
+   *  does, with its guard symbols replaced by what they stand for.
+   */
+  void record_phi_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
+
   /** If the assignment stores one byte of a pointer that names its object into
    *  a byte array, remember it for restore_stored_pointers. */
   void

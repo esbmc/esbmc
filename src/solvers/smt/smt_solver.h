@@ -387,12 +387,15 @@ public:
   /** Whether the encoding gave @p expr a term a model can be read through. A
    *  symbol is a leaf: converting one only declares it. */
   bool has_term(const expr2tc &expr);
-  /** The term of @p expr, of the encoded struct it is a field of projected
-   *  to that field, or of the infinite array it is a row of selected at that
-   *  row; null where none exists. Builds no constraint. */
+  /** The term of @p expr, of the encoded struct or pointer it is a part of
+   *  projected to that part, or of the array it is a struct, pointer or
+   *  infinite row of selected at its index; null where none exists. Builds no
+   *  constraint. */
   smt_astt term_of(const expr2tc &expr);
   /** term_of() for a row of an infinite array of arrays; null otherwise. */
   smt_astt infinite_array_row_term(const index2t &index);
+  /** term_of() for a struct or pointer in an array. */
+  smt_astt tuple_element_term(const expr2tc &expr);
   /** The model value of @p expr, computed from the values of its operands
    *  where it has no term, so that reading it builds no new formula. */
   expr2tc value_of(const expr2tc &expr);

@@ -537,7 +537,8 @@ void symex_target_equationt::event(
   const sourcet &source,
   const expr2tc &old,
   const expr2tc &footprint,
-  const expr2tc &touches)
+  const expr2tc &touches,
+  bool atomic)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -547,6 +548,7 @@ void symex_target_equationt::event(
   SSA_step.rhs = old;
   SSA_step.original_lhs = footprint;
   SSA_step.original_rhs = touches;
+  SSA_step.atomic = atomic;
   SSA_step.type = type;
   SSA_step.source = source;
   assert(SSA_step.is_event());

@@ -131,6 +131,46 @@ void goto_symext::record_copy_definition(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);
 }
 
+/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
+static bool is_choice_of_constants(const expr2tc &value)
+{
+  if (is_if2t(value))
+    return is_choice_of_constants(to_if2t(value).true_value) &&
+           is_choice_of_constants(to_if2t(value).false_value);
+  return is_constant_int2t(value) ||
+         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
+}
+
+void goto_symext::record_phi_definition(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  size_t budget = max_copy_definition_nodes;
+  expr2tc value = rhs;
+  if (is_bool_type(rhs))
+    value = expand_guard_symbols(rhs, budget);
+  else if (!is_bv_type(rhs))
+    return;
+  else if (is_if2t(rhs))
+  {
+    if2t &choice = to_if2t(value);
+    chase_copies(choice.true_value);
+    chase_copies(choice.false_value);
+    if (!is_choice_of_constants(value))
+      return;
+    choice.cond = expand_guard_symbols(choice.cond, budget);
+  }
+  else if (is_typecast2t(rhs) && is_bool_type(to_typecast2t(rhs).from))
+  {
+    // `c ? 1 : 0` is simplified to this.
+    expr2tc &from = to_typecast2t(value).from;
+    from = expand_guard_symbols(from, budget);
+  }
+  else
+    return;
+  record_copy_definition(renamed_lhs, value);
+}
+
 void goto_symext::record_guard_definition(
   const expr2tc &guard_expr,
   const expr2tc &new_rhs)
@@ -153,6 +193,9 @@ goto_symext::expand_guard_symbols(const expr2tc &cond, size_t &budget) const
   }
   const bool negated = is_not2t(cond);
   const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+  // A phi folded to a negation of its guard is not simplified further.
+  if (negated && is_not2t(leaf))
+    return expand_guard_symbols(to_not2t(leaf).value, budget);
   const expr2tc *def =
     is_symbol2t(leaf)
       ? guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()))
@@ -865,6 +908,7 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     const bool own_chain = art1 && !art1->split_structs.empty() &&
                            chain_over_own_name(merge_state_rhs, new_lhs);
     cur_state->assignment(new_lhs, rhs, !own_chain);
+    record_phi_definition(new_lhs, rhs);
 
     target->assignment(
       gen_true_expr(),
