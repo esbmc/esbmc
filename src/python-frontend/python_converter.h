@@ -1396,6 +1396,21 @@ private:
 
   typet clean_attribute_type(const typet &attr_type);
 
+  /// The name under which the element types of the list in attribute @p attr of
+  /// a @p class_name are recorded: the class in its MRO that declares the
+  /// attribute, and the attribute.
+  std::string attribute_list_id(
+    const std::string &class_name,
+    const std::string &attr) const;
+
+  /// The attribute @p attr, of type @p type, of the instance @p object. A list
+  /// gets the name its element types are recorded under: without one, the lists
+  /// of all attributes would share one record.
+  exprt attribute_member(
+    const expr2tc &object,
+    const typet &type,
+    const std::string &attr) const;
+
   std::string create_normalized_self_key(const std::string &class_tag);
 
   /// The class-level symbol for `attr_name` on `class_name` or one of its
