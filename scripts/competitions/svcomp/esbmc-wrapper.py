@@ -708,6 +708,10 @@ LEAK_FREE_MEMLIMIT = "4g"
 # violated one.
 PER_CLAIM_FLAGS = "--multi-property --multi-fail-fast 1 --multi-stop-at-violation "
 PER_CLAIM_TIMEOUT = 30
+# The k-step strategies approach a loop with a large constant bound a few rounds
+# at a time. A run with no bound unwinds it once, and ends only when every loop
+# does, so both of its answers count. Wall-clock seconds.
+UNBOUNDED_TIMEOUT = 15
 # file_operations::is_model_source
 MODEL_SOURCE = re.compile(r"^/esbmc-vfs/|c2goto/library")
 
@@ -792,6 +796,22 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
   keep = (trusted
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
+  return res if keep else None
+
+
+def verify_without_bound(command_line, strat, prop, benchmark, witness, witness_path):
+  """The verdict of a short valid-memsafety run with no unwinding bound, or None.
+
+  A program with threads is skipped: it would explore every interleaving."""
+  if (prop != Property.memory or witness_path
+      or check_if_benchmark_contains_pthread(benchmark)):
+    return None
+  command_line = (command_line.replace(strategy_flags(strat), "")
+                  + "--memlimit " + LEAK_FREE_MEMLIMIT + " ")
+  res = parse_result(run(command_line, UNBOUNDED_TIMEOUT).decode(), prop)
+  keep = res == Result.success or Result.is_fail(res)
+  if not keep:
+    settle_memory_witness(witness, False)
   return res if keep else None
 
 
@@ -1373,6 +1393,10 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     return result
   result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
                                      witness_name(benchmark, esbmc_ci), witness_path)
+  if result:
+    return result
+  result = verify_without_bound(esbmc_command_line, strat, prop, benchmark,
+                                witness_name(benchmark, esbmc_ci), witness_path)
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:

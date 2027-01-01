@@ -1921,20 +1921,23 @@ VERIFICATION FAILED
                'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
 
     def run_wrapper(self, first, second, prop=MEMSAFETY, extra=(), per_claim="",
-                    program="int main() { return 0; }\n"):
+                    program="int main() { return 0; }\n", unbounded=""):
         """Run the wrapper on a stand-in esbmc that answers a run with the leak
-        check with `second`, a per-claim one with `per_claim` and any other with
-        `first`. A per-claim run tags its witnesses as ESBMC does."""
+        check with `second`, or `unbounded` if it is not k-induction, a per-claim
+        one with `per_claim` and any other with `first`. A per-claim run tags its
+        witnesses as ESBMC does."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
                                ("task.c", program), ("yml", self.YAML),
-                               ("graphml", self.GRAPHML), ("per_claim.out", per_claim)):
+                               ("graphml", self.GRAPHML), ("per_claim.out", per_claim),
+                               ("unbounded.out", unbounded)):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
                 f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--memory-leak-check*) cat second.out; exit ;;'
+                        'case "$*" in *--memory-leak-check*--k-induction*) cat second.out; exit ;;'
+                        ' *--memory-leak-check*) out=unbounded tag= ;;'
                         ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
                         ' *) out=first tag= ;; esac\n'
                         'cat $out.out\n'
@@ -1987,7 +1990,7 @@ VERIFICATION FAILED
                                                        self.LEAK,
                                                        per_claim=per_claim)
             self.assertEqual(verdict, "FALSE_MEMTRACK")
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
             self.assertEqual(witness, "")
 
     def test_a_library_model_may_have_failed_before_the_dereference(self):
@@ -2024,16 +2027,16 @@ VERIFICATION FAILED
     def test_a_proof_is_not_kept(self):
         verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK)
         self.assertEqual(verdict, "FALSE_MEMTRACK")
-        self.assertEqual(len(calls), 2)
-        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
-        self.assertIn("--k-step 2 ", calls[1])
-        self.assertNotIn("--memlimit", calls[1])
+        self.assertEqual(len(calls), 3)
+        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[2])
+        self.assertIn("--k-step 2 ", calls[2])
+        self.assertNotIn("--memlimit", calls[2])
 
     def test_a_violation_after_a_failed_assert_is_not_kept(self):
         failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
         verdict, calls, witness = self.run_wrapper(failed_assert + self.DEREF, self.SUCCESSFUL)
         self.assertEqual(verdict, "TRUE")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertEqual(witness, "")
 
     def test_an_assert_that_quotes_a_dereference_failure_is_not_kept(self):
@@ -2041,13 +2044,37 @@ VERIFICATION FAILED
                                          'assertion p && "dereference failure: NULL pointer"')
         verdict, calls, _ = self.run_wrapper(quoting, self.SUCCESSFUL)
         self.assertEqual(verdict, "TRUE")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
 
     def test_no_verdict_falls_back(self):
         for first in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
             verdict, calls, _ = self.run_wrapper(first, self.SUCCESSFUL)
             self.assertEqual(verdict, "TRUE")
+            self.assertEqual(len(calls), 4)
+
+    def test_a_round_without_a_bound_answers_both_ways(self):
+        for unbounded, expected in ((self.SUCCESSFUL, "TRUE"), (self.LEAK, "FALSE_MEMTRACK"),
+                                    (self.DEREF, "FALSE_DEREF")):
+            verdict, calls, _ = self.run_wrapper("ERROR: Timed out\n", "", unbounded=unbounded)
+            self.assertEqual(verdict, expected)
             self.assertEqual(len(calls), 3)
+            self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[2])
+            self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[2])
+            for flag in ("--k-induction", "--max-inductive-step", "--unwind",
+                         "--no-unwinding-assertions"):
+                self.assertNotIn(flag, calls[2])
+
+    def test_a_round_without_a_bound_that_stops_falls_back(self):
+        for unbounded in ("ERROR: Timed out\n", "ERROR: Out of memory\n",
+                          "VERIFICATION UNKNOWN\n",
+                          self.VIOLATION.replace("dereference failure: %s", "assertion p")):
+            verdict, calls, witness = self.run_wrapper("ERROR: Timed out\n",
+                                                       self.SUCCESSFUL,
+                                                       unbounded=unbounded)
+            self.assertEqual(verdict, "TRUE")
+            self.assertEqual(len(calls), 4)
+            self.assertIn("--k-induction", calls[3])
+            self.assertEqual(witness, "")
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
