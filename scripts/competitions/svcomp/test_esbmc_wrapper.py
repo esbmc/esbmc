@@ -1649,16 +1649,16 @@ class PartialOrderVerdictTest(unittest.TestCase):
     else goes to the default command."""
 
     def test_verdicts_are_kept(self):
-        self.assertEqual(wrapper.partial_order_verdict("VERIFICATION SUCCESSFUL\n",
+        self.assertEqual(wrapper.decided_verdict("VERIFICATION SUCCESSFUL\n",
                                                        wrapper.Property.datarace),
                          wrapper.Result.success)
         race = ("Violated property:\n  file main.c line 7\n  W/W data race on x\n\n"
                 "VERIFICATION FAILED\n")
-        self.assertEqual(wrapper.partial_order_verdict(race, wrapper.Property.datarace),
+        self.assertEqual(wrapper.decided_verdict(race, wrapper.Property.datarace),
                          wrapper.Result.fail_race)
         reach = ("Violated property:\n  file main.c line 7\n  reach_error\n\n"
                  "VERIFICATION FAILED\n")
-        self.assertEqual(wrapper.partial_order_verdict(reach, wrapper.Property.reach),
+        self.assertEqual(wrapper.decided_verdict(reach, wrapper.Property.reach),
                          wrapper.Result.fail_reach)
 
     def test_no_verdict_falls_back(self):
@@ -1666,7 +1666,7 @@ class PartialOrderVerdictTest(unittest.TestCase):
                        "pthread_cond_timedwait yet, at file main.c line 11\n",
                        "ERROR: Timed out\n", "ERROR: Out of memory\n",
                        "ERROR: ESBMC exited abnormally (signal 6)\n", ""):
-            self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
+            self.assertIsNone(wrapper.decided_verdict(output, wrapper.Property.reach))
 
 
 class PartialOrderVerifyTest(unittest.TestCase):
@@ -2055,14 +2055,28 @@ VERIFICATION FAILED
     def test_a_round_without_a_bound_answers_both_ways(self):
         for unbounded, expected in ((self.SUCCESSFUL, "TRUE"), (self.LEAK, "FALSE_MEMTRACK"),
                                     (self.DEREF, "FALSE_DEREF")):
-            verdict, calls, _ = self.run_wrapper("ERROR: Timed out\n", "", unbounded=unbounded)
+            verdict, calls, witness = self.run_wrapper("ERROR: Timed out\n", "", unbounded=unbounded)
             self.assertEqual(verdict, expected)
+            self.assertEqual(witness != "", expected != "TRUE")
             self.assertEqual(len(calls), 3)
             self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[2])
             self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[2])
             for flag in ("--k-induction", "--max-inductive-step", "--unwind",
                          "--no-unwinding-assertions"):
                 self.assertNotIn(flag, calls[2])
+
+    def test_the_round_without_a_bound_drops_any_strategy_and_has_a_limit(self):
+        for strat in ("kinduction", "falsi", "incr"):
+            with tempfile.NamedTemporaryFile("w", suffix=".c") as task:
+                command = wrapper.get_command_line(strat, wrapper.Property.memory, 32, task.name,
+                                                   wrapper.esbmc_dargs, False)
+                with mock.patch.object(wrapper, "run",
+                                       return_value=b"VERIFICATION SUCCESSFUL\n") as run:
+                    wrapper.verify_without_bound(command, strat, wrapper.Property.memory, task.name,
+                                                 "witness")
+            (command_line, timeout), _ = run.call_args
+            self.assertNotIn(wrapper.strategy_flags(strat), command_line)
+            self.assertEqual(timeout, wrapper.UNBOUNDED_TIMEOUT)
 
     def test_a_round_without_a_bound_that_stops_falls_back(self):
         for unbounded in ("ERROR: Timed out\n", "ERROR: Out of memory\n",

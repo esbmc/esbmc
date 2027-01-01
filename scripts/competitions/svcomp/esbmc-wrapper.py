@@ -536,9 +536,10 @@ def partial_order_command_line(command_line, strat):
           + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
 
 
-def partial_order_verdict(output, prop):
-  """A TRUE or FALSE verdict from the --partial-order run, or None for anything
-  else (a rejected task, a timeout, running out of memory or a crash)."""
+def decided_verdict(output, prop):
+  """A TRUE or FALSE verdict from a run that may be followed by another, or None
+  for anything else (a rejected task, a timeout, running out of memory or a
+  crash)."""
   res = parse_result(output, prop)
   return res if res == Result.success or Result.is_fail(res) else None
 
@@ -555,7 +556,7 @@ def verify_partial_order(requested, command_line, strat, prop, benchmark, witnes
   if po_command_line is None:
     return None
   output = run(po_command_line, partial_order_timeout(time_limit))
-  return partial_order_verdict(output.decode(), prop)
+  return decided_verdict(output.decode(), prop)
 
 
 def python_exception_flags(prop):
@@ -768,8 +769,23 @@ def first_violation_is_certain(per_claim_output):
   return True
 
 
-def verify_without_leak_check(command_line, prop, benchmark, witness, witness_path):
-  """An invalid dereference or free found without the leak check, or None.
+def verify_without_bound(command_line, strat, prop, benchmark, witness):
+  """The verdict of a short run with no unwinding bound, or None.
+
+  A program with threads is skipped: it would explore every interleaving."""
+  if check_if_benchmark_contains_pthread(benchmark):
+    return None
+  command_line = (command_line.replace(strategy_flags(strat), "")
+                  + "--memlimit " + LEAK_FREE_MEMLIMIT + " ")
+  res = decided_verdict(run(command_line, UNBOUNDED_TIMEOUT).decode(), prop)
+  if res is None:
+    settle_memory_witness(witness, False)
+  return res
+
+
+def verify_memory_rounds(full_command_line, strat, prop, benchmark, witness, witness_path):
+  """An invalid dereference or free found without the leak check, else the answer
+  of a run with the leak check and no bound, or None.
 
   Only the leak check makes --no-assertions end a path at a failed assert, so
   the assertions stay on: a violation after a failed assert then reports the
@@ -780,7 +796,7 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
   interleavings after a violation."""
   if prop != Property.memory or witness_path:
     return None
-  command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
+  command_line = (full_command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
                   .replace("--k-step 2 ", "--k-step 1 ")
                   + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
   output = run(command_line, LEAK_FREE_TIMEOUT).decode()
@@ -796,23 +812,9 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
   keep = (trusted
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
-  return res if keep else None
-
-
-def verify_without_bound(command_line, strat, prop, benchmark, witness, witness_path):
-  """The verdict of a short valid-memsafety run with no unwinding bound, or None.
-
-  A program with threads is skipped: it would explore every interleaving."""
-  if (prop != Property.memory or witness_path
-      or check_if_benchmark_contains_pthread(benchmark)):
-    return None
-  command_line = (command_line.replace(strategy_flags(strat), "")
-                  + "--memlimit " + LEAK_FREE_MEMLIMIT + " ")
-  res = parse_result(run(command_line, UNBOUNDED_TIMEOUT).decode(), prop)
-  keep = res == Result.success or Result.is_fail(res)
-  if not keep:
-    settle_memory_witness(witness, False)
-  return res if keep else None
+  if keep:
+    return res
+  return verify_without_bound(full_command_line, strat, prop, benchmark, witness)
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
@@ -1391,11 +1393,7 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
                                 witness_path, time_limit)
   if result:
     return result
-  result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
-                                     witness_name(benchmark, esbmc_ci), witness_path)
-  if result:
-    return result
-  result = verify_without_bound(esbmc_command_line, strat, prop, benchmark,
+  result = verify_memory_rounds(esbmc_command_line, strat, prop, benchmark,
                                 witness_name(benchmark, esbmc_ci), witness_path)
   if result:
     return result
