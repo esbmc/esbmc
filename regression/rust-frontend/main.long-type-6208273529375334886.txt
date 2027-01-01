@@ -1,1 +1,0 @@
-{closure@/home/user/esbmc/regression/rust-frontend/box_dyn_fn_once_shim_glue_fail/main.rs:13:18: 13:30}
