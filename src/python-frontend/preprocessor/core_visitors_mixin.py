@@ -884,6 +884,12 @@ class CoreVisitorsMixin:
             return isinstance(arg.value, str)
         return arg is not None and self._is_str_name(arg)
 
+    def _is_sorted_over_zip(self, node):
+        """Whether node is sorted(zip(...)), with no key."""
+        arg = self._sorted_argument(node)
+        return (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
+                and arg.func.id == "zip")
+
     def _is_deque_over_str_or_tuple(self, node):
         """Whether node is deque(s) of a str or tuple constant or name."""
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -917,6 +923,20 @@ class CoreVisitorsMixin:
                                                           is_async=0)
                                     ])
         ast.copy_location(node.args[0], arg)
+        ast.fix_missing_locations(node)
+        return self.visit(node)
+
+    def _maybe_rewrite_sorted_over_zip(self, node):
+        """sorted(zip(...)) -> sorted(list(zip(...))).
+
+        A zip is modelled only as a loop or inside list(), so sorted() got a
+        value of unknown type. A comprehension over the zip is not used: its
+        tuples come out of sorted() with the wrong members.
+        """
+        if not self._is_sorted_over_zip(node):
+            return None
+        node.args[0] = ast.copy_location(
+            ast.Call(func=self._load_name("list"), args=[node.args[0]], keywords=[]), node.args[0])
         ast.fix_missing_locations(node)
         return self.visit(node)
 
@@ -2376,7 +2396,7 @@ class CoreVisitorsMixin:
                         self._maybe_rewrite_dict_items_call, self._maybe_rewrite_dict_to_list_call,
                         self._maybe_rewrite_list_over_iterator,
                         self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
-                        self._maybe_rewrite_sorted_over_str):
+                        self._maybe_rewrite_sorted_over_str, self._maybe_rewrite_sorted_over_zip):
             rewritten_call = rewrite(node)
             if rewritten_call is not None:
                 return rewritten_call

@@ -307,9 +307,9 @@ class LoopMixin:
         if self._nditer_source(node.iter) is not None:
             for_else_pre, for_else_post = self._lower_for_else(node)
             return for_else_pre + self._lower_nditer_for(node) + for_else_post
-        if self._is_sorted_over_str(node.iter):
-            # The comprehension sorted(s) is rewritten to is not a loop
-            # iterable the converter supports; bound to a name first, it is.
+        if self._is_sorted_over_str(node.iter) or self._is_sorted_over_zip(node.iter):
+            # The comprehension or list() sorted(s) is rewritten to is not a
+            # loop iterable the converter supports; bound to a name first, it is.
             name = f"__esbmc_sorted_iter_{node.lineno}_{node.col_offset}"
             bound = ast.Assign(targets=[self._load_name(name, ast.Store())], value=node.iter)
             ast.copy_location(bound, node)
