@@ -23,6 +23,7 @@
 #include <goto-programs/goto_program.h>
 #include <util/symtab/context.h>
 #include <irep2/irep2_expr.h>
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -91,6 +92,16 @@ public:
     const locationt &loc,
     frame_modet mode = frame_modet::ASSUME);
 
+  /// \brief The condition that an assigns target reached through a pointer on
+  /// entry may name member \p path of the \p pointee that \p ptr points at, or
+  /// anything of it if \p path is empty. Targets through a pointer for which
+  /// \p excluded holds do not count. Call after capture_pointee_targets.
+  expr2tc named_by_pointer(
+    const expr2tc &ptr,
+    const type2tc &pointee,
+    const std::vector<irep_idt> &path,
+    const std::function<bool(const expr2tc &)> &excluded) const;
+
   /// \brief Replace old() references in an expression with snapshot variables.
   /// Walks the expression tree and replaces any symbol matching a snapshotted
   /// variable's original with the corresponding snapshot symbol.
@@ -134,6 +145,7 @@ public:
     /// paths explicitly assigned through that pointer.
     /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
     /// ptr_field_targets["ctx"] = {{"count"}, {"pos", "x"}}
+    /// A path through a second pointer, `ctx->sub->a`, names no member of *ctx.
     std::map<irep_idt, std::set<std::vector<irep_idt>>> ptr_field_targets;
     /// Array-element targets: maps an array symbol name to the indices the
     /// clause names. Used to assert every *other* element unchanged instead of
@@ -163,7 +175,8 @@ private:
   /// An assigns target reached through a pointer.
   struct pointee_targett
   {
-    expr2tc entry_ptr;          ///< The pointer's value on entry
+    expr2tc ptr;                ///< The pointer
+    expr2tc entry_ptr;          ///< Its value on entry
     std::vector<irep_idt> path; ///< Members named in its pointee, or empty
   };
   std::vector<pointee_targett> pointee_targets;
