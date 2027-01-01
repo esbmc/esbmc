@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --smt-symex-guard
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+\d+\s+x is not 2 in main
+^\s+PASSED\s+\[t\.assertion\.1\]\s+line\s+\d+\s+x is not 2
+^VERIFICATION SUCCESSFUL$
