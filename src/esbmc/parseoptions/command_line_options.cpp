@@ -703,9 +703,6 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     !cmdline.isset("incremental-context-bound"))
     options.set_option("no-por", true);
 
-  if (cmdline.isset("incremental-context-bound"))
-    options.set_option("incremental-context-bound", true);
-
   options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
