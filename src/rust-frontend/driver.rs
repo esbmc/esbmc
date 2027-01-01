@@ -4615,6 +4615,25 @@ fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn fn_to_pointer<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     from.is_fn_ptr() && (thin_pointer(tcx, to) || to == tcx.types.usize)
 }
+// Whether `f` has the signature of the `fn` pointer type `t`. A constant may hold
+// one of another signature, which a `transmute` made of it.
+fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) -> bool {
+    let sig = match (f.def, f.args.types().next().map(|t| t.kind())) {
+        (ty::InstanceKind::ClosureOnceShim { .. }, Some(ty::Closure(_, args))) => {
+            tcx.signature_unclosure(args.as_closure().sig(), rustc_hir::Safety::Safe)
+        }
+        _ => tcx.normalize_erasing_regions(
+            ty::TypingEnv::fully_monomorphized(),
+            tcx.fn_sig(f.def_id()).instantiate(tcx, f.args),
+        ),
+    };
+    let [sig, expected] = [sig, t.fn_sig(tcx)].map(|sig| {
+        tcx.erase_and_anonymize_regions(tcx.instantiate_bound_regions_with_erased(sig))
+    });
+    sig.inputs_and_output == expected.inputs_and_output
+        && sig.abi() == expected.abi()
+        && sig.c_variadic() == expected.c_variadic()
+}
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
@@ -6483,6 +6502,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             let concrete = self.vtable_type(value, rustc_abi::Size::ZERO, object)?;
             return Some(self.dyn_tag(object, concrete));
         }
+        let value = match value {
+            ConstValue::Indirect { alloc_id, offset }
+                if t.is_fn_ptr() || thin_pointer(self.tcx, t) =>
+            {
+                self.stored_pointer(alloc_id, offset)?
+            }
+            _ => value,
+        };
         // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
         // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
         // propagates through the cast back only if it is made by one.
@@ -6515,6 +6542,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             else {
                 return None;
             };
+            if !has_signature(self.tcx, instance, t) {
+                return None;
+            }
             let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
             let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
             let ty = self.type_index(t, rustc_span::DUMMY_SP).ok()?;
@@ -6611,6 +6641,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.push_unwritten(temp.value as usize, vec![value, Projection::Field(0)]);
         }
         Some(temp)
+    }
+    // The thin pointer that a static or a borrowed constant holds.
+    fn stored_pointer(
+        &self,
+        alloc_id: interpret::AllocId,
+        offset: rustc_abi::Size,
+    ) -> Option<ConstValue> {
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let range = interpret::alloc_range(offset, self.tcx.data_layout.pointer_size());
+        let pointer = memory.inner().read_scalar(&self.tcx, range, true);
+        pointer.ok().map(ConstValue::Scalar)
     }
     // The struct `t` whose only data is the pointer that `op` makes of `value`.
     fn wrap_pointer(&self, op: Op, value: FfiOperand, t: Ty<'tcx>) -> Option<FfiOperand> {
