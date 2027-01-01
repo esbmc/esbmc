@@ -307,6 +307,21 @@ fn main() {
 }
 """)
 
+# `downcast_unchecked` to the type of the value, and to another of its layout.
+for t, other in (("u8", "i8"), ("u32", "i32"), ("i64", "u64")):
+    for suffix, to, check in (("", t, "=="), ("_value_fail", t, "!="), ("_wrong_fail", other, "==")):
+        case(f"downcast_unchecked_{t}{suffix}", f"""#![feature(downcast_unchecked)]
+use std::any::Any;
+use std::sync::Arc;
+
+fn main() {{
+    let x = esbmc::any_{t}();
+    let r: Arc<dyn Any + Send + Sync> = Arc::new(x);
+    let d = unsafe {{ r.downcast_unchecked::<{to}>() }};
+    assert!(*d {check} x as {to} && Arc::strong_count(&d) == 1);
+}}
+""", pre="")
+
 # The functions that take the allocator, and `get_mut_unchecked`: a body, a true
 # assertion and, for the `_fail` crate, a false one or a call outside the contract.
 ALLOCATOR = {

@@ -867,6 +867,7 @@ private:
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void initialised_slice(const rust_statementt &object);
+  void has_tag(const rust_statementt &object);
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
   void check_payload(const rust_operandt &value, const locationt &loc);
@@ -2977,6 +2978,9 @@ void convertert::lower_statement(const rust_statementt &object)
     return;
   case rust_opt::initialised_slice:
     initialised_slice(object);
+    return;
+  case rust_opt::has_tag:
+    has_tag(object);
     return;
   case rust_opt::distinct_indices:
     distinct_indices(object);
@@ -5259,6 +5263,21 @@ void convertert::initialised_slice(const rust_statementt &object)
         modulus2tc(size_type2(), tracked_distance(data), size),
         data_uset::read)),
     location(object.line));
+}
+
+// `dyn Any::downcast_unchecked_ref` and its siblings: "The contained value must
+// be of type `T`". The tag of a `dyn` names the type of the value.
+void convertert::has_tag(const rust_statementt &object)
+{
+  const std::optional<size_t> target = pointee(object.lhs);
+  if (!target || kind(*target) != rust_typet::dyn_)
+    invalid("has_tag of a non-dyn");
+  body.push_back(assertion(
+    equality2tc(
+      member2tc(size_type2(), place(object.lhs).first, "vtable"),
+      typecast2tc(size_type2(), operand(object.rhs).first)),
+    "downcast_unchecked to a type the value does not have",
+    location(object.line)));
 }
 
 // Whether unsigned bits lie in the range of a rustc pattern type.

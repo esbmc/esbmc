@@ -5405,6 +5405,40 @@ The maintainer accepted this cost. To fold only the guards of branches with the 
 Next: a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
 that copy for a text of any length.
 
+### Challenges 26, 27 and 29: `downcast_unchecked` (PR vrs/any-downcast-unchecked)
+
+Status: done in this PR (`vrs/any-downcast-unchecked`, esbmc#14509). Named next by the `ThinBox` entry above; esbmc#14493, which that entry puts first, is
+claimed by esbmc#14506. `downcast_unchecked` is in the lists of unsafe functions of Ch26 (`Rc`) and Ch27 (`Arc`). Ch29 lists it for `dyn Error`, which has
+none at the pinned commit; `Box<dyn Any>` has it, and the safe `downcast` calls it.
+
+The driver allows the feature `downcast_unchecked` and runs std's own bodies. Where the crate calls one, ESBMC asserts the documented contract, that the
+value has the type `T`. std's `debug_assert!` of it is not in its release build, and `Rc` and `Arc` have none.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `5db6ecbe8` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12,
+verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 45 crates, 9 each for Ch26 and Ch27 and 27 for Ch29: `u8`, `u32` and
+`i64`, each with a wrong value and with another type of the same layout. Plain `esbmc main.rs`, 60 s, 2 jobs beside the fixtures:
+
+| Expected verdict | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|
+| Ch26, 93 crates | 93 (100%) | 92 (98.9%) |
+| Ch27, 93 crates | 93 (100%) | 92 (98.9%) |
+| Ch29, 379 crates | 379 (100%), at most 4.4 s | 379 (100%), at most 13.2 s |
+
+None has a wrong verdict or is rejected. The two without a verdict from Z3 are `rc_new_cyclic` and `arc_new_cyclic`, which take 97 and 104 s, on master's
+driver too. That driver rejects the 45 new crates (`E0725`).
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 3) gives the expected verdict for 30 of the 45. It verifies the 15 with another type of the same layout: Kani
+does not check the contract. A std built with debug assertions panics at its own `debug_assert!` on the fixtures of that shape for `Box` and `dyn Any`, and
+Miri reports those for `Rc` and `Arc`.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: `downcast_unchecked` of a `Box`, `Rc` or `Arc` of `dyn Any` to the
+type of the value keeps the value (and the count is 1), with no undefined behaviour that ESBMC checks. No loop, so no bound.
+**What is not.** Other types `T`, and other allocators. The functions have no contract annotations. No challenge is solved: a submission needs contracts
+and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the unsafe functions of Ch26 and Ch27 that take an allocator (`from_raw_in`, `increment_strong_count_in`, `decrement_strong_count_in`) and
+`get_mut_unchecked`, which no crate calls; then `Box::into_unique` (Ch29).
+
 ### Challenges 26 and 27: the `Rc` and `Arc` functions that take an allocator, `get_mut_unchecked` (PR vrs/rc-arc-allocator-api)
 
 Status: done in this PR (`vrs/rc-arc-allocator-api`, esbmc#14521). Named next by the entry of esbmc#14509: `from_raw_in` of `Rc`, `Arc` and their `Weak`,
