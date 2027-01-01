@@ -144,6 +144,9 @@ exprt build_and(const exprt &a, const exprt &b);
 // bitxor2t is malformed and crashes the Bitwuzla BV encoder (GitHub #4548).
 exprt build_xor(const exprt &a, const exprt &b);
 
+// The rounding mode of the program, for an IEEE node.
+expr2tc rounding_mode();
+
 // `a + b : t` over same-width operands (add2t asserts width consistency).
 exprt build_add(const exprt &a, const exprt &b, const typet &t);
 
