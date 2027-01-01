@@ -1,3 +1,4 @@
 regression/python/builtin_method_read
 regression/python/builtin_method_read_fail
 regression/python/builtin_method_read_in_try_fail
+regression/python/builtin_method_value_unsupported
