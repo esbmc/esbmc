@@ -4881,7 +4881,7 @@ void report_k_step_property_table(
     return;
 
   const std::map<std::string, property_resultt> verdicts =
-    goto_functionst::property_verdicts.snapshot();
+    goto_functionst::property_verdicts.report();
   if (verdicts.empty())
     return;
 
@@ -4967,7 +4967,7 @@ smt_resultt bmct::should_panic_result(smt_resultt res) const
 void bmct::report_reported_properties() const
 {
   std::map<std::string, property_resultt> verdicts =
-    goto_functionst::reported_verdicts.snapshot();
+    goto_functionst::reported_verdicts.report();
   if (verdicts.empty())
     return;
 
@@ -5019,7 +5019,7 @@ void bmct::report_property_verdicts(smt_resultt res) const
     return;
 
   const std::map<std::string, property_resultt> verdicts =
-    goto_functionst::property_verdicts.snapshot();
+    goto_functionst::property_verdicts.report();
 
   if (verdicts.empty())
     return;

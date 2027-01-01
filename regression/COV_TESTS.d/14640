@@ -1,0 +1,3 @@
+regression/loop-invariants/github_14640
+regression/loop-invariants/github_14640_fail
+regression/loop-invariants/github_14640_macro_fail

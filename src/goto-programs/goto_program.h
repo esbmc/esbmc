@@ -201,6 +201,12 @@ public:
     // whose property both report as. Compared, never dereferenced.
     const instructiont *restates = nullptr;
 
+    // The same nonzero number on an instruction of a loop body and on the copy
+    // that --loop-invariant makes of it for its verification branch. Each is
+    // checked on its own, but the report joins their rows, also once clear()
+    // has settled one.
+    unsigned copy_group = 0;
+
     // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker
     // sits immediately before its own loop head, so the extractor binds it
     // only there (#7690).
@@ -470,6 +476,7 @@ public:
         exits_at_bound(other.exits_at_bound),
         never_has_target(other.never_has_target),
         restates(other.restates),
+        copy_group(other.copy_group),
         invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
@@ -506,6 +513,7 @@ public:
         exits_at_bound(other.exits_at_bound),
         never_has_target(other.never_has_target),
         restates(other.restates),
+        copy_group(other.copy_group),
         invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
@@ -549,6 +557,7 @@ public:
       std::swap(exits_at_bound, instruction.exits_at_bound);
       std::swap(never_has_target, instruction.never_has_target);
       std::swap(restates, instruction.restates);
+      std::swap(copy_group, instruction.copy_group);
       std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
       // Swap location_number too — same copy-assign-through-swap

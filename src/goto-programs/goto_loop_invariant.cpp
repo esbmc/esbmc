@@ -2170,12 +2170,17 @@ void goto_loop_invariant_combinedt::copy_loop_body(
       target_map[t] = count;
   }
 
+  // Unique in the program: a body that was inlined keeps its locations.
+  static unsigned copy_groups = 0;
+
   // copy instructions and store in vector
   std::vector<goto_programt::targett> target_vector;
   target_vector.reserve(target_map.size());
 
   for (auto t = body_begin; t != loop_exit; ++t)
   {
+    if (t->copy_group == 0)
+      t->copy_group = ++copy_groups;
     goto_programt::targett copied_t = out.add_instruction(*t);
     target_vector.push_back(copied_t);
   }
