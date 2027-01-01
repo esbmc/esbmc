@@ -3452,8 +3452,9 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
             .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
 }
 // `get_mut_unchecked` of an `Rc` or `Arc` of a sized `T`. alloc's body borrows the
-// value, so what it writes is seen through every other pointer to it. Of a slice
-// or `str`, another `Rc` can have a type with other valid values.
+// value, so what it writes is seen through every other pointer to it. That no other
+// borrow is active is not checked, as for `&mut *p`. Of a slice or `str`, another
+// `Rc` can have a type with other valid values.
 fn rc_get_mut_unchecked<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: DefId,
@@ -10552,8 +10553,8 @@ fn lower<'tcx>(
                 }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
-                // then the value), which alloc's body does not check. The
-                // two that change the strong count need it not to be zero.
+                // then the value), which alloc's body does not check. An `Rc`
+                // is valid only while the strong count is not zero; a `Weak` is then too.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && rc_raw_method(tcx, id, fn_args) {
                         let layout = element_layout(fn_args)?;
@@ -10571,7 +10572,7 @@ fn lower<'tcx>(
                             variant: offset as usize,
                             ..Default::default()
                         });
-                        if tcx.item_name(id).as_str().contains("strong_count") {
+                        if !tcx.def_path_str(id).contains("::Weak::") {
                             stmts.push(Statement {
                                 op: Op::RcStrong,
                                 line,
