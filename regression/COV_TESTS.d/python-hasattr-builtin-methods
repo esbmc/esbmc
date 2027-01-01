@@ -1,3 +1,4 @@
 regression/python/hasattr_list_method
 regression/python/hasattr_list_method_fail
 regression/python/hasattr_str_method
+regression/python/hasattr_str_method_fail
