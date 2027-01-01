@@ -1,4 +1,5 @@
 import ast
+import builtins
 import copy
 import keyword
 from collections import Counter
@@ -8,6 +9,29 @@ from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
 # pylint: disable=import-outside-toplevel
+
+
+def _comprehension_of_pairs(value):
+    """The comprehension of `value` if it is ``dict([(k, v) for <gens>])``, else None."""
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == "dict" and len(value.args) == 1 and not value.keywords):
+        return None
+    comp = value.args[0]
+    if not (isinstance(comp, (ast.ListComp, ast.GeneratorExp)) and isinstance(comp.elt, ast.Tuple)
+            and len(comp.elt.elts) == 2):
+        return None
+    return comp if not any(gen.is_async for gen in comp.generators) else None
+
+
+# The names of the variables that hold a dict comprehension's result.
+_DICT_TEMPORARY = "ESBMC_dictcomp_"
+
+
+def _is_builtin_callee(func):
+    """Whether `func` is, going by its name, a builtin or a method of a builtin type."""
+    if isinstance(func, ast.Attribute):
+        return any(hasattr(t, func.attr) for t in (dict, list, set, str, tuple, int, float))
+    return isinstance(func, ast.Name) and hasattr(builtins, func.id)
 
 
 class CallBindingError(TypeError):
@@ -283,18 +307,11 @@ class CoreVisitorsMixin:
         """
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return None
-        value = node.value
-        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                and value.func.id == "dict" and len(value.args) == 1 and not value.keywords):
+        comp = _comprehension_of_pairs(node.value)
+        if comp is None:
             return None
-        comp = value.args[0]
-        if not isinstance(comp, (ast.ListComp, ast.GeneratorExp)):
-            return None
-        if not (isinstance(comp.elt, ast.Tuple) and len(comp.elt.elts) == 2):
-            return None
-        if not comp.generators or any(gen.is_async for gen in comp.generators):
-            return None
-
+        if self._may_read_target(comp, node.targets[0].id):
+            return self._lower_into_temporary(node)
         target_id = node.targets[0].id
 
         # x = {}
@@ -449,6 +466,8 @@ class CoreVisitorsMixin:
 
         target_id = node.targets[0].id
         comp = self._rename_dictcomp_targets(comp)
+        if self._may_read_target(comp, target_id):
+            return self._lower_into_temporary(node)
 
         # x = {}
         init = ast.Assign(targets=[ast.Name(id=target_id, ctx=ast.Store())],
@@ -494,6 +513,31 @@ class CoreVisitorsMixin:
         self._assignment_call_origins.pop(target_id, None)
 
         return result
+
+    @staticmethod
+    def _may_read_target(comp, target_id):
+        """Whether evaluating `comp` may read the variable it is assigned to, as in
+        ``d = {k: v for k, v in d.items()}``: by name, or in a function of the program."""
+        if target_id.startswith(_DICT_TEMPORARY):
+            return False
+        return mentions(comp, target_id) or any(
+            isinstance(n, ast.Call) and not _is_builtin_callee(n.func) for n in ast.walk(comp))
+
+    def _lower_into_temporary(self, node):
+        """Build the dict of `node` in a temporary, as its target must keep its value until all
+        of the dict is built."""
+        target = node.targets[0]
+        tmp_id = f"{_DICT_TEMPORARY}{self.listcomp_counter}"
+        self.listcomp_counter += 1
+        node.targets = [ast.copy_location(ast.Name(id=tmp_id, ctx=ast.Store()), target)]
+        built = (self._maybe_lower_dict_from_comprehension_assign(node)
+                 or self._maybe_lower_dictcomp_over_items(node))
+        store = ast.Assign(targets=[target], value=ast.Name(id=tmp_id, ctx=ast.Load()))
+        self._copy_location_info(node, store)
+        self.ensure_all_locations(store, node)
+        stored = self.visit(store)
+        self._assignment_call_origins.pop(target.id, None)
+        return built + (stored if isinstance(stored, list) else [stored])
 
     def _annotated_assign_for_value(self, target_id, node, was_defaultdict_call):
         """The AnnAssign this assignment's value implies, or None for no annotation.
