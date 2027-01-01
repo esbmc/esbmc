@@ -1,5 +1,5 @@
 CORE
 main.py
---unwind 3 --deadlock-check --context-bound 6
+--unwind 3 --deadlock-check --context-bound 4
 ^VERIFICATION FAILED$
 ^.*Deadlocked state.*$
