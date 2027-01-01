@@ -324,9 +324,8 @@ struct_typet::componentt component(const std::string &name, const typet &type)
   return c;
 }
 
-// `struct { char c; uint64_t u; }` as a legacy type: object_base_alignment
-// reads `packed` and `max_field_alignment`, which are irep attributes that do
-// not survive migration to irep2.
+// `struct { char c; uint64_t u; }` as a legacy type, which is what
+// object_base_alignment takes.
 struct_typet char_u64_struct()
 {
   struct_typet st;
@@ -410,6 +409,31 @@ TEST_CASE(
 
   // `packed` packs the members only: aligned(n) holds above their alignment.
   overaligned.set("alignment", from_integer(32, size_type()));
+  REQUIRE(alignment(overaligned, ns) == 32);
+}
+
+TEST_CASE(
+  "raise_to_allocated_alignment raises only a type that declines alignment",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  typet plain = char_u64_struct();
+  const typet original = plain;
+  raise_to_allocated_alignment(plain, migrate_type(plain), ns);
+  REQUIRE(plain == original);
+
+  // char + uint64_t without padding are 9 bytes
+  typet packed = original;
+  packed.set("packed", true);
+  raise_to_allocated_alignment(packed, migrate_type(packed), ns);
+  REQUIRE(alignment(packed, ns) == 8);
+
+  typet overaligned = original;
+  overaligned.set("packed", true);
+  overaligned.set("alignment", from_integer(32, size_type()));
+  raise_to_allocated_alignment(overaligned, migrate_type(overaligned), ns);
   REQUIRE(alignment(overaligned, ns) == 32);
 }
 
