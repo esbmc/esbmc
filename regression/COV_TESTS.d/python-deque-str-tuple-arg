@@ -1,2 +1,3 @@
 regression/python/deque_tuple_literal
 regression/python/deque_tuple_name
+regression/python/deque_tuple_literal_fail
