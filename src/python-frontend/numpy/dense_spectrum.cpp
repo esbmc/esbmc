@@ -196,7 +196,7 @@ real residual(const mat &a, real lambda, const vec &v)
   real sum = 0;
   for (std::size_t i = 0; i < a.size(); ++i)
   {
-    const real r = dot(a[i], v) - lambda * v[i];
+    const real r = dot(a[i], v) - (lambda * v[i]);
     sum += r * r;
   }
   return std::sqrt(sum);
@@ -249,7 +249,8 @@ eigen_system real_eigen_system(const std::string &function, const matrix &m)
   std::vector<real> condition;
   for (real lambda : values)
   {
-    const vec v = eigenvector(a, lambda), w = eigenvector(at, lambda);
+    const vec v = eigenvector(a, lambda);
+    const vec w = eigenvector(at, lambda);
     if (!(residual(a, lambda, v) <= check_tolerance))
       reject_spectrum(function, "an eigenvector that cannot be checked");
     condition.push_back(1 / std::fabs(dot(w, v)));
@@ -266,7 +267,7 @@ eigen_system real_eigen_system(const std::string &function, const matrix &m)
     system.value_radius.push_back(
       static_cast<double>(2 * backward_error * kappa * norm));
   const real vector_radius =
-    2 * backward_error * conditions / gap + backward_error;
+    (2 * backward_error * conditions / gap) + backward_error;
   if (function == "eig" && vector_radius > 1e-6L)
     reject_spectrum(function, "ill-conditioned eigenvectors");
   system.vector_radius = static_cast<double>(vector_radius);
@@ -471,20 +472,23 @@ void jacobi_rotation(mat &a, mat &q, std::size_t p, std::size_t r)
 {
   const real theta = (a[r][r] - a[p][p]) / (2 * a[p][r]);
   const real t =
-    (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(1 + theta * theta));
-  const real c = 1 / std::sqrt(1 + t * t), s = c * t;
+    (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(1 + (theta * theta)));
+  const real c = 1 / std::sqrt(1 + (t * t));
+  const real s = c * t;
   for (mat *columns : {&a, &q})
     for (vec &row : *columns)
     {
-      const real kp = row[p], kr = row[r];
-      row[p] = c * kp - s * kr;
-      row[r] = s * kp + c * kr;
+      const real kp = row[p];
+      const real kr = row[r];
+      row[p] = (c * kp) - (s * kr);
+      row[r] = (s * kp) + (c * kr);
     }
   for (std::size_t k = 0; k < a.size(); ++k)
   {
-    const real pk = a[p][k], rk = a[r][k];
-    a[p][k] = c * pk - s * rk;
-    a[r][k] = s * pk + c * rk;
+    const real pk = a[p][k];
+    const real rk = a[r][k];
+    a[p][k] = (c * pk) - (s * rk);
+    a[r][k] = (s * pk) + (c * rk);
   }
 }
 
@@ -564,11 +568,14 @@ std::vector<rational> exact_characteristic_polynomial(const matrix &m)
 // Upper bounds on |p_k - q_k|, lowest degree first, for q = prod_j (x - z_j).
 vec coefficient_gaps(const std::vector<rational> &p, const roots_t &z)
 {
-  std::vector<rational> re{1}, im{0};
+  std::vector<rational> re{1};
+  std::vector<rational> im{0};
   for (const std::complex<double> &root : z)
   {
-    const rational a(root.real()), b(root.imag());
-    std::vector<rational> next_re(re.size() + 1), next_im(im.size() + 1);
+    const rational a(root.real());
+    const rational b(root.imag());
+    std::vector<rational> next_re(re.size() + 1);
+    std::vector<rational> next_im(im.size() + 1);
     for (std::size_t k = 0; k < re.size(); ++k)
     {
       next_re[k + 1] += re[k];
@@ -617,7 +624,8 @@ bool holds_its_eigenvalues(
   }
   const real reach =
     std::hypot(std::fabs(center.real()) + h, std::fabs(center.imag()) + h);
-  real upper = 0, power = 1;
+  real upper = 0;
+  real power = 1;
   for (real gap : gaps)
   {
     upper += gap * power;
@@ -746,6 +754,7 @@ certified_groups(const matrix &m, const roots_t &z, real norm)
   for (const rational &c : p)
     approximate.push_back(c.convert_to<real>());
   std::vector<root_group> groups;
+  groups.reserve(z.size());
   for (std::size_t j = 0; j < z.size(); ++j)
     groups.push_back({{j}, z[j], 0});
   for (;;)
@@ -840,8 +849,8 @@ complex_eigen_system bounded_eigen_system(
   real conditions = 0;
   for (const cplx &lambda : values)
   {
-    const cvec v = complex_eigenvector(a, lambda),
-               w = complex_eigenvector(at, lambda);
+    const cvec v = complex_eigenvector(a, lambda);
+    const cvec w = complex_eigenvector(at, lambda);
     if (!(complex_residual(a, lambda, v) <= check_tolerance))
       reject_spectrum(function, "an eigenvector that cannot be checked");
     cplx product = 0;
@@ -862,8 +871,8 @@ complex_eigen_system bounded_eigen_system(
   // into at most r (1 + sqrt(n)) more, as that component is at least
   // 1 / sqrt(n).
   const real vector_radius =
-    (2 * backward_error * conditions / gap + backward_error) *
-    (2 + 2 * std::sqrt(static_cast<real>(a.size())));
+    ((2 * backward_error * conditions / gap) + backward_error) *
+    (2 + (2 * std::sqrt(static_cast<real>(a.size()))));
   if (function == "eig" && vector_radius > 1e-6L)
     reject_spectrum(function, "ill-conditioned eigenvectors");
   complex_eigen_system system;
@@ -943,16 +952,16 @@ eigenvector_space eigenvector_space_of(
   // |lambda - c|, so v is within that over sigma of the right singular
   // vectors of A - c below sigma; Jacobi's error tilts them by err / gap.
   const real residual =
-    (2 * backward_error * norm + 1.5L * half) * (1 + 1e-12L);
+    ((2 * backward_error * norm) + (1.5L * half)) * (1 + 1e-12L);
   const real err = 1e-12L * frobenius(gram);
   eigenvector_space space{{}, 1 + 1e-12, 0};
   for (std::size_t d = 2; d <= 2 * multiplicity && d < 2 * n; d += 2)
   {
     const real lower = s.values[d] - err;
-    const real gap = s.values[d] - s.values[d - 1] - 2 * err;
+    const real gap = s.values[d] - s.values[d - 1] - (2 * err);
     if (lower <= 0 || gap <= 0)
       continue;
-    const real radius = residual / std::sqrt(lower) + err / gap + 1e-13L;
+    const real radius = (residual / std::sqrt(lower)) + (err / gap) + 1e-13L;
     if (radius >= space.radius)
       continue;
     space.basis.assign(s.vectors.begin(), s.vectors.begin() + d);
@@ -1012,7 +1021,9 @@ void orthogonalise_columns(mat &w, mat &v)
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = p + 1; q < n; ++q)
       {
-        real alpha = 0, beta = 0, gamma = 0;
+        real alpha = 0;
+        real beta = 0;
+        real gamma = 0;
         for (std::size_t i = 0; i < w.size(); ++i)
         {
           alpha += w[i][p] * w[i][p];
@@ -1023,15 +1034,17 @@ void orthogonalise_columns(mat &w, mat &v)
           continue;
         rotated = true;
         const real zeta = (beta - alpha) / (2 * gamma);
-        const real t =
-          (zeta >= 0 ? 1 : -1) / (std::fabs(zeta) + std::sqrt(1 + zeta * zeta));
-        const real c = 1 / std::sqrt(1 + t * t), s = c * t;
+        const real t = (zeta >= 0 ? 1 : -1) /
+                       (std::fabs(zeta) + std::sqrt(1 + (zeta * zeta)));
+        const real c = 1 / std::sqrt(1 + (t * t));
+        const real s = c * t;
         for (mat *x : {&w, &v})
           for (vec &row : *x)
           {
-            const real xp = row[p], xq = row[q];
-            row[p] = c * xp - s * xq;
-            row[q] = s * xp + c * xq;
+            const real xp = row[p];
+            const real xq = row[q];
+            row[p] = (c * xp) - (s * xq);
+            row[q] = (s * xp) + (c * xq);
           }
       }
     if (!rotated)
@@ -1049,11 +1062,13 @@ struct jacobi_result
 jacobi_result jacobi_svd(const matrix &m)
 {
   const std::size_t n = m[0].size();
-  mat w = widen(m), v(n, vec(n, 0));
+  mat w = widen(m);
+  mat v(n, vec(n, 0));
   for (std::size_t i = 0; i < n; ++i)
     v[i][i] = 1;
   orthogonalise_columns(w, v);
-  const mat wt = transpose(w), vt = transpose(v);
+  const mat wt = transpose(w);
+  const mat vt = transpose(v);
   std::vector<std::size_t> order(n);
   std::iota(order.begin(), order.end(), 0);
   std::vector<real> norms;
@@ -1201,7 +1216,8 @@ singular_system singular_system_of(const matrix &m, bool full)
     !(orthogonality_error(r.v) <= check_tolerance))
     throw std::runtime_error(
       "TypeError: numpy.linalg.svd factors of this matrix cannot be checked");
-  const matrix u_rest = rows_from(r.u, rank), v_rest = rows_from(r.v, rank);
+  const matrix u_rest = rows_from(r.u, rank);
+  const matrix v_rest = rows_from(r.v, rank);
   if (!full)
     r.u.resize(r.sigma.size());
   return {

@@ -1,0 +1,2 @@
+regression/esbmc-unix/getchar_range
+regression/esbmc-unix/getchar_range_fail

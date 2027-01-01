@@ -139,7 +139,7 @@ symbolt &python_set::create_set_list()
   list_create_func_call.function() = build_symbol(*create_func_sym);
   list_create_func_call.lhs() = build_symbol(list_symbol);
   list_create_func_call.type() = list_type;
-  list_create_func_call.location() = location;
+  list_create_func_call.location() = std::move(location);
   converter_.add_instruction(list_create_func_call);
 
   // Mark as set, both the symbol and the object it may be stored from.
@@ -183,7 +183,7 @@ exprt python_set::get()
   bool only_literals = true;
   bool comparable = true;
 
-  for (auto &e : set_value_["elts"])
+  for (const auto &e : set_value_["elts"])
   {
     exprt elem = list_helper.as_object_reference(
       set_value_,
@@ -248,7 +248,8 @@ exprt python_set::get_from_iterable(
   const nlohmann::json &element)
 {
   const exprt iterable =
-    python_list(converter_, element).split_non_ascii(argument);
+    python_list(converter_, element)
+      .split_non_ascii(converter_.hold_list_call(argument, element));
   symbolt &set_symbol = create_set_list();
   const std::string &set_id = set_symbol.id.as_string();
   locationt loc = converter_.get_location_from_decl(element);
@@ -322,7 +323,8 @@ exprt python_set::get_from_iterable(
     exprt one_op = gen_one(size_type());
     namespacet ns(converter_.symbol_table());
     c_implicit_typecast_arithmetic(size_op, one_op, ns);
-    expr2tc size2, one2;
+    expr2tc size2;
+    expr2tc one2;
     migrate_expr(size_op, size2);
     migrate_expr(one_op, one2);
     length_expr = migrate_expr_back(sub2tc(size2->type, size2, one2));
@@ -464,7 +466,7 @@ exprt python_set::get_from_iterable(
       list_at_call.function() = list_at.function();
       list_at_call.arguments() = list_at.arguments();
       list_at_call.lhs() = build_symbol(tmp_obj);
-      list_at_call.type() = obj_type;
+      list_at_call.type() = std::move(obj_type);
       list_at_call.location() = loc;
       loop_body.copy_to_operands(list_at_call);
 
@@ -499,7 +501,7 @@ exprt python_set::get_from_iterable(
     {
       exprt array_index =
         build_index(iterable, build_symbol(idx_sym), char_type());
-      elem_expr = array_index;
+      elem_expr = std::move(array_index);
       converter_.get_element_type_registry().record(
         set_id, std::string(), elem_expr.type());
     }
@@ -521,8 +523,8 @@ exprt python_set::get_from_iterable(
         migrate_expr_back(equality2tc(elem2, gen_zero(char_type2())));
       code_breakt brk;
       code_ifthenelset break_if;
-      break_if.cond() = is_zero;
-      break_if.then_case() = brk;
+      break_if.cond() = std::move(is_zero);
+      break_if.then_case() = std::move(brk);
       loop_body.copy_to_operands(break_if);
     }
 
@@ -563,13 +565,13 @@ exprt python_set::get_from_iterable(
          build_symbol(*elem_obj_sym),
          float_type_id(converter_),
          from_integer(BigInt(0), int_type())});
-      push_call.location() = loc;
+      push_call.location() = std::move(loc);
       push_block.copy_to_operands(
         converter_.convert_expression_to_code(push_call));
 
       code_ifthenelset push_if;
-      push_if.cond() = not_contains;
-      push_if.then_case() = push_block;
+      push_if.cond() = std::move(not_contains);
+      push_if.then_case() = std::move(push_block);
       loop_body.copy_to_operands(push_if);
     }
     else
@@ -584,8 +586,8 @@ exprt python_set::get_from_iterable(
       push_block.copy_to_operands(push_call);
 
       code_ifthenelset push_if;
-      push_if.cond() = not_contains;
-      push_if.then_case() = push_block;
+      push_if.cond() = std::move(not_contains);
+      push_if.then_case() = std::move(push_block);
       loop_body.copy_to_operands(push_if);
     }
 
@@ -785,7 +787,7 @@ exprt python_set::build_set_union_call(
      build_symbol(elem_sym),
      float_type_id(converter_),
      from_integer(BigInt(0), int_type())});
-  push_call.location() = loc;
+  push_call.location() = std::move(loc);
   then_block.copy_to_operands(converter_.convert_expression_to_code(push_call));
 
   // V.3: build the "not contained" guard in IREP2.
@@ -894,7 +896,7 @@ void python_set::emit_filtered_extend(
      build_symbol(elem_sym),
      float_type_id(converter),
      from_integer(BigInt(0), int_type())});
-  push_call.location() = loc;
+  push_call.location() = std::move(loc);
 
   exprt guard = build_symbol(contains_result);
   if (!want_in_ref)
@@ -997,7 +999,7 @@ exprt python_set::build_set_relation_call(
   const exprt elem = build_symbol(elem_sym);
   set_contains_args(converter_, contains_call, elem, self, other);
   contains_call.type() = bool_type();
-  contains_call.location() = loc;
+  contains_call.location() = std::move(loc);
   body.copy_to_operands(contains_call);
 
   // disjoint clears on presence (`in`); subset/superset clear on absence.
@@ -1087,49 +1089,14 @@ exprt python_set::handle_operations(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  const typet list_type = converter.get_type_handler().get_list_type();
-
   // Ensure both operands are lists (sets are represented as lists)
   if (
     !type_handler::is_list_type(lhs.type()) ||
     !type_handler::is_list_type(rhs.type()))
     return nil_exprt();
 
-  // Resolve function calls to temporary variables
-  auto resolve_list_call = [&](exprt &expr) -> bool {
-    if (
-      expr.id().as_string() != "sideeffect" ||
-      expr.get("statement") != "function_call" ||
-      !type_handler::is_list_type(expr.type()))
-      return false;
-
-    locationt location = converter.get_location_from_decl(element);
-
-    // Create temporary variable for the list
-    symbolt &tmp_var_symbol = converter.create_tmp_symbol(
-      element, "tmp_set_op", list_type, gen_zero(list_type));
-
-    code_declt tmp_var_decl(build_symbol(tmp_var_symbol));
-    tmp_var_decl.location() = location;
-    converter.add_instruction(tmp_var_decl);
-
-    side_effect_expr_function_callt &side_effect =
-      to_side_effect_expr_function_call(expr);
-
-    code_function_callt call;
-    call.function() = side_effect.function();
-    call.arguments() = side_effect.arguments();
-    call.lhs() = build_symbol(tmp_var_symbol);
-    call.type() = list_type;
-    call.location() = location;
-
-    converter.add_instruction(call);
-    expr = build_symbol(tmp_var_symbol);
-    return true;
-  };
-
-  resolve_list_call(lhs);
-  resolve_list_call(rhs);
+  lhs = converter.hold_list_call(lhs, element);
+  rhs = converter.hold_list_call(rhs, element);
 
   python_set set_handler(converter, element);
   if (const symbolt *target = set_handler.in_place_target(op, lhs))
@@ -1164,7 +1131,7 @@ python_set::in_place_target(const std::string &op, const exprt &lhs)
 {
   static const std::set<std::string> set_ops = {
     "BitOr", "BitAnd", "Sub", "BitXor"};
-  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.count(op))
+  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.contains(op))
     return nullptr;
   // A frozenset has no in-place operators: `fs |= t` binds fs to a new
   // frozenset and leaves an alias of the old one unchanged.

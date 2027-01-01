@@ -22,7 +22,7 @@ public:
   expr2ct(const namespacet &_ns, unsigned _flags) : c_expr2stringt(_ns, _flags)
   {
   }
-  virtual ~expr2ct() = default;
+  ~expr2ct() override = default;
 
   std::string convert(const typet &src) override;
   std::string convert(const exprt &src) override;

@@ -381,7 +381,8 @@ typet python_list::infer_literal_element_type(
     list_literal["_type"] == "List" && list_literal.contains("elts") &&
     list_literal["elts"].is_array())
   {
-    bool has_int = false, has_float = false;
+    bool has_int = false;
+    bool has_float = false;
     for (const auto &e : list_literal["elts"])
     {
       const type2tc t = scalar_probe_type(element_type(e));

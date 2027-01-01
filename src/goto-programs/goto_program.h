@@ -70,7 +70,7 @@ public:
   /*! \brief copy constructor
       \param[in] src the goto program to copy from
   */
-  inline goto_programt(const goto_programt &src)
+  goto_programt(const goto_programt &src)
   {
     // CBMC didn't permit copy-construction, instead requiring calling
     // copy_from instead. While explicit is better than implicit though,
@@ -83,7 +83,7 @@ public:
   /*! \brief assignment operator
       \param[in] src the goto program to copy from
   */
-  inline goto_programt &operator=(const goto_programt &src)
+  goto_programt &operator=(const goto_programt &src)
   {
     // DO NOT COPY ME! I HAVE POINTERS IN ME!
     instructions.clear();
@@ -191,6 +191,11 @@ public:
     // loop exits at the unwinding bound, despite --partial-loops (#1320).
     bool exits_at_bound;
 
+    // Set by goto_k_induction on a call through a pointer that no function
+    // flows into. Any other call that symex cannot resolve may have lost its
+    // target to a havoc of the inductive step.
+    bool never_has_target;
+
     // Set by goto_k_induction on a claim it restates at a loop head for the
     // inductive step, and on each copy: the node the claim first occupied,
     // whose property both report as. Compared, never dereferenced.
@@ -213,13 +218,13 @@ public:
     std::vector<std::string> switch_case_ids;
 
     //! is this node a branch target?
-    inline bool is_target() const
+    bool is_target() const
     {
       return target_number != unsigned(-1);
     }
 
     //! clear the node
-    inline void clear(goto_program_instruction_typet _type)
+    void clear(goto_program_instruction_typet _type)
     {
       type = _type;
       targets.clear();
@@ -231,182 +236,183 @@ public:
       flipped_guard = false;
       loop_invariant_havoc = false;
       exits_at_bound = false;
+      never_has_target = false;
       restates = nullptr;
       invariant_owner = invariant_ownert::user;
     }
 
-    inline void make_goto()
+    void make_goto()
     {
       clear(GOTO);
     }
 
-    inline void make_location(const locationt &l)
+    void make_location(const locationt &l)
     {
       clear(LOCATION);
       location = l;
     }
 
-    inline void make_return()
+    void make_return()
     {
       clear(RETURN);
     }
 
-    inline void make_function_call(const expr2tc &_code)
+    void make_function_call(const expr2tc &_code)
     {
       clear(FUNCTION_CALL);
       code = _code;
     }
 
-    inline void make_skip()
+    void make_skip()
     {
       clear(SKIP);
     }
 
-    inline void make_throw()
+    void make_throw()
     {
       clear(THROW);
     }
 
-    inline void make_catch()
+    void make_catch()
     {
       clear(CATCH);
     }
 
-    inline void make_assertion(const expr2tc &g)
+    void make_assertion(const expr2tc &g)
     {
       clear(ASSERT);
       guard = g;
     }
 
-    inline void make_assumption(const expr2tc &g)
+    void make_assumption(const expr2tc &g)
     {
       clear(ASSUME);
       guard = g;
     }
 
-    inline void make_assignment()
+    void make_assignment()
     {
       clear(ASSIGN);
     }
 
-    inline void make_other()
+    void make_other()
     {
       clear(OTHER);
     }
 
-    inline void make_decl()
+    void make_decl()
     {
       clear(DECL);
     }
 
-    inline void make_dead()
+    void make_dead()
     {
       clear(DEAD);
     }
 
-    inline void make_atomic_begin()
+    void make_atomic_begin()
     {
       clear(ATOMIC_BEGIN);
     }
 
-    inline void make_atomic_end()
+    void make_atomic_end()
     {
       clear(ATOMIC_END);
     }
 
-    inline void make_goto(targett _target)
+    void make_goto(targett _target)
     {
       make_goto();
       targets.push_back(_target);
     }
 
-    inline void make_goto(targett _target, const expr2tc &g)
+    void make_goto(targett _target, const expr2tc &g)
     {
       make_goto(_target);
       guard = g;
     }
 
-    inline bool is_goto() const
+    bool is_goto() const
     {
       return type == GOTO;
     }
 
-    inline bool is_return() const
+    bool is_return() const
     {
       return type == RETURN;
     }
 
-    inline bool is_assign() const
+    bool is_assign() const
     {
       return type == ASSIGN;
     }
 
-    inline bool is_function_call() const
+    bool is_function_call() const
     {
       return type == FUNCTION_CALL;
     }
 
-    inline bool is_throw() const
+    bool is_throw() const
     {
       return type == THROW;
     }
 
-    inline bool is_catch() const
+    bool is_catch() const
     {
       return type == CATCH;
     }
 
-    inline bool is_skip() const
+    bool is_skip() const
     {
       return type == SKIP;
     }
 
-    inline bool is_location() const
+    bool is_location() const
     {
       return type == LOCATION;
     }
 
-    inline bool is_other() const
+    bool is_other() const
     {
       return type == OTHER;
     }
 
-    inline bool is_decl() const
+    bool is_decl() const
     {
       return type == DECL;
     }
 
-    inline bool is_assume() const
+    bool is_assume() const
     {
       return type == ASSUME;
     }
 
-    inline bool is_assert() const
+    bool is_assert() const
     {
       return type == ASSERT;
     }
 
-    inline bool is_loop_invariant() const
+    bool is_loop_invariant() const
     {
       return type == LOOP_INVARIANT;
     }
 
-    inline bool is_atomic_begin() const
+    bool is_atomic_begin() const
     {
       return type == ATOMIC_BEGIN;
     }
 
-    inline bool is_atomic_end() const
+    bool is_atomic_end() const
     {
       return type == ATOMIC_END;
     }
 
-    inline bool is_end_function() const
+    bool is_end_function() const
     {
       return type == END_FUNCTION;
     }
 
-    inline instructiont()
+    instructiont()
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(NO_INSTRUCTION_TYPE),
         inductive_step_instruction(false),
@@ -414,6 +420,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        never_has_target(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -423,7 +430,7 @@ public:
       guard = gen_true_expr();
     }
 
-    inline instructiont(goto_program_instruction_typet _type)
+    instructiont(goto_program_instruction_typet _type)
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(_type),
         inductive_step_instruction(false),
@@ -431,6 +438,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        never_has_target(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -460,6 +468,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        never_has_target(other.never_has_target),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
@@ -495,6 +504,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        never_has_target(other.never_has_target),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
@@ -537,6 +547,7 @@ public:
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
       std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(never_has_target, instruction.never_has_target);
       std::swap(restates, instruction.restates);
       std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
@@ -680,27 +691,27 @@ public:
 
   //! Insertion before the given target
   //! \return newly inserted location
-  inline targett insert(targett target)
+  targett insert(targett target)
   {
     return instructions.insert(target, instructiont());
   }
 
   //! Appends the given program, which is destroyed
-  inline void destructive_append(goto_programt &p)
+  void destructive_append(goto_programt &p)
   {
     instructions.splice(instructions.end(), p.instructions);
   }
 
   //! Inserts the given program at the given location.
   //! The program is destroyed.
-  inline void destructive_insert(targett target, goto_programt &p)
+  void destructive_insert(targett target, goto_programt &p)
   {
     instructions.splice(target, p.instructions);
   }
 
   //! Adds an instruction at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction()
+  targett add_instruction()
   {
     instructions.emplace_back();
     targett tmp = instructions.end();
@@ -709,7 +720,7 @@ public:
 
   //! Adds a copy of the given instruction at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction(instructiont &instruction)
+  targett add_instruction(instructiont &instruction)
   {
     instructions.emplace_back(instruction);
     targett tmp = instructions.end();
@@ -718,7 +729,7 @@ public:
 
   //! Adds an instruction of given type at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction(goto_program_instruction_typet type)
+  targett add_instruction(goto_program_instruction_typet type)
   {
     instructions.emplace_back(type);
     targett tmp = instructions.end();
@@ -764,7 +775,7 @@ public:
   }
 
   //! Compute location numbers
-  inline void compute_location_numbers()
+  void compute_location_numbers()
   {
     unsigned nr = 0;
     compute_location_numbers(nr);
@@ -777,7 +788,7 @@ public:
   void update();
 
   //! Is the program empty?
-  inline bool empty() const
+  bool empty() const
   {
     return instructions.empty();
   }
@@ -789,13 +800,13 @@ public:
   virtual ~goto_programt() = default;
 
   //! Swap the goto program
-  inline void swap(goto_programt &program)
+  void swap(goto_programt &program)
   {
     program.instructions.swap(instructions);
   }
 
   //! Clear the goto program
-  inline void clear()
+  void clear()
   {
     instructions.clear();
   }
@@ -809,8 +820,8 @@ public:
 };
 
 bool operator<(
-  const goto_programt::const_targett i1,
-  const goto_programt::const_targett i2);
+  goto_programt::const_targett i1,
+  goto_programt::const_targett i2);
 
 /// Whether \p it is the last case test of a switch, so failing it takes the
 /// default. convert_switch emits the tests back to back, separated only by

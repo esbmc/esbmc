@@ -644,7 +644,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
     // Propagating nondet symbols would be somewhat faster, but the
     // counterexample would miss a lot of information.
-    if (s.thename.as_string().find("nondet$symex::nondet") != std::string::npos)
+    if (s.thename.as_string().contains("nondet$symex::nondet"))
       return false;
   }
 
@@ -1681,7 +1681,7 @@ void goto_symex_statet::rename_quantified(
 
   if (is_symbol2t(expr))
   {
-    if (!bound.count(to_symbol2t(expr).thename))
+    if (!bound.contains(to_symbol2t(expr).thename))
     {
       rename(expr);
       return;
@@ -1819,7 +1819,7 @@ void goto_symex_statet::rename_address(
     // a pointer, so that l2 renaming still points at the same piece of data,
     // but so that the address compares differently to previous address-of's.
     // Do this by bumping the l2 number in the l1 name, if it's been realloc'd.
-    if (realloc_map.find(expr) != realloc_map.end())
+    if (realloc_map.contains(expr))
     {
       symbol2t &sym = to_symbol2t(expr);
       sym.level2_num = realloc_map[expr];
@@ -1912,17 +1912,16 @@ void goto_symex_statet::fixup_renamed_type(
     if (!origsize || !newsize || *origsize != *newsize)
       expr = typecast2tc(orig_type, expr);
   }
-  else if (is_scalar_type(orig_type) && is_scalar_type(expr->type))
+  else if (
+    (is_scalar_type(orig_type) && is_scalar_type(expr->type)) &&
+    (orig_type->get_width() != expr->type->get_width() ||
+     (is_bv_type(orig_type) && is_bv_type(expr->type) &&
+      orig_type->type_id != expr->type->type_id)))
+
+  // A change of width, or of a bitvector's sign, is likely to cause an SMT
+  // problem later on, so cast back.
   {
-    // A change of width, or of a bitvector's sign, is likely to cause an SMT
-    // problem later on, so cast back.
-    if (
-      orig_type->get_width() != expr->type->get_width() ||
-      (is_bv_type(orig_type) && is_bv_type(expr->type) &&
-       orig_type->type_id != expr->type->type_id))
-    {
-      expr = typecast2tc(orig_type, expr);
-    }
+    expr = typecast2tc(orig_type, expr);
   }
 }
 
@@ -1949,13 +1948,13 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
   unsigned int i;
 
   for (i = 0; i < indent; i++)
-    spaces += " ";
+    spaces += ' ';
 
   // Iterate through each call frame printing func name and location.
   src = source;
   for (it = call_stack.rbegin(); it != call_stack.rend(); ++it)
   {
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       os << spaces << "init" << "\n";
     }
@@ -2014,7 +2013,7 @@ std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
   {
     src = it->calling_location;
 
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       break;
     }

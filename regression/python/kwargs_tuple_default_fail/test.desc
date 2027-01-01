@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED .* line 16  assertion board->colour\.element_2 == 2$

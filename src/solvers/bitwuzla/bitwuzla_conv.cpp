@@ -634,7 +634,7 @@ smt_astt bitwuzla_convt::mk_smt_bv(const BigInt &theint, smt_sortt s)
 
 smt_astt bitwuzla_convt::mk_smt_bool(bool val)
 {
-  bitwuzla::Term node = (val) ? tm.mk_true() : tm.mk_false();
+  bitwuzla::Term node = val ? tm.mk_true() : tm.mk_false();
   const smt_sort *sort = boolean_sort;
   return new_ast(node, sort);
 }
@@ -1011,7 +1011,7 @@ smt_sortt bitwuzla_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
     reinterpret_cast<uintptr_t>(range)};
 
   return cached_sort(key, [this, domain, range] {
-    auto domain_sort = to_solver_smt_sort<bitwuzla::Sort>(domain);
+    const auto *domain_sort = to_solver_smt_sort<bitwuzla::Sort>(domain);
     return new solver_smt_sort<bitwuzla::Sort>(
       SMT_SORT_ARRAY,
       tm.mk_array_sort(

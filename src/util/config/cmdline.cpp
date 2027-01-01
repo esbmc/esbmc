@@ -68,7 +68,7 @@ simple_shell_unescape(const char *s, const char *var)
     std::string arg;
     enum : char
     {
-      NONE,
+      NONE = 0,
       DQUOT = '"',
       SQUOT = '\'',
       ESC = '\\',
@@ -170,7 +170,7 @@ void cmdlinet::clear()
 
 bool cmdlinet::isset(const char *option) const
 {
-  return vm.count(option) > 0;
+  return vm.contains(option);
 }
 
 void cmdlinet::set(
@@ -219,7 +219,7 @@ std::string cmdlinet::expand_user(std::string const path) const
 // empty string is returned
 std::optional<std::string> cmdlinet::get_config_file_location() const
 {
-  const auto envloc = std::getenv("ESBMC_CONFIG_FILE");
+  auto *const envloc = std::getenv("ESBMC_CONFIG_FILE");
   if (envloc)
   {
     // Disabled Case: Check if empty string, in which case we don't return
@@ -254,7 +254,7 @@ static void warn_option_like_values(
   for (const auto &opt : parsed.options)
     for (const std::string &value : opt.value)
     {
-      if (value.rfind("--", 0) != 0)
+      if (!value.starts_with("--"))
         continue;
 
       /* Approximate, because the parser runs with boost's default style, which
@@ -357,7 +357,7 @@ bool cmdlinet::parse(
       // Check if config path provided is invalid.
       if (config_path->compare("") == 0)
       {
-        const auto envloc = std::getenv("ESBMC_CONFIG_FILE");
+        auto *const envloc = std::getenv("ESBMC_CONFIG_FILE");
         log_error("Config: File not found: {}", envloc);
         return true;
       }
@@ -409,7 +409,7 @@ bool cmdlinet::parse(
     return true;
   }
 
-  if (vm.count("input-file"))
+  if (vm.contains("input-file"))
     args = vm["input-file"].as<std::vector<std::string>>();
 
   for (auto &it : vm)
@@ -448,7 +448,7 @@ bool cmdlinet::parse(
        it != hidden_group_options.end() && it->optstring[0] != '\0';
        ++it)
   {
-    if (it->description[0] != '\0' && vm.count(it->description))
+    if (it->description[0] != '\0' && vm.contains(it->description))
     {
       std::list<std::string> value = get_values(it->description);
       std::pair<options_mapt::iterator, bool> result =

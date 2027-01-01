@@ -25,7 +25,7 @@ public:
   fixedbv_spect(const fixedbv_typet &type);
   fixedbv_spect(const fixedbv_type2t &type);
 
-  inline unsigned get_fraction_bits() const
+  unsigned get_fraction_bits() const
   {
     return width - integer_bits;
   }

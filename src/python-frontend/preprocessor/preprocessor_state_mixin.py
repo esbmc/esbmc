@@ -100,6 +100,7 @@ class PreprocessorStateMixin:
         self.seq_iterator_index = {}
         self._seq_iter_blacklist = set()
         self.dict_items_vars = {}
+        self._class_defines_items = False
         self._defaultdict_factory = {}
         self._defaultdict_initialized_keys = {}
         self.het_dict_literals = {}

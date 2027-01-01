@@ -567,16 +567,16 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr)
 
 void c_typecastt::implicit_typecast(exprt &expr, const typet &type)
 {
-  typet src_type = follow_with_qualifiers(expr.type()),
-        dest_type = follow_with_qualifiers(type);
+  typet src_type = follow_with_qualifiers(expr.type());
+  typet dest_type = follow_with_qualifiers(type);
 
   implicit_typecast_followed(expr, src_type, dest_type);
 }
 
 void c_typecastt::implicit_typecast(expr2tc &expr, const type2tc &type)
 {
-  type2tc src_type = follow_with_qualifiers(expr->type),
-          dest_type = follow_with_qualifiers(type);
+  type2tc src_type = follow_with_qualifiers(expr->type);
+  type2tc dest_type = follow_with_qualifiers(type);
 
   implicit_typecast_followed(expr, src_type, dest_type);
 }
@@ -800,7 +800,9 @@ void take_reference_address(expr2tc &expr, pointer_ref_kindt rk)
     const if2t &i = to_if2t(expr);
     if (i.true_value->type == i.false_value->type)
     {
-      expr2tc cond = i.cond, t = i.true_value, f = i.false_value;
+      expr2tc cond = i.cond;
+      expr2tc t = i.true_value;
+      expr2tc f = i.false_value;
       take_reference_address(t, rk);
       take_reference_address(f, rk);
       expr = if2tc(t->type, cond, t, f);
@@ -921,7 +923,7 @@ bool c_typecastt::convert_to_pointer(
                                   : to_array_type(src_type).subtype;
 
     if (!pointer_subtypes_compatible(src_subtype, dest_ptr_type.subtype, ns))
-      warnings.push_back("incompatible pointer types");
+      warnings.emplace_back("incompatible pointer types");
 
     if (same_c_type(src_type, dest_type))
       // Re-attach the source type so any qualifier differences are discarded
@@ -966,7 +968,7 @@ void c_typecastt::implicit_typecast_followed(
   }
 
   if (check_c_implicit_typecast(src_type, dest_type))
-    errors.push_back("implicit conversion not permitted");
+    errors.emplace_back("implicit conversion not permitted");
   else if (!same_c_type(src_type, dest_type))
     do_typecast(expr, dest_type);
 }
@@ -976,7 +978,8 @@ void c_typecastt::implicit_typecast_arithmetic(exprt &expr1, exprt &expr2)
   const typet &type1 = ns.follow(expr1.type());
   const typet &type2 = ns.follow(expr2.type());
 
-  c_typet c_type1 = get_c_type(type1), c_type2 = get_c_type(type2);
+  c_typet c_type1 = get_c_type(type1);
+  c_typet c_type2 = get_c_type(type2);
 
   c_typet max_type = std::max(c_type1, c_type2);
   max_type = std::max(max_type, INT); // minimum promotion
@@ -999,7 +1002,8 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr1, expr2tc &expr2)
   const type2tc &type1 = ns.follow(expr1->type);
   const type2tc &type2 = ns.follow(expr2->type);
 
-  c_typet c_type1 = get_c_type(type1), c_type2 = get_c_type(type2);
+  c_typet c_type1 = get_c_type(type1);
+  c_typet c_type2 = get_c_type(type2);
 
   c_typet max_type = std::max(c_type1, c_type2);
   max_type = std::max(max_type, INT); // minimum promotion
@@ -1096,7 +1100,8 @@ void c_typecastt::do_typecast(expr2tc &dest, const type2tc &type)
     if (is_if2t(dest))
     {
       const if2t &i = to_if2t(dest);
-      expr2tc taken = i.true_value, other = i.false_value;
+      expr2tc taken = i.true_value;
+      expr2tc other = i.false_value;
       do_typecast(taken, type);
       do_typecast(other, type);
       dest = if2tc(type, i.cond, taken, other, i.location);

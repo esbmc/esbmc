@@ -104,13 +104,15 @@ void require_equal_steps(const std::vector<T> &a, const std::vector<T> &b)
 
 void require_identical(const std::string &src)
 {
-  symex_run::equation first(src), second(src);
+  symex_run::equation first(src);
+  symex_run::equation second(src);
   require_equal_steps(crcs(first.get()), crcs(second.get()));
 }
 
 void require_identical_modulo_object_ids(const std::string &src)
 {
-  symex_run::equation first(src), second(src);
+  symex_run::equation first(src);
+  symex_run::equation second(src);
   require_equal_steps(canonical(first.get()), canonical(second.get()));
 }
 } // namespace

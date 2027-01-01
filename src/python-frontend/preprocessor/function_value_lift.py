@@ -10,6 +10,7 @@ import ast
 import copy
 import symtable
 
+from preprocessor.binding_sites import names_in
 from preprocessor.function_value_types import _own_nodes
 
 _PREFIX = "_esbmc_lift_"
@@ -83,10 +84,10 @@ def lift_nested_defs(module, targets):
 
     Returns the names the moved defs now have.
     """
-    taken = {n.id
-             for n in ast.walk(module) if isinstance(n, ast.Name)
-             } | {n.name
-                  for n in ast.walk(module) if isinstance(n, _SCOPES[:2] + _SCOPES[3:])}
+    taken = names_in(module) | {
+        n.name
+        for n in ast.walk(module) if isinstance(n, _SCOPES[:2] + _SCOPES[3:])
+    }
     lifted, body = set(), []
     for stmt in module.body:
         body.append(stmt)

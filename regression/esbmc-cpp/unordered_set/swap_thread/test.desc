@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--std c++17 --unwind 3 --no-unwinding-assertions --context-bound 1 --data-races-check
+^VERIFICATION SUCCESSFUL$

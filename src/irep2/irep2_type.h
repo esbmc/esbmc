@@ -186,7 +186,7 @@ public:
   /// records differing only in `alignas` must still compare equal),
   /// `python_aggregate`, `has_bases`, `bases` and `max_field_alignment`.
   static constexpr std::size_t excluded_field_bytes =
-    2 * sizeof(std::vector<irep_idt>) + sizeof(BigInt) + sizeof(irep_idt) +
+    (2 * sizeof(std::vector<irep_idt>)) + sizeof(BigInt) + sizeof(irep_idt) +
     sizeof(bool) + sizeof(unsigned int);
   static std::string field_names[esbmct::num_type_fields];
 };
@@ -430,8 +430,8 @@ public:
     &code_type2t::argument_names,
     &code_type2t::ellipsis);
   static constexpr std::size_t excluded_field_bytes =
-    2 * sizeof(std::vector<irep_idt>) + sizeof(std::vector<expr2tc>) +
-    sizeof(std::vector<type2tc>) + 2 * sizeof(irep_idt) + 2 * sizeof(bool);
+    (2 * sizeof(std::vector<irep_idt>)) + sizeof(std::vector<expr2tc>) +
+    sizeof(std::vector<type2tc>) + (2 * sizeof(irep_idt)) + (2 * sizeof(bool));
   static std::string field_names[esbmct::num_type_fields];
 };
 
@@ -473,7 +473,7 @@ public:
   }
   array_type2t(const array_type2t &ref) = default;
 
-  virtual ~array_type2t() = default;
+  ~array_type2t() override = default;
 
   unsigned int get_width() const;
 

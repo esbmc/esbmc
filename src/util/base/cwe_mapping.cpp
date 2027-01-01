@@ -213,7 +213,7 @@ const cwe_rule_t &cwe_rule_for(std::string_view comment)
   static const cwe_rule_t fallback{
     "esbmc-assertion", "ESBMC assertion violation", {}};
   for (const auto &e : rules_table())
-    if (comment.find(e.substring) != std::string_view::npos)
+    if (comment.contains(e.substring))
       return e.rule;
   return fallback;
 }

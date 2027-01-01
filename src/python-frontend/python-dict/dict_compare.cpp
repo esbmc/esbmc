@@ -59,7 +59,7 @@ exprt python_dict_handler::compare(
   if (op == "NotEq")
   {
     exprt negated = build_not(result);
-    negated.location() = location;
+    negated.location() = std::move(location);
     return negated;
   }
 

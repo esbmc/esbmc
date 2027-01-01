@@ -69,14 +69,12 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 
 bool goto_symext::is_settled_violation(const std::string &msg) const
 {
-  if (
-    base_case || !options.get_bool_option("k-step-property-table") ||
-    options.get_bool_option("keep-verified-claims"))
+  if (base_case || !options.get_bool_option("k-step-property-table"))
     return false;
 
-  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  std::scoped_lock lock(goto_functionst::reached_claims_mutex);
   return !goto_functionst::reached_claims.empty() &&
-         goto_functionst::reached_claims.count(
+         goto_functionst::reached_claims.contains(
            property_key(*cur_state->source.pc, msg, claim_pointer));
 }
 
@@ -512,7 +510,8 @@ void goto_symext::symex_step(reachability_treet &art)
   case RETURN:
     if (!cur_state->guard.is_false())
     {
-      expr2tc thecode = instruction.code, assign;
+      expr2tc thecode = instruction.code;
+      expr2tc assign;
       if (make_return_assignment(assign, thecode))
       {
         auto saved_source = cur_state->source;
@@ -1396,7 +1395,7 @@ void goto_symext::run_intrinsic(
   // fresh infinite array of what the result points to.
   if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
-    assert(func_call.operands.size() == 0 && "Wrong signature");
+    assert(func_call.operands.empty() && "Wrong signature");
     // The guard is added to the path guard, so passing that guard here made
     // the binding `guard ? new : old` and the list's size non-constant.
     symex_mem_inf(
@@ -1904,7 +1903,7 @@ void goto_symext::add_memory_leak_checks()
          * symbols. Skipping a real root can only report a block that is still
          * reachable. */
         const std::string &lname = lv.base_name.as_string();
-        if (lname.find('$') != std::string::npos)
+        if (lname.contains('$'))
           continue;
 
         type2tc lsym_type = migrate_symbol_type(*lsym);
@@ -2000,7 +1999,7 @@ void goto_symext::add_memory_leak_checks()
       sym_expr2 = sym_expr2->with_type(migrate_symbol_type(*sym));
       const expr2tc object = sym_expr2;
 
-      assert(cur_state->call_stack.size() >= 1);
+      assert(!cur_state->call_stack.empty());
       cur_state->rename(sym_expr2);
 
       /* The suffix says which pointers of the object the entry stands for; it
@@ -2101,7 +2100,8 @@ void goto_symext::add_memory_leak_checks()
      * at most once, so `node_adr.size()` rounds suffice. On an acyclic heap the
      * rounds run dry earlier; on a cyclic one, the later rounds only derive
      * disjuncts already implied. */
-    std::map<std::string, expr2tc> reach, delta;
+    std::map<std::string, expr2tc> reach;
+    std::map<std::string, expr2tc> delta;
     for (const std::string &r : roots)
       reach.emplace(r, expr2tc());
     for (const std::string &r : local_roots)

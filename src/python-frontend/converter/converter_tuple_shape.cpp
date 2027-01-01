@@ -1,0 +1,235 @@
+#include <python-frontend/json_utils.h>
+#include <python-frontend/python_converter.h>
+#include <python-frontend/tuple/tuple_handler.h>
+#include <util/irep/migrate.h>
+#include <util/irep/std_types.h>
+
+// The struct of a tuple that is stored in an attribute has to be known when the
+// class is built, before the methods that compute the tuple are converted.
+
+/// The longest `(x, ...) * n` whose elements are spelled out.
+static constexpr int max_repeated_shape = 64;
+
+static std::string kind_of(const nlohmann::json &node)
+{
+  return node.is_object() ? node.value("_type", "") : "";
+}
+
+/// Adds to @p values what the function with the body @p node returns. A bare
+/// `return` and a `yield` add a node that is no tuple.
+static void add_returned_values(
+  const nlohmann::json &node,
+  std::vector<const nlohmann::json *> &values)
+{
+  const std::string kind = kind_of(node);
+  if (kind == "FunctionDef" || kind == "ClassDef" || kind == "Lambda")
+    return;
+  if (kind == "Return")
+    values.push_back(&node["value"]);
+  if (kind == "Yield" || kind == "YieldFrom")
+    values.push_back(&node);
+  for (const nlohmann::json &child : node)
+    if (child.is_structured())
+      add_returned_values(child, values);
+}
+
+typet python_converter::common_tuple_shape(
+  const std::vector<const nlohmann::json *> &values,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  typet common = empty_typet();
+  for (const nlohmann::json *value : values)
+  {
+    const typet shape = tuple_value_shape(*value, method, params);
+    if (!tuple_handler_->is_tuple_type(shape))
+      return empty_typet();
+    if (value != values.front() && shape != common)
+      return empty_typet();
+    common = shape;
+  }
+  return common;
+}
+
+typet python_converter::annotated_tuple_shape(
+  const nlohmann::json &annotation,
+  const nlohmann::json &node)
+{
+  // `tuple[int, ...]` has no fixed number of elements.
+  const std::string kind = kind_of(annotation);
+  if (
+    (kind != "Subscript" && kind != "Name") ||
+    annotation.dump().find("Ellipsis") != std::string::npos)
+    return empty_typet();
+  const typet type = get_type_from_annotation(annotation, node);
+  return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
+}
+
+typet python_converter::held_tuple_shape(
+  const nlohmann::json &container,
+  const param_annotationst &params)
+{
+  const auto param = params.find(
+    kind_of(container) == "Name" ? container.value("id", "") : std::string());
+  if (param == params.end() || kind_of(param->second) != "Subscript")
+    return empty_typet();
+  const std::string type = param->second["value"].value("id", "");
+  const nlohmann::json &held = param->second["slice"];
+  if (type == "list" || type == "List")
+    return annotated_tuple_shape(held, container);
+  const bool is_dict = type == "dict" || type == "Dict";
+  return is_dict && held.contains("elts") && held["elts"].size() == 2
+           ? annotated_tuple_shape(held["elts"][1], container)
+           : empty_typet();
+}
+
+typet python_converter::returned_tuple_shape(const nlohmann::json &function)
+{
+  if (function.is_null())
+    return empty_typet();
+  const typet declared = annotated_tuple_shape(
+    function.value("returns", nlohmann::json()), function);
+  if (tuple_handler_->is_tuple_type(declared))
+    return declared;
+
+  param_annotationst params;
+  for (const auto &arg : function["args"]["args"])
+    if (!arg.value("annotation", nlohmann::json()).is_null())
+      params[arg["arg"].get<std::string>()] = arg["annotation"];
+  std::vector<const nlohmann::json *> values;
+  add_returned_values(function["body"], values);
+  typet common = empty_typet();
+  for (const nlohmann::json *value : values)
+  {
+    const typet shape = infer_tuple_struct_from_value(*value, params);
+    if (value != values.front() && shape != common)
+      return empty_typet();
+    common = shape;
+  }
+  return common;
+}
+
+typet python_converter::called_tuple_shape(
+  const nlohmann::json &call,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const nlohmann::json &func = call["func"];
+  if (kind_of(func) == "Name")
+    return returned_tuple_shape(
+      json_utils::try_find_function(
+        (*ast_json)["body"], func["id"].get<std::string>()));
+  if (kind_of(func) != "Attribute")
+    return empty_typet();
+
+  const std::string name = func["attr"].get<std::string>();
+  if (json_utils::is_name(func["value"], "self"))
+  {
+    const nlohmann::json cls =
+      json_utils::find_class((*ast_json)["body"], current_class_name_);
+    return cls.is_null() ? empty_typet()
+                         : returned_tuple_shape(
+                             json_utils::try_find_function(cls["body"], name));
+  }
+  if (name != "get")
+    return empty_typet();
+  const typet held = held_tuple_shape(func["value"], params);
+  return tuple_handler_->is_tuple_type(held) || call["args"].size() != 2
+           ? held
+           : tuple_value_shape(call["args"][1], method, params);
+}
+
+typet python_converter::attribute_tuple_shape(
+  const nlohmann::json &attribute,
+  const param_annotationst &params)
+{
+  const auto param = params.find(attribute["value"].value("id", ""));
+  const symbolt *cls =
+    param == params.end()
+      ? nullptr
+      : symbol_table_.find_symbol("tag-" + param->second.value("id", ""));
+  if (!cls || !cls->get_type().is_struct())
+    return empty_typet();
+  const struct_typet &type = to_struct_type(cls->get_type());
+  const std::string name = attribute["attr"].get<std::string>();
+  const typet held =
+    type.has_component(name) ? type.get_component(name).type() : empty_typet();
+  return tuple_handler_->is_tuple_type(held) ? held : empty_typet();
+}
+
+typet python_converter::computed_tuple_shape(
+  const nlohmann::json &binop,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const typet left = tuple_value_shape(binop["left"], method, params);
+  if (!tuple_handler_->is_tuple_type(left))
+    return empty_typet();
+  std::vector<typet> elements;
+  const auto append = [&elements](const typet &shape) {
+    for (const auto &component : to_struct_type(shape).components())
+      elements.push_back(component.type());
+  };
+
+  const nlohmann::json &right = binop["right"];
+  if (kind_of(binop["op"]) == "Mult")
+  {
+    const nlohmann::json times = right.value("value", nlohmann::json());
+    if (!times.is_number_integer() || times > max_repeated_shape)
+      return empty_typet();
+    for (long long i = 0; i < times.get<long long>(); ++i)
+      append(left);
+  }
+  else
+  {
+    const typet shape = tuple_value_shape(right, method, params);
+    if (kind_of(binop["op"]) != "Add" || !tuple_handler_->is_tuple_type(shape))
+      return empty_typet();
+    append(left);
+    append(shape);
+  }
+  return tuple_handler_->create_tuple_struct_type(elements);
+}
+
+typet python_converter::stored_tuple_type(
+  const nlohmann::json &value,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const typet shape = shared_tuple_struct(value, method, params);
+  return tuple_handler_->is_tuple_type(shape) ? shape : any_type();
+}
+
+typet python_converter::tuple_value_shape(
+  const nlohmann::json &value,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const std::string kind = kind_of(value);
+  if (kind == "IfExp")
+    return common_tuple_shape(
+      {&value["body"], &value["orelse"]}, method, params);
+  if (kind == "BinOp")
+    return computed_tuple_shape(value, method, params);
+  if (kind == "Call")
+    return called_tuple_shape(value, method, params);
+  if (kind == "Attribute")
+    return attribute_tuple_shape(value, params);
+  if (kind == "Subscript")
+    return kind_of(value["slice"]) == "Slice"
+             ? empty_typet()
+             : held_tuple_shape(value["value"], params);
+  if (kind != "Name")
+    return infer_tuple_struct_from_value(value, params);
+
+  const std::string name = value["id"].get<std::string>();
+  // A parameter, as annotated or as the annotator writes from the call sites.
+  const auto param = params.find(name);
+  if (param != params.end())
+    return annotated_tuple_shape(param->second, value);
+  // A module constant: no other scope binds the name either.
+  const nlohmann::json *constant = json_utils::top_level_value(*ast_json, name);
+  return constant && json_utils::count_name_bindings(*ast_json, name) == 1
+           ? infer_tuple_struct_from_value(*constant, {})
+           : empty_typet();
+}

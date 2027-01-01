@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: !a\[to\].is_nan
+^VERIFICATION FAILED$

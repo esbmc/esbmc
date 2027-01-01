@@ -56,12 +56,10 @@ template <typename R, typename... Args>
 class function_ref<R(Args...)>
 {
 public:
-  template <
-    typename F,
-    typename = std::enable_if_t<
-      !std::is_same_v<std::decay_t<F>, function_ref> &&
-      std::is_invocable_r_v<R, F &, Args...>>>
+  template <typename F>
   function_ref(F &&fn) noexcept
+    requires(!std::is_same_v<std::decay_t<F>, function_ref> &&
+             std::is_invocable_r_v<R, F &, Args...>)
     : invoke_(&function_ref::call<std::remove_reference_t<F>>),
       ctx_(const_cast<void *>(static_cast<const void *>(std::addressof(fn))))
   {
@@ -473,16 +471,15 @@ public:
     std::uintptr_t prev = writer_thread.load(std::memory_order_acquire);
     if (prev == me)
       return; // already mine, common fast path
-    if (prev == 0)
-    {
-      // Race-free attempt to claim the slot. If we lose the CAS to a
-      // concurrent writer we fall through to the mismatch assert
-      // below, which is the contract violation.
-      if (
-        writer_thread.compare_exchange_strong(
-          prev, me, std::memory_order_release, std::memory_order_acquire))
-        return;
-    }
+    // Race-free attempt to claim the slot. If we lose the CAS to a
+    // concurrent writer we fall through to the mismatch assert
+    // below, which is the contract violation.
+    if (
+      (prev == 0) &&
+      writer_thread.compare_exchange_strong(
+        prev, me, std::memory_order_release, std::memory_order_acquire))
+      return;
+
     assert(
       prev == me &&
       "irep2 single-writer contract violated: a second thread tried to "
@@ -546,7 +543,7 @@ public:
   typedef type2tc container_type;
   typedef type2t base_type;
 
-  virtual ~type2t() = default;
+  ~type2t() override = default;
 
   /** Fetch the width of this type's bit representation. This is _not_ the
    *  same as its width in the ANSI-C byte model.
@@ -681,7 +678,7 @@ public:
   typedef expr2tc container_type;
   typedef expr2t base_type;
 
-  virtual ~expr2t() = default;
+  ~expr2t() override = default;
 
   expr2tc clone() const;
 
@@ -925,7 +922,7 @@ template <class K, std::size_t I>
 constexpr std::size_t nth_field_size_in_derived()
 {
   using P = std::remove_cvref_t<decltype(std::get<I>(K::fields))>;
-  using class_t = typename member_traits<P>::class_t;
+  using class_t = member_traits<P>::class_t;
   if constexpr (std::is_same_v<class_t, K>)
     return sizeof(typename member_traits<P>::member_t);
   else
