@@ -187,6 +187,19 @@ nondeterministic one:
   glibc programs. It returns glibc's C-locale class table, so `isspace(c)` in
   such a program is not reported as a `NULL` dereference
 
+Much of the POSIX interface is modelled as well: files and directories
+(`stat`, `open`, `dup`, `fcntl`, `mkstemp`, `realpath`), processes (`fork`, the
+`exec` functions, `waitpid`), memory mappings (`mmap`), messages (`sendmsg`,
+`msgsnd`), users (`getpwuid`) and regular expressions (`regcomp`, `regexec`).
+[What's New](/docs/whats-new) lists the functions that each version added.
+
+These models are approximate. A call may fail or return any result that it can
+produce, and ESBMC does not keep a file system: `access` may fail after `mkdir`
+succeeds, and `regexec` may match any string. A false alarm is therefore
+possible. Memory that `fork` shares between two processes is not modelled; a
+`fork` after a `MAP_SHARED` mapping gives a warning and `VERIFICATION UNKNOWN`
+([#14341](https://github.com/esbmc/esbmc/pull/14341)).
+
 Several existing models were corrected: `strtol` and its siblings parse digits
 by base and set `endptr` and `errno` as C11 7.22.1.4 requires; `strtod` rounds
 correctly when the digits and decimal exponent are exact, and it reads

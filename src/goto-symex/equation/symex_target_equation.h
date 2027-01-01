@@ -390,7 +390,8 @@ public:
     output_count = 0;
   }
 
-  unsigned int clear_assertions();
+  /// Remove every assertion step.
+  virtual void clear_assertions();
 
   std::shared_ptr<symex_targett> clone() const override
   {
@@ -452,6 +453,8 @@ public:
 
   void push_ctx() override;
   void pop_ctx() override;
+
+  void clear_assertions() override;
 
   std::shared_ptr<symex_targett> clone() const override;
 
