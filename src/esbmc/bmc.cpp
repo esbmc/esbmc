@@ -2870,12 +2870,12 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
         config.options.get_bool_option("bidirectional") &&
         !solves_claims_separately(options))
         bidirectional_search(*runtime_solver, *eq);
+
+      keep_failed_interleaving(eq);
     }
 
     if (res)
     {
-      if (res == P_SATISFIABLE)
-        keep_failed_interleaving(eq);
       undecided_seen |= res == P_ERROR;
 
       // --dead-code-check has to see every interleaving before it can call a
