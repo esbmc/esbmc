@@ -15,8 +15,9 @@ times are indicative only.
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
-| 0d | claims on inserted instructions as hypotheses (soundness) | in review, branch `omi/kind-inserted-claim-hypothesis` |
-| 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0d and the changes in §7 |
+| 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
+| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-entry-flags` |
+| 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0f and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
@@ -371,6 +372,33 @@ cost time, so a run near its limit can still lose a verdict; step 5 measures it.
 Each step is one PR with passing and `_fail` tests under Bitwuzla and Z3, the
 gates of `docs/agents/`, and a sweep of `regression/k-induction` in which no
 expected FAILED becomes SUCCESSFUL.
+
+**Step 0f. Termination with entry flags.** Under `--termination` the inductive
+step shows that no execution that completes an iteration ends. It used to assume
+the entry condition of every user loop, and when no state satisfied one, no loop
+exit was reachable and the step claimed non-termination (#14603).
+
+- User loops now have an entry flag, as library loops have. A loop that is skipped
+  keeps its state, and its exit marker does not fail.
+- An execution that iterates no loop fails no marker, so the step could hold of a
+  program without such executions. It is therefore used only after the forward
+  condition found an execution that exceeds the bound.
+- A flag set at every back edge guards the markers that belong to no flagged loop:
+  the loop over the `atexit` handlers, and `abort()`, `_Exit()` and the other
+  library functions that end the program. These last had no marker, so a loop that
+  ends in a function it calls was reported as non-terminating.
+
+Still open, and the same before this step:
+
+- A callee that ends the program in another way, such as `__builtin_trap()`,
+  `errx()`, `raise(SIGKILL)` or a `noreturn` function without a body, has no marker,
+  so a loop that ends only there is reported as non-terminating.
+- `get_entry_cond_rec` passes over a jump back to the head inside the body, so for
+  `if (r == 4) { n--; goto head; }` it takes `r != 4` for an entry condition. No wrong
+  verdict was found, under `--termination` or `--k-induction`.
+
+This replaces the exemption that step 1 needed for `--termination` because user
+loops had no flag. Whether step 1 can now apply there is to be measured.
 
 **Step 1. No property checks on the assumed entry condition.** In
 `goto_symext::symex_assume`, pass `block_assertions` to `dereference` for an
