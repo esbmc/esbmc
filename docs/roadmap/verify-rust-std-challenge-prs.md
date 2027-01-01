@@ -5564,7 +5564,7 @@ Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates h
 
 ### Challenges 26, 27 and 29: slices of any length, copies of floats (PR vrs/float-copies-any-length)
 
-Status: in progress, measurements pending (`vrs/float-copies-any-length`, esbmc#14614), which also fixes esbmc#14633 and esbmc#14634. Named next by the entry above. The crates of these
+Status: done in this PR (`vrs/float-copies-any-length`, esbmc#14614), which also fixes esbmc#14633 and esbmc#14634. Named next by the entry above. The crates of these
 challenges had slices of 2 or 3 elements, and the challenges ask for any length, with `T` a primitive type.
 
 alloc copies the elements of a `Copy` type with one `copy_nonoverlapping`, so no loop invariant is needed. Integers, `bool` and `char` were one `memcpy` already; `f32` and `f64`
@@ -5581,16 +5581,23 @@ nondeterministic index, and the assertion is on a nondeterministic index.
 Measured 2027-01-01 on ESBMC 9.0.3, master `44e3a29b9` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
 `583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 7 GB, 4 jobs:
 
-| Expected verdict | Bitwuzla, 60 s | Z3, PENDING |
+| Expected verdict | Bitwuzla, 60 s | Z3, 60 s |
 |---|---|---|
-| Ch26 `Rc`, 36 crates | PENDING | PENDING |
-| Ch27 `Arc`, 36 crates | PENDING | PENDING |
-| Ch29 `Box`, 36 crates | PENDING | PENDING |
+| Ch26 `Rc`, 36 crates | 36 (100%), at most 29.3 s | 1 (2.8%) |
+| Ch27 `Arc`, 36 crates | 36 (100%), at most 23.4 s | 1 (2.8%) |
+| Ch29 `Box`, 36 crates | 36 (100%), at most 3.7 s | 21 (58.3%), at most 53.5 s |
+
+None has a wrong verdict or is rejected. The 85 without a verdict under Z3 run out of time, so those results rest on Bitwuzla alone; given more time Z3 proves the fixture
+`rc_from_slice_float_symbolic_length_pass` in 151 s.
 
 On master the 12 crates of `f32` and `f64` have no verdict in 8 s under Bitwuzla, and the loop never ends. The other 96 do not depend on this PR.
 
 Kani 0.69.0 was not run on the crates: CBMC's `memcpy` of a symbolic count loses elements that are not bytes. It denies `b[3] == 3` after `copy_nonoverlapping(a, b, n)` of
 `[u32; 4]` with `n == 4`, so it also gives the opposite verdict on the fixtures `unsafe_copy_float_symbolic_*`, where the native run agrees with ESBMC on every count.
+
+**Validation.** 22 Rust fixtures and 4 in C. The native run agrees with the 16 that it can decide. Miri reports undefined behaviour in the other 6 (`unsafe_copy_float_{align,bounds,dangling,null,overlap,uninit}_fail`),
+where the run does not stop at the same place. Kani agrees with the fixtures that panic and with the passing ones, but for the two above and the `rc_*` ones, where it had no verdict when it was stopped; of
+the 6 it fails 5 at core's own copy and has no default check for the uninitialised read.
 
 **What is proved.** With the allocator `Global`, for a slice of any length from 1, of every primitive number type, `bool` and `char`: alloc's own `RcFromSlice<T: Copy>::from_slice`,
 its `Arc` form and `Box::from` keep the length and the elements and have no undefined behaviour that ESBMC checks; so do `From<Vec<u32>>` and `new_uninit_slice` of `u32`. **No bound.**
