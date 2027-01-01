@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 4 --context-bound 2
+^  file .*main\.c line 27 column \d+ function main$
+^VERIFICATION FAILED$
