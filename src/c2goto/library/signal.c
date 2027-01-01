@@ -37,4 +37,15 @@ __ESBMC_HIDE:;
   }
   return 0;
 }
+
+/* The text for a signal is up to the implementation. */
+char *strsignal(int sig)
+{
+__ESBMC_HIDE:;
+  size_t size = nondet_ulong();
+  __ESBMC_assume(size >= 1);
+  char *text = __ESBMC_alloca(size);
+  text[size - 1] = 0;
+  return text;
+}
 #endif

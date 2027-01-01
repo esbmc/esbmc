@@ -167,6 +167,7 @@ int remove(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
 FILE *tmpfile(void);
 char *tmpnam(char *str);
+char *tempnam(const char *directory, const char *prefix);
 void perror(const char *s);
 void setbuf(FILE *__ESBMC_restrict stream, char *__ESBMC_restrict buf);
 int setvbuf(

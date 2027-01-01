@@ -26,6 +26,7 @@ char *strsep(char **__ESBMC_restrict stringp, const char *__ESBMC_restrict delim
 char *strdup(const char *str);
 char *strndup(const char *str, size_t n);
 char *strerror(int errnum);
+char *strsignal(int sig);
 void *memcpy(void *__ESBMC_restrict dst, const void *__ESBMC_restrict src, size_t n);
 void *memset(void *s, int c, size_t n);
 void *memmove(void *dest, const void *src, size_t n);
