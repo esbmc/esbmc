@@ -283,6 +283,12 @@ std::string type_handler::type_to_string(const typet &t) const
   return "";
 }
 
+std::string type_handler::element_type_name(const typet &t) const
+{
+  return tuple_handler::is_tuple_type(t) ? to_struct_type(t).tag().as_string()
+                                         : type_to_string(t);
+}
+
 std::string type_handler::get_python_type_name(const typet &t) const
 {
   if (is_complex_type(t))

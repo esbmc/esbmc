@@ -272,6 +272,71 @@ static bool is_tuple_literal(const exprt &array, const struct_typet &tuple_type)
          array.operands().size() == tuple_type.components().size();
 }
 
+/// The kinds of tuple members that are never equal across kinds; other is a
+/// list, an object, None or a member of unknown type.
+enum class member_kind
+{
+  number,
+  str,
+  tuple,
+  other
+};
+
+static member_kind kind_of(const typet &t)
+{
+  if (tuple_handler::is_tuple_type(t))
+    return member_kind::tuple;
+  if (type_utils::is_string_type(t))
+    return member_kind::str;
+  return type_utils::is_number_type(python_expr::scalar_probe_type(t))
+           ? member_kind::number
+           : member_kind::other;
+}
+
+/// Whether two tuples of @p type are equal just when their bytes are, as with
+/// ints and strs held by value.
+static bool bytes_tell_equality(const typet &type)
+{
+  const auto &members = to_struct_type(type).components();
+  return std::all_of(members.begin(), members.end(), [](const auto &member) {
+    const typet &t = member.type();
+    if (tuple_handler::is_tuple_type(t))
+      return bytes_tell_equality(t);
+    const type2tc kind = python_expr::scalar_probe_type(t);
+    return t.is_array() || is_signedbv_type(kind) || is_unsignedbv_type(kind);
+  });
+}
+
+tuple_handler::equality
+tuple_handler::equality_of(const typet &a, const typet &b)
+{
+  if (a == b && bytes_tell_equality(a))
+    return equality::bytes;
+  const auto &ca = to_struct_type(a).components();
+  const auto &cb = to_struct_type(b).components();
+  if (ca.size() != cb.size())
+    return equality::never;
+
+  equality result = equality::members;
+  for (size_t i = 0; i < ca.size(); ++i)
+  {
+    const typet &s = ca[i].type(), &t = cb[i].type();
+    const member_kind ks = kind_of(s), kt = kind_of(t);
+    equality pair = equality::members;
+    if (ks == member_kind::other || kt == member_kind::other)
+      pair = equality::bytes;
+    else if (ks != kt)
+      return equality::never;
+    else if (ks == member_kind::tuple)
+      pair = s == t ? equality::members : equality_of(s, t);
+    if (pair == equality::never)
+      return pair;
+    if (pair == equality::bytes)
+      result = pair;
+  }
+  return result;
+}
+
 exprt tuple_handler::get_tuple_element(
   const exprt &array,
   const struct_typet &tuple_type,

@@ -80,9 +80,15 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   // value, others as doubles. A tuple compares directly only against the
   // identical tuple type: two tuples whose string members were padded to
   // different widths are different struct sorts, which an equality would not
-  // relate. Against a number or a bool a tuple is never equal; the runtime
-  // comparator cannot tell, since it byte-compares elements of distinct
-  // type_ids (#8133).
+  // relate, and which are compared member by member. So are tuples with a
+  // float, as 0.0 equals -0.0. Against a number or a bool a tuple is never
+  // equal; the runtime comparator cannot tell, since it byte-compares elements
+  // of distinct type_ids (#8133).
+  if (
+    lhs_tuple && rhs_tuple &&
+    tuple_handler::equality_of(lhs_type, rhs_type) ==
+      tuple_handler::equality::members)
+    return converter_.tuple_equality(lhs_val, rhs_val, list_value_);
   if (
     lhs_type == rhs_type &&
     (is_numeric(lhs_type) || is_bool_type(type_utils::scalar_kind(lhs_type)) ||
@@ -127,7 +133,7 @@ void python_list::require_stored_types(
     return equality2tc(
       build_deref_member2(at, "type_id", size_type2()),
       from_integer(
-        std::hash<std::string>{}(th.type_to_string(type)), size_type2()));
+        std::hash<std::string>{}(th.element_type_name(type)), size_type2()));
   };
   sizes_ok = and2tc(
     sizes_ok,
@@ -615,20 +621,14 @@ exprt python_list::compare(
               is_tuple(rhs_elem_type)))
             return false;
 
-          expr2tc lhs_value2, rhs_value2;
-          migrate_expr(
-            extract_pyobject_value(lhs_at, lhs_elem_type), lhs_value2);
-          migrate_expr(
-            extract_pyobject_value(rhs_at, rhs_elem_type), rhs_value2);
-          if (lhs_elem_type != rhs_elem_type)
-          {
-            if (!(is_numeric(lhs_elem_type) && is_numeric(rhs_elem_type)))
-              return false;
-            lhs_value2 = typecast2tc(double_type2(), lhs_value2);
-            rhs_value2 = typecast2tc(double_type2(), rhs_value2);
-          }
-
-          elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
+          const std::optional<expr2tc> equal = fast_elem_equality(
+            extract_pyobject_value(lhs_at, lhs_elem_type),
+            extract_pyobject_value(rhs_at, rhs_elem_type),
+            lhs_elem_type,
+            rhs_elem_type);
+          if (!equal)
+            return false;
+          elem_equal = *equal;
         }
 
         result = and2tc(result, elem_equal);

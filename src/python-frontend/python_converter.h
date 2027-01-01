@@ -664,6 +664,23 @@ public:
     const exprt &rhs,
     const nlohmann::json &element);
 
+  /// Notes that a list, set or dict of the program holds tuples of @p type.
+  void note_stored_tuple(const typet &type);
+
+  /// The result of the model's __ESBMC_tuple_equal for the tuples of types @p a
+  /// and @p b at @p a_ptr and @p b_ptr; nil if it is that for other elements.
+  exprt stored_tuple_equality(
+    const typet &a,
+    const typet &b,
+    const exprt &a_ptr,
+    const exprt &b_ptr);
+
+  /// Writes the body of the model's __ESBMC_tuple_equal, for the tuples noted.
+  void define_tuple_equality();
+
+  /// The types of note_stored_tuple(), by the name their type_id is made from.
+  std::map<std::string, typet> stored_tuples_;
+
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
   // pointer @p operand that is None; returns the operand to convert.
