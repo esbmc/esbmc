@@ -1,4 +1,5 @@
 THOROUGH
 main.py
 --unwind 3 --boolector
+REQUIRES boolector
 ^VERIFICATION SUCCESSFUL$

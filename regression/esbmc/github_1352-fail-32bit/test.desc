@@ -1,6 +1,6 @@
 THOROUGH
 gh-1352.c
 --unwind 1 --no-unwinding-assertion --force-malloc-success --32 --boolector
-REQUIRES arch32
+REQUIRES arch32 boolector
 ^VERIFICATION FAILED$
 \bdereference failure: array bounds violated\b

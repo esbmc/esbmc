@@ -306,7 +306,7 @@ exprt python_list::build_split_list(
   split_call.arguments() = args;
   split_call.lhs() = build_symbol(split_list);
   split_call.type() = list_type;
-  split_call.location() = location;
+  split_call.location() = std::move(location);
   converter.add_instruction(split_call);
 
   // Record element type as string to ensure correct comparisons on parts[i].

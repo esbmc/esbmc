@@ -10,8 +10,7 @@ namespace
 bool is_usr_format(std::string_view str)
 {
   // All USRs start with "c:" and contain "@F@" (function marker)
-  return str.length() >= 3 && str.substr(0, 2) == "c:" &&
-         str.find("@F@") != std::string_view::npos;
+  return str.length() >= 3 && str.starts_with("c:") && str.contains("@F@");
 }
 
 /**
@@ -40,10 +39,10 @@ std::string user_name_to_usr(std::string_view user_name)
     std::string::size_type next = user_name.find('@', pos);
     if (next == std::string::npos)
     {
-      parts.push_back(std::string(user_name.substr(pos)));
+      parts.emplace_back(user_name.substr(pos));
       break;
     }
-    parts.push_back(std::string(user_name.substr(pos, next - pos)));
+    parts.emplace_back(user_name.substr(pos, next - pos));
     pos = next + 1;
   }
 
@@ -56,9 +55,7 @@ std::string user_name_to_usr(std::string_view user_name)
   size_t i = 0;
 
   // Check if first part is a file (contains . or /)
-  if (
-    parts[0].find('.') != std::string::npos ||
-    parts[0].find('/') != std::string::npos)
+  if (parts[0].contains('.') || parts[0].contains('/'))
   {
     usr += parts[0];
     i = 1;
@@ -94,7 +91,7 @@ std::string user_name_to_usr(std::string_view user_name)
 std::string usr_to_user_name(std::string_view usr_name)
 {
   // Check if it's in USR format (starts with c:)
-  if (usr_name.length() < 3 || usr_name.substr(0, 2) != "c:")
+  if (usr_name.length() < 3 || !usr_name.starts_with("c:"))
     return std::string(usr_name); // Not in USR format, return as-is
 
   // Always strip "c:" and handle optional "@" or "file@" prefix uniformly

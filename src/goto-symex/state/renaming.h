@@ -245,7 +245,6 @@ public:
     }
   };
 
-public:
   struct valuet
   {
     unsigned count;
@@ -307,7 +306,7 @@ public:
   /// SSA name twice (I10). Advancing past the last live index instead leaves
   /// the current name undefined, which keeps a read of the expired storage
   /// unconstrained exactly as erasure did.
-  void retire(const name_record &rec)
+  virtual void retire(const name_record &rec)
   {
     current_names.update(rec, [](valuet entry) {
       ++entry.count;

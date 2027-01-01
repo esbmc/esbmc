@@ -867,6 +867,7 @@ private:
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void initialised_slice(const rust_statementt &object);
+  void has_tag(const rust_statementt &object);
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
   void check_payload(const rust_operandt &value, const locationt &loc);
@@ -982,6 +983,7 @@ private:
   void memrchr(const rust_statementt &object);
   void count_chars(const rust_statementt &object);
   void rc_raw(const rust_statementt &object);
+  void rc_strong(const rust_statementt &object);
   void box_raw(const rust_statementt &object);
   void vec_raw(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
@@ -1599,7 +1601,8 @@ expr2tc convertert::aggregate(
 }
 
 // `intrinsics::aggregate_raw_ptr`: a pointer to a slice, or to a struct that
-// ends in one, from its data pointer and its length; a thin pointer is its data
+// ends in one, from its data pointer and its length; a pointer to a `dyn` from
+// its data pointer and its vtable tag; a thin pointer is its data
 // pointer retyped (the metadata is `()`). The data pointer may have any thin
 // pointee: rustc's GVN drops a cast of it, as in `Vec::spare_capacity_mut`
 // (esbmc#12779).
@@ -1616,8 +1619,11 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
       invalid("raw pointer aggregate type mismatch");
     return cast(types[type], thin);
   }
-  if (tail_kind(info.pointee) != rust_typet::slice || value.operands.size != 2)
-    invalid("raw pointer aggregate of a non-slice");
+  const bool dyn = kind(info.pointee) == rust_typet::dyn_;
+  if (
+    (!dyn && tail_kind(info.pointee) != rust_typet::slice) ||
+    value.operands.size != 2)
+    invalid("raw pointer aggregate of an unsupported pointee");
   const auto [data, data_kind] = operand(value.operands.data[0]);
   const auto [len, len_kind] = operand(value.operands.data[1]);
   const type2tc &data_type = to_struct_type(types[type]).members[0];
@@ -2318,11 +2324,14 @@ expr2tc convertert::length(const rust_operandt &value) const
 {
   const auto [slice, type] = place(value);
   const auto &info = mir.types.data[type];
-  if (
-    info.kind != rust_typet::reference ||
-    tail_kind(info.pointee) != rust_typet::slice)
-    invalid("length of a non-slice");
-  return member2tc(size_type2(), slice, "len");
+  if (info.kind == rust_typet::reference)
+  {
+    if (tail_kind(info.pointee) == rust_typet::slice)
+      return member2tc(size_type2(), slice, "len");
+    if (kind(info.pointee) == rust_typet::dyn_)
+      return member2tc(size_type2(), slice, "vtable");
+  }
+  invalid("metadata of a thin pointer");
 }
 
 // The pointer type drops the parameter names of the function's signature.
@@ -2970,6 +2979,9 @@ void convertert::lower_statement(const rust_statementt &object)
   case rust_opt::initialised_slice:
     initialised_slice(object);
     return;
+  case rust_opt::has_tag:
+    has_tag(object);
+    return;
   case rust_opt::distinct_indices:
     distinct_indices(object);
     return;
@@ -2984,6 +2996,9 @@ void convertert::lower_statement(const rust_statementt &object)
     return;
   case rust_opt::rc_raw:
     rc_raw(object);
+    return;
+  case rust_opt::rc_strong:
+    rc_strong(object);
     return;
   case rust_opt::extent:
   {
@@ -5250,6 +5265,21 @@ void convertert::initialised_slice(const rust_statementt &object)
     location(object.line));
 }
 
+// `dyn Any::downcast_unchecked_ref` and its siblings: "The contained value must
+// be of type `T`". The tag of a `dyn` names the type of the value.
+void convertert::has_tag(const rust_statementt &object)
+{
+  const std::optional<size_t> target = pointee(object.lhs);
+  if (!target || kind(*target) != rust_typet::dyn_)
+    invalid("has_tag of a non-dyn");
+  body.push_back(assertion(
+    equality2tc(
+      member2tc(size_type2(), place(object.lhs).first, "vtable"),
+      typecast2tc(size_type2(), operand(object.rhs).first)),
+    "downcast_unchecked to a type the value does not have",
+    location(object.line)));
+}
+
 // Whether unsigned bits lie in the range of a rustc pattern type.
 expr2tc in_range(const expr2tc &bits, const rust_validityt &valid)
 {
@@ -5968,12 +5998,16 @@ void convertert::find_maybe_uninit()
 }
 
 // The locals of which the function takes the address, or that may hold
-// uninitialised data.
+// uninitialised data. Any function may take the address of a static item.
 std::vector<bool> convertert::followed_locals(const rust_functiont &input) const
 {
   std::vector<bool> result;
   for (size_t i = 0; i < input.locals.size; ++i)
-    result.push_back(maybe_uninit[type_index(input.locals.data[i].type)]);
+  {
+    const auto &local = input.locals.data[i];
+    result.push_back(
+      local.is_static == 2 || maybe_uninit[type_index(local.type)]);
+  }
   for (size_t i = 0; i < input.blocks.size; ++i)
   {
     const auto &statements = input.blocks.data[i].statements;
@@ -6517,8 +6551,9 @@ void convertert::memrchr(const rust_statementt &object)
 // `Weak::from_raw` take the pointer `into_raw` returned: the address of the
 // value in an `RcInner` allocation of `object.overflow` bytes and alignment
 // `object.rhs`, `object.variant` bytes in (a `Weak::new` pointer is the address
-// `usize::MAX`). The check refuses any other pointer, which alloc's body would
-// turn into reads and writes of whatever precedes it.
+// `usize::MAX`), or in a static of `object.operands`. The check refuses any
+// other pointer, which alloc's body would turn into reads and writes of
+// whatever precedes it.
 void convertert::rc_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
@@ -6527,18 +6562,48 @@ void convertert::rc_raw(const rust_statementt &object)
   const auto number = [](size_t value) {
     return constant_int2tc(size_type2(), BigInt(value));
   };
-  const expr2tc in_allocation = and2tc(
+  expr2tc in_allocation = and2tc(
     equality2tc(allocated_size(pointer), number(object.overflow)),
-    and2tc(
-      equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
-      equality2tc(
-        typecast2tc(
-          size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
-        number(object.variant))));
+    equality2tc(allocated_alignment(pointer), operand(object.rhs).first));
+  for (size_t i = 0; i < object.operands.size; ++i)
+  {
+    const expr2tc shared = operand(object.operands.data[i]).first;
+    in_allocation = or2tc(
+      in_allocation,
+      same_object2tc(pointer, address_of2tc(shared->type, shared)));
+  }
+  in_allocation = and2tc(
+    in_allocation,
+    equality2tc(
+      typecast2tc(
+        size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
+      number(object.variant)));
   const expr2tc dangling = equality2tc(address(pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
     "the pointer is not the data pointer of an Rc or Arc allocation",
+    location(object.line)));
+}
+
+// "The associated Rc instance must be valid (i.e. the strong count must be at
+// least 1)": a `Weak` keeps the allocation after the last `Rc` is dropped. The
+// count is the first field of an `RcInner` or `ArcInner`.
+void convertert::rc_strong(const rust_statementt &object)
+{
+  const expr2tc pointer = operand(object.lhs).first;
+  if (!is_pointer_type(pointer->type))
+    invalid("rc_strong of a non-pointer");
+  const type2tc size = size_type2();
+  const type2tc bytes = pointer_type2tc(get_uint8_type());
+  const expr2tc start = sub2tc(
+    bytes,
+    typecast2tc(bytes, pointer),
+    constant_int2tc(size, BigInt(object.variant)));
+  const expr2tc count =
+    dereference2tc(size, typecast2tc(pointer_type2tc(size), start));
+  body.push_back(assertion(
+    notequal2tc(count, gen_zero(size)),
+    "the strong count is zero",
     location(object.line)));
 }
 

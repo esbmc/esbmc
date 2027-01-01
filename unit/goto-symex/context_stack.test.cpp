@@ -36,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <goto-symex/scheduler/reachability_tree.h>
 #include <goto-symex/equation/symex_target_equation.h>
@@ -78,11 +79,21 @@ public:
     rt->setup_for_new_explore();
   }
 
-  void run_one_interleaving()
+  unsigned int run_one_interleaving()
   {
-    live = std::dynamic_pointer_cast<runtime_encoded_equationt>(
-      rt->get_next_formula().target);
+    const auto result = rt->get_next_formula();
+    live = std::dynamic_pointer_cast<runtime_encoded_equationt>(result.target);
     REQUIRE(live != nullptr);
+    return result.remaining_claims;
+  }
+
+  std::vector<std::string> live_claims() const
+  {
+    std::vector<std::string> claims;
+    for (const auto &step : live->SSA_steps)
+      if (step.is_assert())
+        claims.push_back(id2string(step.comment));
+    return claims;
   }
 
   bool more_interleavings()
@@ -98,6 +109,31 @@ public:
     return live->scoped_end_points.size();
   }
 
+  /// The template, for tests that record steps on it by hand.
+  runtime_encoded_equationt &equation()
+  {
+    return *target;
+  }
+
+  void record_assumption()
+  {
+    target->assumption(gen_true_expr(), gen_true_expr(), entry(), 0);
+  }
+
+  void record_assertion()
+  {
+    target->assertion(
+      gen_true_expr(),
+      gen_true_expr(),
+      gen_false_expr(),
+      "claim",
+      {},
+      entry(),
+      0,
+      "",
+      expr2tc());
+  }
+
   /// Scopes open on the template this test constructed.
   size_t template_depth() const
   {
@@ -105,6 +141,13 @@ public:
   }
 
 private:
+  symex_targett::sourcet entry() const
+  {
+    const goto_programt &body =
+      prog.functions.function_map.at("__ESBMC_main").body;
+    return {body.instructions.begin(), &body};
+  }
+
   std::string source;
   program prog;
   namespacet ns;
@@ -142,6 +185,32 @@ int main()
   pthread_t a, b;
   pthread_create(&a, 0, writer, 0);
   pthread_create(&b, 0, reader, 0);
+  return 0;
+}
+)";
+
+// One claim that every schedule shares, and one that each schedule raises anew.
+const char *SHARED_AND_LATE_CLAIM = R"(
+#include <pthread.h>
+
+int nondet_int(void);
+int g;
+
+void *writer(void *arg)
+{
+  g = 1;
+  g = 2;
+  return 0;
+}
+
+int main()
+{
+  pthread_t a;
+  int x = nondet_int();
+  __ESBMC_assert(x != 5, "shared");
+  pthread_create(&a, 0, writer, 0);
+  int seen = g;
+  __ESBMC_assert(seen + x != 7, "late");
   return 0;
 }
 )";
@@ -236,4 +305,57 @@ TEST_CASE(
   // and the initial state is destroyed like any other, so an exhausted
   // exploration lands on zero rather than on the setup push.
   REQUIRE(e.depth() == 0);
+}
+
+TEST_CASE(
+  "an interleaving holds only the claims no earlier one checked",
+  "[symex][context-stack]")
+{
+  engine e(SHARED_AND_LATE_CLAIM);
+  e.setup();
+
+  size_t shared = 0;
+  size_t late = 0;
+  size_t interleavings = 0;
+  do
+  {
+    const unsigned int remaining = e.run_one_interleaving();
+    const std::vector<std::string> claims = e.live_claims();
+    // multi_property_check solves claim 1 to `remaining` of the equation, so a
+    // count above the claims present solves formulas without a claim.
+    REQUIRE(claims.size() == remaining);
+    shared += std::count(claims.begin(), claims.end(), "shared");
+    late += std::count(claims.begin(), claims.end(), "late");
+    ++interleavings;
+  } while (e.more_interleavings());
+
+  REQUIRE(interleavings > 1);
+  REQUIRE(shared == 1);
+  REQUIRE(late > 1);
+  REQUIRE(e.depth() == 0);
+}
+
+TEST_CASE(
+  "a scope that opened after a cleared assertion still pops its own steps",
+  "[symex][context-stack]")
+{
+  engine e(STRAIGHT_LINE);
+  runtime_encoded_equationt &eq = e.equation();
+
+  const size_t outer_assumptions = GENERATE(0, 1);
+  for (size_t i = 0; i < outer_assumptions; ++i)
+    e.record_assumption();
+  e.record_assertion();
+  e.record_assertion();
+  eq.push_ctx();
+  e.record_assumption();
+
+  eq.clear_assertions();
+  REQUIRE(eq.SSA_steps.size() == outer_assumptions + 1);
+  eq.flush_latest_instructions();
+  REQUIRE(eq.cvt_progress == std::prev(eq.SSA_steps.end()));
+
+  eq.pop_ctx();
+  REQUIRE(eq.SSA_steps.size() == outer_assumptions);
+  REQUIRE(eq.scoped_end_points.empty());
 }

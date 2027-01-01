@@ -9,11 +9,10 @@ namespace
 exprt build_key_found(const symbolt &index_var)
 {
   const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-  const constant_exprt size_max(size_max_val, size_type());
-  expr2tc max2;
-  migrate_expr(size_max, max2);
-  return migrate_expr_back(
-    not2tc(equality2tc(symbol_expr2tc(index_var), max2)));
+  return migrate_expr_back(not2tc(equality2tc(
+    symbol_expr2tc(index_var),
+    constant_int2tc(
+      size_type2(), size_max_val, integer2string(size_max_val)))));
 }
 
 /// The Python name of @p t when it is None, a str or a number, else "".
@@ -175,6 +174,12 @@ exprt python_dict_handler::get_method_argument(const nlohmann::json &node)
   return converter_.hoist_side_effecting_operand(value, node, "$dict_arg$");
 }
 
+static bool is_char_sequence(const typet &type)
+{
+  return (type.is_array() || type.is_pointer()) &&
+         type_utils::is_char_integer(type.subtype());
+}
+
 exprt python_dict_handler::handle_dict_get(
   const exprt &dict_expr,
   const nlohmann::json &call_node)
@@ -227,12 +232,10 @@ exprt python_dict_handler::handle_dict_get(
   // struct field causes the ESBMC SMT encoder's dereference layer to fail
   // (is_struct_type assertion in dereference.cpp).
   const bool no_explicit_default = !has_explicit_default(args);
-  const bool is_string_result =
-    (result_type.is_array() &&
-     type_utils::is_char_integer(result_type.subtype())) ||
-    (result_type.is_pointer() &&
-     type_utils::is_char_integer(result_type.subtype()));
-  const bool use_optional = no_explicit_default && !is_string_result;
+  const bool is_string_result = is_char_sequence(result_type);
+  // A list result is a pointer already, NULL for None.
+  const bool use_optional = no_explicit_default && !is_string_result &&
+                            !type_handler::is_list_type(result_type);
   // A str result is typed as an Optional[str] annotation is: a pointer to its
   // char array, NULL for None, which `is None` tests (a bare char * may also
   // be a union that holds an int).
@@ -315,7 +318,7 @@ exprt python_dict_handler::handle_dict_get(
   at_call.lhs() = build_symbol(obj_var);
   at_call.arguments().push_back(values_member);
   at_call.arguments().push_back(build_symbol(index_var));
-  at_call.type() = obj_ptr_type;
+  at_call.type() = std::move(obj_ptr_type);
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
@@ -339,14 +342,14 @@ exprt python_dict_handler::handle_dict_get(
   {
     // For none_type, just cast the void* directly
     exprt value_as_none = build_typecast(obj_value, result_type);
-    retrieved_value = value_as_none;
+    retrieved_value = std::move(value_as_none);
   }
   else if (is_string_result)
   {
     // For string types: cast void* directly to char* (same as
     // handle_dict_subscript). Avoid casting to char[0] which is unusable.
     exprt value_as_string = build_typecast(obj_value, normalized_result_type);
-    retrieved_value = value_as_string;
+    retrieved_value = std::move(value_as_string);
   }
   else if (type_handler::is_list_type(result_type))
     retrieved_value = read_list_value(obj_value, result_type);
@@ -409,10 +412,10 @@ exprt python_dict_handler::handle_dict_get(
 
   // Create if-then-else
   code_ifthenelset if_stmt;
-  if_stmt.cond() = key_found;
-  if_stmt.then_case() = then_block;
-  if_stmt.else_case() = else_block;
-  if_stmt.location() = location;
+  if_stmt.cond() = std::move(key_found);
+  if_stmt.then_case() = std::move(then_block);
+  if_stmt.else_case() = std::move(else_block);
+  if_stmt.location() = std::move(location);
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
 
@@ -546,7 +549,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   at_call.lhs() = build_symbol(obj_var);
   at_call.arguments().push_back(values_member);
   at_call.arguments().push_back(build_symbol(index_var));
-  at_call.type() = obj_ptr_type;
+  at_call.type() = std::move(obj_ptr_type);
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
@@ -675,10 +678,10 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Create if-then-else
   code_ifthenelset if_stmt;
-  if_stmt.cond() = key_found;
-  if_stmt.then_case() = then_block;
-  if_stmt.else_case() = else_block;
-  if_stmt.location() = location;
+  if_stmt.cond() = std::move(key_found);
+  if_stmt.then_case() = std::move(then_block);
+  if_stmt.else_case() = std::move(else_block);
+  if_stmt.location() = std::move(location);
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
 
@@ -718,7 +721,7 @@ exprt python_dict_handler::handle_dict_copy(
     code_function_callt copy_call;
     copy_call.function() = build_symbol(*list_copy_func);
     copy_call.arguments().push_back(src);
-    copy_call.lhs() = dst;
+    copy_call.lhs() = std::move(dst);
     copy_call.type() = list_type;
     copy_call.location() = location;
     converter_.add_instruction(copy_call);
@@ -833,11 +836,7 @@ exprt python_dict_handler::handle_dict_pop(
   }
 
   // Normalize string types to char*
-  const bool is_string_result =
-    (result_type.is_array() &&
-     type_utils::is_char_integer(result_type.subtype())) ||
-    (result_type.is_pointer() &&
-     type_utils::is_char_integer(result_type.subtype()));
+  const bool is_string_result = is_char_sequence(result_type);
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
   const typet value_type = result_type;
@@ -921,7 +920,7 @@ exprt python_dict_handler::handle_dict_pop(
   at_call.lhs() = build_symbol(obj_var);
   at_call.arguments().push_back(values_member);
   at_call.arguments().push_back(build_symbol(index_var));
-  at_call.type() = obj_ptr_type;
+  at_call.type() = std::move(obj_ptr_type);
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
@@ -1003,10 +1002,10 @@ exprt python_dict_handler::handle_dict_pop(
   }
 
   code_ifthenelset if_stmt;
-  if_stmt.cond() = key_found;
-  if_stmt.then_case() = then_block;
-  if_stmt.else_case() = else_block;
-  if_stmt.location() = location;
+  if_stmt.cond() = std::move(key_found);
+  if_stmt.then_case() = std::move(then_block);
+  if_stmt.else_case() = std::move(else_block);
+  if_stmt.location() = std::move(location);
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
 
@@ -1223,7 +1222,7 @@ exprt python_dict_handler::handle_dict_popitem(
     val_at_call.lhs() = build_symbol(val_obj_var);
     val_at_call.arguments().push_back(values_member);
     val_at_call.arguments().push_back(build_symbol(last_idx_var));
-    val_at_call.type() = obj_ptr_type;
+    val_at_call.type() = std::move(obj_ptr_type);
     val_at_call.location() = location;
     nonempty_block.copy_to_operands(val_at_call);
 
@@ -1256,10 +1255,10 @@ exprt python_dict_handler::handle_dict_popitem(
   }
 
   code_ifthenelset if_stmt;
-  if_stmt.cond() = is_empty;
-  if_stmt.then_case() = empty_block;
-  if_stmt.else_case() = nonempty_block;
-  if_stmt.location() = location;
+  if_stmt.cond() = std::move(is_empty);
+  if_stmt.then_case() = std::move(empty_block);
+  if_stmt.else_case() = std::move(nonempty_block);
+  if_stmt.location() = std::move(location);
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
 
@@ -1345,7 +1344,7 @@ exprt python_dict_handler::handle_dict_fromkeys(const nlohmann::json &call_node)
   symbolt &dict_sym =
     converter_.create_tmp_symbol(call_node, dict_name, dict_type, exprt());
   code_declt dict_decl(build_symbol(dict_sym));
-  dict_decl.location() = location;
+  dict_decl.location() = std::move(location);
   converter_.add_instruction(dict_decl);
 
   create_dict_from_literal(synthetic_dict, build_symbol(dict_sym));
@@ -1677,7 +1676,7 @@ void python_dict_handler::copy_dict_entries(
   // Copy all entries from the source dict into the destination dict.
   codet while_loop("while");
   while_loop.copy_to_operands(loop_cond, loop_body);
-  while_loop.location() = location;
+  while_loop.location() = std::move(location);
   converter_.add_instruction(while_loop);
 }
 
@@ -1692,7 +1691,7 @@ exprt python_dict_handler::handle_dict_union(
   symbolt &dict_sym = converter_.create_tmp_symbol(
     element, dict_name + "_union", get_dict_struct_type(), exprt());
   code_declt dict_decl(build_symbol(dict_sym));
-  dict_decl.location() = location;
+  dict_decl.location() = std::move(location);
   converter_.add_instruction(dict_decl);
 
   // Both operands are evaluated before either is copied, as in CPython.

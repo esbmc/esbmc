@@ -44,7 +44,7 @@ public:
     const expr2tc &original_rhs,
     const sourcet &source,
     std::vector<stack_framet> stack_trace,
-    const bool hidden,
+    bool hidden,
     unsigned loop_number,
     const expr2tc &havoc_entry) override;
 
@@ -59,7 +59,7 @@ public:
     const expr2tc &guard,
     const expr2tc &cond,
     const sourcet &source,
-    const bool hidden,
+    bool hidden,
     unsigned loop_number) override;
 
   // record an assumption
@@ -390,7 +390,8 @@ public:
     output_count = 0;
   }
 
-  unsigned int clear_assertions();
+  /// Remove every assertion step.
+  virtual void clear_assertions();
 
   std::shared_ptr<symex_targett> clone() const override
   {
@@ -452,6 +453,8 @@ public:
 
   void push_ctx() override;
   void pop_ctx() override;
+
+  void clear_assertions() override;
 
   std::shared_ptr<symex_targett> clone() const override;
 

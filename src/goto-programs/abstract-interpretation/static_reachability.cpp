@@ -16,8 +16,7 @@ irep_idt unmodelled_pointer_target(const goto_functionst &functions)
       !functions.function_map.at(id).body_available &&
       (id == "c:@F@reach_error" || id == "c:@F@__VERIFIER_error" ||
        has_prefix(id.as_string(), "c:@F@__assert") ||
-       id.as_string().find("printf") != std::string::npos ||
-       first_written_argument(id)))
+       id.as_string().contains("printf") || first_written_argument(id)))
       return id;
   return irep_idt();
 }

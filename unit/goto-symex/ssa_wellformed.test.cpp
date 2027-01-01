@@ -37,7 +37,7 @@ std::shared_ptr<symex_target_equationt> symex_equation(std::string src)
 {
   program prog =
     goto_factory::get_goto_functions(src, goto_factory::Architecture::BIT_64);
-  REQUIRE(prog.functions.function_map.size() > 0);
+  REQUIRE(!prog.functions.function_map.empty());
 
   namespacet ns(prog.context);
   cmdlinet cmd = goto_factory::get_default_cmdline("test.c");
@@ -55,7 +55,7 @@ std::shared_ptr<symex_target_equationt> symex_equation(std::string src)
   goto_symext::symex_resultt result = rt.get_next_formula();
   auto eq = std::dynamic_pointer_cast<symex_target_equationt>(result.target);
   REQUIRE(eq != nullptr);
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   return eq;
 }
 

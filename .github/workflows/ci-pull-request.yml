@@ -170,11 +170,10 @@ jobs:
       with:
         fetch-depth: 0
     # The PyPI wheel ships a static clang-format and git-clang-format in ~2 MB;
-    # LLVM's release tarballs carry the whole toolchain (over 1 GB). Keep the
-    # version in sync with scripts/install-format-hook.sh.
+    # LLVM's release tarballs carry the whole toolchain (over 1 GB).
     - name: Install clang-format 23
       run: |
-        pipx install clang-format==23.1.1
+        pipx install "clang-format==$(cat scripts/clang-tools-version)"
         pipx environment --value PIPX_BIN_DIR >> "$GITHUB_PATH"
     - name: Check formatting of changed lines
       id: fmt
@@ -183,7 +182,6 @@ jobs:
         mapfile -t files < <(
           git diff --name-only --diff-filter=d "origin/${{ github.base_ref }}...HEAD" -- src unit |
           grep -E '\.(h|c|cpp|hpp|hh)$' |
-          grep -v '^src/ansi-c/cpp/' |
           grep -v '^src/clang-c-frontend/headers/' |
           grep -v '^src/c2goto/library/libm/musl/' || true
         )
@@ -225,6 +223,9 @@ jobs:
           echo "DIFF_EOF"
         } >> "$GITHUB_OUTPUT"
         exit 1
+    - name: Check that src/pointer-analysis stays IREP2-only
+      if: ${{ !cancelled() }}
+      run: scripts/irep2-migration/check_legacy_free.sh src/pointer-analysis
     - name: Comment with fix instructions
       if: ${{ failure() && steps.fmt.outcome == 'failure' && github.event.pull_request.head.repo.full_name == github.repository }}
       uses: actions/github-script@v7

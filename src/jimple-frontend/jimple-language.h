@@ -41,7 +41,7 @@ public:
 
   unsigned default_flags(presentationt target) const override;
 
-  virtual languaget *new_language() const override
+  languaget *new_language() const override
   {
     return new jimple_languaget;
   }

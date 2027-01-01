@@ -1,0 +1,6 @@
+CORE
+main.c
+--replace-call-with-contract set --multi-property
+^  FAILED .*the call wrote g$
+^  FAILED .*contract requires$
+^VERIFICATION FAILED$

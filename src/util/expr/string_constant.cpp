@@ -199,7 +199,7 @@ struct convert_mb
 
   uint32_t decode(size_t k) const
   {
-    const char *p = v.data() + k * w;
+    const char *p = v.data() + (k * w);
     uint32_t r = 0;
     for (int i = 0; i < w; i++)
     {

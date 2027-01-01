@@ -17,6 +17,8 @@
 
 #include <limits>
 
+using python_expr::rounding_mode;
+
 // -----------------------------------------------------------------------
 // Construction
 // -----------------------------------------------------------------------
@@ -54,61 +56,46 @@ const symbolt *complex_handler::find_cached_symbol(const std::string &id) const
 // Shared IEEE / complex arithmetic helpers
 // -----------------------------------------------------------------------
 
-exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
+namespace
 {
-  // V.3: build the whole complex product in IREP2, back-migrating once. Members
-  // are double-typed (member2t over the complex struct source, like
-  // complex_member); each IEEE op carries the default __ESBMC_rounding_mode
-  // symbol migrate_expr attaches to a legacy ieee_* node; the double-typed
-  // result needs no typecast -- so this back-migrates to the same struct the
-  // legacy make_complex(ieee_*) path produced (goto byte-identical,
-  // verified via --goto-functions-only diff on the complex-power tests).
-  // Mirrors complex_member / build_plain_typecast.
-  const type2tc dt2 = double_type2();
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc x2, y2;
-  migrate_expr(x, x2);
-  migrate_expr(y, y2);
-
-  auto mem = [&](const expr2tc &b, const irep_idt &n) {
-    return complex_part(b, n);
-  };
-  expr2tc xr = mem(x2, "real"), xi = mem(x2, "imag");
-  expr2tc yr = mem(y2, "real"), yi = mem(y2, "imag");
-
-  expr2tc ac = ieee_mul2tc(dt2, xr, yr, rm);
-  expr2tc bd = ieee_mul2tc(dt2, xi, yi, rm);
-  expr2tc ad = ieee_mul2tc(dt2, xr, yi, rm);
-  expr2tc bc = ieee_mul2tc(dt2, xi, yr, rm);
-  expr2tc re = ieee_sub2tc(dt2, ac, bd, rm);
-  expr2tc im = ieee_add2tc(dt2, ad, bc, rm);
-
-  std::vector<expr2tc> members{re, im};
-  return migrate_expr_back(
-    constant_struct2tc(get_complex_struct_type2(), members));
+// 0.0 - x
+expr2tc negated(const expr2tc &x)
+{
+  const type2tc dt = double_type2();
+  return ieee_sub2tc(dt, from_double(0.0, dt), x, rounding_mode());
 }
 
+// (a+bi)(c+di) = (ac-bd)+(ad+bc)i
+expr2tc complex_mul(const expr2tc &x, const expr2tc &y)
+{
+  const type2tc dt = double_type2();
+  const expr2tc rm = rounding_mode();
+  const expr2tc a = complex_part(x, "real");
+  const expr2tc b = complex_part(x, "imag");
+  const expr2tc c = complex_part(y, "real");
+  const expr2tc d = complex_part(y, "imag");
+
+  const expr2tc ac = ieee_mul2tc(dt, a, c, rm);
+  const expr2tc bd = ieee_mul2tc(dt, b, d, rm);
+  const expr2tc ad = ieee_mul2tc(dt, a, d, rm);
+  const expr2tc bc = ieee_mul2tc(dt, b, c, rm);
+  return complex_value(
+    ieee_sub2tc(dt, ac, bd, rm), ieee_add2tc(dt, ad, bc, rm));
+}
+} // namespace
+
 exprt complex_handler::complex_div(
-  const exprt &x,
-  const exprt &y,
+  const expr2tc &x,
+  const expr2tc &y,
   const nlohmann::json &loc_source) const
 {
-  // V.3: build the whole quotient in IREP2, back-migrating once. Operands are
-  // the double-typed .real/.imag members (member2t over the complex struct, as
-  // complex_member does) and each IEEE op carries the default
-  // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node
-  // -- so the back-migrated struct matches the legacy make_complex(ieee_*)
-  // path (goto byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
+  const expr2tc rm = rounding_mode();
   const expr2tc zero = from_double(0.0, dt2);
-  expr2tc x2, y2;
-  migrate_expr(x, x2);
-  migrate_expr(y, y2);
-  const expr2tc xr = complex_part(x2, "real");
-  const expr2tc xi = complex_part(x2, "imag");
-  const expr2tc yr = complex_part(y2, "real");
-  const expr2tc yi = complex_part(y2, "imag");
+  const expr2tc xr = complex_part(x, "real");
+  const expr2tc xi = complex_part(x, "imag");
+  const expr2tc yr = complex_part(y, "real");
+  const expr2tc yi = complex_part(y, "imag");
 
   auto ieee_mul = [&](const expr2tc &a, const expr2tc &b) {
     return ieee_mul2tc(dt2, a, b, rm);
@@ -124,11 +111,9 @@ exprt complex_handler::complex_div(
   const expr2tc numer_imag = ieee_sub2tc(dt2, bc, ad, rm);
   const expr2tc denom = ieee_add2tc(dt2, c2, d2, rm);
 
-  std::vector<expr2tc> members{
+  exprt normal_result = migrate_expr_back(complex_value(
     ieee_div2tc(dt2, numer_real, denom, rm),
-    ieee_div2tc(dt2, numer_imag, denom, rm)};
-  exprt normal_result =
-    migrate_expr_back(constant_struct2tc(get_complex_struct_type2(), members));
+    ieee_div2tc(dt2, numer_imag, denom, rm)));
 
   // Runtime ZeroDivisionError guard — denom==0 iff yr==0 AND yi==0.
   exprt denom_is_zero =
@@ -145,9 +130,9 @@ exprt complex_handler::complex_div(
   raise_code.location() = loc;
 
   code_ifthenelset guard;
-  guard.cond() = denom_is_zero;
-  guard.then_case() = raise_code;
-  guard.location() = loc;
+  guard.cond() = std::move(denom_is_zero);
+  guard.then_case() = std::move(raise_code);
+  guard.location() = std::move(loc);
   guard.location().property("skipped");
 
   converter_.current_block->copy_to_operands(guard);
@@ -158,27 +143,22 @@ exprt complex_handler::complex_log(
   const exprt &z,
   const nlohmann::json &loc_source) const
 {
-  const typet &dt = cached_double_type();
-  exprt zr = complex_member(z, "real", dt);
-  exprt zi = complex_member(z, "imag", dt);
-
-  // V.3: build |z|^2 = zr*zr + zi*zi in IREP2, back-migrating once for the
-  // legacy handle_sqrt consumer. The IEEE ops carry the default
-  // __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy ieee_* node,
-  // so the back-migrated node matches the legacy ieee_* tree (goto
-  // byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc z2;
-  migrate_expr(z, z2);
-  const expr2tc zr_2 = complex_part(z2, "real");
-  const expr2tc zi_2 = complex_part(z2, "imag");
-  const expr2tc zr_sq = ieee_mul2tc(dt2, zr_2, zr_2, rm);
-  const expr2tc zi_sq = ieee_mul2tc(dt2, zi_2, zi_2, rm);
-  const expr2tc abs2_2 = ieee_add2tc(dt2, zr_sq, zi_sq, rm);
+  const expr2tc rm = rounding_mode();
+  const expr2tc z2 = migrate_expr(z);
+  const expr2tc real = complex_part(z2, "real");
+  const expr2tc imag = complex_part(z2, "imag");
+  exprt zr = migrate_expr_back(real);
+  exprt zi = migrate_expr_back(imag);
 
+  // |z|^2
+  const expr2tc squared = ieee_add2tc(
+    dt2,
+    ieee_mul2tc(dt2, real, real, rm),
+    ieee_mul2tc(dt2, imag, imag, rm),
+    rm);
   exprt abs_z = converter_.get_math_handler().handle_sqrt(
-    migrate_expr_back(abs2_2), loc_source);
+    migrate_expr_back(squared), loc_source);
   if (abs_z.statement() == "cpp-throw")
     return abs_z;
 
@@ -194,12 +174,11 @@ exprt complex_handler::complex_log(
 }
 
 exprt complex_handler::complex_exp(
-  const exprt &z,
+  const expr2tc &z,
   const nlohmann::json &loc_source) const
 {
-  const typet &dt = cached_double_type();
-  exprt zr = complex_member(z, "real", dt);
-  exprt zi = complex_member(z, "imag", dt);
+  exprt zr = migrate_expr_back(complex_part(z, "real"));
+  exprt zi = migrate_expr_back(complex_part(z, "imag"));
 
   exprt exp_real = converter_.get_math_handler().handle_exp(zr, loc_source);
   if (exp_real.statement() == "cpp-throw")
@@ -213,18 +192,13 @@ exprt complex_handler::complex_exp(
   if (sin_imag.statement() == "cpp-throw")
     return sin_imag;
 
-  // V.3: e^zr * cos(zi) and e^zr * sin(zi) built in IREP2, back-migrated for
-  // the legacy make_complex consumer (default __ESBMC_rounding_mode; goto
-  // byte-identical). Like complex_mul.
   const type2tc dt2 = double_type2();
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  expr2tc er, ci, si;
-  migrate_expr(exp_real, er);
-  migrate_expr(cos_imag, ci);
-  migrate_expr(sin_imag, si);
-  exprt real = migrate_expr_back(ieee_mul2tc(dt2, er, ci, rm));
-  exprt imag = migrate_expr_back(ieee_mul2tc(dt2, er, si, rm));
-  return make_complex(real, imag);
+  const expr2tc rm = rounding_mode();
+  const expr2tc er = migrate_expr(exp_real);
+  const expr2tc ci = migrate_expr(cos_imag);
+  const expr2tc si = migrate_expr(sin_imag);
+  return migrate_expr_back(
+    complex_value(ieee_mul2tc(dt2, er, ci, rm), ieee_mul2tc(dt2, er, si, rm)));
 }
 
 // -----------------------------------------------------------------------
@@ -261,18 +235,17 @@ exprt complex_handler::promote_int_arith_to_double(
     // and the tree this recursion builds stays byte-identical to the legacy
     // one.
     const type2tc dt2 = double_type2();
-    const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-    expr2tc l2, r2;
+    const expr2tc rm = rounding_mode();
+    expr2tc l2;
+    expr2tc r2;
     migrate_expr(lhs, l2);
     migrate_expr(rhs, r2);
 
-    if (id == "+")
-      return migrate_expr_back(ieee_add2tc(dt2, l2, r2, rm));
-    if (id == "-")
-      return migrate_expr_back(ieee_sub2tc(dt2, l2, r2, rm));
-    if (id == "*")
-      return migrate_expr_back(ieee_mul2tc(dt2, l2, r2, rm));
-    return migrate_expr_back(ieee_div2tc(dt2, l2, r2, rm));
+    return migrate_expr_back(
+      id == "+"   ? ieee_add2tc(dt2, l2, r2, rm)
+      : id == "-" ? ieee_sub2tc(dt2, l2, r2, rm)
+      : id == "*" ? ieee_mul2tc(dt2, l2, r2, rm)
+                  : ieee_div2tc(dt2, l2, r2, rm));
   }
 
   const typet &dt = cached_double_type();
@@ -482,7 +455,7 @@ exprt complex_handler::handle_binary_op(
       BigInt inner;
       if (!to_integer(resolved_rhs.op0(), inner))
       {
-        exponent_big = inner;
+        exponent_big = std::move(inner);
         has_integer_exponent = true;
       }
     }
@@ -501,8 +474,9 @@ exprt complex_handler::handle_binary_op(
       if (lhs_log.statement() == "cpp-throw")
         return lhs_log;
 
-      exprt product = complex_mul(rhs_complex, lhs_log);
-      return complex_exp(product, element);
+      const expr2tc exponent2 = migrate_expr(rhs_complex);
+      const expr2tc log2 = migrate_expr(lhs_log);
+      return complex_exp(complex_mul(exponent2, log2), element);
     }
 
     static const BigInt min_long = BigInt(std::numeric_limits<long>::min());
@@ -522,20 +496,23 @@ exprt complex_handler::handle_binary_op(
 
     if (exponent > MAX_COMPLEX_POW_INLINE || exponent < -MAX_COMPLEX_POW_INLINE)
     {
-      const typet &dt = cached_double_type();
-      exprt exp_complex =
-        promote_to_complex(from_double(static_cast<double>(exponent), dt));
       exprt lhs_log = complex_log(lhs_complex, element);
       if (lhs_log.statement() == "cpp-throw")
         return lhs_log;
-      exprt product = complex_mul(exp_complex, lhs_log);
-      return complex_exp(product, element);
+      const type2tc dt = double_type2();
+      const expr2tc exp_complex = complex_value(
+        from_double(static_cast<double>(exponent), dt), from_double(0.0, dt));
+      return complex_exp(
+        complex_mul(exp_complex, migrate_expr(lhs_log)), element);
     }
 
-    auto pow_nonnegative = [&](unsigned long long exponent_abs) -> exprt {
-      const typet &dt = cached_double_type();
-      exprt acc = make_complex(from_double(1.0, dt), from_double(0.0, dt));
-      exprt base = lhs_complex;
+    const type2tc dt = double_type2();
+    const expr2tc one =
+      complex_value(from_double(1.0, dt), from_double(0.0, dt));
+
+    auto pow_nonnegative = [&](unsigned long long exponent_abs) {
+      expr2tc acc = one;
+      expr2tc base = migrate_expr(lhs_complex);
 
       while (exponent_abs > 0)
       {
@@ -551,7 +528,8 @@ exprt complex_handler::handle_binary_op(
     };
 
     if (exponent >= 0)
-      return pow_nonnegative(static_cast<unsigned long long>(exponent));
+      return migrate_expr_back(
+        pow_nonnegative(static_cast<unsigned long long>(exponent)));
 
     if (exponent == std::numeric_limits<long>::min())
     {
@@ -561,10 +539,7 @@ exprt complex_handler::handle_binary_op(
 
     const unsigned long long exponent_abs =
       static_cast<unsigned long long>(-exponent);
-    exprt positive_power = pow_nonnegative(exponent_abs);
-    const typet &dt = cached_double_type();
-    exprt one = make_complex(from_double(1.0, dt), from_double(0.0, dt));
-    return complex_div(one, positive_power, element);
+    return complex_div(one, pow_nonnegative(exponent_abs), element);
   }
 
   // ---- Add / Sub / Mult / Div / Eq / NotEq ----
@@ -594,55 +569,34 @@ exprt complex_handler::handle_binary_op(
     if (rhs_complex.statement() == "cpp-throw")
       return rhs_complex;
 
-    // V.3: build the whole operator result in IREP2, back-migrating once. The
-    // operands are the double-typed .real/.imag members (member2t over the
-    // complex struct, as complex_member does) and each IEEE op carries the
-    // default __ESBMC_rounding_mode symbol migrate_expr attaches to a legacy
-    // ieee_* node -- so the back-migrated struct matches the legacy
-    // make_complex(ieee_*) path (goto byte-identical). Like complex_mul.
     const type2tc dt2 = double_type2();
-    const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-    expr2tc lhs2, rhs2;
-    migrate_expr(lhs_complex, lhs2);
-    migrate_expr(rhs_complex, rhs2);
+    const expr2tc rm = rounding_mode();
+    const expr2tc lhs2 = migrate_expr(lhs_complex);
+    const expr2tc rhs2 = migrate_expr(rhs_complex);
+
+    // Includes the ZeroDivisionError guard.
+    if (op == "Div")
+      return complex_div(lhs2, rhs2, element);
+
     const expr2tc a = complex_part(lhs2, "real");
     const expr2tc b = complex_part(lhs2, "imag");
     const expr2tc c = complex_part(rhs2, "real");
     const expr2tc d = complex_part(rhs2, "imag");
 
-    if (op == "Eq" || op == "NotEq")
-    {
-      // Eq: (a == c) && (b == d);  NotEq: (a != c) || (b != d)
-      const expr2tc re_eq = equality2tc(a, c);
-      const expr2tc im_eq = equality2tc(b, d);
-      if (op == "Eq")
-        return migrate_expr_back(and2tc(re_eq, im_eq));
-      return migrate_expr_back(or2tc(not2tc(re_eq), not2tc(im_eq)));
-    }
-
-    auto mk = [&](const expr2tc &re, const expr2tc &im) {
-      std::vector<expr2tc> members{re, im};
-      return migrate_expr_back(
-        constant_struct2tc(get_complex_struct_type2(), members));
-    };
-
-    if (op == "Add")
-      return mk(ieee_add2tc(dt2, a, c, rm), ieee_add2tc(dt2, b, d, rm));
-
-    if (op == "Sub")
-      return mk(ieee_sub2tc(dt2, a, c, rm), ieee_sub2tc(dt2, b, d, rm));
-
-    if (op == "Mult")
-    {
-      const expr2tc ac = ieee_mul2tc(dt2, a, c, rm);
-      const expr2tc bd = ieee_mul2tc(dt2, b, d, rm);
-      const expr2tc ad = ieee_mul2tc(dt2, a, d, rm);
-      const expr2tc bc = ieee_mul2tc(dt2, b, c, rm);
-      return mk(ieee_sub2tc(dt2, ac, bd, rm), ieee_add2tc(dt2, ad, bc, rm));
-    }
-
-    // Div — delegate to complex_div which includes ZeroDivisionError guard.
-    return complex_div(lhs_complex, rhs_complex, element);
+    expr2tc result;
+    if (op == "Eq")
+      result = and2tc(equality2tc(a, c), equality2tc(b, d));
+    else if (op == "NotEq")
+      result = or2tc(not2tc(equality2tc(a, c)), not2tc(equality2tc(b, d)));
+    else if (op == "Mult")
+      result = complex_mul(lhs2, rhs2);
+    else if (op == "Add")
+      result =
+        complex_value(ieee_add2tc(dt2, a, c, rm), ieee_add2tc(dt2, b, d, rm));
+    else
+      result =
+        complex_value(ieee_sub2tc(dt2, a, c, rm), ieee_sub2tc(dt2, b, d, rm));
+    return migrate_expr_back(result);
   }
 
   return raise_complex_type_error("unsupported operation for complex operands");
@@ -659,23 +613,9 @@ exprt complex_handler::handle_unary_op(
 
   assert(op == "USub" && "handle_unary_op: unexpected operator");
 
-  // USub: negate both components. V.3: built in IREP2, back-migrated once (the
-  // 0.0 - x IEEE subtractions carry the default __ESBMC_rounding_mode symbol
-  // migrate_expr attaches to a legacy ieee_sub node). Mirrors complex_mul.
-  const type2tc dt2 = double_type2();
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  const expr2tc zero = from_double(0.0, dt2);
-  expr2tc operand2;
-  migrate_expr(operand, operand2);
-  const expr2tc real = complex_part(operand2, "real");
-  const expr2tc imag = complex_part(operand2, "imag");
-
-  const expr2tc neg_real = ieee_sub2tc(dt2, zero, real, rm);
-  const expr2tc neg_imag = ieee_sub2tc(dt2, zero, imag, rm);
-
-  std::vector<expr2tc> members{neg_real, neg_imag};
-  return migrate_expr_back(
-    constant_struct2tc(get_complex_struct_type2(), members));
+  const expr2tc z = migrate_expr(operand);
+  return migrate_expr_back(complex_value(
+    negated(complex_part(z, "real")), negated(complex_part(z, "imag"))));
 }
 
 // -----------------------------------------------------------------------
@@ -705,14 +645,9 @@ exprt complex_handler::handle_attribute(const nlohmann::json &element) const
   if (!is_complex_type(obj_expr.type()))
     return nil_exprt();
 
-  const typet &dt = cached_double_type();
-  exprt real = complex_member(obj_expr, "real", dt);
-  exprt imag = complex_member(obj_expr, "imag", dt);
-  exprt zero = from_double(0.0, dt);
-
-  exprt neg_imag("ieee_sub", dt);
-  neg_imag.copy_to_operands(zero, imag);
-  return make_complex(real, neg_imag);
+  const expr2tc z = migrate_expr(obj_expr);
+  return migrate_expr_back(
+    complex_value(complex_part(z, "real"), negated(complex_part(z, "imag"))));
 }
 
 // -----------------------------------------------------------------------
@@ -801,10 +736,10 @@ exprt complex_handler::handle_cmath_log(
     if (ln_z.statement() == "cpp-throw")
       return ln_z;
 
-    const typet &dt = cached_double_type();
-    exprt ln10 =
-      make_complex(from_double(2.302585092994046, dt), from_double(0.0, dt));
-    return complex_div(ln_z, ln10, call);
+    const type2tc dt = double_type2();
+    const expr2tc ln10 =
+      complex_value(from_double(2.302585092994046, dt), from_double(0.0, dt));
+    return complex_div(migrate_expr(ln_z), ln10, call);
   }
 
   // func_name == "log"
@@ -834,5 +769,7 @@ exprt complex_handler::handle_cmath_log(
   if (ln_base.statement() == "cpp-throw")
     return ln_base;
 
-  return complex_div(ln_z, ln_base, call);
+  const expr2tc numerator = migrate_expr(ln_z);
+  const expr2tc denominator = migrate_expr(ln_base);
+  return complex_div(numerator, denominator, call);
 }

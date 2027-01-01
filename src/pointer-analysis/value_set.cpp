@@ -26,7 +26,8 @@ void value_sett::output(std::ostream &out) const
   // might point at.
   for (const auto &value : values)
   {
-    std::string identifier, display_name;
+    std::string identifier;
+    std::string display_name;
 
     const entryt &e = value.second;
 
@@ -72,13 +73,13 @@ void value_sett::output(std::ostream &out) const
         if (obj.offset_is_set)
           result += integer2string(obj.offset) + "";
         else
-          result += "*";
+          result += '*';
 
         result += ", " + std::to_string(obj.offset_alignment);
 
         result += ", " + from_type(ns, identifier, o->type);
 
-        result += ">";
+        result += '>';
       }
 
       // Actually print.
@@ -186,7 +187,7 @@ void value_sett::get_cast_value_set(
   // An aggregate read back from a byte buffer is a cast of its stitched bytes
   // to it (#13564): any of its members may hold any address among those bytes.
   if (is_scalar_type(from) && !is_scalar_type(expr))
-    paths.push_back("");
+    paths.emplace_back("");
   for (const std::string &path : paths)
     get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
   // The address may also have been stored in pieces, which no member's set
@@ -209,7 +210,8 @@ void value_sett::get_if_value_set(
   bool under_deref) const
 {
   // The expression might evaluate to either arm, so take the value set of both.
-  object_mapt true_set, false_set;
+  object_mapt true_set;
+  object_mapt false_set;
   get_value_set_rec_cached(
     ifval.true_value, true_set, suffix, original_type, under_deref);
   get_value_set_rec_cached(
@@ -415,12 +417,14 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   const std::vector<irep_idt> &names,
   const std::string &rest)
 {
-  size_t len = 0, matches = 0, no = 0;
+  size_t len = 0;
+  size_t matches = 0;
+  size_t no = 0;
 
   for (size_t i = 0; i < names.size(); i++)
   {
     const std::string &name = names[i].as_string();
-    if (name.size() < len || rest.compare(0, name.size(), name) != 0)
+    if (name.size() < len || !rest.starts_with(name))
       continue;
     if (
       rest.size() > name.size() && rest[name.size()] != '.' &&
@@ -684,7 +688,18 @@ void value_sett::get_constant_union_value_set(
       rest = rest.substr(1 + comp->second);
   }
 
-  get_value_set_rec_cached(cu.datatype_members[0], dest, rest, original_type);
+  get_union_arm_value_set(cu.datatype_members[0], dest, rest, original_type);
+}
+
+void value_sett::get_union_arm_value_set(
+  const expr2tc &arm,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type) const
+{
+  get_value_set_rec_cached(arm, dest, suffix, original_type);
+  if (!suffix.empty())
+    get_value_set_rec_cached(arm, dest, "", original_type);
 }
 
 std::optional<BigInt> value_sett::constant_pointer_arith_offset(
@@ -1069,17 +1084,17 @@ void value_sett::get_value_set_rec(
 
   // Handle constant arrays being indexed (e.g., function pointer dispatch
   // tables)
-  if (is_constant_array_of2t(expr) || is_constant_array2t(expr))
+  if (
+    (is_constant_array_of2t(expr) || is_constant_array2t(expr)) &&
+    (!suffix.empty() && suffix[0] == '['))
+
   {
-    if (!suffix.empty() && suffix[0] == '[')
-    {
-      std::string remaining_suffix = suffix.substr(2); // Remove "[]" prefix
-      expr->foreach_operand(
-        [this, &dest, &remaining_suffix, &original_type](const expr2tc &e) {
-          get_value_set_rec_cached(e, dest, remaining_suffix, original_type);
-        });
-      return;
-    }
+    std::string remaining_suffix = suffix.substr(2); // Remove "[]" prefix
+    expr->foreach_operand(
+      [this, &dest, &remaining_suffix, &original_type](const expr2tc &e) {
+        get_value_set_rec_cached(e, dest, remaining_suffix, original_type);
+      });
+    return;
   }
 
   if (is_constant_expr(expr))
@@ -1106,7 +1121,7 @@ void value_sett::get_value_set_rec(
     case sideeffect2t::allockind::realloc:
     case sideeffect2t::allockind::malloc:
     {
-      assert(suffix == "");
+      assert(suffix.empty());
       const type2tc &dynamic_type = side.alloctype;
 
       expr2tc locnum = gen_ulong(location_number);
@@ -1119,7 +1134,7 @@ void value_sett::get_value_set_rec(
     case sideeffect2t::allockind::cpp_new:
     case sideeffect2t::allockind::cpp_new_arr:
     {
-      assert(suffix == "");
+      assert(suffix.empty());
       assert(is_pointer_type(side.type));
 
       expr2tc locnum = gen_ulong(location_number);
@@ -1162,51 +1177,32 @@ void value_sett::get_value_set_rec(
       with.source_value, tmp_map0, suffix, original_type);
     make_union(dest, tmp_map0);
 
-    // Only consider the update value if we're actually accessing an element
-    // that could be the updated one
-    bool should_include_update = false;
-
-    if (is_array_type(with.source_value->type))
+    // Read the update value with what follows the component it replaces, and
+    // skip it if the suffix names another component (#14423).
+    const type2tc &source_type = with.source_value->type;
+    std::string rest;
+    if (!suffix.empty() && is_array_or_vector_type(source_type))
     {
-      // For arrays: if suffix indicates array access, we might hit the updated
-      // element
-      if (suffix.empty() || suffix.find("[]") == 0)
-        should_include_update = true;
+      if (!suffix.starts_with("[]"))
+        return;
+      rest = suffix.substr(2);
     }
-    else if (
-      is_struct_type(with.source_value->type) ||
-      is_union_type(with.source_value->type))
+    else if (!suffix.empty() && is_constant_string2t(with.update_field))
     {
-      // For structs: check if the suffix matches the updated field
-      if (is_constant_string2t(with.update_field))
-      {
-        const std::string &updated_field =
-          to_constant_string2t(with.update_field).value.as_string();
-        std::string expected_suffix = "." + updated_field;
-
-        // Include update if suffix matches the updated field or is empty
-        if (suffix.empty() || suffix.find(expected_suffix) == 0)
-          should_include_update = true;
-      }
-      else
-      {
-        // Unknown which field is being updated, be conservative
-        should_include_update = true;
-      }
+      auto comp = match_leading_component(
+        {to_constant_string2t(with.update_field).value}, suffix.substr(1));
+      if (!comp)
+        return;
+      rest = suffix.substr(1 + comp->second);
     }
+
+    object_mapt tmp_map2;
+    if (is_union_type(source_type))
+      get_union_arm_value_set(with.update_value, tmp_map2, rest, original_type);
     else
-    {
-      // Unknown type, be conservative
-      should_include_update = true;
-    }
-
-    if (should_include_update)
-    {
-      object_mapt tmp_map2;
-      get_value_set_rec_cached(with.update_value, tmp_map2, "", original_type);
-      make_union(dest, tmp_map2);
-    }
-
+      get_value_set_rec_cached(
+        with.update_value, tmp_map2, rest, original_type);
+    make_union(dest, tmp_map2);
     return;
   }
 
@@ -1325,9 +1321,9 @@ void value_sett::get_value_set_rec(
     // find the pointer operand
     // XXXjmorse - polymorphism.
     const expr2tc &op0 =
-      (is_add2t(expr)) ? to_add2t(expr).side_1 : to_sub2t(expr).side_1;
+      is_add2t(expr) ? to_add2t(expr).side_1 : to_sub2t(expr).side_1;
     const expr2tc &op1 =
-      (is_add2t(expr)) ? to_add2t(expr).side_2 : to_sub2t(expr).side_2;
+      is_add2t(expr) ? to_add2t(expr).side_2 : to_sub2t(expr).side_2;
 
     assert(
       (!is_pointer_type(expr) ||
@@ -1592,16 +1588,10 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
       const symbolt *sym = ns.lookup(to_symbol2t(expr).thename);
       if (sym != nullptr)
       {
-        const irept &a = sym->get_type().find("alignment");
-        if (a.is_not_nil())
-        {
-          assert(a.is_constant());
-          irep_idt v = static_cast<const exprt &>(a).value();
-          BigInt V = binary2integer(v.as_string(), false);
-          assert(V.is_positive());
-          assert(V <= UINT_MAX);
-          obj.offset_alignment = V.to_uint64();
-        }
+        const BigInt alignment = sym->explicit_alignment();
+        assert(alignment <= UINT_MAX);
+        if (alignment > 0)
+          obj.offset_alignment = alignment.to_uint64();
       }
     }
 
@@ -1699,9 +1689,8 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
           // Extract an offset from the old offset if set, otherwise the
           // alignment field.
-          uint64_t old_align = (o.offset_is_set)
-                                 ? offset2align(object, o.offset)
-                                 : o.offset_alignment;
+          uint64_t old_align = o.offset_is_set ? offset2align(object, o.offset)
+                                               : o.offset_alignment;
 
           o.offset_alignment = std::min(index_align, old_align);
           o.offset_is_set = false;
@@ -1791,7 +1780,7 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
 
     // This may or may not have a constant offset
     objectt o =
-      (is_constant_int2t(extract.source_offset))
+      is_constant_int2t(extract.source_offset)
         ? objectt(true, to_constant_int2t(extract.source_offset).value)
         // Unclear what to do about alignments; default to nothing.
         : objectt(false, 1);
@@ -2127,7 +2116,7 @@ void value_sett::do_free(const expr2tc &op)
       {
         const expr2tc &instance = to_dynamic_object2t(object).instance;
 
-        if (to_mark.count(instance) == 0)
+        if (!to_mark.contains(instance))
           set(new_object_map, o_it);
         else
         {
@@ -2312,7 +2301,7 @@ void value_sett::do_function_call(
        ++it, ++it2)
   {
     const std::string &identifier = it->as_string();
-    if (identifier == "")
+    if (identifier.empty())
       continue;
 
     add_var(identifier, "");
@@ -2522,7 +2511,7 @@ void value_sett::carry(
     carry(id, to_array_type(t).subtype, suffix + "[]");
   else if (
     is_bv_type(t) || is_vector_type(t) ||
-    (is_pointer_type(t) && suffix.find("[]") != std::string::npos))
+    (is_pointer_type(t) && suffix.contains("[]")))
     carried.insert(id + suffix);
 }
 

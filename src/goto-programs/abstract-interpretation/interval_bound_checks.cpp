@@ -48,7 +48,7 @@ public:
       check_loop_heads(f_it->second.body);
     Forall_goto_functions (f_it, checks.program)
       Forall_goto_program_instructions (i_it, f_it->second.body)
-        if (number.count(&*i_it))
+        if (number.contains(&*i_it))
           check_at(f_it->second.body, i_it, expr2tc());
     checks.program.update();
   }
@@ -123,9 +123,9 @@ private:
     // Past the head's own assumptions, a bound may belong to an inner loop.
     std::vector<targett> bounds;
     for (targett t = head; t->is_assume() && t->inductive_step_instruction &&
-                           (t == head || !heads.count(&*t));
+                           (t == head || !heads.contains(&*t));
          ++t)
-      if (number.count(&*t))
+      if (number.contains(&*t))
         bounds.push_back(t);
     if (bounds.empty())
       return;

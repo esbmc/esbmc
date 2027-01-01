@@ -123,7 +123,7 @@ void goto_coveraget::replace_all_asserts_to_guard(
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -186,7 +186,7 @@ void goto_coveraget::replace_all_asserts_to_assume()
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -241,8 +241,8 @@ void goto_coveraget::branch_function_coverage()
         continue;
 
       auto in_verifying_files = [&](const goto_programt::instructiont &ins) {
-        return location_pool.count(
-                 get_filename_from_path(ins.location.file().as_string())) != 0;
+        return location_pool.contains(
+          get_filename_from_path(ins.location.file().as_string()));
       };
 
       // Add a false assert at the first instruction belonging to one of the
@@ -446,7 +446,8 @@ void goto_coveraget::instrument_decision(
   // filter above already skipped it), so this is a no-op there.
   if (
     !exclude_contracts.empty() &&
-    exclude_contracts.count(it->location.get("sol_decl_contract").as_string()))
+    exclude_contracts.contains(
+      it->location.get("sol_decl_contract").as_string()))
     return;
 
   // Edge keys (guard_str, location.as_string()) — exactly the
@@ -475,13 +476,13 @@ void goto_coveraget::instrument_decision(
   // removes one observation only and perturbs no other branch;
   // the cross-run cover is monotone-∃ (a real witness stays
   // valid). Only true P_SATISFIABLE is ever written back.
-  if (!covered_set.count(k_g))
+  if (!covered_set.contains(k_g))
   {
     insert_assert(goto_program, it, cond);
     if (cond_reverts)
       std::prev(it)->location.set("sol_revert_edge", true);
   }
-  if (!covered_set.count(k_ng))
+  if (!covered_set.contains(k_ng))
   {
     insert_assert(goto_program, it, neg);
     if (neg_reverts)
@@ -575,7 +576,7 @@ void goto_coveraget::branch_coverage()
           get_filename_from_path(it->location.file().as_string());
         // skip if it's not the verifying files
         // probably a library
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->location.property().as_string() == "skipped")
@@ -698,7 +699,8 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     }
 
     relt base;
-    expr2tc s1, s2;
+    expr2tc s1;
+    expr2tc s2;
     if (is_equality2t(g))
     {
       base = R_EQ;
@@ -870,7 +872,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
         // empty integer range, e.g. x<0 && x>10
         return true;
       // Single admissible point that is also excluded, e.g. x==1 && x!=1.
-      if (b.lo == b.hi && b.excluded.count(b.lo))
+      if (b.lo == b.hi && b.excluded.contains(b.lo))
         return true;
     }
   }
@@ -939,7 +941,7 @@ void goto_coveraget::k_path_coverage()
     {
       std::string cur_filename =
         get_filename_from_path(it->location.file().as_string());
-      if (location_pool.count(cur_filename) == 0)
+      if (!location_pool.contains(cur_filename))
         continue;
 
       if (it->location.property().as_string() == "skipped")
@@ -1282,7 +1284,7 @@ void goto_coveraget::condition_coverage()
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->location.property().as_string() == "skipped")
@@ -1435,7 +1437,7 @@ void goto_coveraget::gen_cond_cov_assert(
   if (n == 0)
     return; // atom
 
-  auto recurse_all = [&]() {
+  auto recurse_all = [&] {
     for (std::size_t i = 0; i < n; ++i)
       gen_cond_cov_assert(*ptr->get_sub_expr(i), pre_cond, goto_program, it);
   };
@@ -1747,8 +1749,7 @@ bool goto_coveraget::is_target_func(
   // matches func_modifierName.
   if (
     config.language.lid == language_idt::SOLIDITY &&
-    sym_name.size() > tgt_name.size() &&
-    sym_name.substr(0, tgt_name.size()) == tgt_name &&
+    sym_name.size() > tgt_name.size() && sym_name.starts_with(tgt_name) &&
     sym_name[tgt_name.size()] == '_')
     return true;
 
@@ -1850,7 +1851,9 @@ static std::string contract_of(const std::string &mangled_id)
 // also verified safe, then we say this claim is unreachable
 void goto_coveraget::negating_asserts(const std::string &tgt_spec)
 {
-  std::string contract, fname, target_line;
+  std::string contract;
+  std::string fname;
+  std::string target_line;
   parse_negate_spec(tgt_spec, contract, fname, target_line);
 
   std::string old = target_function;
@@ -1875,7 +1878,7 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -1931,7 +1934,7 @@ bool goto_coveraget::filter(
   const goto_programt &goto_program) const
 {
   // "--function" mode
-  if (target_function != "" && !is_target_func(func_name, target_function))
+  if (!target_function.empty() && !is_target_func(func_name, target_function))
     return true;
 
   // Skip the function that is labelled with "__ESBMC_HIDE"

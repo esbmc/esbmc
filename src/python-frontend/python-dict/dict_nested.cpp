@@ -83,7 +83,7 @@ const symbolt &python_dict_handler::heap_copy_dict(
   alloc_call.function() = build_symbol(*alloca_func);
   alloc_call.lhs() = build_symbol(ptr_var);
   alloc_call.arguments().push_back(size);
-  alloc_call.type() = ptr_type;
+  alloc_call.type() = std::move(ptr_type);
   alloc_call.location() = location;
   target_block.copy_to_operands(alloc_call);
 

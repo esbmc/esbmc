@@ -208,7 +208,8 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         const expr2tc ptr = is_dereference2t(src)
                               ? strip_typecasts(to_dereference2t(src).value)
                               : expr2tc();
-        irep_idt root_ptr, root_field;
+        irep_idt root_ptr;
+        irep_idt root_field;
         if (ptr && is_symbol2t(ptr))
           result.ptr_field_targets[to_symbol2t(ptr).thename].insert(path);
         // A path through more than one pointer, e.g. `o->sub->a`. Record the
@@ -512,7 +513,7 @@ static bool withhold_whole_object_frame(
 {
   return mode == frame_modet::ASSUME && is_symbol2t(var) &&
          is_array_type(var->type) &&
-         classified.array_elem_targets.count(to_symbol2t(var).thename) != 0;
+         classified.array_elem_targets.contains(to_symbol2t(var).thename);
 }
 
 void frame_enforcert::enforce_frame_rule(
@@ -667,7 +668,7 @@ expr2tc frame_enforcert::replace_old_with_snapshots(const expr2tc &expr) const
     std::string sym_name = id2string(sym.thename);
 
     // Check for __ESBMC_old pattern (from function contracts old() support)
-    if (sym_name.find("___ESBMC_old") != std::string::npos)
+    if (sym_name.contains("___ESBMC_old"))
     {
       for (const auto &entry : active_snapshots)
       {

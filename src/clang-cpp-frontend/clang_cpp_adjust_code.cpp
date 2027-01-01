@@ -182,7 +182,7 @@ void clang_cpp_adjust::adjust_for(codet &code)
     new_cond.copy_to_operands(decl.op0(), decl.op1());
     adjust_expr(new_cond);
 
-    code.op1() = new_cond;
+    code.op1() = std::move(new_cond);
     clang_c_adjust::adjust_for(code);
 
     // Remove assignment

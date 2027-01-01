@@ -263,7 +263,8 @@ smt_astt smt_solver_baset::convert_byte_extract_bv_mode(
   unsigned width;
   width = data.source_value->type->get_width();
 
-  unsigned int upper, lower;
+  unsigned int upper;
+  unsigned int lower;
   if (!data.big_endian)
   {
     lower = intref.value.to_uint64() * 8; // i*8

@@ -10,7 +10,7 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import classes_by_name, mentions, parent_map
+from preprocessor.binding_sites import classes_by_name, mentions, parent_map, stored_names
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -259,12 +259,7 @@ def _method_value_nodes(expr):
 
 
 def _locals_of(fn):
-    names = {a.arg for a in fn.args.args}
-    names |= {
-        n.id
-        for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
-    return names
+    return {a.arg for a in fn.args.args} | stored_names([fn])
 
 
 def _has_plain_signature(fn):

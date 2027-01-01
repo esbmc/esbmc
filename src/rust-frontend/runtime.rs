@@ -61,6 +61,28 @@ pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
     assert!(invariant());
 }
 
+/// The classes of a `char` after the last ASCII one, in place of core's lookups in its
+/// Unicode tables.
+pub mod unicode {
+    // Neither a loop nor a branch, as in `in_escaped_range`. Each range is its first and
+    // last character. Of those after `every second`, as where the cases alternate, only
+    // the characters an even distance from the first are in the class.
+    macro_rules! class {
+        ($name:ident: $($first:literal $last:literal,)*
+         every second: $($even_first:literal $even_last:literal,)*) => {
+            #[inline]
+            pub fn $name(c: char) -> bool {
+                let c = c as u32;
+                let mut found = false;
+                $(found |= ($first <= c) & (c <= $last);)*
+                $(found |= ($even_first <= c) & (c <= $even_last) & ((c ^ $even_first) & 1 == 0);)*
+                found
+            }
+        };
+    }
+    include!("classes.rs");
+}
+
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.
@@ -1693,6 +1715,34 @@ pub mod rotation {
     }
 }
 
+/// core's `raw_eq` of two arrays, element by element: core compares only arrays whose
+/// elements are equal exactly when their bytes are. It reads all bytes, which must be
+/// initialised, so the loop does not stop at the first difference.
+pub mod equality {
+    #[inline]
+    pub fn arrays<T: PartialEq, const N: usize>(a: &[T; N], b: &[T; N]) -> bool {
+        let mut equal = true;
+        let mut i = 0;
+        while i < N {
+            equal &= a[i] == b[i];
+            i += 1;
+        }
+        equal
+    }
+}
+
+/// `String::try_reserve`, for which rustc exports no MIR.
+pub mod strings {
+    use std::collections::TryReserveError;
+
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn try_reserve(text: &mut String, additional: usize) -> Result<(), TryReserveError> {
+        // SAFETY: the bytes stay as they are.
+        unsafe { text.as_mut_vec() }.try_reserve(additional)
+    }
+}
+
 /// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
 pub mod boxed_str {
     #[inline]
@@ -1702,5 +1752,18 @@ pub mod boxed_str {
     #[inline]
     pub fn default() -> Box<str> {
         Box::from("")
+    }
+}
+
+/// `exit` and `abort` as function values, for which rustc exports no MIR. The driver
+/// lowers the calls.
+pub mod process {
+    #[inline]
+    pub fn exit(code: i32) -> ! {
+        std::process::exit(code)
+    }
+    #[inline]
+    pub fn abort() -> ! {
+        std::process::abort()
     }
 }

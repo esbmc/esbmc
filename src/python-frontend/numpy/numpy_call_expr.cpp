@@ -66,7 +66,8 @@ exprt np_address_of(const exprt &obj)
 // element access below), a permitted index2t source.
 exprt np_index(const exprt &arr, const exprt &idx, const typet &t)
 {
-  expr2tc arr2, idx2;
+  expr2tc arr2;
+  expr2tc idx2;
   migrate_expr(arr, arr2);
   migrate_expr(idx, idx2);
   return migrate_expr_back(index2tc(migrate_type(t), arr2, idx2));
@@ -230,7 +231,7 @@ try_build_numpy_arange_list(const nlohmann::json &call)
 
   std::vector<numeric_value> args;
   args.reserve(call["args"].size());
-  for (auto arg : call["args"])
+  for (const auto &arg : call["args"])
   {
     numeric_value value;
     if (!try_extract_numeric_constant(arg, value))
@@ -356,11 +357,10 @@ try_extract_scalar_constant(const nlohmann::json &node, scalar_value &out)
 
   try
   {
-    if (type == "BinOp")
-    {
-      if (try_extract_scalar_binary(node, out))
-        return true;
-    }
+    if ((type == "BinOp") && (try_extract_scalar_binary(node, out)))
+
+      return true;
+
     if (
       type == "Constant" && node.contains("value") &&
       node["value"].is_boolean())
@@ -529,7 +529,8 @@ static bool structurally_singular(const std::vector<std::vector<double>> &m)
   const std::size_t n = m.size();
   for (std::size_t i = 0; i < n; ++i)
   {
-    bool zero_row = true, zero_column = true;
+    bool zero_row = true;
+    bool zero_column = true;
     for (std::size_t j = 0; j < n; ++j)
     {
       zero_row = zero_row && m[i][j] == 0.0;
@@ -615,7 +616,8 @@ exact_det(const std::vector<std::vector<double>> &m)
   const std::optional<exact_lu_factors> f = exact_lu(m);
   if (!f)
     return std::nullopt;
-  double sign = f->sign, logarithm = 0.0;
+  double sign = f->sign;
+  double logarithm = 0.0;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
     sign *= f->lu[i][i] < 0 ? -1.0 : 1.0;
@@ -703,7 +705,7 @@ det_radius(const std::vector<std::vector<double>> &m, double determinant)
   const double scale = permanent_of_magnitudes(m);
   const double magnitude = std::fabs(determinant);
   const double logarithm = magnitude > 0 ? std::fabs(std::log(magnitude)) : 0;
-  return lapack_tolerance * (scale + magnitude * (1.0 + logarithm));
+  return lapack_tolerance * (scale + (magnitude * (1.0 + logarithm)));
 }
 
 // A solve with A rounds each entry of its result by about
@@ -817,13 +819,13 @@ static std::vector<std::vector<double>> gauss_jordan(
       const double factor = m[i][k] / m[k][k];
       const bool exact_factor = std::fma(factor, m[k][k], -m[i][k]) == 0.0;
       const double factor_error =
-        std::fabs(factor) *
-        (error[i][k] / std::fabs(m[i][k]) + error[k][k] / std::fabs(m[k][k]) +
-         (exact_factor ? 0.0 : DBL_EPSILON));
+        std::fabs(factor) * ((error[i][k] / std::fabs(m[i][k])) +
+                             (error[k][k] / std::fabs(m[k][k])) +
+                             (exact_factor ? 0.0 : DBL_EPSILON));
       for (std::size_t j = k; j < n; ++j)
         error[i][j] += eliminate(m[i][j], factor, m[k][j]) +
-                       std::fabs(factor) * error[k][j] +
-                       std::fabs(m[k][j]) * factor_error;
+                       (std::fabs(factor) * error[k][j]) +
+                       (std::fabs(m[k][j]) * factor_error);
       for (std::size_t j = 0; j < rhs[i].size(); ++j)
         rhs[i][j] -= factor * rhs[k][j];
     }
@@ -2325,8 +2327,9 @@ linspace_points(double start, double stop, std::size_t num, bool endpoint)
   const std::size_t div = endpoint ? num - 1 : num;
   const double step = div > 0 ? (stop - start) / static_cast<double>(div) : 0.0;
   std::vector<double> points;
+  points.reserve(num);
   for (std::size_t i = 0; i < num; ++i)
-    points.push_back(static_cast<double>(i) * step + start);
+    points.push_back((static_cast<double>(i) * step) + start);
   if (endpoint && num > 1)
     points.back() = stop;
   return points;
@@ -2436,7 +2439,7 @@ materialize_arange_float(double start, double stop, double step)
   const auto count = static_cast<std::size_t>(count_d);
   for (std::size_t i = 0; i < count; ++i)
     node["elts"].push_back(build_constant_node(
-      make_float_value(start + static_cast<double>(i) * delta)));
+      make_float_value(start + (static_cast<double>(i) * delta))));
   return node;
 }
 
@@ -2588,14 +2591,14 @@ static nlohmann::json arange_in_dtype(
       const auto delta = static_cast<uint64_t>(next["value"].get<int64_t>()) -
                          static_cast<uint64_t>(v0);
       list["elts"].push_back(
-        wrap_to_numpy_integer(static_cast<uint64_t>(v0) + i * delta, dtype));
+        wrap_to_numpy_integer(static_cast<uint64_t>(v0) + (i * delta), dtype));
     }
     else
     {
       const double v0 = head["value"].get<double>();
       const double delta = next["value"].get<double>() - v0;
       list["elts"].push_back(build_constant_node(
-        make_float_value(v0 + static_cast<double>(i) * delta)));
+        make_float_value(v0 + (static_cast<double>(i) * delta))));
     }
   }
   return list;
@@ -2618,7 +2621,7 @@ materialize_arange_dtype(const nlohmann::json &args, const std::string &dtype)
 // Defined further down (dtype parsing/casting lives next to get_dtype());
 // forward-declared here so materialize_numpy_constructor_array can apply a
 // dtype= keyword instead of just tolerating its absence.
-static bool is_numpy_integer_dtype(const std::string &dtype);
+
 static nlohmann::json cast_numpy_literal_to_dtype(
   const nlohmann::json &node,
   const std::string &dtype);
@@ -2744,7 +2747,7 @@ static bool is_numpy_constructor_call_by_name(const nlohmann::json &call_node)
 
   static const std::set<std::string> constructors = {
     "zeros", "ones", "full", "eye", "identity", "linspace", "arange"};
-  return constructors.count(call_node["func"]["attr"].get<std::string>()) != 0;
+  return constructors.contains(call_node["func"]["attr"].get<std::string>());
 }
 
 // resolve_var()/resolve_numpy_var() copies only resolve a Name argument to
@@ -2797,7 +2800,7 @@ static bool is_numpy_logical_comparison_call(
     "logical_or",
     "logical_not",
     "where"};
-  return functions.count(call_node["func"]["attr"].get<std::string>()) != 0;
+  return functions.contains(call_node["func"]["attr"].get<std::string>());
 }
 
 static nlohmann::json make_bool_constant_node(bool value)
@@ -3142,8 +3145,8 @@ is_dynamic_list_backed_numpy_constructor(const nlohmann::json &call_node)
 
   static const std::set<std::string> dynamic_list_ctors = {
     "full", "eye", "identity", "linspace"};
-  return dynamic_list_ctors.count(
-           call_node["func"]["attr"].get<std::string>()) != 0;
+  return dynamic_list_ctors.contains(
+    call_node["func"]["attr"].get<std::string>());
 }
 
 static bool numeric_2d_list_is_rectangular(
@@ -3924,7 +3927,10 @@ static std::optional<std::vector<long long>> nocopy_reshape_strides(
   const std::size_t old_rank = dims.size();
   const std::size_t new_rank = new_shape.size();
   std::vector<long long> new_strides(new_rank, 0);
-  std::size_t oi = 0, oj = 1, ni = 0, nj = 1;
+  std::size_t oi = 0;
+  std::size_t oj = 1;
+  std::size_t ni = 0;
+  std::size_t nj = 1;
   while (ni < new_rank && oi < old_rank)
   {
     long long np = static_cast<long long>(new_shape[ni]);
@@ -4005,8 +4011,7 @@ std::optional<exprt> numpy_call_expr::try_build_reshape_pointer_view()
 
   const std::string source_id =
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
-  if (
-    source_id.empty() || converter_.numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !converter_.numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   // The operand is not the assignment's bound value.
@@ -4059,10 +4064,9 @@ bool numpy_call_expr::describe_view_operand(
   const std::string source_id =
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
   if (
-    source_id.empty() ||
-    converter_.numpy_array_symbols_.count(source_id) == 0 ||
-    (as_view && converter_.numpy_pointer_view_info_.count(
-                  lhs->identifier().as_string()) != 0))
+    source_id.empty() || !converter_.numpy_array_symbols_.contains(source_id) ||
+    (as_view && converter_.numpy_pointer_view_info_.contains(
+                  lhs->identifier().as_string())))
     return false;
 
   converter_.current_lhs = nullptr;
@@ -4103,7 +4107,7 @@ std::optional<exprt> numpy_call_expr::try_build_view_flatten_copy()
     converter_.resolve_name_symbol_id(arg["id"].get<std::string>());
   if (
     source_id.empty() ||
-    converter_.numpy_pointer_view_info_.count(source_id) == 0)
+    !converter_.numpy_pointer_view_info_.contains(source_id))
     return std::nullopt;
 
   exprt *lhs = converter_.current_lhs;
@@ -4127,19 +4131,11 @@ std::optional<exprt> numpy_call_expr::try_build_view_flatten_copy()
     *source, from_integer(0, size_type()), source->axes, &flat);
 }
 
-static std::optional<long long> literal_int(const nlohmann::json &node)
-{
-  numeric_value value;
-  if (!try_extract_numeric_constant(node, value) || !value.is_int)
-    return std::nullopt;
-  return value.int_value;
-}
-
 // A literal axis normalized against `rank`; nullopt when out of range.
 static std::optional<long long>
 literal_axis(const nlohmann::json &node, long long rank)
 {
-  std::optional<long long> axis = literal_int(node);
+  std::optional<long long> axis = try_extract_integer_constant(node);
   if (axis && *axis < 0)
     *axis += rank;
   if (!axis || *axis < 0 || *axis >= rank)
@@ -4289,7 +4285,7 @@ literal_broadcast_shape(const nlohmann::json &target)
   for (const auto &element :
        sequence ? target["elts"] : nlohmann::json::array({target}))
   {
-    const std::optional<long long> dim = literal_int(element);
+    const std::optional<long long> dim = try_extract_integer_constant(element);
     if (!dim || *dim < 0)
       return std::nullopt;
     shape.push_back(*dim);
@@ -4812,14 +4808,15 @@ static void reject_unlowered_ufunc_keywords(
     "trunc",
     "vecdot",
     "vecmat"};
-  if (!ufuncs.count(function))
+  if (!ufuncs.contains(function))
     return;
   for (const char *name : {"where", "out"})
-    if (const nlohmann::json *value = keyword_value(call, name))
-      if (!is_none_literal(*value) || std::string(name) == "where")
-        throw std::runtime_error(
-          "TypeError: numpy." + function + "() keyword '" + name +
-          "' is not supported");
+    if (
+      const nlohmann::json *value = keyword_value(call, name);
+      value && (!is_none_literal(*value) || std::string(name) == "where"))
+      throw std::runtime_error(
+        "TypeError: numpy." + function + "() keyword '" + name +
+        "' is not supported");
 }
 
 // Calls answered before the general paths: the scalar functions whose
@@ -4845,7 +4842,7 @@ numpy_call_expr::try_early_result(const std::string &function)
   if (std::optional<exprt> arithmetic = try_arithmetic_ufunc(function))
     return arithmetic;
   reject_unlowered_ufunc_keywords(call_, function);
-  if (!model_only.count(function))
+  if (!model_only.contains(function))
     return try_any_all_result(function);
   for (const nlohmann::json &arg : call_["args"])
   {
@@ -4853,7 +4850,7 @@ numpy_call_expr::try_early_result(const std::string &function)
     const bool array =
       type == "List" || type == "Tuple" ||
       (type == "Name" &&
-       converter_.numpy_array_symbols_.count(
+       converter_.numpy_array_symbols_.contains(
          converter_.resolve_name_symbol_id(arg["id"].get<std::string>())));
     if (array)
       throw std::runtime_error(
@@ -5133,7 +5130,8 @@ static auto create_binary_op(
   const T &lhs,
   const T &rhs)
 {
-  nlohmann::json left, right;
+  nlohmann::json left;
+  nlohmann::json right;
 
   if (type == kName)
   {
@@ -5283,7 +5281,7 @@ static bool is_named_numpy_dtype(const std::string &dtype)
     "complex128",
     "str",
     "object"};
-  return names.count(dtype) != 0;
+  return names.contains(dtype);
 }
 
 // A dtype= spelled as a call: np.dtype(...) builds a dtype object, which is
@@ -5814,7 +5812,7 @@ exprt numpy_call_expr::full_of_literal_array(
     throw std::runtime_error(
       "TypeError: numpy.full() with an array fill value is not supported");
   const nlohmann::json list = broadcast_full_fill(dims, *fill_shape, fill);
-  const bool any_float = list.dump().find('.') != std::string::npos;
+  const bool any_float = list.dump().contains('.');
   return literal_constructor_expr(apply_constructor_dtype(
     get_dtype().empty() && any_float
       ? cast_numpy_literal_to_dtype(list, "float64")
@@ -5921,7 +5919,7 @@ bool numpy_call_expr::is_math_function() const
     "det",       "matmul",   "inv",      "solve",   "norm",  "eig",
     "eigvals",   "svd",      "real",     "imag",    "conj",  "conjugate",
     "angle",     "abs"};
-  return functions.count(function_id_.get_function()) != 0;
+  return functions.contains(function_id_.get_function());
 }
 
 std::string numpy_call_expr::get_dtype() const
@@ -5991,6 +5989,7 @@ exprt numpy_call_expr::lapack_vector(
   double radius)
 {
   std::vector<exprt> values;
+  values.reserve(exact.size());
   for (double value : exact)
     values.push_back(lapack_value(value, radius));
   const typet element = values.front().type();
@@ -6006,6 +6005,7 @@ exprt numpy_call_expr::lapack_matrix(
   double radius)
 {
   std::vector<exprt> rows;
+  rows.reserve(exact.size());
   for (const auto &row : exact)
     rows.push_back(lapack_vector(row, radius));
   exprt array(
@@ -6065,7 +6065,8 @@ literal_fault(const nlohmann::json &arg, bool square)
   if (!is_list_literal(arg))
     return std::nullopt;
   const nlohmann::json &rows = arg["elts"];
-  std::size_t lists = 0, scalars = 0;
+  std::size_t lists = 0;
+  std::size_t scalars = 0;
   for (const auto &row : rows)
   {
     lists += is_list_literal(row);
@@ -6118,7 +6119,8 @@ static bool is_diagonal(const std::vector<std::vector<double>> &m)
 
 static bool is_triangular(const std::vector<std::vector<double>> &m)
 {
-  bool upper = true, lower = true;
+  bool upper = true;
+  bool lower = true;
   for (std::size_t i = 0; i < m.size(); ++i)
     for (std::size_t j = 0; j < m.size(); ++j)
     {
@@ -6170,11 +6172,13 @@ struct box_factor
 static double
 implied_bound(const std::vector<std::vector<box_factor>> &terms, double target)
 {
-  long double residual = -static_cast<long double>(target), spread = 0,
-              magnitude = std::fabs(static_cast<long double>(target));
+  long double residual = -static_cast<long double>(target);
+  long double spread = 0;
+  long double magnitude = std::fabs(static_cast<long double>(target));
   for (const auto &term : terms)
   {
-    long double centre = 1, high = 1;
+    long double centre = 1;
+    long double high = 1;
     for (const box_factor &f : term)
     {
       centre *= f.center;
@@ -6185,7 +6189,8 @@ implied_bound(const std::vector<std::vector<box_factor>> &terms, double target)
     magnitude += high;
   }
   return static_cast<double>(
-    2 * (std::fabs(residual) + spread + 8 * DBL_EPSILON * magnitude) + 1e-300L);
+    (2 * (std::fabs(residual) + spread + (8 * DBL_EPSILON * magnitude))) +
+    1e-300L);
 }
 
 static eigen_bounds widest(const eigen_bounds &a, const eigen_bounds &b)
@@ -6210,16 +6215,19 @@ static eigen_bounds pair_bounds(
   const dense_spectrum::complex_vector &v,
   double vector_radius)
 {
-  const double lr = lambda.real(), li = lambda.imag();
+  const double lr = lambda.real();
+  const double li = lambda.imag();
   const double r = vector_radius;
   eigen_bounds bounds{0.0, 0.0};
   std::vector<std::vector<box_factor>> squares;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
-    std::vector<std::vector<box_factor>> re, im;
+    std::vector<std::vector<box_factor>> re;
+    std::vector<std::vector<box_factor>> im;
     for (std::size_t j = 0; j < m.size(); ++j)
     {
-      const double ar = m[i][j].real(), ai = m[i][j].imag();
+      const double ar = m[i][j].real();
+      const double ai = m[i][j].imag();
       re.push_back({{ar, 0.0}, {v[j].real(), r}});
       re.push_back({{-ai, 0.0}, {v[j].imag(), r}});
       im.push_back({{ar, 0.0}, {v[j].imag(), r}});
@@ -6275,7 +6283,7 @@ eigenvalue_radius(const std::vector<std::vector<double>> &m, double square)
   const double separation = 2 * std::sqrt(std::fabs(square));
   if (separation == 0)
     return 1e-6 * norm;
-  return std::min(1e-12 * norm * (1 + norm / separation), 1e-6 * norm);
+  return std::min(1e-12 * norm * (1 + (norm / separation)), 1e-6 * norm);
 }
 
 // `values` in an order chosen nondeterministically: LAPACK's balancing may
@@ -6301,10 +6309,14 @@ numpy_call_expr::in_any_order(const std::vector<exprt> &values)
 std::vector<exprt>
 numpy_call_expr::eigenvalue_pair(const std::vector<std::vector<double>> &m)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
   const bool triangular = b == 0.0 || c == 0.0;
-  const double mid = (a + d) / 2, half = (a - d) / 2;
-  const double square = half * half + b * c;
+  const double mid = (a + d) / 2;
+  const double half = (a - d) / 2;
+  const double square = (half * half) + (b * c);
   const double radius = eigenvalue_radius(m, square);
   const double imag_radius = b == c ? 0.0 : radius;
   std::vector<std::pair<double, double>> pair;
@@ -6315,6 +6327,7 @@ numpy_call_expr::eigenvalue_pair(const std::vector<std::vector<double>> &m)
   else
     pair = {{mid, std::sqrt(-square)}, {mid, -std::sqrt(-square)}};
   std::vector<exprt> both;
+  both.reserve(pair.size());
   for (const auto &[re, im] : pair)
     both.push_back(
       make_complex(lapack_value(re, radius), lapack_value(im, imag_radius)));
@@ -6432,6 +6445,7 @@ static std::vector<exprt>
 signed_by(const exprt &flip, const std::vector<exprt> &v)
 {
   std::vector<exprt> column;
+  column.reserve(v.size());
   for (const exprt &value : v)
     column.push_back(if_exprt(flip, negate_double(value), value));
   return column;
@@ -6440,6 +6454,7 @@ signed_by(const exprt &flip, const std::vector<exprt> &v)
 static std::vector<exprt> constant_row(const std::vector<double> &row)
 {
   std::vector<exprt> values;
+  values.reserve(row.size());
   for (double value : row)
     values.push_back(from_double(value, double_type()));
   return values;
@@ -6475,9 +6490,13 @@ void numpy_call_expr::eigen_pair_2x2(
   std::vector<std::vector<exprt>> &columns,
   eigen_bounds &bounds)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-  const double mid = (a + d) / 2, half = (a - d) / 2;
-  const double square = half * half + b * c;
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
+  const double mid = (a + d) / 2;
+  const double half = (a - d) / 2;
+  const double square = (half * half) + (b * c);
   if (square < 0)
     throw std::runtime_error(
       "TypeError: numpy.linalg.eig of a matrix with complex eigenvalues is "
@@ -6493,7 +6512,7 @@ void numpy_call_expr::eigen_pair_2x2(
       : std::vector<double>{mid + std::sqrt(square), mid - std::sqrt(square)};
   const double norm = frobenius_norm(m);
   const double gap = std::fabs(lambdas[0] - lambdas[1]);
-  const double vector_radius = 1e-12 * (1 + norm / gap);
+  const double vector_radius = 1e-12 * (1 + (norm / gap));
   std::vector<exprt> found_values;
   std::vector<std::vector<exprt>> found_columns;
   const double value_radius = eigenvalue_radius(m, square);
@@ -6518,6 +6537,7 @@ void numpy_call_expr::eigen_pair_2x2(
   {
     values.push_back(if_exprt(swap, found_values[1 - k], found_values[k]));
     std::vector<exprt> column;
+    column.reserve(2);
     for (std::size_t i = 0; i < 2; ++i)
       column.push_back(
         if_exprt(swap, found_columns[1 - k][i], found_columns[k][i]));
@@ -6553,6 +6573,7 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
   const dense_spectrum::eigen_system system =
     dense_spectrum::real_eigen_system("eigvals", m);
   std::vector<exprt> values;
+  values.reserve(system.values.size());
   for (std::size_t k = 0; k < system.values.size(); ++k)
     values.push_back(make_complex(
       lapack_value(system.values[k], system.value_radius[k]),
@@ -6567,13 +6588,15 @@ std::vector<exprt> numpy_call_expr::squared_eigenvalues(
   const dense_spectrum::eigenvalue_squares &squares,
   const std::vector<exprt> &slots)
 {
-  std::vector<double> re, im;
+  std::vector<double> re;
+  std::vector<double> im;
   for (const std::complex<double> &center : squares.centers)
   {
     re.push_back(center.real());
     im.push_back(center.imag());
   }
-  std::vector<exprt> real_parts, imag_parts;
+  std::vector<exprt> real_parts;
+  std::vector<exprt> imag_parts;
   for (const exprt &slot : slots)
   {
     real_parts.push_back(selected_box(slot, re, squares.radius));
@@ -6581,6 +6604,7 @@ std::vector<exprt> numpy_call_expr::squared_eigenvalues(
   }
   assume_conjugate_pairs(real_parts, imag_parts);
   std::vector<exprt> values;
+  values.reserve(real_parts.size());
   for (std::size_t k = 0; k < real_parts.size(); ++k)
     values.push_back(make_complex(real_parts[k], imag_parts[k]));
   return values;
@@ -6627,7 +6651,8 @@ static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
 static std::pair<std::size_t, std::size_t>
 chain_of(const std::vector<double> &values, std::size_t k, double width)
 {
-  std::size_t first = k, last = k;
+  std::size_t first = k;
+  std::size_t last = k;
   while (first > 0 && values[first] - values[first - 1] <= width)
     --first;
   while (last + 1 < values.size() && values[last + 1] - values[last] <= width)
@@ -6662,18 +6687,15 @@ std::vector<exprt> numpy_call_expr::symmetric_eigenvalues(
 exprt numpy_call_expr::linalg_tuple(const std::vector<exprt> &parts)
 {
   std::vector<typet> types;
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   for (const exprt &part : parts)
   {
-    const exprt symbol = part.id() == "symbol" ? part : stored(part);
     types.push_back(part.type());
-    expr2tc member;
-    migrate_expr(symbol, member);
-    members.push_back(member);
+    members.push_back(part.id() == "symbol" ? part : stored(part));
   }
   const struct_typet type =
     converter_.get_tuple_handler().create_tuple_struct_type(types);
-  return migrate_expr_back(constant_struct2tc(migrate_type(type), members));
+  return python_expr::build_struct(type, members);
 }
 
 // A temporary holding `value`, which the relations over a result read as
@@ -6706,6 +6728,7 @@ static std::vector<std::vector<exprt>>
 constant_matrix_entries(const std::vector<std::vector<double>> &m)
 {
   std::vector<std::vector<exprt>> entries;
+  entries.reserve(m.size());
   for (const auto &row : m)
     entries.push_back(constant_row(row));
   return entries;
@@ -6742,6 +6765,7 @@ static exprt complex_columns(const std::vector<std::vector<exprt>> &columns)
   for (std::size_t i = 0; i < columns.size(); ++i)
   {
     std::vector<exprt> row;
+    row.reserve(columns.size());
     for (const auto &column : columns)
       row.push_back(column[i]);
     rows.push_back(complex_array(row));
@@ -6785,6 +6809,7 @@ static void diagonal_eigen_pairs(
   {
     values.push_back(from_double(m[j][j], double_type()));
     std::vector<exprt> column;
+    column.reserve(n);
     for (std::size_t i = 0; i < n; ++i)
       column.push_back(from_double(i == j ? 1.0 : 0.0, double_type()));
     columns.push_back(column);
@@ -6857,7 +6882,8 @@ diagonal_singular_triples(const std::vector<std::vector<double>> &m)
   std::vector<singular_triple> triples;
   for (std::size_t k : order)
   {
-    std::vector<double> u(n, 0.0), v(n, 0.0);
+    std::vector<double> u(n, 0.0);
+    std::vector<double> v(n, 0.0);
     u[k] = 1.0;
     v[k] = m[k][k] < 0 ? -1.0 : 1.0;
     triples.push_back({std::fabs(m[k][k]), u, v});
@@ -6892,11 +6918,14 @@ exprt numpy_call_expr::singular_values(
     sigma = dense_spectrum::singular_values_of(m);
   else if (n == 2)
   {
-    const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+    const double a = m[0][0];
+    const double b = m[0][1];
+    const double c = m[1][0];
+    const double d = m[1][1];
     const double largest =
       (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
     sigma = {
-      largest, largest == 0.0 ? 0.0 : std::fabs(a * d - b * c) / largest};
+      largest, largest == 0.0 ? 0.0 : std::fabs((a * d) - (b * c)) / largest};
   }
   else if (is_diagonal(m))
   {
@@ -6907,6 +6936,7 @@ exprt numpy_call_expr::singular_values(
   else
     sigma = dense_spectrum::singular_values_of(m);
   std::vector<exprt> values;
+  values.reserve(sigma.size());
   for (double value : sigma)
     values.push_back(lapack_value(value, radius));
   assume_singular_order(values);
@@ -6964,7 +6994,8 @@ exprt numpy_call_expr::selected_box(
   const std::vector<double> &exacts,
   const std::vector<double> &radii)
 {
-  std::vector<double> lows, highs;
+  std::vector<double> lows;
+  std::vector<double> highs;
   for (std::size_t k = 0; k < exacts.size(); ++k)
   {
     lows.push_back(exacts[k] - radii[k]);
@@ -7066,7 +7097,8 @@ exprt numpy_call_expr::clustered_eigen_pairs(
     dense_spectrum::symmetric_eigen_system(m);
   const std::vector<double> &exact = system.values;
   const double r = symmetric_value_radius(m);
-  std::vector<double> re_radius, im_radius;
+  std::vector<double> re_radius;
+  std::vector<double> im_radius;
   for (std::size_t k = 0; k < n; ++k)
   {
     const auto [first, last] = chain_of(exact, k, 2 * r);
@@ -7104,6 +7136,7 @@ exprt numpy_call_expr::squared_eigen_pairs(
       squares.centers.begin() + k)
       spaces[k] = dense_spectrum::eigenvector_space_of(m, squares, k);
   std::vector<std::vector<exprt>> columns;
+  columns.reserve(slots.size());
   for (std::size_t p = 0; p < slots.size(); ++p)
     columns.push_back(squared_column(
       squares,
@@ -7148,7 +7181,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
   std::size_t widest = 0;
   for (const auto &[first, space] : spaces)
     widest = std::max(widest, space.basis.size());
-  std::vector<exprt> parts, coefficients;
+  std::vector<exprt> parts;
+  std::vector<exprt> coefficients;
   for (std::size_t i = 0; i < 2 * n; ++i)
     parts.push_back(lapack_value(0.0, INFINITY));
   for (std::size_t l = 0; l < widest; ++l)
@@ -7187,7 +7221,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
   std::vector<exprt> column;
   for (std::size_t i = 0; i < n; ++i)
   {
-    const exprt &re = parts[i], &im = parts[n + i];
+    const exprt &re = parts[i];
+    const exprt &im = parts[n + i];
     relations.push_back(or_exprt(
       not_exprt(equality_exprt(imag, zero)), equality_exprt(im, zero)));
     if (!previous.empty())
@@ -7220,9 +7255,10 @@ std::vector<exprt> numpy_call_expr::separated_column(
   const double far = close_width(m) / 2;
   // The computed eigenvectors and the rounding of u.v err by far less.
   const exprt reach =
-    from_double(symmetric_value_radius(m) / far + 1e-14, double_type());
+    from_double((symmetric_value_radius(m) / far) + 1e-14, double_type());
   const exprt zero = from_double(0.0, double_type());
-  std::vector<exprt> x, y;
+  std::vector<exprt> x;
+  std::vector<exprt> y;
   exprt::operandst real_vector;
   for (std::size_t i = 0; i < n; ++i)
   {
@@ -7250,6 +7286,7 @@ std::vector<exprt> numpy_call_expr::separated_column(
   within.location() = converter_.get_location_from_decl(call_);
   converter_.add_instruction(within);
   std::vector<exprt> column;
+  column.reserve(n);
   for (std::size_t i = 0; i < n; ++i)
     column.push_back(make_complex(x[i], y[i]));
   return column;
@@ -7292,10 +7329,12 @@ void numpy_call_expr::bind_complex_eigenvector(
     for (const char *part : {"real", "imag"})
       near(residual, part, relation.residual, true_exprt());
   }
-  exprt squares = nil_exprt(), products = nil_exprt();
+  exprt squares = nil_exprt();
+  exprt products = nil_exprt();
   for (const exprt &x : v)
   {
-    const exprt re = complex_part(x, "real"), im = complex_part(x, "imag");
+    const exprt re = complex_part(x, "real");
+    const exprt im = complex_part(x, "imag");
     for (const exprt &term :
          {ieee_op("ieee_mul", re, re), ieee_op("ieee_mul", im, im)})
       squares = squares.is_nil() ? term : ieee_op("ieee_add", squares, term);
@@ -7389,7 +7428,8 @@ std::vector<exprt> numpy_call_expr::spectrum_order(
   std::vector<exprt> slots;
   for (std::size_t p = 0; p < orders.front().size(); ++p)
   {
-    std::vector<std::size_t> at, flags;
+    std::vector<std::size_t> at;
+    std::vector<std::size_t> flags;
     for (const auto &order : orders)
     {
       at.push_back(order[p]);
@@ -7471,7 +7511,10 @@ exprt numpy_call_expr::spectrum_result(
   bool with_vectors,
   bool real_input)
 {
-  std::vector<double> re, im, re_radius, im_radius;
+  std::vector<double> re;
+  std::vector<double> im;
+  std::vector<double> re_radius;
+  std::vector<double> im_radius;
   std::vector<bool> is_second;
   for (std::size_t k = 0; k < system.values.size(); ++k)
   {
@@ -7519,6 +7562,7 @@ exprt numpy_call_expr::bound_eigen_tuple(
     for (std::size_t p = 0; p < values.size(); ++p)
     {
       std::vector<exprt> column;
+      column.reserve(values.size());
       for (std::size_t i = 0; i < values.size(); ++i)
         column.push_back(index_exprt(
           index_exprt(v, from_integer(i, size_type()), v.type().subtype()),
@@ -7543,8 +7587,11 @@ std::vector<std::vector<exprt>> numpy_call_expr::eigenvector_columns(
 {
   const std::size_t n = m.size();
   const double r = system.vector_radius;
-  std::vector<std::size_t> first, last;
-  std::vector<std::vector<double>> re(n), im(n), im_radius(n);
+  std::vector<std::size_t> first;
+  std::vector<std::size_t> last;
+  std::vector<std::vector<double>> re(n);
+  std::vector<std::vector<double>> im(n);
+  std::vector<std::vector<double>> im_radius(n);
   for (std::size_t k = 0; k < system.candidates.size(); ++k)
   {
     first.push_back(re[0].size());
@@ -7596,7 +7643,8 @@ cofactor_terms(const std::vector<std::vector<exprt>> &m)
 {
   if (m.size() == 1)
     return {m[0][0], abs_double(m[0][0])};
-  exprt value, magnitude;
+  exprt value;
+  exprt magnitude;
   for (std::size_t j = 0; j < m.size(); ++j)
   {
     std::vector<std::vector<exprt>> minor;
@@ -7742,6 +7790,7 @@ exprt numpy_call_expr::symbolic_det(const std::vector<std::vector<exprt>> &m)
 static exprt largest_magnitude(const std::vector<exprt> &values)
 {
   std::vector<exprt> magnitudes;
+  magnitudes.reserve(values.size());
   for (const exprt &value : values)
     magnitudes.push_back(abs_double(value));
   return extreme_magnitude(magnitudes, ">");
@@ -7754,6 +7803,7 @@ static exprt infinity_norm(const std::vector<std::vector<exprt>> &m)
   for (const auto &row : m)
   {
     std::vector<exprt> magnitudes;
+    magnitudes.reserve(row.size());
     for (const exprt &entry : row)
       magnitudes.push_back(abs_double(entry));
     sums.push_back(sum_of_magnitudes(magnitudes, false));
@@ -7765,6 +7815,7 @@ static exprt
 dot_double(const std::vector<exprt> &a, const std::vector<exprt> &b)
 {
   std::vector<exprt> terms;
+  terms.reserve(a.size());
   for (std::size_t k = 0; k < a.size(); ++k)
     terms.push_back(ieee_op("ieee_mul", a[k], b[k]));
   return sum_of_magnitudes(terms, false);
@@ -7871,6 +7922,7 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
   for (std::size_t i = 0; i < columns.size(); ++i)
   {
     std::vector<exprt> row;
+    row.reserve(columns.size());
     for (const auto &column : columns)
       row.push_back(column[i]);
     rows.push_back(double_array(row));
@@ -7951,6 +8003,7 @@ exprt numpy_call_expr::runtime_inverse(
        b.empty() ? identity_columns(n) : std::vector<std::vector<exprt>>{b})
   {
     std::vector<exprt> column;
+    column.reserve(n);
     for (std::size_t i = 0; i < n; ++i)
       column.push_back(lapack_value(0.0, INFINITY));
     for (std::size_t i = 0; i < n; ++i)
@@ -8005,7 +8058,10 @@ numpy_call_expr::runtime_eigenvalues(const std::vector<std::vector<exprt>> &m)
     "LinAlgError",
     "Array must not contain infs or NaNs",
     not_exprt(entries_finite(m)));
-  const exprt &a = m[0][0], &b = m[0][1], &c = m[1][0], &d = m[1][1];
+  const exprt &a = m[0][0];
+  const exprt &b = m[0][1];
+  const exprt &c = m[1][0];
+  const exprt &d = m[1][1];
   const exprt tolerance = from_double(lapack_tolerance, double_type());
   const exprt scale = entry_scale(m);
   const exprt sum_bound = within_floor(ieee_op("ieee_mul", tolerance, scale));
@@ -8023,10 +8079,10 @@ numpy_call_expr::runtime_eigenvalues(const std::vector<std::vector<exprt>> &m)
   const exprt slack =
     ieee_op("ieee_mul", from_double(16.0, double_type()), product_bound);
   const exprt real = nondet_bool();
-  const exprt re1 = lapack_value(0.0, INFINITY),
-              re2 = lapack_value(0.0, INFINITY);
-  const exprt im1 = lapack_value(0.0, INFINITY),
-              im2 = lapack_value(0.0, INFINITY);
+  const exprt re1 = lapack_value(0.0, INFINITY);
+  const exprt re2 = lapack_value(0.0, INFINITY);
+  const exprt im1 = lapack_value(0.0, INFINITY);
+  const exprt im2 = lapack_value(0.0, INFINITY);
   const exprt zero = from_double(0.0, double_type());
   code_assumet shape{if_exprt(
     real,
@@ -8114,10 +8170,10 @@ std::vector<std::pair<exprt, exprt>> numpy_call_expr::runtime_eigenvalues_3x3(
      trace,
      minors,
      product({from_double(1e3, double_type()), scale, scale, scale})});
-  const exprt re1 = lapack_value(0.0, INFINITY),
-              re2 = lapack_value(0.0, INFINITY);
-  const exprt im1 = lapack_value(0.0, INFINITY),
-              im2 = lapack_value(0.0, INFINITY);
+  const exprt re1 = lapack_value(0.0, INFINITY);
+  const exprt re2 = lapack_value(0.0, INFINITY);
+  const exprt im1 = lapack_value(0.0, INFINITY);
+  const exprt im2 = lapack_value(0.0, INFINITY);
   const exprt zero = from_double(0.0, double_type());
   const exprt reach = ieee_op("ieee_add", scale, scale);
   exprt::operandst within;
@@ -8190,11 +8246,12 @@ exprt numpy_call_expr::runtime_eigen_pairs(
     const auto &[re, im] = spectrum[k];
     values.push_back(make_complex(re, im));
     std::vector<exprt> column;
-    exprt::operandst real_vector, conjugate_vector;
+    exprt::operandst real_vector;
+    exprt::operandst conjugate_vector;
     for (std::size_t i = 0; i < n; ++i)
     {
-      const exprt x = lapack_value(0.0, INFINITY),
-                  y = lapack_value(0.0, INFINITY);
+      const exprt x = lapack_value(0.0, INFINITY);
+      const exprt y = lapack_value(0.0, INFINITY);
       column.push_back(make_complex(x, y));
       real_vector.push_back(equality_exprt(y, zero));
       if (k > 0)
@@ -8243,7 +8300,10 @@ exprt numpy_call_expr::runtime_singular_values(
 {
   raise_linalg(
     "LinAlgError", "SVD did not converge", not_exprt(entries_finite(m)));
-  const exprt &a = m[0][0], &b = m[0][1], &c = m[1][0], &d = m[1][1];
+  const exprt &a = m[0][0];
+  const exprt &b = m[0][1];
+  const exprt &c = m[1][0];
+  const exprt &d = m[1][1];
   const exprt scale = entry_scale(m);
   const exprt bound = within_floor(product(
     {from_double(4.0 * lapack_tolerance, double_type()), scale, scale}));
@@ -8270,9 +8330,11 @@ exprt numpy_call_expr::runtime_singular_values(
 static std::vector<exprt>
 minors_of(const std::vector<std::vector<exprt>> &m, std::size_t k)
 {
-  const std::size_t rows = m.size(), cols = m[0].size();
+  const std::size_t rows = m.size();
+  const std::size_t cols = m[0].size();
   std::vector<exprt> minors;
-  std::vector<bool> row_pick(rows, false), col_pick(cols, false);
+  std::vector<bool> row_pick(rows, false);
+  std::vector<bool> col_pick(cols, false);
   std::fill(row_pick.begin(), row_pick.begin() + k, true);
   do
   {
@@ -8319,6 +8381,7 @@ static exprt reconstructed_entry(
   std::size_t k)
 {
   std::vector<exprt> terms;
+  terms.reserve(k);
   for (std::size_t l = 0; l < k; ++l)
     terms.push_back(ieee_op(
       "ieee_mul",
@@ -8338,6 +8401,7 @@ static exprt factor_product(
   bool columns)
 {
   std::vector<exprt> terms;
+  terms.reserve(length);
   for (std::size_t i = 0; i < length; ++i)
     terms.push_back(
       columns ? ieee_op(
@@ -8368,6 +8432,7 @@ exprt numpy_call_expr::runtime_singular_values_of(
   const exprt scale = entry_scale(m);
   const exprt squared = product({scale, scale});
   std::vector<exprt> sigmas;
+  sigmas.reserve(k);
   for (std::size_t j = 0; j < k; ++j)
     sigmas.push_back(lapack_value(0.0, INFINITY));
   assume_singular_order(sigmas);
@@ -8384,7 +8449,8 @@ exprt numpy_call_expr::runtime_singular_values_of(
   exprt power = squared;
   for (std::size_t order = 1; order <= k; ++order)
   {
-    exprt target = nil_exprt(), symmetric = nil_exprt();
+    exprt target = nil_exprt();
+    exprt symmetric = nil_exprt();
     for (const exprt &minor : minors_of(m, order))
     {
       const exprt term = ieee_op("ieee_mul", minor, minor);
@@ -8450,7 +8516,8 @@ exprt numpy_call_expr::runtime_hermitian_values(
 exprt numpy_call_expr::runtime_svd_factors(
   const std::vector<std::vector<exprt>> &m)
 {
-  const std::size_t rows = m.size(), cols = m[0].size();
+  const std::size_t rows = m.size();
+  const std::size_t cols = m[0].size();
   const std::size_t k = std::min(rows, cols);
   const bool full = svd_flag("full_matrices", true);
   const exprt s = stored(runtime_singular_values_of(m));
@@ -8459,6 +8526,7 @@ exprt numpy_call_expr::runtime_svd_factors(
     for (std::size_t i = 0; i < r; ++i)
     {
       std::vector<exprt> row;
+      row.reserve(c);
       for (std::size_t j = 0; j < c; ++j)
         row.push_back(lapack_value(0.0, INFINITY));
       out_rows.push_back(double_array(row));
@@ -8694,6 +8762,7 @@ solve_rhs_fault(const std::vector<int> &shape, std::size_t n)
 static std::vector<double> real_parts(const std::vector<scalar_value> &values)
 {
   std::vector<double> parts;
+  parts.reserve(values.size());
   for (const scalar_value &value : values)
     parts.push_back(value.value.real());
   return parts;
@@ -8740,6 +8809,7 @@ exprt numpy_call_expr::linalg_solve_call(
       real.size()))
     return raise_linalg_fault(fault->type, fault->message);
   std::vector<std::vector<double>> real_rhs;
+  real_rhs.reserve(rhs_matrix.size());
   for (const auto &row : rhs_matrix)
     real_rhs.push_back(real_parts(row));
   return linalg_solve_matrix(real, real_rhs);
@@ -8750,7 +8820,8 @@ exprt numpy_call_expr::runtime_solve(
   const nlohmann::json &original_a,
   const nlohmann::json &original_b)
 {
-  std::optional<std::vector<int>> a_shape, b_shape;
+  std::optional<std::vector<int>> a_shape;
+  std::optional<std::vector<int>> b_shape;
   const std::vector<std::vector<exprt>> m =
     runtime_entries(original_a, a_shape);
   const std::vector<std::vector<exprt>> v =
@@ -8770,6 +8841,7 @@ exprt numpy_call_expr::runtime_solve(
     for (std::size_t j = 0; j < v.front().size(); ++j)
     {
       std::vector<exprt> column;
+      column.reserve(v.size());
       for (const auto &row : v)
         column.push_back(row[j]);
       columns.push_back(runtime_linalg("solve", m, column));
@@ -8791,12 +8863,12 @@ exprt numpy_call_expr::symbolic_norm(
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
   static const std::set<norm_order> vector_orders = {
     norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
-  if (rank == 2 && spectral_norm_orders.count(order))
+  if (rank == 2 && spectral_norm_orders.contains(order))
     return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
     order == (rank == 1 ? norm_order::l2 : norm_order::frobenius);
-  const bool vector_order = vector_orders.count(order) > 0;
+  const bool vector_order = vector_orders.contains(order);
   if (m.empty() || !(sum_of_squares || (rank == 1 && vector_order)))
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm currently supports only constant "
@@ -8974,8 +9046,8 @@ static norm_value power_norm(const std::vector<double> &v, double p)
     return {0.0, true};
   const double value = std::pow(sum, 1.0 / p);
   const double error =
-    (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
-      (DBL_EPSILON / 2) / std::fabs(p) +
+    ((static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
+     (DBL_EPSILON / 2) / std::fabs(p)) +
     DBL_EPSILON / 2;
   if (
     !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
@@ -8995,6 +9067,7 @@ vector_norm(const std::vector<double> &v, norm_order order, double power)
   if (v.empty() || order == norm_order::none || order == norm_order::l2)
     return two_norm(v);
   std::vector<double> magnitudes;
+  magnitudes.reserve(v.size());
   for (double value : v)
     magnitudes.push_back(std::fabs(value));
   if (order == norm_order::l1)
@@ -9060,7 +9133,7 @@ exprt numpy_call_expr::constant_matrix_norm(
   const std::vector<std::vector<double>> &m,
   norm_order order)
 {
-  if (spectral_norm_orders.count(order))
+  if (spectral_norm_orders.contains(order))
     return spectral_norm(
       stored(singular_values(m)), std::min(m.size(), m[0].size()), order);
   return bounded_norm(matrix_norm(m, order));
@@ -9082,6 +9155,7 @@ static std::vector<norm_value> axis_norms(
       lines.back().push_back(axis == 0 ? m[i][k] : m[k][i]);
   }
   std::vector<norm_value> norms;
+  norms.reserve(lines.size());
   for (const auto &line : lines)
     norms.push_back(vector_norm(line, order, power));
   return norms;
@@ -9206,6 +9280,7 @@ exprt numpy_call_expr::linalg_norm_axis(
   if (!keepdims || axis == 0)
     return norm_array({norms}, keepdims);
   std::vector<std::vector<exprt>> column;
+  column.reserve(norms.size());
   for (const exprt &norm : norms)
     column.push_back({norm});
   return norm_array(column, true);
@@ -9225,6 +9300,7 @@ exprt numpy_call_expr::norm_array(
   bool as_matrix)
 {
   std::vector<exprt> arrays;
+  arrays.reserve(rows.size());
   for (const auto &row : rows)
     arrays.push_back(double_array(row));
   return retype_current_lhs_and_return(
@@ -9272,7 +9348,7 @@ void numpy_call_expr::raise_linalg(
   }
   code_ifthenelset guard;
   guard.cond() = when;
-  guard.then_case() = raise_code;
+  guard.then_case() = std::move(raise_code);
   guard.location() = raise.location();
   converter_.add_instruction(guard);
 }
@@ -9352,6 +9428,7 @@ exprt numpy_call_expr::linalg_solve_matrix(
   for (std::size_t column = 0; column < columns; ++column)
   {
     std::vector<double> rhs;
+    rhs.reserve(b.size());
     for (const auto &row : b)
       rhs.push_back(row[column]);
     solved.push_back(linalg_solve("solve", m, rhs));
@@ -9368,6 +9445,7 @@ exprt numpy_call_expr::column_matrix(
   for (std::size_t i = 0; i < rows; ++i)
   {
     std::vector<exprt> row;
+    row.reserve(columns.size());
     for (const exprt &column : columns)
       row.push_back(element(column, i));
     result.push_back(double_array(row));
@@ -9383,6 +9461,7 @@ exprt numpy_call_expr::bounded_solve(
   if (const std::optional<std::vector<double>> computed = exact_solve(m, b))
     return lapack_vector(*computed, 0.0);
   std::vector<std::vector<double>> rhs;
+  rhs.reserve(b.size());
   for (double value : b)
     rhs.push_back({value});
   std::vector<double> solution;
@@ -9459,11 +9538,16 @@ bool numpy_call_expr::svd_values_only() const
 static std::vector<singular_triple>
 singular_triples_2x2(const std::vector<std::vector<double>> &m)
 {
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+  const double a = m[0][0];
+  const double b = m[0][1];
+  const double c = m[1][0];
+  const double d = m[1][1];
   const double largest =
     (std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2;
-  const double smallest = std::fabs(a * d - b * c) / largest;
-  const double p = a * a + c * c, q = a * b + c * d, r = b * b + d * d;
+  const double smallest = std::fabs((a * d) - (b * c)) / largest;
+  const double p = (a * a) + (c * c);
+  const double q = (a * b) + (c * d);
+  const double r = (b * b) + (d * d);
   const double theta = std::atan2(2 * q, p - r) / 2;
   const std::vector<std::vector<double>> v = {
     {std::cos(theta), std::sin(theta)}, {-std::sin(theta), std::cos(theta)}};
@@ -9472,14 +9556,14 @@ singular_triples_2x2(const std::vector<std::vector<double>> &m)
   {
     const double sigma = k == 0 ? largest : smallest;
     const std::vector<double> image = {
-      a * v[k][0] + b * v[k][1], c * v[k][0] + d * v[k][1]};
+      (a * v[k][0]) + (b * v[k][1]), (c * v[k][0]) + (d * v[k][1])};
     std::vector<double> u = {image[0] / sigma, image[1] / sigma};
     // A v / sigma amplifies rounding by sigma1 / sigma2: u2 is the unit
     // vector orthogonal to u1, on the side A v2 points to.
     if (k == 1)
     {
       const double side =
-        image[1] * triples[0].u[0] - image[0] * triples[0].u[1];
+        (image[1] * triples[0].u[0]) - (image[0] * triples[0].u[1]);
       u = {-triples[0].u[1], triples[0].u[0]};
       if (side < 0)
         u = {-u[0], -u[1]};
@@ -9566,16 +9650,18 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
   const double value_radius = diagonal ? 0.0 : 1e-12 * norm;
   const double gap =
     diagonal ? INFINITY : singular_gap(triples, 2 * value_radius);
-  const double vector_radius = diagonal ? 0.0 : 1e-12 * (1 + norm / gap);
+  const double vector_radius = diagonal ? 0.0 : 1e-12 * (1 + (norm / gap));
   std::vector<exprt> sigmas;
-  std::vector<std::vector<exprt>> us, vs;
+  std::vector<std::vector<exprt>> us;
+  std::vector<std::vector<exprt>> vs;
   for (const singular_triple &t : triples)
   {
     sigmas.push_back(lapack_value(t.sigma, value_radius));
     // A zero singular value ties no sign between its u and v.
     const exprt flip = nondet_bool();
     const exprt flip_v = t.sigma == 0.0 ? nondet_bool() : flip;
-    std::vector<exprt> u, v;
+    std::vector<exprt> u;
+    std::vector<exprt> v;
     for (std::size_t i = 0; i < n; ++i)
     {
       const exprt ui = lapack_value(t.u[i], vector_radius);
@@ -9587,10 +9673,12 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     vs.push_back(v);
   }
   assume_singular_order(sigmas);
-  std::vector<exprt> u_rows, vh_rows;
+  std::vector<exprt> u_rows;
+  std::vector<exprt> vh_rows;
   for (std::size_t i = 0; i < n; ++i)
   {
     std::vector<exprt> row;
+    row.reserve(n);
     for (std::size_t k = 0; k < n; ++k)
       row.push_back(us[k][i]);
     u_rows.push_back(double_array(row));
@@ -9632,6 +9720,7 @@ void numpy_call_expr::relate_orthogonality(
       if (!boxed[b])
         continue;
       std::vector<std::vector<box_factor>> terms;
+      terms.reserve(length);
       for (std::size_t i = 0; i < length; ++i)
         terms.push_back({{vectors[a][i], radius}, {vectors[b][i], radius}});
       relate_near(
@@ -9657,8 +9746,10 @@ void numpy_call_expr::bind_svd_relations(
   const std::pair<double, double> &radii,
   const std::array<std::vector<bool>, 2> &boxed)
 {
-  const double value_radius = radii.first, r = radii.second;
-  const std::size_t k = system.sigma.size(), rank = system.rank;
+  const double value_radius = radii.first;
+  const double r = radii.second;
+  const std::size_t k = system.sigma.size();
+  const std::size_t rank = system.rank;
   // Each reconstructed entry is a sum of k products of three results; past
   // max_reconstruction_products of them, or with a term over a vector no
   // box bounds, a solver takes minutes to find a counterexample, so the
@@ -9670,6 +9761,7 @@ void numpy_call_expr::bind_svd_relations(
     for (std::size_t j = 0; j < m[i].size(); ++j)
     {
       std::vector<std::vector<box_factor>> terms;
+      terms.reserve(k);
       for (std::size_t l = 0; l < k; ++l)
         terms.push_back(
           {{system.u[l][i], r},
@@ -9709,12 +9801,13 @@ void numpy_call_expr::relate_free_vectors(
   const double norm = frobenius_norm(m);
   const double k = static_cast<double>(std::min(length, others));
   const double image =
-    1e-12 * norm * (2 + 2 * static_cast<double>(rank) + 4 * k) +
-    1e-14 * (1 + norm);
+    (1e-12 * norm * (2 + (2 * static_cast<double>(rank)) + (4 * k))) +
+    (1e-14 * (1 + norm));
   for (std::size_t a = rank; a < count; ++a)
     for (std::size_t o = 0; o < others; ++o)
     {
       std::vector<exprt> terms;
+      terms.reserve(length);
       for (std::size_t i = 0; i < length; ++i)
         terms.push_back(ieee_op(
           "ieee_mul",
@@ -9736,11 +9829,12 @@ void numpy_call_expr::relate_singular_vectors(
 {
   const double norm = frobenius_norm(m);
   const double k = static_cast<double>(std::min(m.size(), m[0].size()));
-  const double bound = 1e-12 * norm * (2 + 6 * k) + 1e-14 * (1 + norm);
+  const double bound = (1e-12 * norm * (2 + (6 * k))) + (1e-14 * (1 + norm));
   for (std::size_t c : columns)
     for (std::size_t i = 0; i < m.size(); ++i)
     {
       std::vector<exprt> terms;
+      terms.reserve(m[i].size());
       for (std::size_t j = 0; j < m[i].size(); ++j)
         terms.push_back(ieee_op(
           "ieee_mul",
@@ -9773,8 +9867,8 @@ space_turn numpy_call_expr::turn(std::size_t dimension, std::size_t count)
   space_turn turn;
   if (dimension == 2)
   {
-    const exprt a = lapack_value(0.0, unit_box),
-                b = lapack_value(0.0, unit_box);
+    const exprt a = lapack_value(0.0, unit_box);
+    const exprt b = lapack_value(0.0, unit_box);
     relate_near(
       ieee_op("ieee_add", ieee_op("ieee_mul", a, a), ieee_op("ieee_mul", b, b)),
       1.0,
@@ -9809,9 +9903,10 @@ std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
   double tilt,
   const space_turn &turn)
 {
-  const std::size_t d = basis.size(), length = basis.front().size();
-  const double slack = 4 * tilt + 16 * lapack_tolerance +
-                       static_cast<double>((d - 1) * (d - 1)) * 1e-15;
+  const std::size_t d = basis.size();
+  const std::size_t length = basis.front().size();
+  const double slack = (4 * tilt) + (16 * lapack_tolerance) +
+                       (static_cast<double>((d - 1) * (d - 1)) * 1e-15);
   std::vector<std::vector<exprt>> vectors;
   for (std::size_t c = 0; c < count; ++c)
   {
@@ -9857,8 +9952,8 @@ std::vector<std::vector<exprt>> numpy_call_expr::vectors_past_rank(
   // their computed ones, to which it is orthogonal.
   const double tilt =
     1.01 * std::sqrt(static_cast<double>(rank)) *
-    (std::sqrt(static_cast<double>(vectors.front().size())) * radius +
-     2 * lapack_tolerance);
+    ((std::sqrt(static_cast<double>(vectors.front().size())) * radius) +
+     (2 * lapack_tolerance));
   if (rest.size() >= 2 && count > 0)
     return space_vectors(rest, count, tilt, turn(rest.size(), count));
   std::vector<std::vector<exprt>> out;
@@ -9906,7 +10001,7 @@ static double determined_vector_radius(
       gap,
       system.sigma[rank - 1] -
         (rank < system.sigma.size() ? system.sigma[rank] : 0.0));
-  return 1e-12 * (1 + norm / gap);
+  return 1e-12 * (1 + (norm / gap));
 }
 
 // The singular vectors of the values above rounding: each pair within
@@ -9925,6 +10020,7 @@ void numpy_call_expr::determined_vectors(
 {
   const auto box = [&](const std::vector<double> &vector) {
     std::vector<exprt> components;
+    components.reserve(vector.size());
     for (double component : vector)
       components.push_back(lapack_value(component, radius));
     return components;
@@ -9949,7 +10045,7 @@ void numpy_call_expr::determined_vectors(
     // The computed space of a repeated value is as far from LAPACK's as
     // each of its vectors may be.
     const double tilt = 1.01 * std::sqrt(static_cast<double>(d)) *
-                        (std::sqrt(length) * radius + 2 * lapack_tolerance);
+                        ((std::sqrt(length) * radius) + (2 * lapack_tolerance));
     const space_turn shared = turn(d, d);
     if (d > 2)
       for (std::size_t c = j; c < j + d; ++c)
@@ -9983,7 +10079,8 @@ exprt numpy_call_expr::dense_svd_factors(
 {
   const dense_spectrum::singular_system system =
     dense_spectrum::singular_system_of(m, svd_flag("full_matrices", true));
-  const std::size_t k = system.sigma.size(), rank = system.rank;
+  const std::size_t k = system.sigma.size();
+  const std::size_t rank = system.rank;
   const double norm = frobenius_norm(m);
   const double value_radius = 1e-12 * norm;
   const std::vector<bool> pairs = repeated_pairs(system, value_radius);
@@ -9992,7 +10089,8 @@ exprt numpy_call_expr::dense_svd_factors(
     throw std::runtime_error(
       "TypeError: numpy.linalg.svd of a matrix larger than 2x2 with close "
       "singular values is not supported");
-  std::vector<std::vector<exprt>> us, vs;
+  std::vector<std::vector<exprt>> us;
+  std::vector<std::vector<exprt>> vs;
   std::array<std::vector<bool>, 2> boxed;
   std::vector<std::size_t> free_columns;
   determined_vectors(system, pairs, vector_radius, us, vs, boxed, free_columns);
@@ -10005,13 +10103,16 @@ exprt numpy_call_expr::dense_svd_factors(
   boxed[0].resize(us.size(), system.u_rest.size() < 2);
   boxed[1].resize(vs.size(), system.v_rest.size() < 2);
   std::vector<exprt> sigmas;
+  sigmas.reserve(k);
   for (std::size_t j = 0; j < k; ++j)
     sigmas.push_back(lapack_value(system.sigma[j], value_radius));
   assume_singular_order(sigmas);
-  std::vector<exprt> u_rows, vh_rows;
+  std::vector<exprt> u_rows;
+  std::vector<exprt> vh_rows;
   for (std::size_t i = 0; i < m.size(); ++i)
   {
     std::vector<exprt> row;
+    row.reserve(us.size());
     for (const auto &u : us)
       row.push_back(u[i]);
     u_rows.push_back(double_array(row));
@@ -10066,7 +10167,7 @@ numpy_call_expr::try_bounded_ufunc(const std::string &function)
     "cbrt",
     "hypot",
     "arctan2"};
-  if (!ufuncs.count(function))
+  if (!ufuncs.contains(function))
     return std::nullopt;
   const std::size_t arity = bounded_math::is_bounded_binary(function) ? 2 : 1;
   reject_ufunc_keywords_and_arity(call_, function, arity);
@@ -10102,7 +10203,8 @@ exprt numpy_call_expr::bounded_binary_ufunc(const std::string &function)
       literal = from_double(to_double(number), double_type());
     operands.push_back(literal ? *literal : elementwise_operand(function, arg));
   }
-  const exprt &a = operands[0], &b = operands[1];
+  const exprt &a = operands[0];
+  const exprt &b = operands[1];
   for (const exprt &operand : operands)
     if (!type_utils::is_number_type(array_leaf_type(operand.type())))
       throw std::runtime_error(
@@ -10203,7 +10305,8 @@ exprt numpy_call_expr::integer_power(const exprt &base, const exprt &exponent)
     for (BigInt rest = known; rest > 0; rest /= 2)
       ++bits;
   }
-  exprt result = from_integer(1, type), square = base;
+  exprt result = from_integer(1, type);
+  exprt square = base;
   for (std::size_t k = 0; k < bits; ++k)
   {
     exprt shifted("lshr", type);
@@ -10324,7 +10427,8 @@ exprt numpy_call_expr::arithmetic_element(
     {"square", {"ieee_mul", "*"}},
     {"divide", {"ieee_div", "/"}},
     {"true_divide", {"ieee_div", "/"}}};
-  const exprt &a = x.front(), &b = x.back();
+  const exprt &a = x.front();
+  const exprt &b = x.back();
   if (std::optional<exprt> unary = unary_element(function, a))
     return *unary;
   if (std::optional<exprt> quotient = division_element(function, leaf, a, b))
@@ -10362,7 +10466,9 @@ numpy_call_expr::try_arithmetic_ufunc(const std::string &function)
     "reciprocal",
     "fabs"};
   const std::optional<std::size_t> arity = arithmetic_arity(function);
-  if (!arity || (!own_route.count(function) && !masks_or_writes(call_, *arity)))
+  if (
+    !arity ||
+    (!own_route.contains(function) && !masks_or_writes(call_, *arity)))
     return std::nullopt;
   reject_ufunc_keywords_and_arity(call_, function, *arity);
   // float_power is power computed in float64, as the bounded route does.
@@ -10370,11 +10476,13 @@ numpy_call_expr::try_arithmetic_ufunc(const std::string &function)
     return bounded_binary_ufunc(function);
   std::vector<exprt> inputs;
   // Converted as the program wrote them: an integer literal keeps its dtype.
+  inputs.reserve(*arity);
   for (std::size_t i = 0; i < *arity; ++i)
     inputs.push_back(elementwise_operand(function, call_["args"][i]));
   const typet leaf = arithmetic_leaf(function, inputs);
   const auto as_leaf = [&](const std::vector<exprt> &e) {
     std::vector<exprt> x;
+    x.reserve(e.size());
     for (const exprt &element : e)
       x.push_back(
         element.type() == leaf ? element : typecast_exprt(element, leaf));
@@ -10474,11 +10582,11 @@ named_ufunc_output(const nlohmann::json &ast, const nlohmann::json &call)
     call.value("_type", "") != "Call" || module.value("_type", "") != "Name" ||
     !is_imported_numpy_module_alias(ast, module.value("id", "")) ||
     !(bounded_math::has_runtime_model(name) ||
-      bounded_math::is_float_predicate(name) || aliases.count(name) ||
+      bounded_math::is_float_predicate(name) || aliases.contains(name) ||
       arithmetic_arity(name)))
     return std::nullopt;
   const std::size_t arity =
-    arithmetic_arity(name).value_or(binary.count(name) ? 2 : 1);
+    arithmetic_arity(name).value_or(binary.contains(name) ? 2 : 1);
   std::optional<nlohmann::json> out;
   try
   {
@@ -10578,7 +10686,7 @@ alias_ufunc_outputs_in(const nlohmann::json &ast, nlohmann::json &node)
   if (node.is_object())
   {
     reject_escaping_ufunc_output(ast, node);
-    for (auto &child : node.items())
+    for (const auto &child : node.items())
       alias_ufunc_outputs_in(ast, child.value());
     return;
   }
@@ -10892,12 +11000,12 @@ exprt numpy_call_expr::mask_operand(
     type == "Compare" && node["ops"].size() == 1
       ? node["ops"][0].value("_type", "")
       : node.value("op", nlohmann::json::object()).value("_type", "");
-  if (type == "Compare" && relations.count(op))
+  if (type == "Compare" && relations.contains(op))
     return elementwise_relation(
       relations.at(op),
       {elementwise_operand(function, node["left"]),
        elementwise_operand(function, node["comparators"][0])});
-  if (type == "BinOp" && connectives.count(op))
+  if (type == "BinOp" && connectives.contains(op))
     return elementwise_relation(
       connectives.at(op),
       {boolean_mask(function, node["left"]),
@@ -11497,7 +11605,7 @@ typet numpy_call_expr::string_element_type(std::size_t literal_width) const
   const auto parsed = numpy_dtype_from_name(get_dtype());
   const bool is_string = parsed && parsed->kind == numpy_dtypet::kindt::string;
   if (is_string && parsed->bits)
-    return type_handler_.build_array(char_type(), parsed->bits / 32 + 1);
+    return type_handler_.build_array(char_type(), (parsed->bits / 32) + 1);
   const bool full_without_width =
     is_string && call_["func"].value("attr", "") == "full";
   return type_handler_.build_array(
@@ -11892,7 +12000,7 @@ std::optional<exprt> numpy_call_expr::try_transpose_name_arg(
   {
     if (converter_.current_lhs)
     {
-      converter_.current_lhs->type() = t;
+      converter_.current_lhs->type() = std::move(t);
       converter_.update_symbol(*converter_.current_lhs);
     }
     return arg_expr;
@@ -12140,7 +12248,7 @@ exprt numpy_call_expr::create_expr_from_call()
     const std::string &function = function_id_.get_function();
     static const std::set<std::string> matrix_functions = {
       "det", "inv", "eig", "eigvals", "svd"};
-    if (matrix_functions.count(function) != 0)
+    if (matrix_functions.contains(function))
       return linalg_unary(function, resolve_var);
 
     if (function == "norm")
@@ -12293,7 +12401,7 @@ exprt numpy_call_expr::create_expr_from_call()
           to_code_function_call(to_code(function_call_expr::get()));
         typet t = type_handler_.get_list_type(list_arg);
 
-        converter_.current_lhs->type() = t;
+        converter_.current_lhs->type() = std::move(t);
         converter_.update_symbol(*converter_.current_lhs);
 
         call.arguments().push_back(np_address_of(*converter_.current_lhs));
@@ -12494,7 +12602,7 @@ exprt numpy_call_expr::create_expr_from_call()
               "Internal error: numpy.arccos runtime lowering requires an "
               "assignment target");
           auto &current_lhs = *converter_.current_lhs;
-          current_lhs.type() = t;
+          current_lhs.type() = std::move(t);
           converter_.update_symbol(current_lhs);
 
           call.arguments().push_back(np_address_of(current_lhs));
@@ -12560,13 +12668,11 @@ exprt numpy_call_expr::create_expr_from_call()
           return call;
         }
 
-        if (is_supported_numpy_unary_math(function))
+        if ((is_supported_numpy_unary_math(function)) && (allow_numpy_fold))
+
         {
-          if (allow_numpy_fold)
-          {
-            return retype_current_lhs_and_return(
-              converter_, numpy_math_list(function, list_arg));
-          }
+          return retype_current_lhs_and_return(
+            converter_, numpy_math_list(function, list_arg));
         }
 
         // Constant-fold np.ceil for concrete 1D numeric lists.
@@ -12695,70 +12801,65 @@ exprt numpy_call_expr::create_expr_from_call()
       scalar_value lhs_scalar;
       scalar_value rhs_scalar;
       if (
-        try_extract_scalar_constant(lhs, lhs_scalar) &&
-        try_extract_scalar_constant(rhs, rhs_scalar))
+        (try_extract_scalar_constant(lhs, lhs_scalar) &&
+         try_extract_scalar_constant(rhs, rhs_scalar)) &&
+        (lhs_scalar.is_complex || rhs_scalar.is_complex))
+
       {
-        if (lhs_scalar.is_complex || rhs_scalar.is_complex)
-        {
-          return converter_.get_expr(to_json_constant(
-            apply_complex_binary(function, lhs_scalar, rhs_scalar)));
-        }
+        return converter_.get_expr(to_json_constant(
+          apply_complex_binary(function, lhs_scalar, rhs_scalar)));
       }
 
       std::vector<scalar_value> lhs_1d;
       std::vector<scalar_value> rhs_1d;
       if (
-        try_extract_scalar_1d_list(lhs, lhs_1d) &&
-        try_extract_scalar_1d_list(rhs, rhs_1d))
+        (try_extract_scalar_1d_list(lhs, lhs_1d) &&
+         try_extract_scalar_1d_list(rhs, rhs_1d)) &&
+        (has_complex(lhs_1d) || has_complex(rhs_1d)))
+
       {
-        if (has_complex(lhs_1d) || has_complex(rhs_1d))
+        if (lhs_1d.size() != rhs_1d.size())
+          throw std::runtime_error("operands could not be broadcast together");
+        nlohmann::json out;
+        out["_type"] = "List";
+        out["elts"] = nlohmann::json::array();
+        for (std::size_t i = 0; i < lhs_1d.size(); ++i)
         {
-          if (lhs_1d.size() != rhs_1d.size())
-            throw std::runtime_error(
-              "operands could not be broadcast together");
-          nlohmann::json out;
-          out["_type"] = "List";
-          out["elts"] = nlohmann::json::array();
-          for (std::size_t i = 0; i < lhs_1d.size(); ++i)
-          {
-            out["elts"].push_back(to_json_constant(
-              apply_complex_binary(function, lhs_1d[i], rhs_1d[i])));
-          }
-          return converter_.get_expr(out);
+          out["elts"].push_back(to_json_constant(
+            apply_complex_binary(function, lhs_1d[i], rhs_1d[i])));
         }
+        return converter_.get_expr(out);
       }
 
       std::vector<std::vector<scalar_value>> lhs_2d;
       std::vector<std::vector<scalar_value>> rhs_2d;
       if (
-        try_extract_scalar_2d_list(lhs, lhs_2d) &&
-        try_extract_scalar_2d_list(rhs, rhs_2d))
+        (try_extract_scalar_2d_list(lhs, lhs_2d) &&
+         try_extract_scalar_2d_list(rhs, rhs_2d)) &&
+        (has_complex(lhs_2d) || has_complex(rhs_2d)))
+
       {
-        if (has_complex(lhs_2d) || has_complex(rhs_2d))
+        if (lhs_2d.size() != rhs_2d.size())
+          throw std::runtime_error("operands could not be broadcast together");
+        nlohmann::json out;
+        out["_type"] = "List";
+        out["elts"] = nlohmann::json::array();
+        for (std::size_t r = 0; r < lhs_2d.size(); ++r)
         {
-          if (lhs_2d.size() != rhs_2d.size())
+          if (lhs_2d[r].size() != rhs_2d[r].size())
             throw std::runtime_error(
               "operands could not be broadcast together");
-          nlohmann::json out;
-          out["_type"] = "List";
-          out["elts"] = nlohmann::json::array();
-          for (std::size_t r = 0; r < lhs_2d.size(); ++r)
+          nlohmann::json row;
+          row["_type"] = "List";
+          row["elts"] = nlohmann::json::array();
+          for (std::size_t c = 0; c < lhs_2d[r].size(); ++c)
           {
-            if (lhs_2d[r].size() != rhs_2d[r].size())
-              throw std::runtime_error(
-                "operands could not be broadcast together");
-            nlohmann::json row;
-            row["_type"] = "List";
-            row["elts"] = nlohmann::json::array();
-            for (std::size_t c = 0; c < lhs_2d[r].size(); ++c)
-            {
-              row["elts"].push_back(to_json_constant(
-                apply_complex_binary(function, lhs_2d[r][c], rhs_2d[r][c])));
-            }
-            out["elts"].push_back(row);
+            row["elts"].push_back(to_json_constant(
+              apply_complex_binary(function, lhs_2d[r][c], rhs_2d[r][c])));
           }
-          return converter_.get_expr(out);
+          out["elts"].push_back(row);
         }
+        return converter_.get_expr(out);
       }
 
       if (
@@ -12999,7 +13100,10 @@ exprt numpy_call_expr::create_expr_from_call()
         bool lhs_is_2d = type_handler_.is_2d_array(lhs);
         bool rhs_is_2d = type_handler_.is_2d_array(rhs);
 
-        size_t m, n, n2, p;
+        size_t m;
+        size_t n;
+        size_t n2;
+        size_t p;
         typet base_type;
         bool result_is_scalar = false;
         bool result_is_1d = false;
@@ -13054,7 +13158,7 @@ exprt numpy_call_expr::create_expr_from_call()
 
           // Result is 1D array of length p
           typet result_type = type_handler_.build_array(base_type, p);
-          converter_.current_lhs->type() = result_type;
+          converter_.current_lhs->type() = std::move(result_type);
           result_is_1d = true;
         }
         else if (lhs_is_2d && !rhs_is_2d)
@@ -13079,7 +13183,7 @@ exprt numpy_call_expr::create_expr_from_call()
 
           // Result is 1D array of length m
           typet result_type = type_handler_.build_array(base_type, m);
-          converter_.current_lhs->type() = result_type;
+          converter_.current_lhs->type() = std::move(result_type);
           result_is_1d = true;
         }
         else
@@ -13104,7 +13208,7 @@ exprt numpy_call_expr::create_expr_from_call()
           typet row_type = type_handler_.build_array(base_type, p);
           typet result_type = type_handler_.build_array(row_type, m);
           if (converter_.current_lhs != nullptr)
-            converter_.current_lhs->type() = result_type;
+            converter_.current_lhs->type() = std::move(result_type);
         }
 
         // Select the backend by element type: integer matrices use dot(), which
@@ -13254,7 +13358,7 @@ exprt numpy_call_expr::create_expr_from_call()
         typet t = build_array_type(result_shape, elem_type);
         function_id_.set_function(operation + (is_float ? "_double" : ""));
 
-        converter_.current_lhs->type() = t;
+        converter_.current_lhs->type() = std::move(t);
         converter_.update_symbol(*converter_.current_lhs);
 
         code_function_callt call =
@@ -13473,7 +13577,7 @@ bool numpy_call_expr::binds_static_array(const nlohmann::json &list) const
   if (allowed == keywords.end())
     return false;
   for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
-    if (allowed->second.count(kw.value("arg", "")) == 0)
+    if (!allowed->second.contains(kw.value("arg", "")))
       return false;
   return converter_.current_lhs != nullptr &&
          converter_.current_lhs->is_symbol() && list.contains("elts") &&
@@ -14917,7 +15021,7 @@ numpy_call_expr::try_hoist_call_arg_for_view_method(const std::string &function)
   // form` marker it stamps) -- a genuine module-form call (`np.sum(f())`)
   // is already handled correctly by that dispatch's own inline-call
   // resolution and must not be touched.
-  const bool is_method_form = always_allowed_functions.count(function) != 0 ||
+  const bool is_method_form = always_allowed_functions.contains(function) ||
                               call_.value("_numpy_method_form", false);
   if (!is_method_form)
     return std::nullopt;
@@ -14961,8 +15065,8 @@ numpy_call_expr::try_hoist_call_arg_for_view_method(const std::string &function)
   static const std::set<std::string> method_form_only_functions = {
     "sum", "mean", "min", "max", "argsort", "searchsorted"};
   if (
-    always_allowed_functions.count(function) == 0 &&
-    method_form_only_functions.count(function) == 0)
+    !always_allowed_functions.contains(function) &&
+    !method_form_only_functions.contains(function))
   {
     // Every other dispatch_rewrite_methods name (reshape, prod/std/var,
     // argmin/argmax, diagonal) resolves its Name argument by re-walking
@@ -15074,7 +15178,7 @@ std::optional<exprt> numpy_call_expr::try_hoist_array_arg()
     "any",
     "all"};
   if (
-    !reducers.count(function_id_.get_function()) || call_["args"].empty() ||
+    !reducers.contains(function_id_.get_function()) || call_["args"].empty() ||
     !converter_.current_block || converter_.converting_lambda_body_ ||
     converter_.in_contract_clause_ || !is_hoistable_array_arg(call_))
     return std::nullopt;
@@ -15121,8 +15225,8 @@ void numpy_call_expr::reject_array_copy_with_dtype(
     function == "array" && !args.empty() &&
     args[0].value("_type", "") == "Name" &&
     !constructor_dtype_name(call_, converter_.ast()).empty() &&
-    converter_.numpy_array_symbols_.count(
-      converter_.resolve_name_symbol_id(args[0].value("id", ""))) != 0)
+    converter_.numpy_array_symbols_.contains(
+      converter_.resolve_name_symbol_id(args[0].value("id", ""))))
     throw std::runtime_error(
       "TypeError: numpy.array() of an array with dtype= is not supported");
 }
@@ -15243,7 +15347,7 @@ void numpy_call_expr::reject_unmodelled_operands(
     if (
       is_complex_operand(arg) &&
       (array ? !numpy_consumer_is_modelled(kindt::complex, function)
-             : over_complex_numbers.count(function) != 0))
+             : over_complex_numbers.contains(function)))
       reject(kindt::complex);
   }
 }
@@ -15357,7 +15461,8 @@ fold_double(const std::string &function, double left, double right)
 static std::optional<BigInt>
 fold_integer(const std::string &function, int64_t left, int64_t right)
 {
-  const BigInt a(left), b(right);
+  const BigInt a(left);
+  const BigInt b(right);
   if (function == "add")
     return a + b;
   if (function == "subtract")
@@ -15643,7 +15748,7 @@ std::optional<exprt> numpy_call_expr::call_with_narrow_constructors_bound(
     "argmax",
     "searchsorted",
     "trace"};
-  if (yields_scalar.count(function) || converter_.in_rhs_type_probe_)
+  if (yields_scalar.contains(function) || converter_.in_rhs_type_probe_)
     return std::nullopt;
   nlohmann::json bound = call_;
   bool rebound = false;
@@ -15771,7 +15876,7 @@ numpy_call_expr::try_complex_reducer(const std::string &function)
 {
   static const std::set<std::string> reducers = {
     "sum", "prod", "mean", "any", "all"};
-  if (reducers.count(function) == 0)
+  if (!reducers.contains(function))
     return std::nullopt;
   std::optional<nlohmann::json> reduced = complex_reducer_operand(function);
   if (!reduced)
@@ -15825,7 +15930,7 @@ numpy_call_expr::try_narrow_operand_call(const std::string &function)
     return std::nullopt;
   if (std::optional<exprt> binop = narrow_ufunc_as_operator(function))
     return binop;
-  if (reads_element_type.count(function) == 0)
+  if (!reads_element_type.contains(function))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() over a dtype narrower than 64 bits is not supported");
@@ -15878,7 +15983,7 @@ exprt numpy_call_expr::get()
   if (
     static const std::set<std::string> reductions =
       {"sum", "mean", "min", "max", "any", "all", "argmin", "argmax"};
-    reductions.count(function) && call_["args"].size() == 1 &&
+    reductions.contains(function) && call_["args"].size() == 1 &&
     !(call_.contains("keywords") && !call_["keywords"].empty()))
     if (
       std::optional<exprt> runtime_result =
@@ -15891,7 +15996,7 @@ exprt numpy_call_expr::get()
 
   static const std::set<std::string> reducer_and_arange_functions = {
     "sum", "prod", "min", "max", "mean", "argmin", "argmax", "arange"};
-  if (reducer_and_arange_functions.count(function))
+  if (reducer_and_arange_functions.contains(function))
   {
     if (std::optional<exprt> descriptor = try_reduce_descriptor_call(function))
       return *descriptor;
@@ -16393,6 +16498,7 @@ exprt numpy_call_expr::get()
       if (dims.size() == 1)
       {
         std::vector<nlohmann::json> elts;
+        elts.reserve(dims[0]);
         for (std::size_t i = 0; i < dims[0]; ++i)
           elts.push_back(fill);
         return to_array_expr(apply_constructor_dtype(make_list_node(elts)));
@@ -16403,6 +16509,7 @@ exprt numpy_call_expr::get()
         for (std::size_t i = 0; i < dims[0]; ++i)
         {
           std::vector<nlohmann::json> row;
+          row.reserve(dims[1]);
           for (std::size_t j = 0; j < dims[1]; ++j)
             row.push_back(fill);
           rows.push_back(make_list_node(row));

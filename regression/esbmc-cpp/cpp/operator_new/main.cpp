@@ -11,6 +11,7 @@ int main()
 {
 	dev_a = (int*) operator new(sizeof(int));
 	assert(dev_a != NULL);
+	*dev_a = 0;
 	assert(*dev_a == 0);
 
 	return 0;

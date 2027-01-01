@@ -30,8 +30,8 @@ SCENARIO(
   GIVEN("a tree whose children are numbered after their parent")
   {
     irept root("root");
-    root.get_sub().push_back(irept("first_child"));
-    root.get_sub().push_back(irept("second_child"));
+    root.get_sub().emplace_back("first_child");
+    root.get_sub().emplace_back("second_child");
 
     THEN("every child reads back in its own position")
     {
@@ -46,11 +46,11 @@ SCENARIO(
   GIVEN("a subtree that occurs twice under one parent")
   {
     irept shared("shared");
-    shared.get_sub().push_back(irept("leaf"));
+    shared.get_sub().emplace_back("leaf");
 
     irept root("root");
     root.get_sub().push_back(shared);
-    root.get_sub().push_back(irept("between"));
+    root.get_sub().emplace_back("between");
     root.get_sub().push_back(shared);
 
     THEN("the back reference resolves to the first occurrence")
@@ -67,7 +67,7 @@ SCENARIO(
   GIVEN("named subs and comments alongside subs")
   {
     irept root("root");
-    root.get_sub().push_back(irept("positional"));
+    root.get_sub().emplace_back("positional");
     root.add("named").id("named_value");
 
     THEN("each slot reads back with its own content")

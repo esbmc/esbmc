@@ -88,7 +88,7 @@ static expr2tc update_object_bytes(
  * the @p n bytes at byte @p offset of a scalar of @p type. */
 static size_t byte_shift(const type2tc &type, size_t offset, size_t n)
 {
-  return lowest_address_high() ? type->get_width() / 8 - offset - n : offset;
+  return lowest_address_high() ? (type->get_width() / 8) - offset - n : offset;
 }
 
 // Computes the equivalent object value when considering a memset operation on
@@ -271,8 +271,8 @@ static expr2tc gen_value_by_byte(
   const type2tc &type,
   const expr2tc &src,
   const expr2tc &value,
-  const size_t num_of_bytes,
-  const size_t offset);
+  size_t num_of_bytes,
+  size_t offset);
 
 /* Arm of gen_value_by_byte for arrays: get the total number_of_bytes and keep
  * subtracting until the end. */
@@ -611,7 +611,8 @@ static void collect_subobjects(
       const struct_type2t &st = to_struct_type(root->type);
       for (size_t i = 0; i < st.members.size(); i++)
       {
-        uint64_t moff, msize;
+        uint64_t moff;
+        uint64_t msize;
         if (!member_byte_range(st, root->type, i, moff, msize))
           continue;
         if (offset >= moff && offset + n <= moff + msize)
@@ -666,7 +667,8 @@ static expr2tc replace_in_struct(
   const struct_type2t &st = to_struct_type(root->type);
   for (size_t i = 0; i < st.members.size(); i++)
   {
-    uint64_t moff, msize;
+    uint64_t moff;
+    uint64_t msize;
     if (!member_byte_range(st, root->type, i, moff, msize))
       continue;
     if (offset < moff || offset + n > moff + msize)
@@ -1179,8 +1181,12 @@ bool goto_symext::memcpy_symbolic_length(
   const expr2tc &src_arg,
   const expr2tc &n_arg)
 {
-  expr2tc src_obj, dst_obj, src_off, dst_off;
-  uint64_t src_size, dst_size;
+  expr2tc src_obj;
+  expr2tc dst_obj;
+  expr2tc src_off;
+  expr2tc dst_off;
+  uint64_t src_size;
+  uint64_t dst_size;
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
@@ -1249,18 +1255,43 @@ range_fits(const expr2tc &off, const expr2tc &size, const expr2tc &n)
     lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
 }
 
+static bool is_zero_length_array(const expr2tc &object)
+{
+  if (!is_array_type(object) || to_array_type(object->type).size_is_infinite)
+    return false;
+  const expr2tc &size = to_array_type(object->type).array_size;
+  return is_constant_int2t(size) && to_constant_int2t(size).value.is_zero();
+}
+
 bool goto_symext::memcpy_dynamic(
   const expr2tc &dst_arg,
   const expr2tc &src_arg,
   const expr2tc &n)
 {
+  const bool check_bounds = !options.get_bool_option("no-bounds-check") &&
+                            !options.get_bool_option("no-pointer-check");
   dereference_callbackt::internal_item items[2];
+  expr2tc sizes[2];
   const expr2tc *ptrs[2] = {&dst_arg, &src_arg};
   for (int i = 0; i < 2; ++i)
   {
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), *ptrs[i]);
     dereference(deref, dereferencet::INTERNAL);
+
+    // A zero-length object has no byte to copy, so beside another object it
+    // only bounds n: the claim below sees size 0 where the pointer refers to
+    // it. Without that claim, leave the access to the C loop.
+    expr2tc in_zero_length = gen_false_expr();
+    if (check_bounds && internal_deref_items.size() > 1)
+      internal_deref_items.remove_if(
+        [&in_zero_length](const dereference_callbackt::internal_item &item) {
+          if (!is_zero_length_array(item.object))
+            return false;
+          in_zero_length = or2tc(in_zero_length, item.guard);
+          return true;
+        });
+
     if (
       internal_deref_items.size() != 1 ||
       !is_sized_byte_array(internal_deref_items.front().object))
@@ -1269,25 +1300,29 @@ bool goto_symext::memcpy_dynamic(
     cur_state->rename(items[i].offset);
     cur_state->rename(items[i].guard);
     simplify(items[i].offset);
+
+    const expr2tc &size = to_array_type(items[i].object->type).array_size;
+    cur_state->rename(in_zero_length);
+    sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
+    simplify(sizes[i]);
   }
-  const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
+  const dereference_callbackt::internal_item &dst = items[0];
+  const dereference_callbackt::internal_item &src = items[1];
   if (is_read_only(dst.object))
     return false;
 
   const array_type2t &dst_arr = to_array_type(dst.object->type);
   const array_type2t &src_arr = to_array_type(src.object->type);
   const type2tc &n_t = n->type;
-  if (
-    !options.get_bool_option("no-bounds-check") &&
-    !options.get_bool_option("no-pointer-check"))
+  if (check_bounds)
     claim(
       implies2tc(
         cur_state->guard.as_expr(),
         or2tc(
           equality2tc(n, gen_zero(n_t)),
           and2tc(
-            range_fits(src.offset, src_arr.array_size, n),
-            range_fits(dst.offset, dst_arr.array_size, n)))),
+            range_fits(src.offset, sizes[1], n),
+            range_fits(dst.offset, sizes[0], n)))),
       "dereference failure: memcpy length exceeds object bounds");
 
   // A source of constant size bounds the copy, and that many stores solve
@@ -1409,14 +1444,14 @@ void goto_symext::intrinsic_memcpy_impl(
   internal_deref_items.clear();
   dereference(src_deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
   }
 
   src_items.splice(src_items.end(), internal_deref_items);
-  assert(internal_deref_items.size() == 0);
+  assert(internal_deref_items.empty());
 
   // Sane checks here
   for (dereference_callbackt::internal_item &item : src_items)
@@ -1768,8 +1803,12 @@ void goto_symext::intrinsic_memcmp(
   // resolver also checks the n-byte read is in bounds; for symbolic n it
   // reports the available byte count, which we use as the static comparison
   // bound.
-  expr2tc obj1, obj2;
-  uint64_t off1, off2, avail1, avail2;
+  expr2tc obj1;
+  expr2tc obj2;
+  uint64_t off1;
+  uint64_t off2;
+  uint64_t avail1;
+  uint64_t avail2;
   const unsigned long want = n_is_const ? const_n : 0;
   if (
     !memcmp_resolve_operand(s1_arg, want, obj1, off1, avail1) ||
@@ -1916,7 +1955,7 @@ void goto_symext::intrinsic_memchr(
   expr2tc deref = dereference2tc(get_empty_type(), buf_arg);
   dereference(deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
@@ -2105,7 +2144,7 @@ void goto_symext::intrinsic_memset(
   cur_state->rename(arg1);
   cur_state->rename(arg2);
   if (
-    !internal_deref_items.size() || !arg1 || !arg2 ||
+    internal_deref_items.empty() || !arg1 || !arg2 ||
     options.get_bool_option("no-simplify"))
   {
     /* Not sure what to do here, let's rely

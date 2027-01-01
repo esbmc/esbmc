@@ -311,7 +311,7 @@ public:
 
 protected:
   // this one creates states, if need be
-  virtual statet &get_state(goto_programt::const_targett l) override
+  statet &get_state(goto_programt::const_targett l) override
   {
     return state_map[l]; // calls default constructor
   }

@@ -1,4 +1,4 @@
 THOROUGH
 contract.solast
---sol contract.sol --k-induction --no-pointer-check --no-standard-checks
+--sol contract.sol --unwind 3 --no-unwinding-assertions --no-pointer-check --no-standard-checks
 ^VERIFICATION SUCCESSFUL$

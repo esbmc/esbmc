@@ -22,7 +22,7 @@ its index names; calling a module raises TypeError (#10232).
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, name_loads
 from preprocessor.receiver_classes import _scope_nodes, _select
 from preprocessor.unbound_locals import _located
 
@@ -132,9 +132,7 @@ def _reads_are_late_uses(module, name, values, attributes):
         for node in _scope_nodes([stmt]):
             callees.update(id(used) for used in _used_names(node, name, values, attributes))
             allowed.add(id(node))
-    return all(
-        id(node) in callees and id(node) in allowed for node in ast.walk(module)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == name)
+    return all(id(node) in callees and id(node) in allowed for node in name_loads(module, name))
 
 
 class _CallRewriter(ast.NodeTransformer):

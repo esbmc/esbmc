@@ -245,19 +245,7 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   for (size_t i = 0; i < element_exprs.size(); i++)
     converter_.note_tuple_member_list(tuple_type, i, element_exprs[i]);
 
-  // Create the tuple struct expression. V.3: build the value in IREP2,
-  // back-migrating once. The operands are the already-materialised element temp
-  // symbols; a struct2t literal over them round-trips exactly through migrate.
-  std::vector<expr2tc> members;
-  members.reserve(element_exprs.size());
-  for (const exprt &e : element_exprs)
-  {
-    expr2tc e2;
-    migrate_expr(e, e2);
-    members.push_back(std::move(e2));
-  }
-  exprt tuple_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
+  exprt tuple_expr = python_expr::build_struct(tuple_type, element_exprs);
 
   // Set location information
   if (element.contains("lineno"))
@@ -387,10 +375,12 @@ exprt tuple_handler::strip_padding(const exprt &value) const
     return value;
 
   std::vector<typet> element_types;
+  element_types.reserve(idx.size());
   for (size_t i : idx)
     element_types.push_back(padded.components()[i].type());
   const struct_typet tuple_type = create_tuple_struct_type(element_types);
   std::vector<expr2tc> members;
+  members.reserve(idx.size());
   for (size_t i : idx)
     members.push_back(get_tuple_element2(value, padded, i));
   return migrate_expr_back(
@@ -437,7 +427,7 @@ exprt tuple_handler::coerce_to_tuple_type(
           from.components()[from_idx[k]].type(), to_members[to_idx[k]].type()))
       return value;
 
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   members.reserve(to_members.size());
   for (size_t i = 0, k = 0; i < to_members.size(); i++)
   {
@@ -449,11 +439,9 @@ exprt tuple_handler::coerce_to_tuple_type(
       elem = copy_str_to_member(elem, to_array_type(to_t), loc, target_block);
     else if (elem.type() != to_t)
       elem = typecast_exprt(elem, to_t);
-    expr2tc e2;
-    migrate_expr(elem, e2);
-    members.push_back(std::move(e2));
+    members.push_back(elem);
   }
-  return migrate_expr_back(constant_struct2tc(migrate_type(target), members));
+  return python_expr::build_struct(target, members);
 }
 
 void tuple_handler::raise_index_error(
@@ -470,7 +458,7 @@ void tuple_handler::raise_index_error(
     "IndexError", "tuple index out of range"));
   code_ifthenelset guard;
   guard.cond() = cond;
-  guard.then_case() = raise;
+  guard.then_case() = std::move(raise);
   if (element.contains("lineno"))
     guard.location() = converter_.get_location_from_decl(element);
   converter_.add_instruction(guard);
@@ -712,7 +700,8 @@ exprt tuple_handler::handle_tuple_subscript(
         equality2tc(idxnorm2, from_integer(BigInt(k), idx2t));
       if (member.type() == first_type && chain.type() == first_type)
       {
-        expr2tc member2, chain2;
+        expr2tc member2;
+        expr2tc chain2;
         migrate_expr(member, member2);
         migrate_expr(chain, chain2);
         chain = migrate_expr_back(if2tc(ft2, cond2, member2, chain2));
@@ -754,7 +743,7 @@ exprt tuple_handler::handle_tuple_subscript(
   if (element.contains("lineno"))
   {
     locationt loc = converter_.get_location_from_decl(element);
-    result.location() = loc;
+    result.location() = std::move(loc);
   }
 
   return result;
@@ -781,7 +770,7 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     // Both operands of one node may need a temporary (#13324).
     while (converter_.symbol_table().find_symbol(temp_sid.to_string()))
     {
-      temp_name += "$";
+      temp_name += '$';
       temp_sid.set_object(temp_name);
     }
 
@@ -817,7 +806,7 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     else
     {
       code_assignt temp_assign(temp_var, rhs);
-      temp_assign.location() = loc;
+      temp_assign.location() = std::move(loc);
       target_block.copy_to_operands(temp_assign);
     }
 
@@ -1049,7 +1038,7 @@ symbolt &tuple_handler::unpack_target_symbol(
   if (!converter_.get_current_func_name().empty())
   {
     code_declt decl(build_symbol(added));
-    decl.location() = loc;
+    decl.location() = std::move(loc);
     target_block.copy_to_operands(decl);
   }
   return added;
@@ -1200,7 +1189,8 @@ expr2tc tuple_handler::member_equality(
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();
 
-  expr2tc l2, m2;
+  expr2tc l2;
+  expr2tc m2;
   migrate_expr(lhs, l2);
   migrate_expr(member, m2);
   if (lhs_is_string && comp_is_string)
