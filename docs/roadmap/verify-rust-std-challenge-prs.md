@@ -5561,3 +5561,7 @@ challenges' crates were not compared, and CBMC was not run on the crates again.
 **What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
 
 Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Challenges 26, 27 and 29: slices of any length, copies of floats (PR vrs/float-copies-any-length)
+
+Status: in progress (this PR). Named next by the entry above.
