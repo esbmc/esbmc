@@ -481,7 +481,7 @@ def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
   # (`extern int (...) pthread_create)(...)`) and never start a thread.
   call = re.compile(r"\bpthread_create\s*\(")
-  with open(benchmark, "r") as f:
+  with open(benchmark, "r", encoding="utf-8", errors="replace") as f:
     return any(call.search(line) and not line.lstrip().startswith("extern")
                for line in f)
 
@@ -676,6 +676,13 @@ KIND_OVERFLOW_INTERVALS = ("--interval-analysis --interval-analysis-arithmetic "
 LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
 LEAK_FREE_TIMEOUT = 60
 LEAK_FREE_MEMLIMIT = "4g"
+# All claims in one formula can stall the solver, so a round that reached no
+# answer is followed by one that solves them one at a time and stops at the first
+# violated one.
+PER_CLAIM_FLAGS = "--multi-property --multi-fail-fast 1 --multi-stop-at-violation "
+PER_CLAIM_TIMEOUT = 30
+# file_operations::is_model_source
+MODEL_SOURCE = re.compile(r"^/esbmc-vfs/|c2goto/library")
 
 # An ESBMC without #13363 labels a memory-safety witness as a reach_error one
 # unless it runs with --memory-leak-check.
@@ -703,13 +710,43 @@ def settle_memory_witness(name, keep):
       os.remove(path)
 
 
-def verify_without_leak_check(command_line, prop, witness, witness_path):
+def rename_per_claim_witness(name):
+  """Give the witness of a per-claim run the name a run with one formula uses.
+  ESBMC tags it with the phase, the bound and a number (base-k1-0-witness.yml)."""
+  for extension, _, _ in WITNESS_SPECIFICATIONS:
+    for path in glob.glob("base-k*-0-" + glob.escape(name + extension)):
+      os.replace(path, name + extension)
+
+
+def first_violation_is_certain(per_claim_output):
+  """Whether no claim that decides otherwise can fail before the invalid
+  dereference a per-claim run found. It solves the claims in program order, but
+  those of ESBMC's library models last, and goes on after a solver failure."""
+  if "SMT solver failed" in per_claim_output:
+    return False
+  in_model = False
+  for line in per_claim_output.splitlines():
+    header = ROW_FILE.match(line)
+    if header:
+      in_model = MODEL_SOURCE.search(header.group(1)) is not None
+      continue
+    row = PROPERTY_ROW.match(line)
+    if (in_model and row and row.group(1) != "PASSED"
+        and classify_memory_violation(line) != Result.fail_deref):
+      return False
+  return True
+
+
+def verify_without_leak_check(command_line, prop, benchmark, witness, witness_path):
   """An invalid dereference or free found without the leak check, or None.
 
   Only the leak check makes --no-assertions end a path at a failed assert, so
   the assertions stay on: a violation after a failed assert then reports the
   assert first, which decides nothing here. A summarised loop checks its assert
-  at one index only, so it would let such a path go on unreported (#13379)."""
+  at one index only, so it would let such a path go on unreported (#13379).
+
+  A program with threads gets no per-claim round: that one goes on to further
+  interleavings after a violation."""
   if prop != Property.memory or witness_path:
     return None
   command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
@@ -717,8 +754,15 @@ def verify_without_leak_check(command_line, prop, witness, witness_path):
                   + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
   output = run(command_line, LEAK_FREE_TIMEOUT).decode()
   res = parse_result(output, prop)
+  trusted = res in (Result.fail_deref, Result.fail_free)
+  if (Result.is_out(res) and "VERIFICATION FAILED" not in output
+      and not check_if_benchmark_contains_pthread(benchmark)):
+    output = run(command_line + PER_CLAIM_FLAGS, PER_CLAIM_TIMEOUT).decode()
+    res = parse_result(output, prop)
+    trusted = res == Result.fail_deref and first_violation_is_certain(output)
+    rename_per_claim_witness(witness)
   # An assert's comment quotes its source, which may spell a dereference failure.
-  keep = (res in (Result.fail_deref, Result.fail_free)
+  keep = (trusted
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
   return res if keep else None
@@ -1276,8 +1320,8 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
                                 witness_path, time_limit)
   if result:
     return result
-  result = verify_without_leak_check(esbmc_command_line, prop, witness_name(benchmark, esbmc_ci),
-                                     witness_path)
+  result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
+                                     witness_name(benchmark, esbmc_ci), witness_path)
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:

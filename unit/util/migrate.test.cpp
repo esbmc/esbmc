@@ -1336,6 +1336,29 @@ TEST_CASE("migrate carries the packed flag of a union", "[migrate]")
   REQUIRE(migrate_type_back(carried) == packed);
 }
 
+// Unreflected, like `alignment`: assert on the field in both directions.
+TEST_CASE("migrate carries the pack(n) of a record", "[migrate]")
+{
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = GENERATE_COPY(
+    struct_type2tc(members, names, names, "s"),
+    union_type2tc(members, names, names, "u"));
+
+  typet capped = migrate_type_back(plain);
+  REQUIRE(capped.find("max_field_alignment").is_nil());
+  capped.set("max_field_alignment", 2);
+  const type2tc carried = migrate_type(capped);
+
+  REQUIRE(
+    (is_struct_type(carried)
+       ? to_struct_type(carried).max_field_alignment
+       : to_union_type(carried).max_field_alignment) == 2);
+  REQUIRE(carried == plain);
+  REQUIRE(carried->crc() == plain->crc());
+  REQUIRE(migrate_type_back(carried) == capped);
+}
+
 // A declared member cannot be mistaken for padding: every reserved pad name
 // contains '#', which no C or C++ identifier may (util/irep/pad_names.h).
 TEST_CASE("migrate_type_back leaves a look-alike member unflagged", "[migrate]")

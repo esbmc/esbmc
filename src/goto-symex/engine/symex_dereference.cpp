@@ -173,21 +173,11 @@ void symex_dereference_statet::get_value_set(
       // add each object to the resulting assume statement.
       for (auto it = value_set.begin(); it != value_set.end(); ++it)
       {
-        // The value-set may contain `unknown`/`invalid` entries
-        // alongside concrete object_descriptors. Previously we
-        // returned at the first non-descriptor and dropped the
-        // whole assume; that left the freshly-nondet pointer
-        // unconstrained even when the analysis had identified
-        // concrete candidates. Skip the non-descriptor entries
-        // instead. This is sound: the pre-havoc value-set is a
-        // sound over-approximation, but we are choosing to
-        // assume that the pointer points at one of the concrete
-        // candidates we *can* name in the SMT encoding — any
-        // model that routed through the `unknown` sink before is
-        // expressible by one of those candidates if it survived
-        // the deref-time guard chain at all.
+        // An unknown entry may be any object: k-induction havocs a pointer with
+        // `p = flag ? NONDET : p`, whose set names only p's objects before the
+        // loop. Assuming those would hide every later node of a list (#7964).
         if (!is_object_descriptor2t(*it))
-          continue;
+          return;
 
         const object_descriptor2t &obj = to_object_descriptor2t(*it);
 
