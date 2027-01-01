@@ -396,20 +396,21 @@ TEST_CASE("derived type queries", "[python-frontend][types]")
   }
 }
 
-TEST_CASE("pop-site type memo", "[python-frontend][types]")
+TEST_CASE("pop-site memo", "[python-frontend][types]")
 {
   ensure_config_initialized();
   element_type_registry registry;
 
   SECTION("an unmemoized site reads as absent")
   {
-    REQUIRE(registry.memoized_pop_type("site") == typet());
+    REQUIRE(registry.memoized_pop("site").second == typet());
   }
 
-  SECTION("memoize_pop_type is replayed by a later lookup")
+  SECTION("memoize_pop is replayed by a later lookup")
   {
-    registry.memoize_pop_type("site", int_type());
-    REQUIRE(registry.memoized_pop_type("site") == int_type());
+    registry.memoize_pop("site", {"elem", int_type()});
+    REQUIRE(registry.memoized_pop("site").first == "elem");
+    REQUIRE(registry.memoized_pop("site").second == int_type());
   }
 }
 
