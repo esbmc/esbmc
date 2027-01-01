@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: total == x as u32
+^VERIFICATION FAILED$
