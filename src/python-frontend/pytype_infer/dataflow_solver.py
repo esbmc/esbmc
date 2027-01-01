@@ -1897,7 +1897,11 @@ def transfer_augassign(
         return env
 
     if isinstance(target, ast.Subscript):
-        return transfer_augassign_subscript(stmt, env, context,)
+        return transfer_augassign_subscript(
+            stmt,
+            env,
+            context,
+        )
 
 
 def transfer_augassign_subscript(
@@ -2154,21 +2158,13 @@ def function_parameter_environment(
 
             env[arg.arg] = declared_type
 
-            if (
-                isinstance(declared_type, InstanceType)
-                and i < len(inferred_params)
-                and isinstance(inferred_params[i], InstanceType)
-            ):
+            if (isinstance(declared_type, InstanceType) and i < len(inferred_params)
+                    and isinstance(inferred_params[i], InstanceType)):
                 observed_type = inferred_params[i]
 
-                class_info = context.known_classes.get(
-                    observed_type.class_name
-                )
+                class_info = context.known_classes.get(observed_type.class_name)
 
-                if (
-                    class_info is not None
-                    and declared_type.class_name in class_info.bases
-                ):
+                if (class_info is not None and declared_type.class_name in class_info.bases):
                     print(
                         "[PYTYPE SUBCLASS REFINEMENT]",
                         key,
@@ -2311,12 +2307,15 @@ def update_subscript_assignment(
         print(
             "[PYTYPE INSTANCE SUBSCRIPT ASSIGNMENT]",
             container,
-            "container=", current,
-            "key=", key_type,
-            "value=", value_type,
+            "container=",
+            current,
+            "key=",
+            key_type,
+            "value=",
+            value_type,
         )
 
-        return    
+        return
 
     if isinstance(current, Unknown):
         # env[container] = infer_subscript_container(key_type, value_type,)
@@ -2397,26 +2396,14 @@ def transfer_annassign(
                 inferred_type,
             (AnyType, Unknown, Bottom, TopType),
         ):
-            if (
-                isinstance(declared_type, (AnyType, Unknown))
-                or (
-                    isinstance(declared_type, numeric_types)
-                    and isinstance(inferred_type, StrType)
-                )
-                or (
-                    isinstance(declared_type, StrType)
-                    and isinstance(inferred_type, numeric_types)
-                )
-                or (
-                    isinstance(stmt.target, ast.Name)
-                    and stmt.target.id.startswith("ESBMC_iter_")
-                    and isinstance(stmt.value, ast.Call)
-                    and isinstance(declared_type, ListType)
-                    and isinstance(declared_type.elem, (Unknown, AnyType))
-                    and isinstance(inferred_type, ListType)
-                    and isinstance(inferred_type.elem, TupleType)
-                )
-            ):
+            if (isinstance(declared_type, (AnyType, Unknown)) or
+                (isinstance(declared_type, numeric_types) and isinstance(inferred_type, StrType)) or
+                (isinstance(declared_type, StrType) and isinstance(inferred_type, numeric_types)) or
+                (isinstance(stmt.target, ast.Name) and stmt.target.id.startswith("ESBMC_iter_")
+                 and isinstance(stmt.value, ast.Call) and isinstance(declared_type, ListType)
+                 and isinstance(declared_type.elem,
+                                (Unknown, AnyType)) and isinstance(inferred_type, ListType)
+                 and isinstance(inferred_type.elem, TupleType))):
                 final_type = inferred_type
 
         print(
@@ -3080,11 +3067,8 @@ def infer_binop_type(expr, env, context):
     if isinstance(expr.op, ast.Mod) and isinstance(left, StrType):
         return StrType()
 
-    if (
-        isinstance(expr.op, ast.Pow)
-        and isinstance(left, (IntType, BoolType))
-        and isinstance(right, (IntType, BoolType))
-    ):
+    if (isinstance(expr.op, ast.Pow) and isinstance(left, (IntType, BoolType))
+            and isinstance(right, (IntType, BoolType))):
         exponent = expr.right
 
         if isinstance(exponent, ast.Constant):
@@ -3095,10 +3079,8 @@ def infer_binop_type(expr, env, context):
                 return IntType()
 
         if isinstance(exponent, ast.UnaryOp):
-            if (
-                isinstance(exponent.operand, ast.Constant)
-                and isinstance(exponent.operand.value, int)
-            ):
+            if (isinstance(exponent.operand, ast.Constant)
+                    and isinstance(exponent.operand.value, int)):
                 if isinstance(exponent.op, ast.USub):
                     if exponent.operand.value > 0:
                         return FloatType()
@@ -3114,7 +3096,7 @@ def infer_binop_type(expr, env, context):
 
         # An integer exponent of unknown sign can produce
         # either an integer or a floating-point result.
-        return IntType().join(FloatType())    
+        return IntType().join(FloatType())
 
     numeric_result = infer_numeric_binop_type(
         left,
@@ -3537,19 +3519,20 @@ def infer_subscript_type(expr, env, context):
             context,
         )
 
-        if (
-            method_key is not None
-            and method_key in context.function_returns
-        ):
+        if (method_key is not None and method_key in context.function_returns):
             result = context.function_returns[method_key]
 
             print(
                 "[PYTYPE INSTANCE SUBSCRIPT]",
                 ast.unparse(expr),
-                "container=", container_type,
-                "index=", index_type,
-                "method=", method_key,
-                "result=", result,
+                "container=",
+                container_type,
+                "index=",
+                index_type,
+                "method=",
+                method_key,
+                "result=",
+                result,
             )
 
             return result
@@ -4255,28 +4238,20 @@ def infer_type_from_expr(expr, env, context):
 
     if isinstance(expr, ast.Compare):
 
-        if all(
-            isinstance(op, (ast.In, ast.NotIn, ast.Is, ast.IsNot))
-            for op in expr.ops
-        ):
+        if all(isinstance(op, (ast.In, ast.NotIn, ast.Is, ast.IsNot)) for op in expr.ops):
             return BoolType()
 
         # Later comparators can be skipped at runtime.
-        if any(
-            not isinstance(node, (ast.Name, ast.Constant))
-            for node in expr.comparators[1:]
-        ):
+        if any(not isinstance(node, (ast.Name, ast.Constant)) for node in expr.comparators[1:]):
             return Unknown()
 
         numeric = (IntType, FloatType, BoolType)
 
         if all(
-            isinstance(
-                infer_type_from_expr(node, env, context),
-                numeric,
-            )
-            for node in (expr.left, *expr.comparators)
-        ):
+                isinstance(
+                    infer_type_from_expr(node, env, context),
+                    numeric,
+                ) for node in (expr.left, *expr.comparators)):
             return BoolType()
 
         return Unknown()
@@ -4295,18 +4270,18 @@ def infer_type_from_expr(expr, env, context):
                 context,
             )
 
-            if (
-                method_key is not None
-                and method_key in context.function_returns
-            ):
+            if (method_key is not None and method_key in context.function_returns):
                 result = context.function_returns[method_key]
 
                 print(
                     "[PYTYPE INSTANCE SUBSCRIPT]",
                     ast.unparse(expr),
-                    "container=", container_type,
-                    "method=", method_key,
-                    "result=", result,
+                    "container=",
+                    container_type,
+                    "method=",
+                    method_key,
+                    "result=",
+                    result,
                 )
 
                 return result

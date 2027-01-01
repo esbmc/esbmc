@@ -11,6 +11,7 @@ from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.super_order import bind_super_by_object_order
 from preprocessor import *
 
+
 class ModuleLifecycleMixin:
     module_name: str | None
     is_entry_module: bool
