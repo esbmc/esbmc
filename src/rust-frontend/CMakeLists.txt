@@ -47,6 +47,7 @@ add_custom_command(OUTPUT "${rust_runtime}"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" -o "${rust_runtime}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs"
     "${CMAKE_CURRENT_SOURCE_DIR}/collections.rs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/classes.rs"
     "${CMAKE_CURRENT_SOURCE_DIR}/escapes.rs" VERBATIM)
 add_custom_target(esbmc-rust-artifacts DEPENDS "${rust_driver}")
 install(PROGRAMS "${rust_driver}" DESTINATION bin)
