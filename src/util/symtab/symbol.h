@@ -85,6 +85,9 @@ public:
   bool is_immutable_binding() const;
   /// The alignment the object's type gives explicitly, in bytes; 0 if none.
   BigInt explicit_alignment() const;
+  /// Whether the object has no more alignment than its type requires, whatever
+  /// its size: Rust aligns a [u8; 16] to 1.
+  bool has_exact_alignment() const;
 
 private:
   // Type and value storage. IREP2 (`type_`, `value_`) is the source of

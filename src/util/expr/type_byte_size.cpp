@@ -15,6 +15,7 @@
 #include <util/irep/pad_names.h>
 #include <util/irep/std_types.h>
 #include <util/expr/type_byte_size.h>
+#include <util/symtab/symbol.h>
 
 namespace
 {
@@ -1134,10 +1135,11 @@ static bool irep2_alignment_agrees(
 #endif
 
 BigInt object_base_alignment(
-  const typet &type,
+  const symbolt &object,
   const expr2tc &size,
   const namespacet &ns)
 {
+  const typet &type = object.get_type();
   assert(irep2_alignment_agrees(type, size, ns));
   return base_alignment(type, size, ns);
 }

@@ -5411,7 +5411,7 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
   try
   {
     return sym && object_base_alignment(
-                    sym->get_type(),
+                    *sym,
                     type_byte_size_expr(root->type, migrate_namespace_lookup),
                     *migrate_namespace_lookup) >= align;
   }

@@ -643,9 +643,7 @@ void smt_solver_baset::renumber_symbol_address(
   const symbol2t &sym = to_symbol2t(addr_symbol);
   std::string str = sym.get_symbol_name();
 
-  const typet *t = nullptr;
-  if (const symbolt *s = ns.lookup(sym.thename))
-    t = &s->get_type();
+  const symbolt *object = ns.lookup(sym.thename);
 
   // Two different approaches if we do or don't have an address-of pointer
   // variable already.
@@ -657,7 +655,7 @@ void smt_solver_baset::renumber_symbol_address(
     // object number, and nondeterministically pick the new value.
 
     unsigned int new_obj_num = pointer_logic.back().get_free_obj_num();
-    smt_astt output = init_pointer_obj(new_obj_num, new_size, t, true);
+    smt_astt output = init_pointer_obj(new_obj_num, new_size, object, true);
 
     // Now merge with the old value for all future address-of's
 
@@ -667,7 +665,7 @@ void smt_solver_baset::renumber_symbol_address(
   {
     // Newly bumped pointer. Still needs a new number though.
     unsigned int obj_num = pointer_logic.back().get_free_obj_num();
-    smt_astt output = init_pointer_obj(obj_num, new_size, t, true);
+    smt_astt output = init_pointer_obj(obj_num, new_size, object, true);
 
     // Store in renumbered store.
     renumber_mapt::value_type v(str, output);
@@ -678,7 +676,7 @@ void smt_solver_baset::renumber_symbol_address(
 smt_astt smt_solver_baset::convert_identifier_pointer(
   const expr2tc &expr,
   const std::string &symbol,
-  const typet *type)
+  const symbolt *object)
 {
   smt_astt a;
   std::string cte;
@@ -756,7 +754,7 @@ smt_astt smt_solver_baset::convert_identifier_pointer(
     const bool heap =
       is_symbol2t(expr) &&
       has_prefix(to_symbol2t(expr).thename.as_string(), "symex_dynamic::");
-    smt_astt output = init_pointer_obj(obj_num, size, type, heap);
+    smt_astt output = init_pointer_obj(obj_num, size, object, heap);
     assert_ast(a->eq(this, output));
   }
 
@@ -777,7 +775,7 @@ static BigInt reserved_extent(const expr2tc &size, const BigInt &align)
 smt_astt smt_solver_baset::init_pointer_obj(
   unsigned int obj_num,
   const expr2tc &size,
-  const typet *type,
+  const symbolt *object,
   bool may_be_freed)
 {
   std::vector<expr2tc> membs;
@@ -862,8 +860,9 @@ smt_astt smt_solver_baset::init_pointer_obj(
    * misaligned (#6951). object_base_alignment() is that shared assumption --
    * the deref check consults it too, so a packed object, whose base this
    * leaves unconstrained, no longer reads as aligned there (#7707). */
-  const BigInt a = type ? object_base_alignment(*type, size, ns) : BigInt(1);
-  if (type)
+  const BigInt a =
+    object ? object_base_alignment(*object, size, ns) : BigInt(1);
+  if (object)
   {
     if (
       a > 1 && !int_encoding && is_power_of_two(a) &&
@@ -885,7 +884,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
 
   // Rounding an address inside the object up to an alignment must not wrap. An
   // aligned base ensures it; a base aligned below its size does not (#13032).
-  if (type && type->get_bool("#exact_alignment"))
+  if (object && object->has_exact_alignment())
     assert_expr(lessthanequal2tc(
       end_sym,
       constant_int2tc(
@@ -901,7 +900,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
   /* SIG_DFL, SIG_ERR and SIG_IGN compare unequal to the address of any
    * function (C11 7.14p3). glibc, Darwin and the UCRT spell them 0, -1 and 1;
    * NULL already owns 0, so keep a function off the other two. */
-  if (type && type->is_code())
+  if (object && object->get_type().is_code())
   {
     assert_expr(greaterthan2tc(start_sym, constant_int2tc(ptr_loc_type, 1)));
     assert_expr(lessthan2tc(
@@ -1220,11 +1219,8 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
   {
     const symbol2t &symbol = to_symbol2t(obj.ptr_obj);
 
-    const typet *t = nullptr;
-    if (const symbolt *s = ns.lookup(symbol.thename))
-      t = &s->get_type();
-
-    return convert_identifier_pointer(obj.ptr_obj, symbol.get_symbol_name(), t);
+    return convert_identifier_pointer(
+      obj.ptr_obj, symbol.get_symbol_name(), ns.lookup(symbol.thename));
   }
 
   if (is_constant_string2t(obj.ptr_obj))
