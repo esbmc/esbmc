@@ -4591,6 +4591,25 @@ fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn fn_to_pointer<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     from.is_fn_ptr() && (thin_pointer(tcx, to) || to == tcx.types.usize)
 }
+// Whether `f` has the signature of the `fn` pointer type `t`. A constant may hold
+// one of another signature, which a `transmute` made of it.
+fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) -> bool {
+    let sig = match (f.def, f.args.types().next().map(|t| t.kind())) {
+        (ty::InstanceKind::ClosureOnceShim { .. }, Some(ty::Closure(_, args))) => {
+            tcx.signature_unclosure(args.as_closure().sig(), rustc_hir::Safety::Safe)
+        }
+        _ => tcx.normalize_erasing_regions(
+            ty::TypingEnv::fully_monomorphized(),
+            tcx.fn_sig(f.def_id()).instantiate(tcx, f.args),
+        ),
+    };
+    let [sig, expected] = [sig, t.fn_sig(tcx)].map(|sig| {
+        tcx.erase_and_anonymize_regions(tcx.instantiate_bound_regions_with_erased(sig))
+    });
+    sig.inputs_and_output == expected.inputs_and_output
+        && sig.abi() == expected.abi()
+        && sig.c_variadic() == expected.c_variadic()
+}
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
@@ -6499,6 +6518,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             else {
                 return None;
             };
+            if !has_signature(self.tcx, instance, t) {
+                return None;
+            }
             let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
             let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
             let ty = self.type_index(t, rustc_span::DUMMY_SP).ok()?;
