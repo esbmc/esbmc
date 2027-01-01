@@ -1,13 +1,18 @@
-"""Rewrite `re.match`-bound Match-method calls into model helper calls."""
+"""Rewrite `re.match`-bound Match-method calls, and calls with an invalid
+pattern, into model helper calls."""
 
 from __future__ import annotations
 
 import ast
 import copy
+import re
+import warnings
 
 __all__ = ["rewrite_re_match_attribute_calls"]
 
 _RE_ENTRY_FUNCS = frozenset({"match", "search", "fullmatch"})
+# How many arguments follow the pattern.
+_RE_OTHER_ARGS = {"compile": 0, "fullmatch": 1, "match": 1, "search": 1, "sub": 2}
 _RE_MATCH_METHODS = frozenset({"group", "groups", "span"})
 _RE_HELPER_BY_METHOD = {
     "group": "_group",
@@ -25,6 +30,43 @@ def _is_re_match_call(node: ast.AST) -> bool:
         return False
     return (isinstance(func.value, ast.Name) and func.value.id == "re"
             and func.attr in _RE_ENTRY_FUNCS and len(node.args) >= 2)
+
+
+def _is_invalid_pattern(pattern: str | bytes) -> bool:
+    """Whether ``re`` raises ``re.error`` for ``pattern``."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            re.compile(pattern)
+    except re.error:
+        return True
+    except (OverflowError, RecursionError):
+        pass
+    return False
+
+
+def _has_invalid_pattern(call: ast.Call) -> bool:
+    """Whether ``call`` passes ``re`` an invalid literal pattern, and no flags,
+    which may change what is valid, or call that would run first."""
+    if not call.args or call.keywords or not isinstance(call.args[0], ast.Constant):
+        return False
+    pattern, *others = call.args
+    if (not isinstance(pattern.value, (str, bytes))
+            or len(others) != _RE_OTHER_ARGS[call.func.attr]):
+        return False
+    return (all(isinstance(a, (ast.Constant, ast.Name)) for a in others)
+            and _is_invalid_pattern(pattern.value))
+
+
+def _raise_for_invalid_patterns(tree: ast.Module) -> None:
+    """Send each ``re.compile("(")`` to the helper that raises ``re.error``: the
+    models never parse a pattern, so they accepted an invalid one (#13736)."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+                and node.func.attr in _RE_OTHER_ARGS and _has_invalid_pattern(node)):
+            node.func.attr = "_bad_compile" if node.func.attr == "compile" else "_bad_pattern"
+            node.args = []
 
 
 def _build_re_helper_call(helper: str, pat: ast.expr, string: ast.expr,
@@ -305,6 +347,7 @@ def rewrite_re_match_attribute_calls(tree: ast.Module) -> None:
     ``m2.group(...)`` is left as an unmodelled attribute call. The
     converter's existing ``Unsupported function`` diagnostic surfaces this.
     """
+    _raise_for_invalid_patterns(tree)
     _rewrite_re_calls_in_body(tree.body, {})
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
