@@ -48,6 +48,7 @@ from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_hooks import lower_class_hooks
 from preprocessor.class_value_calls import dispatch_class_value_calls
+from preprocessor.pair_dicts import read_dicts_of_pairs
 from preprocessor.sibling_defs import define_read_siblings_first
 from preprocessor.skipped_base_init import flag_skipped_base_init
 from preprocessor.zip_lowering import inline_zip_names, lower_zip_builds
@@ -640,6 +641,7 @@ class ModuleRewriteMixin:
         inline_zip_names(node)
         lower_iter_next(node)
         lower_zip_builds(node)
+        read_dicts_of_pairs(node)
         self._scan_fixed_receivers(node)
         if entry:
             lower_method_or_value_attributes(node)
