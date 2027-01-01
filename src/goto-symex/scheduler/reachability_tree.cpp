@@ -644,21 +644,26 @@ bool reachability_treet::reset_to_unexplored_state()
   erase_current_frame();
   drain_to_unexplored();
 
-  if (exploration_frames.size() && !smt_during_symex)
-  {
-    // The assertions up to here were all checked in the trace we just
-    // backtracked from, so don't check them again.
-    symex_target_equationt *eq =
-      static_cast<symex_target_equationt *>(cur_frame_it->state->target.get());
-    unsigned int num_asserts = eq->clear_assertions();
+  if (exploration_frames.empty())
+    return false;
 
-    // Take them off the claim counts too, so that traces without unchecked
-    // assertions can be discarded.
-    cur_frame_it->state->total_claims -= num_asserts;
-    cur_frame_it->state->remaining_claims -= num_asserts;
+  // The assertions up to here were all checked in the trace we just
+  // backtracked from, so don't check them again.
+  static_cast<symex_target_equationt *>(cur_frame_it->state->target.get())
+    ->clear_assertions();
+
+  // Take them off the claim counts too, so that traces without unchecked
+  // assertions can be discarded. With --smt-during-symex the earlier frames
+  // share the equation, so they lost their assertions as well.
+  const auto first =
+    smt_during_symex ? exploration_frames.begin() : cur_frame_it;
+  for (auto it = first; it != exploration_frames.end(); ++it)
+  {
+    it->state->total_claims -= it->state->remaining_claims;
+    it->state->remaining_claims = 0;
   }
 
-  return exploration_frames.size();
+  return true;
 }
 
 void reachability_treet::print_ileave_trace() const
