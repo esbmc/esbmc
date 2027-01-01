@@ -186,6 +186,21 @@ public:
     return found == methods.end() ? nullptr : &found->second;
   }
 
+  /// Whether a value of the builtin @p type (list, str, tuple, dict or set)
+  /// has the public method @p name.
+  static bool
+  has_public_method(const std::string &type, const std::string &name)
+  {
+    if (name.starts_with('_'))
+      return false;
+    if (type == "list")
+      return is_list_method(name);
+    if (type == "str")
+      return is_str_only_method(name);
+    const std::set<std::string> *methods = container_methods(type);
+    return methods != nullptr && methods->contains(name);
+  }
+
   static bool is_consensus_type(const std::string &name)
   {
     return (
