@@ -300,11 +300,15 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   case PARENT:
   {
     // Communication to child processes
+    // backward_pipe[0] stays open: the base case may have exited before the
+    // parent writes to it, and a write without a reader raises SIGPIPE.
     close(forward_pipe[1]);
-    close(backward_pipe[0]);
 
     struct resultt a_result;
+    // Whose result was read. A child can exit with its result still in the
+    // pipe, so its exit status does not count as one (#14570).
     bool finished[NUM_CHILD_PROCESSES] = {};
+    bool reaped[NUM_CHILD_PROCESSES] = {};
     bool intentionally_killed[NUM_CHILD_PROCESSES] = {};
     const char *process_name[NUM_CHILD_PROCESSES] = {
       "base case", "forward condition", "inductive step"};
@@ -319,54 +323,57 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       // Bounded read: destination is a single resultt on the stack and
       // the read length is its exact sizeof. Short reads (EOF, error,
       // EAGAIN) are checked explicitly below.
-      bool valid_read = true;
       int read_size = read( // Flawfinder: ignore
         forward_pipe[0],
         &a_result,
         sizeof(resultt));
-      if (read_size != sizeof(resultt))
+      // The pipe is drained: every child exited, or one was terminated.
+      const bool drained =
+        read_size == 0 || (read_size == -1 && errno == EAGAIN);
+      if (!drained && read_size != sizeof(resultt))
       {
-        if (read_size == 0)
-        {
-          // Client hung up; check child status but don't interpret result.
-          valid_read = false;
-        }
-        else
-        {
-          // Invalid size read.
-          log_error("Short read communicating with kinduction children");
-          log_error("Size {}, expected {}", read_size, sizeof(resultt));
-          abort();
-        }
+        // Invalid size read.
+        log_error("Short read communicating with kinduction children");
+        log_error("Size {}, expected {}", read_size, sizeof(resultt));
+        abort();
       }
 
       // Check if any child process has terminated
+      bool reaped_any = false;
       for (int i = 0; i < NUM_CHILD_PROCESSES; i++)
       {
-        if (finished[i])
+        if (reaped[i])
           continue;
 
         int status;
-        pid_t result = waitpid(children_pid[i], &status, WNOHANG);
+        // End of file means that every child has exited, so this cannot block.
+        pid_t result =
+          waitpid(children_pid[i], &status, read_size == 0 ? 0 : WNOHANG);
         if (result <= 0)
           continue;
 
-        if (intentionally_killed[i] || WIFEXITED(status))
-        {
-          finished[i] = true;
-        }
-        else if (WIFSIGNALED(status))
+        reaped[i] = reaped_any = true;
+        if (!intentionally_killed[i] && WIFSIGNALED(status))
         {
           log_warning(
             "{} process was terminated by signal {:d}.",
             process_name[i],
             WTERMSIG(status));
-          std::fill(finished, finished + NUM_CHILD_PROCESSES, true);
+          // Read the results already sent, but wait for no more.
+          fcntl(
+            forward_pipe[0],
+            F_SETFL,
+            fcntl(forward_pipe[0], F_GETFL) | O_NONBLOCK);
         }
       }
 
-      if (!valid_read)
-        continue;
+      if (drained)
+      {
+        // A child reaped just now may have sent its result after the read.
+        if (reaped_any)
+          continue;
+        break;
+      }
 
       switch (a_result.type)
       {
