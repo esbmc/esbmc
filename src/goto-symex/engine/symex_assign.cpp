@@ -133,11 +133,14 @@ is_strict_prefix(const std::vector<irep_idt> &p, const std::vector<irep_idt> &q)
 }
 
 /// \p e with each subexpression equal to a key of \p values replaced, in one
-/// pass: a replacement is not searched again.
+/// pass: a replacement is not searched again. An address names an object, not
+/// the value stored in it, so nothing under an address_of is replaced.
 static expr2tc replace_subexprs(
   expr2tc e,
   const std::vector<std::pair<expr2tc, expr2tc>> &values)
 {
+  if (is_address_of2t(e))
+    return e;
   for (const auto &[from, to] : values)
     if (e == from)
       return to;
@@ -326,6 +329,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   total_claims = sym.total_claims;
   remaining_claims = sym.remaining_claims;
   simplified_claims = sym.simplified_claims;
+  bounded_loop_truncations = sym.bounded_loop_truncations;
   guard_identifier_s = sym.guard_identifier_s;
   // Both maps bind L2 generation numbers; a forked/replayed execution
   // state re-allocates generations from its snapshot's counters, so it

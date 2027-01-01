@@ -45,20 +45,7 @@ static exprt build_shape_tuple_expr(
   std::vector<typet> element_types(dims.size(), int_type());
   struct_typet tuple_type =
     converter.get_tuple_handler().create_tuple_struct_type(element_types);
-  // V.3: build the tuple value in IREP2, back-migrating once. The operands are
-  // already-built int_type() dimension exprs, so a constant_struct2t over them
-  // round-trips exactly through migrate.
-  std::vector<expr2tc> members;
-  members.reserve(dims.size());
-  for (const exprt &d : dims)
-  {
-    expr2tc d2;
-    migrate_expr(d, d2);
-    members.push_back(std::move(d2));
-  }
-  exprt tuple_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
-  return tuple_expr;
+  return python_expr::build_struct(tuple_type, dims);
 }
 
 static exprt build_shape_size_expr(const std::vector<exprt> &dims)
@@ -1732,6 +1719,11 @@ std::optional<exprt> python_converter::resolve_subscript_base(
       copy_elem_types_from_reordering_builtin(
         element["value"], call, array.identifier().as_string());
   }
+  // The size, the bound check and the element each read the base, so one such
+  // as rows.pop() is stored to run once.
+  if (array.type().is_pointer() && can_emit_operand_statement())
+    array =
+      hoist_side_effecting_operand(array, element["value"], "$subscript_base$");
 
   // A typed list (#10451) is read and written through its own storage, as
   // is a typed dict.
@@ -4463,14 +4455,7 @@ static exprt make_slice_struct_expr(
     return node && !node->is_null();
   };
 
-  // V.3: build the PySliceObject value in IREP2. Each member is built exactly
-  // as the legacy struct_exprt did -- start/stop/step (a value, nondet, or an
-  // IREP2 typecast from lower_int), the has_* flags, and a zero for the
-  // anonymous trailing padding member -- then migrated; the constant_struct2t
-  // over those members back-migrates to the same struct value. Re-attach the
-  // followed struct type afterwards: migrate_type_back does not reproduce the
-  // component #cpp_type attributes / padding layout of the C model struct.
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   members.reserve(struct_type.components().size());
   for (const auto &component : struct_type.components())
   {
@@ -4490,13 +4475,12 @@ static exprt make_slice_struct_expr(
       member = from_integer(present_flag(step) ? 1 : 0, component.type());
     else
       member = gen_zero(component.type());
-    expr2tc m2;
-    migrate_expr(member, m2);
-    members.push_back(std::move(m2));
+    members.push_back(member);
   }
 
-  exprt slice_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(struct_type), members));
+  // Re-attach the followed struct type: migrate_type_back does not reproduce
+  // the component #cpp_type attributes / padding layout of the C model struct.
+  exprt slice_expr = python_expr::build_struct(struct_type, members);
   slice_expr.type() = struct_type;
 
   if (source_node.contains("lineno"))

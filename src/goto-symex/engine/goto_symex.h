@@ -562,8 +562,9 @@ protected:
    */
   void loop_bound_exceeded(const expr2tc &guard);
 
-  /// Records that a loop was cut off at the unwinding bound with nothing to
-  /// flag it. Virtual so the scheduler can also mark its search truncated.
+  /// Records that a loop or a recursion was cut off at the unwinding bound
+  /// with nothing to flag it. Virtual so the scheduler can also mark its search
+  /// truncated.
   virtual void note_bounded_loop_truncation()
   {
     ++bounded_loop_truncations;
@@ -677,9 +678,7 @@ protected:
 
   /** Claim, assume or halt at a call to \p identifier past its recursion
    *  bound. */
-  void recursion_bound(
-    const goto_functiont &goto_function,
-    const irep_idt &identifier);
+  void recursion_bound(const irep_idt &identifier);
 
   /** Convert an actual argument to its parameter's type, claiming the call
    *  undefined when the two are incompatible. */
@@ -716,6 +715,13 @@ protected:
    */
   void run_intrinsic(
     const code_function_call2t &call,
+    reachability_treet &art,
+    const std::string &symname);
+
+  /** Run @p symname if it is one of the intrinsics that check and access
+   *  memory. Returns whether it is. */
+  bool run_memory_intrinsic(
+    const code_function_call2t &func_call,
     reachability_treet &art,
     const std::string &symname);
 
@@ -2035,11 +2041,11 @@ protected:
   unsigned remaining_claims;
   /** Number of assertions that were trivially verified. */
   unsigned simplified_claims;
-  /** Loops cut off at the unwinding bound with no unwinding assertion to flag
-   *  it, i.e. under --no-unwinding-assertions (which the coverage modes force
-   *  on whenever --unwind is given). Exploration stopped there silently, so a
-   *  coverage percentage measured on such a run is a lower bound: goals past
-   *  the bound were never reached (issue #6387). */
+  /** Loops and recursions cut off at the unwinding bound with no unwinding
+   *  assertion to flag it, i.e. under --no-unwinding-assertions (which the
+   *  coverage modes force on whenever --unwind is given). Exploration stopped
+   *  there silently, so a coverage percentage measured on such a run is a
+   *  lower bound: goals past the bound were never reached (issue #6387). */
   unsigned bounded_loop_truncations = 0;
   /** Reachability tree we're working with. */
   reachability_treet *art1;

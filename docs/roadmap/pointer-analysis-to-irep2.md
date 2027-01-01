@@ -1,8 +1,9 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2026-12-31:** steps 1-3 done; step 4 done for
-the alignment and `packed` of unions, its other attributes are open; steps 5-8
-wait for it. Parent record:
+**Status at 2027-01-01:** steps 1-3 and 5 done; step 4 done
+except `#exact_alignment`, which goes with step 7; step 6 done except
+`object_base_alignment`, which needs step 7's `alignment` accessor. Step 7 is
+next. Parent record:
 [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
@@ -17,9 +18,16 @@ wait for it. Parent record:
    - *Done:* `union_type2t::alignment`, so `new` of an over-aligned union returns an address of its alignment. Before C++17 `new` ignores an extended alignment, which `cpp_memory.cpp` now models for structs too.
    - *Done:* a union's `packed`, a field that existed but was never filled. It is reflected, as for structs, so a packed union no longer equals an unpacked one. `alignment()` now returns an explicit alignment of a packed type unchanged: it took the smaller of that and the natural one, which put a `packed, aligned(16)` member at the wrong offset and `malloc` storage below `max_align_t`. Such a union is also padded to its alignment. `new` of a packed type gets the alignment of its size.
    - *Open:* `#exact_alignment`. The Rust frontend sets it on every object, scalars included, whose types have no room for it, so it describes the object and fits step 7's accessors better. A field filled by `migrate_type` also interns the key early, which renumbers later strings and reorders hash-ordered output (the value sets `regression/csmith/csmith07` prints).
-   - *Open:* `max_field_alignment` (`#pragma pack(n)`). A temporary built from an IREP2 type would then be only n-aligned, like a declared object of the type. Reading a member of that through a pointer is a false alarm until #14125 merges. `new` (`cpp_memory.cpp`) must not take the lower base alignment from it.
+   - *Done:* `max_field_alignment` (`#pragma pack(n)`), for structs and unions. A temporary built from an IREP2 type is now only n-aligned, like a declared object of the type, so a misaligned access to it is reported. `new` and the storage of a thrown object stay aligned for any object of their size.
 5. **Add `type2tc` overloads** of `alignment()` and `object_base_alignment()` in `type_byte_size.cpp`. Assert in a debug build that they agree with the legacy ones across the regression suite.
-6. **Switch the alignment sites** (`dereference.cpp:600, 1170, 2743, 3518, 3533, 4361`). Switch the other callers of `object_base_alignment` in the same PR, the solver (`smt_memspace.cpp:857`) and the simplifier (`expr_simplifier.cpp:5138`): all three must get the same number.
+   - *Done:* the legacy `object_base_alignment()` makes the assertion, so it covers every object step 6 switches. It skips the types whose alignment `migrate_type` loses. Step 6 has to settle these three first:
+     - A `_BitInt` wider than 64 bits is a plain integer in IREP2, so the overload answers its size: 16 for an object of `_BitInt(65)`, where the legacy one answers 8. That would hide misaligned accesses.
+     - A vector's alignment is set on its type and dropped, so a 32-byte vector goes from 32 to the 16 its size admits.
+     - An unnamed bit-field does not raise its record's alignment on x86. The overload knows it by its name; `migrate_type_back` does not, so a `new` object of `struct { int : 20; }`, 3 bytes, goes from 4 to 2.
+6. **Switch the alignment sites** of `dereference.cpp`, in several parts.
+   - *Done:* the sites that have only an IREP2 type: `is_aligned_member`, `spanning_step`, `add_stitched_struct_candidate` and the fallback of `record_alignment`. They no longer count an unnamed bit-field on x86, which `migrate_type_back` made them do: reading a `struct { char a; int : 20; }` at an odd offset of a `short` array was reported as misaligned.
+   - *Done:* `record_alignment`, which reads the tag symbol's `get_type2()`. `add_padding` records the alignment of a Clang record, `_BitInt` and vector members included, so both forms agree.
+   - *Open, after step 7's `alignment` accessor:* `dereferencet::object_base_alignment`, the solver (`init_pointer_obj`) and the simplifier (`base_is_aligned`), in the same PR, since all three must get the same number. They read attributes of the object, `_Alignas` on a scalar or an array and `#exact_alignment`, which no IREP2 type holds.
 7. **Move object attributes off the type.** `alignment` (`value_set.cpp:1631`), `#constant` (`dereference.h:876`) and `#immutable_binding` (`dereference.cpp:4050`) describe the object, so expose them through `symbolt` accessors.
 8. **Lock it in.** Add a CI grep that fails on new legacy uses here; update the module README and `irep2-migration.md`.
 
