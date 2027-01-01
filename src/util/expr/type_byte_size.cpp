@@ -11,6 +11,7 @@
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/irep/migrate.h>
+#include <util/irep/pad_names.h>
 #include <util/irep/std_types.h>
 #include <util/expr/type_byte_size.h>
 
@@ -855,18 +856,17 @@ static bool aligns_as_subtype(const typet &type)
 
 /// An 8-byte or wider scalar takes the target's ABI alignment when the C
 /// frontend recorded one, which may be below its size (i386, #8694).
-static BigInt abi_scalar_alignment(const typet &type, const BigInt &natural)
+static BigInt scalar_alignment(const type2tc &type)
 {
   const configt::ansi_ct &c = config.ansi_c;
-  const unsigned width = atoi(type.width().as_string().c_str());
+  const BigInt natural = type_byte_size(type);
+  const unsigned width = type->get_width();
   unsigned abi = 0;
-  if (type.id() == typet::t_floatbv)
+  if (is_floatbv_type(type))
     abi = width == c.double_width        ? c.double_align
           : width == c.long_double_width ? c.long_double_align
                                          : 0;
-  else if (
-    (type.id() == typet::t_signedbv || type.id() == typet::t_unsignedbv) &&
-    width == c.long_long_int_width)
+  else if (is_bv_type(type) && width == c.long_long_int_width)
     abi = c.long_long_align;
   return abi != 0 && abi < natural ? BigInt(abi) : natural;
 }
@@ -949,17 +949,66 @@ BigInt alignment(const typet &type, const namespacet &ns)
     type.id() == typet::t_unsignedbv || type.id() == typet::t_signedbv ||
     type.id() == typet::t_fixedbv || type.id() == typet::t_floatbv ||
     type.id() == typet::t_bool || type.id() == typet::t_pointer)
-  {
-    type2tc thetype = migrate_type(type);
-    result = type_byte_size(thetype);
-    result = abi_scalar_alignment(type, result);
-  }
+    result = scalar_alignment(migrate_type(type));
   else if (type.id() == typet::t_symbol)
     result = alignment(ns.follow(type), ns);
   else
     result = 1;
 
   return result;
+}
+
+/// raises_record_alignment() for an IREP2 member, which has only its name to
+/// tell: an integer field without one is an unnamed bit-field. A lambda's
+/// capture is not, but its record has an explicit alignment.
+static bool raises_record_alignment(const type2tc &type, const irep_idt &name)
+{
+  const std::string &n = name.as_string();
+  return !is_padding_name(n) &&
+         (config.ansi_c.unnamed_bitfield_aligns || !is_bv_type(type) ||
+          !has_prefix(n, anon_field_prefix));
+}
+
+/// The alignment of a struct or union: its explicit one, which `packed` keeps,
+/// or the largest of its members'.
+template <class record_type2t>
+static BigInt record_alignment(const record_type2t &type, const namespacet &ns)
+{
+  if (type.alignment > 0)
+    return type.alignment;
+
+  BigInt result = 1;
+  if (!type.packed)
+    for (std::size_t i = 0; i < type.members.size(); i++)
+      if (raises_record_alignment(type.members[i], type.member_names[i]))
+        result = std::max(result, alignment(type.members[i], ns));
+  return result;
+}
+
+BigInt alignment(const type2tc &type, const namespacet &ns)
+{
+  switch (type->type_id)
+  {
+  case type2t::array_id:
+    return alignment(to_array_type(type).subtype, ns);
+  case type2t::complex_id:
+    return alignment(to_complex_type(type).subtype, ns);
+  case type2t::struct_id:
+    return record_alignment(to_struct_type(type), ns);
+  case type2t::union_id:
+    return record_alignment(to_union_type(type), ns);
+  case type2t::symbol_id:
+    return alignment(ns.follow(type), ns);
+  case type2t::bool_id:
+  case type2t::unsignedbv_id:
+  case type2t::signedbv_id:
+  case type2t::fixedbv_id:
+  case type2t::floatbv_id:
+  case type2t::pointer_id:
+    return scalar_alignment(type);
+  default:
+    return 1;
+  }
 }
 
 /* Whether a type opts out of alignment entirely: `packed` and `#pragma
@@ -980,6 +1029,19 @@ static bool declines_alignment(const typet &type, const namespacet &ns)
     return declines_alignment(t.subtype(), ns);
 
   return t.get_bool("packed") || !t.get_string("max_field_alignment").empty();
+}
+
+static bool declines_alignment(const type2tc &type, const namespacet &ns)
+{
+  const type2tc t = ns.follow(type);
+
+  if (is_array_type(t))
+    return declines_alignment(to_array_type(t).subtype, ns);
+  if (is_struct_type(t))
+    return to_struct_type(t).packed ||
+           to_struct_type(t).max_field_alignment != 0;
+  return is_union_type(t) &&
+         (to_union_type(t).packed || to_union_type(t).max_field_alignment != 0);
 }
 
 /* The largest power-of-two alignment an access to an object of this size can
@@ -1010,17 +1072,72 @@ bool is_power_of_two(const BigInt &v)
   return p == v;
 }
 
+template <class T>
+static BigInt
+base_alignment(const T &type, const expr2tc &size, const namespacet &ns)
+{
+  const BigInt a = alignment(type, ns);
+  return declines_alignment(type, ns) ? a
+                                      : std::max(a, base_alignment_bump(size));
+}
+
+#ifndef NDEBUG
+/// Whether migrate_type() drops something alignment() reads from `type`: an
+/// alignment set on anything but a record, or what tells a _BitInt and a
+/// bit-field from a plain integer.
+static bool migration_loses_alignment(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  const auto is_record = [](const typet &t) {
+    return t.id() == typet::t_struct || t.id() == typet::t_union;
+  };
+
+  if (
+    type.get_bool("#exact_alignment") || t.get_bool("#extint") ||
+    t.get_bool("#bitfield") ||
+    (type.find("alignment").is_not_nil() && !is_record(type)))
+    return true;
+  if (aligns_as_subtype(t))
+    return migration_loses_alignment(t.subtype(), ns);
+  if (!is_record(t) || t.get_bool("packed") || t.find("alignment").is_not_nil())
+    return false;
+
+  const auto &members = to_struct_union_type(t).components();
+  return std::any_of(members.begin(), members.end(), [&ns](const auto &c) {
+    return has_prefix(c.get_name().as_string(), anon_field_prefix) ||
+           migration_loses_alignment(c.type(), ns);
+  });
+}
+
+static bool irep2_alignment_agrees(
+  const typet &type,
+  const expr2tc &size,
+  const namespacet &ns)
+{
+  if (migration_loses_alignment(type, ns))
+    return true;
+
+  const type2tc type2 = migrate_type(type);
+  return alignment(type2, ns) == alignment(migrate_type_back(type2), ns) &&
+         base_alignment(type2, size, ns) == base_alignment(type, size, ns);
+}
+#endif
+
 BigInt object_base_alignment(
   const typet &type,
   const expr2tc &size,
   const namespacet &ns)
 {
-  const BigInt a = alignment(type, ns);
+  assert(irep2_alignment_agrees(type, size, ns));
+  return base_alignment(type, size, ns);
+}
 
-  if (declines_alignment(type, ns))
-    return a;
-
-  return std::max(a, base_alignment_bump(size));
+BigInt object_base_alignment(
+  const type2tc &type,
+  const expr2tc &size,
+  const namespacet &ns)
+{
+  return base_alignment(type, size, ns);
 }
 
 void raise_to_allocated_alignment(

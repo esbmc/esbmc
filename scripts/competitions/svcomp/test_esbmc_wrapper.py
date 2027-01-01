@@ -466,6 +466,14 @@ class EchoTest(unittest.TestCase):
         output, _ = self.echoed(f"echo '{self.INVARIANT}'")
         self.assertEqual(output, self.INVARIANT + "\n")
 
+    def test_a_long_output_is_cut_and_still_parsed_in_full(self):
+        output, printed = self.echoed(
+            "echo 'VERIFICATION FAILED'; yes '│ line' | head -n 200000; echo last")
+        self.assertIn("VERIFICATION FAILED", output)
+        self.assertLess(len(printed.encode()), wrapper.MAX_ECHO + 1000)
+        self.assertIn("bytes of ESBMC output omitted", printed)
+        self.assertTrue(printed.endswith("last\n\n"))
+
 # The scalar model's own TypeError on `r + 1`, where `r` is an int on one path
 # and a str on the other.
 PY_MODEL_TYPEERROR = """
@@ -1576,6 +1584,15 @@ class PthreadDetectionTest(unittest.TestCase):
             "(pthread_t * __restrict __newthread ,\n"))
         self.assertFalse(self.detects(
             "extern int pthread_create (pthread_t *__restrict __newthread,\n"))
+
+    def test_a_call_in_a_comment_is_not(self):
+        self.assertFalse(self.detects("// pthread_create(&t, 0, f, 0);\n"))
+        self.assertFalse(self.detects("/* starts\n   pthread_create(&t, 0, f, 0); */\n"))
+
+    def test_a_call_after_a_comment_or_literal_is_concurrent(self):
+        for before in ("/* a */", 'g("/*");', 'g("\\"//");', "c = '\"';", "// don't\n"):
+            self.assertTrue(self.detects(before + " pthread_create(&t, 0, f, 0); /* b */\n"),
+                            before)
 
 
 class ThreadedTaskCommandLineTest(unittest.TestCase):
