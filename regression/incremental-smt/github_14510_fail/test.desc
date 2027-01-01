@@ -1,0 +1,7 @@
+CORE
+main.c
+--multi-property --smt-symex-guard --bitwuzla
+^  PASSED .*x is below 100$
+^  FAILED .*g is at most 4$
+\A(?:(?!Solving claim 'x is)[\s\S])*Solving claim 'x is(?:(?!Solving claim 'x is)[\s\S])*\Z
+^VERIFICATION FAILED$
