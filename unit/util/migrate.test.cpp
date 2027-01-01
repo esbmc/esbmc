@@ -573,8 +573,9 @@ TEST_CASE(
 {
   use_test_ns();
   const type2tc pointer = pointer_type2tc(get_empty_type());
-  const expr2tc size = gen_ulong(4);
-  const std::vector<expr2tc> align{gen_ulong(2)};
+  const expr2tc size = constant_int2tc(get_uint_type(64), BigInt(4));
+  const std::vector<expr2tc> align{
+    constant_int2tc(get_uint_type(64), BigInt(2))};
 
   require_expr_roundtrip(sideeffect2tc(
     pointer,

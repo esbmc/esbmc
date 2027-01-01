@@ -5581,7 +5581,8 @@ heap type, plain `esbmc main.rs`, 5 s, 7 GB, 4 jobs:
 | no verdict in 5 s | 140 (8.9%) | 144 (9.1%) | 194 (12.3%) |
 | rejected | 4 (0.3%) | 4 (0.3%) | 4 (0.3%) |
 
-@@NEAR@@ So no earlier verdict of these challenges rested on the false proof. CBMC was not run on the crates again; "expected" is
+The 6 crates of Ch4 and Ch31 that have a verdict with only one of the two ESBMCs under Bitwuzla have the same one with both in 30 s (2 to 10 s each).
+So no Bitwuzla verdict of these crates rested on the false proof; master was not run under Z3. CBMC was not run on the crates again; "expected" is
 the verdict the generators give. Kani has the same gap (model-checking/kani#5129), so it is no reference here; Miri is.
 
 **Cost.** The address of a byte buffer has free low bits now. The worst fixture, `slice_join_str_pass`, took 104 s instead of 13 s under Bitwuzla, and was
