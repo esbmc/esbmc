@@ -8689,7 +8689,9 @@ Named next by the increment above. The driver allows the feature `unique_rc_arc`
 - Fixtures (new, 58): those in the matrix row, half for each type.
 - GOTO (`rc_unique_into_rc_pass`, `UniqueRc::<u32>::into_rc`): `ASSIGN _8=(unsigned long int *)_9`, `ASSIGN *_8=1`, `ASSIGN _4=_2.value.0.ptr`,
   `ASSIGN _0={ .ptr=_4, .phantom=const#10, .alloc=_3 }`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): the full run is in progress. Unit tests: 1036/1036. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4252/4252, Z3 4.8.12 4228/4228; 24 are pinned to Bitwuzla.
+  Under Z3 `memrchr_rfind_pass` and `slice_join_str_pass` ran out of time beside 3 other jobs and pass alone, in 79 and 45 s. The driver writes the same
+  output as master `43b3491a6` for the 4194 older fixtures. Unit tests: 1036/1036. Built with LLVM 18.1.3.
 - Native oracle: 46 of the 54 with a verdict agree; the other 8 have undefined behaviour or a broken contract and no native symptom at that line. Miri reports
   6 of those 8. It accepts the 2 `unsafe_arc_*_zero_fail`, which break only the documented contract. Kani 0.69.0 (unwind 6, 12 for `debug`; `-Z uninit-checks` for the
   `_uninit_fail`) gives the same verdict for 50: it accepts the same 2 and the 2 `_forget_fail`, as it has no leak check.

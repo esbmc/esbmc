@@ -5479,7 +5479,7 @@ Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (
 
 ### Challenges 26 and 27: `UniqueRc` and `UniqueArc` (PR vrs/unique-rc-arc)
 
-Status: in progress (`vrs/unique-rc-arc`, esbmc#14561): implemented, full fixture run pending. Named next by the entry above: `into_rc` or `into_arc`, `downgrade`, `deref`, `deref_mut` and the drop of
+Status: done in this PR (`vrs/unique-rc-arc`, esbmc#14561). Named next by the entry above: `into_rc` or `into_arc`, `downgrade`, `deref`, `deref_mut` and the drop of
 these types are in the lists of safe functions of both challenges, and rustc rejected a crate that names the types.
 
 The driver allows the feature `unique_rc_arc` and runs alloc's own bodies. The strong count is 0 until `into_rc`, so the check of esbmc#14521 refutes
