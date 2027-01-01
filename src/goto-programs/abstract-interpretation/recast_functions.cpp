@@ -76,10 +76,7 @@ type2tc pointee(const type2tc &type)
 
 /// Collects in @p result the types of the functions that an object of type
 /// @p type holds pointers to, itself or in an object it points to.
-void castst::find_held(
-  const type2tc &type,
-  typest &seen,
-  typest &result) const
+void castst::find_held(const type2tc &type, typest &seen, typest &result) const
 {
   const type2tc &t = ns.follow(type);
   if (is_code_type(t))
@@ -225,7 +222,8 @@ std::set<irep_idt> recast_functions(
 
   std::set<irep_idt> recast;
   for (const irep_idt &id : taken)
-    if (casts.recasts(id, to_code_type(goto_functions.function_map.at(id).type)))
+    if (
+      casts.recasts(id, to_code_type(goto_functions.function_map.at(id).type)))
       recast.insert(id);
   return recast;
 }
