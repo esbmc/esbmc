@@ -51,9 +51,7 @@ static std::string_view strip_om_suffix(std::string_view name)
 {
   static constexpr std::string_view suffixes[] = {"_noassert", "_nocheck"};
   for (std::string_view s : suffixes)
-    if (
-      name.size() > s.size() &&
-      name.compare(name.size() - s.size(), s.size(), s) == 0)
+    if (name.size() > s.size() && name.ends_with(s))
       return name.substr(0, name.size() - s.size());
   return name;
 }

@@ -9,7 +9,7 @@
 #include <util/config/config.h>
 #include <irep2/irep2.h>
 #include <util/config/parseoptions.h>
-#include <stdlib.h>
+#include <cstdlib>
 
 const struct group_opt_templ c2goto_options[] = {
   {"Basic Usage",
@@ -19,18 +19,18 @@ const struct group_opt_templ c2goto_options[] = {
      "source file names"}}},
   {"Options",
    {
-     {"16", NULL, "set width of machine word (default is 64)"},
-     {"32", NULL, "set width of machine word (default is 64)"},
-     {"64", NULL, "set width of machine word (default is 64)"},
+     {"16", nullptr, "set width of machine word (default is 64)"},
+     {"32", nullptr, "set width of machine word (default is 64)"},
+     {"64", nullptr, "set width of machine word (default is 64)"},
      {"cheri",
       boost::program_options::value<std::string>()->value_name("mode"),
       "enable CHERI-C mode (default is off)"},
      {"cheri-uncompressed",
-      NULL,
+      nullptr,
       "use full CHERI capabilites instead of the concentrate format"},
-     {"fixedbv", NULL, "encode floating-point as fixed bit-vectors"},
+     {"fixedbv", nullptr, "encode floating-point as fixed bit-vectors"},
      {"floatbv",
-      NULL,
+      nullptr,
       "encode floating-point using the SMT floating-point theory (default)"},
      {"output",
       boost::program_options::value<std::string>()->value_name("<filename>"),
@@ -39,7 +39,7 @@ const struct group_opt_templ c2goto_options[] = {
       boost::program_options::value<std::vector<std::string>>()->value_name(
         "path"),
       "set include path"},
-     {"nostdinc", NULL, "do not include from standard system paths"},
+     {"nostdinc", nullptr, "do not include from standard system paths"},
      {"idirafter",
       boost::program_options::value<std::vector<std::string>>()->value_name(
         "path"),
@@ -57,8 +57,8 @@ const struct group_opt_templ c2goto_options[] = {
       "either a decimal N or 'module:N' to set the log-level of debug messages "
       "of the module to N; without module, it sets the global log-level"},
    }},
-  {"end", {{"", NULL, "end of options"}}},
-  {"Hidden Options", {{"", NULL, ""}}}};
+  {"end", {{"", nullptr, "end of options"}}},
+  {"Hidden Options", {{"", nullptr, ""}}}};
 
 class c2goto_parseopt : public parseoptions_baset, public language_uit
 {

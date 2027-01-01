@@ -1,0 +1,4 @@
+regression/python/str_rebind_variable
+regression/python/str_rebind_variable_fail
+regression/python/str_rebind_variable_loop
+regression/python/str_rebind_variable_loop_fail

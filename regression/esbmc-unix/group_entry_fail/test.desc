@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 6 --no-unwinding-assertions
+^  file .*main\.c line 10 column \d+ function main$
+^VERIFICATION FAILED$

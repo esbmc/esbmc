@@ -26,7 +26,7 @@ import ast
 import copy
 import itertools
 
-from preprocessor.binding_sites import stored_names
+from preprocessor.binding_sites import names_in, stored_names
 
 TYPED_FLAG = "esbmc_typed_list"
 # On a typed node of a list whose elements are bools, held as 0 or 1.
@@ -137,10 +137,6 @@ def _unshare(module):
 
 def _parent(node):
     return getattr(node, "_typed_parent", None)
-
-
-def _names_in(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
 
 def _walk_scope(stmts):
@@ -761,8 +757,8 @@ class TypedListGate:
             # A followed function is its own scope; only what the definition
             # evaluates here is a use.
             parts = node.decorator_list + node.args.defaults + node.args.kw_defaults
-            return set().union(*(_names_in(p) for p in parts if p is not None))
-        return _names_in(node)
+            return set().union(*(names_in(p) for p in parts if p is not None))
+        return names_in(node)
 
     def _record_nested(self, node, scope):
         reason = f"used in a nested {type(node).__name__}"
@@ -794,7 +790,7 @@ class TypedListGate:
                                         f"result used in {_describe(_parent(node))}")
         elif isinstance(node.func, ast.Name) and node.func.id.startswith(
                 "__ESBMC_") and node.func.id not in _PLAIN_INTRINSICS:
-            for name in _names_in(node):
+            for name in names_in(node):
                 self.classes.poison_loc(scope.loc(name), f"used in {node.func.id}")
 
     def _result_followed(self, call, scope):

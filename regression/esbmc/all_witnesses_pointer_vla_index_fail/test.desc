@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-witnesses
+UNSAT after 2 witnesses
+4000:=.*&x.* \+ 1\]
+4000:=.*&x.* \+ 2\]
+^VERIFICATION FAILED$

@@ -79,7 +79,7 @@ void partition_by_pointer(
     }
 
     for (const auto &c : g2.guard_list)
-      if (g2_remaining.count(expr_ptr(c)))
+      if (g2_remaining.contains(expr_ptr(c)))
         new_g2.guard_list.push_back(c);
   }
   else
@@ -95,7 +95,7 @@ void partition_by_pointer(
 
     for (const auto &c : g1.guard_list)
     {
-      if (g1_remaining.count(expr_ptr(c)))
+      if (g1_remaining.contains(expr_ptr(c)))
         new_g1.guard_list.push_back(c);
       else
         common.guard_list.push_back(c);
@@ -128,7 +128,7 @@ void partition_by_value_if_disjoint(
     }
 
     for (const auto &c : g2.guard_list)
-      if (g2_set.count(c))
+      if (g2_set.contains(c))
         new_g2.guard_list.push_back(c);
   }
 }
@@ -176,7 +176,8 @@ std::size_t common_pointer_prefix_size(const guard2tc &g1, const guard2tc &g2)
     // The bases are the canonical and-chains; descend side_1 (older conjuncts).
     expr2tc a = g1;
     expr2tc b = g2;
-    std::size_t da = n1, db = n2;
+    std::size_t da = n1;
+    std::size_t db = n2;
     while (da > db && is_and2t(a))
     {
       a = to_and2t(std::as_const(a)).side_1;
@@ -453,7 +454,7 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
     for (std::size_t i = prefix_size; i < g1.guard_list.size(); ++i)
     {
       const expr2tc &c = g1.guard_list[i];
-      if (g2_suffix.find(expr_ptr(c)) != g2_suffix.end())
+      if (g2_suffix.contains(expr_ptr(c)))
         continue;
 
       if (!built_g2_suffix_exprs)
@@ -464,7 +465,7 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
         built_g2_suffix_exprs = true;
       }
 
-      if (g2_suffix_exprs.find(c) == g2_suffix_exprs.end())
+      if (!g2_suffix_exprs.contains(c))
         diff.push_back(c);
     }
 
@@ -508,7 +509,7 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
 
   guard_seq diff;
   for (const auto &c : g1.guard_list)
-    if (g2_set.find(c) == g2_set.end())
+    if (!g2_set.contains(c))
       diff.push_back(c);
 
   g1.set_guard_list_and_rebuild(std::move(diff));
@@ -595,7 +596,7 @@ guard2tc &operator|=(guard2tc &g1, const guard2tc &g2)
 
       std::vector<expr2tc> new_g2_list;
       for (std::size_t i = prefix_size; i < g2.guard_list.size(); ++i)
-        if (g2_suffix.count(expr_ptr(g2.guard_list[i])))
+        if (g2_suffix.contains(expr_ptr(g2.guard_list[i])))
           new_g2_list.push_back(g2.guard_list[i]);
 
       g1.set_guard_list_and_base(

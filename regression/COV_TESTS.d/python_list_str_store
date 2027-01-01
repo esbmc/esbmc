@@ -1,0 +1,3 @@
+regression/python/list_str_store
+regression/python/list_str_store_fail
+regression/python/list_str_store_rebound_fail

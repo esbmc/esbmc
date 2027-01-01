@@ -20,7 +20,8 @@ void show_symbol_table_plain(const namespacet &ns, std::ostream &out)
 
   ns.get_context().foreach_operand_in_order([&out, &ns](const symbolt &s) {
     std::unique_ptr<languaget> p = language_from_symbol(s);
-    std::string type_str, value_str;
+    std::string type_str;
+    std::string value_str;
 
     if (s.get_type().is_not_nil())
       p->from_type(s.get_type(), type_str, ns);

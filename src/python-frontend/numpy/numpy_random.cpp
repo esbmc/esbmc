@@ -98,7 +98,7 @@ bool has_optional_random_parameter(
     return true;
   if ((name == "default_rng" || name == "seed") && param == "seed")
     return true;
-  return defaults().count(name) != 0 && defaults().at(name).count(param) != 0;
+  return defaults().contains(name) && defaults().at(name).contains(param);
 }
 
 /// The distribution an alias names: legacy spellings of the same sampler.
@@ -309,7 +309,7 @@ void collect_generator_assignment(
   if (
     value.is_object() && value.value("_type", "") == "Name" &&
     value.contains("id") && value["id"].is_string() &&
-    names.count(value["id"].get<std::string>()) != 0)
+    names.contains(value["id"].get<std::string>()))
     insert_generator_targets(node, names);
 }
 
@@ -360,7 +360,7 @@ bool numpy_random::is_generator_call(
     !call["func"]["value"]["id"].is_string())
     return false;
   const auto &names = generator_names_for_ast(ast);
-  return names.count(call["func"]["value"]["id"].get<std::string>()) != 0;
+  return names.contains(call["func"]["value"]["id"].get<std::string>());
 }
 
 bool numpy_random::is_random_call(
@@ -418,14 +418,14 @@ exprt numpy_random::get()
 {
   code_blockt *const saved_block = converter_.current_block;
   converter_.current_block = &block_;
-  if (!signatures().count(name_))
+  if (!signatures().contains(name_))
   {
     const exprt result = reject_unmodelled();
     converter_.current_block = saved_block;
     return finish(result);
   }
   bind_arguments();
-  if ((name_ == "default_rng" || name_ == "seed") && values_.count("seed") != 0)
+  if ((name_ == "default_rng" || name_ == "seed") && values_.contains("seed"))
     raise_if(
       rel(value("seed"), "<", gen_zero(long_long_int_type())),
       "ValueError",
@@ -438,8 +438,7 @@ exprt numpy_random::get()
   }
   if (
     name_ == "integers" &&
-    (state_id_.empty() ||
-     state_id_.rfind("$numpy_random_module_state$", 0) == 0))
+    (state_id_.empty() || state_id_.starts_with("$numpy_random_module_state$")))
   {
     const exprt result = reject_unmodelled();
     converter_.current_block = saved_block;
@@ -541,7 +540,10 @@ void numpy_random::reject_unpacked() const
 void numpy_random::bind_positional()
 {
   if (takes_dimensions())
-    return bind_dimensions();
+  {
+    bind_dimensions();
+    return;
+  }
   const std::vector<std::string> &params = signatures().at(name_);
   const auto &args = call_["args"];
   for (std::size_t i = 0; i < args.size(); ++i)
@@ -575,7 +577,7 @@ void numpy_random::bind_keywords()
     const std::string param = kw["arg"].get<std::string>();
     const bool known =
       std::find(params.begin(), params.end(), param) != params.end();
-    if (known && !bound_.count(param))
+    if (known && !bound_.contains(param))
     {
       bind(param, kw["value"]);
       continue;
@@ -669,8 +671,8 @@ bool numpy_random::holds_numpy_array(const nlohmann::json &arg) const
   if (arg.value("_type", "") != "Name")
     return false;
   const std::string id = converter_.resolve_name_symbol_id(arg["id"]);
-  return converter_.numpy_array_symbols_.count(id) != 0 ||
-         converter_.numpy_pointer_view_info_.count(id) != 0;
+  return converter_.numpy_array_symbols_.contains(id) ||
+         converter_.numpy_pointer_view_info_.contains(id);
 }
 
 bool numpy_random::read_replace(const nlohmann::json &arg) const
@@ -764,8 +766,11 @@ void numpy_random::check_shape()
   for (long long dimension : shape_)
   {
     if (dimension < 0)
-      return raise_if(
+    {
+      raise_if(
         true_exprt(), "ValueError", "negative dimensions are not allowed");
+      return;
+    }
     samples *= dimension;
     if (samples > max_samples)
       throw std::runtime_error(
@@ -814,7 +819,7 @@ std::string numpy_random::missing_argument() const
 {
   for (const std::string &param : signatures().at(name_))
   {
-    if (!bound_.count(param) && !has_optional_random_parameter(name_, param))
+    if (!bound_.contains(param) && !has_optional_random_parameter(name_, param))
       return function_ + "() missing required argument '" + param + "'";
   }
   return {};
@@ -882,9 +887,15 @@ exprt numpy_random::value(const std::string &param) const
 void numpy_random::validate()
 {
   if (name_ == "randint" || name_ == "integers")
-    return validate_randint();
+  {
+    validate_randint();
+    return;
+  }
   if (name_ == "choice")
-    return validate_choice();
+  {
+    validate_choice();
+    return;
+  }
   // NumPy's constraints (numpy/random/_common.pyx): a non-negative parameter
   // rejects a set sign bit, -0.0 included, and lets NaN through; a positive
   // one rejects `x <= 0`, which NaN is not.
@@ -953,8 +964,8 @@ void numpy_random::validate_randint()
 {
   const exprt zero = gen_zero(long_long_int_type());
   const bool integers = name_ == "integers";
-  const bool has_high = values_.count("high") != 0;
-  if (!values_.count("high"))
+  const bool has_high = values_.contains("high");
+  if (!values_.contains("high"))
     raise_if(rel(value("low"), "<=", zero), "ValueError", "high <= 0");
   else
   {
@@ -980,12 +991,15 @@ void numpy_random::validate_integer_dtype(
                              : high;
   if (dtype_.empty() || dtype_ == "int64")
     return;
-  if (dtype_.find("float") == 0 || dtype_.find("complex") == 0)
-    return raise_if(
+  if (dtype_.starts_with("float") || dtype_.starts_with("complex"))
+  {
+    raise_if(
       true_exprt(),
       "TypeError",
       "Unsupported dtype dtype('" + dtype_ + "') for randint");
-  if (dtype_.find("int") == std::string::npos || dtype_ == "uint64")
+    return;
+  }
+  if (!dtype_.contains("int") || dtype_ == "uint64")
     throw std::runtime_error(
       "TypeError: numpy.random.randint() dtype " + dtype_ +
       " is not supported");
@@ -1022,27 +1036,39 @@ void numpy_random::validate_choice()
 {
   const typet &element = population_.type().subtype();
   if (element.is_array() && !type_utils::is_char_integer(element.subtype()))
-    return raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+  {
+    raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+    return;
+  }
   const long long samples = sample_count();
   if (population_size() == 0 && samples != 0)
-    return raise_if(
+  {
+    raise_if(
       true_exprt(),
       "ValueError",
       "a cannot be empty unless no samples are taken");
+    return;
+  }
   if (has_probabilities_)
   {
     if (probabilities_.size() != static_cast<std::size_t>(population_size()))
-      return raise_if(
+    {
+      raise_if(
         true_exprt(),
         "ValueError",
         "numpy.random.choice() probabilities do not match population");
+      return;
+    }
     const double total =
       std::accumulate(probabilities_.begin(), probabilities_.end(), 0.0);
     if (std::fabs(total - 1.0) > 1e-8)
-      return raise_if(
+    {
+      raise_if(
         true_exprt(),
         "ValueError",
         "numpy.random.choice() probabilities do not sum to 1");
+      return;
+    }
   }
   if (!replace_ && samples > population_size())
     raise_if(
@@ -1147,7 +1173,7 @@ exprt numpy_random::sample_integer()
   const exprt zero = gen_zero(type);
   if (name_ == "randint")
   {
-    const bool has_high = values_.count("high");
+    const bool has_high = values_.contains("high");
     exprt high = has_high ? value("high") : value("low");
     assume(and_exprt(
       rel(k, ">=", has_high ? value("low") : zero), rel(k, "<", high)));
@@ -1156,7 +1182,7 @@ exprt numpy_random::sample_integer()
   }
   if (name_ == "integers")
   {
-    const bool has_high = values_.count("high");
+    const bool has_high = values_.contains("high");
     exprt high = has_high ? value("high") : value("low");
     if (endpoint_)
       high = plus_exprt(high, gen_one(high.type()));

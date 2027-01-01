@@ -66,7 +66,7 @@ exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
     converter_.create_tmp_symbol(element, dict_name, dict_type, exprt());
 
   code_declt dict_decl(build_symbol(dict_sym));
-  dict_decl.location() = location;
+  dict_decl.location() = std::move(location);
   converter_.add_instruction(dict_decl);
 
   // Initialize the dictionary with its literal values
@@ -397,7 +397,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_condition, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   return build_symbol(dict_sym);
@@ -529,7 +529,7 @@ exprt python_dict_handler::build_range_dict_comprehension(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_condition, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   return build_symbol(dict_sym);

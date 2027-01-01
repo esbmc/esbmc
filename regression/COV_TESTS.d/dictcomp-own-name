@@ -1,0 +1,3 @@
+regression/python/dictcomp_own_name
+regression/python/dictcomp_own_name_fail
+regression/python/dictcomp_own_name_loop

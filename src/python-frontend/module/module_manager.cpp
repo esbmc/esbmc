@@ -97,7 +97,7 @@ module_aliases(const nlohmann::json &body)
 static std::string nondet_stub_type(const std::string &name)
 {
   static const std::set<std::string> types = {"int", "float", "bool", "str"};
-  return name.rfind("nondet_", 0) == 0 && types.count(name.substr(7))
+  return name.starts_with("nondet_") && types.contains(name.substr(7))
            ? name.substr(7)
            : "";
 }

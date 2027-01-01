@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination --max-k-step 4
+^Inductive step shows a non-terminating execution
+^VERIFICATION FAILED$

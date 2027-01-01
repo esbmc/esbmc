@@ -1,0 +1,2 @@
+regression/loop-invariants/loop_assigns_pointer
+regression/loop-invariants/loop_assigns_pointer_fail

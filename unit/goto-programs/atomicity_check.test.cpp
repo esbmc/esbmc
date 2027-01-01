@@ -16,9 +16,7 @@ static const std::string test_file = "/test.c";
 static bool is_under_test(const goto_programt::instructiont &instr)
 {
   const std::string &f = instr.location.get_file().as_string();
-  return f.size() >= test_file.size() &&
-         f.compare(f.size() - test_file.size(), test_file.size(), test_file) ==
-           0;
+  return f.size() >= test_file.size() && f.ends_with(test_file);
 }
 
 /// Counts ASSERT instructions whose property tag is "atomicity"

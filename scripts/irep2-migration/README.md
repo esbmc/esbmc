@@ -29,6 +29,7 @@ hard failure unless explicitly justified.
 | `capture_goto_baseline.sh` | Capture golden canonical dumps for a corpus. Run on a **clean pre-migration build**. |
 | `diff_goto_baseline.sh` | Re-derive dumps and diff against the baseline. Exit 0 = identical, 1 = drift. |
 | `migrate_census.sh` | Count `migrate_expr`/`migrate_type`(`_back`) calls per file — the migration scoreboard. |
+| `check_legacy_free.sh` | Fail if a directory that is IREP2-only uses the legacy representation. CI runs it on `src/pointer-analysis`. |
 
 ## Usage
 

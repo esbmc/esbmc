@@ -246,8 +246,7 @@ bool file_operations::is_bundled_source(std::string_view file)
 
 bool file_operations::is_model_source(std::string_view file)
 {
-  return is_bundled_source(file) ||
-         file.find("c2goto/library") != std::string_view::npos;
+  return is_bundled_source(file) || file.contains("c2goto/library");
 }
 
 filesystemt &filesystemt::get()
@@ -294,12 +293,12 @@ std::optional<file_data> filesystemt::read(const std::string &path) const
 
 bool filesystemt::exists(const std::string &path) const
 {
-  return _bundled.count(path) || boost::filesystem::exists(path);
+  return _bundled.contains(path) || boost::filesystem::exists(path);
 }
 
 bool filesystemt::readable(const std::string &path) const
 {
-  return _bundled.count(path) || std::ifstream(path);
+  return _bundled.contains(path) || std::ifstream(path);
 }
 
 size_t filesystemt::bundled_count() const noexcept
@@ -465,7 +464,7 @@ static FILE *fopen_exclusive(const std::string &path, const char *mode)
   int fd = open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
 #endif
   if (fd < 0)
-    return NULL;
+    return nullptr;
 
 #ifdef _WIN32
   FILE *f = _fdopen(fd, mode);
@@ -494,7 +493,7 @@ static inline std::string with_unique_tmp_path(F &&f, const std::string &format)
 tmp_file
 file_operations::create_tmp_file(const std::string &format, const char *mode)
 {
-  FILE *r = NULL;
+  FILE *r = nullptr;
   std::string path = with_unique_tmp_path(
     [&r, mode](auto path) {
       r = fopen_exclusive(path.string(), mode);

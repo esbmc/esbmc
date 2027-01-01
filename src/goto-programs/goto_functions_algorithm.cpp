@@ -20,7 +20,7 @@ bool goto_functions_algorithm::run(goto_functionst &goto_functions)
       goto_loopst goto_loops(it->first, goto_functions, it->second);
       auto function_loops = goto_loops.get_loops();
       number_of_loops += function_loops.size();
-      if (function_loops.size())
+      if (!function_loops.empty())
       {
         goto_functiont &goto_function = it->second;
         goto_programt &goto_program = goto_function.body;

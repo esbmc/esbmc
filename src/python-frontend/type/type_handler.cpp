@@ -83,8 +83,10 @@ typet type_handler::python_int_typet()
 
 typet type_handler::int_storage_type(const typet &t)
 {
-  return type_utils::scalar_kind(t) == python_int_type2() ? long_long_int_type()
-                                                          : t;
+  return type_utils::scalar_kind(t) == python_int_type2() ||
+             type_utils::is_c_helper_int(t)
+           ? long_long_int_type()
+           : t;
 }
 
 type_handler::type_handler(const python_converter &converter)
@@ -283,6 +285,12 @@ std::string type_handler::type_to_string(const typet &t) const
   return "";
 }
 
+std::string type_handler::element_type_name(const typet &t) const
+{
+  return tuple_handler::is_tuple_type(t) ? to_struct_type(t).tag().as_string()
+                                         : type_to_string(t);
+}
+
 std::string type_handler::get_python_type_name(const typet &t) const
 {
   if (is_complex_type(t))
@@ -305,7 +313,7 @@ std::string type_handler::get_python_type_name(const typet &t) const
   if (t.id() == "symbol")
   {
     std::string tag = t.get_string("identifier");
-    return (tag.rfind("tag-", 0) == 0) ? tag.substr(4) : tag;
+    return tag.starts_with("tag-") ? tag.substr(4) : tag;
   }
   return type_to_string(t);
 }
@@ -405,7 +413,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       return "";
 
     const std::string class_name =
-      (name.rfind("tag-", 0) == 0) ? name.substr(4) : name;
+      name.starts_with("tag-") ? name.substr(4) : name;
     const std::string class_tag = "tag-" + class_name;
     return converter_.symbol_table().find_symbol(class_tag) ? class_name : "";
   };
@@ -520,7 +528,7 @@ static bool names_set_type(const std::string &name, const nlohmann::json &body)
 {
   static const std::set<std::string> names = {
     "set", "frozenset", "Set", "FrozenSet"};
-  return names.count(name) != 0 &&
+  return names.contains(name) &&
          (std::islower(static_cast<unsigned char>(name[0])) ||
           json_utils::find_class(body, name).is_null());
 }
@@ -540,7 +548,7 @@ static void throw_if_unmodelled_builtin_result(const std::string &ast_type)
 
   if (
     producers.empty() &&
-    !python_annotation_intrinsics::builtin_functions().count(ast_type))
+    !python_annotation_intrinsics::builtin_functions().contains(ast_type))
     return;
 
   std::string msg = "the result of ";
@@ -572,7 +580,7 @@ typet type_handler::get_generic_typet(
   const std::string base_type = ast_type.substr(0, bracket_pos);
   const std::string inner =
     ast_type.substr(bracket_pos + 1, ast_type.size() - bracket_pos - 2);
-  if (base_type == "Optional" && inner.find('[') == std::string::npos)
+  if (base_type == "Optional" && !inner.contains('['))
     if (const typet t = get_typet(inner); type_utils::is_optional_scalar(t))
       return build_optional_type(t);
   return get_typet(base_type, type_size);
@@ -942,7 +950,7 @@ typet type_handler::get_typet_from_call_func(const nlohmann::json &func) const
   }
 
   const std::string nondet_prefix = "nondet_";
-  if (!func_name.empty() && func_name.rfind(nondet_prefix, 0) == 0)
+  if (!func_name.empty() && func_name.starts_with(nondet_prefix))
   {
     typet t = get_typet(func_name.substr(nondet_prefix.size()));
     if (t != empty_typet())
@@ -1163,12 +1171,11 @@ bool type_handler::has_multiple_types(const nlohmann::json &container) const
   {
     // Handle nested lists recursively
     if (
-      element["_type"] == "List" && element.contains("elts") &&
-      !element["elts"].empty())
-    {
-      if (has_multiple_types(element["elts"]))
-        return true;
-    }
+      (element["_type"] == "List" && element.contains("elts") &&
+       !element["elts"].empty()) &&
+      has_multiple_types(element["elts"]))
+
+      return true;
 
     // Check type compatibility
     typet element_type = get_canonical_string_type(get_element_type(element));
@@ -1302,25 +1309,24 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
       .return_type();
   }
 
-  if (list_value.contains("_type") && list_value["_type"] == "BinOp")
+  // Handle cases like x = [0] * 5
+  if (
+    (list_value.contains("_type") && list_value["_type"] == "BinOp") &&
+    (list_value["op"]["_type"] == "Mult"))
   {
-    // Handle cases like x = [0] * 5
-    if (list_value["op"]["_type"] == "Mult")
-    {
-      exprt left_expr = get_expr_helper(list_value["left"]);
-      exprt right_expr = get_expr_helper(list_value["right"]);
+    exprt left_expr = get_expr_helper(list_value["left"]);
+    exprt right_expr = get_expr_helper(list_value["right"]);
 
-      typet list_type = (left_expr.is_symbol()) ? left_expr.type().subtype()
-                                                : right_expr.type().subtype();
-      exprt size = (left_expr.is_symbol()) ? right_expr : left_expr;
-      // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
-      // at the seam. Unlike build_array the size here is a runtime expression
-      // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
-      expr2tc array_size;
-      migrate_expr(size, array_size);
-      return lower_to_seam(
-        array_type2tc(migrate_type(list_type), array_size, false));
-    }
+    typet list_type = left_expr.is_symbol() ? left_expr.type().subtype()
+                                            : right_expr.type().subtype();
+    exprt size = left_expr.is_symbol() ? right_expr : left_expr;
+    // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
+    // at the seam. Unlike build_array the size here is a runtime expression
+    // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
+    expr2tc array_size;
+    migrate_expr(size, array_size);
+    return lower_to_seam(
+      array_type2tc(migrate_type(list_type), array_size, false));
   }
 
   return typet();
@@ -1798,7 +1804,7 @@ typet type_handler::class_value_type()
 {
   struct_typet type;
   type.tag("__ESBMC_PyClass");
-  type.components().push_back(struct_typet::componentt("id", "id", int_type()));
+  type.components().emplace_back("id", "id", int_type());
   return type;
 }
 
