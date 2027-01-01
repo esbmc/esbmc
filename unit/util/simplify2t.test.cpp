@@ -1682,6 +1682,30 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "byte_extract keeps a byte of a member that the model has no value for",
+  "[byte][simplify]")
+{
+  const type2tc u8 = get_uint8_type();
+  const type2tc pair = array_type2tc(u8, constant_int2tc(size_type2(), 2), false);
+  const std::vector<irep_idt> names{"bytes", "count"};
+  const type2tc table = struct_type2tc(
+    std::vector<type2tc>{pair, u8}, names, names, "table", false);
+  const expr2tc value = constant_struct2tc(
+    table, std::vector<expr2tc>{expr2tc(), constant_int2tc(u8, 3)});
+  const auto byte = [&](int offset) {
+    return byte_extract2tc(
+             u8,
+             bitcast2tc(get_uint_type(24), value),
+             constant_int2tc(ptraddr_type2(), offset),
+             false)
+      ->simplify();
+  };
+  const expr2tc unknown = byte(0);
+  REQUIRE((is_nil_expr(unknown) || !is_constant_int2t(unknown)));
+  REQUIRE(byte(2) == constant_int2tc(u8, 3));
+}
+
+TEST_CASE(
   "Bitwise reassoc: skip fold for >64-bit destination types",
   "[bitwise][reassoc][wide]")
 {

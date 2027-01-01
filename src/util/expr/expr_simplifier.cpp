@@ -1891,6 +1891,9 @@ static expr2tc fold_struct_member_read(
     return expr2tc();
 
   const expr2tc &s = lit.datatype_members[*no];
+  // A model leaves a member nil that it has no value for.
+  if (!s)
+    return expr2tc();
   // Be defensive: if member extraction type doesn't match, skip
   // simplification instead of aborting in the simplifier.
   if (
