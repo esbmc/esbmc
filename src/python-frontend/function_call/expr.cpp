@@ -4727,8 +4727,9 @@ exprt function_call_expr::handle_list_append() const
       ret_type = int_type();
     }
 
-    symbolt &tmp_var = converter_.create_tmp_symbol(
-      call_, "$append_ret$", ret_type, gen_zero(ret_type));
+    // No initial value: sorted() would take it for the element.
+    symbolt &tmp_var =
+      converter_.create_tmp_symbol(call_, "$append_ret$", ret_type, exprt());
 
     code_declt tmp_decl(build_symbol(tmp_var));
     tmp_decl.location() = converter_.get_location_from_decl(call_);
