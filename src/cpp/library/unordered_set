@@ -239,6 +239,14 @@ private:
         }
     }
 
+    // Assigning invalidates every iterator into *this, but swap none, so the
+    // caller counts it in rehashes_.
+    void replace_with(const unordered_set& other) {
+        hash_function_ = other.hash_function_;
+        equal_function_ = other.equal_function_;
+        copy_elements(other);
+    }
+
 public:
     // Constructors
     unordered_set() : size_(0), erased_(0), dead_(0) {}
@@ -280,18 +288,16 @@ public:
     // Assignment operators
     unordered_set& operator=(const unordered_set& other) {
         if (this != &other) {
-            hash_function_ = other.hash_function_;
-            equal_function_ = other.equal_function_;
-            copy_elements(other);
+            replace_with(other);
+            ++rehashes_;
         }
         return *this;
     }
     
     unordered_set& operator=(unordered_set&& other) noexcept {
         if (this != &other) {
-            hash_function_ = other.hash_function_;
-            equal_function_ = other.equal_function_;
-            copy_elements(other);
+            replace_with(other);
+            ++rehashes_;
             other.clear();
         }
         return *this;
@@ -518,6 +524,12 @@ public:
       ++rehashes_;
     }
 
+    void swap(unordered_set& other) noexcept {
+        unordered_set tmp = *this;
+        replace_with(other);
+        other.replace_with(tmp);
+    }
+
     // Observers
     hasher hash_function() const {
         return hash_function_;
@@ -648,6 +660,14 @@ private:
         }
     }
 
+    // Assigning invalidates every iterator into *this, but swap none, so the
+    // caller counts it in rehashes_.
+    void replace_with(const unordered_multiset& other) {
+        hash_function_ = other.hash_function_;
+        equal_function_ = other.equal_function_;
+        copy_elements(other);
+    }
+
 public:
     unordered_multiset() : size_(0), erased_(0), dead_(0) {}
 
@@ -675,9 +695,8 @@ public:
 
     unordered_multiset& operator=(const unordered_multiset& other) {
         if (this != &other) {
-            hash_function_ = other.hash_function_;
-            equal_function_ = other.equal_function_;
-            copy_elements(other);
+            replace_with(other);
+            ++rehashes_;
         }
         return *this;
     }
@@ -766,15 +785,31 @@ public:
         rehash(count);
     }
 
-    void swap(unordered_multiset& other) {
+    void swap(unordered_multiset& other) noexcept {
         unordered_multiset tmp = *this;
-        *this = other;
-        other = tmp;
+        replace_with(other);
+        other.replace_with(tmp);
     }
 
     hasher hash_function() const { return hash_function_; }
     key_equal key_eq() const { return equal_function_; }
 };
+
+template <class K, class H, class E, class A>
+void swap(
+  unordered_set<K, H, E, A> &a,
+  unordered_set<K, H, E, A> &b) noexcept
+{
+  a.swap(b);
+}
+
+template <class K, class H, class E, class A>
+void swap(
+  unordered_multiset<K, H, E, A> &a,
+  unordered_multiset<K, H, E, A> &b) noexcept
+{
+  a.swap(b);
+}
 
 #  if __cplusplus >= 202002L
 template <class K, class H, class E, class A, class Pred>
