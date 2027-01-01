@@ -397,6 +397,10 @@ struct Types<'tcx> {
     // mutability): each is a global assigned its initializer once, at the
     // start of the entry function.
     mutable_statics: std::collections::HashSet<DefId>,
+    // That of alloc (`empty_arc_static`), if a lowered body names it: initialised
+    // with them, or found too late for that.
+    library_static: Option<DefId>,
+    missed_static: Option<DefId>,
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
@@ -4835,18 +4839,25 @@ fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) ->
         && sig.abi() == expected.abi()
         && sig.c_variadic() == expected.c_variadic()
 }
+// The static that alloc's `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` share.
+fn empty_arc_static(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local() && static_name(tcx, def) == "alloc::sync::STATIC_INNER_SLICE"
+}
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
 // The name of a static's global. Unlike `def_path_str`, it tells apart statics of
 // one name declared in different blocks. The `extern` declarations of one symbol
-// are one static.
+// are one static. A crate may be named `alloc` itself.
 fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
     if tcx.is_foreign_item(def) {
         return static_symbol(tcx, def).to_string();
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    format!("{}{path}", tcx.crate_name(def.krate))
+    match tcx.crate_name(def.krate).as_str() {
+        "alloc" if def.is_local() => format!("crate{path}"),
+        name => format!("{name}{path}"),
+    }
 }
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
@@ -7041,13 +7052,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(self.slot(temp, vec![]))
     }
+    // The static that an `Arc` of a `T` of `size` bytes, `offset` bytes into its
+    // `ArcInner`, may point to instead of the heap: `Arc<[T; 0]>` from a default `Arc<[T]>`.
+    fn empty_arc(&self, method: DefId, size: u64, offset: u64) -> Box<[FfiOperand]> {
+        let of_arc = self.tcx.def_path_str(method).starts_with("std::sync::");
+        if !of_arc || size != 0 || offset != 16 {
+            return Box::default();
+        }
+        let library = self.types.borrow().library_static;
+        let object = library.and_then(|def| {
+            let object = self.types.borrow().statics.get(&def).copied();
+            self.static_object(def, object?)
+        });
+        object.into_iter().collect()
+    }
     // Assigns each of the crate's mutable statics its initializer. A static
     // whose type or initializer is not lowered is not registered, so a use of
     // it is rejected as a constant.
     fn initialise_statics(&self) {
         let items = self.tcx.hir_crate_items(());
-        for id in items.definitions() {
-            let def_id = id.to_def_id();
+        let library = self.types.borrow().library_static;
+        for def_id in items.definitions().map(|id| id.to_def_id()).chain(library) {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
             }
@@ -7557,6 +7582,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     } else {
                         self.unsize_borrow(borrow, object, pointee, t)
                     };
+                }
+                drop(types);
+                if empty_arc_static(self.tcx, def_id) {
+                    self.types.borrow_mut().missed_static = Some(def_id);
+                    return None;
                 }
             }
         }
@@ -9347,6 +9377,22 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
     let sig = tcx.fn_sig(id).instantiate(tcx, args).skip_binder();
     is_eq && matches!(sig.inputs(), &[a, b] if element(a).is_some() && element(a) == element(b))
 }
+type Program = (Vec<Function>, Vec<TypeInfo>);
+fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Program, String> {
+    let mut types = Types::default();
+    let program = lower_functions(tcx, entry, &mut types);
+    let Some(missed) = types.missed_static else {
+        return program;
+    };
+    // The entry function is lowered first and initialises the statics, so start again.
+    let mut types = Types {
+        library_static: Some(missed),
+        // Their warnings are out.
+        extern_calls: types.extern_calls,
+        ..Default::default()
+    };
+    lower_functions(tcx, entry, &mut types)
+}
 // Lowers the entry point and every function instance reachable from it that
 // is crate-local or a core function with exported MIR; the entry point comes
 // first. A generic function is lowered once per instantiation, from its MIR
@@ -9356,9 +9402,12 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
 // line every location in its body reports.
 // A dyn call's dispatcher can only be built once every coercion to its trait
 // is known, so dispatchers are rebuilt until no function or coercion is new.
-fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
+fn lower_functions<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    entry: DefId,
+    types: &mut Types<'tcx>,
+) -> Result<Program, String> {
     let mut ids = vec![(ty::Instance::mono(tcx, entry), 0, None)];
-    let mut types = Types::default();
     let mut functions: Vec<Option<Function>> = Vec::new();
     let mut dispatched = None;
     let mut rounds = 0;
@@ -9371,9 +9420,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             }
             let lowered = match ids[index].0.def {
                 ty::InstanceKind::ClosureOnceShim { .. } => {
-                    closure_pointer_shim(tcx, index, &mut ids, &mut types)
+                    closure_pointer_shim(tcx, index, &mut ids, types)
                 }
-                _ => lower(tcx, index, &mut ids, &mut types),
+                _ => lower(tcx, index, &mut ids, types),
             };
             let function = lowered.map_err(|e| match ids[index].2 {
                 Some(call) => format!(
@@ -9404,7 +9453,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                 let (instance, _, call) = ids[index];
                 functions[index] = Some(match (instance.def, call) {
                     (ty::InstanceKind::Intrinsic(_), Some(call)) => {
-                        dispatch_layout(tcx, instance, call, &mut types).ok_or_else(|| {
+                        dispatch_layout(tcx, instance, call, types).ok_or_else(|| {
                             format!(
                                 "unsupported Rust size of a dyn value at {}",
                                 tcx.sess
@@ -9413,19 +9462,23 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                             )
                         })?
                     }
-                    _ => dispatch(tcx, index, &mut ids, &mut types)?,
+                    _ => dispatch(tcx, index, &mut ids, types)?,
                 });
             }
         }
     }
     types.record_dyn_sources(tcx)?;
-    if let Some(rejection) = vtable_read(tcx, &types) {
+    if let Some(rejection) = vtable_read(tcx, types) {
         return Err(rejection);
     }
-    if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
+    if let Some(rejection) = types.fn_address_read.take().filter(|_| types.fn_address) {
         return Err(rejection);
     }
-    if let Some(rejection) = types.exposed.filter(|_| !types.extern_calls.is_empty()) {
+    if let Some(rejection) = types
+        .exposed
+        .take()
+        .filter(|_| !types.extern_calls.is_empty())
+    {
         return Err(rejection);
     }
     let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
@@ -9435,7 +9488,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             functions[i].name = format!("{}#{}", functions[i].name, i);
         }
     }
-    Ok((functions, types.list))
+    Ok((functions, std::mem::take(&mut types.list)))
 }
 // A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
 fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
@@ -10931,6 +10984,7 @@ fn lower<'tcx>(
                         let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
                         let size = (offset + layout.size.bytes()).next_multiple_of(align);
                         let pointer = ctx.operand(&pointer.node)?;
+                        let shared = ctx.empty_arc(id, layout.size.bytes(), offset);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::RcRaw,
@@ -10939,8 +10993,10 @@ fn lower<'tcx>(
                             rhs: FfiOperand::bits(Type::U64, align.into()),
                             overflow: size as usize,
                             variant: offset as usize,
+                            operands: Slice::from_slice(&shared),
                             ..Default::default()
                         });
+                        ctx.arena.borrow_mut().operands.push(shared);
                         if !tcx.def_path_str(id).contains("::Weak::") {
                             stmts.push(Statement {
                                 op: Op::RcStrong,

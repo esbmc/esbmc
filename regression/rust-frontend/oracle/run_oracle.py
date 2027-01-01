@@ -119,6 +119,8 @@ KANI_ONCE_UNWIND = 3
 KANI_UNWIND = {
     "process_exit_loop_fail": 8,
     "process_exit_loop_pass": 8,
+    "arc_default_slice_pass": 2,
+    "unsafe_arc_default_weak_from_raw_pass": 2,
     "box_new_fn_value_collect_fail": 4,
     "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
