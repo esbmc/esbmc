@@ -933,6 +933,26 @@ protected:
    *  nothing under --no-pointer-check. */
   void claim_compatible_target(const guard2tc &guard);
 
+  /** The functions with a body whose address a condition on the path names,
+   *  each where the pointer that the callee @p function reads holds it. Meant
+   *  for a pointer with an unknown value. */
+  std::list<std::pair<guard2tc, expr2tc>>
+  targets_named_on_path(const expr2tc &function);
+
+  /** The functions a call through @p function may enter, each with the
+   *  condition for it; @p known tells whether the pointer's value is. */
+  std::list<std::pair<guard2tc, expr2tc>>
+  call_targets(const expr2tc &function, bool &known);
+
+  /** Skip @p call, which no function in the program can be the target of. */
+  void skip_call_without_target(const code_function_call2t &call);
+
+  /** Go on after the call, with an unknown result in @p ret, where its pointer
+   *  holds none of @p targets; nowhere under --closed-world-fnptr. */
+  void pass_unknown_target(
+    const expr2tc &ret,
+    const std::list<std::pair<guard2tc, expr2tc>> &targets);
+
   /** Models a symbolic-length memcpy/memmove between byte arrays when one of
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,

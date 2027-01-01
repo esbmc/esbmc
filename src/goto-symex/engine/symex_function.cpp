@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <set>
 #include <string_view>
 #include <unordered_set>
 #include <goto-symex/scheduler/execution_state.h>
@@ -1022,6 +1023,91 @@ void goto_symext::claim_compatible_target(const guard2tc &guard)
     not2tc(guard.as_expr()), "function called through an incompatible type");
 }
 
+std::list<std::pair<guard2tc, expr2tc>>
+goto_symext::targets_named_on_path(const expr2tc &function)
+{
+  std::list<std::pair<guard2tc, expr2tc>> targets;
+  expr2tc pointer =
+    is_dereference2t(function) ? to_dereference2t(function).value : function;
+  if (!is_pointer_type(pointer))
+    return targets;
+  // The call has claimed that the pointer itself can be read.
+  dereference(pointer, dereferencet::READ, true);
+  pointer = split_rewrite(pointer);
+
+  std::set<irep_idt> seen;
+  const std::function<void(const expr2tc &)> collect = [&](const expr2tc &e) {
+    if (is_nil_expr(e))
+      return;
+    if (!is_address_of2t(e) || !is_symbol2t(to_address_of2t(e).ptr_obj))
+    {
+      e->foreach_operand(collect);
+      return;
+    }
+    const expr2tc &object = to_address_of2t(e).ptr_obj;
+    const irep_idt &name = to_symbol2t(object).thename;
+    const auto it = goto_functions.function_map.find(name);
+    if (
+      !is_code_type(object) || it == goto_functions.function_map.end() ||
+      !it->second.body_available || !seen.insert(name).second)
+      return;
+    guard2tc guard;
+    guard.make_true();
+    guard.add(equality2tc(pointer, typecast2tc(pointer->type, e)));
+    targets.emplace_back(guard, object);
+  };
+  path_conditions()(collect);
+  return targets;
+}
+
+std::list<std::pair<guard2tc, expr2tc>>
+goto_symext::call_targets(const expr2tc &function, bool &known)
+{
+  expr2tc func_ptr = function;
+  dereference(func_ptr, dereferencet::READ);
+  known = has_call_target(func_ptr);
+  // What the pointer holds is unknown, but a condition on the path may compare
+  // it with a function, as `if (p == f) p();` does (#14511).
+  return known ? get_function_list(func_ptr) : targets_named_on_path(function);
+}
+
+void goto_symext::skip_call_without_target(const code_function_call2t &call)
+{
+  // XXX jmorse - no location information any more.
+  log_status(
+    "No target candidate for function call {}",
+    from_expr(ns, "", call.function));
+  // By default the definition may be in a translation unit we were not given,
+  // so skip the call and leave its result nondeterministic.
+  if (options.get_bool_option("closed-world-fnptr"))
+    assume(gen_false_expr());
+  else
+    assign_nondet_call_result(call.ret);
+  cur_state->source.pc++;
+}
+
+void goto_symext::pass_unknown_target(
+  const expr2tc &ret,
+  const std::list<std::pair<guard2tc, expr2tc>> &targets)
+{
+  if (options.get_bool_option("closed-world-fnptr"))
+    return;
+  const guard2tc entry = cur_state->guard;
+  for (const auto &target : targets)
+  {
+    expr2tc other = not2tc(target.first.as_expr());
+    cur_state->rename(other);
+    do_simplify(other);
+    cur_state->guard.add(other);
+  }
+  assign_nondet_call_result(ret, cur_state->guard);
+  statet::merge_state_listt &merge_state_list =
+    cur_state->top().merge_state_map[std::next(cur_state->source.pc)];
+  merge_state_list.emplace_back(*cur_state);
+  snapshot_interval_domain(merge_state_list.back());
+  cur_state->guard = entry;
+}
+
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
 {
   const code_function_call2t &call = to_code_function_call2t(expr);
@@ -1043,7 +1129,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   {
     expr2tc probe = call.function;
     dereference(probe, dereferencet::READ, true);
-    if (!has_call_target(probe))
+    if (!has_call_target(probe) && targets_named_on_path(call.function).empty())
     {
       log_status(
         "No target candidate for function call {}; assuming unreachable "
@@ -1055,28 +1141,12 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     }
   }
 
-  expr2tc func_ptr = call.function;
-  dereference(func_ptr, dereferencet::READ);
-
-  // Either spelling of a failed symbol.
-  if (
-    is_symbol2t(func_ptr) &&
-    (has_prefix(
-       to_symbol2t(func_ptr).thename.as_string(), "symex::invalid_object") ||
-     to_symbol2t(func_ptr).thename.as_string().find("$object") !=
-       std::string::npos))
+  bool known_target = false;
+  std::list<std::pair<guard2tc, expr2tc>> l =
+    call_targets(call.function, known_target);
+  if (!known_target && l.empty())
   {
-    // XXX jmorse - no location information any more.
-    log_status(
-      "No target candidate for function call {}",
-      from_expr(ns, "", call.function));
-    // By default the definition may be in a translation unit we were not given,
-    // so skip the call and leave its result nondeterministic.
-    if (options.get_bool_option("closed-world-fnptr"))
-      assume(gen_false_expr());
-    else
-      assign_nondet_call_result(call.ret);
-    cur_state->source.pc++;
+    skip_call_without_target(call);
     return;
   }
 
@@ -1096,7 +1166,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
       throw inductive_step_disabled_exceptiont("function pointer call");
   }
 
-  std::list<std::pair<guard2tc, expr2tc>> l = get_function_list(func_ptr);
+  const std::list<std::pair<guard2tc, expr2tc>> named = l;
 
   // Drop the targets whose signature is incompatible with the pointer's
   // (#5296). The value set can list functions of another arity, whose missing
@@ -1187,6 +1257,8 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     new_state.guard.add(guardexpr);
   }
   havoc_bodyless_targets(call, bodiless);
+  if (!known_target)
+    pass_unknown_target(call.ret, named);
 
   cur_state->top().function_ptr_call_loc = cur_state->source.pc;
   cur_state->top().function_ptr_combine_target = cur_state->source.pc;
