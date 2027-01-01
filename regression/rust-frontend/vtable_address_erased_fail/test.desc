@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: unsafe \{ \*\(address as \*const u8\) \} == x \+ 1
+^VERIFICATION FAILED$
