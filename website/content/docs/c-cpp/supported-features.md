@@ -338,7 +338,7 @@ report a violation otherwise:
 | `set`, `multiset`, `map`, `multimap`, including const and reverse iterators | `Dereference of an erased or end iterator` |
 | `list`, `forward_list` | `Dereference of an erased list iterator`, `dereference of an erased forward_list iterator` |
 | `deque` | `dereference of an erased or out-of-range deque iterator` |
-| `unordered_map`, `unordered_set` and their multi forms, after `clear`, `rehash` or `reserve` | `dereference of an invalidated unordered_map iterator` (or `unordered_set`) |
+| `unordered_map`, `unordered_set` and their multi forms, after an erase, `clear`, `rehash`, `reserve`, an assignment or an insertion that may rehash | `dereference of an invalidated unordered_map iterator` (or `unordered_set`) |
 | `basic_string`, `string_view`, `span`, `flat_set` | `Dereference of an invalid string iterator` (and the `string_view`, `span` and `flat_set` forms) |
 
 `deque::front` and `back` on an empty deque, and `string_view::front`, `back`
@@ -355,9 +355,18 @@ record what their last edit erased, so after
 `s.insert(1); s.insert(2); auto it = s.find(1); s.erase(1);`, `*it` is reported;
 in `set` and `multiset`, a later edit can hide it
 ([#13678](https://github.com/esbmc/esbmc/pull/13678)). `list` and
-`forward_list` report a dereference of an erased element. `vector` iterators get only the bounds check on the heap
-buffer, so `*v.end()` is reported as an out-of-bounds access, and an iterator
-kept across `clear()` is not reported.
+`forward_list` report a dereference of an erased element. `vector` iterators get
+only the bounds check on the heap buffer, so `*v.end()` is reported as an
+out-of-bounds access. `clear()` moves the vector to a new buffer, so an iterator
+kept across it is reported too ([#14231](https://github.com/esbmc/esbmc/pull/14231)).
+
+In the `unordered_*` containers, an insertion may rehash once the container
+holds more elements than ever before and than its last `reserve`, `rehash` or
+constructor asked for ([#14074](https://github.com/esbmc/esbmc/pull/14074)). The first insertion into an empty container
+never does. If a new element takes the slot of an erased one, an old iterator to
+that slot is reported, unless the slot was reused exactly 4, 8, … times
+([#14374](https://github.com/esbmc/esbmc/pull/14374)). Swapping two containers keeps their iterators valid
+([#14469](https://github.com/esbmc/esbmc/pull/14469)).
 
 The sequence containers and `set`, `multiset`, `map` and `multimap` have the
 [container.requirements] relational operators, which compare lexicographically
