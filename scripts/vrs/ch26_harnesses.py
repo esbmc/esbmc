@@ -416,6 +416,73 @@ fn main() {{
 }}
 """, pre="")
 
+# `UniqueRc` (feature `unique_rc_arc`): a body, a true assertion and, for the
+# `_fail` crate, its negation or a use outside the contract.
+UNIQUE = {
+    "new": ("""
+    let u = UniqueRc::new(x);""", "*u == x", None),
+    "new_in": ("""
+    let u = UniqueRc::new_in(x, std::alloc::Global);""", "*u == x", None),
+    "deref_mut": ("""
+    let mut u = UniqueRc::new(0);
+    *u = x;""", "*u == x", None),
+    "into_rc": ("""
+    let a = UniqueRc::into_rc(UniqueRc::new(x));""", "*a == x && Rc::strong_count(&a) == 1 && Rc::weak_count(&a) == 0", None),
+    "downgrade": ("""
+    let u = UniqueRc::new(x);
+    let w = UniqueRc::downgrade(&u);""", "w.upgrade().is_none() && w.strong_count() == 0 && *u == x", None),
+    "downgrade_into_rc": ("""
+    let u = UniqueRc::new(x);
+    let w = UniqueRc::downgrade(&u);
+    let a = UniqueRc::into_rc(u);""", "*w.upgrade().unwrap() == x && Rc::weak_count(&a) == 1", None),
+    "downgrade_drop": ("""
+    let u = UniqueRc::new(x);
+    let w = UniqueRc::downgrade(&u);
+    drop(u);""", "w.upgrade().is_none()", """
+    let u = UniqueRc::new(x);
+    let p: *const TYPE = &*u;
+    let w = UniqueRc::downgrade(&u);
+    drop(u);
+    drop(w);
+    assert!(unsafe { *p } == x);"""),
+    "from_raw": ("""
+    let u = UniqueRc::new(x);
+    let p = UniqueRc::downgrade(&u).into_raw();
+    let a = UniqueRc::into_rc(u);
+    unsafe { Rc::increment_strong_count(p) };
+    let b = unsafe { Rc::from_raw(p) };
+    drop(unsafe { Weak::from_raw(p) });""", "*b == x && Rc::strong_count(&a) == 2", """
+    let u = UniqueRc::new(x);
+    let w = UniqueRc::downgrade(&u);
+    let _a = std::mem::ManuallyDrop::new(unsafe { Rc::from_raw(w.as_ptr()) });"""),
+    "slice": ("""
+    let mut u: UniqueRc<[TYPE]> = UniqueRc::new([0, x]);
+    u.swap(0, 1);
+    let a = UniqueRc::into_rc(u);""", "a.len() == 2 && a[0] == x && a[1] == 0", None),
+    "dyn": ("""
+    let u: UniqueRc<dyn std::any::Any> = UniqueRc::new(x);""", "u.downcast_ref::<TYPE>() == Some(&x)", None),
+    "cyclic": ("""
+    struct S { v: TYPE, me: Weak<S> }
+    let mut u = UniqueRc::new(S { v: x, me: Weak::new() });
+    u.me = UniqueRc::downgrade(&u);
+    let a = UniqueRc::into_rc(u);""", "a.me.upgrade().unwrap().v == x", None),
+}
+for t in ("u8", "u32", "i64"):
+    for function, (setup, holds, violates) in UNIQUE.items():
+        feature = "unique_rc_arc, allocator_api" if function == "new_in" else "unique_rc_arc"
+        for suffix, last in (
+            ("", f"{setup}\n    assert!({holds});"),
+            ("_fail", violates or f"{setup}\n    assert!(!({holds}));"),
+        ):
+            case(f"unique_{function}_{t}{suffix}", f"""#![feature({feature})]
+#![allow(unused_imports)]
+use std::rc::{{Rc, UniqueRc, Weak}};
+
+fn main() {{
+    let x = esbmc::any_{t}();{last.replace("TYPE", t)}
+}}
+""", pre="")
+
 
 def main():
     out = Path(sys.argv[1])
