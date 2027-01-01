@@ -1299,6 +1299,19 @@ bool python_converter::binds_only_literals(
   return in_children(node);
 }
 
+/// Whether the str variable \p symbol is bound more than once in its scope,
+/// and not only to literals of \p type.
+bool python_converter::takes_other_strs(
+  const symbolt &symbol,
+  const typet &type)
+{
+  const nlohmann::json &scope = scope_statements(symbol);
+  const std::string name = symbol.name.as_string();
+  return !type_utils::is_bytes_array(type) &&
+         bindings_from(scope, name, 0) > 1 &&
+         !binds_only_literals(scope, name, type, &scope);
+}
+
 /// Whether the variable \p arg may be bound, to a value of the same type, once
 /// \p call has read it.
 bool python_converter::may_be_rebound(
