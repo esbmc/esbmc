@@ -14,8 +14,9 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0b | unknown pointer targets in the inductive step (soundness) | open, #14514 |
-| 1 | no property checks on the entry condition k-induction assumes | tried, not opened; needs 0b and the changes in §7 |
+| 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
+| 0d | claims on inserted instructions as hypotheses (soundness) | in review, branch `omi/kind-inserted-claim-hypothesis` |
+| 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0d and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
@@ -414,6 +415,23 @@ rows of §2 are still proved. Two more changes are needed:
   `char a[1000]`, after a loop that counts to 1000, is proved safe. Pin it as
   `UNKNOWN` with `--max-k-step 4`. The argument also needs the havoc to cover every
   state at the head.
+
+A second attempt (2027-01-01) marked the `ASSUME` only where the loop has an entry
+flag, and not under `--termination`. Both programs above then keep their `UNKNOWN`,
+and the first five rows of §2 are proved at k = 2 under both solvers. It stopped
+at a false proof that master has too, which step 0d fixes: the check on the
+assignment to the flag, on which the argument of §6 rests, could itself be a
+hypothesis. What the next attempt has to settle:
+
+- *The order of the guards.* `guardst` is unordered, so the flag and the `ASSUME`
+  can read `p[i]` before the test `i >= 2` that protects it. Such a read is no
+  access of the program. Join the guards in program order, and correct §6, which
+  takes every read of g for one the program makes.
+- *`--termination --loop-invariant`* gives user loops a flag, so that combination
+  needs its own exemption.
+- *A model loop called from two places* gets no hypothesis
+  (`find_single_instance_loops`), so a second `strlen` in the program leaves the
+  property of the first row `UNKNOWN`.
 
 Evidence from before these findings, with a 10 s limit unless noted:
 
