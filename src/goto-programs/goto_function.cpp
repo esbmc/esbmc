@@ -34,7 +34,8 @@ void goto_convertt::do_function_call(
   goto_programt &dest)
 {
   // make it all side effect free
-  exprt new_lhs = lhs, new_function = function;
+  exprt new_lhs = lhs;
+  exprt new_function = function;
 
   exprt::operandst new_arguments = arguments;
   new_function.location() = location;
@@ -253,7 +254,7 @@ void get_local_identifiers(
   // add parameters
   for (const irep_idt &identifier :
        to_code_type(goto_function.type).argument_names)
-    if (identifier != "")
+    if (!identifier.empty())
       dest.insert(identifier);
 }
 
@@ -272,7 +273,7 @@ static void collect_taken_functions(
     const expr2tc &obj = to_address_of2t(e).ptr_obj;
     if (
       is_symbol2t(obj) &&
-      goto_functions.function_map.count(to_symbol2t(obj).thename))
+      goto_functions.function_map.contains(to_symbol2t(obj).thename))
       out.push_back(to_symbol2t(obj).thename);
   }
 

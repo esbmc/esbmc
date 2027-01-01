@@ -141,9 +141,8 @@ static void collect_thread_escaped_locals(
     const code_function_call2t &call = to_code_function_call2t(i_it->code);
     if (!is_symbol2t(call.function))
       continue;
-    if (
-      id2string(to_symbol2t(call.function).thename).find("pthread_create") ==
-      std::string::npos)
+    if (!id2string(to_symbol2t(call.function).thename)
+           .contains("pthread_create"))
       continue;
     for (const expr2tc &arg : call.operands)
       get_address_taken(arg, out);
@@ -171,7 +170,7 @@ static void collect_thread_escaped_locals(
         // Another thread cannot read this thread's copy of a thread-local.
         if (
           (!dsym->static_lifetime || dsym->is_thread_local) &&
-          out.count(dname) == 0)
+          !out.contains(dname))
           continue;
       }
       /* A nil root means the destination is a dereference (`*p = &i`), whose
@@ -219,7 +218,7 @@ static escaping_paramst compute_escaping_params(
 
       for (unsigned i = 0; i < pnames.size(); i++)
       {
-        if (pnames[i].empty() || esc[f_it->first].count(i))
+        if (pnames[i].empty() || esc[f_it->first].contains(i))
           continue;
 
         bool escapes = false;
@@ -251,7 +250,7 @@ static escaping_paramst compute_escaping_params(
               continue;
             for (unsigned j = 0; j < c.operands.size(); j++)
               if (
-                cit->second.count(j) &&
+                cit->second.contains(j) &&
                 mentions_symbol(c.operands[j], pnames[i]))
                 escapes = true;
           }
@@ -289,7 +288,7 @@ static void collect_escapes_through_calls(
       if (cit == esc.end())
         continue;
       for (unsigned j = 0; j < c.operands.size(); j++)
-        if (cit->second.count(j))
+        if (cit->second.contains(j))
           get_address_taken(c.operands[j], out);
     }
   }
@@ -311,9 +310,7 @@ static void collect_address_taken_functions(
   if (is_symbol2t(e))
   {
     const irep_idt &name = to_symbol2t(e).thename;
-    if (
-      goto_functions.function_map.find(name) !=
-      goto_functions.function_map.end())
+    if (goto_functions.function_map.contains(name))
       escaped.insert(name);
   }
 
@@ -404,7 +401,7 @@ closure(const goto_functionst &goto_functions, const std::set<irep_idt> &seeds)
     std::set<irep_idt> callees;
     collect_callees(it->second.body, callees);
     for (const irep_idt &c : callees)
-      if (!seen.count(c))
+      if (!seen.contains(c))
         work.push_back(c);
   }
   return seen;
@@ -441,12 +438,13 @@ compute_pre_thread_functions(const goto_functionst &goto_functions)
         ordered.push_back(to_symbol2t(call.function).thename);
     }
 
-  std::set<irep_idt> before, after;
+  std::set<irep_idt> before;
+  std::set<irep_idt> after;
   bool seen_spawner = false;
   for (const irep_idt &callee : ordered)
   {
     const std::set<irep_idt> reach = closure(goto_functions, {callee});
-    if (!seen_spawner && reach.count("c:@F@__ESBMC_spawn_thread"))
+    if (!seen_spawner && reach.contains("c:@F@__ESBMC_spawn_thread"))
       seen_spawner = true;
     (seen_spawner ? after : before).insert(callee);
   }
@@ -531,12 +529,12 @@ compute_always_atomic_functions(const goto_functionst &goto_functions)
     for (const auto &entry : callsites)
     {
       const irep_idt &callee = entry.first;
-      if (always_atomic.count(callee) || escaped.count(callee))
+      if (always_atomic.contains(callee) || escaped.contains(callee))
         continue;
 
       bool all_atomic = true;
       for (const callsitet &cs : entry.second)
-        if (!cs.lexically_atomic && !always_atomic.count(cs.caller))
+        if (!cs.lexically_atomic && !always_atomic.contains(cs.caller))
         {
           all_atomic = false;
           break;
@@ -1056,7 +1054,7 @@ void add_race_assertions(contextt &context, goto_functionst &goto_functions)
         f_it->second.body,
         w_guards,
         shared_locals,
-        always_atomic.count(f_it->first) > 0,
+        always_atomic.contains(f_it->first),
         races_only || !is_sync_primitive(f_it->first),
         tmp_sym);
 

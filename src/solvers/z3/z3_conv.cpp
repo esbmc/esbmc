@@ -137,7 +137,7 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
     for (const std::string &kv : user->second)
     {
       set_user_param(p, kv);
-      if (kv.rfind("timeout=", 0) == 0)
+      if (kv.starts_with("timeout="))
         timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
     }
   // Z3 checks the parameters when the solver first runs, so a name or value
@@ -228,7 +228,7 @@ smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
 
 bool z3_convt::is_unsat_assumption(smt_astt a)
 {
-  return unsat_core_ids.count(to_solver_smt_ast<z3_smt_ast>(a)->a.id());
+  return unsat_core_ids.contains(to_solver_smt_ast<z3_smt_ast>(a)->a.id());
 }
 
 void z3_convt::assert_ast_in_solver(smt_astt a)
@@ -365,7 +365,10 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
   // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
   // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
   static const bool z3_folds_smul_correctly = [] {
-    unsigned major, minor, build, revision;
+    unsigned major;
+    unsigned minor;
+    unsigned build;
+    unsigned revision;
     Z3_get_version(&major, &minor, &build, &revision);
     return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
   }();
@@ -856,8 +859,8 @@ smt_astt z3_convt::mk_bvsge(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_eq(smt_astt a, smt_astt b)
 {
   assert(a->sort->get_data_width() == b->sort->get_data_width());
-  auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
-  auto &zb = to_solver_smt_ast<z3_smt_ast>(b)->a;
+  const auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const auto &zb = to_solver_smt_ast<z3_smt_ast>(b)->a;
   return new_ast(za == zb, boolean_sort);
 }
 
@@ -947,7 +950,7 @@ smt_astt z3_convt::mk_sign_ext(smt_astt a, unsigned int topwidth)
 
 smt_astt z3_convt::mk_zero_ext(smt_astt a, unsigned int topwidth)
 {
-  auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const auto &za = to_solver_smt_ast<z3_smt_ast>(a)->a;
   smt_sortt s = mk_bv_sort(a->sort->get_data_width() + topwidth);
   return new_ast(z3::to_expr(z3_ctx, Z3_mk_zero_ext(z3_ctx, topwidth, za)), s);
 }
@@ -1464,7 +1467,8 @@ bool z3_convt::get_rational(smt_astt a, BigInt &numerator, BigInt &denominator)
 
   if (Z3_get_ast_kind(z3_ctx, za->a) == Z3_NUMERAL_AST)
   {
-    int64_t num = 0, den = 1;
+    int64_t num = 0;
+    int64_t den = 1;
     if (Z3_get_numeral_rational_int64(z3_ctx, za->a, &num, &den))
     {
       numerator = BigInt(num);
@@ -1550,7 +1554,7 @@ ieee_floatt z3_convt::get_fpbv(smt_astt a)
     Z3_ast v;
     if (
       Z3_model_eval(
-        z3_ctx, solver.get_model(), Z3_mk_fpa_to_ieee_bv(z3_ctx, e), 1, &v))
+        z3_ctx, solver.get_model(), Z3_mk_fpa_to_ieee_bv(z3_ctx, e), true, &v))
       number.unpack(BigInt(Z3_get_numeral_string(z3_ctx, v)));
   }
 
@@ -1734,8 +1738,8 @@ smt_sortt z3_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt z3_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  auto domain_sort = to_solver_smt_sort<z3::sort>(domain);
-  auto range_sort = to_solver_smt_sort<z3::sort>(range);
+  const auto *domain_sort = to_solver_smt_sort<z3::sort>(domain);
+  const auto *range_sort = to_solver_smt_sort<z3::sort>(range);
 
   auto t = z3_ctx.array_sort(domain_sort->s, range_sort->s);
   return new solver_smt_sort<z3::sort>(

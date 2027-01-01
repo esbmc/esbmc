@@ -36,9 +36,9 @@ public:
 class jimple_class_field : public jimple_class_member
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override;
-  virtual exprt to_exprt(
+  void from_json(const json &j) override;
+  std::string to_string() const override;
+  exprt to_exprt(
     contextt &ctx,
     const std::string &class_name,
     const std::string &file_name) const override;
@@ -65,9 +65,9 @@ public:
 class jimple_method : public jimple_class_member
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override;
-  virtual exprt to_exprt(
+  void from_json(const json &j) override;
+  std::string to_string() const override;
+  exprt to_exprt(
     contextt &ctx,
     const std::string &class_name,
     const std::string &file_name) const override;

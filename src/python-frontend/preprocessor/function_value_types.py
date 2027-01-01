@@ -932,3 +932,12 @@ def reject_mixed_function_values(module, path):
         f"({first_kind} and {second_kind})")
     error.esbmc_location = (path, call.lineno, call.col_offset)
     raise error
+
+
+def calls_mixed_functions(module, path):
+    """Whether reject_mixed_function_values refuses `module`."""
+    try:
+        reject_mixed_function_values(module, path)
+    except NotImplementedError:
+        return True
+    return False

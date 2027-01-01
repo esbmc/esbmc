@@ -225,7 +225,8 @@ exprt build_index(const exprt &arr, const exprt &idx, const typet &t)
 {
   if (contains_dyn_array(arr.type()) || contains_dyn_array(t))
     return index_exprt(arr, idx, t);
-  expr2tc arr2, idx2;
+  expr2tc arr2;
+  expr2tc idx2;
   migrate_expr(arr, arr2);
   migrate_expr(idx, idx2);
   if (
@@ -277,7 +278,8 @@ namespace
 template <typename Make>
 exprt migrate_binary(const exprt &a, const exprt &b, Make make)
 {
-  expr2tc a2, b2;
+  expr2tc a2;
+  expr2tc b2;
   migrate_expr(a, a2);
   migrate_expr(b, b2);
   return migrate_expr_back(make(a2, b2));
@@ -397,7 +399,8 @@ exprt build_mod(const exprt &a, const exprt &b, const typet &t)
 // is the byte-identical round-trip.
 exprt build_equal(const exprt &a, const exprt &b)
 {
-  expr2tc a2, b2;
+  expr2tc a2;
+  expr2tc b2;
   migrate_expr(a, a2);
   migrate_expr(b, b2);
   return migrate_expr_back(equality2tc(a2, b2));
@@ -408,7 +411,8 @@ exprt build_equal(const exprt &a, const exprt &b)
 // is the byte-identical round-trip.
 exprt build_notequal(const exprt &a, const exprt &b)
 {
-  expr2tc a2, b2;
+  expr2tc a2;
+  expr2tc b2;
   migrate_expr(a, a2);
   migrate_expr(b, b2);
   return migrate_expr_back(notequal2tc(a2, b2));
@@ -425,7 +429,9 @@ exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_)
     contains_dyn_array(then_.type()) || contains_dyn_array(else_.type()) ||
     contains_dyn_array(cond.type()))
     return if_exprt(cond, then_, else_);
-  expr2tc cond2, then2, else2;
+  expr2tc cond2;
+  expr2tc then2;
+  expr2tc else2;
   migrate_expr(cond, cond2);
   migrate_expr(then_, then2);
   migrate_expr(else_, else2);
@@ -448,6 +454,12 @@ static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
     args2.push_back(std::move(a2));
   }
   return args2;
+}
+
+exprt build_struct(const typet &t, const std::vector<exprt> &members)
+{
+  return migrate_expr_back(
+    constant_struct2tc(migrate_type(t), migrate_args(members)));
 }
 
 expr2tc build_call_expr2(

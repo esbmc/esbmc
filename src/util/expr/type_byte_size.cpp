@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_type.h>
 #include <util/arith/arith_tools.h>
@@ -14,6 +15,7 @@
 #include <util/irep/pad_names.h>
 #include <util/irep/std_types.h>
 #include <util/expr/type_byte_size.h>
+#include <util/symtab/symbol.h>
 
 namespace
 {
@@ -1114,20 +1116,30 @@ static bool irep2_alignment_agrees(
   const expr2tc &size,
   const namespacet &ns)
 {
-  if (migration_loses_alignment(type, ns))
+  // Check a type once: migrate_type() returns a new node on each call, and the
+  // cache of migrate_type_back() keeps every one, gigabytes for a wide struct.
+  static thread_local std::unordered_set<typet, irep_full_hash, irep_full_eq>
+    checked;
+  const typet &followed = ns.follow(type);
+  if (checked.count(followed) || migration_loses_alignment(type, ns))
     return true;
 
   const type2tc type2 = migrate_type(type);
-  return alignment(type2, ns) == alignment(migrate_type_back(type2), ns) &&
-         base_alignment(type2, size, ns) == base_alignment(type, size, ns);
+  const bool agrees =
+    alignment(type2, ns) == alignment(migrate_type_back(type2), ns) &&
+    base_alignment(type2, size, ns) == base_alignment(type, size, ns);
+  if (agrees)
+    checked.insert(followed);
+  return agrees;
 }
 #endif
 
 BigInt object_base_alignment(
-  const typet &type,
+  const symbolt &object,
   const expr2tc &size,
   const namespacet &ns)
 {
+  const typet &type = object.get_type();
   assert(irep2_alignment_agrees(type, size, ns));
   return base_alignment(type, size, ns);
 }

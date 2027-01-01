@@ -3,8 +3,8 @@
 #include <util/base/prefix.h>
 static bool no_slice(const symbol2t &sym)
 {
-  return config.no_slice_names.count(sym.thename.as_string()) ||
-         config.no_slice_ids.count(sym.get_symbol_name());
+  return config.no_slice_names.contains(sym.thename.as_string()) ||
+         config.no_slice_ids.contains(sym.get_symbol_name());
 }
 
 /// Whether converting @p e may read an object's address, which makes the solver
@@ -99,7 +99,7 @@ void symex_slicet::collect_dependencies(const expr2tc &expr)
     }
 
     // Pre-order: first visit.
-    if (collected_cache.count(cur.get())) // BLACK: subtree already collected
+    if (collected_cache.contains(cur.get())) // BLACK: subtree already collected
       continue;
     if (!grey_set.insert(cur.get()).second) // GREY: already queued this call
       continue;
@@ -160,7 +160,7 @@ void symex_slicet::scan_array_uses(const expr2tc &expr)
       continue;
     }
 
-    if (scanned_cache.count(cur.get()))
+    if (scanned_cache.contains(cur.get()))
       continue;
     if (!grey_set.insert(cur.get()).second)
       continue;
@@ -215,8 +215,7 @@ bool symex_slicet::depends_on_tracked(const expr2tc &expr)
     return res;
 
   const symbol2t &s = to_symbol2t(expr);
-  return res || no_slice(s) ||
-         depends.find(s.get_symbol_name()) != depends.end();
+  return res || no_slice(s) || depends.contains(s.get_symbol_name());
 }
 
 bool symex_slicet::reads_sliced(const expr2tc &expr)
@@ -226,12 +225,13 @@ bool symex_slicet::reads_sliced(const expr2tc &expr)
   // whole array, is sliced too.
   auto sliced_symbol = [this](const symbol2t &sym, const size_t *elem) {
     const std::string name = sym.get_symbol_name();
-    if (!no_slice(sym) && !depends.count(name))
+    if (!no_slice(sym) && !depends.contains(name))
       return true;
-    if (!is_array_type(sym.type) || array_disqualified.count(name))
+    if (!is_array_type(sym.type) || array_disqualified.contains(name))
       return false;
     auto reads = index_reads.find(name);
-    return !elem || reads == index_reads.end() || !reads->second.count(*elem);
+    return !elem || reads == index_reads.end() ||
+           !reads->second.contains(*elem);
   };
 
   // Post-order: a node is decided once its operands are.
@@ -241,7 +241,7 @@ bool symex_slicet::reads_sliced(const expr2tc &expr)
     auto [cur, children_done] = worklist.back();
     worklist.pop_back();
     const expr2t *node = cur->get();
-    if (sliced_reads.count(node))
+    if (sliced_reads.contains(node))
       continue;
 
     // A constant-index element read, as #scan_array_uses records it.
@@ -292,7 +292,7 @@ bool symex_slicet::reads_sliced_definition(const expr2tc &expr) const
       continue;
     if (
       is_symbol2t(cur) &&
-      sliced_definitions.count(to_symbol2t(cur).get_symbol_name()))
+      sliced_definitions.contains(to_symbol2t(cur).get_symbol_name()))
       return true;
     cur->foreach_operand(
       [&worklist](const expr2tc &op) { worklist.push_back(&op); });
@@ -451,8 +451,8 @@ void symex_slicet::slice_assignment(Step &SSA_step)
       const size_t idx = to_constant_int2t(with.update_field).value.to_uint64();
 
       const bool disq =
-        keep_dead_stores || array_disqualified.count(lhs_name) != 0;
-      if (!disq && !index_reads[lhs_name].count(idx))
+        keep_dead_stores || array_disqualified.contains(lhs_name);
+      if (!disq && !index_reads[lhs_name].contains(idx))
       {
         // Dead store: encode identity, but leave rhs as the original WITH for
         // counterexample reconstruction.

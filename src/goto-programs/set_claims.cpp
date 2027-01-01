@@ -21,7 +21,7 @@ void set_claims(
     {
       count++;
 
-      if (claims.find(count) == claims.end())
+      if (!claims.contains(count))
       {
         const std::string description =
           id2string(instruction.location.comment());

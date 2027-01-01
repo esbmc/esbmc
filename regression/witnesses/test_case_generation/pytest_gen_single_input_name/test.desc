@@ -1,0 +1,6 @@
+CORE
+main.py
+--generate-pytest-testcase --pytest-values-only
+^VERIFICATION FAILED$
+CHECK_FILE esbmc-pytest/test_main.py contains ^    \{"total": 3\},$
+CHECK_FILE esbmc-pytest/test_main.py absent arg[0-9]

@@ -10,6 +10,7 @@
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/math/python_math.h>
+#include <util/expr/type_byte_size.h>
 #include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/string/string_handler.h>
@@ -64,7 +65,8 @@ typet common_number_type(const typet &a, const typet &b)
   auto signed_width = [](const type2tc &t) -> unsigned {
     return is_bool_type(t) ? 2 : t->get_width() + is_unsignedbv_type(t);
   };
-  const type2tc a_kind = scalar_probe_type(a), b_kind = scalar_probe_type(b);
+  const type2tc a_kind = scalar_probe_type(a);
+  const type2tc b_kind = scalar_probe_type(b);
   if (is_floatbv_type(a_kind) || is_floatbv_type(b_kind))
     return double_type();
   return signedbv_typet(std::max(signed_width(a_kind), signed_width(b_kind)));
@@ -262,7 +264,7 @@ void reject_str_operand(
     throw percent_type_error(
       "%c requires an int or a unicode character, not a string of length " +
       std::to_string(*n));
-  if (std::string("diuxXofFeEgG").find(c) != std::string::npos)
+  if (std::string("diuxXofFeEgG").contains(c))
     throw percent_type_error(
       std::string("%") + c + " format: a real number is required, not str");
 }
@@ -274,7 +276,7 @@ int percent_digits(const std::string &fmt, size_t &i, int limit)
   int value = 0;
   while (i + 1 < fmt.size() &&
          std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
-    value = std::min(limit, value * 10 + (fmt[++i] - '0'));
+    value = std::min(limit, (value * 10) + (fmt[++i] - '0'));
   return value;
 }
 
@@ -293,7 +295,7 @@ std::string py_percent_format(
   // When a `%(name)` mapping key was just parsed, `forced` points at its value
   // node and next_arg() returns it (without consuming a positional argument).
   const nlohmann::json *forced = nullptr;
-  auto next_arg = [&]() -> const nlohmann::json & {
+  auto next_arg = [&] -> const nlohmann::json & {
     if (forced != nullptr)
       return *forced;
     if (argi >= args.size())
@@ -335,7 +337,10 @@ std::string py_percent_format(
     // Parse an optional conversion spec: %[flags][width][.precision]<conv>.
     // Cap width/precision so a pathological digit run cannot overflow int
     // (signed-overflow UB); any field this wide is rejected below.
-    bool left = false, zero = false, plus = false, space = false;
+    bool left = false;
+    bool zero = false;
+    bool plus = false;
+    bool space = false;
     for (; i + 1 < fmt.size(); ++i)
     {
       const char f = fmt[i + 1];
@@ -385,11 +390,11 @@ std::string py_percent_format(
         return b;
       b.resize(static_cast<size_t>(n));
       if (conv == 'f' || conv == 'F')
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*f", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*f", p, d);
       else if (conv == 'e' || conv == 'E')
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*e", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*e", p, d);
       else
-        std::snprintf(&b[0], static_cast<size_t>(n) + 1, "%.*g", p, d);
+        std::snprintf(b.data(), static_cast<size_t>(n) + 1, "%.*g", p, d);
       if (conv == 'F' || conv == 'E' || conv == 'G')
         for (char &ch : b)
           ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -482,7 +487,7 @@ std::string py_percent_format(
       throw std::runtime_error(
         std::string("unsupported conversion '%") + c + "' in str % formatting");
 
-    out += pad_format_field(std::move(body), width, left, zero, numeric);
+    out += pad_format_field(body, width, left, zero, numeric);
   }
 
   if (argi != args.size())
@@ -754,7 +759,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
   nlohmann::json joined = ast_node("JoinedStr", left);
   joined["values"] = nlohmann::json::array();
   std::string literal;
-  auto flush = [&]() {
+  auto flush = [&] {
     if (literal.empty())
       return;
     nlohmann::json part = ast_node("Constant", left);
@@ -857,7 +862,8 @@ expr2tc python_converter::exact_int_float_relation(
   if (it == mirrored.end())
     return expr2tc();
 
-  expr2tc i, f;
+  expr2tc i;
+  expr2tc f;
   migrate_expr(*int_lhs ? lhs : rhs, i);
   migrate_expr(*int_lhs ? rhs : lhs, f);
   auto rounded = [&](ieee_floatt::rounding_modet rm) {
@@ -866,7 +872,8 @@ expr2tc python_converter::exact_int_float_relation(
   };
   const expr2tc down = rounded(ieee_floatt::ROUND_TO_MINUS_INF);
   const expr2tc up = rounded(ieee_floatt::ROUND_TO_PLUS_INF);
-  expr2tc down_value = down, up_value = up;
+  expr2tc down_value = down;
+  expr2tc up_value = up;
   simplify(down_value);
   simplify(up_value);
   if (is_constant_floatbv2t(down_value) && down_value == up_value)
@@ -881,8 +888,7 @@ static void collect_assigned_tmps(const exprt &e, std::vector<exprt> &found)
   if (
     e.is_code() &&
     (e.statement() == "assign" || e.statement() == "function_call") &&
-    e.op0().is_symbol() &&
-    id2string(e.op0().identifier()).find('$') != std::string::npos)
+    e.op0().is_symbol() && id2string(e.op0().identifier()).contains('$'))
     found.push_back(e.op0());
   forall_operands (it, e)
     collect_assigned_tmps(*it, found);
@@ -896,7 +902,8 @@ static bool is_same_term(const exprt &a, const exprt &b)
     return true;
   if (a.id() != b.id())
     return false;
-  std::vector<exprt> a_tmps, b_tmps;
+  std::vector<exprt> a_tmps;
+  std::vector<exprt> b_tmps;
   collect_assigned_tmps(a, a_tmps);
   collect_assigned_tmps(b, b_tmps);
   if (a_tmps.empty() || a_tmps.size() != b_tmps.size())
@@ -905,7 +912,8 @@ static bool is_same_term(const exprt &a, const exprt &b)
   for (size_t i = 0; i < a_tmps.size(); ++i)
     rename.insert(a_tmps[i].identifier(), b_tmps[i]);
   // replace() gives an untyped node an empty type, so run it on both.
-  exprt a_renamed = a, b_renamed = b;
+  exprt a_renamed = a;
+  exprt b_renamed = b;
   rename.replace(a_renamed);
   rename.replace(b_renamed);
   return a_renamed == b_renamed;
@@ -929,7 +937,8 @@ static exprt *find_subexpr(exprt &e, const exprt &what)
 // their legacy form, so normalise both sides before matching.
 static exprt *find_normalised_subexpr(exprt &e, exprt &what)
 {
-  expr2tc e2, what2;
+  expr2tc e2;
+  expr2tc what2;
   migrate_expr(e, e2);
   migrate_expr(what, what2);
   e = migrate_expr_back(e2);
@@ -997,7 +1006,7 @@ void python_converter::emit_guarded_raise(
     get_exception_handler().gen_exception_raise(exception, message));
   code_ifthenelset guard;
   guard.cond() = cond;
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   guard.location().property("skipped");
   add_instruction(guard);
@@ -1116,7 +1125,8 @@ exprt python_converter::guard_nonfinite_float_to_int(
 // from halfway between the largest double and 2 ** 1024 on.
 static expr2tc overflows_double(const exprt &n, const exprt &divisor)
 {
-  expr2tc value, by = gen_one(int_type2());
+  expr2tc value;
+  expr2tc by = gen_one(int_type2());
   migrate_expr(n, value);
   if (divisor.is_not_nil())
     migrate_expr(divisor, by);
@@ -1208,7 +1218,7 @@ exprt python_converter::guard_int_fits_bytes(
       if (length >= type->get_width() / 8)
         return;
       const BigInt limit =
-        BigInt::power2(8 * length - (is_signed && length != 0));
+        BigInt::power2((8 * length) - (is_signed && length != 0));
       const BigInt least = is_signed && length != 0 ? -limit : BigInt(0);
       emit_guarded_raise(
         or2tc(
@@ -1356,7 +1366,7 @@ exprt python_converter::get_boolop_operand(
   side_effect_expr_function_callt side_effect_call;
   side_effect_call.function() = code_call.function();
   side_effect_call.arguments() = code_call.arguments();
-  side_effect_call.type() = return_type;
+  side_effect_call.type() = std::move(return_type);
   side_effect_call.location() = code_call.location();
   return side_effect_call;
 }
@@ -1459,8 +1469,8 @@ void python_converter::guard_boolop_operands(
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
     code_ifthenelset guarded;
-    guarded.cond() = cond;
-    guarded.then_case() = rest;
+    guarded.cond() = std::move(cond);
+    guarded.then_case() = std::move(rest);
     guarded.location() = location;
     guarded.location().property("skipped");
     return guarded;
@@ -1653,7 +1663,7 @@ exprt python_converter::build_tagged_boolop(
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
     code_ifthenelset guarded;
-    guarded.cond() = cond;
+    guarded.cond() = std::move(cond);
     guarded.then_case() = rest;
     guarded.location() = location;
     guarded.location().property("skipped");
@@ -1729,7 +1739,8 @@ exprt python_converter::boolop_string_truthiness(
   if (
     !cond.is_boolean() || !value.type().is_pointer() || has_side_effect(value))
     return cond;
-  expr2tc value2, cond2;
+  expr2tc value2;
+  expr2tc cond2;
   migrate_expr(value, value2);
   migrate_expr(cond, cond2);
   exprt guarded = migrate_expr_back(
@@ -1867,7 +1878,7 @@ bool python_converter::may_write(
     code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
     (mentions_symbol(read, {code.op0().identifier()}) ||
      (has_side_effect(read) &&
-      id2string(code.op0().identifier()).find('$') == std::string::npos)))
+      !id2string(code.op0().identifier()).contains('$'))))
     return true;
   return std::any_of(
     code.operands().begin(), code.operands().end(), [&](const exprt &op) {
@@ -2181,7 +2192,9 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
       // as any_type() while the operands stay concrete (extract_type_from_
       // boolean_op's "fall back to Any" path); if2t asserts type-id equality,
       // so those reconcile post-conversion via the legacy adjuster as before.
-      expr2tc cond2, current2, result2;
+      expr2tc cond2;
+      expr2tc current2;
+      expr2tc result2;
       migrate_expr(current_cond, cond2);
       migrate_expr(current, current2);
       migrate_expr(result_expr, result2);
@@ -2474,7 +2487,7 @@ void python_converter::convert_function_call_to_side_effect(exprt &expr)
   side_effect.location() = code.location();
   side_effect.type() = code.type();
   side_effect.arguments() = code.arguments();
-  expr = side_effect;
+  expr = std::move(side_effect);
 }
 
 void python_converter::convert_function_calls_to_side_effects(
@@ -2614,7 +2627,7 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
       first ? bind_chained_comparator(op1, element, reuse) : nil_exprt();
     if (bound.is_not_nil())
     {
-      *first = bound;
+      *first = std::move(bound);
       op1 = reuse;
     }
     else if (
@@ -2630,7 +2643,7 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
   {
     exprt bound = bind_chained_comparator(op2, element, reuse);
     if (bound.is_not_nil())
-      op2 = bound;
+      op2 = std::move(bound);
   }
   return {op1, op2};
 }
@@ -2776,6 +2789,13 @@ exprt python_converter::list_or_range_contains(
     range_membership(unwrap_optional_if_needed(lhs, element), element);
   if (in_range.is_not_nil())
     return in_range;
+  if (rhs.is_function_call())
+  {
+    // The item is evaluated before the list.
+    convert_function_call_to_side_effect(lhs);
+    lhs = hoist_side_effecting_operand(lhs, element, "$in_item$");
+    rhs = hold_list_call(rhs, element);
+  }
   if (may_hold_none(lhs))
     return nullable_item_in_list(lhs, rhs, element);
   return python_list(*this, element).contains(lhs, rhs);
@@ -3767,9 +3787,9 @@ void python_converter::forgive_retypable_int_read(
   static const std::set<std::string> arithmetic = {"Add", "Sub", "Mult", "Div"};
   const bool own_target = element.value("_type", "") == "AugAssign" &&
                           operand == element["target"] &&
-                          arithmetic.count(op) != 0;
+                          arithmetic.contains(op);
   const bool compared =
-    operand.value("_type", "") == "Name" && comparisons.count(op) != 0;
+    operand.value("_type", "") == "Name" && comparisons.contains(op);
   if (
     !read.is_symbol() || !(own_target || compared) ||
     !(op == "Div" || is_exact_as_double(other)))
@@ -3777,6 +3797,15 @@ void python_converter::forgive_retypable_int_read(
   const auto reads = int_reads_.find(read.identifier().as_string());
   if (reads != int_reads_.end() && reads->second > 0)
     --reads->second;
+}
+
+/// Whether @p element is an `in` or `not in` comparison.
+static bool is_membership_test(const nlohmann::json &element)
+{
+  if (!element.contains("ops"))
+    return false;
+  const std::string op = element["ops"][0].value("_type", "");
+  return op == "In" || op == "NotIn";
 }
 
 exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
@@ -3830,7 +3859,8 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
   numpy_view_operands_as_arrays(element, left, right, lhs, rhs);
 
   // Resolve dictionary subscript types for proper comparison
-  dict_handler_->resolve_dict_subscript_types(left, right, lhs, rhs);
+  dict_handler_->resolve_dict_subscript_types(
+    left, right, lhs, rhs, is_membership_test(element));
 
   // Extract operator
   std::string op;
@@ -4403,7 +4433,8 @@ static expr2tc value_int_array_equality(const exprt &lhs, const exprt &rhs)
   for (long long i = 0; i < n; ++i)
   {
     const exprt idx = from_integer(i, index_type());
-    expr2tc li, ri;
+    expr2tc li;
+    expr2tc ri;
     migrate_expr(index_exprt(lhs, idx, long_long_int_type()), li);
     migrate_expr(index_exprt(rhs, idx, long_long_int_type()), ri);
     const expr2tc eq = equality2tc(li, ri);
@@ -4869,7 +4900,7 @@ exprt python_converter::get_binary_operator_expr(
         unsigned width = static_cast<const bv_typet &>(e.type()).get_width();
         exprt bitcast("bitcast", unsignedbv_typet(width));
         bitcast.copy_to_operands(e);
-        e = bitcast;
+        e = std::move(bitcast);
       }
       e = typecast_exprt(e, ptr_type);
     };
@@ -5166,7 +5197,8 @@ exprt python_converter::build_guarded_binop(
   }
   else if (op == "Pow")
   {
-    expr2tc base, exponent;
+    expr2tc base;
+    expr2tc exponent;
     migrate_expr(lhs, base);
     migrate_expr(rhs, exponent);
     // 0.0 ** -inf is inf, not an error.
@@ -5333,13 +5365,12 @@ bool python_converter::handle_none_check_setup(
     (op == "Is" || op == "IsNot") && (type_utils::is_none_type(lhs.type()) ||
                                       type_utils::is_none_type(rhs.type()));
 
-  if (!is_none_check && (op == "Eq" || op == "NotEq"))
-  {
-    if (
-      type_utils::is_none_type(lhs.type()) ||
-      type_utils::is_none_type(rhs.type()))
-      is_none_check = true;
-  }
+  if (
+    (!is_none_check && (op == "Eq" || op == "NotEq")) &&
+    (type_utils::is_none_type(lhs.type()) ||
+     type_utils::is_none_type(rhs.type())))
+
+    is_none_check = true;
 
   return is_none_check;
 }
@@ -5387,7 +5418,8 @@ exprt python_converter::build_bytes_repeat(
   const exprt &count)
 {
   const exprt &size_expr = to_array_type(bytes.type()).size();
-  BigInt size, times;
+  BigInt size;
+  BigInt times;
   if (
     !size_expr.is_constant() || !count.is_constant() ||
     !is_integer_operand(count) || to_integer(size_expr, size) ||
@@ -5452,7 +5484,7 @@ exprt python_converter::bytes_operation(
     side_effect_exprt first("statement_expression", result.op0().type());
     first.copy_to_operands(calls);
     first.location() = get_location_from_decl(element);
-    result.op0() = first;
+    result.op0() = std::move(first);
   }
   return result;
 }
@@ -5553,7 +5585,7 @@ static bool is_elementwise_op(const std::string &op)
 {
   static const std::set<std::string> ops = {
     "Add", "Sub", "Mult", "Div", "FloorDiv", "Mod", "Pow"};
-  return ops.count(op) != 0 || bitwise_ops().count(op) != 0;
+  return ops.contains(op) || bitwise_ops().contains(op);
 }
 
 // The shape of a numeric operand: its array shape, or no axes for a number;
@@ -5737,8 +5769,10 @@ exprt python_converter::numpy_complex_quotient(
   const auto op = [&](const char *name, const exprt &a, const exprt &b) {
     return numpy_element_op(name, a, b, dt);
   };
-  const exprt a = cast_to(real_part(x), dt), b = cast_to(imag_part(x), dt);
-  const exprt c = cast_to(real_part(y), dt), d = cast_to(imag_part(y), dt);
+  const exprt a = cast_to(real_part(x), dt);
+  const exprt b = cast_to(imag_part(x), dt);
+  const exprt c = cast_to(real_part(y), dt);
+  const exprt d = cast_to(imag_part(y), dt);
   const exprt abs_c = cast_to(math_handler_.handle_fabs(c, no_node), dt);
   const exprt abs_d = cast_to(math_handler_.handle_fabs(d, no_node), dt);
   // from_double keeps double precision whatever the type it is given.
@@ -5910,8 +5944,8 @@ bool python_converter::is_numpy_valued_node(const nlohmann::json &node) const
     while (base->value("_type", "") == "Subscript")
       base = &(*base)["value"];
     return base->value("_type", "") == "Name" &&
-           numpy_array_symbols_.count(
-             resolve_name_symbol_id(base->value("id", ""))) != 0;
+           numpy_array_symbols_.contains(
+             resolve_name_symbol_id(base->value("id", "")));
   }
   if (kind == "Call")
   {
@@ -5921,8 +5955,8 @@ bool python_converter::is_numpy_valued_node(const nlohmann::json &node) const
             (func["value"].value("_type", "") == "Name" &&
              (is_imported_numpy_module_alias(
                 *ast_json, func["value"].value("id", "")) ||
-              numpy_array_symbols_.count(
-                resolve_name_symbol_id(func["value"].value("id", ""))) != 0)));
+              numpy_array_symbols_.contains(
+                resolve_name_symbol_id(func["value"].value("id", ""))))));
   }
   if (kind == "BinOp")
     return is_numpy_valued_node(node["left"]) ||
@@ -5994,7 +6028,7 @@ void python_converter::cast_weak_float_compare(
 {
   static const std::set<std::string> comparisons = {
     "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
-  if (comparisons.count(op) == 0)
+  if (!comparisons.contains(op))
     return;
   if (!is_float_operand(lhs) || !is_float_operand(rhs))
     return;
@@ -6054,7 +6088,9 @@ exprt python_converter::numpy_array_arithmetic(
   const bool float_result = is_floatbv_type(scalar_probe_type(result_leaf));
   if (op == "Pow" && !float_result)
     guard_negative_exponents(rhs, location);
-  if (bitwise_ops().count(op) && (float_result || is_complex_type(result_leaf)))
+  if (
+    bitwise_ops().contains(op) &&
+    (float_result || is_complex_type(result_leaf)))
     return raise_in_expression(
       "TypeError",
       "ufunc '" + bitwise_ufunc(op) + "' not supported for the input types",
@@ -6100,7 +6136,7 @@ static void reject_opaque_array_operator(
                        type_utils::is_numpy_string_array(rhs);
   const bool complex = type_utils::is_numpy_complex_array(lhs) ||
                        type_utils::is_numpy_complex_array(rhs);
-  if (strings || (complex && comparisons.count(op)))
+  if (strings || (complex && comparisons.contains(op)))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op + "' over a " +
       (strings ? "string" : "complex") + " array is not supported");
@@ -6159,7 +6195,8 @@ static void reject_unmodelled_numeric_operator(
   if (
     is_bool_type(scalar_probe_type(leaf_of(lhs.type()))) &&
     is_bool_type(scalar_probe_type(leaf_of(rhs.type()))) &&
-    no_bool_form.count(op) && (lhs.type().is_array() || rhs.type().is_array()))
+    no_bool_form.contains(op) &&
+    (lhs.type().is_array() || rhs.type().is_array()))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op +
       "' over two bool arrays is not supported");
@@ -6206,7 +6243,7 @@ void python_converter::reject_narrow_method_result_operands(
       !value.type().is_array() || operand->value("_type", "") != "Call" ||
       (*operand)["func"].value("_type", "") != "Attribute" ||
       (*operand)["func"]["value"].value("_type", "") != "Name" ||
-      !numpy_array_symbols_.count(
+      !numpy_array_symbols_.contains(
         resolve_name_symbol_id((*operand)["func"]["value"].value("id", ""))))
       continue;
     const auto dtype = numpy_array_dtype((*operand)["func"]["value"]);
@@ -6310,7 +6347,7 @@ exprt python_converter::str_arithmetic_type_error(
     {"RShift", ">>"}};
   const auto arith_it = arith_symbols.find(op);
   static const std::set<std::string> ordering_ops = {"Lt", "LtE", "Gt", "GtE"};
-  const bool is_ordering = ordering_ops.count(op) != 0;
+  const bool is_ordering = ordering_ops.contains(op);
   if (arith_it == arith_symbols.end() && !is_ordering)
     return nil_exprt();
 
@@ -6621,7 +6658,8 @@ bool python_converter::scalar_order(
       a = typecast_exprt(a, common);
       b = typecast_exprt(b, common);
     }
-    expr2tc a2, b2;
+    expr2tc a2;
+    expr2tc b2;
     migrate_expr(a, a2);
     migrate_expr(b, b2);
     lt = lessthan2tc(a2, b2);
@@ -6636,9 +6674,12 @@ bool python_converter::scalar_order(
   // handle_string_comparison folds the relation, or rewrites its operands to
   // strcmp(a, b) and 0 and returns nil.
   auto relation = [&](const std::string &op) -> expr2tc {
-    exprt l = a, r = b;
+    exprt l = a;
+    exprt r = b;
     exprt folded = handle_string_comparison(op, l, r, element);
-    expr2tc result, l2, r2;
+    expr2tc result;
+    expr2tc l2;
+    expr2tc r2;
     if (!folded.is_nil())
     {
       migrate_expr(folded, result);
@@ -6762,7 +6803,8 @@ exprt python_converter::handle_tuple_add(
   // V.3: build the concatenated tuple value in IREP2. Each component is the
   // exact round-trip of a member_exprt over the migrated operand; the struct
   // literal is assembled via constant_struct2tc and back-migrated once.
-  expr2tc lhs2, rhs2;
+  expr2tc lhs2;
+  expr2tc rhs2;
   migrate_expr(lhs, lhs2);
   migrate_expr(rhs, rhs2);
   std::vector<expr2tc> members;
@@ -6867,7 +6909,8 @@ std::optional<exprt> python_converter::cross_type_comparison(
   const std::string lc = get_python_type_category(lhs.type());
   const std::string rc = get_python_type_category(rhs.type());
   if (
-    (!equality && !ordering.count(op)) || lc.empty() || rc.empty() || lc == rc)
+    (!equality && !ordering.contains(op)) || lc.empty() || rc.empty() ||
+    lc == rc)
     return std::nullopt;
   if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
     return compare_tuple_with_list(op, lhs, rhs, element);
@@ -6954,7 +6997,8 @@ expr2tc python_converter::tuple_member_equality(
     migrate_expr(equality, eq2);
     return eq2;
   }
-  expr2tc l2, r2;
+  expr2tc l2;
+  expr2tc r2;
   migrate_expr(li, l2);
   migrate_expr(ri, r2);
   return equality2tc(l2, r2);
@@ -6984,6 +7028,98 @@ expr2tc python_converter::tuple_equality(
     result = and2tc(result, eq);
   }
   return result;
+}
+
+void python_converter::note_stored_tuple(const typet &type)
+{
+  if (tuple_handler::is_tuple_type(type))
+    stored_tuples_.emplace(type_handler_.element_type_name(type), type);
+}
+
+exprt python_converter::stored_tuple_equality(
+  const typet &a,
+  const typet &b,
+  const exprt &a_ptr,
+  const exprt &b_ptr)
+{
+  const tuple_handler::equality told_by = tuple_handler::equality_of(a, b);
+  if (told_by == tuple_handler::equality::members)
+  {
+    auto tuple_at = [](const exprt &ptr, const typet &type) {
+      return python_expr::build_dereference(
+        typecast_exprt(ptr, pointer_typet(type)), type);
+    };
+    return typecast_exprt(
+      migrate_expr_back(
+        tuple_equality(tuple_at(a_ptr, a), tuple_at(b_ptr, b), *ast_json)),
+      int_type());
+  }
+  // The model tells tuples of one type, or of two sizes, by itself.
+  if (
+    a == b || type_byte_size(migrate_type(a), &ns) !=
+                type_byte_size(migrate_type(b), &ns))
+    return nil_exprt();
+  return from_integer(
+    told_by == tuple_handler::equality::never ? 0 : 3, int_type());
+}
+
+void python_converter::define_tuple_equality()
+{
+  symbolt *const model = symbol_table_.find_symbol("c:@F@__ESBMC_tuple_equal");
+  symbolt *const flag =
+    symbol_table_.find_symbol("c:@__ESBMC_tuples_by_member");
+  if (!model || !flag)
+    return;
+
+  // The library only declares the function, so its parameters have no symbols.
+  code_typet type;
+  type.return_type() = int_type();
+  std::vector<exprt> params;
+  const typet pointer = pointer_typet(empty_typet());
+  for (const char *const name : {"a", "a_type_id", "b", "b_type_id"})
+  {
+    const std::string id = model->id.as_string() + "@" + name;
+    symbolt symbol = create_symbol(
+      "", name, id, locationt(), params.size() % 2 ? size_type() : pointer);
+    symbol.lvalue = symbol.is_parameter = symbol.file_local = true;
+    code_typet::argumentt param(symbol.get_type());
+    param.cmt_base_name(name);
+    param.cmt_identifier(id);
+    param.identifier(id);
+    type.arguments().push_back(param);
+    symbol_table_.add(symbol);
+    params.push_back(symbol_expr(symbol));
+  }
+  model->set_type(type);
+
+  code_blockt body;
+  code_blockt *const outer = current_block;
+  auto type_is = [](const exprt &id, const std::string &name) {
+    return equality_exprt(
+      id, from_integer(std::hash<std::string>{}(name), size_type()));
+  };
+  for (const auto &[a_name, a] : stored_tuples_)
+    for (const auto &[b_name, b] : stored_tuples_)
+    {
+      code_blockt compare;
+      current_block = &compare;
+      code_returnt result;
+      result.return_value() = stored_tuple_equality(a, b, params[0], params[2]);
+      if (result.return_value().is_nil())
+        continue;
+      compare.copy_to_operands(result);
+      code_ifthenelset branch;
+      branch.cond() =
+        and_exprt(type_is(params[1], a_name), type_is(params[3], b_name));
+      branch.then_case() = compare;
+      body.copy_to_operands(branch);
+      flag->set_value(true_exprt());
+    }
+  current_block = outer;
+  code_returnt other;
+  other.return_value() = from_integer(2, int_type());
+  body.copy_to_operands(other);
+  model->set_value(body);
 }
 
 exprt python_converter::handle_tuple_operations(
@@ -7086,7 +7222,8 @@ exprt python_converter::handle_tuple_operations(
         exprt ai = tuple_handler_->get_tuple_element(ta, sa, k);
         exprt bi = tuple_handler_->get_tuple_element(tb, sb, k);
 
-        expr2tc lt, eq;
+        expr2tc lt;
+        expr2tc eq;
         const bool ai_tuple = tuple_handler_->is_tuple_type(ai.type());
         const bool bi_tuple = tuple_handler_->is_tuple_type(bi.type());
         if (ai_tuple && bi_tuple)
@@ -7125,7 +7262,7 @@ exprt python_converter::handle_tuple_operations(
     {
       exprt n("not", bool_type());
       n.copy_to_operands(result);
-      result = n;
+      result = std::move(n);
     }
     result.location() = get_location_from_decl(element);
     return result;
@@ -7224,7 +7361,7 @@ exprt python_converter::handle_list_operations(
     call.arguments() = side_effect.arguments();
     call.lhs() = symbol_expr(tmp_var_symbol);
     call.type() = list_type;
-    call.location() = location;
+    call.location() = std::move(location);
 
     current_block->copy_to_operands(call);
 
@@ -7356,7 +7493,7 @@ exprt python_converter::handle_relational_type_mismatches(
       else if (!rhs.location().is_nil())
         loc = rhs.location();
     }
-    binary_expr.location() = loc;
+    binary_expr.location() = std::move(loc);
 
     return handle_float_vs_string(binary_expr, op);
   }

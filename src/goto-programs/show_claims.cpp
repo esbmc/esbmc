@@ -16,7 +16,7 @@ void show_claims(
       count++;
 
       const irep_idt &comment = instruction.location.comment();
-      const irep_idt description = (comment == "" ? "assertion" : comment);
+      const irep_idt description = (comment.empty() ? "assertion" : comment);
 
       log_status(
         "Claim {}:\n  {}\n  {}\n  {}\n",

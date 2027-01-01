@@ -204,14 +204,14 @@ bool python_math::is_math_dispatch_target(
   const auto &math_wrapper_names =
     math_guard_utils::math_wrapper_function_names();
   if (caller != "math")
-    return math_wrapper_names.count(func_name) != 0;
+    return math_wrapper_names.contains(func_name);
 
-  if (math_module_names.count(func_name) != 0)
+  if (math_module_names.contains(func_name))
   {
     return true;
   }
 
-  return math_wrapper_names.count(func_name) != 0;
+  return math_wrapper_names.contains(func_name);
 }
 
 bool python_math::is_math_dispatch_target_cached(
@@ -774,7 +774,8 @@ python_math::try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const
     const std::optional<double> negated = try_resolve_constant_double(e.op0());
     return negated ? std::optional<double>(-*negated) : std::nullopt;
   };
-  const std::optional<double> x = value(lhs), y = value(rhs);
+  const std::optional<double> x = value(lhs);
+  const std::optional<double> y = value(rhs);
   if (!x || !y || *y == 0.0)
     return std::nullopt;
   return python_float_divmod(*x, *y);
@@ -819,26 +820,25 @@ exprt python_math::handle_floor_division(
     return floordiv_call;
   }
 
-  if (is_int(lhs.type()))
+  // Only fold direct constants; folding symbols can become unsound when
+  // symbol-table values are not kept in sync after reassignment.
+  if (
+    (is_int(lhs.type())) &&
+    (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type())))
   {
-    // Only fold direct constants; folding symbols can become unsound when
-    // symbol-table values are not kept in sync after reassignment.
-    if (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type()))
-    {
-      const BigInt lhs_val = python_expr::constant_int_value(lhs);
-      const BigInt rhs_val = python_expr::constant_int_value(rhs);
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
-      if (rhs_val != 0)
-      {
-        BigInt q = lhs_val / rhs_val;
-        const BigInt rem = lhs_val % rhs_val;
-        const bool sign_diff = (lhs_val < 0) != (rhs_val < 0);
-        if (rem != 0 && sign_diff)
-          q -= 1;
-        return from_integer(q, bin_expr.type());
-      }
+    if (rhs_val != 0)
+    {
+      BigInt q = lhs_val / rhs_val;
+      const BigInt rem = lhs_val % rhs_val;
+      const bool sign_diff = (lhs_val < 0) != (rhs_val < 0);
+      if (rem != 0 && sign_diff)
+        q -= 1;
+      return from_integer(q, bin_expr.type());
     }
-  }
+    }
 
   typet div_type = bin_expr.type();
 
@@ -968,7 +968,7 @@ void python_math::handle_float_division(
   promote_to_float(rhs);
 
   // Set the result type and operator ID to reflect float division
-  bin_expr.type() = float_type;
+  bin_expr.type() = std::move(float_type);
   bin_expr.id("ieee_div");
 }
 
@@ -1022,16 +1022,14 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
 
 exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 {
+  // Constant-fold when we have a concrete value that is either:
+  //  - non-negative finite, or
+  //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
   if (
     std::optional<double> val = try_resolve_constant_double(operand);
-    val.has_value())
-  {
-    // Constant-fold when we have a concrete value that is either:
-    //  - non-negative finite, or
-    //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
-    if (*val >= 0.0 || std::isnan(*val) || std::isinf(*val))
-      return from_double(std::sqrt(*val), double_type());
-  }
+    (val.has_value()) && (*val >= 0.0 || std::isnan(*val) || std::isinf(*val)))
+    return from_double(std::sqrt(*val), double_type());
+
   return build_unary_c_math_call(
     "c:@F@sqrt", "sqrt", std::move(operand), element);
 }
@@ -1061,11 +1059,9 @@ exprt python_math::raise_divmod_type_error(
   raise.location() = converter.get_location_from_decl(element);
   converter.add_instruction(code_expressiont(raise));
   const typet int_t = type_handler_.get_typet(std::string("int"));
-  exprt tuple(
-    "struct",
-    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}));
-  tuple.copy_to_operands(gen_zero(int_t), gen_zero(int_t));
-  return tuple;
+  return python_expr::build_struct(
+    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}),
+    {gen_zero(int_t), gen_zero(int_t)});
 }
 
 exprt python_math::handle_divmod(
@@ -1129,25 +1125,24 @@ exprt python_math::handle_numeric_divmod(
 {
   // Determine the result type (promote to float if either operand is float)
   typet result_type = dividend.type();
+  // Use the shared tuple struct type (content-based tag) so a divmod result is
+  // sort-compatible with a tuple literal of the same element types: a
+  // hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b); x == (q, r)`
+  // crash on the SMT tuple-sort mismatch.
+  const auto pair = [&](const exprt &q, const exprt &r) {
+    return python_expr::build_struct(
+      converter.get_tuple_handler().create_tuple_struct_type(
+        {result_type, result_type}),
+      {q, r});
+  };
   if (is_float(dividend.type()) || is_float(divisor.type()))
   {
     result_type = double_type();
     if (const auto folded = try_fold_float_divmod(dividend, divisor))
     {
-      const auto [q, r] = *folded;
-
-      // Use the shared tuple struct type (content-based tag) so a divmod
-      // result is sort-compatible with a tuple literal of the same element
-      // types: a hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b);
-      // x == (q, r)` crash on the SMT tuple-sort mismatch.
-      struct_typet tuple_type =
-        converter.get_tuple_handler().create_tuple_struct_type(
-          {result_type, result_type});
-
-      exprt tuple_expr("struct", tuple_type);
-      tuple_expr.copy_to_operands(
-        from_double(q, result_type), from_double(r, result_type));
-      return tuple_expr;
+      return pair(
+        from_double(folded->first, result_type),
+        from_double(folded->second, result_type));
     }
 
     dividend = promote_to_double_if_needed(std::move(dividend));
@@ -1173,14 +1168,7 @@ exprt python_math::handle_numeric_divmod(
           r += rhs_val;
         }
 
-        struct_typet tuple_type =
-          converter.get_tuple_handler().create_tuple_struct_type(
-            {result_type, result_type});
-
-        exprt tuple_expr("struct", tuple_type);
-        tuple_expr.copy_to_operands(
-          from_integer(q, result_type), from_integer(r, result_type));
-        return tuple_expr;
+        return pair(from_integer(q, result_type), from_integer(r, result_type));
       }
     }
   }
@@ -1220,16 +1208,7 @@ exprt python_math::handle_numeric_divmod(
     remainder.copy_to_operands(dividend, quotient_times_divisor);
   }
 
-  // Create a tuple struct to hold both values
-  struct_typet tuple_type =
-    converter.get_tuple_handler().create_tuple_struct_type(
-      {result_type, result_type});
-
-  // Build the tuple expression
-  exprt tuple_expr("struct", tuple_type);
-  tuple_expr.copy_to_operands(quotient, remainder);
-
-  return tuple_expr;
+  return pair(quotient, remainder);
 }
 
 exprt python_math::handle_sin(exprt operand, const nlohmann::json &element)

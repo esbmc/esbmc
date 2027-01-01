@@ -127,9 +127,7 @@ std::string ctest_generator::clean_variable_name(const std::string &name) const
 
   // Names referencing __VERIFIER_ helpers are internal temporaries;
   // return empty to trigger fallback naming
-  if (
-    var_name.find("__VERIFIER_") != std::string::npos ||
-    var_name.find("___VERIFIER_") != std::string::npos)
+  if (var_name.contains("__VERIFIER_") || var_name.contains("___VERIFIER_"))
   {
     return "";
   }
@@ -151,7 +149,7 @@ std::string ctest_generator::extract_function_name(
     if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
       continue;
 
-    if (SSA_step.source.pc->location.function() != "")
+    if (!SSA_step.source.pc->location.function().empty())
     {
       std::string full_func =
         SSA_step.source.pc->location.function().as_string();
@@ -363,7 +361,7 @@ std::string ctest_generator::fingerprint(const std::vector<test_variable> &tc)
 
 void ctest_generator::clear()
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   test_cases.clear();
   function_name.clear();
   source_files.clear();
@@ -387,7 +385,7 @@ void ctest_generator::collect(
   // Store collected data if we found any nondet values
   if (!current_test.empty())
   {
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
 
     // Store function name if we found one
     if (!extracted_func_name.empty() && function_name.empty())
@@ -406,7 +404,7 @@ void ctest_generator::collect(
 
 bool ctest_generator::has_tests() const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   return !test_cases.empty();
 }
 
@@ -551,7 +549,7 @@ static std::string sources_to_cmake_list(const std::vector<std::string> &srcs)
   for (const auto &src : srcs)
   {
     if (!list.empty())
-      list += " ";
+      list += ' ';
     // Non-throwing: this runs after the verdict is computed, so a failure here
     // must degrade to the path as given rather than abort the run.
     std::error_code ec;
@@ -627,7 +625,7 @@ static void write_cmake(
 
 void ctest_generator::generate(const std::string &output_dir) const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
 
   if (test_cases.empty())
   {

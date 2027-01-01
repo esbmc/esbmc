@@ -1265,7 +1265,7 @@ void add_class_with_base(
   struct_typet legacy;
   legacy.tag(name);
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-" + base));
+  bases.get_sub().emplace_back("tag-" + base);
 
   symbolt tag;
   tag.id = tag.name = "tag-" + name;
@@ -1386,8 +1386,8 @@ TEST_CASE(
   struct_typet legacy;
   legacy.tag("M");
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-A"));
-  bases.get_sub().emplace_back(irept("tag-B"));
+  bases.get_sub().emplace_back("tag-A");
+  bases.get_sub().emplace_back("tag-B");
   symbolt tag;
   tag.id = tag.name = "tag-M";
   tag.mode = "Python";
@@ -1437,7 +1437,7 @@ TEST_CASE(
     legacy.components().push_back(i);
   }
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-Exception"));
+  bases.get_sub().emplace_back("tag-Exception");
   symbolt tag;
   tag.id = tag.name = "tag-E";
   tag.mode = "Python";

@@ -15,7 +15,7 @@ public:
     contextt &_context,
     std::unique_ptr<clang::ASTUnit> &_AST,
     irep_idt _mode);
-  virtual ~clang_cpp_convertert() = default;
+  ~clang_cpp_convertert() override = default;
 
 protected:
   // this_map contains key-value pairs in the form of <method address,
@@ -485,7 +485,7 @@ protected:
    * soon as any class has a polymorphic virtual base, as the stream models do.
    */
   bool uses_vbase_offsets();
-  bool flattens_virtual_bases(bool has_virtual_bases);
+  bool flattens_virtual_bases(bool has_virtual_bases) override;
   std::optional<bool> vbase_offsets;
 
   /*

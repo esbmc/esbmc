@@ -1,4 +1,4 @@
-#if defined(_WIN32)
+#ifdef _WIN32
 #  define EX_OK 0
 #  define EX_USAGE 1
 #else

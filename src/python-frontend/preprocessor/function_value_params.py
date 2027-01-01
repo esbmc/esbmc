@@ -39,9 +39,8 @@ def _enclosing_functions(node, parents):
         parent = parents.get(id(parent))
 
 
-def _bound_function(call, index, module, parents):
-    """The name of the module-level def that `call` passes at `index`, else None."""
-    arg = call.args[index]
+def _bound_function(arg, call, module, parents):
+    """The name of the module-level def that `call` passes as `arg`, else None."""
     if not (isinstance(arg, ast.Name) and _binding_count(module, arg.id) == 1):
         return None
     if not any(isinstance(s, ast.FunctionDef) and s.name == arg.id for s in module.body):
@@ -88,7 +87,7 @@ def _passed_function(module, fn, index):
     if any(c.keywords or any(isinstance(a, ast.Starred)
                              for a in c.args) or len(c.args) != len(fn.args.args) for c in calls):
         return None
-    targets = {_bound_function(c, index, module, parents) for c in calls}
+    targets = {_bound_function(c.args[index], c, module, parents) for c in calls}
     if len(targets) != 1 or None in targets or not _body_keeps(fn, fn.args.args[index].arg):
         return None
     target = targets.pop()
@@ -126,20 +125,24 @@ def specialise_function_parameters(module, late=frozenset()):
     return changed
 
 
-def specialise_function_parameters_in_order(module):
-    """specialise_function_parameters, for the defs passed that precede the module code that can
-    call them.
+def functions_defined_late(module):
+    """The module-level defs that follow module code that can call a function.
 
-    A call made before the passed def raises NameError in CPython, but would read the function
-    once the parameter is dropped (#8369). A late def of the callee keeps its name, so a call
-    before it still raises."""
+    A call that passes one of them before its def raises NameError in CPython, but would read
+    the function once the parameter is dropped (#8369)."""
     late = set()
     ran = False
     for stmt in module.body:
         if ran and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             late.add(stmt.name)
         ran = ran or _runs_code(stmt)
-    return specialise_function_parameters(module, late)
+    return late
+
+
+def specialise_function_parameters_in_order(module):
+    """specialise_function_parameters, for the defs passed that precede the module code that can
+    call them. A late def of the callee keeps its name, so a call before it still raises."""
+    return specialise_function_parameters(module, functions_defined_late(module))
 
 
 def _def_alias(stmt, sites, defs):

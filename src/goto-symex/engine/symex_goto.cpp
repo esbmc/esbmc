@@ -131,6 +131,46 @@ void goto_symext::record_copy_definition(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);
 }
 
+/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
+static bool is_choice_of_constants(const expr2tc &value)
+{
+  if (is_if2t(value))
+    return is_choice_of_constants(to_if2t(value).true_value) &&
+           is_choice_of_constants(to_if2t(value).false_value);
+  return is_constant_int2t(value) ||
+         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
+}
+
+void goto_symext::record_phi_definition(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  size_t budget = max_copy_definition_nodes;
+  expr2tc value = rhs;
+  if (is_bool_type(rhs))
+    value = expand_guard_symbols(rhs, budget);
+  else if (!is_bv_type(rhs))
+    return;
+  else if (is_if2t(rhs))
+  {
+    if2t &choice = to_if2t(value);
+    chase_copies(choice.true_value);
+    chase_copies(choice.false_value);
+    if (!is_choice_of_constants(value))
+      return;
+    choice.cond = expand_guard_symbols(choice.cond, budget);
+  }
+  else if (is_typecast2t(rhs) && is_bool_type(to_typecast2t(rhs).from))
+  {
+    // `c ? 1 : 0` is simplified to this.
+    expr2tc &from = to_typecast2t(value).from;
+    from = expand_guard_symbols(from, budget);
+  }
+  else
+    return;
+  record_copy_definition(renamed_lhs, value);
+}
+
 void goto_symext::record_guard_definition(
   const expr2tc &guard_expr,
   const expr2tc &new_rhs)
@@ -153,6 +193,9 @@ goto_symext::expand_guard_symbols(const expr2tc &cond, size_t &budget) const
   }
   const bool negated = is_not2t(cond);
   const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+  // A phi folded to a negation of its guard is not simplified further.
+  if (negated && is_not2t(leaf))
+    return expand_guard_symbols(to_not2t(leaf).value, budget);
   const expr2tc *def =
     is_symbol2t(leaf)
       ? guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()))
@@ -177,7 +220,8 @@ void goto_symext::for_each_path_condition(
 {
   // The newest conjuncts bound a loop's index, and a scan of the whole guard
   // per use would be quadratic.
-  constexpr size_t max_scanned = 32, max_expanded = 256;
+  constexpr size_t max_scanned = 32;
+  constexpr size_t max_expanded = 256;
   const guard_seq &conjuncts = cur_state->guard.guard_list;
   const size_t end = conjuncts.size();
   const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
@@ -387,7 +431,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   const not2t *old_not = try_to_not2t(old_guard);
   if (
-    options.get_option("witness-output-yaml") != "" && forward &&
+    !options.get_option("witness-output-yaml").empty() && forward &&
     !is_constant(old_guard) && !(old_not && is_constant(old_not->value)))
   {
     // Make cond=true mean that the branch body was reached. This holds for
@@ -480,7 +524,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     }
   }
 
-  goto_programt::const_targett new_state_pc, state_pc;
+  goto_programt::const_targett new_state_pc;
+  goto_programt::const_targett state_pc;
 
   if (forward)
   {
@@ -863,6 +908,7 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     const bool own_chain = art1 && !art1->split_structs.empty() &&
                            chain_over_own_name(merge_state_rhs, new_lhs);
     cur_state->assignment(new_lhs, rhs, !own_chain);
+    record_phi_definition(new_lhs, rhs);
 
     target->assignment(
       gen_true_expr(),
@@ -893,7 +939,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   expr2tc negated_cond = guard;
   make_not(negated_cond);
 
-  auto assume_loop_exit = [&]() {
+  auto assume_loop_exit = [&] {
     expr2tc guarded_expr = negated_cond;
     cur_state->guard.guard_expr(guarded_expr);
     target->assumption(
@@ -933,7 +979,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
     {
       std::ostringstream oss;
       oss << "loop " << loop_number << " at " << cur_state->source.pc->location;
-      std::lock_guard<std::mutex> lk(goto_functionst::truncated_loops_mutex);
+      std::scoped_lock lk(goto_functionst::truncated_loops_mutex);
       goto_functionst::truncated_loops.insert(oss.str());
     }
   }
@@ -945,16 +991,16 @@ BigInt goto_symext::loop_unwind_bound(unsigned id)
 {
   BigInt bound = max_unwind;
 
-  if (loop_id_to_func_index.count(id) != 0)
+  if (loop_id_to_func_index.contains(id))
   {
     const auto &[func_name, loop_index] = loop_id_to_func_index[id];
     auto unwind_key = std::make_pair(func_name, loop_index);
-    if (unwind_func_set.count(unwind_key) != 0)
+    if (unwind_func_set.contains(unwind_key))
       bound = unwind_func_set[unwind_key];
   }
 
   // A loop's own bound overrides that of its function.
-  if (unwind_set.count(id) != 0)
+  if (unwind_set.contains(id))
     bound = unwind_set[id];
 
   return bound;

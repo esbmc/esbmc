@@ -173,7 +173,7 @@ inline bool numpy_reducer_has_unsupported_keywords_besides(
   if (!call.contains("keywords"))
     return false;
   for (const auto &kw : call["keywords"])
-    if (allowed.count(kw.value("arg", "")) == 0)
+    if (!allowed.contains(kw.value("arg", "")))
       return true;
   return false;
 }

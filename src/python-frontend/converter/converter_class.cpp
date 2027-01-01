@@ -120,7 +120,7 @@ symbolt *python_converter::find_class_attribute_symbol(
 std::string
 python_converter::extract_class_name_from_tag(const std::string &tag_name)
 {
-  if (tag_name.size() > 4 && tag_name.substr(0, 4) == "tag-")
+  if (tag_name.size() > 4 && tag_name.starts_with("tag-"))
     return tag_name.substr(4);
   return tag_name;
 }
@@ -139,6 +139,28 @@ typet python_converter::clean_attribute_type(const typet &attr_type)
   clean_type.remove("#location");
   clean_type.remove("#identifier");
   return clean_type;
+}
+
+std::string python_converter::attribute_list_id(
+  const std::string &class_name,
+  const std::string &attr) const
+{
+  if (const auto mro = class_mro(class_name))
+    for (const std::string &cls : *mro)
+      if (!json_utils::find_attr_annotation(*sole_binding(cls), attr).empty())
+        return cls + "." + attr;
+  return class_name + "." + attr;
+}
+
+exprt python_converter::attribute_member(
+  const expr2tc &object,
+  const typet &type,
+  const std::string &attr) const
+{
+  exprt member = migrate_expr_back(member2tc(migrate_type(type), object, attr));
+  if (type_handler::is_list_type(type))
+    member.identifier(attribute_list_id(class_name_of(object->type), attr));
+  return member;
 }
 
 exprt python_converter::create_member_expression(
@@ -166,7 +188,7 @@ exprt python_converter::create_member_expression(
   if (!source_type.is_struct() && !source_type.is_union())
     return gen_zero(clean_type);
 
-  return migrate_expr_back(member2tc(migrate_type(clean_type), s2, attr_name));
+  return attribute_member(s2, clean_type, attr_name);
 }
 
 // Register instance attribute in maps
@@ -198,9 +220,7 @@ bool python_converter::is_instance_attribute(
 {
   // Check regular per-symbol lookup
   auto it = instance_attr_map.find(symbol_id);
-  if (
-    it != instance_attr_map.end() &&
-    it->second.find(attr_name) != it->second.end())
+  if (it != instance_attr_map.end() && it->second.contains(attr_name))
     return true;
 
   // For 'self' parameters, check normalized key for cross-method access
@@ -209,7 +229,7 @@ bool python_converter::is_instance_attribute(
     std::string normalized_key = create_normalized_self_key(class_tag);
     auto self_it = instance_attr_map.find(normalized_key);
     if (self_it != instance_attr_map.end())
-      return self_it->second.find(attr_name) != self_it->second.end();
+      return self_it->second.contains(attr_name);
   }
 
   return false;
@@ -238,23 +258,8 @@ typet python_converter::shared_tuple_struct(
   const nlohmann::json &method,
   const std::unordered_map<std::string, nlohmann::json> &param_annotations)
 {
-  const auto values = assigned_values(value, method);
-  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
-  // writes from the call sites, and never rebound: the parameter's shape.
-  const auto param = value.is_object()
-                       ? param_annotations.find(value.value("id", ""))
-                       : param_annotations.end();
-  if (values.front() == &value && param != param_annotations.end())
-  {
-    const typet type = get_type_from_annotation(param->second, value);
-    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
-  }
-  const typet shape =
-    infer_tuple_struct_from_value(*values.front(), param_annotations);
-  for (auto it = std::next(values.begin()); it != values.end(); ++it)
-    if (infer_tuple_struct_from_value(**it, param_annotations) != shape)
-      return empty_typet();
-  return shape;
+  return common_tuple_shape(
+    assigned_values(value, method), method, param_annotations);
 }
 
 // Whether gen_ctor builds this class's constructor, which seeds each class
@@ -356,7 +361,7 @@ void python_converter::reject_maybe_unset_instance_attr(
   auto certain = certain_instance_attrs_.find(symbol.id.as_string());
   if (
     certain != certain_instance_attrs_.end() &&
-    certain->second.count(attr_name))
+    certain->second.contains(attr_name))
     return;
 
   const std::string class_name = extract_class_name_from_tag(obj_type_name);
@@ -445,7 +450,7 @@ static bool has_plain_attributes(const nlohmann::json &class_node)
   {
     if (stmt.value("_type", "") != "FunctionDef")
       continue;
-    if (hooks.count(stmt["name"].get<std::string>()))
+    if (hooks.contains(stmt["name"].get<std::string>()))
       return false;
     const auto &params = stmt["args"]["args"];
     if (
@@ -526,17 +531,17 @@ static bool may_set_attr(
   static const std::set<std::string> reflective_attrs = {
     "__dict__", "__class__", "__setattr__"};
   if (node.is_object() && node.value("_type", "") == "Name")
-    return reflective_names.count(node.value("id", "")) > 0;
+    return reflective_names.contains(node.value("id", ""));
   if (node.is_object() && node.value("_type", "") == "Attribute")
   {
     const std::string name = node.value("attr", "");
-    if (reflective_attrs.count(name))
+    if (reflective_attrs.contains(name))
       return true;
     const nlohmann::json &object = node["value"];
     if (
       name == attr && !is_load(node) &&
       (object.value("_type", "") != "Name" ||
-       risky.count(object["id"].get<std::string>())))
+       risky.contains(object["id"].get<std::string>())))
       return true;
   }
   for (const auto &child : node)
@@ -770,7 +775,8 @@ void python_converter::refuse_misaligned_self_call(
     std::find(mro->begin(), mro->end(), own_name.as_string()) == mro->end())
     return;
 
-  std::set<irep_idt> visited{callee->id}, accessed;
+  std::set<irep_idt> visited{callee->id};
+  std::set<irep_idt> accessed;
   collect_method_self_members(*callee, symbol_table_, visited, accessed);
   for (const irep_idt &name : accessed)
     if (!same_slot(*own, *given, name))
@@ -899,7 +905,7 @@ typet python_converter::infer_attr_type_from_usage(
   std::unordered_map<std::string, std::string> var_to_class;
   std::unordered_set<std::string> conflicted_vars;
   auto record_var = [&](const std::string &name, const std::string &cls) {
-    if (conflicted_vars.count(name))
+    if (conflicted_vars.contains(name))
       return;
     auto it = var_to_class.find(name);
     if (it == var_to_class.end())
@@ -1015,7 +1021,7 @@ typet python_converter::infer_attr_type_from_usage(
   {
     if (!module)
       continue;
-    const typet t = with_ast(module, [&]() {
+    const typet t = with_ast(module, [&] {
       populate_var_map((*module)["body"]);
       return scan((*module)["body"], is_instance);
     });
@@ -1042,7 +1048,7 @@ typet python_converter::infer_attr_type_from_usage(
   // Locate the class definition across all reachable modules. Accept only an
   // unambiguous single definition; if two modules define the same class name,
   // don't guess (return null → attribute falls back to any_type()).
-  auto resolve_class_def = [&]() -> nlohmann::json {
+  auto resolve_class_def = [&] -> nlohmann::json {
     nlohmann::json found;
     for (const auto *b : module_bodies)
     {
@@ -1217,7 +1223,7 @@ typet python_converter::infer_attr_type_from_usage(
           !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
           !fn.contains("body") || !fn["body"].is_array())
           continue;
-        const typet r = with_ast(module, [&]() {
+        const typet r = with_ast(module, [&] {
           populate_var_map(fn["body"]);
           return scan(fn["body"], is_instance);
         });
@@ -1344,7 +1350,7 @@ struct attribute_writest
   {
     if (n.is_object())
     {
-      in_copy |= copies.count(&n) != 0;
+      in_copy |= copies.contains(&n);
       if (in_copy && is_self_store(n, attr_name))
         return;
       visit(n, attr_name);
@@ -1368,9 +1374,10 @@ struct attribute_writest
 bool stores_none_into(const nlohmann::json &n, const std::string &attr_name)
 {
   if (n.is_object())
-    if (const nlohmann::json *value = attribute_store_value(n, attr_name))
-      if (literal_scalar_kind(*value).empty())
-        return true;
+    if (
+      const nlohmann::json *value = attribute_store_value(n, attr_name);
+      value && (literal_scalar_kind(*value).empty()))
+      return true;
   for (const auto &child : n)
     if (child.is_structured() && stores_none_into(child, attr_name))
       return true;
@@ -1432,23 +1439,29 @@ void python_converter::add_none_flag_component(
   const std::string &attr_name) const
 {
   const std::string flag = attr_name + "$none";
-  if (none_flagged_attributes_.count(attr_name) && !clazz.has_component(flag))
+  if (
+    none_flagged_attributes_.contains(attr_name) && !clazz.has_component(flag))
     clazz.components().push_back(
       python_frontend::build_component(current_class_name_, flag, bool_type()));
 }
 
 /// The type of `self.<attr_name>`, annotated `Any` by @p stmt: the instance
-/// itself for `self.attr = self` (#8927), else the class every use agrees on,
-/// else Any.
+/// itself for `self.attr = self` (#8927), the struct of a tuple, else the class
+/// every use agrees on, else Any.
 typet python_converter::any_attribute_type(
   const nlohmann::json &stmt,
-  const std::string &attr_name)
+  const std::string &attr_name,
+  const nlohmann::json &method,
+  const param_annotationst &param_annotations)
 {
   const nlohmann::json &value = stmt.value("value", nlohmann::json());
   if (
     value.is_object() && value.value("_type", "") == "Name" &&
     value.value("id", "") == "self")
     return gen_pointer_type(type_handler_.get_typet(current_class_name_));
+  const typet shape = shared_tuple_struct(value, method, param_annotations);
+  if (tuple_handler_->is_tuple_type(shape))
+    return shape;
   typet from_usage = infer_attr_type_from_usage(current_class_name_, attr_name);
   return (from_usage.id().as_string().empty() || from_usage.is_nil())
            ? type_handler_.get_typet(std::string("Any"))
@@ -1555,7 +1568,7 @@ void python_converter::tag_none_flagged_attributes(
   {
     const std::string attr = component.get_name().as_string();
     if (
-      !none_flagged_attributes_.count(attr) ||
+      !none_flagged_attributes_.contains(attr) ||
       !python_expr::is_void_pointer(component.type()))
       continue;
     attribute_writest all;
@@ -1674,7 +1687,7 @@ void python_converter::get_attributes_from_self(
   auto push_attr_component = [&](const std::string &attr_name, typet type) {
     if (clazz.has_component(attr_name))
       return;
-    if (dynamic_type_attrs.count(attr_name))
+    if (dynamic_type_attrs.contains(attr_name))
       type = type_handler_.get_tagged_object_type();
     struct_typet::componentt comp =
       python_frontend::build_component(current_class_name_, attr_name, type);
@@ -1881,7 +1894,7 @@ void python_converter::get_attributes_from_self(
           stmt.value("value", nlohmann::json()),
           func_node,
           clazz,
-          any_attribute_type(stmt, attr_name));
+          any_attribute_type(stmt, attr_name, func_node, param_annotations));
       }
       else
       {
@@ -1939,7 +1952,10 @@ void python_converter::get_attributes_from_self(
         stmt["value"],
         param_annotations,
         unannotated_attribute_type(
-          stmt["value"], func_node, clazz, any_type()));
+          stmt["value"],
+          func_node,
+          clazz,
+          stored_tuple_type(stmt["value"], func_node, param_annotations)));
       const std::string &attr_name = stmt["targets"][0]["attr"];
 
       push_attr_component(attr_name, type);
@@ -2054,7 +2070,7 @@ void python_converter::build_forward_class(const typet &type)
   }
   const std::string tag = type.identifier().as_string();
   if (
-    type.id() != "symbol" || tag.rfind("tag-", 0) != 0 ||
+    type.id() != "symbol" || !tag.starts_with("tag-") ||
     symbol_table_.find_symbol(tag))
     return;
 

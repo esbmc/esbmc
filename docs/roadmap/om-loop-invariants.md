@@ -14,12 +14,18 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0b | unknown pointer targets in the inductive step (soundness) | open, #14514 |
-| 1 | no property checks on the entry condition k-induction assumes | tried, not opened; needs 0b and the changes in §7 |
+| 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
+| 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
+| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-entry-flags` |
+| 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0f and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
+| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-vacuous-step` |
+| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | tried, not opened; see §7 |
+| 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | #14515, open |
 
 ## Findings
 
@@ -371,6 +377,33 @@ Each step is one PR with passing and `_fail` tests under Bitwuzla and Z3, the
 gates of `docs/agents/`, and a sweep of `regression/k-induction` in which no
 expected FAILED becomes SUCCESSFUL.
 
+**Step 0f. Termination with entry flags.** Under `--termination` the inductive
+step shows that no execution that completes an iteration ends. It used to assume
+the entry condition of every user loop, and when no state satisfied one, no loop
+exit was reachable and the step claimed non-termination (#14603).
+
+- User loops now have an entry flag, as library loops have. A loop that is skipped
+  keeps its state, and its exit marker does not fail.
+- An execution that iterates no loop fails no marker, so the step could hold of a
+  program without such executions. It is therefore used only after the forward
+  condition found an execution that exceeds the bound.
+- A flag set at every back edge guards the markers that belong to no flagged loop:
+  the loop over the `atexit` handlers, and `abort()`, `_Exit()` and the other
+  library functions that end the program. These last had no marker, so a loop that
+  ends in a function it calls was reported as non-terminating.
+
+Still open, and the same before this step:
+
+- A callee that ends the program in another way, such as `__builtin_trap()`,
+  `errx()`, `raise(SIGKILL)` or a `noreturn` function without a body, has no marker,
+  so a loop that ends only there is reported as non-terminating.
+- `get_entry_cond_rec` passes over a jump back to the head inside the body, so for
+  `if (r == 4) { n--; goto head; }` it takes `r != 4` for an entry condition. No wrong
+  verdict was found, under `--termination` or `--k-induction`.
+
+This replaces the exemption that step 1 needed for `--termination` because user
+loops had no flag. Whether step 1 can now apply there is to be measured.
+
 **Step 1. No property checks on the assumed entry condition.** In
 `goto_symext::symex_assume`, pass `block_assertions` to `dereference` for an
 `inductive_step_instruction`, as is done for `ends_path`. The experiment was
@@ -415,6 +448,23 @@ rows of §2 are still proved. Two more changes are needed:
   `UNKNOWN` with `--max-k-step 4`. The argument also needs the havoc to cover every
   state at the head.
 
+A second attempt (2027-01-01) marked the `ASSUME` only where the loop has an entry
+flag, and not under `--termination`. Both programs above then keep their `UNKNOWN`,
+and the first five rows of §2 are proved at k = 2 under both solvers. It stopped
+at a false proof that master has too, which step 0d fixes: the check on the
+assignment to the flag, on which the argument of §6 rests, could itself be a
+hypothesis. What the next attempt has to settle:
+
+- *The order of the guards.* `guardst` is unordered, so the flag and the `ASSUME`
+  can read `p[i]` before the test `i >= 2` that protects it. Such a read is no
+  access of the program. Join the guards in program order, and correct §6, which
+  takes every read of g for one the program makes.
+- *`--termination --loop-invariant`* gives user loops a flag, so that combination
+  needs its own exemption.
+- *A model loop called from two places* gets no hypothesis
+  (`find_single_instance_loops`), so a second `strlen` in the program leaves the
+  property of the first row `UNKNOWN`.
+
 Evidence from before these findings, with a 10 s limit unless noted:
 
 - all 432 comparable tests of `regression/k-induction`: no verdict changes, under
@@ -431,6 +481,75 @@ variant; a guard that dereferences a list pointer; two loops in sequence; a loop
 entered twice. This changes `--k-induction` itself, so the PR needs
 `needs-svcomp-run`. It applies directly, without an option (maintainer's decision,
 2026-12-31).
+
+**Steps 0e and 0f. Termination without empty assumptions.** Under `--termination`
+the inductive step claims non-termination when no loop exit can be reached. An
+assumption that no state satisfies therefore gives a wrong verdict.
+
+- *Step 0e* drops the assumption of a no-op-cycle guard over variables. A constant
+  guard (`if (1)` at the end of a loop body) still gives a wrong verdict:
+  `regression/termination/github_6031` depends on it, so it needs a maintainer's
+  decision.
+- *Step 0f* is the entry condition of a user loop that is never entered. This
+  program terminates and is reported as non-terminating:
+
+  ```c
+  char a[1000];
+  int main(void)
+  {
+    unsigned i = 0, n = 1000;
+    for (unsigned j = 0; j != 5; j++)
+      while (i < n && a[i] != 0)
+        i++;
+    return 0;
+  }
+  ```
+
+  Giving user loops an entry flag, as library loops have, removes every such
+  verdict seen. It was not opened, because the exit marker in
+  `__ESBMC_atexit_handler` is unconditional: a path that skips the loop and ends
+  then refutes the step, and `while (x > 0) x = 1;` for an arbitrary `x` is no
+  longer shown by it. `nonterm_cycle_on_loop_good` in
+  `regression/witnesses_validate/termination-violationwitness` fails for that
+  reason. The marker should fail only on a path that entered a loop.
+
+**Step 1a. Entry tests in program order.** `guardst` is a hash map keyed on
+instruction addresses, so the flag and the `ASSUME` can read `p[i]` ahead of
+`i >= n`, and an unrelated option such as `--z3` can change the order, and with it
+the verdict. The change tried on 2027-01-01 keys it on the place in the body:
+
+```diff
+-using guardst = std::unordered_map<const instructiont *, guard2tc>;
++using guardst = std::map<size_t, guard2tc>;
+...
++      const size_t position = conditions.positions.at(branch);
+-        true_branch_guard[branch].add(g);
++        true_branch_guard[position].add(g);
+-        false_branch_guard[branch].add(g);
++        false_branch_guard[position].add(g);
+```
+
+- *Gain.* With `i` arbitrary and `p` of `n` bytes, this loop is proved at k = 2,
+  and is `UNKNOWN` without the change, under both solvers:
+
+  ```c
+  while (1)
+  {
+    if (p[0] == 7)
+      break;
+    if (i >= n)
+      break;
+    if (p[i] == 1)
+      break;
+    i++;
+  }
+  assert(p[0] == 7 || i >= n || p[i] == 1);
+  ```
+
+- *Why it waits for 0f.* The failing check on `p[i]` can hide the empty entry
+  condition of step 0f, so this change alone adds wrong non-termination verdicts.
+- *Step 0d is still needed with it.* A test that reads nothing the loop writes is
+  dropped (`remove_unrelated_loop_cond`) and protects no later read.
 
 **Step 2. Integer lockstep.** Behind an option, under `--k-induction`. Acceptance:
 `t == 2 * j` above is proved; `t == 3 * j` is not; candidates that are wrong on one
