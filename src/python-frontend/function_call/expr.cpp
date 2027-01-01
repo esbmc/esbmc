@@ -8375,6 +8375,10 @@ static typet forward_annotated_return_type(
   python_converter &converter,
   const type_handler &types)
 {
+  // The annotation may not tell the elements of a tuple, as the returns do.
+  const typet shape = converter.returned_tuple_shape(func_node);
+  if (!shape.is_empty())
+    return shape;
   if (!func_node.contains("returns") || !func_node["returns"].is_object())
     return empty_typet();
   const nlohmann::json &returns = func_node["returns"];

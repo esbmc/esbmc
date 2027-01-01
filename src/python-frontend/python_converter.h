@@ -971,6 +971,10 @@ public:
   static std::string class_name_of(const type2tc &t);
   static std::string class_name_of(const typet &t);
 
+  /// The struct of the tuple every `return` of @p function gives, or
+  /// empty_typet.
+  typet returned_tuple_shape(const nlohmann::json &function);
+
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
   // operand is evaluated, also inside an and/or tail or a while test.
@@ -2131,8 +2135,13 @@ private:
     const exprt &lhs,
     const exprt &rhs);
 
-  typet
-  any_attribute_type(const nlohmann::json &stmt, const std::string &attr_name);
+  using param_annotationst = std::unordered_map<std::string, nlohmann::json>;
+
+  typet any_attribute_type(
+    const nlohmann::json &stmt,
+    const std::string &attr_name,
+    const nlohmann::json &method,
+    const param_annotationst &param_annotations);
   typet dict_get_optional_type(
     const nlohmann::json &value,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations,
@@ -2241,8 +2250,51 @@ private:
     const nlohmann::json &binop,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations);
 
-  /// infer_tuple_struct_from_value over every value that can reach `value` in
-  /// `method`, or empty_typet when their shapes differ.
+  /// The struct of the tuple @p value gives in @p method, as far as the syntax
+  /// tree and the annotations @p params tell, or empty_typet.
+  typet tuple_value_shape(
+    const nlohmann::json &value,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct all of @p values have, or empty_typet.
+  typet common_tuple_shape(
+    const std::vector<const nlohmann::json *> &values,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct of `l + r` and `l * n`.
+  typet computed_tuple_shape(
+    const nlohmann::json &binop,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct a function of the module, a method of self, or the `get` of a
+  /// parameter returns.
+  typet called_tuple_shape(
+    const nlohmann::json &call,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct `p.attr` holds, where the parameter `p` is annotated by a
+  /// class.
+  typet attribute_tuple_shape(
+    const nlohmann::json &attribute,
+    const param_annotationst &params);
+  /// The struct a parameter annotated `dict[K, tuple[...]]` or
+  /// `list[tuple[...]]` holds.
+  typet held_tuple_shape(
+    const nlohmann::json &container,
+    const param_annotationst &params);
+  typet annotated_tuple_shape(
+    const nlohmann::json &annotation,
+    const nlohmann::json &node);
+
+  /// The type of an attribute that @p method stores @p value in, with no
+  /// annotation: the struct of a tuple, or Any.
+  typet stored_tuple_type(
+    const nlohmann::json &value,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+
+  /// The struct of every value that can reach `value` in `method`, or
+  /// empty_typet when it is unknown or not the same.
   typet shared_tuple_struct(
     const nlohmann::json &value,
     const nlohmann::json &method,
