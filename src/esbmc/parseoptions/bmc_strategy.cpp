@@ -944,8 +944,9 @@ int esbmc_parseoptionst::do_bmc_strategy(
           non_termination_loop);
 
       // Skip IS for k = 1 (degenerates to a base-case check).
-      if (
-        does_forward_condition_hold(options, goto_functions, k_step).is_false())
+      const tvt may_iterate =
+        does_forward_condition_hold(options, goto_functions, k_step);
+      if (may_iterate.is_false())
       {
         log_result(
           "\nForward condition shows all executions terminate "
@@ -968,8 +969,10 @@ int esbmc_parseoptionst::do_bmc_strategy(
       // pointer / recursion / concurrency hooks and the IS verdict is
       // treated as inconclusive below. Loops that modify only
       // pointers are gated by loop_is_is_unreliable in
-      // goto_termination.cpp.
-      if (k_step > 1)
+      // goto_termination.cpp. The step claims that no execution that completes
+      // an iteration ends, which holds of a program that runs none, so an
+      // execution that exceeds k must be known to exist.
+      if (k_step > 1 && may_iterate.is_true())
       {
         // The inductive step confirms a witness without reading where its
         // cycle is. A cycle off every loop the step can show runs forever is
@@ -987,13 +990,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
         }
         tvt is_res =
           is_inductive_step_violated(options, goto_functions, k_step);
-        // Symex may have set disable-inductive-step mid-run (function
-        // pointers, recursion, concurrency). The IS UNSAT result is
-        // then a vacuous "0 VCCs to falsify" and not a real
-        // non-termination witness. Treat it as inconclusive.
-        if (
-          is_res.is_false() &&
-          !options.get_bool_option("disable-inductive-step"))
+        if (is_res.is_false())
         {
           const std::string comment = fmt::format(
             "Inductive step shows a non-terminating execution (k = {})",
