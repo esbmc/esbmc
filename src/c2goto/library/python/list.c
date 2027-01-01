@@ -1631,6 +1631,26 @@ bool __ESBMC_list_set_at(
   return true;
 }
 
+// Stores a str that nothing writes to, such as the element of a list, without
+// the copy list_set_at makes: a sort that swaps symbolic strs would nest them.
+bool __ESBMC_list_set_str(
+  PyListObject *l,
+  size_t index,
+  const void *value,
+  size_t type_id,
+  size_t type_size)
+{
+  __ESBMC_assert(l != NULL, "list_set_at: list is null");
+  __ESBMC_assert(
+    index < l->size, "IndexError: list_set_at: index out of bounds");
+
+  l->items[index].value = (void *)value;
+  l->items[index].float_idx = 0;
+  l->items[index].type_id = type_id;
+  l->items[index].size = type_size;
+  return true;
+}
+
 bool __ESBMC_list_insert(
   PyListObject *l,
   int64_t index,
