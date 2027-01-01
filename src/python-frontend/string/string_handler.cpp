@@ -189,32 +189,26 @@ static std::optional<exprt> build_symbolic_membership_from_array(
     return std::nullopt;
 
   const long long max_start = (haystack_content_len - needle_len).to_int64();
-  exprt disjunction = migrate_expr_back(gen_false_expr()); // V.3
+  const expr2tc haystack = migrate_expr(haystack_array_expr);
+  const type2tc character = char_type2();
 
+  std::vector<expr2tc> matches = {gen_false_expr()};
   for (long long start = 0; start <= max_start; ++start)
   {
-    // Prefix guard first; only build the full window match if prefix matches.
-    exprt prefix_index("index", char_type());
-    prefix_index.copy_to_operands(haystack_array_expr);
-    prefix_index.copy_to_operands(from_integer(start, int_type()));
-    exprt prefix_expected = from_integer(needle_values.front(), char_type());
-    exprt conjunction = build_equal(prefix_index, prefix_expected);
-
-    for (std::size_t i = 1; i < needle_values.size(); ++i)
-    {
-      exprt index_expr("index", char_type());
-      index_expr.copy_to_operands(haystack_array_expr);
-      index_expr.copy_to_operands(
-        from_integer(static_cast<long long>(start + i), int_type()));
-
-      exprt expected = from_integer(needle_values[i], char_type());
-      exprt equal_expr = build_equal(index_expr, expected);
-      conjunction = build_and(conjunction, equal_expr);
-    }
-    disjunction = build_or(disjunction, conjunction);
+    std::vector<expr2tc> window;
+    window.reserve(needle_values.size());
+    for (std::size_t i = 0; i < needle_values.size(); ++i)
+      window.push_back(equality2tc(
+        index2tc(
+          character,
+          haystack,
+          migrate_expr(
+            from_integer(static_cast<long long>(start + i), int_type()))),
+        migrate_expr(from_integer(needle_values[i], char_type()))));
+    matches.push_back(conjunction(window));
   }
 
-  return disjunction;
+  return migrate_expr_back(disjunction(matches));
 }
 
 int count_name_assignments_in_node(
