@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-runs --smt-symex-guard
+^Number of failed interleavings: 0$
+^VERIFICATION SUCCESSFUL$
+^Number of generated interleavings: 6$

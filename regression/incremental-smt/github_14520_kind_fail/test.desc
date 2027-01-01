@@ -1,0 +1,8 @@
+CORE
+main.c
+--all-runs --k-induction --smt-symex-assert
+^\[Counterexample\]$
+^  FAILED .*s is not 1 or 2 with x at most 3$
+^Bug found \(k = 1\)$
+^VERIFICATION FAILED$
+^Number of generated interleavings: 10$

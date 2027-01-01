@@ -1,0 +1,9 @@
+CORE
+main.c
+--all-runs --smt-symex-guard
+^\[Counterexample\]$
+^  x = 5 
+^  FAILED .*x is not 5$
+^  FAILED .*s is not 1$
+^VERIFICATION FAILED$
+^Number of generated interleavings: 6$
