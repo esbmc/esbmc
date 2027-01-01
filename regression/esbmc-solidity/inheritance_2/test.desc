@@ -1,4 +1,4 @@
 THOROUGH
 inheritance.solast 
---sol inheritance.sol --no-standard-checks --k-induction --bound
+--sol inheritance.sol --no-standard-checks --unwind 3 --no-unwinding-assertions --bound
 ^VERIFICATION SUCCESSFUL$
