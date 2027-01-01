@@ -11,7 +11,7 @@ from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
-from preprocessor.binding_sites import has_yield
+from preprocessor.binding_sites import has_yield, names_in
 from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
 from preprocessor.unread_loop_targets import keeps_target
@@ -331,7 +331,7 @@ class GeneratorMixin:
         evaluated it after, so `[node for node in node.xs]` read `node.xs` off
         an element instead of the outer object.
         """
-        used = {n.id for n in ast.walk(gen_iter) if isinstance(n, ast.Name)}
+        used = names_in(gen_iter)
         if not (used & bound_names):
             return [], gen_iter
 

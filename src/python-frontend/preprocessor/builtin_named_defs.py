@@ -10,7 +10,7 @@ import ast
 import builtins
 import types
 
-from preprocessor.binding_sites import binding_sites, has_star_import
+from preprocessor.binding_sites import binding_sites, has_star_import, names_in
 from preprocessor.rebound_defs import (_FUNCTIONS, _RAISES, _imported_module, _imported_object,
                                        _is_star, _module_bindings, _reads_in, _ReplaceReads,
                                        _runs_no_function, _split_reads, _star_names)
@@ -54,7 +54,7 @@ def _unused(name, taken):
 
 
 def _taken_names(tree):
-    return set(binding_sites(tree)) | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    return set(binding_sites(tree)) | names_in(tree)
 
 
 def _refuse_nested_defs(module, filename):

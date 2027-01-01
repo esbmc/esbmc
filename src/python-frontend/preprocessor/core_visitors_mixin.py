@@ -3,7 +3,7 @@ import copy
 import keyword
 from collections import Counter
 
-from preprocessor.binding_sites import has_yield, mentions
+from preprocessor.binding_sites import has_yield, mentions, names_in
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
@@ -354,7 +354,7 @@ class CoreVisitorsMixin:
         comp = copy.deepcopy(comp)
         for index, gen in enumerate(comp.generators):
             scopes = [gen.target, comp.key, comp.value] + gen.ifs + comp.generators[index + 1:]
-            for old in {n.id for n in ast.walk(gen.target) if isinstance(n, ast.Name)}:
+            for old in names_in(gen.target):
                 new = f"ESBMC_compvar_{self.listcomp_counter}_{old}"
                 self.listcomp_counter += 1
                 for scope in scopes:
@@ -838,7 +838,7 @@ class CoreVisitorsMixin:
         for scope in ast.walk(module):
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 parameters = {n.arg for n in ast.walk(scope.args) if isinstance(n, ast.arg)}
-                used = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+                used = names_in(scope)
                 outer |= used - parameters - self._locally_bound_names(scope)
         changes = Counter(name for node in ast.walk(module)
                           for name in self._literals_changed_by(node))

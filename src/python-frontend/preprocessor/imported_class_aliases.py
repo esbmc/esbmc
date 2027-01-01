@@ -9,7 +9,7 @@ and importing `C` by its own name means the same.
 import ast
 import os
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, names_in
 
 
 def _module_classes(program_dir, dotted):
@@ -49,7 +49,7 @@ def unalias_imported_classes(module, path):
     `from` import in `module`, the program at `path`, binds under another name."""
     program_dir = os.path.dirname(os.path.abspath(path))
     sites = binding_sites(module)
-    named = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    named = names_in(module)
     renamed = {}
     for imported, alias in _from_import_aliases(module):
         if (_renames(alias, sites, named) and alias.name not in renamed.values()
