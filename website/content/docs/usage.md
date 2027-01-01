@@ -2066,9 +2066,10 @@ int main()
 }
 ```
 
-Only when the elements of the block are not integers, as for a typed allocation
-in a goto binary, and the size is not a constant does ESBMC copy at most 128
-elements; the rest of the new block is left unconstrained.
+When the size is not a constant, ESBMC copies at most 128 elements, and leaves
+the rest of the new block unconstrained, if the elements are not integers, as for
+a typed allocation in a goto binary, or if the solver is not Bitwuzla, Z3 or
+cvc5, or `--array-flattener` is set.
 `--max-symbolic-realloc-copy N` raises or lowers that bound. A larger bound adds
 a guarded copy per element to the formula.
 

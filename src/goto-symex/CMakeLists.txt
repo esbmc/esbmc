@@ -56,7 +56,7 @@ add_library(symex
 
 target_link_libraries(symex
   PUBLIC  esbmc_common smt gotoprograms pointeranalysis abstract-interpretation
-  PRIVATE nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp fmt::fmt usr_utils
+  PRIVATE solve nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp fmt::fmt usr_utils
 )
 
 if(WIN32)

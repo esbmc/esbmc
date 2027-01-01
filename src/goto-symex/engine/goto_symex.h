@@ -1216,8 +1216,9 @@ protected:
   /**
    *  Copy the contents of the old allocation to the new one, up to the smaller
    *  of the two element counts. If that is not constant, integers are copied
-   *  by one array lambda, and of other elements at most
-   *  --max-symbolic-realloc-copy (128 by default) are; the rest stay nondet.
+   *  by one array lambda if the solver can encode it. Otherwise at most
+   *  --max-symbolic-realloc-copy elements (128 by default) are copied, and the
+   *  rest stay nondet.
    *  @param old_base_array The source object; nothing is copied if it, or
    *  either count, is nil.
    *  @param new_array The destination array for copied data.
