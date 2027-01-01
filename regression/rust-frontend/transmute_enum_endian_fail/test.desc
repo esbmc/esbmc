@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 12\b
+trying to construct an enum from an invalid value
+^VERIFICATION FAILED$
