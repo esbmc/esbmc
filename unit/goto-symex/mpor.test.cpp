@@ -42,16 +42,17 @@ namespace
 class engine
 {
 public:
-  explicit engine(std::string src)
+  explicit engine(
+    std::string src,
+    const std::string &option = "",
+    const std::string &value = "1")
     : source(std::move(src)),
       prog(
         goto_factory::get_goto_functions(
           source,
           goto_factory::Architecture::BIT_64)),
       ns(prog.context),
-      opts(
-        goto_factory::get_default_options(
-          goto_factory::get_default_cmdline("test.c"))),
+      opts(options_with(option, value)),
       rt(
         prog.functions,
         ns,
@@ -77,12 +78,27 @@ public:
       rt.get_cur_state().get_thread_last_transition()};
   }
 
+  bool predicts_more_interleavings()
+  {
+    return rt.has_unexplored_schedule();
+  }
+
   bool more_interleavings()
   {
     return rt.setup_next_formula();
   }
 
 private:
+  static optionst
+  options_with(const std::string &option, const std::string &value)
+  {
+    optionst opts = goto_factory::get_default_options(
+      goto_factory::get_default_cmdline("test.c"));
+    if (!option.empty())
+      opts.set_option(option, value);
+    return opts;
+  }
+
   std::string source;
   program prog;
   namespacet ns;
@@ -205,4 +221,33 @@ TEST_CASE(
   REQUIRE(seen.chains > 0);
   REQUIRE(seen.no_relation > 0);
   REQUIRE(seen.rows_reset_after_running > 0);
+}
+
+TEST_CASE(
+  "an unexplored schedule is known before it is taken",
+  "[goto-symex][scheduler]")
+{
+  const std::string option = GENERATE(
+    as<std::string>{},
+    "",
+    "no-por",
+    "sleep-sets",
+    "state-hashing",
+    "context-bound");
+  CAPTURE(option);
+  engine e(TWO_WRITERS, option);
+  unsigned interleavings = 0;
+  bool more;
+
+  do
+  {
+    e.run_one_interleaving();
+    interleavings++;
+    const bool predicted = e.predicts_more_interleavings();
+    more = e.more_interleavings();
+    REQUIRE(predicted == more);
+  } while (more);
+
+  REQUIRE(interleavings >= 2);
+  REQUIRE_FALSE(e.predicts_more_interleavings());
 }
