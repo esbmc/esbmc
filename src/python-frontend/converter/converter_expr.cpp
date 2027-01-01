@@ -2677,8 +2677,8 @@ python_converter::builtin_method_read(const nlohmann::json &element) const
     element.value("_type", "") != "Attribute" ||
     element["value"].value("_type", "") != "Name")
     return "";
-  const std::string type =
-    type_handler_.get_var_type(element["value"]["id"].get<std::string>());
+  const std::string type = type_handler_.get_stable_var_type(
+    element["value"]["id"].get<std::string>());
   const std::string attr = element["attr"].get<std::string>();
   return type_utils::has_public_method(type, attr) ? type + "." + attr : "";
 }
