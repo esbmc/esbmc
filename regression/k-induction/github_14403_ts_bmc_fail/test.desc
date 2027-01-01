@@ -1,0 +1,4 @@
+CORE
+main.c
+--ts-bmc --forward-condition
+^VERIFICATION FAILED$

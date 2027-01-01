@@ -407,7 +407,7 @@ std::string yaml_parser::build_injected_source(
     auto it = by_line.find(line_num);
     if (it != by_line.end())
     {
-      if (body_ends.count(line_num))
+      if (body_ends.contains(line_num))
         out << '{';
       for (const invariant *inv : it->second)
       {

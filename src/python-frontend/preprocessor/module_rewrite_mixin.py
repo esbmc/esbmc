@@ -2,6 +2,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.arm_names import name_variables_per_arm
 from preprocessor.binding_sites import binding_sites, has_yield
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
@@ -14,6 +15,7 @@ from preprocessor.dotted_imports import alias_dotted_imports
 from preprocessor.decorator_lowering import lower_user_decorators
 from preprocessor.dict_function_reads import lower_dict_function_reads
 from preprocessor.dict_splat import spell_out_dict_splats
+from preprocessor.held_method_or_value import lower_method_or_value_attributes
 from preprocessor.itertools_lowering import lower_itertools
 from preprocessor.literal_eval_inlining import inline_literal_eval
 from preprocessor.coroutine_lowering import lower_coroutines
@@ -637,6 +639,8 @@ class ModuleRewriteMixin:
         lower_iter_next(node)
         lower_zip_builds(node)
         self._scan_fixed_receivers(node)
+        if entry:
+            lower_method_or_value_attributes(node)
         lower_method_values(node, self.fixed_receivers)
         if entry:
             lower_dict_function_reads(node)
@@ -653,6 +657,7 @@ class ModuleRewriteMixin:
         unroll_mixed_class_loops(node)
         if entry:
             dispatch_class_value_calls(node)
+            name_variables_per_arm(node)
             split_path_dependent_receivers(node, self.module_name)
         refuse_path_dependent_receivers(node, self.module_name)
         flag_skipped_base_init(node)

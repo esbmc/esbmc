@@ -9,28 +9,28 @@ std::string locationt::as_string() const
   const irep_idt &column = get_column();
   const irep_idt &function = get_function();
 
-  if (file != "")
+  if (!file.empty())
   {
-    if (dest != "")
-      dest += " ";
+    if (!dest.empty())
+      dest += ' ';
     dest += "file " + id2string(file);
   }
-  if (line != "")
+  if (!line.empty())
   {
-    if (dest != "")
-      dest += " ";
+    if (!dest.empty())
+      dest += ' ';
     dest += "line " + id2string(line);
   }
-  if (column != "")
+  if (!column.empty())
   {
-    if (dest != "")
-      dest += " ";
+    if (!dest.empty())
+      dest += ' ';
     dest += "column " + id2string(column);
   }
-  if (function != "")
+  if (!function.empty())
   {
-    if (dest != "")
-      dest += " ";
+    if (!dest.empty())
+      dest += ' ';
     dest += "function " + id2string(function);
   }
 

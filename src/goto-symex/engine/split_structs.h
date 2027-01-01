@@ -51,7 +51,7 @@ public:
   /// narrower than a pointer.
   bool is_untracked_field(const irep_idt &name) const
   {
-    return untracked_fields.count(name) != 0;
+    return untracked_fields.contains(name);
   }
 
   static bool is_untracked_scalar(const type2tc &type);
@@ -59,7 +59,7 @@ public:
   /// Whether @p name is the field symbol of a split object.
   bool is_field(const irep_idt &name) const
   {
-    return field_ids.count(name) != 0;
+    return field_ids.contains(name);
   }
 
   /// Record that the L2 field symbol @p sym was assigned a value that would
@@ -73,7 +73,7 @@ public:
 
   bool is_opaque(const expr2tc &sym) const
   {
-    return !opaque.empty() && opaque.count(sym) != 0;
+    return !opaque.empty() && opaque.contains(sym);
   }
 
   bool empty() const

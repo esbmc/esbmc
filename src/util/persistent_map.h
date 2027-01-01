@@ -33,7 +33,7 @@ class persistent_map
     immer::default_heap_policy,
     immer::unsafe_refcount_policy,
     immer::no_lock_policy>;
-  using map_t = immer::map<K, V, Hash, std::equal_to<K>, memory_policy>;
+  using map_t = immer::map<K, V, Hash, std::equal_to<>, memory_policy>;
 
   map_t m_;
 
@@ -99,7 +99,7 @@ public:
     m_ = map_t{};
   }
 
-  using const_iterator = typename map_t::iterator;
+  using const_iterator = map_t::iterator;
   const_iterator begin() const
   {
     return m_.begin();
@@ -147,7 +147,7 @@ class persistent_set
     immer::default_heap_policy,
     immer::unsafe_refcount_policy,
     immer::no_lock_policy>;
-  using set_t = immer::set<K, Hash, std::equal_to<K>, memory_policy>;
+  using set_t = immer::set<K, Hash, std::equal_to<>, memory_policy>;
 
   set_t s_;
 
@@ -161,7 +161,7 @@ public:
 
   bool empty() const
   {
-    return s_.size() == 0;
+    return s_.empty();
   }
 
   // 1 if present, 0 otherwise.
@@ -184,7 +184,7 @@ public:
     return s_.size() != n;
   }
 
-  using const_iterator = typename set_t::iterator;
+  using const_iterator = set_t::iterator;
   const_iterator begin() const
   {
     return s_.begin();

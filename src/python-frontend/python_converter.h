@@ -22,7 +22,6 @@
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/symtab/symbol_generator.h>
-#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -313,8 +312,8 @@ public:
   }
 
   /// Whether a str literal in the user's files, other than a str expression
-  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
-  /// which are its code points (#11690).
+  /// statement, has a non-ASCII byte, or a chr() may make one. Without either,
+  /// a str index counts bytes, which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   /// Whether some str of the program may hold a NUL, which a `char *` str is
@@ -362,7 +361,7 @@ public:
 
   bool is_list_call_escaped(const std::string &id) const
   {
-    return call_escaped_lists_.find(id) != call_escaped_lists_.end();
+    return call_escaped_lists_.contains(id);
   }
 
   /// Makes @p id, a local of a nested body that has been closed, outlive that
@@ -471,7 +470,7 @@ public:
     is_converting_rhs = outer_is_converting_rhs;
     is_converting_lhs = outer_is_converting_lhs;
     lhs_store_target_ = outer_store_target;
-    current_element_type = outer_element_type;
+    current_element_type = std::move(outer_element_type);
     return true;
   }
 
@@ -738,7 +737,7 @@ public:
   /// Whether a straight-line retype moved @p id's value to another symbol.
   bool is_retyped(const irep_idt &id) const
   {
-    return retype_aliases_.count(id.as_string()) > 0;
+    return retype_aliases_.contains(id.as_string());
   }
   /// How one scope binds a name: by an import, by anything else, or by a
   /// `global`/`nonlocal` declaration handing it to an outer scope.
@@ -802,7 +801,7 @@ public:
   const std::string
   get_imported_module_path(const std::string &module_name) const
   {
-    if (imported_modules.find(module_name) != imported_modules.end())
+    if (imported_modules.contains(module_name))
       return imported_modules.at(module_name);
 
     return {};
@@ -1243,10 +1242,13 @@ private:
   /// still be dispatched). The caller MUST fall through to the existing
   /// handling on the empty result.
   std::string get_python_type_category(const typet &t) const;
+  bool may_be_union(const exprt &value, const nlohmann::json &node) const;
   exprt char_operand_type_error(
     const std::string &op,
     const exprt &lhs,
-    const exprt &rhs);
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
 
   bool is_bytes_literal(const nlohmann::json &element);
 
@@ -1531,7 +1533,7 @@ private:
 
   symbolt &create_tmp_symbol(
     const nlohmann::json &element,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1540,7 +1542,7 @@ private:
   /// rather than an AST node to derive one from.
   symbolt &create_tmp_symbol(
     const locationt &location,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1560,10 +1562,17 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool is_literal_of(
+    const nlohmann::json &value,
+    const typet &type,
+    const nlohmann::json *scope);
+  /// The names is_literal_of() is looking at.
+  std::set<std::string> literal_names_;
   bool binds_only_literals(
     const nlohmann::json &node,
     const std::string &name,
-    const typet &type);
+    const typet &type,
+    const nlohmann::json *scope = nullptr);
   const nlohmann::json &scope_statements(const symbolt &symbol) const;
   bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
@@ -2754,6 +2763,8 @@ private:
   std::string element_kind(const std::string &id) const;
   void take_element_types(const std::string &from, const std::string &to);
   bool element_kinds_differ(const std::string &a, const std::string &b) const;
+  void
+  record_boolop_list(const exprt &result, const exprt::operandst &operands);
   /// Carries the list element-type map from @p rhs to @p lhs on a
   /// container-level list assignment, resolving dict `.keys`/`.values`
   /// members to the dict's internal list symbol.
@@ -4262,15 +4273,6 @@ private:
     const nlohmann::json &right,
     const nlohmann::json &element);
 
-  /// TypeError for `str + number` when the str is a char pointer (a
-  /// parameter, method result or attribute); nil otherwise (#8380).
-  exprt str_pointer_add_error(
-    const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
-    const nlohmann::json &left,
-    const nlohmann::json &right);
-
   /**
    * @brief Builds a binary expression with proper type and location.
    *
@@ -4691,6 +4693,14 @@ private:
   // The test of the assert statement being converted; see
   // lower_short_circuit_boolop.
   const nlohmann::json *asserted_test_ = nullptr;
+  // The and/or nodes whose value is only tested; see take_dict_operand_truth.
+  std::set<const nlohmann::json *> tested_boolops_;
+  static std::set<const nlohmann::json *>
+  boolops_tested_by(const nlohmann::json &test);
+  /// tested_boolops_ for the operand of the UnaryOp @p unary: `not` only needs
+  /// its truth.
+  std::set<const nlohmann::json *>
+  boolops_tested_under(const nlohmann::json &unary);
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;

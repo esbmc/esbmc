@@ -16,13 +16,13 @@ class jimple_statement : public jimple_method_field
 class jimple_identity : public jimple_statement
 {
 public:
-  virtual void from_json(const json &j) override;
+  void from_json(const json &j) override;
 
-  virtual exprt to_exprt(
+  exprt to_exprt(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
-  virtual std::string to_string() const override;
+  std::string to_string() const override;
 
   std::string local_name;
   std::string at_identifier;
@@ -37,10 +37,10 @@ public:
 class jimple_invoke : public jimple_statement
 {
 public:
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
@@ -51,7 +51,7 @@ public:
   {
     // TODO: use some hashing to also use the types
     // TODO: DRY
-    auto increment = variable != "" ? 1 : 0;
+    auto increment = !variable.empty() ? 1 : 0;
     return std::to_string(parameters.size() + increment);
   }
   std::string base_class;
@@ -68,14 +68,14 @@ public:
  */
 class jimple_return : public jimple_statement
 {
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
     const locationt &loc) const override;
 
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
   std::shared_ptr<jimple_expr> expr;
 };
 
@@ -88,10 +88,10 @@ class jimple_return : public jimple_statement
 class jimple_label : public jimple_statement
 {
 public:
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
@@ -109,10 +109,10 @@ public:
 class jimple_goto : public jimple_statement
 {
 public:
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
@@ -129,14 +129,14 @@ public:
 class jimple_assignment : public jimple_statement
 {
 public:
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
     const locationt &loc) const override;
 
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
   std::shared_ptr<jimple_expr> lhs;
   std::shared_ptr<jimple_expr> rhs;
@@ -151,8 +151,8 @@ class jimple_assertion : public jimple_statement
   /// The only construction site is unit/jimple-frontend/jimple_ast.test.cpp,
   /// which exercises from_json alone (docs/roadmap/scope-jimple-irep2.md §46).
 public:
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
   std::string variable;
   std::string value;
@@ -166,13 +166,13 @@ public:
 class jimple_if : public jimple_statement
 {
 public:
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
     const locationt &loc) const override;
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
   std::shared_ptr<jimple_expr> cond;
   std::string label;
@@ -186,13 +186,13 @@ public:
  */
 class jimple_throw : public jimple_statement
 {
-  virtual expr2tc to_code2t(
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,
     const locationt &loc) const override;
-  virtual std::string to_string() const override;
-  virtual void from_json(const json &j) override;
+  std::string to_string() const override;
+  void from_json(const json &j) override;
 
   std::shared_ptr<jimple_expr> expr;
 };

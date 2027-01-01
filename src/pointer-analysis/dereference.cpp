@@ -16,7 +16,6 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
 #include <util/message/format.h>
-#include <util/irep/migrate.h>
 #include <util/base/prefix.h>
 #include <util/symtab/pretty.h>
 #include <util/symtab/rename.h>
@@ -205,7 +204,7 @@ bool dereferencet::mentions_bound_var(const expr2tc &expr) const
   if (quantifier_bound_vars.empty() || is_nil_expr(expr))
     return false;
   if (is_symbol2t(expr))
-    return quantifier_bound_vars.count(to_symbol2t(expr).thename) != 0;
+    return quantifier_bound_vars.contains(to_symbol2t(expr).thename);
   bool found = false;
   expr->foreach_operand([this, &found](const expr2tc &e) {
     if (!found)
@@ -358,8 +357,6 @@ void dereferencet::dereference_guard_expr(
     dereference_expr(ifref.false_value, guard, mode);
     guard = std::move(old_guards);
   }
-
-  return;
 }
 
 /* \p ptr_obj's address as \p base plus its byte offset: essentially pointer
@@ -548,6 +545,13 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
       name.as_string());
 }
 
+/* The alignment of a struct or union in bytes, from its symbol's type. */
+static BigInt record_alignment(const type2tc &type, const namespacet &ns)
+{
+  const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
+  return ::alignment(sym ? sym->get_type2() : type, ns);
+}
+
 static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 {
   if (!is_member2t(expr))
@@ -555,7 +559,7 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 
   const member2t &member = to_member2t(expr);
   const expr2tc &structure = member.source_value;
-  const BigInt align = alignment(migrate_type_back(member.type), ns);
+  const BigInt align = alignment(member.type, ns);
 
   // A packed union with an explicit alignment still aligns some members.
   if (
@@ -572,17 +576,18 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 
   /* `#pragma pack(n)` leaves members at offsets that need not respect their own
    * type's alignment, and the compiler emits an unaligned access for those, so
-   * a direct member read is not a misalignment. Unions place every member at
-   * offset 0, so only structs can under-align one.
+   * a direct member read is not a misalignment. Neither does the record: one
+   * that is less aligned than a member can lie anywhere below that member.
    *
    * TODO: For a non-packed struct this holds only for non-padding members, as
    *       padding is not actually a member. We just treat it as one. */
-  if (!is_struct_type(structure->type))
-    return true;
+  if (record_alignment(structure->type, ns) < align)
+    return false;
 
-  const BigInt offset =
-    member_offset_bits(structure->type, member.member, &ns) / 8;
-  return offset % align == 0;
+  // Unions place every member at offset 0.
+  return !is_struct_type(structure->type) ||
+         member_offset_bits(structure->type, member.member, &ns) / 8 % align ==
+           0;
 }
 
 /// Push member/index steps inside a conditional, so `(c ? a : b).f` becomes
@@ -830,7 +835,8 @@ expr2tc dereferencet::dereference(
 
   for (const expr2tc &target : points_to_set)
   {
-    expr2tc new_value, pointer_guard;
+    expr2tc new_value;
+    expr2tc pointer_guard;
 
     new_value = build_reference_to(
       target,
@@ -1094,13 +1100,13 @@ bool dereferencet::dereference_type_compare(
     return true;
 
   // Check for C++ subclasses; we can cast derived up to base safely.
-  if (is_struct_type(object) && is_struct_type(dereference_type))
+  if (
+    (is_struct_type(object) && is_struct_type(dereference_type)) &&
+    (is_subclass_of(object->type, dereference_type, ns)))
+
   {
-    if (is_subclass_of(object->type, dereference_type, ns))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true;
-    }
+    object = typecast2tc(dereference_type, object);
+    return true;
   }
 
   if (is_code_type(object) && is_code_type(dereference_type))
@@ -1108,18 +1114,19 @@ bool dereferencet::dereference_type_compare(
 
   // check for struct prefixes
 
-  type2tc ot_base(object_type), dt_base(dereference_type);
+  type2tc ot_base(object_type);
+  type2tc dt_base(dereference_type);
 
   base_type(ot_base, ns);
   base_type(dt_base, ns);
 
-  if (is_struct_type(ot_base) && is_struct_type(dt_base))
+  if (
+    (is_struct_type(ot_base) && is_struct_type(dt_base)) &&
+    (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base))))
+
   {
-    if (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base)))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true; // ok, dt is a prefix of ot
-    }
+    object = typecast2tc(dereference_type, object);
+    return true; // ok, dt is a prefix of ot
   }
 
   // really different
@@ -1139,11 +1146,7 @@ static BigInt checked_access_bits(const type2tc &type, const namespacet &ns)
     return checked_access_bits(to_complex_type(type).subtype, ns);
   if (is_struct_type(type) || is_union_type(type))
   {
-    /* The symbol's type, as in object_base_alignment(): a record's
-     * `#pragma pack(n)` does not survive migrate_type_back(). */
-    const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
-    const typet legacy = sym ? sym->get_type() : migrate_type_back(type);
-    const BigInt bits = ::alignment(legacy, ns) * 8;
+    const BigInt bits = record_alignment(type, ns) * 8;
     return bits > 8 ? bits : BigInt(0);
   }
   if (!(is_scalar_type(type) || is_vector_type(type)))
@@ -2016,7 +2019,7 @@ void dereferencet::construct_from_array(
     if (object_base_alignment(value) * 8 < own_bits)
       check_alignment(own_bits, offset, guard, value, whole_element);
     else if (!is_correctly_aligned && access_bits != 0)
-      check_alignment(access_bits, std::move(mod), guard, value, whole_element);
+      check_alignment(access_bits, mod, guard, value, whole_element);
   }
 
   if (!overflows_boundaries)
@@ -2323,6 +2326,18 @@ void dereferencet::construct_from_bytes(
   value = bitcast2tc(type, value);
 }
 
+static bool occupies_whole_bytes(const BigInt &offset, const BigInt &size)
+{
+  const unsigned int width = config.ansi_c.char_width;
+  return offset % width == 0 && size % width == 0;
+}
+
+/* No other scalar member shares a byte or has a size that is not 2^n bytes. */
+static bool must_be_bit_field(const BigInt &offset, const BigInt &size)
+{
+  return !occupies_whole_bytes(offset, size) || !is_power_of_two(size);
+}
+
 void dereferencet::construct_from_const_struct_offset(
   expr2tc &value,
   const expr2tc &offset,
@@ -2344,9 +2359,10 @@ void dereferencet::construct_from_const_struct_offset(
 
     if (m_size == 0)
     {
-      // This field has no size: either a struct with no members, or an array
-      // with no elements -- a flexible array member (C17 6.7.2.1p18) or a GNU
-      // `[0]` member (#5393). Just skip over it: we can never correctly build a
+      // This field has no size: a struct with no members, a bit-field of width
+      // zero, or an array with no elements -- a flexible array member (C17
+      // 6.7.2.1p18) or a GNU `[0]` member (#5393). Just skip over it: we can
+      // never correctly build a
       // reference to a field in it, because it has none. The next field in the
       // current struct lies at the same offset and is probably what the pointer
       // is supposed to point at; a flexible array member is the struct's last,
@@ -2354,7 +2370,9 @@ void dereferencet::construct_from_const_struct_offset(
       // which is what it is.
       // If user is seeking a reference to this substruct, a different method
       // should have been called (construct_struct_ref_from_const_offset).
-      assert(is_struct_type(it) || is_union_type(it) || is_array_type(it));
+      assert(
+        is_struct_type(it) || is_union_type(it) || is_array_type(it) ||
+        is_bv_type(it));
       assert(!is_struct_type(type));
       i++;
       continue;
@@ -2419,10 +2437,13 @@ void dereferencet::construct_from_const_struct_offset(
 
     if (int_offset < (m_offs + m_size))
     {
-      // An aligned access can start inside an array, struct or union member
-      // and end in the next member; check_pointer_alignment() claims the
-      // address (#10090). A scalar member it cannot leave unless misaligned.
-      if (!is_scalar_type(it) && !options.get_bool_option("int-encoding"))
+      // An aligned access can start inside an array, struct or union member, or
+      // a bit-field, and end in the next member; check_pointer_alignment()
+      // claims the address (#10090). Other scalars it cannot leave unless
+      // misaligned.
+      if (
+        (!is_scalar_type(it) || must_be_bit_field(m_offs, m_size)) &&
+        !options.get_bool_option("int-encoding"))
       {
         construct_from_bytes(value, offset, type);
         return;
@@ -2439,12 +2460,6 @@ void dereferencet::construct_from_const_struct_offset(
   // Fell out of that struct -- means we've accessed out of bounds. Code at
   // a higher level will encode an assertion to this effect.
   value = expr2tc();
-}
-
-static bool occupies_whole_bytes(const BigInt &offset, const BigInt &size)
-{
-  const unsigned int width = config.ansi_c.char_width;
-  return offset % width == 0 && size % width == 0;
 }
 
 bool dereferencet::skips_member(
@@ -2557,7 +2572,8 @@ void dereferencet::construct_from_dyn_struct_offset(
   {
     uint64_t struct_bits = type_byte_size_bits(value->type, &ns).to_uint64();
     value = bitcast2tc(get_uint_type(struct_bits), value);
-    return construct_from_dyn_offset(value, offset, type);
+    construct_from_dyn_offset(value, offset, type);
+    return;
   }
 
   // For each element of the struct, look at the alignment, and produce an
@@ -2696,9 +2712,8 @@ BigInt dereferencet::spanning_step(
   uint64_t step = std::max<uint64_t>(alignment, config.ansi_c.char_width);
   if (!mode.unaligned && !options.get_bool_option("producer-asserts-alignment"))
   {
-    const BigInt type_align = std::min(
-      ::alignment(migrate_type_back(type), ns),
-      ::alignment(migrate_type_back(container), ns));
+    const BigInt type_align =
+      std::min(::alignment(type, ns), ::alignment(container, ns));
     step = std::max<uint64_t>(step, type_align.to_uint64() * 8);
   }
   return std::gcd(step, type_byte_size_bits(container, &ns).to_uint64());
@@ -3297,7 +3312,7 @@ void dereferencet::construct_struct_ref_from_dyn_offset(
   construct_struct_ref_from_dyn_offs_rec(
     value, offs, type, guard, gen_true_expr(), mode, resolved_list);
 
-  if (resolved_list.size() == 0)
+  if (resolved_list.empty())
   {
     // No legal accesses.
     value = expr2tc();
@@ -3457,8 +3472,7 @@ void dereferencet::add_stitched_struct_candidate(
     !(is_bv_type(subtype) || aggregate) ||
     (aggregate && base_type_eq(type, subtype, ns)) ||
     (aggregate && !options.get_bool_option("producer-asserts-alignment") &&
-     ::alignment(migrate_type_back(type), ns) >=
-       ::alignment(migrate_type_back(subtype), ns)))
+     ::alignment(type, ns) >= ::alignment(subtype, ns)))
     return;
   expr2tc size = gen_long(offs->type, type_byte_size_bits(type));
   expr2tc fits = and2tc(
@@ -3471,8 +3485,7 @@ void dereferencet::add_stitched_struct_candidate(
   tmp_guard.add(fits);
   // The struct's own alignment, not its width, is what the access needs.
   if (!mode.unaligned)
-    check_alignment(
-      ::alignment(migrate_type_back(type), ns) * 8, offs, tmp_guard, value);
+    check_alignment(::alignment(type, ns) * 8, offs, tmp_guard, value);
   modet unaligned_mode = mode;
   unaligned_mode.unaligned = true;
   // From aggregate elements the struct is stitched as an integer of its width.
@@ -3753,7 +3766,7 @@ std::vector<expr2tc> dereferencet::extract_bytes(
   std::vector<std::pair<type2tc, expr2tc>> subtypes_sizes;
   type2tc base = object->type;
   const type2tc &bytetype = get_uint8_type();
-  while (1)
+  while (true)
   {
     if (is_array_type(base))
       base = to_array_type(base).subtype;
@@ -3979,7 +3992,7 @@ bool dereferencet::is_read_only(const expr2tc &object) const
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
   return sym != nullptr && (is_const_static(*sym) ||
-                            (sym->get_type().get_bool("#immutable_binding") &&
+                            (sym->is_immutable_binding() &&
                              dereference_callback.is_immutable_now(symbol)));
 }
 
@@ -4096,8 +4109,8 @@ void dereferencet::bounds_check(
      *
      * We actually allow also the first case since there is not enough
      * information about the type (it's incomplete). This is in line with how
-     * we handle functions with no body. See also the comments in migrate_type()
-     * about incomplete types and Github issue #1210. */
+     * we handle functions with no body. See also the comments on incomplete
+     * types in util/irep/migrate.cpp and Github issue #1210. */
     assert(arr_type.size_is_infinite);
     return;
   }
@@ -4266,13 +4279,6 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
    * back to the object it lives in before its alignment means anything. */
   const expr2tc &base = get_base_object(object);
 
-  /* The legacy typet, not migrate_type_back(): `max_field_alignment` is an
-   * irep attribute that does not survive migration, and without it a
-   * `#pragma pack(n)` record reads as naturally aligned. */
-  const symbolt *sym =
-    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
-  const typet type = sym ? sym->get_type() : migrate_type_back(base->type);
-
   expr2tc size;
   try
   {
@@ -4285,7 +4291,10 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
     size = gen_ulong(0x10000);
   }
 
-  return ::object_base_alignment(type, size, ns);
+  const symbolt *sym =
+    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
+  return sym ? ::object_base_alignment(*sym, size, ns)
+             : ::object_base_alignment(base->type, size, ns);
 }
 
 void dereferencet::check_alignment(
@@ -4305,11 +4314,11 @@ void dereferencet::check_alignment(
   if (minwidth % 8 != 0)
     return;
 
-  if (is_constant_int2t(offset_bits))
-  {
-    if (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0)
-      return;
-  }
+  if (
+    (is_constant_int2t(offset_bits)) &&
+    (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0))
+
+    return;
 
   // Perform conversion to bytes here
   minwidth = access_alignment(minwidth / 8);
@@ -4380,7 +4389,7 @@ unsigned int dereferencet::compute_num_bytes_to_extract(
     // Again, adding 7 here to make sure that we do not "cut off"
     // any bits from the last byte.
     num_bytes =
-      (bits_in_first_byte + num_bits + 7) / 8 - (bits_in_first_byte / 8);
+      ((bits_in_first_byte + num_bits + 7) / 8) - (bits_in_first_byte / 8);
   }
   return num_bytes;
 }

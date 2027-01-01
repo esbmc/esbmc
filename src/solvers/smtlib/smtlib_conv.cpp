@@ -13,7 +13,7 @@
 
 #ifndef _WIN32
 #  include <unistd.h>
-#  include <signal.h>
+#  include <csignal>
 #  include <sys/wait.h>
 #endif
 
@@ -116,7 +116,7 @@ static const std::array smt_func_name_table = {
 // clang-format on
 
 // Dec of external lexer input stream
-int smtlibparse(int startval);
+
 extern int smtlib_send_start_code;
 extern sexpr *smtlib_output;
 
@@ -180,7 +180,7 @@ smtlib_convt::file_emitter::file_emitter(const std::string &path)
   : out_stream(nullptr)
 {
   // We may be being instructed to just output to a file.
-  if (path == "")
+  if (path.empty())
     return;
 
   // Open a file, do nothing else.
@@ -204,7 +204,7 @@ smtlib_convt::process_emitter::process_emitter(const std::string &cmd)
     org_sigpipe_handler(nullptr),
     solver_proc_pid(-1)
 {
-  if (cmd == "")
+  if (cmd.empty())
     return;
 
   // Setup: open a pipe to the smtlib solver. There seems to be no standard C++

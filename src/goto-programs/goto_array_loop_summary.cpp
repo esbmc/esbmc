@@ -137,7 +137,8 @@ bool is_counter_index(const expr2tc &index, const expr2tc &i)
   if (!is_typecast2t(index) || to_typecast2t(index).from != i)
     return false;
   // Widening only, so distinct counters are distinct indices.
-  const type2tc &to = index->type, &from = i->type;
+  const type2tc &to = index->type;
+  const type2tc &from = i->type;
   return is_bv_type(to) && to->get_width() >= from->get_width() &&
          (is_signedbv_type(to) == is_signedbv_type(from) ||
           (is_unsignedbv_type(from) && to->get_width() > from->get_width()));

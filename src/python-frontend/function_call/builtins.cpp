@@ -70,12 +70,7 @@ bool is_empty_literal(const nlohmann::json &node)
 
 exprt function_call_expr::combine_truthiness(exprt acc, exprt next, ReduceOp op)
 {
-  // V.3: build the any/all reduction fold in IREP2.
-  expr2tc a2, n2;
-  migrate_expr(acc, a2);
-  migrate_expr(next, n2);
-  return migrate_expr_back(
-    op == ReduceOp::Any ? or2tc(a2, n2) : and2tc(a2, n2));
+  return op == ReduceOp::Any ? build_or(acc, next) : build_and(acc, next);
 }
 
 exprt function_call_expr::handle_input() const
@@ -139,7 +134,7 @@ exprt function_call_expr::build_nondet_call() const
   const std::string &func_name = function_id_.get_function();
 
   // Function name pattern: nondet_(type). e.g: nondet_bool(), nondet_int()
-  size_t underscore_pos = func_name.rfind("_");
+  size_t underscore_pos = func_name.rfind('_');
   std::string type = func_name.substr(underscore_pos + 1);
 
   if (type == "str")
@@ -509,8 +504,8 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   if (
     call.value("_type", "") != "Call" ||
     call["func"].value("_type", "") != "Name" ||
-    converter_.guessed_return_functions_.count(
-      call["func"]["id"].get<std::string>()) == 0)
+    !converter_.guessed_return_functions_.contains(
+      call["func"]["id"].get<std::string>()))
     return;
   const std::string message =
     "Unsupported: the type of a value returned by a function whose return "
@@ -714,7 +709,7 @@ exprt function_call_expr::bind_isinstance_call(exprt &obj_expr) const
   if (binding.is_nil())
     throw std::runtime_error(
       "isinstance() on a call result is not supported here");
-  obj_expr = result;
+  obj_expr = std::move(result);
   return binding;
 }
 
@@ -751,7 +746,7 @@ static exprt tagged_isinstance_operand(
   if (types.is_tagged_scalar_type(obj.type()))
     return obj;
   static const std::set<std::string> scalars = {"bool", "int", "float", "str"};
-  if (!scalars.count(type_name))
+  if (!scalars.contains(type_name))
     return nil_exprt();
   return list_item_of_scalar_read(obj, types.get_tagged_object_type(), ns);
 }
@@ -842,7 +837,8 @@ void function_call_expr::plant_untyped_isinstance_refusal(
     !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
-  expr2tc value, untyped;
+  expr2tc value;
+  expr2tc untyped;
   migrate_expr(operand, value);
   untyped = gen_zero(pointer_type2tc(get_empty_type()));
   const exprt traced = migrate_expr_back(isinstance2tc(value, untyped));
@@ -1010,7 +1006,8 @@ exprt function_call_expr::handle_isinstance() const
 
     // V.3: build the isinstance node in IREP2 (isinstance2t is a 2-operand
     // custom kind with forward/back migrate arms since #3289).
-    expr2tc obj2, t2;
+    expr2tc obj2;
+    expr2tc t2;
     migrate_expr(obj_expr, obj2);
     migrate_expr(t, t2);
     return migrate_expr_back(isinstance2tc(obj2, t2));
@@ -1122,8 +1119,7 @@ static bool is_plain_identifier(const std::string &name)
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
   return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
-         std::all_of(name.begin(), name.end(), word) &&
-         name.find("__") == std::string::npos;
+         std::all_of(name.begin(), name.end(), word) && !name.contains("__");
 }
 
 /// Whether @p node, a single AST node, could bind @p name: an attribute or
@@ -1137,15 +1133,15 @@ static bool binds_name(const nlohmann::json &node, const std::string &name)
   const bool stores =
     node.contains("ctx") && node["ctx"].value("_type", "") != "Load";
   if (type == "Attribute")
-    return hooks.count(node["attr"].get<std::string>()) ||
+    return hooks.contains(node["attr"].get<std::string>()) ||
            (stores && node["attr"] == name);
   if (type == "Name")
-    return hooks.count(node["id"].get<std::string>()) ||
+    return hooks.contains(node["id"].get<std::string>()) ||
            (stores && node["id"] == name);
   for (const char *key : {"name", "asname", "rest"})
     if (
       node.contains(key) && node[key].is_string() &&
-      (node[key] == name || hooks.count(node[key].get<std::string>())))
+      (node[key] == name || hooks.contains(node[key].get<std::string>())))
       return true;
   return false;
 }
@@ -1217,7 +1213,7 @@ user_class_of(const typet &type, const nlohmann::json &ast)
   if (type.id() != "symbol")
     return nullptr;
   const std::string tag = type.identifier().as_string();
-  if (tag.rfind("tag-", 0) != 0)
+  if (!tag.starts_with("tag-"))
     return nullptr;
   const nlohmann::json *cls = find_user_class(tag.substr(4), ast);
   if (!cls)
@@ -1360,7 +1356,7 @@ static bool runs_call(const nlohmann::json &node, const nlohmann::json &call)
   if (node.is_object())
   {
     const std::string type = node.value("_type", "");
-    if (deferred.count(type))
+    if (deferred.contains(type))
       return false;
     if (
       type == "Call" && node.value("lineno", -1) == call.value("lineno", -2) &&
@@ -1417,7 +1413,7 @@ static bool may_intercept(const nlohmann::json &node, const std::string &attr)
     const std::string name = type == "Name"        ? node.value("id", "")
                              : type == "Attribute" ? node.value("attr", "")
                                                    : node.value("name", "");
-    if (hooks.count(name) || (type == "FunctionDef" && name == attr))
+    if (hooks.contains(name) || (type == "FunctionDef" && name == attr))
       return true;
   }
   if (!node.is_object() && !node.is_array())
@@ -1918,7 +1914,7 @@ static std::vector<std::string> class_ancestors(
     ancestors.push_back(c);
 
     if (c == "bool")
-      work.push_back("int");
+      work.emplace_back("int");
 
     const auto cls_node = json_utils::find_class(ast["body"], c);
     if (!cls_node.empty() && cls_node.contains("bases"))
@@ -1982,9 +1978,11 @@ static bool is_subclass(
 
   const std::string abc = target.substr(abc_prefix.size());
   for (const std::string &c : ancestors)
-    if (const auto *supers = abc_supers(c))
-      if (std::find(supers->begin(), supers->end(), abc) != supers->end())
-        return true;
+    if (
+      const auto *supers = abc_supers(c);
+      supers &&
+      (std::find(supers->begin(), supers->end(), abc) != supers->end()))
+      return true;
 
   const auto *methods = abc_hook_methods(target);
   return methods &&
@@ -2052,7 +2050,7 @@ bool function_call_expr::is_callable_name(const std::string &name) const
   // A builtin function such as len or print, unless the program may rebind
   // its name (a star import can too).
   if (
-    python_annotation_intrinsics::builtin_functions().count(name) &&
+    python_annotation_intrinsics::builtin_functions().contains(name) &&
     json_utils::count_name_bindings(ast, name) == 0 &&
     json_utils::count_name_bindings(ast, "*") == 0)
     return true;
@@ -2168,7 +2166,9 @@ exprt function_call_expr::handle_pow() const
         return -*v;
     return std::nullopt;
   };
-  std::optional<BigInt> bb = as_int(base), eb = as_int(exp), mb = as_int(mod);
+  std::optional<BigInt> bb = as_int(base);
+  std::optional<BigInt> eb = as_int(exp);
+  std::optional<BigInt> mb = as_int(mod);
   if (!bb || !eb || !mb)
     return converter_.get_exception_handler().gen_exception_raise(
       "NotImplementedError",
@@ -2265,7 +2265,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // Convert the constant into an expression with the appropriate type
     typet t = type_handler_.get_typet(arg["type"], 0);
     exprt expr = converter_.get_expr(arg);
-    expr.type() = t;
+    expr.type() = std::move(t);
     return expr;
   }
 
@@ -2428,7 +2428,7 @@ exprt function_call_expr::handle_round(nlohmann::json &arg) const
       arg["type"] = "float";
       typet t = type_handler_.get_typet("float", 0);
       exprt expr = converter_.get_expr(arg);
-      expr.type() = t;
+      expr.type() = std::move(t);
       return expr;
     }
   }
@@ -2485,7 +2485,7 @@ exprt function_call_expr::handle_complex() const
     return converter_.get_exception_handler().gen_exception_raise(
       "ValueError", msg);
   };
-  auto zero = []() -> exprt { return from_double(0.0, double_type()); };
+  auto zero = [] -> exprt { return from_double(0.0, double_type()); };
   auto normalize_numeric_expr_for_complex = [this](exprt value) -> exprt {
     return converter_.get_complex_handler().normalize_numeric_expr(value);
   };
@@ -2633,7 +2633,8 @@ exprt function_call_expr::handle_complex() const
         "complex", kw_vals, {"real", "imag"});
 
       if (
-        auto *real_kw = string_call_utils::find_keyword_value(kw_vals, "real"))
+        const auto *real_kw =
+          string_call_utils::find_keyword_value(kw_vals, "real"))
       {
         if (real_json != nullptr)
           return raise_type_error(
@@ -2641,7 +2642,8 @@ exprt function_call_expr::handle_complex() const
         real_json = real_kw;
       }
       if (
-        auto *imag_kw = string_call_utils::find_keyword_value(kw_vals, "imag"))
+        const auto *imag_kw =
+          string_call_utils::find_keyword_value(kw_vals, "imag"))
       {
         if (imag_json != nullptr)
           return raise_type_error(
@@ -2678,7 +2680,8 @@ exprt function_call_expr::handle_complex() const
     std::string text;
     if (extract_constant_string(*real_json, text))
     {
-      double real = 0.0, imag = 0.0;
+      double real = 0.0;
+      double imag = 0.0;
       if (!complex_utils::parse_complex_string(text, real, imag))
         return raise_value_error("complex() arg is a malformed string");
       return make_complex(
@@ -2719,7 +2722,8 @@ exprt function_call_expr::handle_complex() const
           auto value_opt = extract_string_from_symbol(sym);
           if (value_opt)
           {
-            double real = 0.0, imag = 0.0;
+            double real = 0.0;
+            double imag = 0.0;
             if (!complex_utils::parse_complex_string(*value_opt, real, imag))
               return raise_value_error("complex() arg is a malformed string");
             return make_complex(
@@ -2748,7 +2752,8 @@ exprt function_call_expr::handle_complex() const
               -> std::optional<std::pair<double, double>> {
               if (!text)
                 return std::nullopt;
-              double real = 0.0, imag = 0.0;
+              double real = 0.0;
+              double imag = 0.0;
               if (!complex_utils::parse_complex_string(*text, real, imag))
                 return std::nullopt;
               return std::make_pair(real, imag);
@@ -3193,13 +3198,15 @@ exprt function_call_expr::handle_min_max(
           // (min((3, 2.5)) wrongly became 2, not 2.5).
           // c_implicit_typecast_arithmetic is a no-op when the types already
           // match, so the same-type case stays byte-identical.
-          exprt elem_r = elem, result_r = result;
+          exprt elem_r = elem;
+          exprt result_r = result;
           if (elem_r.type() != result_r.type())
             c_implicit_typecast_arithmetic(elem_r, result_r, converter_.ns);
           if (elem_r.type() == result_r.type())
           {
             const type2tc rt2 = migrate_type(elem_r.type());
-            expr2tc elem2, result2;
+            expr2tc elem2;
+            expr2tc result2;
             migrate_expr(elem_r, elem2);
             migrate_expr(result_r, result2);
             expr2tc cond = comparison_op == exprt::i_lt
@@ -3296,10 +3303,12 @@ exprt function_call_expr::select_min_max(
   // `best` is a float, so once it holds a rounded int a later comparison may be
   // wrong. No float lies strictly between an int and its nearest float, so the
   // operand selected then is again an int that `exact` refuses.
-  expr2tc best, exact;
+  expr2tc best;
+  expr2tc exact;
   for (const exprt &e : exprs)
   {
-    expr2tc operand, value;
+    expr2tc operand;
+    expr2tc value;
     migrate_expr(e, operand);
     migrate_expr(
       base_type_eq(e.type(), result_type, converter_.ns)
@@ -3369,6 +3378,7 @@ std::optional<exprt> function_call_expr::select_by_len_key(
   // A str folded to a constant is a char array: take its first element's
   // address, so that every operand is a str pointer of one type.
   std::vector<exprt> strs;
+  strs.reserve(exprs.size());
   for (const exprt &e : exprs)
     strs.push_back(
       e.type().is_array()
@@ -3396,14 +3406,16 @@ std::optional<exprt> function_call_expr::select_by_len_key(
     converter_.add_instruction(assign);
     return build_symbol(tmp);
   };
-  std::vector<exprt> values, lengths;
+  std::vector<exprt> values;
+  std::vector<exprt> lengths;
   for (const exprt &e : strs)
     values.push_back(to_tmp(e));
   for (const exprt &v : values)
     lengths.push_back(
       to_tmp(converter_.get_string_handler().codepoint_length(v)));
 
-  exprt best = values[0], best_length = lengths[0];
+  exprt best = values[0];
+  exprt best_length = lengths[0];
   for (size_t i = 1; i < values.size(); ++i)
   {
     exprt better(comparison_op, bool_type());
@@ -3714,7 +3726,7 @@ exprt function_call_expr::handle_math_comb() const
   // Build the function call
   locationt location = converter_.get_location_from_decl(call_);
   code_function_callt call;
-  call.location() = location;
+  call.location() = std::move(location);
   call.function() = build_symbol(*comb_func);
   call.type() = int_type();
   call.arguments().push_back(n_expr);

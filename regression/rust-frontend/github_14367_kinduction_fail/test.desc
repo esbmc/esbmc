@@ -1,0 +1,6 @@
+CORE
+main.rs
+--k-induction --max-k-step 4
+^Violated property:$
+  file .*main\.rs line 19 function rust::main
+^VERIFICATION FAILED$

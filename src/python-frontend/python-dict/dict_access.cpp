@@ -341,9 +341,12 @@ void python_dict_handler::refuse_untyped_aggregate_read(
     if (
       (key.empty() || e.first.empty() || e.first == key) &&
       !scalar_kind(e.second) && !type_handler_.is_tagged_scalar_type(e.second))
-      return refuse(
+    {
+      refuse(
         "Unsupported: a dict read of a value whose type is not known",
         location);
+      return;
+    }
 }
 
 /// The classes of the instances stored in the dict @p dict_id under @p key,
@@ -562,11 +565,10 @@ exprt python_dict_handler::handle_dict_subscript(
   {
     // V.3: build the not-found check (index == SIZE_MAX) in IREP2.
     const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-    const constant_exprt size_max(size_max_val, size_type());
-    expr2tc max2;
-    migrate_expr(size_max, max2);
-    exprt key_not_found =
-      migrate_expr_back(equality2tc(symbol_expr2tc(index_var), max2));
+    exprt key_not_found = migrate_expr_back(equality2tc(
+      symbol_expr2tc(index_var),
+      constant_int2tc(
+        size_type2(), size_max_val, integer2string(size_max_val))));
 
     std::string keyerror_msg = "KeyError: key not found in dictionary";
     std::string keyerror_type_str = "KeyError";
@@ -603,8 +605,8 @@ exprt python_dict_handler::handle_dict_subscript(
     throw_block.copy_to_operands(raise_code);
 
     code_ifthenelset key_check;
-    key_check.cond() = key_not_found;
-    key_check.then_case() = throw_block;
+    key_check.cond() = std::move(key_not_found);
+    key_check.then_case() = std::move(throw_block);
     key_check.location() = location;
     key_check.location().property("skipped");
     converter_.add_instruction(key_check);
@@ -630,7 +632,7 @@ exprt python_dict_handler::handle_dict_subscript(
   at_call.lhs() = build_symbol(obj_var);
   at_call.arguments().push_back(values_member);
   at_call.arguments().push_back(build_symbol(index_var));
-  at_call.type() = obj_ptr_type;
+  at_call.type() = std::move(obj_ptr_type);
   at_call.location() = location;
   converter_.add_instruction(at_call);
 
@@ -648,7 +650,7 @@ exprt python_dict_handler::handle_dict_subscript(
 
   // Create dereference and explicitly set its type
   exprt deref_obj = build_dereference(build_symbol(obj_var), element_type);
-  deref_obj.type() = element_type;
+  deref_obj.type() = std::move(element_type);
   exprt obj_value =
     build_member(deref_obj, "value", pointer_typet(empty_typet()));
 
@@ -694,7 +696,7 @@ exprt python_dict_handler::handle_dict_subscript(
     converter_.add_instruction(list_decl);
 
     code_assignt list_assign(build_symbol(list_result), list_ptr);
-    list_assign.location() = location;
+    list_assign.location() = std::move(location);
     converter_.add_instruction(list_assign);
 
     // Extract element type and record it for correct iteration
@@ -807,7 +809,7 @@ exprt python_dict_handler::handle_dict_subscript(
     exprt value_as_int_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
     exprt result = build_dereference(value_as_int_ptr, resolved_type);
-    result.type() = resolved_type;
+    result.type() = std::move(resolved_type);
     return result;
   }
 
@@ -833,7 +835,7 @@ exprt python_dict_handler::handle_dict_subscript(
     exprt value_as_ptr_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
     exprt result = build_dereference(value_as_ptr_ptr, resolved_type);
-    result.type() = resolved_type;
+    result.type() = std::move(resolved_type);
     return result;
   }
 
@@ -1065,9 +1067,9 @@ void python_dict_handler::handle_dict_subscript_assign(
 
   // Create if-then-else: if (key_exists) { update } else { insert }
   code_ifthenelset if_stmt;
-  if_stmt.cond() = key_exists;
-  if_stmt.then_case() = update_block;
-  if_stmt.else_case() = insert_block;
+  if_stmt.cond() = std::move(key_exists);
+  if_stmt.then_case() = std::move(update_block);
+  if_stmt.else_case() = std::move(insert_block);
   if_stmt.location() = location;
   if_stmt.location().property("skipped");
 
@@ -1087,15 +1089,7 @@ exprt python_dict_handler::handle_dict_membership(
     key_expr.type(), "set or dict hashing", key_expr.location());
   exprt contains_result = contains_key(key, keys_member);
 
-  if (negated)
-  {
-    // V.3: build the negated-membership result in IREP2.
-    expr2tc cr2;
-    migrate_expr(contains_result, cr2);
-    return migrate_expr_back(not2tc(cr2));
-  }
-
-  return contains_result;
+  return negated ? build_not(contains_result) : contains_result;
 }
 
 void python_dict_handler::handle_dict_delete(
@@ -1232,10 +1226,10 @@ void python_dict_handler::handle_dict_delete(
 
   // Create if-then-else: if (key_exists) { delete } else { raise KeyError }
   code_ifthenelset if_stmt;
-  if_stmt.cond() = key_exists;
-  if_stmt.then_case() = delete_block;
-  if_stmt.else_case() = raise_code;
-  if_stmt.location() = location;
+  if_stmt.cond() = std::move(key_exists);
+  if_stmt.then_case() = std::move(delete_block);
+  if_stmt.else_case() = std::move(raise_code);
+  if_stmt.location() = std::move(location);
   if_stmt.location().property("skipped");
 
   target_block.copy_to_operands(if_stmt);

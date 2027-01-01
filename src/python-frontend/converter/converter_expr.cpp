@@ -45,20 +45,7 @@ static exprt build_shape_tuple_expr(
   std::vector<typet> element_types(dims.size(), int_type());
   struct_typet tuple_type =
     converter.get_tuple_handler().create_tuple_struct_type(element_types);
-  // V.3: build the tuple value in IREP2, back-migrating once. The operands are
-  // already-built int_type() dimension exprs, so a constant_struct2t over them
-  // round-trips exactly through migrate.
-  std::vector<expr2tc> members;
-  members.reserve(dims.size());
-  for (const exprt &d : dims)
-  {
-    expr2tc d2;
-    migrate_expr(d, d2);
-    members.push_back(std::move(d2));
-  }
-  exprt tuple_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
-  return tuple_expr;
+  return python_expr::build_struct(tuple_type, dims);
 }
 
 static exprt build_shape_size_expr(const std::vector<exprt> &dims)
@@ -571,7 +558,7 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
   is_converting_rhs = saved_rhs;
   is_converting_lhs = saved_lhs_flag;
   lhs_store_target_ = saved_store_target;
-  current_element_type = saved_elem_type;
+  current_element_type = std::move(saved_elem_type);
 
   // The assignment declares nothing; declare_walrus_locals declares a target
   // local to a function, so each call has its own (#12986).
@@ -961,7 +948,7 @@ symbolt *python_converter::forward_function_global(
   symbol_id sid(current_python_file, "", "");
   sid.set_object(name);
   const std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
   symbolt symbol = create_symbol(
     module_name,
     name,
@@ -1028,7 +1015,7 @@ void python_converter::track_unbound_global(
   const typet &type,
   std::size_t bindings)
 {
-  if (unbound_global_flags_.count(id))
+  if (unbound_global_flags_.contains(id))
     return;
   const std::string flag_id = id + "$bound";
   symbolt flag = create_symbol(
@@ -1222,7 +1209,7 @@ std::optional<exprt> python_converter::try_get_numpy_param_shape_attr(
   const std::string &attr_name)
 {
   const std::string symbol_id = symbol.id.as_string();
-  if (numpy_ambiguous_shape_symbols_.count(symbol_id) != 0)
+  if (numpy_ambiguous_shape_symbols_.contains(symbol_id))
     throw std::runtime_error(
       "TypeError: numpy array shape is ambiguous across control-flow branches");
 
@@ -1403,7 +1390,7 @@ exprt python_converter::numpy_view_operand_as_array(
   if (
     node.value("_type", "") != "Name" || !operand.is_symbol() ||
     !operand.type().is_pointer() ||
-    numpy_pointer_view_info_.count(operand.identifier().as_string()) == 0)
+    !numpy_pointer_view_info_.contains(operand.identifier().as_string()))
     return operand;
   const auto materialized = build_numpy_descriptor_materialized_elements(
     node, "TypeError: arithmetic over this numpy view is not supported");
@@ -1630,7 +1617,7 @@ bool python_converter::should_reject_numpy_shape_attr_on_symbol(
 {
   if (attr_name != "shape" && attr_name != "ndim" && attr_name != "size")
     return false;
-  if (numpy_array_symbols_.count(symbol.id.as_string()) != 0)
+  if (numpy_array_symbols_.contains(symbol.id.as_string()))
     return false;
   if (python_list::is_bool_mask_rows_type(symbol.get_type()))
     return false;
@@ -1683,8 +1670,8 @@ python_converter::numpy_transpose_base(const nlohmann::json &node) const
   if (
     node.value("_type", "") != "Attribute" || node.value("attr", "") != "T" ||
     node["value"].value("_type", "") != "Name" ||
-    numpy_array_symbols_.count(
-      resolve_name_symbol_id(node["value"].value("id", ""))) == 0)
+    !numpy_array_symbols_.contains(
+      resolve_name_symbol_id(node["value"].value("id", ""))))
     return node;
   return rewrite_assign_rhs_node({{"value", node}})["value"];
 }
@@ -1732,6 +1719,11 @@ std::optional<exprt> python_converter::resolve_subscript_base(
       copy_elem_types_from_reordering_builtin(
         element["value"], call, array.identifier().as_string());
   }
+  // The size, the bound check and the element each read the base, so one such
+  // as rows.pop() is stored to run once.
+  if (array.type().is_pointer() && can_emit_operand_statement())
+    array =
+      hoist_side_effecting_operand(array, element["value"], "$subscript_base$");
 
   // A typed list (#10451) is read and written through its own storage, as
   // is a typed dict.
@@ -1792,7 +1784,7 @@ void python_converter::unwrap_subscript_base_types(
     typet pointed = ns.follow(array_type_for_dict.subtype());
     if (dict_handler_->is_dict_type(pointed))
     {
-      array_type_for_dict = pointed;
+      array_type_for_dict = std::move(pointed);
       array_is_dict_pointer = true;
     }
   }
@@ -1809,7 +1801,7 @@ void python_converter::unwrap_subscript_base_types(
       // build_dereference restores #cpp_type and falls back to legacy for
       // dyn-array pointees, so it reproduces the legacy node exactly.
       array = python_expr::build_dereference(array, pointed);
-      array_type = pointed;
+      array_type = std::move(pointed);
     }
   }
   // Unwrap Optional[tuple] (e.g. `v = d.get(k); v[0]`): subscripting None
@@ -2328,7 +2320,7 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
     if (pointed.is_array())
     {
       mask_candidate = python_expr::build_dereference(mask_candidate, pointed);
-      mask_type = pointed;
+      mask_type = std::move(pointed);
     }
   }
   if (mask_type.is_array())
@@ -2722,7 +2714,7 @@ static bool class_binds_attribute(
   if (class_name == "object")
     return false;
   if (type_utils::is_python_exceptions(class_name))
-    return attr == "args" || attr.rfind("__", 0) == 0;
+    return attr == "args" || attr.starts_with("__");
   for (const auto &stmt : ast["body"])
   {
     if (
@@ -2817,9 +2809,10 @@ class_attrs_read_in_init(const nlohmann::json &class_node)
         attrs.emplace_back(attr, type);
         break;
       }
-      std::set<std::string> top, nested;
+      std::set<std::string> top;
+      std::set<std::string> nested;
       collect_self_stores(init_stmt, true, top, nested);
-      if (top.count(attr))
+      if (top.contains(attr))
         break;
     }
   }
@@ -2868,7 +2861,9 @@ void python_converter::add_presence_flags(
   const nlohmann::json &class_node,
   struct_typet &clazz)
 {
-  std::set<std::string> top, nested, elsewhere;
+  std::set<std::string> top;
+  std::set<std::string> nested;
+  std::set<std::string> elsewhere;
   for (const auto &method : class_node["body"])
   {
     if (method.value("_type", "") != "FunctionDef")
@@ -2892,7 +2887,7 @@ void python_converter::add_presence_flags(
     add_flag(attr);
   for (const std::string &attr : nested)
   {
-    if (top.count(attr) || elsewhere.count(attr))
+    if (top.contains(attr) || elsewhere.contains(attr))
       continue;
     // A class attribute is read where the instance has not shadowed it,
     // which needs the class found by name.
@@ -3016,7 +3011,7 @@ exprt::operandst python_converter::presence_flag_clears(
   for (const auto &component : clazz.components())
   {
     const std::string name = component.get_name().as_string();
-    if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
+    if (name.size() > 4 && name.ends_with("$set"))
       clears.push_back(code_assignt(
         member_exprt(
           python_expr::build_dereference(self, clazz), name, bool_type()),
@@ -3088,7 +3083,7 @@ python_converter::get_intercepted_expr(const nlohmann::json &element)
   if (type != "Name")
     return std::nullopt;
   if (
-    numpy_nditers_.count(
+    numpy_nditers_.contains(
       numpy_nditer::key(current_func_name_, element["id"].get<std::string>())))
     throw std::runtime_error(
       "TypeError: a numpy.nditer() object used as a value is not supported");
@@ -3505,7 +3500,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       reject_bound_method_read(element);
       if (exprt cls = get_class_dunder_attribute(element); cls.is_not_nil())
       {
-        expr = cls;
+        expr = std::move(cls);
         break;
       }
       // Resolve `<base>.<attr>` after unwrapping Optional[T] /
@@ -3558,7 +3553,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (pointed_to.id() == "symbol")
             pointed_to = ns.follow(pointed_to);
           if (pointed_to.is_struct())
-            base_type = pointed_to;
+            base_type = std::move(pointed_to);
         }
 
         // Delegate complex attribute access (.real, .imag) to the handler.
@@ -3666,7 +3661,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
                   break;
                 }
               }
-              expr = base_expr;
+              expr = std::move(base_expr);
               break;
             }
             if (attr_name == "name")
@@ -3713,7 +3708,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         if (!resolved.is_nil())
         {
-          expr = resolved;
+          expr = std::move(resolved);
           break;
         }
 
@@ -3736,7 +3731,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           resolve_member_on_base(base_expr, element["value"], attr_name);
         if (!resolved.is_nil())
         {
-          expr = resolved;
+          expr = std::move(resolved);
           break;
         }
 
@@ -3762,7 +3757,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         exprt member = get_module_member(var_name, element);
         member.is_not_nil())
       {
-        expr = member;
+        expr = std::move(member);
         break;
       }
 
@@ -3812,7 +3807,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             exprt func = module_function_expr(var_name, element);
             func.is_not_nil())
           {
-            expr = func;
+            expr = std::move(func);
             break;
           }
 
@@ -3906,7 +3901,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         if (
           sym_type.is_array() &&
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0)
+          numpy_array_symbols_.contains(symbol->id.as_string()))
         {
           std::vector<exprt> dim_exprs =
             build_dim_exprs(type_handler_.get_array_type_shape(sym_type));
@@ -3915,7 +3910,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         }
 
         if (
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
+          numpy_array_symbols_.contains(symbol->id.as_string()) &&
           is_python_list_model_type(symbol->get_type()))
         {
           exprt list_len = build_runtime_list_len_expr(
@@ -3938,7 +3933,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         if (
           sym_type.is_array() &&
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0)
+          numpy_array_symbols_.contains(symbol->id.as_string()))
         {
           expr = from_integer(
             type_handler_.get_array_type_shape(sym_type).size(), int_type());
@@ -3946,7 +3941,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         }
 
         if (
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
+          numpy_array_symbols_.contains(symbol->id.as_string()) &&
           is_python_list_model_type(symbol->get_type()))
         {
           expr = from_integer(1, int_type());
@@ -3964,7 +3959,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         if (
           sym_type.is_array() &&
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0)
+          numpy_array_symbols_.contains(symbol->id.as_string()))
         {
           std::vector<exprt> dim_exprs =
             build_dim_exprs(type_handler_.get_array_type_shape(sym_type));
@@ -3973,7 +3968,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         }
 
         if (
-          numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
+          numpy_array_symbols_.contains(symbol->id.as_string()) &&
           is_python_list_model_type(symbol->get_type()))
         {
           expr = build_runtime_list_len_expr(
@@ -4027,7 +4022,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           complex_handler_.handle_attribute_access(expr, attr_name);
         if (!result.is_nil())
         {
-          expr = result;
+          expr = std::move(result);
           break;
         }
       }
@@ -4089,7 +4084,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             return; // Already found
 
           if (
-            s.id.as_string().find("tag-") == 0 &&
+            s.id.as_string().starts_with("tag-") &&
             is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &struct_type = to_struct_type(s.get_type());
@@ -4146,7 +4141,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (!fallback_class_id.empty())
             return;
           if (
-            s.id.as_string().find("tag-") == 0 &&
+            s.id.as_string().starts_with("tag-") &&
             is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &st = to_struct_type(s.get_type());
@@ -4326,9 +4321,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
     // Tracks global reads within a function
     if (
-      element["_type"] == "Name" &&
-      sid.to_string().find("@C") == std::string::npos &&
-      sid.to_string().find("@F") != std::string::npos && is_right &&
+      element["_type"] == "Name" && !sid.to_string().contains("@C") &&
+      sid.to_string().contains("@F") && is_right &&
       !symbol_table_.find_symbol(sid.to_string().c_str()))
     {
       local_loads.push_back(sid.to_string());
@@ -4463,14 +4457,7 @@ static exprt make_slice_struct_expr(
     return node && !node->is_null();
   };
 
-  // V.3: build the PySliceObject value in IREP2. Each member is built exactly
-  // as the legacy struct_exprt did -- start/stop/step (a value, nondet, or an
-  // IREP2 typecast from lower_int), the has_* flags, and a zero for the
-  // anonymous trailing padding member -- then migrated; the constant_struct2t
-  // over those members back-migrates to the same struct value. Re-attach the
-  // followed struct type afterwards: migrate_type_back does not reproduce the
-  // component #cpp_type attributes / padding layout of the C model struct.
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   members.reserve(struct_type.components().size());
   for (const auto &component : struct_type.components())
   {
@@ -4490,13 +4477,12 @@ static exprt make_slice_struct_expr(
       member = from_integer(present_flag(step) ? 1 : 0, component.type());
     else
       member = gen_zero(component.type());
-    expr2tc m2;
-    migrate_expr(member, m2);
-    members.push_back(std::move(m2));
+    members.push_back(member);
   }
 
-  exprt slice_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(struct_type), members));
+  // Re-attach the followed struct type: migrate_type_back does not reproduce
+  // the component #cpp_type attributes / padding layout of the C model struct.
+  exprt slice_expr = python_expr::build_struct(struct_type, members);
   slice_expr.type() = struct_type;
 
   if (source_node.contains("lineno"))
@@ -4686,7 +4672,8 @@ static bool is_literal_range_counter(
     json_utils::count_name_bindings(body, start) != 2 ||
     start_values.size() != 2)
     return false;
-  bool initial = false, advance = false;
+  bool initial = false;
+  bool advance = false;
   for (const nlohmann::json *bound : start_values)
   {
     const nlohmann::json &args = bound->value("args", nlohmann::json());

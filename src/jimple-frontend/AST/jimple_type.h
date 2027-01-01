@@ -13,8 +13,8 @@
 class jimple_type : public jimple_ast
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override;
+  void from_json(const json &j) override;
+  std::string to_string() const override;
   virtual typet to_typet(const contextt &ctx) const;
 
   /**

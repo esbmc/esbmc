@@ -248,6 +248,9 @@ private:
     const std::string &method) const;
   const symbolt *
   find_inherited_classmethod(const std::string &func_symbol_id) const;
+  /// The base class's method or constructor that the call runs. Null when there
+  /// is none, or when the class has its own method, not converted yet.
+  const symbolt *find_inherited_method(const std::string &func_symbol_id) const;
   std::optional<exprt>
   build_post_init_forward_call(const std::string &func_symbol_id);
 

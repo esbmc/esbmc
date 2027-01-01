@@ -213,7 +213,8 @@ static bool reads_back_from(
     return false;
   // Any other use, such as `name.update(...)` or an alias, can store a value
   // of another kind, which `var` may then read back.
-  std::size_t all = 0, indexed = 0;
+  std::size_t all = 0;
+  std::size_t indexed = 0;
   count_dict_uses(ast, name, false, all, indexed);
   return all == indexed + 1;
 }
@@ -282,7 +283,7 @@ static nlohmann::json stored_value_annotation(
     return nlohmann::json();
   if (callee == "len")
     return {{"_type", "Name"}, {"id", "int"}};
-  return builtins.count(callee) ? rhs["func"] : nlohmann::json();
+  return builtins.contains(callee) ? rhs["func"] : nlohmann::json();
 }
 
 /// The scalar type the annotation `node` names: `int`, `float`, `bool`,
