@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include <wctype.h>
 
 // Wide-character models. Each mirrors the narrow-character model in string.c:
 // a plain loop, so the bodies are exact rather than nondet and a caller that
@@ -247,6 +248,44 @@ __ESBMC_HIDE:;
   size_t n = wcslen(s) + 1;
   wchar_t *copy = malloc(n * sizeof(wchar_t));
   return copy == 0 ? copy : wmemcpy(copy, s, n);
+}
+
+/* As strcasecmp. towlower() may give any result outside ASCII, but a character
+ * equals itself. */
+static _Bool __esbmc_same_letter(wchar_t a, wchar_t b)
+{
+__ESBMC_HIDE:;
+  return a == b || towlower(a) == towlower(b);
+}
+
+int wcsncasecmp(const wchar_t *s1, const wchar_t *s2, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (i < n && s1[i] != 0 && __esbmc_same_letter(s1[i], s2[i]))
+    i++;
+  if (i == n || s1[i] == s2[i])
+    return 0;
+  return towlower(s1[i]) < towlower(s2[i]) ? -1 : 1;
+}
+
+int wcscasecmp(const wchar_t *s1, const wchar_t *s2)
+{
+__ESBMC_HIDE:;
+  return wcsncasecmp(s1, s2, (size_t)-1);
+}
+
+/* As wcscpy and wcsncpy, but these return the end of the copy. */
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src)
+{
+__ESBMC_HIDE:;
+  return wcscpy(dst, src) + wcslen(src);
+}
+
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  return wcsncpy(dst, src, n) + wcsnlen(src, n);
 }
 
 /* The narrow form of SRC. No wide character beyond ASCII is part of a number.
