@@ -51,7 +51,7 @@ public:
     // Build the GOTO program from C
     auto P = goto_factory::get_goto_functions(
       code, goto_factory::Architecture::BIT_32);
-    REQUIRE(P.functions.function_map.size() > 0);
+    REQUIRE(!P.functions.function_map.empty());
 
     // Run the Points-To analysis (eventually this will be removed)
 #if 0 // This makes ESBMC's string container crash. 
@@ -61,7 +61,7 @@ public:
 
     // Run the Abstract Interpretation
     AE(P.functions, P.ns);
-    REQUIRE(P.functions.function_map.size() > 0);
+    REQUIRE(!P.functions.function_map.empty());
 #if 0
     // Test!
     Forall_goto_functions(f_it, P.functions)

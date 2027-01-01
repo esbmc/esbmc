@@ -324,8 +324,14 @@ struct_typet::componentt component(const std::string &name, const typet &type)
   return c;
 }
 
-// `struct { char c; uint64_t u; }` as a legacy type, which is what
-// object_base_alignment takes.
+symbolt object_of(const typet &type)
+{
+  symbolt object;
+  object.set_type(type);
+  return object;
+}
+
+// `struct { char c; uint64_t u; }` as a legacy type.
 struct_typet char_u64_struct()
 {
   struct_typet st;
@@ -351,17 +357,17 @@ TEST_CASE(
   // largest power-of-two alignment its size admits, capped at max_align_t, so
   // dereferencet::check_alignment() may read an access as aligned from its
   // offset alone.
-  REQUIRE(object_base_alignment(st, gen_ulong(16), ns) == 16);
+  REQUIRE(object_base_alignment(object_of(st), gen_ulong(16), ns) == 16);
 
   // ... capped by the object's size, so a one-byte object stays 1-aligned.
   struct_typet one_byte;
   one_byte.components().push_back(
     component("c", migrate_type_back(signedbv_type2tc(8))));
-  REQUIRE(object_base_alignment(one_byte, gen_ulong(1), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(one_byte), gen_ulong(1), ns) == 1);
 
   // A symbolic size (VLA, dynamic object) admits any access, so assume the cap.
   REQUIRE(
-    object_base_alignment(st, symbol2tc(size_type2(), "n"), ns) ==
+    object_base_alignment(object_of(st), symbol2tc(size_type2(), "n"), ns) ==
     config.ansi_c.max_alignment());
 }
 
@@ -377,7 +383,7 @@ TEST_CASE(
   // as aligned and the false negative the issue reports survives.
   struct_typet packed = char_u64_struct();
   packed.set("packed", true);
-  REQUIRE(object_base_alignment(packed, gen_ulong(9), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(packed), gen_ulong(9), ns) == 1);
 
   // `#pragma pack(n)` arrives as max_field_alignment; padding.cpp has already
   // capped the members, so alignment() is the honest base and the bump is what
@@ -388,25 +394,25 @@ TEST_CASE(
   pack2.components().push_back(component("u", u32));
   pack2.set("max_field_alignment", 2);
   pack2.set("alignment", from_integer(2, size_type()));
-  REQUIRE(object_base_alignment(pack2, gen_ulong(4), ns) == 2);
+  REQUIRE(object_base_alignment(object_of(pack2), gen_ulong(4), ns) == 2);
 
   // The opt-out is reached through an array's subtype, mirroring alignment().
   const array_typet arr(packed, from_integer(4, size_type()));
-  REQUIRE(object_base_alignment(arr, gen_ulong(36), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(arr), gen_ulong(36), ns) == 1);
 
   // #13032: Rust aligns a [u8; 16] to its element, not to its size.
   array_typet bytes(
     migrate_type_back(unsignedbv_type2tc(8)), from_integer(16, size_type()));
-  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 16);
+  REQUIRE(object_base_alignment(object_of(bytes), gen_ulong(16), ns) == 16);
   bytes.set("#exact_alignment", true);
-  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(bytes), gen_ulong(16), ns) == 1);
 
   // An explicit alignas on a packed struct still constrains the base, so the
   // check must consult alignment() rather than assume "packed is unaligned".
   struct_typet overaligned = char_u64_struct();
   overaligned.set("packed", true);
   overaligned.set("alignment", from_integer(8, size_type()));
-  REQUIRE(object_base_alignment(overaligned, gen_ulong(9), ns) == 8);
+  REQUIRE(object_base_alignment(object_of(overaligned), gen_ulong(9), ns) == 8);
 
   // `packed` packs the members only: aligned(n) holds above their alignment.
   overaligned.set("alignment", from_integer(32, size_type()));
@@ -524,7 +530,8 @@ TEST_CASE(
       CAPTURE(*type);
       REQUIRE(object_base_alignment(type, size, ns) == expected);
       REQUIRE(
-        object_base_alignment(migrate_type_back(type), size, ns) == expected);
+        object_base_alignment(object_of(migrate_type_back(type)), size, ns) ==
+        expected);
     };
 
   const std::vector<type2tc> members = {get_int8_type(), get_int64_type()};

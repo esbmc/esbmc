@@ -1,0 +1,9 @@
+regression/esbmc/wi4_pointer_bytes_branch_fail
+regression/esbmc/wi4_pointer_bytes_copy
+regression/esbmc/wi4_pointer_bytes_either_branch
+regression/esbmc/wi4_pointer_bytes_halves_fail
+regression/esbmc/wi4_pointer_bytes_header
+regression/esbmc/wi4_pointer_bytes_header_fail
+regression/esbmc/wi4_pointer_bytes_list
+regression/esbmc/wi4_pointer_bytes_list_fail
+regression/esbmc/wi4_pointer_bytes_mixed_fail

@@ -71,7 +71,7 @@ exprt at_zero(const std::string &function, const exprt &x)
 {
   static const std::set<std::string> one = {
     "exp", "exp2", "cos", "cosh", "erfc"};
-  if (one.count(function) != 0)
+  if (one.contains(function))
     return from_double(1.0, double_type());
   if (transcendental::keeps_signed_zero(function))
     return x;
@@ -219,7 +219,9 @@ exprt odd_integer(const exprt &y)
 // Whether a * b rounds to `product` exactly, by fma(a, b, -product) == 0.
 exprt exact_product(const exprt &a, const exprt &b, const exprt &product)
 {
-  expr2tc a2, b2, p2;
+  expr2tc a2;
+  expr2tc b2;
+  expr2tc p2;
   migrate_expr(a, a2);
   migrate_expr(b, b2);
   migrate_expr(product, p2);
@@ -346,7 +348,8 @@ exprt bounded_math::binary(
 {
   if (function == "pow")
     return power(a, b, module);
-  const exprt x = read_once(a), y = read_once(b);
+  const exprt x = read_once(a);
+  const exprt y = read_once(b);
   if (x.is_constant() && y.is_constant())
   {
     const double first = ieee_floatt(to_constant_expr(x)).to_double();
@@ -372,9 +375,10 @@ exprt bounded_math::binary(
 // power_magnitude bounds.
 exprt bounded_math::power(const exprt &a, const exprt &b, math_module module)
 {
-  const exprt x = read_once(a), y = read_once(b);
-  const std::optional<double> base = literal_double(x),
-                              exponent = literal_double(y);
+  const exprt x = read_once(a);
+  const exprt y = read_once(b);
+  const std::optional<double> base = literal_double(x);
+  const std::optional<double> exponent = literal_double(y);
   if (base && exponent)
     return constant_power(*base, *exponent, module);
   const exprt zero = number(0.0);
@@ -473,15 +477,16 @@ exprt bounded_math::power_magnitude(
 {
   const exprt m = fresh("$math$", nil_exprt());
   const exprt one = number(1.0);
-  const exprt down = number(1 - 0x1p-48), up = number(1 + 0x1p-48);
+  const exprt down = number(1 - 0x1p-48);
+  const exprt up = number(1 + 0x1p-48);
   const exprt above_one = or_exprt(
     and_exprt(greater(a, 1.0), greater(y, 0.0)),
     and_exprt(less(a, 1.0), less(y, 0.0)));
   const exprt below_one = or_exprt(
     and_exprt(greater(a, 1.0), less(y, 0.0)),
     and_exprt(less(a, 1.0), greater(y, 0.0)));
-  const exprt a_down = ieee_op("ieee_mul", a, down),
-              a_up = ieee_op("ieee_mul", a, up);
+  const exprt a_down = ieee_op("ieee_mul", a, down);
+  const exprt a_up = ieee_op("ieee_mul", a, up);
   const exprt beyond_a = if_exprt(
     binary_relation_exprt(a, ">=", one),
     binary_relation_exprt(m, ">=", a_down),
@@ -515,7 +520,8 @@ exprt bounded_math::power_overflow(
   const exprt &y,
   const exprt &m)
 {
-  const exprt high = binary_exponent(a, true), low = binary_exponent(a, false);
+  const exprt high = binary_exponent(a, true);
+  const exprt low = binary_exponent(a, false);
   const exprt neg_y = negated(y);
   const exprt grows =
     and_exprt(binary_relation_exprt(a, ">=", number(1.0)), greater(y, 0.0));
@@ -567,7 +573,7 @@ exprt bounded_math::power_literal_exponent(
     root.copy_to_operands(a);
     root.add("rounding_mode") =
       symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-    product = root;
+    product = std::move(root);
     steps = 1;
   }
   else if (
@@ -603,7 +609,7 @@ exprt bounded_math::relative_to(
   std::size_t steps)
 {
   const double tolerance =
-    (2.0 * steps + 2.0 * transcendental::max_ulps() + 4.0) * 0x1p-53;
+    ((2.0 * steps) + (2.0 * transcendental::max_ulps()) + 4.0) * 0x1p-53;
   const exprt normal = and_exprt(
     binary_relation_exprt(product, ">=", number(0x1p-1000)),
     binary_relation_exprt(product, "<=", number(0x1p1000)));
@@ -647,7 +653,8 @@ exprt bounded_math::constant_power(
 // and otherwise the result lies between the larger magnitude and the sum.
 exprt bounded_math::hypot(const exprt &x, const exprt &y)
 {
-  const exprt ax = abs_value(x), ay = abs_value(y);
+  const exprt ax = abs_value(x);
+  const exprt ay = abs_value(y);
   const exprt zero = number(0.0);
   const exprt regular = and_exprt(
     and_exprt(
@@ -695,7 +702,7 @@ exprt bounded_math::squares_relation(
   const exprt radius = ieee_op(
     "ieee_mul",
     sum,
-    number((2 * transcendental::max_ulps() + 16) * DBL_EPSILON));
+    number(((2 * transcendental::max_ulps()) + 16) * DBL_EPSILON));
   const exprt square = ieee_op("ieee_mul", r, r);
   return or_exprt(
     not_exprt(normal),
@@ -711,8 +718,10 @@ exprt bounded_math::squares_relation(
 // then: the C library's value within the ulps bound.
 exprt bounded_math::arctan2(const exprt &y, const exprt &x)
 {
-  static const double pi = std::numbers::pi, half_pi = pi / 2,
-                      quarter_pi = pi / 4, three_quarter_pi = 3 * pi / 4;
+  static const double pi = std::numbers::pi;
+  static const double half_pi = pi / 2;
+  static const double quarter_pi = pi / 4;
+  static const double three_quarter_pi = 3 * pi / 4;
   const exprt zero = number(0.0);
   const exprt x_positive = binary_relation_exprt(x, ">", zero);
   const exprt regular = and_exprt(
@@ -781,8 +790,8 @@ exprt bounded_math::bounded_call(
   const std::string id = "c:@F@" + name;
   code_typet type;
   type.return_type() = double_type();
-  type.arguments().push_back(code_typet::argumentt(double_type()));
-  type.arguments().push_back(code_typet::argumentt(bool_type()));
+  type.arguments().emplace_back(double_type());
+  type.arguments().emplace_back(bool_type());
   if (!converter_.symbol_table_.find_symbol(id))
     converter_.add_symbol(converter_.create_symbol(
       converter_.python_file(),
@@ -812,8 +821,8 @@ exprt bounded_math::bounded_binary_call(
   const std::string id = "c:@F@" + name;
   code_typet type;
   type.return_type() = double_type();
-  type.arguments().push_back(code_typet::argumentt(double_type()));
-  type.arguments().push_back(code_typet::argumentt(double_type()));
+  type.arguments().emplace_back(double_type());
+  type.arguments().emplace_back(double_type());
   if (!converter_.symbol_table_.find_symbol(id))
     converter_.add_symbol(converter_.create_symbol(
       converter_.python_file(),
@@ -851,7 +860,9 @@ static std::optional<double> constant_value(const exprt &x)
 // CPython checks the arguments before it sums their squares.
 exprt bounded_math::hypot_of(const std::vector<exprt> &args)
 {
-  bool constant = true, infinite = false, nan = false;
+  bool constant = true;
+  bool infinite = false;
+  bool nan = false;
   double value = 0.0;
   for (const exprt &x : args)
   {
@@ -878,7 +889,8 @@ exprt bounded_math::hypot_of(const std::vector<exprt> &args)
 exprt bounded_math::hypot_of_runtime(const std::vector<exprt> &args)
 {
   std::vector<exprt> operands;
-  exprt::operandst infinite, nan;
+  exprt::operandst infinite;
+  exprt::operandst nan;
   for (const exprt &x : args)
   {
     operands.push_back(read_once(x));
@@ -1080,7 +1092,7 @@ void bounded_math::raise_if(
   raise_code.location() = location;
   code_ifthenelset guard;
   guard.cond() = condition;
-  guard.then_case() = raise_code;
+  guard.then_case() = std::move(raise_code);
   guard.location() = location;
   guard.location().property("skipped");
   converter_.add_instruction(guard);

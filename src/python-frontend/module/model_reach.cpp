@@ -5,7 +5,7 @@
 
 namespace
 {
-using json = nlohmann::json;
+using nlohmann::json;
 
 bool is_identifier(const std::string &text)
 {
@@ -81,7 +81,7 @@ std::unordered_set<std::string> reachable_functions(
       }
       const std::string name = statement.value("name", "");
       functions[name].push_back(&statement);
-      if (name.rfind("__ESBMC_", 0) == 0)
+      if (name.starts_with("__ESBMC_"))
         pending.push_back(name);
     }
 

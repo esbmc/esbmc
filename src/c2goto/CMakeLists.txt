@@ -457,6 +457,7 @@ if(ENABLE_PYTHON_FRONTEND)
     COMMENT "Generating Python C-model allowlist ${python_c_models_header}"
     VERBATIM)
   add_custom_target(gen_python_c_models DEPENDS ${python_c_models_header})
+  add_dependencies(generated_sources gen_python_c_models)
 endif()
 
 add_library(clibs ${mangled_files} cprover_library.cpp cprover_libc_sources.cpp)

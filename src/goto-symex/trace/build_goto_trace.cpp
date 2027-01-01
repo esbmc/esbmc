@@ -265,7 +265,8 @@ static void collect_nondet_reads(
   if (source->expr_id != renamed->expr_id)
     return;
 
-  std::vector<expr2tc> source_ops, renamed_ops;
+  std::vector<expr2tc> source_ops;
+  std::vector<expr2tc> renamed_ops;
   source->foreach_operand(
     [&source_ops](const expr2tc &op) { source_ops.push_back(op); });
   renamed->foreach_operand(
@@ -395,7 +396,7 @@ struct input_trackert
       return true;
     if (is_symbol2t(e))
       return find_nondet_in_expr(e) ||
-             !computed.count(to_symbol2t(e).get_symbol_name());
+             !computed.contains(to_symbol2t(e).get_symbol_name());
 
     bool found = false;
     e->foreach_operand(
@@ -513,7 +514,7 @@ condition_operand_gotos(const goto_programt &prog)
 {
   std::unordered_set<const goto_programt::instructiont *> operands;
   std::map<irep_idt, std::vector<const goto_programt::instructiont *>> run;
-  auto end_run = [&]() {
+  auto end_run = [&] {
     for (const auto &[column, gotos] : run)
       if (gotos.size() > 1)
         operands.insert(gotos.begin(), gotos.end());
@@ -587,7 +588,7 @@ next_events(const symex_target_equationt &target, const clockst &clocks)
   std::map<unsigned, const stept *> next;
   for (auto it = target.SSA_steps.rbegin(); it != target.SSA_steps.rend(); ++it)
   {
-    if (clocks.count(&*it))
+    if (clocks.contains(&*it))
       next[it->source.thread_nr] = &*it;
     else if (auto n = next.find(it->source.thread_nr); n != next.end())
       next_event[&*it] = n->second;
@@ -603,7 +604,8 @@ po_positions(const symex_target_equationt &target, const clockst &clocks)
 {
   const auto next_event = next_events(target, clocks);
   po_positionst positions;
-  std::map<unsigned, BigInt> last, spawned_at;
+  std::map<unsigned, BigInt> last;
+  std::map<unsigned, BigInt> spawned_at;
   for (const stept &step : target.SSA_steps)
   {
     const unsigned thread = step.source.thread_nr;
@@ -649,7 +651,8 @@ void merge_threads(
     auto first = queues.begin();
     for (auto q = std::next(first); q != queues.end(); ++q)
     {
-      const size_t a = q->second.front(), b = first->second.front();
+      const size_t a = q->second.front();
+      const size_t b = first->second.front();
       if (
         positions[a] < positions[b] ||
         (!(positions[b] < positions[a]) && a < b))
@@ -723,6 +726,7 @@ void order_by_clock(
     return;
   const po_positionst positions = po_positions(target, clocks);
   std::vector<po_positiont> trace_positions;
+  trace_positions.reserve(sources.size());
   for (const stept *step : sources)
     trace_positions.push_back(positions.at(step));
   merge_threads(goto_trace, trace_positions);
@@ -849,7 +853,7 @@ void build_goto_trace(
       if (fresh)
         it->second = condition_operand_gotos(*SSA_step.source.prog);
       goto_trace_step.condition_operand =
-        it->second.count(&*SSA_step.source.pc);
+        it->second.contains(&*SSA_step.source.pc);
     }
     goto_trace_step.nondet_returns.swap(nondet_returns);
     goto_trace_step.spawns.swap(spawns);

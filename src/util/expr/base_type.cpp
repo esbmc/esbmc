@@ -101,14 +101,12 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     return true;
 
   // loop avoidance
-  if (is_symbol_type(type1) && is_symbol_type(type2))
-  {
-    // already in same set?
-    if (
-      identifiers.make_union(
-        to_symbol_type(type1).symbol_name, to_symbol_type(type2).symbol_name))
-      return true;
-  }
+  // already in same set?
+  if (
+    (is_symbol_type(type1) && is_symbol_type(type2)) &&
+    identifiers.make_union(
+      to_symbol_type(type1).symbol_name, to_symbol_type(type2).symbol_name))
+    return true;
 
   if (is_symbol_type(type1))
   {
@@ -203,7 +201,8 @@ bool base_type_eqt::base_type_eq_rec(const type2tc &type1, const type2tc &type2)
     return true;
   }
 
-  type2tc tmp1(type1), tmp2(type2);
+  type2tc tmp1(type1);
+  type2tc tmp2(type2);
 
   base_type(tmp1, ns);
   base_type(tmp2, ns);
@@ -217,12 +216,11 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     return true;
 
   // loop avoidance
-  if (type1.id() == "symbol" && type2.id() == "symbol")
-  {
-    // already in same set?
-    if (identifiers.make_union(type1.identifier(), type2.identifier()))
-      return true;
-  }
+  // already in same set?
+  if (
+    (type1.id() == "symbol" && type2.id() == "symbol") &&
+    identifiers.make_union(type1.identifier(), type2.identifier()))
+    return true;
 
   if (type1.id() == "symbol")
   {
@@ -322,7 +320,8 @@ bool base_type_eqt::base_type_eq_rec(const typet &type1, const typet &type2)
     return base_type_eq_rec(type1.subtype(), type2.subtype());
   }
 
-  typet tmp1(type1), tmp2(type2);
+  typet tmp1(type1);
+  typet tmp2(type2);
 
   base_type(tmp1, ns);
   base_type(tmp2, ns);

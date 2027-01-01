@@ -53,7 +53,7 @@ bool clang_cpp_convertert::perform_virtual_dispatch(
     if (
       member.performsVirtualDispatch(langOpts) &&
       cxxmd.getKind() != clang::Decl::CXXConstructor &&
-      (is_md_virtual_or_overriding(cxxmd)))
+      is_md_virtual_or_overriding(cxxmd))
       return true;
 
     break;
@@ -95,7 +95,7 @@ bool clang_cpp_convertert::get_vft_binding_expr(
   if (get_vft_binding_expr_base(member, base_deref))
     return true;
 
-  const auto md = llvm::dyn_cast<clang::CXXMethodDecl>(member.getMemberDecl());
+  auto *const md = llvm::dyn_cast<clang::CXXMethodDecl>(member.getMemberDecl());
   assert(md);
 
   // Then deal with X@vtable_pointer dereferencing
@@ -126,7 +126,7 @@ bool clang_cpp_convertert::get_vft_binding_expr_base(
   if (member.isArrow())
     new_expr = dereference_exprt(base, base.type());
   else
-    new_expr = base;
+    new_expr = std::move(base);
 
   return false;
 }
@@ -136,7 +136,8 @@ void clang_cpp_convertert::get_vft_binding_expr_vtable_ptr(
   exprt &new_expr,
   const exprt &base_deref)
 {
-  std::string base_class_id, base_class_name;
+  std::string base_class_id;
+  std::string base_class_name;
   get_decl_name(*md.getParent(), base_class_name, base_class_id);
 
   std::string vtable_type_symb_id = vtable_type_prefix + base_class_id;
@@ -156,7 +157,8 @@ bool clang_cpp_convertert::get_vft_binding_expr_function(
   exprt &new_expr,
   const exprt &vtable_ptr_deref)
 {
-  std::string base_class_id, base_class_name;
+  std::string base_class_id;
+  std::string base_class_name;
   get_decl_name(*md.getParent(), base_class_name, base_class_id);
 
   const symbolt *symbol;
@@ -223,7 +225,7 @@ void clang_cpp_convertert::set_forwarding_body(
   else
   {
     code_returnt ret;
-    ret.return_value() = call;
+    ret.return_value() = std::move(call);
     ret.location() = location;
     body.copy_to_operands(ret);
   }
@@ -300,7 +302,8 @@ bool clang_cpp_convertert::get_base_to_derived_member_pointer(
     return clang_c_convertert::get_base_to_derived_member_pointer(
       cast, expr, type);
 
-  std::string derived_name, derived_id;
+  std::string derived_name;
+  std::string derived_id;
   get_decl_name(*derived, derived_name, derived_id);
 
   const std::string thunk_id =

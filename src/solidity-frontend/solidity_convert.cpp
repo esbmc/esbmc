@@ -250,7 +250,7 @@ bool solidity_convertert::convert()
 
     std::set<std::string> verifiable;
     for (const auto &cn : contractNamesList)
-      if (nonContractNamesList.find(cn) == nonContractNamesList.end())
+      if (!nonContractNamesList.contains(cn))
         verifiable.insert(cn);
 
     if (tgt_cnt_set.empty())
@@ -484,7 +484,8 @@ void solidity_convertert::merge_multi_files()
   // =>
   //  contract A{}; contract B is A{};
   std::reverse(src_ast_json_array.begin(), src_ast_json_array.end());
-  std::vector<nlohmann::json> nodes, paths;
+  std::vector<nlohmann::json> nodes;
+  std::vector<nlohmann::json> paths;
   for (auto &ast_json : src_ast_json_array)
   {
     // store path node (SourceUnit)
@@ -532,7 +533,7 @@ void solidity_convertert::topological_sort(
   // relationships Calculate the in-degree for each node
   for (const auto &pair : graph)
   {
-    if (in_degree.find(pair.first) == in_degree.end())
+    if (!in_degree.contains(pair.first))
     {
       in_degree[pair.first] = 0;
     }
@@ -746,12 +747,12 @@ bool solidity_convertert::check_sol_ver()
                   lower_bound = ver;
                 }
               }
-              else if (current_op == "<=" || current_op == "<")
+              else if (
+                (current_op == "<=" || current_op == "<") &&
+                (!upper_bound.has_value() || ver < upper_bound.value()))
+
               {
-                if (!upper_bound.has_value() || ver < upper_bound.value())
-                {
-                  upper_bound = ver;
-                }
+                upper_bound = ver;
               }
 
               i += len - 1;
@@ -860,12 +861,12 @@ bool solidity_convertert::populate_auxiliary_vars()
   // contract unknown; contract test is unknown
   // inheritanceMap[unknown] = {unknown, test}
   // inheritanceMap[test] = {test}
-  for (auto i : contractNamesMap)
+  for (const auto &i : contractNamesMap)
   {
     std::string cname = i.second;
     // add itself
     inheritanceMap[cname].insert(cname);
-    for (auto j : linearizedBaseList)
+    for (const auto &j : linearizedBaseList)
     {
       for (auto inherit_id : j.second)
       {
@@ -920,7 +921,7 @@ bool solidity_convertert::populate_auxiliary_vars()
   {
     for (const auto &base : contractNamesList)
     {
-      if (structureTypingMap[derived].count(base) > 0)
+      if (structureTypingMap[derived].contains(base))
         continue;
 
       // if derived implements all base functions by name+type
@@ -934,10 +935,11 @@ bool solidity_convertert::populate_auxiliary_vars()
 
   // add contract name string
   // const char * Base = &"Base"[0];
-  for (auto contract_name : contractNamesList)
+  for (const auto &contract_name : contractNamesList)
   {
     exprt _cname_expr;
-    std::string aux_cname, aux_cid;
+    std::string aux_cname;
+    std::string aux_cid;
     aux_cname = contract_name;
     aux_cid = "sol:@" + aux_cname;
 
@@ -964,7 +966,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     Bank_bind_cname_list[0] = Base;
   }
   */
-  for (auto _cname : contractNamesList)
+  for (const auto &_cname : contractNamesList)
   {
     std::unordered_set<std::string> cname_set;
     unsigned int length = 0;
@@ -975,12 +977,12 @@ bool solidity_convertert::populate_auxiliary_vars()
     if (length > 1)
     {
       // remove non-contract
-      for (auto non_cname : nonContractNamesList)
+      for (const auto &non_cname : nonContractNamesList)
       {
         if (non_cname == _cname)
           // we don't remove itself
           continue;
-        if (cname_set.count(non_cname) != 0)
+        if (cname_set.contains(non_cname))
           cname_set.erase(non_cname);
       }
       // update length
@@ -999,7 +1001,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     set_sol_type(arr_t, SolidityGrammar::SolType::ARRAY);
     set_sol_array_size(arr_t, std::to_string(length));
 
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     aux_name = "$" + _cname + "_bind_cname_list";
     aux_id = "sol:@C@" + _cname + "@" + aux_name;
     symbolt s;
@@ -1018,7 +1021,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     }
 
     // f: initialize_bind_list
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(_cname, fname, fid);
     symbolt fs;
     code_typet ft;
@@ -1041,7 +1045,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     label.code() = code_skipt();
     fbody.operands().push_back(label);
 
-    for (auto str : cname_set)
+    for (const auto &str : cname_set)
     {
       // lhs
       exprt pos = constant_exprt(
@@ -1149,7 +1153,8 @@ bool solidity_convertert::populate_auxiliary_vars()
   // initialize_$A_cname_bind_list(); ...
   for (const auto &contract_name : contractNamesList)
   {
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(contract_name, fname, fid);
     side_effect_expr_function_callt bind_call;
     get_library_function_call_no_args(
@@ -1253,9 +1258,12 @@ bool solidity_convertert::populate_function_signature(
     merge_inheritance_ast(cname, json, dump);
   }
 
-  std::string func_name, func_id, visibility;
+  std::string func_name;
+  std::string func_id;
+  std::string visibility;
   code_typet type;
-  bool is_inherit, is_payable;
+  bool is_inherit;
+  bool is_payable;
   // check if the contract is library
 
   for (const auto &func_node : json["nodes"])
@@ -1284,15 +1292,14 @@ bool solidity_convertert::populate_function_signature(
       is_payable = func_node["stateMutability"] == "payable";
       is_inherit = func_node.contains("is_inherited");
 
-      funcSignatures[cname].push_back(
-        solidity_convertert::func_sig(
-          func_name,
-          func_id,
-          visibility,
-          type,
-          is_payable,
-          is_inherit,
-          is_library));
+      funcSignatures[cname].emplace_back(
+        func_name,
+        func_id,
+        visibility,
+        type,
+        is_payable,
+        is_inherit,
+        is_library);
     }
   }
 
@@ -1312,15 +1319,8 @@ bool solidity_convertert::populate_function_signature(
     type.return_type() = empty_typet();
     type.return_type().set("cpp_type", "void");
     is_inherit = false;
-    funcSignatures[cname].push_back(
-      solidity_convertert::func_sig(
-        func_name,
-        func_id,
-        visibility,
-        type,
-        is_payable,
-        is_inherit,
-        is_library));
+    funcSignatures[cname].emplace_back(
+      func_name, func_id, visibility, type, is_payable, is_inherit, is_library);
   }
 
   return false;

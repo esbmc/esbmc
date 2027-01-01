@@ -47,16 +47,17 @@ bool has_return_none(const nlohmann::json &body)
         stmt["value"]["value"].is_null())
         return true; // 'return None'
     }
-    if (stmt.contains("body") && stmt["body"].is_array())
-    {
-      if (has_return_none(stmt["body"]))
-        return true;
-    }
-    if (stmt.contains("orelse") && stmt["orelse"].is_array())
-    {
-      if (has_return_none(stmt["orelse"]))
-        return true;
-    }
+    if (
+      (stmt.contains("body") && stmt["body"].is_array()) &&
+      (has_return_none(stmt["body"])))
+
+      return true;
+
+    if (
+      (stmt.contains("orelse") && stmt["orelse"].is_array()) &&
+      (has_return_none(stmt["orelse"])))
+
+      return true;
   }
   return false;
 }
@@ -224,7 +225,7 @@ std::string invert_substrings(const std::string &input)
   for (size_t i = 0; i < substrings.size(); ++i)
   {
     if (i != 0)
-      result += "."; // Add the dot separator
+      result += '.'; // Add the dot separator
     result += substrings[i];
   }
 
@@ -264,9 +265,9 @@ std::string boolop_numeric_type(const std::set<std::string> &types)
   static const std::set<std::string> numbers = {"bool", "int"};
   const bool all_numbers =
     std::all_of(types.begin(), types.end(), [](const std::string &t) {
-      return numbers.count(t) != 0;
+      return numbers.contains(t);
     });
-  return all_numbers && types.count("int") ? "int" : "bool";
+  return all_numbers && types.contains("int") ? "int" : "bool";
 }
 
 } // namespace python_annotation_utils

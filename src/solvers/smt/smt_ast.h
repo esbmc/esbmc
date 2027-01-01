@@ -90,6 +90,12 @@ public:
    *  @return AST representing the chosen element / element-array */
   virtual smt_astt project(smt_solver_baset *ctx, unsigned int elem) const;
 
+  /** The term holding the element of this array at constant @p index, for
+   * reading the model: adds no constraint. Null where the model leaves it free.
+   */
+  virtual smt_astt
+  element_in_model(smt_solver_baset *ctx, const expr2tc &index) const;
+
   /** Whether this array is only constrained at the indices recorded for it. */
   virtual bool constrained_at_recorded_indexes() const
   {
