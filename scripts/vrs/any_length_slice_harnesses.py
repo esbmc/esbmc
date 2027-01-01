@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 
 TYPES = ("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize bool char f32 f64").split()
+# `to_bits` of a NaN may be any NaN's bits, so only other values are compared by bits.
+FLOATS_EQUAL = "if v[i].is_nan() { r[i].is_nan() } else { r[i].to_bits() == v[i].to_bits() }"
 OWNERS = {"Rc": "std::rc::Rc", "Arc": "std::sync::Arc", "Box": "std::boxed::Box"}
 # RcInner and ArcInner put 16 bytes of counts before the elements.
 LENGTH = """
@@ -36,7 +38,7 @@ fn main() {LENGTH
         std::slice::from_raw_parts(p, n)
     };
     let r: OWNER<[TYPE]> = OWNER::from(v);
-    assert!(r.len() == n && r[i]BITS OP v[i]BITS);
+    assert!(r.len() == n && EQUAL);
 }
 """
 VEC = """use PATH;
@@ -65,7 +67,8 @@ def crates():
         templates = [(f"from_{t}", FROM, t) for t in TYPES]
         templates += [("vec_u32", VEC, "u32"), ("uninit_u32", UNINIT, "u32")]
         for name, template, rust_type in templates:
-            for suffix, op in (("", "=="), ("_fail", "!=")):
+            equal = FLOATS_EQUAL if rust_type[0] == "f" else "r[i] == v[i]"
+            for suffix, op, condition in (("", "==", f"({equal})"), ("_fail", "!=", f"!({equal})")):
                 source = template
                 for key, value in (
                     ("LENGTH", LENGTH),
@@ -73,7 +76,7 @@ def crates():
                     ("PATH", path),
                     ("OWNER", owner),
                     ("TYPE", rust_type),
-                    ("BITS", ".to_bits()" if rust_type[0] == "f" else ""),
+                    ("EQUAL", condition),
                     ("OP", op),
                 ):
                     source = source.replace(key, value)

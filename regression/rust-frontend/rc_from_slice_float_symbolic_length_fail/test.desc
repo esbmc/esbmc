@@ -1,5 +1,5 @@
 CORE
 main.rs
-
+--bitwuzla
 assertion failed: r\[i\] != expected
 ^VERIFICATION FAILED$

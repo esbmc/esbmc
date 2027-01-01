@@ -4966,6 +4966,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     [&](const expr2tc &from, const expr2tc &to, const expr2tc &length) {
       read_range_ends(from, length, loc);
       read_range_ends(to, length, loc);
+      // Set before each call: a loop may havoc what an earlier one left.
+      const BigInt float_size = is_floatbv_type(element) ? size : BigInt(0);
+      body.push_back(code_assign2tc(
+        copied_float_size(), constant_int2tc(size_type2(), float_size), loc));
       const type2tc untyped = pointer_type2tc(get_empty_type());
       body.push_back(code_function_call2tc(
         expr2tc(),
@@ -4974,18 +4978,9 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
           typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
         loc));
     };
-  if (is_bv_type(element) && !size.is_zero())
+  if (is_floatbv_type(element) || (is_bv_type(element) && !size.is_zero()))
   {
     copy_bytes(source, target, count);
-    return;
-  }
-  if (is_floatbv_type(element))
-  {
-    body.push_back(code_assign2tc(
-      copied_float_size(), constant_int2tc(size_type2(), size), loc));
-    copy_bytes(source, target, count);
-    body.push_back(
-      code_assign2tc(copied_float_size(), gen_zero(size_type2()), loc));
     return;
   }
   const std::string label =
@@ -6823,8 +6818,7 @@ expr2tc convertert::copy_function(bool overlapping)
   for (const type2tc &element :
        {float_type2(), double_type2(), get_uint8_type()})
   {
-    const expr2tc size =
-      constant_int2tc(size_type2(), type_byte_size(element));
+    const expr2tc size = constant_int2tc(size_type2(), type_byte_size(element));
     const std::string label = name + std::to_string(element->get_width());
     if (is_floatbv_type(element))
       body.push_back(code_ifthenelse2tc(

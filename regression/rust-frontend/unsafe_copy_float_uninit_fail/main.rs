@@ -10,5 +10,5 @@ fn main() {
         ptr::copy_nonoverlapping(p, b.as_mut_ptr(), 2);
         dealloc(p as *mut u8, layout);
     }
-    assert!(b[0] == 1.0);
+    assert!(b[0] == 1.0 && (b[1] < 2.0 || !(b[1] < 2.0)));
 }
