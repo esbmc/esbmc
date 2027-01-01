@@ -41,7 +41,9 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
-A `main` that returns `Err` has not failed: std prints the error and exits with status 1.
+A run that ends with an exit status of its own (`process::exit`, an `ExitCode` or an
+`Err` from `main`) has not failed. Kani reports `process::exit` as a failed check, so in
+its copy the call ends the path. `process::abort` names no line, natively or to Kani.
 
 A loop invariant is evaluated natively on entry to the loop only, and becomes
 Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
@@ -87,6 +89,10 @@ KANI_LOOPS = "#![feature(stmt_expr_attributes, proc_macro_hygiene)] "
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
+SIGABRT = -6
+ABORT = "abort"
+KANI_ABORT = "Function abort() was invoked"
+KANI_EXIT = "fn kani_exit(_: i32) -> ! { kani::assume(false); unreachable!() } "
 CLEANUP_ABORT = "panic in a destructor during cleanup"
 NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
@@ -109,6 +115,8 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "process_exit_loop_fail": 8,
+    "process_exit_loop_pass": 8,
     "box_new_fn_value_collect_fail": 4,
     "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
@@ -702,10 +710,10 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
                           timeout=timeout)
     if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
         raise RuntimeError(f"oracle harness error: {proc.stderr}")
-    # A `main` that returns `Err` exits with status 1, which is no panic.
-    returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
-                    and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
-    return 0 if returned_err else proc.returncode, proc.stderr
+    # A status that the program chose, or 1 for an `Err` from `main`, is no failure.
+    chosen = proc.returncode > 0 and not any(
+        mark in proc.stderr for mark in ("panicked at", "esbmc-oracle: need ", LEAK))
+    return 0 if chosen else proc.returncode, proc.stderr
 
 
 class Fixture:
@@ -863,7 +871,7 @@ class Fixture:
             if status != 0:
                 break
         panic = PANIC.search(stderr)
-        segfault = False
+        segfault = aborted = False
         if msg == FORGOTTEN:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
@@ -872,6 +880,8 @@ class Fixture:
         # a failed unsafe-precondition check aborts without unwinding.
         elif status == SIGSEGV and msg.startswith("dereference failure"):
             segfault = True
+        elif status == SIGABRT and msg == ABORT and not panic:
+            aborted = True
         elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
                            and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
@@ -892,6 +902,8 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        if aborted:
+            return True, f"inputs {values} abort natively (SIGABRT)"
         if (self.random_hasher and panic["file"].endswith(f"/{self.source}")
                 and int(panic["line"]) >= line):
             return True, (f"inputs {values} may panic at line {panic['line']} with "
@@ -1005,6 +1017,8 @@ class Fixture:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         if "dbg!" in text:
             text = KANI_DBG + text
+        if "std::process::exit" in text and "mod std " not in text:
+            text = KANI_EXIT + text.replace("std::process::exit", "kani_exit")
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
         env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}
@@ -1030,6 +1044,8 @@ class Fixture:
         if msg in KANI_INVARIANT:
             ok = failed["msg"].startswith(KANI_INVARIANT[msg])
             return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
+        if msg == ABORT and failed["msg"] == KANI_ABORT:
+            return True, "Kani fails at the abort"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
