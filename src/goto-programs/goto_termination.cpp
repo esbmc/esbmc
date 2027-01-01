@@ -5,6 +5,7 @@
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/std_expr.h>
+#include <util/symtab/symbol_generator.h>
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -309,18 +310,20 @@ bool loop_is_is_unreliable(const loopst &loop)
   return false;
 }
 
-/// A marker for a loop with an entry flag fails only once the loop is entered.
+/// A marker for a loop with an entry flag fails only once the loop is entered,
+/// and any other only once some loop has completed an iteration.
 static expr2tc exit_marker_guard(
   const loop_entry_flagst &entered,
-  const goto_programt::targett &loop_head)
+  const goto_programt::targett &loop_head,
+  const expr2tc &iterated)
 {
   const auto flag = entered.find(&*loop_head);
-  return flag == entered.end() ? gen_false_expr() : not2tc(flag->second);
+  return not2tc(flag == entered.end() ? iterated : flag->second);
 }
 
-/// Place an ASSERT(false) on every edge that leaves a loop,
+/// Place an exit_marker_guard assertion on every edge that leaves a loop,
 /// preserving each edge's original successor so CFG semantics are
-/// unchanged.
+/// unchanged. A return inside a loop gets an ASSERT(false).
 ///
 /// Loop identification uses a fresh goto_loopst over the post-
 /// transformation function body (the natural-loop notion is stable
@@ -332,13 +335,13 @@ static expr2tc exit_marker_guard(
 ///      genuine exit edges (top-test, break, early-return-as-goto,
 ///      goto-label-outside-loop, switch-case branches that escape).
 ///   2. Group exits by their original target. For each unique target
-///      T, insert an ASSERT(false); GOTO T immediately before T, and
+///      T, insert the assertion and a GOTO T immediately before T, and
 ///      retarget every exit edge that originally went to T to point
 ///      at that marker. This preserves each edge's successor
 ///      exactly.
 ///   3. For do-while loops (conditional back-edge), the natural
 ///      fall-through past the back-edge is also an exit. Splice an
-///      ASSERT(false) at std::next(loop_exit); the marker falls
+///      marker at std::next(loop_exit); the marker falls
 ///      through to its original successor and so preserves semantics
 ///      for that path too.
 ///
@@ -350,14 +353,12 @@ static expr2tc exit_marker_guard(
 ///
 /// Marker is flagged inductive_step_instruction so BC/FC skip it;
 /// only IS sees the claim.
-///
-/// A loop with an entry flag in @p entered marks only the exits of a
-/// state that entered it: a state that skips the loop has not looped.
 void insert_markers_for_function(
   const irep_idt &function_name,
   goto_functionst &goto_functions,
   goto_functiont &goto_function,
-  const loop_entry_flagst &entered)
+  const loop_entry_flagst &entered,
+  const expr2tc &iterated)
 {
   goto_programt &body = goto_function.body;
   goto_loopst loops(function_name, goto_functions, goto_function);
@@ -386,7 +387,8 @@ void insert_markers_for_function(
   {
     goto_programt::targett loop_head = info.head;
     goto_programt::targett loop_exit = info.back;
-    const expr2tc marker_guard = exit_marker_guard(entered, loop_head);
+    const expr2tc marker_guard =
+      exit_marker_guard(entered, loop_head, iterated);
     const unsigned head_loc = loop_head->location_number;
     const unsigned exit_loc = loop_exit->location_number;
 
@@ -481,7 +483,7 @@ void insert_markers_for_function(
     {
       goto_programt::instructiont marker;
       marker.type = ASSERT;
-      marker.guard = marker_guard;
+      marker.guard = gen_false_expr();
       marker.location = r->location;
       marker.location.comment("termination per-loop marker");
       marker.function = function_name;
@@ -748,6 +750,59 @@ void insert_abort_call_markers_for_function(
   }
 }
 
+expr2tc iterated_flag(contextt &context)
+{
+  symbol_generator names("c:@__ESBMC_termination$");
+  symbolt &symbol = names.new_symbol(context, get_bool_type(), "iterated");
+  symbol.static_lifetime = true;
+  return symbol2tc(get_bool_type(), symbol.id);
+}
+
+/// Clear @p iterated where the program starts and set it at every back edge. A
+/// library function that ends the program gets a marker there:
+/// insert_abort_call_markers_for_function sees a call to abort() in a loop, not
+/// one in a function that the loop calls.
+void record_iterations(goto_functionst &goto_functions, const expr2tc &iterated)
+{
+  const auto insert_before = [](
+                               goto_programt &body,
+                               goto_programt::targett at,
+                               goto_programt::instructiont i) {
+    i.location = at->location;
+    if (i.is_assert())
+      i.location.comment("termination abort-call marker");
+    i.function = at->function;
+    i.inductive_step_instruction = true;
+    body.insert_swap(at, i);
+  };
+  goto_programt::instructiont set, clear, marker;
+  set.make_assignment();
+  set.code = code_assign2tc(iterated, gen_true_expr());
+  clear.make_assignment();
+  clear.code = code_assign2tc(iterated, gen_false_expr());
+  marker.make_assertion(not2tc(iterated));
+
+  Forall_goto_functions (it, goto_functions)
+  {
+    goto_programt &body = it->second.body;
+    for (auto i = body.instructions.begin(); i != body.instructions.end(); ++i)
+    {
+      if (i->is_backwards_goto())
+        insert_before(body, i, set);
+      else if (body.hide && i->is_assume() && is_false(i->guard))
+        insert_before(body, i, marker);
+      else
+        continue;
+      ++i;
+    }
+  }
+
+  goto_programt &entry =
+    goto_functions.function_map.at(goto_functions.main_id()).body;
+  insert_before(entry, entry.instructions.begin(), clear);
+  goto_functions.update();
+}
+
 } // namespace
 
 void goto_termination(
@@ -766,15 +821,16 @@ void goto_termination(
   // there; library helpers (body.hide) DO have loops but those are
   // explicitly skipped in the per-function pass below. Its result gates
   // the inductive step, as on the reachability path.
-  // A library helper's loop that the state before it does not enter keeps
-  // that state: assuming its entry condition there would make every later
-  // state unreachable, which reads as non-termination (#10856).
+  // A loop that the state before it does not enter keeps that state: assuming
+  // its entry condition there would make every later state unreachable, which
+  // reads as non-termination (#10856, #14603).
   loop_entry_flagst entered;
   bool any_unreliable_is_loop = goto_k_induction(
     goto_functions,
     &context,
     options.get_bool_option("multi-property"),
     &entered);
+  const expr2tc iterated = iterated_flag(context);
 
   // Per-function pass: inject no-op-cycle ASSUMEs, gate IS for loops
   // that would make IS UNSAT unsound, and insert termination
@@ -822,7 +878,8 @@ void goto_termination(
     // Runs on library helpers too, so a program whose only loop lives
     // inside a hidden operational model (e.g. main() { memset(...); })
     // still has a termination claim for IS/FC to discharge.
-    insert_markers_for_function(it->first, goto_functions, it->second, entered);
+    insert_markers_for_function(
+      it->first, goto_functions, it->second, entered, iterated);
 
     // Re-number the function body before constructing another
     // `goto_loopst`. The marker pass inserts fresh ASSERT/GOTO
@@ -847,6 +904,7 @@ void goto_termination(
   }
 
   goto_functions.update();
+  record_iterations(goto_functions, iterated);
 
   if (any_unreliable_is_loop)
     options.set_option("disable-inductive-step", true);
