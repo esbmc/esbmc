@@ -158,7 +158,7 @@ protected:
   void diagnose_unknown_properties(
     optionst &options,
     goto_functionst &goto_functions,
-    uint64_t k_step);
+    uint64_t last_k_step);
 
   bool read_goto_binary(goto_functionst &goto_functions);
 
