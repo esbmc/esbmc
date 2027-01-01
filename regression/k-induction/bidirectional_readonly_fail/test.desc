@@ -1,0 +1,7 @@
+CORE
+../bidirectional_readonly/main.c
+--k-induction --bidirectional --max-k-step 3 -DLIMIT=5
+^Bi-KIND: replaying 2 iterations from loop [0-9]+ iteration 3$
+^  five$
+^Bug found \(k = 3\)$
+^VERIFICATION FAILED$

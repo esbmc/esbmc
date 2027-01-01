@@ -1972,7 +1972,6 @@ BigInt goto_symex_statet::loop_unwinds(unsigned loop) const
 
 std::string goto_symex_statet::instance_key() const
 {
-  // Addresses, not location numbers: --bidirectional renumbers mid-run.
   std::ostringstream key;
   key << spawn_site;
   for (const framet &frame : call_stack)

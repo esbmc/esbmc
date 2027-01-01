@@ -1,0 +1,8 @@
+CORE
+../bidirectional_two_loops/main.c
+--k-induction --bidirectional --max-k-step 6 -DLIMIT=10
+\A(?![\s\S]*Bi-KIND: replaying)[\s\S]*\Z
+^\*\* 1 of 4 properties failed, 1 passed, 2 not checked$
+^  ten$
+^Bug found \(k = 6\)$
+^VERIFICATION FAILED$

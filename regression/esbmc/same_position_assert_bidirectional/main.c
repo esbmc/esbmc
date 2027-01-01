@@ -1,5 +1,5 @@
-/* --bidirectional renumbers the program mid-run; one assertion stays one row
-   (esbmc/esbmc#7900). */
+/* A candidate with odd x is unreachable. No synthetic property should
+   appear in the verdict table (esbmc/esbmc#7900). */
 int main()
 {
   unsigned x = 0;

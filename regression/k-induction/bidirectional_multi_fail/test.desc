@@ -1,0 +1,8 @@
+CORE
+../bidirectional_symbolic_fail/main.c
+--k-induction --bidirectional --multi-property --max-k-step 11
+\A(?![\s\S]*Bi-KIND: replaying)[\s\S]*\Z
+^\*\* 1 of 1 properties failed$
+^  FAILED +\[main\.assertion\.1\] +line 12 +twenty$
+^Bug found \(k = 5\)$
+^VERIFICATION FAILED$

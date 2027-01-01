@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --bidirectional --max-k-step 6 -DLIMIT=4
+^\*\* 0 of 4 properties failed, 4 passed$
+^VERIFICATION SUCCESSFUL$

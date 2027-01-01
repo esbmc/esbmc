@@ -33,6 +33,24 @@ public:
 
   optionst &options;
 
+  struct checkpointt
+  {
+    size_t position;
+    uint64_t iteration;
+    expr2tc guard;
+    std::vector<expr2tc> values;
+  };
+
+  struct induction_suffixt
+  {
+    const goto_programt::instructiont *head = nullptr;
+    std::string context;
+    std::vector<expr2tc> variables;
+    std::vector<checkpointt> states;
+    expr2tc violation;
+  };
+  induction_suffixt suffix;
+
   // Dead-store advisories (CWE-563) computed during goto preprocessing. Set by
   // the driver before verification; surfaced in SARIF as note-level results
   // on both the success and failure paths.
@@ -189,8 +207,15 @@ protected:
 
   virtual void report_result(smt_resultt &res);
 
-  virtual void
+  void setup_bidirectional();
+  void
   bidirectional_search(smt_convt &smt_conv, const symex_target_equationt &eq);
+  std::vector<checkpointt> forward_states;
+  uint64_t match_suffix(
+    goto_symex_statet &state,
+    const symex_target_equationt &eq,
+    const expr2tc &guard,
+    uint64_t bound);
 
   smt_resultt run_thread(std::shared_ptr<symex_target_equationt> &eq);
 

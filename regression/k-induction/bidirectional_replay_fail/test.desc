@@ -1,0 +1,10 @@
+CORE
+main.c
+--k-induction --bidirectional --max-k-step 11 --no-slice
+^Bi-KIND: replaying 10 iterations from loop [0-9]+ iteration 10$
+^  x = 0 \(
+^  x = 20 \(
+^  x = 40 \(
+^  forty$
+^Bug found \(k = 11\)$
+^VERIFICATION FAILED$
