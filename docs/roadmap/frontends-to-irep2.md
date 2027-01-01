@@ -8607,7 +8607,7 @@ python and numpy labels, SV-COMP.
 
 ## 288. The arithmetic of complex numbers is built in IREP2 (2027-01-01)
 
-`complex_handler.cpp` lowered every product and migrated it back for the next step, so `z ** n` did so up to eight times. The product, the quotient and
+`complex_handler.cpp` lowered every product and migrated it back for the next step, so `z ** 15` did so seven times. The product, the quotient and
 the exponential now take IREP2 operands, and a power, a product, a quotient and a conjugate are lowered once. The product was written twice, in
 `complex_mul` and in `handle_binary_op`; one is left. `complex_value()` in `type_handler.h` builds the struct, for `make_complex` too, and
 `python_expr::rounding_mode()` is now shared.
