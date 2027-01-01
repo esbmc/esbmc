@@ -501,6 +501,17 @@ expr2tc build_call2(
   return side_effect_function_call2tc(return_type, callee2, migrate_args(args));
 }
 
+expr2tc build_call2(
+  const expr2tc &callee,
+  const type2tc &return_type,
+  const std::vector<expr2tc> &args,
+  const locationt &location)
+{
+  expr2tc call = side_effect_function_call2tc(return_type, callee, args);
+  to_sideeffect2t(call).location = location;
+  return call;
+}
+
 exprt build_call(
   const exprt &callee,
   const typet &return_type,

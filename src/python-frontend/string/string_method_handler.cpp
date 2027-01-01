@@ -1502,7 +1502,7 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
 
     exprt obj_expr = get_receiver_expr();
     locationt loc = get_location();
-    if (is_bv_type(migrate_type(obj_expr.type())))
+    if (is_bv_type(scalar_probe_type(obj_expr.type())))
       return self.handle_char_isspace(obj_expr, loc);
     return self.handle_string_isspace(obj_expr, loc);
   }
@@ -1783,16 +1783,12 @@ exprt string_handler::handle_string_startswith(
   // symbolic str (e.g. a function parameter) is a char* with no static size,
   // so to_array_type() would abort on it. Use strlen() for the pointer case,
   // mirroring handle_string_endswith().
-  exprt actual_len;
+  const expr2tc prefix2 = migrate_expr(prefix_addr);
+  expr2tc actual_len;
   if (prefix_expr.type().is_array())
   {
-    const array_typet &prefix_type = to_array_type(prefix_expr.type());
-    exprt prefix_len = prefix_type.size();
-
-    // Subtract 1 for null terminator. prefix_len (the array dimension) and the
-    // literal share prefix_len.type(), so build it in IREP2 (V.3).
-    actual_len = build_sub(
-      prefix_len, from_integer(1, prefix_len.type()), prefix_len.type());
+    const expr2tc size = migrate_expr(to_array_type(prefix_expr.type()).size());
+    actual_len = sub2tc(size->type, size, gen_one(size->type));
   }
   else
   {
@@ -1800,10 +1796,8 @@ exprt string_handler::handle_string_startswith(
     if (!strlen_symbol)
       throw std::runtime_error("strlen function not found for startswith()");
 
-    exprt prefix_strlen_call =
-      build_call_expr(*strlen_symbol, size_type(), {prefix_addr});
-    prefix_strlen_call.location() = location;
-    actual_len = prefix_strlen_call;
+    actual_len = build_call2(
+      symbol_expr2tc(*strlen_symbol), size_type2(), {prefix2}, location);
   }
 
   // Find strncmp symbol
@@ -1811,25 +1805,16 @@ exprt string_handler::handle_string_startswith(
   if (!strncmp_symbol)
     throw std::runtime_error("strncmp function not found for startswith()");
 
-  // Call strncmp(str, prefix, len(prefix))
-  exprt strncmp_call = build_call_expr(
-    *strncmp_symbol, int_type(), {str_addr, prefix_addr, actual_len});
-  strncmp_call.location() = location;
+  const expr2tc strncmp_call = build_call2(
+    symbol_expr2tc(*strncmp_symbol),
+    int_type2(),
+    {migrate_expr(str_addr), prefix2, actual_len},
+    location);
 
-  // V.3: build `(actual_len == 0) || (strncmp(...) == 0)` in IREP2, back
-  // -migrating once. Python treats the empty string as a prefix of every
-  // string, so s.startswith("") is always True; the empty-prefix guard keeps
-  // the result correct for a symbolic empty prefix and is robust to
-  // strncmp(_,_,0), which the operational model evaluates to a non-zero value.
-  expr2tc strncmp2;
-  migrate_expr(strncmp_call, strncmp2);
-  expr2tc equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
-
-  expr2tc len2;
-  migrate_expr(actual_len, len2);
-  expr2tc is_empty2 = equality2tc(len2, gen_zero(len2->type));
-
-  return migrate_expr_back(or2tc(is_empty2, equal2));
+  // Python treats the empty string as a prefix of every string.
+  return migrate_expr_back(or2tc(
+    equality2tc(actual_len, gen_zero(actual_len->type)),
+    equality2tc(strncmp_call, gen_zero(int_type2()))));
 }
 
 exprt string_handler::handle_string_endswith(
@@ -1868,47 +1853,31 @@ exprt string_handler::handle_string_endswith(
   if (!strlen_symbol)
     throw std::runtime_error("strlen function not found for endswith()");
 
-  // Get string length using strlen
-  exprt str_strlen_call =
-    build_call_expr(*strlen_symbol, size_type(), {str_addr});
-  str_strlen_call.location() = location;
+  const expr2tc str2 = migrate_expr(str_addr);
+  const expr2tc suffix2 = migrate_expr(suffix_addr);
+  const expr2tc strlen2 = symbol_expr2tc(*strlen_symbol);
+  const expr2tc str_len = build_call2(strlen2, size_type2(), {str2}, location);
+  const expr2tc suffix_len =
+    build_call2(strlen2, size_type2(), {suffix2}, location);
 
-  // Get suffix length using strlen
-  exprt suffix_strlen_call =
-    build_call_expr(*strlen_symbol, size_type(), {suffix_addr});
-  suffix_strlen_call.location() = location;
-
-  // Check if suffix is longer than string. Both operands are synthetic
-  // size_type strlen() results, so build the comparison in IREP2 (V.3).
-  exprt len_check = build_greater_than(suffix_strlen_call, str_strlen_call);
-
-  // Calculate offset: strlen(str) - strlen(suffix)
-  exprt offset = build_sub(str_strlen_call, suffix_strlen_call, size_type());
-
-  // Get pointer to the position: str + offset
-  exprt offset_ptr = build_add(str_addr, offset, gen_pointer_type(char_type()));
+  // The suffix would start at str + (strlen(str) - strlen(suffix)).
+  const expr2tc offset = sub2tc(size_type2(), str_len, suffix_len);
+  const expr2tc tail = add2tc(pointer_type2tc(char_type2()), str2, offset);
 
   // Find strncmp symbol
   symbolt *strncmp_symbol = find_cached_c_function_symbol("c:@F@strncmp");
   if (!strncmp_symbol)
     throw std::runtime_error("strncmp function not found for endswith()");
 
-  // Call strncmp(str + offset, suffix, strlen(suffix))
-  exprt strncmp_call = build_call_expr(
-    *strncmp_symbol, int_type(), {offset_ptr, suffix_addr, suffix_strlen_call});
-  strncmp_call.location() = location;
+  const expr2tc strncmp_call = build_call2(
+    symbol_expr2tc(*strncmp_symbol),
+    int_type2(),
+    {tail, suffix2, suffix_len},
+    location);
 
-  // V.3: build `!(suffix_len > str_len) && (strncmp(...) == 0)` in IREP2,
-  // back-migrating once. Order and operands match the legacy nodes exactly.
-  expr2tc strncmp2;
-  migrate_expr(strncmp_call, strncmp2);
-  expr2tc strings_equal2 = equality2tc(strncmp2, gen_zero(int_type2()));
-
-  expr2tc len_check2;
-  migrate_expr(len_check, len_check2);
-  expr2tc len_ok2 = not2tc(len_check2);
-
-  return migrate_expr_back(and2tc(len_ok2, strings_equal2));
+  return migrate_expr_back(and2tc(
+    not2tc(greaterthan2tc(suffix_len, str_len)),
+    equality2tc(strncmp_call, gen_zero(int_type2()))));
 }
 
 exprt string_handler::handle_string_isdigit(
@@ -2049,29 +2018,21 @@ exprt string_handler::handle_char_isspace(
   // For single characters, use the standard C isspace() function
   std::string func_symbol_id = ensure_string_function_symbol("isspace");
 
-  // Convert char to int for isspace
-  exprt char_as_int = char_expr;
-  if (type_utils::scalar_kind(char_expr.type()) != int_type2())
-  {
-    char_as_int = build_typecast(char_expr, int_type());
-  }
+  const expr2tc c = type_utils::scalar_kind(char_expr.type()) == int_type2()
+                      ? migrate_expr(char_expr)
+                      : build_typecast2(char_expr, int_type2());
+  const expr2tc call = build_call2(
+    migrate_expr(symbol_exprt(func_symbol_id, code_typet())),
+    int_type2(),
+    {c},
+    location);
 
-  // Create function call to C's isspace
-  exprt call = build_call_expr(func_symbol_id, int_type(), {char_as_int});
-  call.location() = location;
-
-  // V.3: convert the C isspace() result to a boolean in IREP2 (isspace
-  // returns non-zero for whitespace), back-migrating once. Operand order
-  // (call != 0) and the bool result type match the legacy node. str also
-  // counts \x1c-\x1f, which C isspace() does not.
-  expr2tc call2, c2;
-  migrate_expr(call, call2);
-  migrate_expr(char_as_int, c2);
+  // str also counts \x1c-\x1f, which C isspace() does not.
   const expr2tc separator = and2tc(
-    greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
-    lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
+    greaterthanequal2tc(c, constant_int2tc(c->type, BigInt(0x1c))),
+    lessthanequal2tc(c, constant_int2tc(c->type, BigInt(0x1f))));
   return migrate_expr_back(
-    or2tc(notequal2tc(call2, gen_zero(int_type2())), separator));
+    or2tc(notequal2tc(call, gen_zero(int_type2())), separator));
 }
 
 // `chars`, the constant bytes of a str or bytes value, without the whitespace
