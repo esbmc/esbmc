@@ -863,6 +863,20 @@ static expr2tc copy_primitive(
   uint64_t src_offset,
   uint64_t n)
 {
+  // gen_byte_memcpy's shifts and masks are only defined on integers.
+  if (src->type == dst->type && lacks_byte_model(src->type))
+  {
+    const type2tc bits = get_uint_type(src->type->get_width());
+    return bitcast2tc(
+      dst->type,
+      goto_symex_utils::gen_byte_memcpy(
+        bitcast2tc(bits, src),
+        bitcast2tc(bits, dst),
+        n,
+        src_offset,
+        dst_offset));
+  }
+
   expr2tc result =
     goto_symex_utils::gen_byte_memcpy(src, dst, n, src_offset, dst_offset);
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
