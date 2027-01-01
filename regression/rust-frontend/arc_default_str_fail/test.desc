@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: Arc::strong_count\(\&bytes\) == 3$
+^VERIFICATION FAILED$

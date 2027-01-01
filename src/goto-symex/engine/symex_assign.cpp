@@ -326,6 +326,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   total_claims = sym.total_claims;
   remaining_claims = sym.remaining_claims;
   simplified_claims = sym.simplified_claims;
+  bounded_loop_truncations = sym.bounded_loop_truncations;
   guard_identifier_s = sym.guard_identifier_s;
   // These maps bind L2 generation numbers; a forked/replayed execution
   // state re-allocates generations from its snapshot's counters, so it

@@ -573,8 +573,9 @@ protected:
    */
   void loop_bound_exceeded(const expr2tc &guard);
 
-  /// Records that a loop was cut off at the unwinding bound with nothing to
-  /// flag it. Virtual so the scheduler can also mark its search truncated.
+  /// Records that a loop or a recursion was cut off at the unwinding bound
+  /// with nothing to flag it. Virtual so the scheduler can also mark its search
+  /// truncated.
   virtual void note_bounded_loop_truncation()
   {
     ++bounded_loop_truncations;
@@ -2059,11 +2060,11 @@ protected:
   unsigned remaining_claims;
   /** Number of assertions that were trivially verified. */
   unsigned simplified_claims;
-  /** Loops cut off at the unwinding bound with no unwinding assertion to flag
-   *  it, i.e. under --no-unwinding-assertions (which the coverage modes force
-   *  on whenever --unwind is given). Exploration stopped there silently, so a
-   *  coverage percentage measured on such a run is a lower bound: goals past
-   *  the bound were never reached (issue #6387). */
+  /** Loops and recursions cut off at the unwinding bound with no unwinding
+   *  assertion to flag it, i.e. under --no-unwinding-assertions (which the
+   *  coverage modes force on whenever --unwind is given). Exploration stopped
+   *  there silently, so a coverage percentage measured on such a run is a
+   *  lower bound: goals past the bound were never reached (issue #6387). */
   unsigned bounded_loop_truncations = 0;
   /** Reachability tree we're working with. */
   reachability_treet *art1;

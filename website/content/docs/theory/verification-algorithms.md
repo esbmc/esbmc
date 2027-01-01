@@ -47,7 +47,8 @@ below remove the need to pick *K* by hand by iterating the bound automatically.
 | Strategy | `VERIFICATION FAILED` | `VERIFICATION SUCCESSFUL` |
 |---|---|---|
 | `--unwind K` | a real violation (or an unwinding assertion that needs a larger *K*) | every execution, if the unwinding assertions are on and hold |
-| `--unwind K --no-unwinding-assertions` or `--partial-loops` | a real violation | only executions within *K* iterations of each loop |
+| `--unwind K --no-unwinding-assertions` | a real violation | only executions within *K* iterations of each loop |
+| `--unwind K --partial-loops` | may be spurious: paths continue past a cut loop with its condition still true | only executions within *K* iterations of each loop |
 | `--falsification` | a real violation | never reported; the run ends `VERIFICATION UNKNOWN` |
 | `--incremental-bmc` | a real violation | every execution: all unwinding assertions hold at some *k* |
 | `--k-induction`, `--k-induction-parallel` | a real violation (base case) | every execution: forward condition or inductive step holds at some *k* |
@@ -55,7 +56,8 @@ below remove the need to pick *K* by hand by iterating the bound automatically.
 A strategy that reaches `--max-k-step` without a verdict reports
 `VERIFICATION UNKNOWN`. Every verdict is relative to the properties ESBMC
 checks (the options that enable or disable checks) and to its models of the
-library and the environment.
+library and the environment. For programs with threads, `--context-bound` also
+limits a `VERIFICATION SUCCESSFUL` to the schedules within that bound.
 
 ## Falsification {#falsification}
 
