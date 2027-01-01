@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --bidirectional --smt-symex-guard --loop-invariant --max-k-step 8
+^Bug found \(k = 4\)$
+^VERIFICATION FAILED$
