@@ -3429,6 +3429,18 @@ exprt python_converter::materialize_list_function_call(
   return symbol_expr(tmp_var_symbol);
 }
 
+exprt python_converter::hold_list_call(
+  const exprt &list,
+  const nlohmann::json &element)
+{
+  if (!current_block || !type_handler::is_list_type(list.type()))
+    return list;
+  return hoist_side_effecting_operand(
+    materialize_list_function_call(list, element, *current_block),
+    element,
+    "$list$");
+}
+
 // Whether some load of `name` under `node` is not the callee of a call, so
 // the function it names is used as a value.
 static bool used_as_value(const nlohmann::json &node, const std::string &name)

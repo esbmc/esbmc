@@ -2789,6 +2789,13 @@ exprt python_converter::list_or_range_contains(
     range_membership(unwrap_optional_if_needed(lhs, element), element);
   if (in_range.is_not_nil())
     return in_range;
+  if (rhs.is_function_call())
+  {
+    // The item is evaluated before the list.
+    convert_function_call_to_side_effect(lhs);
+    lhs = hoist_side_effecting_operand(lhs, element, "$in_item$");
+    rhs = hold_list_call(rhs, element);
+  }
   if (may_hold_none(lhs))
     return nullable_item_in_list(lhs, rhs, element);
   return python_list(*this, element).contains(lhs, rhs);

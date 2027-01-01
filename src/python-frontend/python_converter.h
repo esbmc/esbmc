@@ -577,6 +577,10 @@ public:
     const nlohmann::json &element,
     const std::string &prefix);
 
+  /// @p list, or the variable that now holds it when it comes from a call: the
+  /// list models take a value, and read it more than once.
+  exprt hold_list_call(const exprt &list, const nlohmann::json &element);
+
   /// Before an access to `base.attr_name` through a class pointer or an
   /// Optional struct that may be None, raises AttributeError when it is, as
   /// CPython does. Planted only
