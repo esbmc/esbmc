@@ -2582,6 +2582,53 @@ std::string python_annotation<Json>::array_operand_result_type(
   return "list";
 }
 
+/// The type of @p binop when an operand shows that it concatenates or repeats a
+/// sequence, whatever the other operand is; empty otherwise.
+template <class Json>
+std::string
+python_annotation<Json>::sequence_operand_type(const Json &binop)
+{
+  const Json &lhs = binop["left"];
+  const Json &rhs = binop["right"];
+  const std::string op = binop["op"].value("_type", "");
+  // Only a list concatenates or repeats with a list (`a + [x]`, `n * [x]`);
+  // the caller keeps the element type of a list literal on the left.
+  if (
+    (op == "Add" || op == "Mult") && lhs["_type"] != "List" &&
+    (rhs["_type"] == "List" || rhs["_type"] == "ListComp"))
+    return op == "Mult" && rhs["_type"] == "List"
+             ? get_list_type_from_literal(rhs)
+             : "list";
+  if (op != "Mult")
+    return "";
+  const std::string repeated = attribute_sequence_type(lhs);
+  return repeated.empty() ? attribute_sequence_type(rhs) : repeated;
+}
+
+/// The type of the attribute that @p node reads when it holds a list or a
+/// tuple, so that `self.xs * 2` is no number; empty otherwise.
+template <class Json>
+std::string
+python_annotation<Json>::attribute_sequence_type(const Json &node)
+{
+  if (
+    node.value("_type", "") != "Attribute" ||
+    node["value"].value("_type", "") != "Name")
+    return "";
+  const std::string object = node["value"]["id"].template get<std::string>();
+  if (is_rebound_in_scope(object))
+    return "";
+  const std::string type = class_attribute_type(
+    object == "self" && !current_class_name_.empty()
+      ? current_class_name_
+      : get_argument_type(node["value"]),
+    node["attr"].template get<std::string>());
+  const std::string base = type.substr(0, type.find('['));
+  if (base == "tuple" || base == "Tuple")
+    return "tuple";
+  return base == "list" || base == "List" ? type : "";
+}
+
 template <class Json>
 std::string python_annotation<Json>::get_type_from_binary_expr(
   const Json &stmt,
@@ -2647,16 +2694,10 @@ std::string python_annotation<Json>::get_type_from_binary_expr(
     // An array on either side (`2 * a`, `a / 2`) gives an array.
     if (is_array_operand(lhs, body) || is_array_operand(rhs, body))
       return array_operand_result_type(stmt, lhs, rhs, body);
-    // Only a list concatenates or repeats with a list (`a + [x]`, `n * [x]`);
-    // a list literal on the left keeps its element type below.
-    const Json &value = stmt.contains("value") ? stmt["value"] : stmt;
-    const std::string op = value["op"].value("_type", "");
-    if (
-      (op == "Add" || op == "Mult") && lhs["_type"] != "List" &&
-      (rhs["_type"] == "List" || rhs["_type"] == "ListComp"))
-      return op == "Mult" && rhs["_type"] == "List"
-               ? get_list_type_from_literal(rhs)
-               : "list";
+    const std::string sequence =
+      sequence_operand_type(stmt.contains("value") ? stmt["value"] : stmt);
+    if (!sequence.empty())
+      return sequence;
   }
 
   if (lhs["_type"] == "BinOp")
