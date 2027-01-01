@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <wchar.h>
 
 void __ESBMC_havoc_object(void *);
 void __VERIFIER_nondet_memory(void *mem, size_t size);
@@ -80,5 +81,37 @@ __ESBMC_HIDE:;
     __VERIFIER_nondet_memory(dst, n);
   if (len < n)
     dst[len] = '\0';
+  return len;
+}
+
+/* As strcoll and strxfrm. */
+int wcscoll(const wchar_t *s1, const wchar_t *s2)
+{
+__ESBMC_HIDE:;
+  int order = wcscmp(s1, s2);
+  return order == 0 || __esbmc_collates_as_c() ? order : nondet_int();
+}
+
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = wcslen(src);
+  if (__esbmc_collates_as_c())
+  {
+    if (len < n)
+    {
+      wcscpy(dst, src);
+      return len;
+    }
+  }
+  else
+  {
+    len = nondet_ulong();
+    __ESBMC_assume(len <= PTRDIFF_MAX / sizeof(wchar_t));
+  }
+  if (n)
+    __VERIFIER_nondet_memory(dst, n * sizeof(wchar_t));
+  if (len < n)
+    dst[len] = 0;
   return len;
 }
