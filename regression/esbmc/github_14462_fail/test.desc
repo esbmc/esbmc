@@ -1,0 +1,5 @@
+CORE
+main.c
+
+assertion obj.b.link == value
+^VERIFICATION FAILED$

@@ -5476,3 +5476,88 @@ challenges also name, and unsized `T` are rejected. The functions have no contra
 in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
 Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (feature `unique_rc_arc`), then slices of any length.
+
+### Challenges 26 and 27: `UniqueRc` and `UniqueArc` (PR vrs/unique-rc-arc)
+
+Status: done in this PR (`vrs/unique-rc-arc`, esbmc#14561). Named next by the entry above: `into_rc` or `into_arc`, `downgrade`, `deref`, `deref_mut` and the drop of
+these types are in the lists of safe functions of both challenges, and rustc rejected a crate that names the types.
+
+The driver allows the feature `unique_rc_arc` and runs alloc's own bodies. The strong count is 0 until `into_rc`, so the check of esbmc#14521 refutes
+`Rc::from_raw` of a pointer that a `Weak` of a `UniqueRc` gives. An allocator other than `Global` is rejected.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `43b3491a6` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 132 crates, 66 each, for `u8`, `u32` and `i64`, each with a `_fail`
+twin. Plain `esbmc main.rs`, 60 s, 9 GB, 4 jobs:
+
+| 132 new crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 132 (100%), at most 1.8 s | 132 (100%), at most 4.8 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected, by rustc (feature) | 132 | 0 | 0 |
+
+For the 414 older crates of the two challenges the driver writes the same bytes as master's, so they were not verified again.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for 126 of the 132. It verifies the 6 `from_raw` `_fail` crates, which make an `Rc` while
+the strong count is 0 and forget it: that breaks the documented contract of `from_raw` and has no check in Kani.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: these functions of alloc itself keep the value and the counts, a `Weak`
+cannot be upgraded before `into_rc`, and there is no undefined behaviour that ESBMC checks. No loop, so no bound, but for the slice of 2 elements (**bounded
+evidence**).
+
+**What is not.** `map` and `try_map` (feature `smart_pointer_try_map`), which neither list names, other allocators, and the cleanup of `UniqueRcUninit` after a panic, as unwinding is not
+modelled. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
+`--binary` workflow, as for Challenge 30.
+
+Next: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (Ch27), which a probe found rejected at one constant of alloc (`unsupported Rust constant`). The
+same probe verifies the listed functions that no crate calls yet: `try_from` of a slice, `try_pin`, `try_pin_in` and the `default` of `Rc<str>`.
+
+### Challenge 27: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (PR vrs/arc-default-static)
+
+Status: done in this PR (`vrs/arc-default-static`, esbmc#14573). Named next by the entry of esbmc#14561: the three are in the list of safe functions of
+Ch27, and the driver rejected each at one constant of alloc (`unsupported Rust constant`).
+
+alloc's own bodies run. The empty values share the static `STATIC_INNER_SLICE`, which has interior mutability: it is now a global, initialised once at entry.
+The check of `Arc::from_raw`, `increment_strong_count`, `decrement_strong_count` and `Weak::from_raw` also accepts a pointer into it for a zero-sized `T`.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `17eeed681` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generator gains 10 crates: `[u8]`, `[u32]`, `[i64]`, `str` and `CStr`, each with a
+`_fail` twin. Plain `esbmc main.rs`, 60 s, 1 job beside the fixtures:
+
+| Ch27, 217 crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict, 10 new | 0 | 10 | 10 |
+| expected verdict, all | older 207 not run | 217 (100%), at most 1.2 s | 217 (100%), at most 49.8 s |
+| wrong verdict, or none in 60 s | 0 of the 10 | 0 | 0 |
+| rejected | 10 of the 10 | 0 | 0 |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 4) gives the expected verdict for the 10 new crates; it was not run on the others.
+
+**What is proved.** For these types, by alloc's own code: the value is empty, two of them share the allocation, the strong count is 2 after the second is dropped, and there is
+no undefined behaviour that ESBMC checks. The crates have no input and no loop over one, so no bound.
+**What is not.** Elements that `repr(align)` aligns to more than 16 bytes are rejected. That `Arc::from_raw` of an empty `Arc` names a type of the original
+alignment, and a read of the padding of a static (esbmc#14574, a false proof on master too), are not checked. The functions have no contract annotations.
+The challenge is not solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14574, as a false proof outranks a feature; then `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Native Rust frontend: the padding of statics (esbmc#14574)
+
+Status: done in this PR (`vrs/fix-14574-static-padding`, esbmc#14578). Named next by the entry above: a read of the padding of a static verified, a false proof.
+
+The check of uninitialised memory followed a static only in functions that borrow it. The entry function assigns a `static mut` or a static with interior mutability
+without a borrow, so its padding counted as initialised. It is now followed wherever it is named. This is also the static behind `Arc::<[T]>::default()` (Ch27).
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `21579692f` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12,
+verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 60 s, 12 GB, 4 jobs:
+
+| Expected verdict | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|
+| Ch7 (atomic types), 268 crates | 268 (100%), at most 0.3 s | 268 (100%), at most 0.2 s |
+| Ch27 (`Arc`), 283 crates | 283 (100%), at most 0.6 s | 283 (100%), at most 36.4 s |
+
+None has a wrong verdict or is rejected. Their GOTO programs are the same as master's, so no earlier result of these two challenges rested on the false proof. The other
+challenges' crates were not compared, and CBMC was not run on the crates again.
+
+**What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
+
+Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
