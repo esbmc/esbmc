@@ -19,9 +19,12 @@ times are indicative only.
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-entry-flags` |
 | 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0f and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
+| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
+| 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 
 ## Findings
 
@@ -477,6 +480,69 @@ variant; a guard that dereferences a list pointer; two loops in sequence; a loop
 entered twice. This changes `--k-induction` itself, so the PR needs
 `needs-svcomp-run`. It applies directly, without an option (maintainer's decision,
 2026-12-31).
+
+**Steps 0e and 0f. Termination without empty assumptions.** Under `--termination`
+the inductive step claims non-termination when no loop exit can be reached. An
+assumption that no state satisfies therefore gives a wrong verdict.
+
+- *Step 0e* drops the assumption of a no-op-cycle guard over variables. A constant
+  guard (`if (1)` at the end of a loop body) still gives a wrong verdict:
+  `regression/termination/github_6031` depends on it, so it needs a maintainer's
+  decision.
+- *Step 0f* is the entry condition of a user loop that is never entered. This
+  program terminates and is reported as non-terminating:
+
+  ```c
+  char a[1000];
+  int main(void)
+  {
+    unsigned i = 0, n = 1000;
+    for (unsigned j = 0; j != 5; j++)
+      while (i < n && a[i] != 0)
+        i++;
+    return 0;
+  }
+  ```
+
+  The fix is described under step 0f above.
+
+**Step 1a. Entry tests in program order.** `guardst` is a hash map keyed on
+instruction addresses, so the flag and the `ASSUME` can read `p[i]` ahead of
+`i >= n`, and an unrelated option such as `--z3` can change the order, and with it
+the verdict. The change tried on 2027-01-01 keys it on the place in the body:
+
+```diff
+-using guardst = std::unordered_map<const instructiont *, guard2tc>;
++using guardst = std::map<size_t, guard2tc>;
+...
++      const size_t position = conditions.positions.at(branch);
+-        true_branch_guard[branch].add(g);
++        true_branch_guard[position].add(g);
+-        false_branch_guard[branch].add(g);
++        false_branch_guard[position].add(g);
+```
+
+- *Gain.* With `i` arbitrary and `p` of `n` bytes, this loop is proved at k = 2,
+  and is `UNKNOWN` without the change, under both solvers:
+
+  ```c
+  while (1)
+  {
+    if (p[0] == 7)
+      break;
+    if (i >= n)
+      break;
+    if (p[i] == 1)
+      break;
+    i++;
+  }
+  assert(p[0] == 7 || i >= n || p[i] == 1);
+  ```
+
+- *Why it waits for 0f.* The failing check on `p[i]` can hide the empty entry
+  condition of step 0f, so this change alone adds wrong non-termination verdicts.
+- *Step 0d is still needed with it.* A test that reads nothing the loop writes is
+  dropped (`remove_unrelated_loop_cond`) and protects no later read.
 
 **Step 2. Integer lockstep.** Behind an option, under `--k-induction`. Acceptance:
 `t == 2 * j` above is proved; `t == 3 * j` is not; candidates that are wrong on one

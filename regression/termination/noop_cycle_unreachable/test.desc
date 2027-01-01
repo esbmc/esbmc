@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination
+^VERIFICATION SUCCESSFUL$
+^Forward condition shows all executions terminate

@@ -583,7 +583,7 @@ public:
 
   /** --partial-order: one footprint per read event of \p object, which
    *  \p parts of it are read in one statement. */
-  std::vector<expr2tc>
+  std::vector<std::pair<expr2tc, bool>>
   read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
 
   /** --partial-order: the element of the array \p pointee, or the field of

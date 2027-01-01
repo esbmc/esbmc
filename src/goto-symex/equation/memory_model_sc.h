@@ -165,7 +165,9 @@ private:
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
   bool is_barrier_object(const irep_idt &object) const;
-  bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
+  bool is_atomic_access(
+    const irep_idt &object,
+    const symex_target_equationt::SSA_stept &step) const;
   bool is_private(
     const std::vector<size_t> &read_ids,
     const std::vector<size_t> &write_ids) const;

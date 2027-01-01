@@ -7,77 +7,24 @@
 #include <util/irep/std_expr.h>
 #include <util/symtab/symbol_generator.h>
 #include <algorithm>
-#include <functional>
 #include <map>
 #include <unordered_set>
 #include <vector>
 
 namespace
 {
-/// Whether ASSUME(@p p's guard) describes a state the loop keeps returning
-/// to, for the no-op-cycle IF @p p of @p loop whose head IF is @p if_it.
-bool noop_witness_holds(
-  goto_programt::targett if_it,
-  goto_programt::targett p,
-  const loopst &loop)
+/// Whether the witness ASSUME(@p guard) may be added for a no-op-cycle IF. It
+/// asserts that some state satisfies the guard, not that the program reaches
+/// one: `for (i = 0; i < n; i++) if (i == 2 && k == 7) continue;` has no such
+/// state when k stays 0. The assumption then hides every exit, which reads as
+/// non-termination (#13321). The recurrent-state check looks for a reachable
+/// state that repeats. Only a constant guard is kept.
+bool noop_witness_holds(const expr2tc &guard)
 {
-  // The witness ASSUME(p->guard) is only sound if p->guard is a
-  // genuine fixed-point invariant of the cycle — i.e. its value is
-  // the same on entry to every iteration. If any variable in the
-  // guard is *reassigned* earlier in the same iteration (between the
-  // loop head and the IF), then the guard is recomputed each round
-  // and pinning it does not describe a real recurrent state. The
-  // canonical offender is `while (1) { x = nondet(); if (x == 0)
-  // return; }`: the `if (x != 0)` continue-branch looks like a
-  // no-op cycle, but x is freshly havoced every iteration, so
-  // ASSUME(x != 0) just pins the loop to the non-exiting branch and
-  // manufactures non-termination. Skip the witness in that case.
-  std::unordered_set<irep_idt, irep_id_hash> guard_syms;
-  bool reads_memory = false;
-  std::function<void(const expr2tc &)> collect = [&](const expr2tc &e) {
-    if (is_nil_expr(e))
-      return;
-    reads_memory |= is_dereference2t(e);
-    if (is_symbol2t(e))
-      guard_syms.insert(to_symbol2t(e).thename);
-    else
-      e->foreach_operand([&](const expr2tc &c) { collect(c); });
-  };
-  collect(p->guard);
-  for (auto q = if_it; q != p; ++q)
-  {
-    if (q->is_assign())
-    {
-      const code_assign2t &a = to_code_assign2t(q->code);
-      if (
-        is_symbol2t(a.target) &&
-        guard_syms.contains(to_symbol2t(a.target).thename))
-        return false;
-    }
-    else if (q->is_function_call())
-    {
-      const code_function_call2t &fc = to_code_function_call2t(q->code);
-      if (
-        !is_nil_expr(fc.ret) && is_symbol2t(fc.ret) &&
-        guard_syms.contains(to_symbol2t(fc.ret).thename))
-        return false;
-    }
-  }
-
-  // A guard over variables the loop never changes keeps their values from
-  // before the loop, which the inductive step does not havoc. ASSUME(guard)
-  // then holds in a reachable state, where the cycle repeats and the
-  // recurrent-state check finds it, or in none, which leaves no path and
-  // reads as non-termination (#13321). A read through a pointer may see any
-  // write, so it is kept, as is a constant guard.
-  if (reads_memory || guard_syms.empty())
-    return true;
-  return std::any_of(
-    loop.get_modified_loop_vars().begin(),
-    loop.get_modified_loop_vars().end(),
-    [&guard_syms](const expr2tc &v) {
-      return is_symbol2t(v) && guard_syms.contains(to_symbol2t(v).thename);
-    });
+  bool constant = true;
+  for_each_subexpr(
+    guard, [&constant](const expr2tc &e) { constant &= !is_symbol2t(e); });
+  return constant;
 }
 
 /// Look for "no-op-cycle" branches in the loop body: an IF whose
@@ -86,17 +33,7 @@ bool noop_witness_holds(
 /// an inductive-step-only instruction right before the loop_head,
 /// pinning IS to a fixed-point state.
 ///
-/// Catches programs like Ex03 (`while (i < 0) if (i != -5) i++;`)
-/// where there is a state (`i = -5`) at which the loop body has no
-/// effect, so the loop is non-terminating. K-induction's vanilla IS
-/// can't decide these — for an arbitrary havoced state, most
-/// iterates do reach the marker, so IS reports SAT ("unable to
-/// prove"). Pinning to the fixed-point state lets IS prove
-/// marker-unreachable → UNSAT → non-termination.
-///
-/// Multiple no-op paths are conjoined: each contributes an
-/// independent ASSUME. The first one whose guard is satisfiable
-/// (together with the entry condition) yields the witness.
+/// See noop_witness_holds for the guards this applies to.
 ///
 /// Runs AFTER goto_k_induction has transformed every loop, so the
 /// loop_head IF has moved (insert_swap shuffles instruction content
@@ -228,7 +165,7 @@ void inject_noop_cycle_assumes(
     if (!noop)
       continue;
 
-    if (!noop_witness_holds(if_it, p, loop))
+    if (!noop_witness_holds(p->guard))
       continue;
 
     // p's guard is the IF's "taken" condition. Splice an ASSUME of
