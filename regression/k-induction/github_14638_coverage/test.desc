@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --loop-invariant --branch-coverage --max-k-step 8
+^Branch Coverage: 100%$
