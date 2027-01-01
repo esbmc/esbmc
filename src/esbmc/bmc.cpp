@@ -4441,14 +4441,20 @@ smt_resultt bmct::multi_property_check(
 
       // No claim of a coverage run drives a verdict: the program was never
       // checked against the assertions the instrumentation replaced.
-      if (!is_goto_cov)
+      // --keep-verified-claims solves a claim again after an earlier k
+      // violated it. That neither keeps this k from proving the other claims
+      // nor uses up --multi-fail-fast, which would leave them unsolved.
+      const bool settled_at_earlier_k =
+        is_verified && options.get_bool_option("kind-violation-found");
+      if (!is_goto_cov && !settled_at_earlier_k)
       {
         std::lock_guard lock(result_mutex);
         final_result = solver_result;
       }
 
       // Update fail-fast-counter
-      fail_fast_cnt++;
+      if (!settled_at_earlier_k)
+        fail_fast_cnt++;
 
       // for kind && incr: remove verified claims
       // whenever we find a property violation, we remove the claim
