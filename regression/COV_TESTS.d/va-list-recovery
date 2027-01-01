@@ -1,0 +1,7 @@
+# recovering the arguments a va_list denotes
+regression/esbmc/va_list_copied_by_va_copy_fail
+regression/esbmc/va_list_in_nested_struct_copied_fail
+regression/esbmc/va_list_in_struct_copied_fail
+regression/esbmc/va_list_in_struct_own
+regression/esbmc/va_list_in_struct_parameter_fail
+regression/esbmc/va_list_returned_by_call_fail

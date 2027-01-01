@@ -1,0 +1,2 @@
+regression/esbmc/bit_field_shared_byte
+regression/esbmc/bit_field_shared_byte_fail
