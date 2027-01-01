@@ -702,9 +702,6 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     !cmdline.isset("incremental-context-bound"))
     options.set_option("no-por", true);
 
-  if (cmdline.isset("incremental-context-bound"))
-    options.set_option("incremental-context-bound", true);
-
   options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
@@ -798,7 +795,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     options.set_option("forward-condition", true);
     options.set_option("no-unwinding-assertions", false);
     options.set_option("partial-loops", false);
-    options.set_option("no-assertions", true);
+    // A strategy also runs phases that must check the assertions (#14403).
+    if (!strategy_requested())
+      options.set_option("no-assertions", true);
   }
 
   if (cmdline.isset("inductive-step"))
