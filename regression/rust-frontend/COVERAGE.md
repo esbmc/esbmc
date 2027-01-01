@@ -8861,3 +8861,31 @@ Named next by the `ManuallyDrop` increment. No irep2 extension, no FFI change, n
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row. A `Box<dyn FnOnce>` of a `fn` pointer is rejected (`unsupported Rust dyn call`), as on master.
 - Next run: `sort_by_cached_key`, that `Box<dyn FnOnce>`, or `transmute` in the crate.
+
+## `transmute` to `bool`, `char` and enums increment
+
+Named next by two increments above. No irep2 extension, no FFI change and no shared code.
+
+- Fixtures (new, 28): those in the matrix row, 22 with a verdict and 6 rejected. `transmute_bool_fail` replaces `unsupported_unsafe_transmute`.
+- A false proof on master, found in review: a struct with a `?Sized` last field, such as `struct S<T: ?Sized> { a: u8, b: u16, t: T }`, was transmuted in
+  declaration order where rustc reorders its fields. Every transmute of bytes now needs a type that the frontend lays out as rustc does.
+- GOTO (`transmute_bool_fail`): `ASSIGN const#11=(unsigned char)(.. (_6 >> 0) .. << 0)`, `ASSERT const#11 <= 1 // read of an invalid value`,
+  `ASSIGN y=(unsigned char)const#11`. `transmute_struct_fields_fail`: `ASSERT const#15.last <= 1 && ((unsigned char)const#15.kind.discriminant == 7 || .. == 9)`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 4377/4377, Z3 4352/4352; 25 are pinned to Bitwuzla.
+  The suite ran before the change for `?Sized` fields; since then the driver writes the same output as master `6a4c66da6` for the 4351 older fixtures, and the 28
+  new ones pass again under both solvers. After a merge of master `e2149249a`, the 131 fixtures on transmutes, byte conversions, `enum_*` and `FnOnce`
+  closures pass under both. Unit tests, before that merge: 1042/1042. Built with LLVM 18.1.3.
+- Native oracle: 16 of 22 agree, with the counterexamples of each solver. The other 6 (`transmute_bool_{fail,closure_fail,array_fail}`, `transmute_char_fail`,
+  `transmute_struct_{fields,array}_fail`) are undefined behaviour without a panic. Miri agrees with all 22 (one input for each `_pass`) and reports these 6. Kani
+  0.69.0 has the same verdict for 21, 5 of them only with `-Z valid-value-checks`; for 2 enums its message differs. It accepts `transmute_struct_fields_fail`:
+  it does not check an enum inside a struct.
+- `run_oracle.py` accepts the value that rustc appends to its message on an invalid enum.
+- Mutation (Bitwuzla): master's driver fails the 22 and 2 of the rejected ones. Without the validity assertion 6 fail, without rustc's enum check 8, without the floats 2, with the
+  bytes in big-endian order 6, with the size not compared to rustc's layout 1, with `NonZero` admitted 1. Admitting enums with fields fails none, as the size of their tag rules
+  them out too; neither does a check for `unsafe` in place of one for a body of the crate.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): each harness has the same outcome as with master's driver: 355
+  (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only. The 5 that stop at a `transmute` in the crate need structs with padding (2), an enum
+  with fields (1), `&[u8]` to a struct that ends in a slice (1) and a union (1).
+- Coverage: unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `transmute` between structs with the same padding (2 harnesses), or `sort_by_cached_key`.
