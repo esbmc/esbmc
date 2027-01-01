@@ -83,6 +83,7 @@ std::size_t ext_int_representation_bytes(const typet &type);
  * present, 1 when packed, otherwise the natural alignment implied by the
  * type's layout. */
 BigInt alignment(const typet &type, const namespacet &ns);
+BigInt alignment(const type2tc &type, const namespacet &ns);
 
 /* Whether a member's alignment counts toward its record's: padding never does,
  * and an unnamed bit-field does only where the target says so (#9383). */
@@ -106,6 +107,17 @@ bool is_power_of_two(const BigInt &v);
 BigInt object_base_alignment(
   const typet &type,
   const expr2tc &size,
+  const namespacet &ns);
+BigInt object_base_alignment(
+  const type2tc &type,
+  const expr2tc &size,
+  const namespacet &ns);
+
+/* Storage from an allocation function suits any object of its size. Give
+ * `type`, the legacy form of `type2`, that alignment if it declines its own. */
+void raise_to_allocated_alignment(
+  typet &type,
+  const type2tc &type2,
   const namespacet &ns);
 
 #endif

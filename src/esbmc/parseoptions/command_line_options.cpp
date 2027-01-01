@@ -871,8 +871,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   // only kicks in when --add-symex-value-sets is enabled, and the
   // SV-COMP wrapper has been setting it for k-induction runs all
   // along. Mirror that default for direct CLI users so they get the
-  // same IS encoding (and the same proofs of pointer-traversing
-  // loops) without needing to know about the flag.
+  // same IS encoding without needing to know about the flag.
   if (
     cmdline.isset("k-induction") || cmdline.isset("k-induction-parallel") ||
     cmdline.isset("inductive-step"))
