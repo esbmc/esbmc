@@ -872,16 +872,22 @@ static bool is_generic_input_name(const std::string &name)
 }
 
 /// @p name, or, when it is generic, the source variable @p names gives for the
-/// nondet symbol @p nondet.
+/// nondet symbol @p nondet. A name equal to @p callee would shadow the function
+/// the test calls, so it comes back empty, which becomes argN.
 static std::string input_name(
   const std::string &name,
   const std::string &nondet,
-  const std::unordered_map<std::string, std::string> &names)
+  const std::unordered_map<std::string, std::string> &names,
+  const std::string &callee)
 {
-  if (!is_generic_input_name(name))
-    return name;
-  const auto named = names.find(nondet);
-  return named == names.end() ? name : named->second;
+  std::string result = name;
+  if (is_generic_input_name(name))
+  {
+    const auto named = names.find(nondet);
+    if (named != names.end())
+      result = named->second;
+  }
+  return result == callee ? std::string() : result;
 }
 
 /// The name of the first variable or parameter each nondet symbol is copied
@@ -937,6 +943,8 @@ void pytest_generator::collect(
   std::string extracted_func_name;
   if (function_name.empty())
     extracted_func_name = extract_function_name(target, smt_conv);
+  const std::string callee =
+    function_name.empty() ? extracted_func_name : function_name;
 
   // Extract nondet values from counterexample
   int checked_assignments = 0;
@@ -1126,7 +1134,8 @@ void pytest_generator::collect(
         continue;
       }
 
-      var_name = input_name(var_name, sym.thename.as_string(), source_names);
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, callee);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
@@ -1518,7 +1527,8 @@ void pytest_generator::generate_single(
         continue;
       }
 
-      var_name = input_name(var_name, sym.thename.as_string(), source_names);
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, func_name);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
