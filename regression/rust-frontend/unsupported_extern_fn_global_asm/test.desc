@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust call of an extern function in a crate that exports a symbol at .*main\.rs:16:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

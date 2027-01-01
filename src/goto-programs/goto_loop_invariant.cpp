@@ -503,6 +503,79 @@ static void add_region_marker(
   t->location = loc;
 }
 
+/// Whether an iteration of \p loop runs code, its own or a callee's, that
+/// \p does, or calls through a function pointer, which may do anything.
+static bool iteration_may(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop,
+  const std::function<bool(const expr2tc &)> &does)
+{
+  std::unordered_set<irep_idt, irep_id_hash> visited;
+  std::vector<irep_idt> work;
+  const auto runs = [&](const goto_programt::instructiont &instr) {
+    if (instr.is_function_call())
+    {
+      const expr2tc &callee = to_code_function_call2t(instr.code).function;
+      if (!is_symbol2t(callee))
+        return true;
+      work.push_back(to_symbol2t(callee).thename);
+    }
+    return does(instr.code);
+  };
+  for (const auto *instr : loop_members(
+         body, loop.get_original_loop_head(), loop.get_original_loop_exit()))
+    if (runs(*instr))
+      return true;
+  while (!work.empty())
+  {
+    const irep_idt callee = work.back();
+    work.pop_back();
+    const auto found = functions.function_map.find(callee);
+    if (found == functions.function_map.end() || !visited.insert(callee).second)
+      continue;
+    const auto &instructions = found->second.body.instructions;
+    if (std::any_of(instructions.begin(), instructions.end(), runs))
+      return true;
+  }
+  return false;
+}
+
+/// Whether \p code changes state of ESBMC's own that outlives an iteration and
+/// that no havoc covers, as check_var_name rejects its name: the functions
+/// passed to atexit, or which uninitialised byte the Rust frontend follows.
+static bool changes_hidden_state(const expr2tc &code)
+{
+  if (is_nil_expr(code) || !is_code_assign2t(code))
+    return false;
+  const expr2tc &target = to_code_assign2t(code).target;
+  if (!is_symbol2t(target))
+    return false;
+  const std::string name = to_symbol2t(target).thename.as_string();
+  return name.ends_with("@__ESBMC_atexit_count") ||
+         name.ends_with("@__ESBMC_rust_tracked_object");
+}
+
+/// What earlier iterations of \p loop may do that is not in a variable the
+/// havoc covers, or null.
+static const char *untracked_change(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop)
+{
+  if (iteration_may(functions, body, loop, frees))
+    return "the loop may free memory";
+  if (iteration_may(functions, body, loop, changes_hidden_state))
+    return "the loop may register an exit handler or copy uninitialised memory";
+  if (
+    config.options.get_bool_option("memory-leak-check") &&
+    iteration_may(functions, body, loop, [](const expr2tc &code) {
+      return allocates(code, true);
+    }))
+    return "the loop allocates memory, which may leak";
+  return nullptr;
+}
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -546,6 +619,8 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // instruction that follows it, which no insertion before the head can move.
   goto_programt::targett after_head = std::next(loop_head);
   const bool past_head_entry = entered_past_head(goto_function.body, loop);
+  const char *uncovered =
+    untracked_change(goto_functions, goto_function.body, loop);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -564,7 +639,6 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   const bool declared =
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
-  const char *uncovered = nullptr;
   std::optional<std::vector<expr2tc>> targets{std::in_place};
   if (!declared && loop.writes_through_pointer())
     targets = loop.pointer_array_write_unresolvable() ? std::nullopt
@@ -1039,6 +1113,24 @@ type2tc goto_loop_invariantt::havoc_pointee_type(
   return pointee;
 }
 
+/// Calls \p f with each target the loop assigns and the value, nil for the
+/// result of a call.
+static void for_each_definition(
+  const loopst &loop,
+  const std::function<void(const expr2tc &, const expr2tc &)> &f)
+{
+  for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
+  {
+    // The havoc of a nested loop stands for what that loop assigns.
+    if (it->is_assign() && !it->loop_invariant_havoc)
+      f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
+    else if (it->is_function_call())
+      f(to_code_function_call2t(it->code).ret, expr2tc());
+    if (it == loop.get_original_loop_exit())
+      return;
+  }
+}
+
 /// Finds what the pointers a loop writes through may point to in any iteration,
 /// as pointers whose value at the loop head is right for the havoc there. The
 /// value of a pointer the loop reassigns is not: the pointer may not be set yet
@@ -1070,7 +1162,7 @@ public:
     }
     for (const irep_idt &name : taken)
       unaliased.erase(name);
-    for_each_definition([this](const expr2tc &target, const expr2tc &) {
+    for_each_definition(loop, [this](const expr2tc &target, const expr2tc &) {
       pointer_stores.add(target, unaliased);
     });
   }
@@ -1083,7 +1175,12 @@ public:
       return false;
     if (is_typecast2t(value))
       return add_cast(to_typecast2t(value));
-    if (is_constant_int2t(value))
+    // A nondeterministic pointer, as a declaration starts with, reaches
+    // nothing.
+    if (
+      is_constant_int2t(value) ||
+      (is_sideeffect2t(value) &&
+       to_sideeffect2t(value).kind == sideeffect2t::allockind::nondet))
       return true;
     if (!is_pointer_type(value->type))
       return false;
@@ -1097,12 +1194,7 @@ public:
     if (is_sub2t(value))
       return add(to_sub2t(value).side_1);
     if (is_address_of2t(value))
-    {
-      const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
-      if (is_dereference2t(object))
-        return add(to_dereference2t(object).value);
-      return record(value);
-    }
+      return add_address(value);
     if (is_symbol2t(value))
       return add_variable(value);
     return is_stable(value) && record(value);
@@ -1125,11 +1217,33 @@ private:
   std::unordered_set<irep_idt, irep_id_hash> visited;
   std::vector<expr2tc> found;
 
+  /// Whether each iteration has its own \p name, which is not live at the head.
+  bool declared_in_loop(const irep_idt &name) const
+  {
+    return std::any_of(members.begin(), members.end(), [&](const auto *instr) {
+      return instr->is_decl() && to_code_decl2t(instr->code).value == name;
+    });
+  }
+
   bool record(const expr2tc &pointer)
   {
     if (std::find(found.begin(), found.end(), pointer) == found.end())
       found.push_back(pointer);
     return true;
+  }
+
+  bool add_address(const expr2tc &value)
+  {
+    const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
+    if (is_dereference2t(object))
+      return add(to_dereference2t(object).value);
+    if (!is_symbol2t(object))
+      return record(value);
+    // The havoc covers the whole object, and an index in the address may
+    // have no value at the head yet, which a bounds check would report.
+    return declared_in_loop(to_symbol2t(object).thename) ||
+           record(
+             typecast2tc(value->type, address_of2tc(object->type, object)));
   }
 
   /// A `void *` has no pointee to size the havoc by, so what it points to keeps
@@ -1146,23 +1260,6 @@ private:
     return true;
   }
 
-  /// Calls \p f with each target the loop assigns and the value, nil for the
-  /// result of a call.
-  void for_each_definition(
-    const std::function<void(const expr2tc &, const expr2tc &)> &f) const
-  {
-    for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
-    {
-      // The havoc of a nested loop stands for what that loop assigns.
-      if (it->is_assign() && !it->loop_invariant_havoc)
-        f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
-      else if (it->is_function_call())
-        f(to_code_function_call2t(it->code).ret, expr2tc());
-      if (it == loop.get_original_loop_exit())
-        return;
-    }
-  }
-
   bool add_variable(const expr2tc &pointer)
   {
     const irep_idt &name = to_symbol2t(pointer).thename;
@@ -1173,7 +1270,7 @@ private:
       (pointer_stores.reached && !unaliased.count(name)))
       return false;
     bool followed = true;
-    for_each_definition([&](const expr2tc &target, const expr2tc &value) {
+    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
       if (is_nil_expr(target))
         return;
       const expr2tc object = whole_object(target);
@@ -1329,6 +1426,133 @@ void goto_loop_invariantt::havoc_declared(
   }
 }
 
+/// Pointers into the objects \p pointer can reach in any iteration, valid at
+/// the loop head, as far as plain assignments in the loop show. Empty when the
+/// loop declares \p pointer or gives it no other target, or too many: each one
+/// costs a case in every pointer that can take it.
+static std::vector<expr2tc>
+reachable_at_head(const loopst &loop, const expr2tc &pointer)
+{
+  constexpr size_t max_targets = 16;
+  auto declared = [&loop](const expr2tc &symbol) {
+    return std::any_of(
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      [&](const goto_programt::instructiont &instr) {
+        return instr.is_decl() &&
+               to_code_decl2t(instr.code).value == to_symbol2t(symbol).thename;
+      });
+  };
+  if (declared(pointer))
+    return {};
+
+  std::vector<expr2tc> targets, variables{pointer};
+  auto insert = [](std::vector<expr2tc> &into, const expr2tc &value) {
+    if (std::find(into.begin(), into.end(), value) == into.end())
+      into.push_back(value);
+  };
+  std::function<void(const expr2tc &)> add = [&](const expr2tc &value) {
+    switch (value->expr_id)
+    {
+    case expr2t::if_id:
+      add(to_if2t(value).true_value);
+      add(to_if2t(value).false_value);
+      break;
+    case expr2t::typecast_id:
+      add(to_typecast2t(value).from);
+      break;
+    case expr2t::symbol_id:
+      if (is_pointer_type(value))
+        insert(variables, value);
+      break;
+    case expr2t::address_of_id:
+    {
+      // The address itself may use an index only valid where it is taken.
+      const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
+      if (is_symbol2t(object) && !declared(object))
+        insert(targets, address_of2tc(object->type, object));
+      break;
+    }
+    default:
+      break;
+    }
+  };
+
+  for (size_t i = 0; i < variables.size() && i <= max_targets; ++i)
+  {
+    const expr2tc variable = variables[i];
+    if (!declared(variable))
+      targets.push_back(variable);
+    for_each_definition(loop, [&](const expr2tc &target, const expr2tc &value) {
+      if (target == variable && !is_nil_expr(value))
+        add(value);
+    });
+  }
+  if (
+    targets.size() == 1 ||
+    std::max(targets.size(), variables.size()) > max_targets)
+    targets.clear();
+  return targets;
+}
+
+/// \p pointer itself, written as an offset into the object of one of
+/// \p targets, where it is in one. The offset is \p pointer's own: symex takes
+/// the offset of a target it tracks for that of every pointer into the object,
+/// so one that names a fixed address would misplace the others.
+static expr2tc
+through_targets(const expr2tc &pointer, const std::vector<expr2tc> &targets)
+{
+  const type2tc bytes = pointer_type2tc(get_uint8_type());
+  const type2tc offset_type = get_int_type(config.ansi_c.address_width);
+  auto offset = [&](const expr2tc &e) {
+    return pointer_offset2tc(offset_type, e);
+  };
+  expr2tc result = pointer;
+  for (const expr2tc &target : targets)
+    result = if2tc(
+      pointer->type,
+      same_object2tc(pointer, target),
+      typecast2tc(
+        pointer->type,
+        add2tc(
+          bytes,
+          typecast2tc(bytes, target),
+          sub2tc(offset_type, offset(pointer), offset(target)))),
+      result);
+  return result;
+}
+
+/// The havoc leaves a pointer with no value set, so a dereference of it
+/// reports an invalid pointer even where the invariant allows only valid ones
+/// (#13876). Assigning the pointer to itself, by way of each object the loop
+/// may point it to, restores its targets. Those are read before the havoc, into
+/// \p dest; the assignments to run after it are returned.
+goto_programt goto_loop_invariantt::save_pointers(
+  const loopst &loop,
+  const locationt &location,
+  goto_programt &dest)
+{
+  goto_programt restore;
+  if (config.options.get_bool_option("add-symex-value-sets"))
+    return restore;
+  for (const auto &lhs : loop.get_modified_loop_vars())
+  {
+    if (!is_symbol2t(lhs) || !is_pointer_type(lhs))
+      continue;
+    std::vector<expr2tc> targets = reachable_at_head(loop, lhs);
+    if (targets.empty())
+      continue;
+    for (expr2tc &target : targets)
+      if (is_symbol2t(target))
+        target = snapshot(target, "__ESBMC_loop_pointer_", location, dest);
+    goto_programt::targett t = restore.add_instruction(ASSIGN);
+    t->code = code_assign2tc(lhs, through_targets(lhs, targets));
+    t->location = location;
+    t->location.comment("loop invariant havoc");
+  }
+  return restore;
+}
+
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   goto_programt::targett loop_head,
   const loopst &loop,
@@ -1376,6 +1600,8 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // storage this loop writes.
   havoc_pointees(targets, loop_assigns, loop_head->location, dest);
 
+  goto_programt restore = save_pointers(loop, loop_head->location, dest);
+
   // =========================================================
   // Step 2: Standard Havoc — assign nondet to all modified variables
   // =========================================================
@@ -1398,6 +1624,8 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
     t->location.comment("loop invariant havoc");
     t->loop_invariant_havoc = true;
   }
+
+  dest.destructive_append(restore);
 
   // =========================================================
   // Frame Rule Step 3: Enforce Frame Conditions (if enabled)
@@ -1539,24 +1767,33 @@ void goto_loop_invariantt::snapshot_variant(
   goto_programt &dest,
   const locationt &location)
 {
-  static unsigned counter = 0;
-  if (is_nil_expr(active_variant))
-    return;
+  if (!is_nil_expr(active_variant))
+    active_variant_old =
+      snapshot(active_variant, "__ESBMC_loop_variant_", location, dest);
+}
 
+expr2tc goto_loop_invariantt::snapshot(
+  const expr2tc &value,
+  const std::string &prefix,
+  const locationt &location,
+  goto_programt &dest)
+{
+  static unsigned counter = 0;
   symbolt symbol;
-  symbol.name = "__ESBMC_loop_variant_" + std::to_string(counter++);
+  symbol.name = prefix + std::to_string(counter++);
   symbol.id = symbol.name;
-  set_symbol_type(symbol, active_variant->type);
+  set_symbol_type(symbol, value->type);
   symbol.lvalue = true;
   const irep_idt id = context.move_symbol_to_context(symbol)->id;
-  active_variant_old = symbol2tc(active_variant->type, id);
+  const expr2tc copy = symbol2tc(value->type, id);
 
   goto_programt::targett decl = dest.add_instruction(DECL);
-  decl->code = code_decl2tc(active_variant->type, id);
+  decl->code = code_decl2tc(value->type, id);
   decl->location = location;
   goto_programt::targett init = dest.add_instruction(ASSIGN);
-  init->code = code_assign2tc(active_variant_old, active_variant);
+  init->code = code_assign2tc(copy, value);
   init->location = location;
+  return copy;
 }
 
 /// After an iteration that continues the loop, the variant must have started

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\[a\\n, \\"b\]"
+^VERIFICATION FAILED$

@@ -1,0 +1,4 @@
+CORE
+main.c
+--smt-during-symex --smt-symex-guard --smt-symex-probe-time-limit 1000 --bitwuzla
+^VERIFICATION SUCCESSFUL$

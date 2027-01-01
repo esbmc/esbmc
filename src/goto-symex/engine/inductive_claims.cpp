@@ -18,6 +18,7 @@
 /// Otherwise the claim is asserted on every unwinding (#2328, #11116).
 
 #include <goto-symex/engine/goto_symex.h>
+#include <algorithm>
 #include <util/base/i2string.h>
 #include <sstream>
 
@@ -143,6 +144,29 @@ void goto_symext::record_base_case_cut(unsigned loop)
   options.set_option(
     "kind-base-cut-loops-running",
     options.get_option("kind-base-cut-loops-running") + " " + i2string(loop));
+}
+
+void goto_symext::record_base_case_inside_loop(const expr2tc &guard)
+{
+  if (!base_case || !is_true(guard) || !cur_state->guard.is_true())
+    return;
+  const goto_programt::const_targett back = cur_state->source.pc;
+  // A bound the user set for this loop does not grow with k.
+  if (loop_unwind_bound(back->loop_number) != max_unwind)
+    return;
+  // Every path is always inside a loop without an exit, so there the small
+  // bounds may still decide the program.
+  const goto_programt::const_targett head = back->targets.front();
+  if (std::any_of(head, back, [&](const goto_programt::instructiont &i) {
+        return i.is_goto() &&
+               std::any_of(
+                 i.targets.begin(),
+                 i.targets.end(),
+                 [&](const goto_programt::const_targett &t) {
+                   return t->location_number > back->location_number;
+                 });
+      }))
+    options.set_option("base-case-inside-loop", true);
 }
 
 bool goto_symext::claim_is_induction_hypothesis()

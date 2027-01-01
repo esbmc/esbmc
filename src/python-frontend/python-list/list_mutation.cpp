@@ -81,6 +81,19 @@ static exprt any_element_object(const exprt &key)
   return type_id.op0().op0();
 }
 
+exprt python_list::erased_element_object(const exprt &value)
+{
+  // The exact rebuild keeps a user conditional with a similar shape out.
+  const exprt obj = any_element_object(value);
+  return obj.is_not_nil() && value == extract_erased_element(obj) ? obj
+                                                                  : nil_exprt();
+}
+
+exprt python_list::extract_erased_element(const exprt &obj)
+{
+  return extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true);
+}
+
 list_elem_info
 python_list::get_lookup_key_info(const nlohmann::json &op, const exprt &key)
 {
@@ -94,11 +107,8 @@ python_list::get_erased_key_info(const nlohmann::json &op, const exprt &key)
 {
   // Hashing the erased void* type would match no stored key (#8913); the
   // element carries its own type_id, value and size, as a stored key does.
-  // The exact rebuild keeps a user conditional with a similar shape out.
-  const exprt obj = any_element_object(key);
-  if (
-    obj.is_not_nil() &&
-    key == extract_pyobject_value(obj, any_type(), false, /*string_safe=*/true))
+  const exprt obj = erased_element_object(key);
+  if (obj.is_not_nil())
     return get_tagged_element_info(
       op, build_dereference(obj, obj.type().subtype()));
   return get_list_element_info(op, key);
@@ -182,9 +192,10 @@ list_elem_info python_list::get_list_element_info(
 
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
-  if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     elem_size = from_integer(BigInt(0), size_type());
   }
@@ -644,9 +655,10 @@ exprt python_list::build_push_list_call(
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
-           is_pointer_type(sym_type) &&
-           to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
+  else if (
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == get_bool_type())
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
@@ -1019,26 +1031,85 @@ exprt python_list::build_add_list_call(
   const exprt &rhs,
   const nlohmann::json &element)
 {
-  if (element.value("_type", "") != "AugAssign")
-    return build_concat_list_call(lhs, rhs, element);
-  // An attribute target is held in a temp that points at the same list, as a
-  // method called on it is.
-  const symbolt *target =
-    lhs.is_symbol() ? converter_.symbol_table().find_symbol(lhs.identifier())
-    : lhs.id() == "member"
-      ? &converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs)
-      : nullptr;
+  const symbolt *target = in_place_target(lhs, element);
   if (!target)
     return build_concat_list_call(lhs, rhs, element);
-  if (!lhs.is_symbol())
-  {
-    code_declt decl(build_symbol(*target));
-    decl.copy_to_operands(lhs);
-    decl.location() = converter_.get_location_from_decl(element);
-    converter_.add_instruction(decl);
-  }
   converter_.add_instruction(build_extend_list_call(*target, element, rhs));
   return lhs;
+}
+
+exprt python_list::build_repeat_list_call(
+  const nlohmann::json &left_node,
+  const nlohmann::json &right_node,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const symbolt *target = type_handler::is_list_type(lhs.type())
+                            ? in_place_target(lhs, list_value_)
+                            : nullptr;
+  const exprt repeated = list_repetition(left_node, right_node, lhs, rhs);
+  if (!target)
+    return repeated;
+  // tuple(xs) is held as a list too, and a tuple has no in-place *=: the name
+  // is bound to the repeated tuple, as in `t = t * n`.
+  symbolt &is_tuple = converter_.create_tmp_symbol(
+    list_value_, "$is_tuple$", bool_type(), exprt());
+  code_declt decl(build_symbol(is_tuple));
+  decl.copy_to_operands(build_is_tuple_call(build_symbol(*target)));
+  converter_.add_instruction(decl);
+  code_blockt in_place;
+  code_blockt *const outer = converter_.current_block;
+  converter_.current_block = &in_place;
+  replace_items(*target, repeated, list_value_);
+  converter_.current_block = outer;
+  code_ifthenelset guard;
+  guard.cond() = not_exprt(build_symbol(is_tuple));
+  guard.then_case() = in_place;
+  guard.location() = converter_.get_location_from_decl(list_value_);
+  converter_.add_instruction(guard);
+  return if_exprt(build_symbol(is_tuple), repeated, lhs);
+}
+
+const symbolt *
+python_list::in_place_target(const exprt &lhs, const nlohmann::json &element)
+{
+  if (element.value("_type", "") != "AugAssign")
+    return nullptr;
+  if (lhs.is_symbol())
+    return converter_.symbol_table().find_symbol(lhs.identifier());
+  if (lhs.id() != "member")
+    return nullptr;
+  // An attribute target is held in a temp that points at the same list, as a
+  // method called on it is.
+  const symbolt &target =
+    converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs);
+  code_declt decl(build_symbol(target));
+  decl.copy_to_operands(lhs);
+  decl.location() = converter_.get_location_from_decl(element);
+  converter_.add_instruction(decl);
+  return &target;
+}
+
+void python_list::replace_items(
+  const symbolt &target,
+  const exprt &result,
+  const nlohmann::json &element)
+{
+  const symbolt *clear_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_clear");
+  assert(clear_func);
+  code_function_callt clear_call;
+  clear_call.function() = build_symbol(*clear_func);
+  clear_call.arguments().push_back(build_symbol(target));
+  clear_call.type() = empty_typet();
+  clear_call.location() = converter_.get_location_from_decl(element);
+  converter_.add_instruction(clear_call);
+  converter_.add_instruction(build_extend_list_call(target, element, result));
+  // The extend appended result's records to the old ones; target now holds
+  // result's items only.
+  if (result.is_symbol())
+    elem_types().assign_from(
+      result.identifier().as_string(), target.id.as_string());
 }
 
 exprt python_list::build_concat_list_call(
@@ -1549,10 +1620,13 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
   bool seen = false;
   for (const auto &entry : *entries)
   {
-    const typet &elem_type = converter_.ns.follow(entry.second);
     // A tuple is stored inline, so its byte width is as static as a scalar's;
-    // a nested list or a dict is stored by pointer, where a byte width says
-    // nothing about the value and the models must keep their identity paths.
+    // a nested list, a dict or an instance is stored by pointer, where a byte
+    // width says nothing about the value and the models must keep their
+    // identity paths.
+    if (converter_.is_heap_migrated_class_type(entry.second))
+      return 0;
+    const typet &elem_type = converter_.ns.follow(entry.second);
     const type2tc elem_type2 =
       elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
     if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
@@ -2009,20 +2083,47 @@ exprt python_list::build_tuple_copy_call(
   return copy;
 }
 
-void python_list::build_mark_tuple_call(const exprt &list)
+static void add_mark_call(
+  python_converter &converter,
+  const char *model,
+  const std::vector<exprt> &arguments,
+  const nlohmann::json &element)
 {
   code_function_callt mark;
-  mark.function() =
-    build_symbol(list_model_function(converter_, "__ESBMC_list_mark_tuple"));
-  mark.arguments().push_back(list);
-  mark.location() = converter_.get_location_from_decl(list_value_);
-  converter_.add_instruction(mark);
+  mark.function() = build_symbol(list_model_function(converter, model));
+  mark.arguments() = arguments;
+  mark.location() = converter.get_location_from_decl(element);
+  converter.add_instruction(mark);
+}
+
+void python_list::build_mark_tuple_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_tuple", {list}, list_value_);
+}
+
+void python_list::build_mark_set_call(const exprt &list)
+{
+  add_mark_call(converter_, "__ESBMC_list_mark_set", {list}, list_value_);
+}
+
+void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
+{
+  add_mark_call(
+    converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
 {
   return build_call_expr(
     list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    bool_type(),
+    {list});
+}
+
+exprt python_list::build_is_set_call(const exprt &list)
+{
+  return build_call_expr(
+    list_model_function(converter_, "__ESBMC_list_is_set"),
     bool_type(),
     {list});
 }
@@ -2269,9 +2370,7 @@ exprt python_list::build_remove_list_call(
 
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.
-  expr2tc rr2;
-  migrate_expr(build_symbol(remove_ret), rr2);
-  guard.cond() = migrate_expr_back(not2tc(rr2));
+  guard.cond() = migrate_expr_back(not2tc(symbol_expr2tc(remove_ret)));
   guard.then_case() = throw_code;
   guard.location() = elem_info.location;
   guard.location().property("skipped");

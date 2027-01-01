@@ -1,0 +1,4 @@
+CORE
+main.c
+--termination --max-k-step 6
+^VERIFICATION FAILED$

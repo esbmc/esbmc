@@ -240,7 +240,13 @@ exprt function_call_expr::build_temporary_receiver(
     converter_.add_instruction(
       code_expressiont(abstract_instantiation_error(ctor_call)));
 
-  if (is_abstract || !class_defines_init(converter_.ast(), class_name))
+  // An imported class is defined in its own module (#13926).
+  const nlohmann::json *home = nullptr;
+  if (find_class_def(converter_.ast(), class_name).is_null())
+    home = converter_.find_imported_class_module(class_name).first;
+  if (
+    is_abstract ||
+    !class_defines_init(home ? *home : converter_.ast(), class_name))
   {
     // No __init__ anywhere in the MRO: there is no constructor symbol to call,
     // so an uninitialised instance is all the receiver can be.
@@ -527,6 +533,7 @@ exprt function_call_expr::handle_generic_hash()
     return build_symbol(tmp);
   }
 
+  converter_.raise_if_unhashable(arg_node);
   converter_.refuse_skipped_hash(arg.type(), "hash()", location);
   exprt nondet_value("sideeffect", int_type);
   nondet_value.statement("nondet");
@@ -2968,7 +2975,7 @@ exprt function_call_expr::handle_tuple_method() const
   if (method_name == "count")
   {
     // sum(t.element_i == elem ? 1 : 0), built in IREP2 (V.3).
-    const type2tc result_type = migrate_type(long_long_int_type());
+    const type2tc result_type = long_long_int_type2();
     expr2tc elem2;
     migrate_expr(elem, elem2);
     expr2tc total = gen_zero(result_type);
@@ -2993,7 +3000,7 @@ exprt function_call_expr::handle_tuple_method() const
     throw std::runtime_error("tuple.index() on empty tuple");
 
   // Build "any matched" guard so we can assert the element is present (V.3).
-  const type2tc result_type = migrate_type(long_long_int_type());
+  const type2tc result_type = long_long_int_type2();
   expr2tc elem2;
   migrate_expr(elem, elem2);
   expr2tc any_match = gen_false_expr();
@@ -3209,8 +3216,12 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  const exprt copy =
-    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt source = build_symbol(*list_symbol);
+  const exprt copy = list_helper.build_shallow_copy_call(source, call_);
+  if (
+    type_handler::is_list_type(copy.type()) &&
+    type_handler::is_list_type(source.type()))
+    list_helper.build_mark_like_call(copy, source);
   // The copy of a set is a set, so a later s.add() on it is a set method.
   if (copy.is_symbol())
     if (
@@ -3368,14 +3379,119 @@ bool function_call_expr::refuse_skipped_ordering(const typet &t) const
            converter_.get_location_from_decl(call_));
 }
 
-void function_call_expr::refuse_skipped_ordering(
+bool function_call_expr::refuse_skipped_ordering(
   const std::string &list_id) const
 {
   const auto *recorded = converter_.get_element_type_registry().find(list_id);
   if (recorded)
     for (const auto &entry : *recorded)
       if (refuse_skipped_ordering(entry.second))
-        return;
+        return true;
+  return false;
+}
+
+std::optional<typet>
+function_call_expr::sorted_tuple_type(const std::string &list_id) const
+{
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  if (!recorded || recorded->empty())
+    return std::nullopt;
+  const typet first = converter_.ns.follow(recorded->front().second);
+  bool holds_tuple = false;
+  bool differ = false;
+  for (const auto &entry : *recorded)
+  {
+    const typet type = converter_.ns.follow(entry.second);
+    holds_tuple |= tuple_handler::is_tuple_type(type);
+    differ |= type != first;
+  }
+  if (!holds_tuple)
+    return std::nullopt;
+  // Element reads are typed by position, and which element lands at a
+  // position depends on the values.
+  if (differ)
+    throw std::runtime_error(
+      "Unsupported: " + function_id_.get_function() +
+      "() over a list of tuples of different types");
+  return first;
+}
+
+code_function_callt function_call_expr::tuple_sort_call(
+  const typet &tuple_type,
+  const exprt &list,
+  const exprt &reverse) const
+{
+  // The model reads item k at byte 8 * k, as a double where bit k of the mask
+  // is set and as an int64 otherwise.
+  const auto &items =
+    to_struct_type(converter_.ns.follow(tuple_type)).components();
+  uint64_t float_items = 0;
+  for (size_t k = 0; k < items.size(); ++k)
+  {
+    const type2tc item = migrate_type(items[k].type());
+    const bool is_float = is_floatbv_type(item) && item->get_width() == 64;
+    if (
+      k >= 64 ||
+      !(is_float || (is_signedbv_type(item) && item->get_width() == 64)))
+      throw std::runtime_error(
+        "Unsupported: " + function_id_.get_function() +
+        "() over tuples holding an item that is not an int or a float");
+    float_items |= uint64_t(is_float) << k;
+  }
+
+  const symbolt *sort_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort_tuples");
+  if (!sort_func)
+    throw std::runtime_error(
+      "__ESBMC_list_sort_tuples function not found in symbol table");
+
+  code_function_callt sort_call;
+  sort_call.function() = build_symbol(*sort_func);
+  sort_call.arguments().push_back(list);
+  sort_call.arguments().push_back(from_integer(items.size(), size_type()));
+  sort_call.arguments().push_back(
+    from_integer(BigInt(float_items), unsignedbv_typet(64)));
+  sort_call.arguments().push_back(reverse);
+  sort_call.type() = empty_typet();
+  sort_call.location() = converter_.get_location_from_decl(call_);
+  return sort_call;
+}
+
+std::optional<exprt> function_call_expr::reorder_by_copy(
+  const exprt &list_arg,
+  const typet &elem_type,
+  bool ordering_refused) const
+{
+  // The reversed() and sorted() models read an int, float or str element; a
+  // list of other elements, such as tuples, is copied as it is and reordered.
+  const std::string &func_name = function_id_.get_function();
+  if (
+    (func_name != "reversed" && func_name != "sorted") || elem_type.is_nil() ||
+    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
+    type_utils::is_string_type(elem_type))
+    return std::nullopt;
+
+  if (func_name == "reversed")
+    return python_list(converter_, call_)
+      .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
+  const typet tuple_type = converter_.ns.follow(elem_type);
+  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+    return std::nullopt;
+
+  exprt reverse = false_exprt();
+  for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
+    if (kw.value("arg", "") == "reverse")
+    {
+      reverse = converter_.get_expr(kw["value"]);
+      if (!is_bool_type(scalar_probe_type(reverse.type())))
+        reverse = typecast_exprt(reverse, bool_typet());
+    }
+
+  const exprt copy =
+    python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  return copy;
 }
 
 exprt function_call_expr::handle_list_sort() const
@@ -3415,7 +3531,10 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
-  refuse_skipped_ordering(list_id);
+  // After a refusal of the elements' ordering, the call is lowered as before.
+  if (!refuse_skipped_ordering(list_id))
+    if (const std::optional<typet> tuple_type = sorted_tuple_type(list_id))
+      return tuple_sort_call(*tuple_type, build_symbol(*list_symbol), reverse);
 
   // ── Determine type_flag and float_type_id ─────────────────────────────────
   //
@@ -3758,6 +3877,7 @@ exprt function_call_expr::handle_set_method() const
   if (method_name == "add" || method_name == "discard")
   {
     exprt elem = get_expr_without_lhs(args[0]);
+    converter_.raise_if_unhashable(args[0]);
     python_list helper(converter_, call_);
     return helper.build_set_membership_call(
       *set_symbol, call_, elem, method_name);
@@ -4097,22 +4217,25 @@ exprt function_call_expr::handle_list_method() const
   throw std::runtime_error("Unsupported list method: " + method_name);
 }
 
-/// An in-place list method returns None, so assigned to a name or read as an
-/// and/or operand the call runs and its value is None rather than the model
-/// function's own result (#10160). Other value positions are left alone: the
-/// conditional and str() lowerings copy or fold a None-typed operand and would
-/// drop or repeat the call.
+/// An in-place list, set or dict method returns None, so assigned to a name or
+/// read as an and/or operand the call runs and its value is None rather than
+/// the model function's own result (#10160, #13737). Other value positions are
+/// left alone: the conditional and str() lowerings copy or fold a None-typed
+/// operand and would drop or repeat the call.
 exprt function_call_expr::none_if_assigned(exprt call) const
 {
   static const std::set<std::string> in_place = {
+    "add",
     "append",
     "appendleft",
     "clear",
+    "discard",
     "extend",
     "insert",
     "remove",
     "reverse",
-    "sort"};
+    "sort",
+    "update"};
   if (
     !converter_.assigned_call_ || call_ != *converter_.assigned_call_ ||
     !in_place.count(function_id_.get_function()))
@@ -4433,6 +4556,75 @@ exprt function_call_expr::handle_typed_list_method() const
   throw std::runtime_error("Unsupported typed list method: " + method_name);
 }
 
+// Whether @p node holds the call at @p call's position.
+static bool holds_call(const nlohmann::json &node, const nlohmann::json &call)
+{
+  if (node.is_array())
+    return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+      return holds_call(n, call);
+    });
+  if (!node.is_object())
+    return false;
+  if (
+    node.value("_type", "") == "Call" &&
+    node.value("lineno", -1) == call.value("lineno", -2) &&
+    node.value("col_offset", -1) == call.value("col_offset", -2))
+    return true;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return holds_call(n, call);
+  });
+}
+
+// Whether @p test is `isinstance(name, list)`.
+static bool is_list_check(const nlohmann::json &test, const std::string &name)
+{
+  return test.value("_type", "") == "Call" &&
+         test["func"].value("id", "") == "isinstance" &&
+         test["args"].size() == 2 && test["args"][0].value("id", "") == name &&
+         test["args"][1].value("id", "") == "list";
+}
+
+// Whether @p call runs only where `isinstance(name, list)` is false: in the
+// else of `if isinstance(name, list)` or the body of `if not isinstance(...)`.
+static bool runs_where_not_list(
+  const nlohmann::json &node,
+  const nlohmann::json &call,
+  const std::string &name)
+{
+  if (node.is_object() && node.value("_type", "") == "If")
+  {
+    const nlohmann::json &test = node["test"];
+    if (is_list_check(test, name) && holds_call(node["orelse"], call))
+      return true;
+    if (
+      test.value("_type", "") == "UnaryOp" &&
+      test["op"].value("_type", "") == "Not" &&
+      is_list_check(test["operand"], name) && holds_call(node["body"], call))
+      return true;
+  }
+  if (!node.is_object() && !node.is_array())
+    return false;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return runs_where_not_list(n, call, name);
+  });
+}
+
+// A list-typed name appended where isinstance() says it is not a list holds
+// a tuple, which the list type would misread, so its type is left unknown.
+void function_call_expr::record_appended_type(
+  const symbolt &list,
+  const nlohmann::json &arg,
+  const exprt &value) const
+{
+  if (
+    arg.value("_type", "") == "Name" &&
+    value.type() == type_handler_.get_list_type() &&
+    runs_where_not_list(converter_.ast(), call_, arg["id"]))
+    return;
+  converter_.get_element_type_registry().record(
+    list.id.as_string(), value.identifier().as_string(), value.type());
+}
+
 exprt function_call_expr::handle_list_append() const
 {
   const auto &args = call_["args"];
@@ -4548,10 +4740,7 @@ exprt function_call_expr::handle_list_append() const
   python_list list(converter_, nlohmann::json());
   value_to_append = list.as_object_reference(call_, value_to_append);
 
-  converter_.get_element_type_registry().record(
-    list_symbol->id.as_string(),
-    value_to_append.identifier().as_string(),
-    value_to_append.type());
+  record_appended_type(*list_symbol, args[0], value_to_append);
 
   return list.build_push_list_call(*list_symbol, call_, value_to_append);
 }
@@ -4975,8 +5164,7 @@ exprt function_call_expr::handle_cmath_inverse_fast_path()
         return asinh_zi;
       expr2tc asinh_zi2;
       migrate_expr(asinh_zi, asinh_zi2);
-      exprt neg_asinh =
-        migrate_expr_back(neg2tc(migrate_type(double_type()), asinh_zi2));
+      exprt neg_asinh = migrate_expr_back(neg2tc(double_type2(), asinh_zi2));
       fast_path = make_complex(half_pi, neg_asinh);
     }
     else
@@ -5846,7 +6034,7 @@ function_call_expr::get_dispatch_table()
     // Set methods (add, discard) — matched before list methods so set
     // receivers don't fall through to the list handler.
     {[this]() { return is_set_method_call(); },
-     [this]() { return handle_set_method(); },
+     [this]() { return none_if_assigned(handle_set_method()); },
      "set methods"},
 
     // A method a list lacks, on an attribute that only ever holds a list.
@@ -5875,7 +6063,7 @@ function_call_expr::get_dispatch_table()
 
     // Dict methods
     {[this]() { return is_dict_method_call(); },
-     [this]() { return handle_dict_method(); },
+     [this]() { return none_if_assigned(handle_dict_method()); },
      "dict methods"},
 
     // Math module functions (isnan, isinf)
@@ -7792,7 +7980,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       return python_list(converter_, call_).build_reversed_str_call(list_arg);
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
-    refuse_skipped_ordering(list_id);
+    const bool ordering_refused = refuse_skipped_ordering(list_id);
     if (!list_id.empty())
     {
       // Check that all elements have the same type and get the common type
@@ -7806,14 +7994,10 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
-    // The reversed() models read an int, float or str element; any other
-    // element, such as a tuple, is copied as it is.
     if (
-      func_name == "reversed" && !elem_type.is_nil() &&
-      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
-      !type_utils::is_string_type(elem_type))
-      return python_list(converter_, call_)
-        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+      std::optional<exprt> reordered =
+        reorder_by_copy(list_arg, elem_type, ordering_refused))
+      return reordered;
 
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
@@ -9796,7 +9980,8 @@ void function_call_expr::forward_keyword_arguments(
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
           refuse_number_to_list_argument(kw_val, params[i].type());
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
-          call.arguments()[i] = kw_val;
+          // finalize_call emits a constructor's call itself.
+          call.arguments()[i] = call_as_value(kw_val);
           break;
         }
       }

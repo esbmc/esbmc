@@ -1,0 +1,7 @@
+CORE
+main.c
+--data-races-check-only --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[main\.data-race\.[0-9]+\] +line +17 +W/W data race on c:main\.c@slot$
+^  FAILED +\[worker\.data-race\.[0-9]+\] +line +9 +W/W data race on c:.*@arg$
+^\*\* 2 of [0-9]+ properties failed

@@ -74,6 +74,14 @@ public:
   bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
+  /// A call and the type of the argument it passes a parameter.
+  using site_typet = std::pair<Json *, std::string>;
+  using call_sitest =
+    std::map<std::pair<Json *, size_t>, std::vector<site_typet>>;
+  std::vector<std::pair<std::string, std::string>> split_static_method_calls(
+    const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+    const std::map<Json *, std::pair<std::string, std::string>> &owner,
+    const call_sitest &sites);
   void retype_methods_called_on_receivers();
   bool preprocess_self_method_calls();
   void settle_self_method_calls();
@@ -134,6 +142,7 @@ private:
   std::map<Json *, std::set<std::string>> constructor_arg_types_;
   std::set<Json *> constructor_typed_params_;
   void refuse_mixed_constructor_args() const;
+  void refuse_overriding_constructor_args();
   void mark_mixed_constructor_classes();
   // Implementations live in annotation_conversion.inl unless noted.
 
@@ -402,11 +411,26 @@ private:
   // ----- class inheritance and specialisation (annotation_symbolic.inl) -----
   bool are_all_user_classes(const std::vector<std::string> &types) const;
   bool is_refinable_annotation(const std::string &type) const;
-  /// Argument types each constructor parameter annotated with a subclassed
-  /// class receives, by parameter.
+  /// Argument types each parameter annotated with a subclassed class
+  /// receives from the calls not yet weighed, by parameter.
   std::map<Json *, std::set<std::string>> base_annotated_args_;
+  /// The argument types each kind of call passes such a parameter.
+  std::map<Json *, std::map<std::string, std::set<std::string>>>
+    base_param_calls_;
+  bool has_base_annotated_params_ = false;
+  void mark_base_annotated_params();
   void note_base_annotated_arg(Json &param, const Json &arg);
   bool retype_base_annotated_param(Json &param, std::set<std::string> types);
+  bool retype_from_calls(
+    Json &param,
+    const std::string &calls,
+    const std::set<std::string> &types);
+  void retype_noted_base_params(const std::string &calls);
+  void note_self_call_base_args(
+    const std::string &cls,
+    const Json &call,
+    const Json &caller,
+    std::map<Json *, std::set<std::string>> &seen);
   bool are_specializable_types(const std::vector<std::string> &types) const;
   static bool are_scalar_list_types(const std::vector<std::string> &types);
   bool is_specialization_pending(

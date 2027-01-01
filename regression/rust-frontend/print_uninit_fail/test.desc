@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+read of uninitialised memory
+^VERIFICATION FAILED$

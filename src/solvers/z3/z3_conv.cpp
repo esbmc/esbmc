@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
-#include <iostream> /* std::cout */
 #include <limits>
 #include <tuple>
 #include <solvers/smt/fp/ir_ieee_conv.h>
@@ -136,7 +135,11 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   auto user = _options.option_values.find("z3-opt");
   if (user != _options.option_values.end())
     for (const std::string &kv : user->second)
+    {
       set_user_param(p, kv);
+      if (kv.rfind("timeout=", 0) == 0)
+        timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
+    }
   // Z3 checks the parameters when the solver first runs, so a name or value
   // it rejects reaches error_handler.
   solver.set(p);
@@ -191,6 +194,14 @@ smt_resultt z3_convt::dec_solve()
 
   log_warning("Z3 solver returned unknown: {}", solver.reason_unknown());
   return P_ERROR;
+}
+
+smt_resultt z3_convt::dec_solve_within(unsigned ms)
+{
+  solver.set("timeout", std::min(ms, timeout_ms));
+  const smt_resultt result = dec_solve();
+  solver.set("timeout", timeout_ms);
+  return result;
 }
 
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
@@ -1575,26 +1586,6 @@ void z3_smt_ast::dump() const
   std::string ast(Z3_ast_to_string(a.ctx(), a));
   log_status(
     "{}\nsort is {}", ast, Z3_sort_to_string(a.ctx(), Z3_get_sort(a.ctx(), a)));
-}
-
-void z3_convt::output_smt()
-{
-  const std::string &path = options.get_option("output");
-  /* the iostream API is just unusable */
-  if (path.empty() || path == "-")
-    print_smt_formulae(std::cout);
-  else
-  {
-    std::ofstream out(path);
-    if (out)
-    {
-      print_smt_formulae(out);
-    }
-    else
-    {
-      log_error("Failed to open output file: {}", path);
-    }
-  }
 }
 
 std::string z3_convt::dump_smt()

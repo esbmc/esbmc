@@ -1,0 +1,8 @@
+CORE
+main.c
+--incremental-bmc --k-step-factor 2 --k-step-max-jump 100 --unlimited-k-steps
+^Checking base case, k = 63$
+^Checking base case, k = 127$
+^Checking base case, k = 227$
+^Checking base case, k = 327$
+^VERIFICATION SUCCESSFUL$

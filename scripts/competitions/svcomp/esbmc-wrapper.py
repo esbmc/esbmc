@@ -519,17 +519,18 @@ def partial_order_verdict(output, prop):
   return res if res == Result.success or Result.is_fail(res) else None
 
 
-def verify_partial_order(requested, command_line, strat, prop, benchmark, witness_path):
+def verify_partial_order(requested, command_line, strat, prop, benchmark, witness_path,
+                         time_limit):
   """The verdict under --partial-order, or None when it was not requested, the
   task is not a threaded one it covers, is a witness validation, or the run
-  reaches no verdict."""
+  reaches no verdict within its share of time_limit."""
   if (not requested or witness_path or prop not in PARTIAL_ORDER_PROPERTIES
       or not check_if_benchmark_contains_pthread(benchmark)):
     return None
   po_command_line = partial_order_command_line(command_line, strat)
   if po_command_line is None:
     return None
-  output = run(po_command_line, PARTIAL_ORDER_TIMEOUT)
+  output = run(po_command_line, partial_order_timeout(time_limit))
   return partial_order_verdict(output.decode(), prop)
 
 
@@ -645,12 +646,20 @@ IR_RERUN_TIMEOUT = 120
 # Keep both runs together under the competition's 900 s limit.
 TOTAL_BUDGET = 870
 MIN_RERUN_BUDGET = 30
+# benchexec's tool-info module gives the wrapper no time limit, so a run with
+# one other than SV-COMP's passes it with --time-limit.
+DEFAULT_TIME_LIMIT = 900
 # The --partial-order attempt leaves the default command at least half the
 # budget. Its cap sits below benchexec's 6 GB, so running out falls back
 # instead of ending the task; on macOS --memlimit aborts, so it always falls
 # back there.
-PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
 PARTIAL_ORDER_MEMLIMIT = "4g"
+
+
+def partial_order_timeout(time_limit):
+  return min(time_limit, TOTAL_BUDGET) // 2
+
+
 # Wall-clock seconds and memory cap for the k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60
@@ -1226,7 +1235,7 @@ def statically_race_free(prop, arch, benchmark, witness_path):
 
 
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
-           partial_order=False):
+           partial_order=False, time_limit=DEFAULT_TIME_LIMIT):
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
@@ -1235,20 +1244,20 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
   keep_loops = False
+  # Exact products can hold the inductive step until the timeout (#13763).
+  mode_flags = "--abstract-nonlinear-step " if prop == Property.reach else ""
   if witness_path:
     violation = validate_mode == "violation"
     keep_loops = violation or has_invariants(witness_path)
+    mode_flags = "--validate-" + validate_mode + "-witness --witness " + witness_path + " "
     if violation:
       strat = "incr"
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
-
-  if witness_path:
-    esbmc_command_line += "--validate-" + validate_mode + "-witness "
-    esbmc_command_line += "--witness " + witness_path + " "
+  esbmc_command_line += mode_flags
 
   started = time.monotonic()
   result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
-                                witness_path)
+                                witness_path, time_limit)
   if result:
     return result
   result = verify_without_leak_check(esbmc_command_line, prop, witness_name(benchmark, esbmc_ci),
@@ -1530,7 +1539,9 @@ if __name__ == "__main__":
   parser.add_argument("--partial-order", action='store_true',
                       help="verify a threaded unreach-call task with ESBMC's "
                       "--partial-order, falling back to the default when it reaches no verdict "
-                      "within half of a 900 s time limit")
+                      "within half of the time limit")
+  parser.add_argument("--time-limit", type=int, default=DEFAULT_TIME_LIMIT,
+                      help="the run's CPU time limit in seconds (default: %(default)s)")
 
   args = parser.parse_args()
 
@@ -1591,6 +1602,6 @@ if __name__ == "__main__":
     add_python_module_path(benchmark)
 
   result = verify(strategy, category_property, arch, benchmark, esbmc_dargs, esbmc_ci, witness_path, validate_mode,
-                  args.partial_order)
+                  args.partial_order, args.time_limit)
 
   print(get_result_string(result))

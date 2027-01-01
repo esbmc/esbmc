@@ -1,6 +1,7 @@
 /// \file
 /// Interval Analysis
 
+#include <goto-programs/abstract-interpretation/interval_bound_checks.h>
 #include "interval_analysis.h"
 #include <goto-programs/abstract-interpretation/interval_analysis.h>
 #include <goto-programs/abstract-interpretation/interval_domain.h>
@@ -152,6 +153,23 @@ void optimize_function(
   }
 }
 
+/// The guards of the ASSUMEs that state \p bounds: one for all of them, or one
+/// each when --check-interval-bounds may have to drop some.
+static std::vector<expr2tc>
+assumption_guards(const std::vector<expr2tc> &bounds)
+{
+  if (bounds.empty() || config.options.get_bool_option("check-interval-bounds"))
+    return bounds;
+  return {conjunction(bounds)};
+}
+
+/// Marks \p instruction as the ASSUME of a bound for --check-interval-bounds.
+static void mark_bound(goto_programt::instructiont &instruction)
+{
+  if (config.options.get_bool_option("check-interval-bounds"))
+    instruction.location.comment(interval_bound_comment);
+}
+
 /*
  * Instrument an assume containing all the restriction for the set of symbols
  */
@@ -174,12 +192,13 @@ inline void instrument_symbol_constraints(
       symbol_constraints.push_back(tmp);
   }
 
-  if (!symbol_constraints.empty())
+  for (const expr2tc &guard : assumption_guards(symbol_constraints))
   {
     goto_programt::instructiont instruction;
-    instruction.make_assumption(conjunction(symbol_constraints));
+    instruction.make_assumption(guard);
     instruction.inductive_step_instruction = config.options.is_kind();
     instruction.location = it->location;
+    mark_bound(instruction);
     instruction.function = it->function;
     goto_function.body.insert_swap(it++, instruction);
   }
@@ -434,22 +453,24 @@ void instrument_loop_bounds_after_kind(
         if (!is_true(tmp))
           symbol_constraints.push_back(tmp);
       }
-      if (symbol_constraints.empty())
-        continue;
 
       // Insert via insert_swap so any incoming jumps to insert_pos (e.g.
       // the back-edge after k-induction's chain of insert_swaps) are
       // preserved — they will now land on the ASSUME and fall through to
       // the original instruction.
-      goto_programt::instructiont instruction;
-      instruction.make_assumption(conjunction(symbol_constraints));
-      instruction.inductive_step_instruction = true;
-      instruction.location = insert_pos->location;
-      // insert_pos may be a goto_check claim, whose description is not ours.
-      instruction.location.remove("comment");
-      instruction.location.remove("property");
-      instruction.function = insert_pos->function;
-      f_it->second.body.insert_swap(insert_pos, instruction);
+      for (const expr2tc &guard : assumption_guards(symbol_constraints))
+      {
+        goto_programt::instructiont instruction;
+        instruction.make_assumption(guard);
+        instruction.inductive_step_instruction = true;
+        instruction.location = insert_pos->location;
+        // insert_pos may be a goto_check claim, whose description is not ours.
+        instruction.location.remove("comment");
+        instruction.location.remove("property");
+        mark_bound(instruction);
+        instruction.function = insert_pos->function;
+        f_it->second.body.insert_swap(insert_pos, instruction);
+      }
     }
   }
 
@@ -569,8 +590,10 @@ void interval_analysis(
 
   const bool preserve_branching =
     options.get_bool_option("validate-violation-witness");
-  Forall_goto_functions (f_it, goto_functions)
-    optimize_function(interval_analysis, f_it->second, preserve_branching);
+  // Folding an expression to its interval leaves no bound to check.
+  if (!options.get_bool_option("check-interval-bounds"))
+    Forall_goto_functions (f_it, goto_functions)
+      optimize_function(interval_analysis, f_it->second, preserve_branching);
 
   if (instrument_mode == INTERVAL_INSTRUMENTATION_MODE::LOOP_MODE)
     instrument_loops(interval_analysis, goto_functions);

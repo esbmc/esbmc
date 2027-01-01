@@ -1,6 +1,7 @@
 #include <python-frontend/set/python_set.h>
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/expr.h>
+#include <python-frontend/json_utils.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
@@ -16,6 +17,7 @@
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
 #include <algorithm>
+#include <set>
 
 using namespace python_expr;
 
@@ -94,6 +96,21 @@ void set_contains_args(
   call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
   call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
 }
+
+// Whether @p node names frozenset: `frozenset` or `FrozenSet`, subscripted,
+// reached as an attribute or called.
+bool names_frozenset(const nlohmann::json &node)
+{
+  if (!node.is_object())
+    return false;
+  const std::string kind = node.value("_type", "");
+  if (kind == "Subscript" || kind == "Call")
+    return names_frozenset(
+      node.value(kind == "Call" ? "func" : "value", nlohmann::json()));
+  const std::string name =
+    kind == "Attribute" ? node.value("attr", "") : node.value("id", "");
+  return name == "frozenset" || name == "FrozenSet";
+}
 } // namespace
 
 symbolt &python_set::create_set_list()
@@ -124,8 +141,10 @@ symbolt &python_set::create_set_list()
   list_create_func_call.location() = location;
   converter_.add_instruction(list_create_func_call);
 
-  // Mark as set
+  // Mark as set, both the symbol and the object it may be stored from.
   list_symbol.is_set = true;
+  python_list(converter_, set_value_)
+    .build_mark_set_call(build_symbol(list_symbol));
 
   return list_symbol;
 }
@@ -170,6 +189,7 @@ exprt python_set::get()
       to_value_expr(
         converter_.get_expr_without_lhs(e), converter_.name_space()));
     const locationt loc = converter_.get_location_from_decl(e);
+    converter_.raise_if_unhashable(e);
     converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
     only_literals = only_literals && (e["_type"] == "Constant" ||
@@ -213,6 +233,13 @@ exprt python_set::get_empty_set()
   // No elements to add for empty set
   // Type information will be determined when elements are added
   return build_symbol(set_symbol);
+}
+
+// The type id push_object needs to give a float element its own
+// __ESBMC_float_buf entry: without it the copy reads entry 0.
+static exprt float_type_id(python_converter &converter)
+{
+  return converter.get_type_handler().tagged_scalar_type_id(double_type());
 }
 
 exprt python_set::get_from_iterable(
@@ -487,8 +514,8 @@ exprt python_set::get_from_iterable(
       // Break if we hit the null terminator (V.3: built in IREP2).
       expr2tc elem2;
       migrate_expr(elem_expr, elem2);
-      exprt is_zero = migrate_expr_back(
-        equality2tc(elem2, gen_zero(migrate_type(char_type()))));
+      exprt is_zero =
+        migrate_expr_back(equality2tc(elem2, gen_zero(char_type2())));
       code_breakt brk;
       code_ifthenelset break_if;
       break_if.cond() = is_zero;
@@ -520,9 +547,8 @@ exprt python_set::get_from_iterable(
       loop_body.copy_to_operands(contains_call);
 
       // V.3: build the "not contained" guard in IREP2.
-      expr2tc cr2;
-      migrate_expr(build_symbol(contains_result), cr2);
-      exprt not_contains = migrate_expr_back(not2tc(cr2));
+      exprt not_contains =
+        migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
       code_blockt push_block;
       exprt push_call = build_call_expr(
@@ -532,7 +558,7 @@ exprt python_set::get_from_iterable(
            ? build_symbol(set_symbol)
            : build_address_of(build_symbol(set_symbol)),
          build_symbol(*elem_obj_sym),
-         from_integer(BigInt(0), size_type()),
+         float_type_id(converter_),
          from_integer(BigInt(0), int_type())});
       push_call.location() = loc;
       push_block.copy_to_operands(
@@ -717,15 +743,14 @@ exprt python_set::build_set_union_call(
     bool_type(),
     {build_symbol(result_set),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter_),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
   then_block.copy_to_operands(converter_.convert_expression_to_code(push_call));
 
   // V.3: build the "not contained" guard in IREP2.
-  expr2tc cr2;
-  migrate_expr(build_symbol(contains_result), cr2);
-  exprt not_contains = migrate_expr_back(not2tc(cr2));
+  exprt not_contains =
+    migrate_expr_back(not2tc(symbol_expr2tc(contains_result)));
 
   codet if_stmt;
   if_stmt.set_statement("ifthenelse");
@@ -827,7 +852,7 @@ void python_set::emit_filtered_extend(
     bool_type(),
     {build_symbol(sink),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
 
@@ -981,8 +1006,11 @@ exprt python_set::build_set_method_call(
   }
 
   if (method_name == "symmetric_difference")
+    // Another iterable may repeat an element.
     return build_set_symmetric_difference_call(
-      build_symbol(self), other, element);
+      build_symbol(self),
+      build_set_union_call(build_symbol(create_set_list()), other, element),
+      element);
 
   // The non-mutating union/intersection/difference methods reuse the same
   // builders as the |, & and - operators; each returns a fresh set and leaves
@@ -1051,6 +1079,8 @@ exprt python_set::handle_operations(
   resolve_list_call(rhs);
 
   python_set set_handler(converter, element);
+  if (const symbolt *target = set_handler.in_place_target(op, lhs))
+    return set_handler.update_in_place(*target, op, lhs, rhs);
 
   // Map Python set operations to internal functions
   if (op == "Sub") // Set difference: a - b
@@ -1063,6 +1093,55 @@ exprt python_set::handle_operations(
     return set_handler.build_set_symmetric_difference_call(lhs, rhs, element);
 
   return nil_exprt();
+}
+
+const symbolt *
+python_set::in_place_target(const std::string &op, const exprt &lhs)
+{
+  static const std::set<std::string> set_ops = {
+    "BitOr", "BitAnd", "Sub", "BitXor"};
+  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.count(op))
+    return nullptr;
+  // A frozenset has no in-place operators: `fs |= t` binds fs to a new
+  // frozenset and leaves an alias of the old one unchanged.
+  const nlohmann::json &target = set_value_["target"];
+  if (target.value("_type", "") == "Name")
+  {
+    const nlohmann::json decl = json_utils::find_var_decl(
+      target.value("id", ""),
+      converter_.current_function_name(),
+      converter_.ast());
+    if (
+      decl.is_object() &&
+      (names_frozenset(decl.value("annotation", nlohmann::json())) ||
+       names_frozenset(decl.value("value", nlohmann::json()))))
+      return nullptr;
+  }
+  return python_list(converter_, set_value_).in_place_target(lhs, set_value_);
+}
+
+exprt python_set::update_in_place(
+  const symbolt &target,
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const exprt self = build_symbol(target);
+  // As set.update: push each element of rhs that self lacks.
+  if (op == "BitOr")
+    emit_filtered_extend(converter_, rhs, self, target, false, set_value_);
+  else
+  {
+    // The result is built apart first, so rhs may be self.
+    const exprt result =
+      op == "Sub" ? build_set_difference_call(self, rhs, set_value_)
+      : op == "BitAnd"
+        ? build_set_intersection_call(self, rhs, set_value_)
+        : build_set_symmetric_difference_call(self, rhs, set_value_);
+    python_list(converter_, set_value_)
+      .replace_items(target, result, set_value_);
+  }
+  return lhs;
 }
 
 exprt python_set::build_set_symmetric_difference_call(

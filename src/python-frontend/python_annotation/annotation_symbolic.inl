@@ -58,15 +58,45 @@ bool python_annotation<Json>::is_refinable_annotation(
   return false;
 }
 
-/// Records the type @p arg passes to a constructor parameter annotated with
-/// a class the program subclasses, for retype_base_annotated_param.
+/// Marks each parameter of a module class's method annotated with a class
+/// the program subclasses, so that what every kind of call passes it is
+/// weighed together (#13679).
+template <class Json>
+void python_annotation<Json>::mark_base_annotated_params()
+{
+  for (Json &cls : ast_["body"])
+  {
+    if (cls.value("_type", "") != "ClassDef")
+      continue;
+    for (Json &method : cls["body"])
+    {
+      if (method.value("_type", "") != "FunctionDef")
+        continue;
+      for (Json &param : method["args"]["args"])
+      {
+        const Json annotation = param.value("annotation", Json());
+        const std::string type =
+          annotation.is_object() ? annotation.value("id", std::string()) : "";
+        if (
+          !type.empty() && is_refinable_annotation(type) &&
+          json_utils::is_class(type, ast_))
+        {
+          param["_annotated_base"] = type;
+          has_base_annotated_params_ = true;
+        }
+      }
+    }
+  }
+}
+
+/// Records the type @p arg passes to a parameter mark_base_annotated_params
+/// marked, for retype_noted_base_params.
 template <class Json>
 void python_annotation<Json>::note_base_annotated_arg(
   Json &param,
   const Json &arg)
 {
-  const std::string type = param["annotation"].value("id", std::string());
-  if (!json_utils::is_class(type, ast_) || !is_refinable_annotation(type))
+  if (!param.contains("_annotated_base"))
     return;
   const Json &scope =
     current_func != nullptr ? (*current_func)["body"] : ast_["body"];
@@ -115,6 +145,94 @@ bool python_annotation<Json>::retype_base_annotated_param(
     return true;
   }
   return false;
+}
+
+/// Retypes @p param from the types the calls of kind @p calls pass it
+/// (@p types, replacing what they passed before) together with what the
+/// other kinds pass it: a constructor, a method call on a temporary, on a
+/// named receiver or on `self`. A parameter that is not marked is retyped
+/// from @p types alone.
+template <class Json>
+bool python_annotation<Json>::retype_from_calls(
+  Json &param,
+  const std::string &calls,
+  const std::set<std::string> &types)
+{
+  if (!param.contains("_annotated_base"))
+    return retype_base_annotated_param(param, types);
+  auto &by_kind = base_param_calls_[&param];
+  by_kind[calls] = types;
+  std::set<std::string> all;
+  for (const auto &kind : by_kind)
+    all.insert(kind.second.begin(), kind.second.end());
+  return retype_base_annotated_param(param, all);
+}
+
+/// Retypes each parameter note_base_annotated_arg recorded from calls of
+/// kind @p calls.
+template <class Json>
+void python_annotation<Json>::retype_noted_base_params(const std::string &calls)
+{
+  for (const auto &[param, types] : base_annotated_args_)
+    retype_from_calls(*param, calls, types);
+  base_annotated_args_.clear();
+}
+
+/// Records in @p seen the class each argument of `self.m(args)` call @p call,
+/// made in method @p caller of class @p cls, passes to a marked parameter of
+/// each method the call can run: m as @p cls finds it, or an override of m in
+/// a subclass of @p cls.
+template <class Json>
+void python_annotation<Json>::note_self_call_base_args(
+  const std::string &cls,
+  const Json &call,
+  const Json &caller,
+  std::map<Json *, std::set<std::string>> &seen)
+{
+  const Json &attr = call["func"]["attr"];
+  std::vector<Json *> methods;
+  for (const std::string &owner : get_class_ancestors(cls))
+    if (Json *method = class_method(owner, attr))
+    {
+      methods.push_back(method);
+      break;
+    }
+  for (const Json &stmt : ast_["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (stmt.value("_type", "") != "ClassDef" || name == cls)
+      continue;
+    Json *method = class_method(name, attr);
+    if (method == nullptr)
+      continue;
+    const std::vector<std::string> ancestors = get_class_ancestors(name);
+    if (std::find(ancestors.begin(), ancestors.end(), cls) != ancestors.end())
+      methods.push_back(method);
+  }
+  const Json &args = call["args"];
+  for (Json *method : methods)
+  {
+    Json &params = (*method)["args"]["args"];
+    for (size_t i = 1; i < params.size(); ++i)
+    {
+      if (
+        !(*method)["decorator_list"].empty() ||
+        !params[i].contains("_annotated_base"))
+        continue;
+      std::string type;
+      if (i - 1 < args.size() && call["keywords"].empty())
+      {
+        const Json &arg = args[i - 1];
+        const std::string name = arg.value("_type", "") == "Call"
+                                   ? arg["func"].value("id", std::string())
+                                   : "";
+        type = !name.empty() && json_utils::is_class(name, ast_)
+                 ? name
+                 : self_call_arg_type(arg, caller);
+      }
+      seen[&params[i]].insert(is_unresolved_arg_type(type) ? "" : type);
+    }
+  }
 }
 
 // Lists whose element types differ between call sites, e.g. list[str] and

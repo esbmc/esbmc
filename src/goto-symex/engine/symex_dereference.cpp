@@ -65,36 +65,6 @@ void symex_dereference_statet::dereference_assume(const guard2tc &guard)
   goto_symex.assume(not2tc(g));
 }
 
-bool symex_dereference_statet::has_failed_symbol(
-  const expr2tc &expr,
-  const symbolt *&symbol)
-{
-  if (is_symbol2t(expr))
-  {
-    // Null and invalid name lookups will fail.
-    if (
-      to_symbol2t(expr).thename == "NULL" ||
-      to_symbol2t(expr).thename == "INVALID")
-      return false;
-
-    const symbolt &ptr_symbol =
-      *goto_symex.ns.lookup(to_symbol2t(expr).thename);
-
-    const irep_idt &failed_symbol = ptr_symbol.get_type().failed_symbol();
-
-    if (failed_symbol == "")
-      return false;
-
-    const symbolt *s = goto_symex.ns.lookup(failed_symbol);
-    if (!s)
-      return false;
-    symbol = s;
-    return true;
-  }
-
-  return false;
-}
-
 static bool is_pure_integer(const expr2tc &e)
 {
   if (!is_bv_type(e) || is_dereference2t(e))
@@ -323,13 +293,15 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
     return true;
 
   // A thread-local global is renamed per-thread to level1/level2 (not
-  // level*_global), yet it has static (whole-thread) lifetime — it is not a
-  // stack local that can expire. Treat any static-lifetime symbol as live;
-  // otherwise the per-thread stack-frame search below (meant for locals) fails
-  // to find it and wrongly reports an expired-pointer dereference.
+  // level*_global), yet it is not a stack local: it lives until its thread ends
+  // (C17 6.2.4p4). The stack-frame search below would not find it. Under
+  // --partial-order symex ends each thread before it runs the next.
+  const execution_statet &ex_state = goto_symex.art1->get_cur_state();
   const symbolt *base = goto_symex.ns.lookup(to_symbol2t(sym).thename);
   if (base && base->static_lifetime)
-    return true;
+    return !base->is_thread_local ||
+           !ex_state.threads_state[to_symbol2t(sym).thread_num].thread_ended ||
+           goto_symex.options.get_bool_option("partial-order");
 
   // Python objects follow garbage-collected lifetime semantics: an instance
   // referenced after its defining function returns is still valid at runtime
@@ -349,7 +321,6 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
   goto_symex.dereference(sym, dereferencet::INTERNAL);
 
   // Symbol is renamed to at least level 1, fetch the relevant thread data
-  const execution_statet &ex_state = goto_symex.art1->get_cur_state();
   if (ex_state.is_foreign_shared_local(sym))
     return true;
 
@@ -420,7 +391,9 @@ void goto_symext::dereference(
   if (is_free(mode))
   {
     expr2tc tmp = expr;
-    while (is_typecast2t(tmp))
+    // Look through casts between pointers only: a cast from an integer is
+    // what makes the pointer, as in free((void *)16).
+    while (is_typecast2t(tmp) && is_pointer_type(to_typecast2t(tmp).from))
       tmp = to_typecast2t(tmp).from;
 
     assert(is_pointer_type(tmp));

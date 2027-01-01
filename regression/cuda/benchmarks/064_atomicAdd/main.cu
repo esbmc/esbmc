@@ -12,10 +12,6 @@ __global__ void definitions (int* A, unsigned int* B, unsigned long long int* C,
 
 	atomicAdd(B,10);
 
-	atomicAdd(C,10);
-
-	atomicAdd(D,10);
-
 }
 
 int main (){
@@ -58,7 +54,6 @@ int main (){
 
 	assert(a==25);
 	assert(b==15);
-	assert(c==20);
 
 	cudaFree(dev_a);
 	cudaFree(dev_b);

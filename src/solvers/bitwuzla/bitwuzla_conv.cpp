@@ -124,6 +124,19 @@ smt_resultt bitwuzla_convt::dec_solve()
   return P_ERROR;
 }
 
+smt_resultt bitwuzla_convt::dec_solve_within(unsigned ms)
+{
+  solve_deadline.deadline =
+    std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  guarded([&] { bitw->configure_terminator(&solve_deadline); });
+  const smt_resultt result = dec_solve();
+  guarded([&] { bitw->configure_terminator(nullptr); });
+  // A --bitwuzla-opt time limit keeps wrapping the terminator until the next
+  // solve, so it must not stop anything any more.
+  solve_deadline.deadline = std::chrono::steady_clock::time_point::max();
+  return result;
+}
+
 smt_resultt bitwuzla_convt::dec_solve_assuming(const ast_vec &assumptions)
 {
   pre_solve();

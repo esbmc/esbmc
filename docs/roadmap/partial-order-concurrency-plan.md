@@ -1,9 +1,10 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-24):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-28):** phases 1 to 3 merged; #10990 is closed, and what
+remains of phase 4 is tracked in #13865; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
-item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
-awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
+item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5 is
+a no-go (2026-12-28); `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
@@ -89,7 +90,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-24.
+**Last updated:** 2026-12-28.
 
 ## 1. Goal
 
@@ -102,8 +103,8 @@ read, and a total order on the writes to each object. This is the approach of
 CBMC's `partial_order_concurrency.cpp` and `memory_model_sc.cpp`, under
 sequential consistency.
 
-`--schedule` is left as it is. Whether it is removed is decided in phase 4
-(§4), once there are measurements.
+`--schedule` stayed until phase 4 (§4) had measurements; it is now removed
+(#13865).
 
 ## 2. Baseline
 
@@ -381,6 +382,10 @@ step first, so the YAML waypoints carry thread ids in clock order.
 - Decide whether the SV-COMP wrapper uses `--partial-order` in any category
   and whether `--schedule` is removed.
 
+`--schedule` is removed, as #13865 decided: the option, its execution state
+and formula, and the guard that tied each step to its interleaving. Its own
+tests go with it; tests that only passed it now run the default mode.
+
 Done: `scripts/dev/partial_order_compare.py` runs each pthread test of a suite
 with and without `--partial-order` and lists the disagreements. On
 `esbmc-unix` and `esbmc-unix2` (564 tests, Z3, 20 s each, 2026-11-25), the
@@ -588,9 +593,16 @@ Benchexec on the 789 `unreach-call` concurrency tasks of `svcomp27-freeze`
 the flag 519 (score 695), with no wrong result in either. The flag gains 35
 tasks and loses 2, `pthread/triangular-longest-1` and `-2`. UAutomizer
 confirms 144 of the default's 153 correctness witnesses and 154 of the
-flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. What remains of this
-phase is the maintainer's: whether a run definition passes the flag, whether
-`no-data-race` is measured with it, and whether `--schedule` is removed.
+flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. The maintainer
+decided on 2026-12-28 (#13865) to pass the flag in the ConcurrencySafety run
+definition on `unreach-call`, to measure `no-data-race` with it, and to
+remove `--schedule` in a PR of its own.
+
+The `--partial-order` attempt had a fixed 435 s, so in a 100 s or 300 s run
+a task it did not decide never reached the default command. It now takes
+half of the run's limit, which the wrapper's `--time-limit` gives, 900 s
+unless set; `scripts/benchexec.sh` passes its `TIMEOUT` there, since
+benchexec's `-T` changes the limit without telling the tool.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
@@ -1438,8 +1450,9 @@ decides one of the 68 (`mix018`, 27.9 s). `--rounds` with Bitwuzla fails
 with "SMT solver failed" on `pthread-deagle/circular_buffer_ok` (equality
 over constant arrays); Z3 proves it. So the criterion as stated holds, 11
 tasks `--partial-order` times out on are decided within the bound, but none
-that the default at that bound does not decide. A per-path bound for
-`--infer-rounds` is the next step if the maintainer decides go.
+that the default at that bound does not decide. The maintainer
+decided **no-go** on 2026-12-28: `--rounds` and `--infer-rounds` stay as they
+are, since the default at the same bound decides the same tasks.
 
 Fixed: the round model compared an array's value at the end of a turn as a
 whole, and Bitwuzla answers unknown on such an equality over constant

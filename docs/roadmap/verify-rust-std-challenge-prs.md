@@ -4889,3 +4889,80 @@ again.
 Bounded evidence (12 keys, concrete); no challenge is solved.
 
 Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Challenge 4 (`btree::node`): writes through `values_mut` and `iter_mut` (PR vrs/pin-nested-updates)
+
+Status: done in this PR (`vrs/pin-nested-updates`, esbmc#13796). Next item of the entry above: the 4 `values_mut` crates of
+Ch4, the only ones of the 104 without a verdict.
+
+The cause is in symex, not in the frontend, and C has it too. `*v ^= x` writes a value that symex does not propagate. Symex then
+replaced the whole member of the object that holds it by a read, and dropped the constants in that member. A node is two one-field
+structs below its allocation, so its length and parent were lost and `next_kv` had no last iteration. `*v = x` was not affected,
+nor was an object whose constants are direct members. The updates inside the member are now pinned one by one, and an update that
+a newer one of the same field hides is dropped, without which symex time was cubic in the number of writes.
+
+Measured 2026-12-27 and 28 on ESBMC 9.0.0, master `0486a02fa` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). Plain
+`esbmc main.rs`, 60 s, 4 jobs, 4.5 GB:
+
+| Result (104 crates of `scripts/vrs/ch4_harnesses.py`) | Master (entries above) | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 100 (96%) | 104 (100%) | 104 (100%) |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict | 4 (4%) | 0 | 0 |
+
+The 4 crates take 2 to 4 s. `ne_pointers` under Z3 counts from runs with 7 GB (6 of 6): with 4.5 GB it sometimes ends in
+`SMT solver failed`, on master too.
+
+The 897 crates of Ch10, Ch16, Ch18 and Ch22 to Ch26 and Ch31 have the same result with and without this PR (Bitwuzla, 10 s,
+4.5 GB): 702 a verdict, 172 none, 23 rejected by rustc or the driver. So the `ascii` crates of Ch10 and the `next_back` loops of
+Ch18 have another cause.
+
+CBMC was not run: Kani 0.69.0 had no verdict on a smaller map (`range_next_u8`, above).
+
+**Cost.** Symex keeps more constants. The worst case found, writes that rotate over 32 slots four aggregates deep, takes 2.5 s
+of symex for 600 writes, against 0.3 s on master. It is linear in the number of writes.
+
+Bounded evidence (4 to 19 keys, concrete); the challenge asks for any length and a generic `K` and `V`, so it is not solved.
+
+Next: symbolic keys in Ch4, which need `--incremental-bmc` and run out of 4 GB; then folding the low bits of the address of an
+object whose alignment is known (`align_to`, Ch10 and Ch17).
+
+### Loop invariants written in the source: `esbmc::loop_invariant` (PR vrs/loop-invariant)
+
+Status: done in this PR (`vrs/loop-invariant`, esbmc#13814). Third in the order of work of "Loop invariants for unbounded
+loops": bounded loops are why no challenge is solved, and no other open PR works on them. It also fixes esbmc#13817, false
+proofs of the shared pass, in C too.
+
+`esbmc::loop_invariant(|| condition)` right before a loop of the crate is checked and then used in place of unwinding with
+`--loop-invariant-check`. The closure may call functions but not write memory.
+
+Measured 2026-12-28 on ESBMC 9.0.0, master `0486a02fa` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, 300 s, 7 GB. `scripts/vrs/loop_invariant_harnesses.py` writes 21 crates over `u8`, `u32` and `u64`
+for three functions of Ch17, copied from `library/core/src/slice/mod.rs` of verify-rust-std `583ec8f9c776`; its first lines list
+the edits. `esbmc main.rs --loop-invariant-check`:
+
+| Crates | Length | Expected | Bitwuzla | Z3 |
+|---|---|---|---|---|
+| `binary_search_*` (3) | **any**, 1 to `isize::MAX` bytes | SUCCESSFUL | 3, 14 to 21 s | 3, 118 to 229 s |
+| their `_fail` twins and `binary_search_index_*_fail` (6) | any | FAILED | 6 | 6 |
+| `dedup_*`, `revswap_*` (6) | 4 and 8 elements, unwound | SUCCESSFUL | 6 | 6 |
+| their `_fail` twins (6) | 4 and 8 elements | FAILED | 6 | 6 |
+
+Without the option `binary_search_u32` has no verdict in 60 s, after more than 2600 unwindings. CBMC was not run on the crates;
+Kani 0.69.0 verifies the fixture `loop_invariant_binary_search_pass` by unwinding (at most 16 elements).
+
+**What is proved.** For the copy of `binary_search_by`, three element types, every nonempty length and a comparator that returns
+anything: no undefined behaviour ESBMC checks, no panic, and an index in range. It is the first result here for any length in a
+loop over a slice. **What is not:** a generic `T`, core's own function (a copy is not the standard library) and the rest of
+Ch17, so the challenge is not solved.
+
+**`dedup` and `revswap` stay bounded.** ESBMC checks their invariants on entry only, warns and unwinds: the pass cannot tell what
+`mem::swap` writes through the references it is given.
+
+**Limitations.** A loop is unwound, with a warning, if it may free memory (so `Vec::push` and a `Box` dropped in it), copies
+uninitialised memory or calls through a function pointer. A slice reference or an enum that the loop reassigns gives a false
+alarm. core's own loops cannot be annotated.
+
+Next: the writes of a callee through a reference to a slice element (`mem::swap`), which `partition_dedup_by`, `reverse`,
+`rotate_*` and Ch8's sorts need; then an invariant for `slice::Iter`, for the loops of Ch18, 20 and 22.

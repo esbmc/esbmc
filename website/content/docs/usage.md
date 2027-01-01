@@ -615,7 +615,9 @@ iterations is a constant, such as `for (int i = 0; i < 10; i++)`, so symbolic
 execution runs straight-line code and prints no `Unwinding loop` lines. It
 unrolls a loop of at most 1000 iterations and leaves a longer one to symbolic
 execution; `--unlimited-goto-unwind` lifts that limit, and does nothing without
-`--goto-unwind`. Both are ignored when `--unwind` is given.
+`--goto-unwind`. Both are ignored when `--unwind` is given. The bound may also
+be a parameter that the function never changes, if every call passes it the same
+constant and the function is never called through a pointer.
 
 ```c
 #include <assert.h>
@@ -675,6 +677,14 @@ large `--k-step` would skip. With a factor above 1, k also stops at
 `--max-inductive-step` and `--max-k-step`. `--k-induction-parallel` rejects a
 factor other than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
 
+`--k-step-max-jump N` restricts the factor to where it skips nothing useful.
+ESBMC then multiplies k only after a base case that ended with every path still
+inside a loop, as in the first iterations of `for (i = 0; i < 300; i++)`, and
+raises it by at most N; after any other base case k grows by `--k-step`. With
+`--k-step-factor 2 --k-step-max-jump 1000`, a bug at k = 2 outside such a loop
+is still found at k = 2. The limit N is there because memory use grows with k
+([#13762](https://github.com/esbmc/esbmc/issues/13762)).
+
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
 loop, ESBMC reads the value each of the loop's variables had where the
@@ -683,6 +693,20 @@ assertion that the loop does not reach that state. Only the inductive step
 checks it, so it is never reported as a property of the program
 ([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
 when one of those variables is an array or a pointer.
+
+`--abstract-nonlinear-step` runs each inductive step first with every product,
+quotient and remainder of two non-constant integers as an uninterpreted
+function: equal operands give equal results, and nothing else is known. A proof
+of that step holds for the program. If there is none and a quotient or remainder
+was replaced, ESBMC runs the step again with exact arithmetic. If only products
+were replaced, it moves on to the next bound, because a step over exact products
+can take the solver longer than unrolling the loop. The base case and the
+forward condition are always exact. The option helps when a claim needs only
+that equal factors have equal products, and can lose a proof by induction that
+needs more, such as `1 * b == b`. It has no
+effect with `--termination`, `--multi-property`, `--bidirectional`,
+`--show-cex` or `--k-induction-parallel`
+([#13763](https://github.com/esbmc/esbmc/issues/13763)).
 
 A forward condition or an inductive step that fails prints no counterexample,
 since it starts from a state the program may never reach. `--show-cex` prints
@@ -2393,6 +2417,8 @@ verification:
 | `--abort-on-recursion` | call `abort()` when symbolic execution enters a recursive call, to stop there under a debugger |
 | `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
+| `--non-supported-models-as-zero` | when a value of the counterexample cannot be read from the solver, warn and use 0 instead of stopping |
+| `--no-goto-merge` | stop with an error when, after a context switch, two paths would be merged at the same instruction |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
 | `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
 
@@ -2535,6 +2561,15 @@ does not recognise is reported as a Bitwuzla error
 `--z3 --z3-opt relevancy=2`. It is applied after ESBMC's own defaults
 (`relevancy=0`, `model=true`, `proof=false`), so it can override them, and a
 parameter Z3 does not recognise is reported as a Z3 error.
+
+`--smt-symex-probe-time-limit ms` gives each solver check that symbolic
+execution makes under `--smt-thread-guard`, `--smt-symex-guard`,
+`--smt-symex-assert` or `--smt-symex-assume` at most `ms` milliseconds. A check
+that runs out of time keeps both of its outcomes, as one the solver cannot
+decide does, so only its pruning is lost; the final check has no such limit.
+Bitwuzla and Z3 apply it, and the other backends ignore it. A time limit given
+with `--bitwuzla-opt` or `--z3-opt` still applies to every check. The option is
+off by default ([#12432](https://github.com/esbmc/esbmc/issues/12432)).
 
 Floating-point arithmetic is encoded with the SMT floating-point theory
 (`fp.add`, `fp.lt`, …) on every backend that offers it — Bitwuzla, Z3, MathSAT,

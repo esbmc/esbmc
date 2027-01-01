@@ -1,4 +1,4 @@
 CORE
 main.c
---schedule --memory-leak-check --force-malloc-success
+--memory-leak-check --force-malloc-success
 ^VERIFICATION SUCCESSFUL$

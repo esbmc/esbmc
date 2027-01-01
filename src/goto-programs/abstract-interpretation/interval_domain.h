@@ -92,6 +92,9 @@ public:
   // Widening options
   static unsigned
     fixpoint_limit; /// Sets a limit for number of iterations before widening
+  /// Value of return_changes from which a join is widened. Far above
+  /// fixpoint_limit by default, as few of the calls that return are recursive.
+  static unsigned return_limit;
   static bool widening_under_approximate_bound; /// Whether to considers
                                                 /// overflows for Integers
   static bool widening_extrapolate; /// Extrapolate bound to infinity based on
@@ -284,6 +287,11 @@ public:
   /// Times a join that closes a cycle changed this state; widening waits for
   /// fixpoint_limit of them, so a variable with few values keeps its bounds.
   unsigned cycle_changes = 0;
+  /// Whether this state left a callee that may call its caller again.
+  bool left_call_cycle = false;
+
+  /// Times a join where a call returns changed this state.
+  unsigned return_changes = 0;
 
   static std::shared_ptr<interval_map> get_empty()
   {
@@ -329,6 +337,10 @@ protected:
    * @param rhs
    */
   void assume_rec(const expr2tc &lhs, expr2t::expr_ids id, const expr2tc &rhs);
+
+  /// Assumes symbol != value when value is a constant at an end of the range of
+  /// symbol.
+  void exclude_endpoint(const expr2tc &symbol, const expr2tc &value);
 
   /// Narrows the operands of \p op to where op does not overflow its type.
   void assume_no_overflow(const expr2tc &op);

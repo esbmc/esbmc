@@ -695,7 +695,10 @@ bool python_converter::is_module_receiver(
   const nlohmann::json &receiver,
   const nlohmann::json &use) const
 {
-  return is_imported_module(module_name) && !name_shadows_module(receiver, use);
+  // A class may share its module's name: the result of `datetime(...)` is an
+  // instance, not the module (#13926).
+  return receiver.value("_type", "") != "Call" &&
+         is_imported_module(module_name) && !name_shadows_module(receiver, use);
 }
 
 const nlohmann::json *python_converter::sole_method_def(
@@ -1506,7 +1509,12 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
   std::string obj = (pos == std::string::npos) ? "" : sym_id.substr(pos + 1);
   nested_sym_id.set_object(obj);
 
-  for (int i = scope_stack_.size(); i >= 0; --i)
+  // A `global` name is the module's, never an enclosing function's local of
+  // the same name (#13739), so it walks no enclosing scope.
+  const int depth = is_global_variable(nested_sym_id)
+                      ? 0
+                      : static_cast<int>(scope_stack_.size());
+  for (int i = depth; i >= 0; --i)
   {
     // Build id prefix from module + outer scopes
     for (int j = 0; j < i; ++j)
