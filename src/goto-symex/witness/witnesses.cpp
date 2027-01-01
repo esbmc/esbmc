@@ -2215,6 +2215,109 @@ static void mark_padding_read(
     v.padding_read = read;
 }
 
+/// How a witness prints a pointer `offset` bytes into the object that `model`,
+/// the solver's value for it, points to. That value can name a whole member or
+/// element where the pointer is somewhere inside it.
+static expr2tc printed_pointer(const expr2tc &model, const BigInt &offset)
+{
+  expr2tc base = model;
+  BigInt printed = 0;
+  if (is_address_of2t(model))
+  {
+    expr2tc object = to_address_of2t(model).ptr_obj;
+    expr2tc inside = compute_pointer_offset(object);
+    simplify(inside);
+    if (is_constant_int2t(inside))
+      printed = to_constant_int2t(inside).value;
+    if (printed != offset)
+      while (is_index2t(object) || is_member2t(object))
+        object = is_index2t(object) ? to_index2t(object).source_value
+                                    : to_member2t(object).source_value;
+    base = address_of2tc(object->type, object);
+  }
+  if (printed == offset)
+    return model;
+  const type2tc bytes = pointer_type2tc(char_type2());
+  return add2tc(
+    bytes, typecast2tc(bytes, base), constant_int2tc(get_int64_type(), offset));
+}
+
+/// `value` with each pointer in it as the model has it; model_value leaves them
+/// NULL. Adds to `same` the conditions under which `root` holds these pointers:
+/// several addresses print alike, so they cannot be told from the value.
+static expr2tc read_pointers(
+  const expr2tc &root,
+  const expr2tc &value,
+  smt_convt &smt_conv,
+  std::vector<expr2tc> &same)
+{
+  if (is_pointer_type(root))
+  {
+    const type2tc part_type = get_int_type(ptraddr_type2()->get_width());
+    std::vector<expr2tc> parts = {
+      pointer_object2tc(part_type, root), pointer_offset2tc(part_type, root)};
+    if (config.ansi_c.cheri)
+      parts.push_back(pointer_capability2tc(part_type, root));
+    std::vector<expr2tc> held;
+    for (const expr2tc &part : parts)
+    {
+      held.push_back(smt_conv.get_by_ast(part));
+      if (!held.back() || !is_constant_int2t(held.back()))
+      {
+        // The model leaves it free.
+        same.push_back(equality2tc(root, value));
+        return value;
+      }
+    }
+    for (size_t i = 0; i < parts.size(); ++i)
+      same.push_back(equality2tc(parts[i], held[i]));
+    const expr2tc model =
+      is_index2t(root) ? smt_conv.get(root) : smt_conv.get_by_ast(root);
+    return printed_pointer(model, to_constant_int2t(held[1]).value);
+  }
+
+  if (is_constant_struct2t(value))
+  {
+    const struct_type2t &type = to_struct_type(value->type);
+    std::vector<expr2tc> members = to_constant_struct2t(value).datatype_members;
+    for (size_t i = 0; i < members.size(); ++i)
+      members[i] = read_pointers(
+        member2tc(type.members[i], root, type.member_names[i]),
+        members[i],
+        smt_conv,
+        same);
+    return constant_struct2tc(value->type, members);
+  }
+
+  if (
+    is_constant_array2t(value) &&
+    !is_number_type(to_array_type(value->type).subtype))
+  {
+    const type2tc &subtype = to_array_type(value->type).subtype;
+    std::vector<expr2tc> elems = to_constant_array2t(value).datatype_members;
+    for (size_t i = 0; i < elems.size(); ++i)
+      elems[i] = read_pointers(
+        index2tc(subtype, root, gen_ulong(i)), elems[i], smt_conv, same);
+    return constant_array2tc(value->type, elems);
+  }
+
+  if (is_with2t(value))
+  {
+    const with2t &with = to_with2t(value);
+    return with2tc(
+      value->type,
+      read_pointers(root, with.source_value, smt_conv, same),
+      with.update_field,
+      read_pointers(
+        index2tc(to_array_type(value->type).subtype, root, with.update_field),
+        with.update_value,
+        smt_conv,
+        same));
+  }
+
+  return value;
+}
+
 std::vector<collected_nondet_value> collect_enumeration_inputs(
   const symex_target_equationt &target,
   smt_convt &smt_conv)
@@ -2261,11 +2364,14 @@ std::vector<collected_nondet_value> collect_enumeration_inputs(
   for (const expr2tc &part : uninitialised_heap_reads(target, smt_conv))
     results.push_back(model_value(from_expr(part), part, target, smt_conv));
   mark_padding_read(results, target, smt_conv);
+  for (collected_nondet_value &v : results)
+    v.value_expr =
+      read_pointers(v.symbol_expr, v.value_expr, smt_conv, v.same_pointers);
   return results;
 }
 
-/// Whether `sym` holds `value`, leaving padding out unless the run depends on
-/// it.
+/// Whether `sym` holds `value`, leaving pointers out (read_pointers), and
+/// padding unless the run depends on it.
 static expr2tc
 same_value(const expr2tc &sym, const expr2tc &value, bool padding_read)
 {
@@ -2277,6 +2383,9 @@ same_value(const expr2tc &sym, const expr2tc &value, bool padding_read)
     type2tc bv_type = get_uint_type(sym->type->get_width());
     return equality2tc(bitcast2tc(bv_type, sym), bitcast2tc(bv_type, value));
   }
+
+  if (is_pointer_type(sym->type))
+    return gen_true_expr();
 
   // read_sparse_array: two inputs that agree on the elements read are the same.
   if (is_read_sparsely(sym->type))
@@ -2360,6 +2469,8 @@ expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
   for (const auto &n : nondets)
   {
     expr2tc eq = same_value(n.symbol_expr, n.value_expr, n.padding_read);
+    for (const expr2tc &pointer : n.same_pointers)
+      eq = and2tc(eq, pointer);
     conj = conj ? expr2tc(and2tc(conj, eq)) : eq;
   }
   return not2tc(conj);

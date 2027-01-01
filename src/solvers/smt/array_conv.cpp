@@ -547,18 +547,22 @@ array_convt::mk_bounded_array_equality(const array_ast *a1, const array_ast *a2)
 expr2tc
 array_convt::get_array_elem(smt_astt a, uint64_t index, const type2tc &subtype)
 {
+  smt_astt element = element_in_model(array_downcast(a), index);
+  return element ? ctx->get_by_ast(subtype, element) : expr2tc();
+}
+
+smt_astt array_convt::element_in_model(const array_ast *mast, uint64_t index)
+{
   // During model building: get the value of an array at a particular, explicit,
   // index.
-  const array_ast *mast = array_downcast(a);
-
-  if (!is_unbounded_array(a->sort) && (index < mast->array_fields.size()))
-    return ctx->get_by_ast(subtype, mast->array_fields[index]);
+  if (!is_unbounded_array(mast->sort) && (index < mast->array_fields.size()))
+    return mast->array_fields[index];
 
   if (mast->base_array_id >= array_valuation.size())
   {
     // This is an array that was not previously converted, therefore doesn't
     // appear in the valuation table. Therefore, all its values are free.
-    return expr2tc();
+    return nullptr;
   }
 
   // Fetch all the indexes
@@ -583,15 +587,22 @@ array_convt::get_array_elem(smt_astt a, uint64_t index, const type2tc &subtype)
   if (it == indexes.end())
   {
     // Then this index wasn't modelled in any way.
-    return expr2tc();
+    return nullptr;
   }
 
-  // We've found an index; pick its value out, convert back to expr.
+  // We've found an index; pick its value out.
   const ast_vect &solver_values =
     array_valuation[mast->base_array_id][mast->array_update_num];
   assert(i < solver_values.size());
 
-  return ctx->get_by_ast(subtype, solver_values[i]);
+  return solver_values[i];
+}
+
+smt_astt
+array_ast::element_in_model(smt_solver_baset *, const expr2tc &index) const
+{
+  return array_ctx->element_in_model(
+    this, to_constant_int2t(index).value.to_uint64());
 }
 
 void array_convt::add_array_constraints_for_solving()

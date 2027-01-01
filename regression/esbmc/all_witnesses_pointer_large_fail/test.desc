@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-witnesses --max-witnesses 2
+max-witnesses cap reached
+^VERIFICATION FAILED$

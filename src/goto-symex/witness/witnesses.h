@@ -301,6 +301,9 @@ struct collected_nondet_value
   type2tc type;            // The type
   // Whether the run depends on padding, so that inputs may differ there only.
   bool padding_read = false;
+  // That each pointer in symbol_expr is the one in value_expr; set by
+  // collect_enumeration_inputs.
+  std::vector<expr2tc> same_pointers;
 };
 
 /// Collect all nondet values from SSA. `harness_inputs_only` drops the

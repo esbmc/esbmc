@@ -73,6 +73,9 @@ public:
     const expr2tc &idx_expr = expr2tc()) const override;
   smt_astt select(smt_solver_baset *ctx, const expr2tc &idx) const override;
 
+  smt_astt
+  element_in_model(smt_solver_baset *ctx, const expr2tc &index) const override;
+
   bool constrained_at_recorded_indexes() const override
   {
     return is_unbounded_array(sort);
@@ -144,6 +147,8 @@ public:
     smt_sortt subtype) override;
   expr2tc
   get_array_elem(smt_astt a, uint64_t index, const type2tc &subtype) override;
+  /** The term holding the element at @p index in the model; null if free. */
+  smt_astt element_in_model(const array_ast *mast, uint64_t index);
   smt_astt
   convert_array_of(smt_astt init_val, unsigned long domain_width) override;
   void add_array_constraints_for_solving() override;
