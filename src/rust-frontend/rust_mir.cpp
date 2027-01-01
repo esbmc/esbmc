@@ -539,6 +539,12 @@ const char *const tracked_offset_id = "c:@__ESBMC_rust_tracked_offset";
 // value: arguments one after the other, or the result, at offset 0.
 const char *const passed_id = "c:@__ESBMC_rust_passed";
 
+// The size of the floats that the current memcpy or memmove copies, else 0.
+expr2tc copied_float_size()
+{
+  return symbol2tc(size_type2(), "c:@__ESBMC_rust_copied_float_size");
+}
+
 expr2tc uninit()
 {
   return symbol2tc(get_bool_type(), uninit_id);
@@ -4973,6 +4979,15 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     copy_bytes(source, target, count);
     return;
   }
+  if (is_floatbv_type(element))
+  {
+    body.push_back(code_assign2tc(
+      copied_float_size(), constant_int2tc(size_type2(), size), loc));
+    copy_bytes(source, target, count);
+    body.push_back(
+      code_assign2tc(copied_float_size(), gen_zero(size_type2()), loc));
+    return;
+  }
   const std::string label =
     "copy" + std::to_string(object.operands.data[1].value);
   // symex reads a struct through `source + i` only where one starts in the
@@ -6780,7 +6795,8 @@ expr2tc convertert::declare_local(
 
 // `__ESBMC_memcpy` and `__ESBMC_memmove` copy the range in one assignment when
 // symex can; otherwise they call `__memcpy_impl` and `__memmove_impl`, which
-// are this byte loop.
+// are these loops. Floats are copied whole: a float array cannot hold the
+// bytes of a partly copied NaN (#8711).
 expr2tc convertert::copy_function(bool overlapping)
 {
   const std::string name = overlapping ? "memmove" : "memcpy";
@@ -6799,18 +6815,38 @@ expr2tc convertert::copy_function(bool overlapping)
   const expr2tc count =
     declare_local(names[2].as_string(), parameters[2], true);
   const expr2tc index = declare_local(impl + "@i", size_type2(), false);
-  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
 
   auto caller = std::move(body);
   body = {code_decl2tc(size_type2(), impl + "@i")};
-  copy_loop(
-    typecast2tc(byte_pointer, dst),
-    typecast2tc(byte_pointer, src),
-    count,
-    index,
-    name,
-    overlapping,
-    location(0));
+  const locationt loc = location(0);
+  const std::string done = name + "_done";
+  for (const type2tc &element :
+       {float_type2(), double_type2(), get_uint8_type()})
+  {
+    const expr2tc size =
+      constant_int2tc(size_type2(), type_byte_size(element));
+    const std::string label = name + std::to_string(element->get_width());
+    if (is_floatbv_type(element))
+      body.push_back(code_ifthenelse2tc(
+        notequal2tc(copied_float_size(), size),
+        code_goto2tc(label + "_skip", loc),
+        expr2tc(),
+        loc));
+    const type2tc pointer = pointer_type2tc(element);
+    copy_loop(
+      typecast2tc(pointer, dst),
+      typecast2tc(pointer, src),
+      div2tc(size_type2(), count, size),
+      index,
+      label,
+      overlapping,
+      loc);
+    body.push_back(code_goto2tc(done, loc));
+    body.push_back(code_label2tc(
+      label + "_skip", code_block2tc(std::vector<expr2tc>{}), loc));
+  }
+  body.push_back(
+    code_label2tc(done, code_block2tc(std::vector<expr2tc>{}), loc));
   add_function_symbol(impl, type, code_block2tc(body));
   body = std::move(caller);
   return symbol2tc(type, id);
@@ -6866,6 +6902,7 @@ std::vector<expr2tc> convertert::add_symex_globals()
     {"__ESBMC_alloc_align", sizes},
     {"__ESBMC_rust_layout_size", sizes},
     {"__ESBMC_rust_extent", sizes},
+    {"__ESBMC_rust_copied_float_size", size_type2()},
     {"__ESBMC_rounding_mode", get_int32_type()}};
   if (track_uninit)
     globals.insert(
