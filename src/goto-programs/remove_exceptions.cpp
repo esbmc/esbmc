@@ -745,6 +745,8 @@ private:
     sym.name = id;
     sym.mode = "C";
     typet t1 = migrate_type_back(obj_type);
+    // __cxa_allocate_exception aligns like malloc.
+    raise_to_allocated_alignment(t1, obj_type, ns);
     sym.set_type(t1);
     sym.set_value(gen_zero(t1));
     sym.lvalue = true;
