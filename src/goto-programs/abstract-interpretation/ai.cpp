@@ -2,6 +2,7 @@
 /// Abstract Interpretation
 
 #include "ai.h"
+#include "recast_functions.h"
 
 #include <algorithm>
 #include <cassert>
@@ -128,35 +129,6 @@ static const code_type2t *called_type(const type2tc &type)
   return is_code_type(t) ? &to_code_type(t) : nullptr;
 }
 
-/// Adds to @p recast the functions whose address @p expr casts to a type that
-/// does not tell how they are called.
-static void get_recast_functions(
-  const expr2tc &expr,
-  const namespacet &ns,
-  std::set<irep_idt> &recast)
-{
-  if (is_nil_expr(expr))
-    return;
-  if (is_typecast2t(expr))
-  {
-    expr2tc from = to_typecast2t(expr).from;
-    while (is_typecast2t(from))
-      from = to_typecast2t(from).from;
-    if (is_address_of2t(from) && is_symbol2t(to_address_of2t(from).ptr_obj))
-    {
-      const symbol2t &f = to_symbol2t(to_address_of2t(from).ptr_obj);
-      const code_type2t *to = called_type(expr->type);
-      if (
-        is_code_type(f.type) &&
-        (!to || !fixes_arity(*to) ||
-         !function_is_type_compatible(*to, to_code_type(f.type), ns)))
-        recast.insert(f.thename);
-    }
-  }
-  expr->foreach_operand(
-    [&](const expr2tc &op) { get_recast_functions(op, ns, recast); });
-}
-
 /// A call through a pointer enters the functions that symex would call: those
 /// whose type fits the pointer's, or all if none does. A function whose address
 /// is cast to a type that it does not fit is one more target of every call, as
@@ -172,13 +144,8 @@ void ai_baset::build_pointer_calls(
 
   const std::set<irep_idt> taken_functions =
     address_taken_functions(goto_functions);
-  std::set<irep_idt> recast;
-  forall_goto_functions (f_it, goto_functions)
-    forall_goto_program_instructions (i_it, f_it->second.body)
-    {
-      get_recast_functions(i_it->code, ns, recast);
-      get_recast_functions(i_it->guard, ns, recast);
-    }
+  const std::set<irep_idt> recast =
+    recast_functions(goto_functions, taken_functions, ns);
 
   std::map<std::vector<irep_idt>, irep_idt> body_of;
   forall_goto_functions (f_it, goto_functions)
