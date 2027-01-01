@@ -5998,12 +5998,16 @@ void convertert::find_maybe_uninit()
 }
 
 // The locals of which the function takes the address, or that may hold
-// uninitialised data.
+// uninitialised data. Any function may take the address of a static item.
 std::vector<bool> convertert::followed_locals(const rust_functiont &input) const
 {
   std::vector<bool> result;
   for (size_t i = 0; i < input.locals.size; ++i)
-    result.push_back(maybe_uninit[type_index(input.locals.data[i].type)]);
+  {
+    const auto &local = input.locals.data[i];
+    result.push_back(
+      local.is_static == 2 || maybe_uninit[type_index(local.type)]);
+  }
   for (size_t i = 0; i < input.blocks.size; ++i)
   {
     const auto &statements = input.blocks.data[i].statements;

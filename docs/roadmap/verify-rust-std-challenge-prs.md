@@ -5542,4 +5542,22 @@ Next: esbmc#14574, as a false proof outranks a feature; then `from_slice` of any
 
 ### Native Rust frontend: the padding of statics (esbmc#14574)
 
-Status: in progress (this PR) (`vrs/fix-14574-static-padding`). Named next by the entry above: a read of the padding of a static verified, a false proof.
+Status: done in this PR (`vrs/fix-14574-static-padding`, esbmc#14578). Named next by the entry above: a read of the padding of a static verified, a false proof.
+
+The check of uninitialised memory followed a static only in functions that borrow it. The entry function assigns a `static mut` or a static with interior mutability
+without a borrow, so its padding counted as initialised. It is now followed wherever it is named. This is also the static behind `Arc::<[T]>::default()` (Ch27).
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `21579692f` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12,
+verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 60 s, 12 GB, 4 jobs:
+
+| Expected verdict | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|
+| Ch7 (atomic types), 268 crates | 268 (100%), at most 0.3 s | 268 (100%), at most 0.2 s |
+| Ch27 (`Arc`), 283 crates | 283 (100%), at most 0.6 s | 283 (100%), at most 36.4 s |
+
+None has a wrong verdict or is rejected. Their GOTO programs are the same as master's, so no earlier result of these two challenges rested on the false proof. The other
+challenges' crates were not compared, and CBMC was not run on the crates again.
+
+**What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
+
+Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
