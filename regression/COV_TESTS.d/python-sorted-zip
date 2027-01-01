@@ -1,3 +1,4 @@
 regression/python/sorted_zip
 regression/python/sorted_zip_fail
 regression/python/sorted_zip_for
+regression/python/sorted_zip_for_in_function
