@@ -3993,6 +3993,41 @@ static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
   return expr2tc();
 }
 
+static bool address_of_is_provably_non_null(const expr2tc &e);
+static bool is_null_pointer_value(const expr2tc &expr);
+
+bool pointer_survives_bitcast(const expr2tc &e)
+{
+  if (!is_pointer_type(e) || config.ansi_c.cheri)
+    return false;
+  if (is_null_pointer_value(e))
+    return true;
+  const expr2tc *p = &e;
+  while (is_pointer_type(*p))
+    if (is_typecast2t(*p))
+      p = &to_typecast2t(*p).from;
+    else if (is_add2t(*p) && is_constant_int2t(to_add2t(*p).side_2))
+      p = &to_add2t(*p).side_1;
+    else
+      break;
+  return address_of_is_provably_non_null(*p);
+}
+
+/// bitcast(bitcast(x, T1), T2), \p type being T2, when that is x: between
+/// integers, as for a byte read out of a `signed char` buffer, and when
+/// pointer_survives_bitcast.
+static expr2tc fold_bitcast_round_trip(const type2tc &type, const expr2tc &from)
+{
+  if (!is_bitcast2t(from))
+    return expr2tc();
+  const expr2tc &x = to_bitcast2t(from).from;
+  if (is_bv_type(type) && is_bv_type(from) && x->type == type)
+    return x;
+  if (is_pointer_type(type) && pointer_survives_bitcast(x))
+    return typecast2tc(type, x);
+  return expr2tc();
+}
+
 expr2tc bitcast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -4009,6 +4044,10 @@ expr2tc bitcast2t::do_simplify() const
   // boundary is what tells smt_memspace.cpp to materialize pointer object
   // and offset components (without it, every pointer-as-pointer use stays
   // an array index, which generates a much larger case-split tree).
+  // fold_bitcast_round_trip takes the cases that do not need it.
+  if (
+    expr2tc folded = fold_bitcast_round_trip(type, from); !is_nil_expr(folded))
+    return folded;
 
   /* Between two pointer types a bitcast keeps the (object, offset) pair, as
    * a typecast does, and only the typecast is seen through by the null,

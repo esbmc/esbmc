@@ -230,6 +230,17 @@ public:
    */
   void record_copy_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
 
+  /** If the assignment stores one byte of a pointer that names its object into
+   *  a byte array, remember it for restore_stored_pointers. */
+  void
+  record_stored_pointer_byte(const expr2tc &renamed_lhs, const expr2tc &rhs);
+  bool substitute_stored_bytes(expr2tc &e) const;
+  using restored_mapt = std::unordered_map<const expr2t *, expr2tc>;
+  /** @p e with each concatenation that reads back all bytes of a pointer
+   *  replaced by the pointer's bits. @p restored holds the nodes visited. */
+  expr2tc
+  restore_stored_pointers(const expr2tc &e, restored_mapt &restored) const;
+
   /** Create a symex result for this run. */
   goto_symext::symex_resultt get_symex_result();
 
@@ -1982,6 +1993,14 @@ protected:
    *  away the originals' assignments and degrades counterexamples.
    */
   persistent_map<irep_idt, expr2tc, irep_id_hash> copy_definitions;
+  /**
+   *  The index and the pointer byte that an L2 generation of a byte array
+   *  stored. A read of it names the generation and the index, so the pointer
+   *  is found there. Carried in the array's value instead, the bytes would
+   *  reach the formula, which is slow to solve where paths merge.
+   */
+  persistent_map<irep_idt, std::pair<expr2tc, expr2tc>, irep_id_hash>
+    stored_pointer_bytes;
   /**
    *  prefix_index's result per and-chain node of a path guard. A node is
    *  the cached base of one guard prefix, and a guard grows by appending

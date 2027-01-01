@@ -327,11 +327,12 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   remaining_claims = sym.remaining_claims;
   simplified_claims = sym.simplified_claims;
   guard_identifier_s = sym.guard_identifier_s;
-  // Both maps bind L2 generation numbers; a forked/replayed execution
+  // These maps bind L2 generation numbers; a forked/replayed execution
   // state re-allocates generations from its snapshot's counters, so it
   // must start from the snapshot's bindings, not empty or stale ones.
   guard_definitions = sym.guard_definitions;
   copy_definitions = sym.copy_definitions;
+  stored_pointer_bytes = sym.stored_pointer_bytes;
   guard_prefix_index = sym.guard_prefix_index;
   deferred_assumptions = sym.deferred_assumptions;
   depth_limit = sym.depth_limit;
@@ -386,8 +387,104 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
 
 void goto_symext::do_simplify(expr2tc &expr)
 {
-  if (!no_simplify)
+  if (no_simplify)
+    return;
+  simplify(expr);
+  if (stored_pointer_bytes.empty())
+    return;
+  restored_mapt restored;
+  if (
+    expr2tc e = restore_stored_pointers(expr, restored); e.get() != expr.get())
+  {
+    expr = e;
     simplify(expr);
+  }
+}
+
+/// \p e without the casts and bitcasts between integers around it.
+static const expr2tc &strip_integer_casts(const expr2tc &e)
+{
+  const expr2tc *p = &e;
+  while ((is_bitcast2t(*p) || is_typecast2t(*p)) && is_bv_type(*p) &&
+         is_bv_type(*(*p)->get_sub_expr(0)))
+    p = (*p)->get_sub_expr(0);
+  return *p;
+}
+
+void goto_symext::record_stored_pointer_byte(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  if (!is_array_type(rhs) || !is_with2t(rhs))
+    return;
+  const with2t &store = to_with2t(rhs);
+  const expr2tc &value = strip_integer_casts(store.update_value);
+  if (!is_constant_int2t(store.update_field) || !is_byte_extract2t(value))
+    return;
+  const expr2tc &bits = to_byte_extract2t(value).source_value;
+  if (is_bitcast2t(bits) && pointer_survives_bitcast(to_bitcast2t(bits).from))
+    stored_pointer_bytes.set(
+      irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()),
+      {store.update_field, value});
+}
+
+/// The leaves of the concatenation \p e replaced by the pointer bytes stored
+/// there; false if one is not such a byte.
+bool goto_symext::substitute_stored_bytes(expr2tc &e) const
+{
+  if (is_concat2t(e))
+  {
+    concat2t &c = to_concat2t(e);
+    return substitute_stored_bytes(c.side_1) &&
+           substitute_stored_bytes(c.side_2);
+  }
+  const expr2tc &read = strip_integer_casts(e);
+  if (!is_index2t(read) || !is_symbol2t(to_index2t(read).source_value))
+    return false;
+  const index2t &index = to_index2t(read);
+  const auto *stored = stored_pointer_bytes.find(
+    irep_idt(to_symbol2t(index.source_value).get_symbol_name()));
+  if (!stored || stored->first != index.index)
+    return false;
+  e = stored->second;
+  return true;
+}
+
+expr2tc goto_symext::restore_stored_pointers(
+  const expr2tc &e,
+  restored_mapt &restored) const
+{
+  // An array is a chain of stores, not a read.
+  if (is_nil_expr(e) || is_array_type(e))
+    return e;
+  if (auto it = restored.find(e.get()); it != restored.end())
+    return it->second;
+
+  expr2tc result = e;
+  if (is_concat2t(e))
+  {
+    if (expr2tc bytes = e; substitute_stored_bytes(bytes))
+    {
+      simplify(bytes);
+      // Anything else is not one whole pointer.
+      if (is_bitcast2t(bytes))
+        result = bytes;
+    }
+  }
+  else
+  {
+    std::vector<expr2tc> operands;
+    bool changed = false;
+    e->foreach_operand([&](const expr2tc &op) {
+      operands.push_back(restore_stored_pointers(op, restored));
+      changed |= operands.back().get() != op.get();
+    });
+    auto next = operands.begin();
+    if (changed)
+      result->Foreach_operand([&next](expr2tc &op) { op = *next++; });
+  }
+  restored.emplace(e.get(), result);
+  return result;
 }
 
 expr2tc goto_symext::branch_decision_guard(const expr2tc &guard) const
@@ -774,6 +871,7 @@ void goto_symext::symex_assign_symbol(
   // A guarded assignment wrapped rhs in an ite above, so only genuine
   // unconditional copies reach the copy-chain map.
   record_copy_definition(renamed_lhs, rhs);
+  record_stored_pointer_byte(renamed_lhs, rhs);
 
   // Special case when the lhs is an array access, we need to get the
   // right symbol for the index
