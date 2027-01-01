@@ -3053,8 +3053,14 @@ expr2tc execution_statet::resolve_pointer_target(
   std::vector<expr2tc> *all_shared)
 {
   expr2tc tmp = ptr;
-  /* Rename it so that it can be dereferenced in current state */
-  cur_state->rename(tmp);
+  /* The value set is keyed by level 1 names: a local pointer that constant
+   * propagation leaves as a level 2 symbol resolves to unknown there (#14414).
+   * A use that does not dereference it leaves the target alone, so it needs no
+   * key. */
+  if (through_deref)
+    cur_state->top().level1.rename(tmp);
+  else
+    cur_state->rename(tmp);
   /* Both call sites check the operand is a pointer, so this is a precondition
    * rather than a case to handle: a guard here would be dead instrumentation.
    */
