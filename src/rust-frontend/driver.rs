@@ -9762,14 +9762,15 @@ fn dispatch<'tcx>(
         } else {
             concrete.into()
         };
-        // A fn item's `Fn` impl is rustc's shim, which calls the item; the
-        // item takes no receiver.
+        // The `Fn` impl of a fn item or `fn` pointer is rustc's shim, which
+        // calls the item, or through the pointer (no callee); neither takes a
+        // receiver.
         let resolve = |id, args| {
             let callee = ty::Instance::try_resolve(tcx, env, id, args).ok()??;
             model_instance(tcx, id, args, callee)
         };
         let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
-            (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
+            (Some(callee), _) if lowerable(tcx, callee.def) => (Some(callee), false, false),
             (
                 Some(
                     glue @ ty::Instance {
@@ -9789,7 +9790,7 @@ fn dispatch<'tcx>(
                     });
                     continue;
                 }
-                (glue, false, false)
+                (Some(glue), false, false)
             }
             // As in a direct call: the body runs on a reference to the value, in
             // rustc's shim if the closure must be dropped afterwards.
@@ -9803,9 +9804,9 @@ fn dispatch<'tcx>(
                 &ty::Closure(id, a),
             ) if by_value && id.is_local() => {
                 if concrete.needs_drop(tcx, env) {
-                    (shim, false, false)
+                    (Some(shim), false, false)
                 } else {
-                    (ty::Instance::new_raw(id, a), false, true)
+                    (Some(ty::Instance::new_raw(id, a)), false, true)
                 }
             }
             (
@@ -9815,9 +9816,16 @@ fn dispatch<'tcx>(
                 }),
                 &ty::FnDef(id, a),
             ) => match resolve(id, a) {
-                Some(item) if lowerable(tcx, item.def) => (item, true, false),
+                Some(item) if lowerable(tcx, item.def) => (Some(item), true, false),
                 _ => return Err(fail()),
             },
+            (
+                Some(ty::Instance {
+                    def: ty::InstanceKind::FnPtrShim(..),
+                    ..
+                }),
+                ty::FnPtr(..),
+            ) => (None, false, false),
             _ => return Err(fail()),
         };
         let data = locals.len();
@@ -9830,26 +9838,40 @@ fn dispatch<'tcx>(
             name: format!("_{data}"),
             ..Default::default()
         });
-        let mut call_args = if fn_item {
+        let no_receiver = fn_item || callee.is_none();
+        let mut call_args = if no_receiver {
             vec![]
         } else if by_value && !by_ref {
             vec![slot(data, vec![Projection::Deref])]
         } else {
             vec![slot(data, vec![])]
         };
-        // A closure body or fn item takes the argument tuple of `Fn::call`
-        // untupled.
+        // A closure body, fn item or `fn` pointer takes the argument tuple of
+        // `Fn::call` untupled.
         match inputs.get(1).map(|t| t.kind()) {
             Some(ty::Tuple(fields))
-                if fn_item || tcx.def_kind(callee.def_id()) == DefKind::Closure =>
+                if no_receiver
+                    || callee.is_some_and(|f| tcx.def_kind(f.def_id()) == DefKind::Closure) =>
             {
                 call_args
                     .extend((0..fields.len() as u32).map(|f| slot(2, vec![Projection::Field(f)])))
             }
             _ => call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![]))),
         }
-        let entry = entry.filter(|_| !callee.def_id().is_local());
-        let target = known_instance(tcx, ids, (callee, index, entry));
+        let mut call = Terminator {
+            dst: slot(0, vec![]),
+            ..jump(Op::CallIndirect, finish)
+        };
+        if let Some(callee) = callee {
+            let entry = entry.filter(|_| !callee.def_id().is_local());
+            call.op = Op::Call;
+            call.callee = known_instance(tcx, ids, (callee, index, entry)).unwrap_or_else(|| {
+                ids.push((callee, index, entry));
+                ids.len() - 1
+            });
+        } else {
+            call.arg = slot(data, vec![Projection::Deref]);
+        }
         blocks.push(Block {
             statements: (!fn_item)
                 .then(|| Statement {
@@ -9861,17 +9883,7 @@ fn dispatch<'tcx>(
                 })
                 .into_iter()
                 .collect(),
-            terminator: Terminator {
-                op: Op::Call,
-                line,
-                dst: slot(0, vec![]),
-                target: finish,
-                callee: target.unwrap_or_else(|| {
-                    ids.push((callee, index, entry));
-                    ids.len() - 1
-                }),
-                ..Default::default()
-            },
+            terminator: call,
             message: String::new(),
             targets: vec![],
             args: call_args,
