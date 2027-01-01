@@ -42,7 +42,7 @@ violate it even while a third is off
   description: "Forward and Reverse coils must never be energised simultaneously"
 ```
 
-Sound and complete.
+The encoding is [sound and complete](#soundness-and-completeness).
 
 ### `invariant`
 
@@ -56,7 +56,7 @@ A Boolean expression over LD variables holds at all times.
 ```
 
 Expression syntax: declared variable names, `!` (negation), `&&` (conjunction),
-`||` (disjunction), and `(...)` for grouping. Sound and complete.
+`||` (disjunction), and `(...)` for grouping. The encoding is [sound and complete](#soundness-and-completeness).
 
 ### `absence`
 
@@ -69,7 +69,7 @@ A Boolean expression never holds (the dual of `invariant`).
   description: "Motor must not run forward when the overload trip is active"
 ```
 
-Sound and complete.
+The encoding is [sound and complete](#soundness-and-completeness).
 
 ### `response`
 
@@ -90,7 +90,7 @@ not one-shot edges.
   justification: "TON1_PT is 2 ticks; worst-case 3 scans + 2-scan margin"
 ```
 
-Sound, but **bounded** by `max_scans`. The bound must be justified by timing
+The encoding is sound, but **bounded** by `max_scans`. The bound must be justified by timing
 analysis (recorded in the required `justification` field).
 
 ### `reachability`
@@ -110,18 +110,19 @@ unreachable**.
   justification: "Liveness check: all three outputs true simultaneously"
 ```
 
-Under k-induction the unreachability proof is sound and complete; under BMC only
-unreachability up to the unwind bound is established.
+A proof by k-induction covers every scan, but k-induction may end without a
+verdict for a state that is unreachable. BMC shows only that the state is not
+reached up to the unwinding bound.
 
 ## Soundness and completeness
 
 | Kind               | Sound? | Complete?        | Notes                                            |
 |--------------------|--------|------------------|--------------------------------------------------|
-| `mutual_exclusion` | Yes    | Yes              | Checked every scan; k-induction and BMC agree    |
+| `mutual_exclusion` | Yes    | Yes              | Checked every scan                               |
 | `invariant`        | Yes    | Yes              | As above                                         |
 | `absence`          | Yes    | Yes              | As above                                         |
 | `response`         | Yes    | Bounded          | Requires a justified `max_scans`                 |
-| `reachability`     | Yes    | No (BMC-bounded) | k-induction unreachability proof is complete     |
+| `reachability`     | Yes    | Yes              | `VERIFICATION FAILED` means the state was reached |
 
 "Sound" and "complete" describe the encoding: the assertion fails exactly when
 the property is violated. They do not promise a verdict. BMC checks only up to
