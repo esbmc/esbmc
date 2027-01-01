@@ -8705,3 +8705,28 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
 - Limitations: those in the matrix row. A `static mut` is initialised even if no code uses it, so a crate with an unused one that points to a function
   whose body does not lower is now rejected, as for a struct that holds such a pointer.
 - Next run: `char::is_alphabetic` and `is_numeric`, which stop at a call in core's `unicode_data.rs`.
+## Unicode classes of `char` increment
+
+Named next by the increment above. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 23): those in the matrix row, 20 with a verdict and 1 rejected, and `local_alloc_path_{pass,fail}`.
+- A false proof on master, found in review: a function of the crate whose path is that of a function of alloc that `runtime.rs` models, such as
+  `alloc::sync::arcinner_layout_for_value_layout`, got the model's body. `body_model` now skips the crate's own functions.
+- GOTO (`char_is_numeric_pass`, `unicode_data::n::lookup_slow`, `c` an `unsigned int`), for each range: `ASSIGN _5=178 <= c`, `ASSIGN _6=c <= 179`,
+  `ASSIGN _4=_5 && _6`, `ASSIGN found=found || _4`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 4215/4215, Z3 4191/4191; 24 are pinned to Bitwuzla. They ran before
+  `body_model` was changed; the driver writes the same output since for all 4215, and the 23 new ones pass again with both solvers. Unit tests: 1036/1036.
+  Built with LLVM 18.1.3.
+- Of the 4194 older fixtures the driver writes the same output as master, but for a line number of `runtime.rs` in the rejection of `unsupported_to_string_float`.
+- Native oracle: 22/22 agree, with the counterexamples of each solver. `oracle/char_classes.rs`: the four tables equal std for all 1111936 characters after ASCII.
+  The assertions of the seven `_pass` fixtures with a symbolic `char` also hold natively for each of the 1112064 characters.
+- Kani 0.69.0 (180 s, 15 GB): 13 of 22 agree. The other 9, which search core's table of letters for a symbolic `char`, give no verdict: 8 ran out of time and
+  1 out of memory. The oracle prints these as disagreements. When it gives up on Kani, `cbmc` keeps running, and the next fixture can then run out of memory and read FAILED.
+- Mutation (Bitwuzla): master's driver fails 17 of the 21 `char` and `str` fixtures. Every character of an `every second` range accepted fails 3, letters in place of numeric
+  characters 6, upper case in place of lower 2, no `²` and `³` 2, no U+33479 1. Without the change of `body_model` both `local_alloc_path_*` fail.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for all: 355
+  (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only. Of the 21, 5 stop at a `transmute` in the crate, 2 at a comparison of
+  `fn` pointers, 2 at an argument of an `extern` function and 2 at a constant.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. A crate that renames core (`extern crate core as c`) has its `assert!`s rejected.
+- Next run: `transmute` in the crate.
