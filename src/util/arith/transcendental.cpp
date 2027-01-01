@@ -36,7 +36,8 @@ struct math_spec
 
 const std::map<std::string, math_spec> &specs()
 {
-  static const double pi = std::numbers::pi, half_pi = pi / 2;
+  static const double pi = std::numbers::pi;
+  static const double half_pi = pi / 2;
   static const double above_minus_one = std::nextafter(-1.0, 0.0);
   // The nearest double to where gamma, and so lgamma, is smallest.
   static const double gamma_min = 1.4616321603398799;
@@ -160,8 +161,8 @@ bool exact_everywhere(const std::string &function, double x, double value)
   return function == "sqrt" || function == "rint" || !std::isfinite(value) ||
          !std::isfinite(x) ||
          (x == 0.0 &&
-          (keeps_signed_zero(function) || one_at_zero.count(function) != 0)) ||
-         (x == 1.0 && zero_at_one.count(function) != 0) ||
+          (keeps_signed_zero(function) || one_at_zero.contains(function))) ||
+         (x == 1.0 && zero_at_one.contains(function)) ||
          (function == "log2" && power_of_two);
 }
 
@@ -277,7 +278,8 @@ std::vector<piece> build_pieces(const std::string &function)
   std::vector<piece> out;
   for (std::size_t i = 0; i + 1 < points.size(); ++i)
   {
-    const double a = points[i], b = points[i + 1];
+    const double a = points[i];
+    const double b = points[i + 1];
     if (spans_pole(spec, a, b))
       continue;
     const interval left = around(function, a, false);
@@ -305,7 +307,7 @@ std::vector<piece> build_pieces(const std::string &function)
 
 bool transcendental::is_bounded(const std::string &function)
 {
-  return specs().count(function) != 0;
+  return specs().contains(function);
 }
 
 double transcendental::max_ulps()
@@ -331,7 +333,7 @@ bool transcendental::is_odd(const std::string &function)
     "arctanh",
     "cbrt",
     "erf"};
-  return odd.count(function) != 0;
+  return odd.contains(function);
 }
 
 bool transcendental::keeps_signed_zero(const std::string &function)

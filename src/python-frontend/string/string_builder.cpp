@@ -308,7 +308,7 @@ exprt string_builder::concatenate_strings(
   // Only use direct concatenation if we successfully extracted chars from both
   // operands Otherwise, fall back to C function (for pointer types, symbolic
   // values, etc.)
-  if (combined_chars.size() > 0 && lhs_chars.size() > 0 && rhs_chars.size() > 0)
+  if (!combined_chars.empty() && !lhs_chars.empty() && !rhs_chars.empty())
   {
     // Build null-terminated result as a new array
     return build_null_terminated_string(combined_chars);
@@ -381,13 +381,13 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
     else if (is_bool_type(count_type))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
 
     const symbolt &repeat_symbol = char_ptr_model_function(
@@ -533,7 +533,7 @@ exprt string_builder::concatenate_strings_via_c_function(
   // Create the function call: __python_str_concat(lhs, rhs)
   exprt concat_call = build_call_expr(
     concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
-  concat_call.location() = location;
+  concat_call.location() = std::move(location);
 
   return concat_call;
 }

@@ -138,9 +138,9 @@ std::optional<targett> loop_entry(
   const targett head = loop.get_original_loop_head();
   std::optional<targett> entry;
   for (const auto &i : body.instructions)
-    if (!inside.count(&i))
+    if (!inside.contains(&i))
       for (const targett &t : i.targets)
-        if (inside.count(&*t))
+        if (inside.contains(&*t))
         {
           if (entry && *entry != t)
             return {};
@@ -188,7 +188,7 @@ check_points(const goto_programt &body, const std::list<loopst> &loops)
     std::optional<targett> point = *entry++;
     if (
       point && *point != head &&
-      (heads.count(&**point) ||
+      (heads.contains(&**point) ||
        std::count(entries.begin(), entries.end(), point) != 1))
       point.reset();
     points.push_back(point);
@@ -260,7 +260,7 @@ targett instrument(
   for (auto &i : body.instructions)
     for (auto &t : i.targets)
       if (t == entry)
-        t = inside.count(&i) ? check : reset;
+        t = inside.contains(&i) ? check : reset;
   return check;
 }
 

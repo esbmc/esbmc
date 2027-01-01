@@ -1,10 +1,9 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2027-01-01:** steps 1-3 and 5 done; step 4 done
-except `#exact_alignment`, which goes with step 7; step 6 done except
-`object_base_alignment`, which needs step 7's `alignment` accessor. Step 7 is
-next. Parent record:
-[`irep2-migration.md`](irep2-migration.md).
+**Status at 2027-01-01:** steps 1-3 and 5 done; step 7 done
+except `#exact_alignment`, the open item of step 4, which goes with the rest of
+step 6: `object_base_alignment`, the solver and the simplifier. That PR is
+next. Parent record: [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
 
@@ -27,8 +26,10 @@ next. Parent record:
 6. **Switch the alignment sites** of `dereference.cpp`, in several parts.
    - *Done:* the sites that have only an IREP2 type: `is_aligned_member`, `spanning_step`, `add_stitched_struct_candidate` and the fallback of `record_alignment`. They no longer count an unnamed bit-field on x86, which `migrate_type_back` made them do: reading a `struct { char a; int : 20; }` at an odd offset of a `short` array was reported as misaligned.
    - *Done:* `record_alignment`, which reads the tag symbol's `get_type2()`. `add_padding` records the alignment of a Clang record, `_BitInt` and vector members included, so both forms agree.
-   - *Open, after step 7's `alignment` accessor:* `dereferencet::object_base_alignment`, the solver (`init_pointer_obj`) and the simplifier (`base_is_aligned`), in the same PR, since all three must get the same number. They read attributes of the object, `_Alignas` on a scalar or an array and `#exact_alignment`, which no IREP2 type holds.
+   - *Open, next:* `dereferencet::object_base_alignment`, the solver (`init_pointer_obj`) and the simplifier (`base_is_aligned`), in the same PR, since all three must get the same number. They read attributes of the object, `_Alignas` on a scalar or an array and `#exact_alignment`, which no IREP2 type holds.
 7. **Move object attributes off the type.** `alignment` (`value_set.cpp:1631`), `#constant` (`dereference.h:876`) and `#immutable_binding` (`dereference.cpp:4050`) describe the object, so expose them through `symbolt` accessors.
+   - *Done:* `symbolt::explicit_alignment()`, `is_const_qualified()` and `is_immutable_binding()`, which still read the legacy type. They replace every such read here but the one in `dereferencet::object_base_alignment`.
+   - *Open:* an accessor for `#exact_alignment`, in the PR that finishes step 6, its first user.
 8. **Lock it in.** Add a CI grep that fails on new legacy uses here; update the module README and `irep2-migration.md`.
 
 ## Risks

@@ -58,42 +58,41 @@ bool esbmc_parseoptionst::process_function_contracts(
   // 1. Explicit contract clauses (__ESBMC_requires, __ESBMC_ensures,
   // __ESBMC_assigns)
   // 2. __attribute__((annotate("__ESBMC_contract"))) annotation
-  auto collect_functions_with_contracts =
-    [&contracts, &goto_functions, &ctx]() {
-      std::set<std::string> result;
-      forall_goto_functions (it, goto_functions)
+  auto collect_functions_with_contracts = [&contracts, &goto_functions, &ctx] {
+    std::set<std::string> result;
+    forall_goto_functions (it, goto_functions)
+    {
+      if (!it->second.body_available)
+        continue;
+
+      std::string func_name = id2string(it->first);
+
+      // Use is_compiler_generated (which correctly handles C++ USR IDs like
+      // "c:@F@fst#*1I#") instead of a raw '#' string filter, which would
+      // incorrectly skip all C++ functions with parameters.
+      if (contracts.is_compiler_generated(func_name))
+        continue;
+
+      // Check for explicit contract clauses in function body
+      if (contracts.has_contracts(it->second.body))
       {
-        if (!it->second.body_available)
-          continue;
-
-        std::string func_name = id2string(it->first);
-
-        // Use is_compiler_generated (which correctly handles C++ USR IDs like
-        // "c:@F@fst#*1I#") instead of a raw '#' string filter, which would
-        // incorrectly skip all C++ functions with parameters.
-        if (contracts.is_compiler_generated(func_name))
-          continue;
-
-        // Check for explicit contract clauses in function body
-        if (contracts.has_contracts(it->second.body))
-        {
-          result.insert(func_name);
-          continue;
-        }
-
-        // Check for __attribute__((annotate("__ESBMC_contract"))) annotation
-        symbolt *func_sym = ctx.find_symbol(it->first);
-        if (func_sym && contracts.is_annotated_contract_function(*func_sym))
-        {
-          result.insert(func_name);
-        }
+        result.insert(func_name);
+        continue;
       }
-      return result;
-    };
+
+      // Check for __attribute__((annotate("__ESBMC_contract"))) annotation
+      symbolt *func_sym = ctx.find_symbol(it->first);
+      if (func_sym && contracts.is_annotated_contract_function(*func_sym))
+      {
+        result.insert(func_name);
+      }
+    }
+    return result;
+  };
 
   // Lambda to collect ONLY functions with __ESBMC_contract annotation
   auto collect_annotated_contract_functions =
-    [&contracts, &goto_functions, &ctx]() {
+    [&contracts, &goto_functions, &ctx] {
       std::set<std::string> result;
       forall_goto_functions (it, goto_functions)
       {
@@ -174,7 +173,9 @@ bool esbmc_parseoptionst::process_function_contracts(
   // name that was used unusable, and would reject
   // `--enforce-contract f --replace-call-with-contract "*"`, which is how four
   // existing tests enforce one function and abstract the rest.
-  std::set<std::string> to_enforce, to_replace, annotated;
+  std::set<std::string> to_enforce;
+  std::set<std::string> to_replace;
+  std::set<std::string> annotated;
 
   if (has_enforce)
     to_enforce = process_function_list(cmdline.get_values("enforce-contract"));
@@ -241,7 +242,7 @@ bool esbmc_parseoptionst::process_function_contracts(
   {
     const auto reached = called_from(goto_functions, entry_sym->id);
     for (const auto &[name, id] : enforce_ids)
-      if (reached && !reached->count(id))
+      if (reached && !reached->contains(id))
         log_warning(
           "--enforce-contract: '{}' is never called from '{}', so its "
           "contract is checked nowhere and this run verifies it vacuously; "

@@ -92,7 +92,8 @@ static void solve_zeroed_table_once(const optionst &options)
     table,
     constant_array_of2tc(
       row, constant_struct2tc(pair, std::vector<expr2tc>{zero, zero})));
-  const expr2tc i = symbol2tc(u32, "i"), j = symbol2tc(u32, "j");
+  const expr2tc i = symbol2tc(u32, "i");
+  const expr2tc j = symbol2tc(u32, "j");
   const expr2tc a =
     member2tc(u32, index2tc(pair, index2tc(row, zeroed, i), j), "a");
   solver->assert_expr(lessthan2tc(i, from_integer(4, u32)));

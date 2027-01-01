@@ -19,6 +19,11 @@ class symbolt;
 extern thread_local const namespacet *migrate_namespace_lookup;
 
 type2tc migrate_type(const typet &type);
+
+/// An explicit `alignas` in bytes, or zero when the type has none. It travels
+/// as an `alignment` sub-irep and add_padding reads it back to size a record's
+/// trailing pad (docs/roadmap/scope-clang-cpp-irep2.md §7.4).
+BigInt explicit_alignment(const typet &type);
 void migrate_expr(const exprt &expr, expr2tc &new_expr);
 
 /// Returning form, for call sites that want an expression rather than an

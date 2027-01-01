@@ -737,7 +737,9 @@ TEST_CASE("Interval templates arithmetic operations", "[ai][interval-analysis]")
     bool check2 = false;
     bool check3 = false;
 
-    wrapped_interval w1(t1_signed), w2(t1_signed), w3(t1_signed);
+    wrapped_interval w1(t1_signed);
+    wrapped_interval w2(t1_signed);
+    wrapped_interval w3(t1_signed);
     w1.lower = 255;
     w1.upper = 255;
 
@@ -905,7 +907,8 @@ TEST_CASE("Interval templates division", "[ai][interval-analysis]")
 TEST_CASE("Wrapped Interval Typecast", "[ai][interval-analysis]")
 {
   config.ansi_c.set_data_model(configt::ILP32);
-  unsigned N1 = 8, N2 = 16;
+  unsigned N1 = 8;
+  unsigned N2 = 16;
   auto t1_unsigned = get_uint_type(N1);
   auto t1_signed = get_int_type(N1);
   auto t2_unsigned = get_uint_type(N2);
@@ -1578,7 +1581,8 @@ static std::vector<wrapped_interval> all_wrapped_intervals(const type2tc &t)
 static bool
 on_arc(const BigInt &v, const BigInt &lower, const BigInt &upper, BigInt mod)
 {
-  BigInt dv = (v - lower) % mod, du = (upper - lower) % mod;
+  BigInt dv = (v - lower) % mod;
+  BigInt du = (upper - lower) % mod;
   if (dv < 0)
     dv += mod;
   if (du < 0)
@@ -1657,7 +1661,8 @@ TEST_CASE(
 
   SECTION("Overlap at the head of a wrapping arc (#8209)")
   {
-    wrapped_interval s(get_uint_type(3)), u(get_uint_type(3));
+    wrapped_interval s(get_uint_type(3));
+    wrapped_interval u(get_uint_type(3));
     s.lower = 2;
     s.upper = 3;
     u.lower = 3;

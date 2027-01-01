@@ -391,7 +391,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(symbol_table_rec, std::string, ident)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(symbol_table_rec, unsigned int, level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     symbol_tablet;
 
   symbol_tablet symbol_table;

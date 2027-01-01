@@ -173,7 +173,7 @@ smt_astt array_convt::mk_select(
   if (is_unbounded_array(ma->sort))
     return mk_unbounded_select(ma, idx, ressort);
 
-  assert(ma->array_fields.size() != 0);
+  assert(!ma->array_fields.empty());
 
   // If this is a constant index, then simply access the designated element.
   if (is_constant_int2t(idx))
@@ -195,7 +195,7 @@ smt_astt array_convt::mk_select(
   smt_astt real_idx = ctx->convert_ast(idx);
   size_t dom_width = ma->sort->get_domain_width();
 
-  assert(ma->array_fields.size() >= 1);
+  assert(!ma->array_fields.empty());
   smt_astt theval = fresh; // Failed-to-look-up value
   for (unsigned long i = 0; i < ma->array_fields.size(); i++)
   {
@@ -218,7 +218,7 @@ smt_astt array_convt::mk_store(
   if (is_unbounded_array(ma->sort))
     return mk_unbounded_store(ma, idx, value, ressort);
 
-  assert(ma->array_fields.size() != 0);
+  assert(!ma->array_fields.empty());
 
   array_ast *mast = new_ast(ressort, ma->array_fields);
 
@@ -282,11 +282,9 @@ smt_astt array_convt::mk_unbounded_select(
   // use that piece of AST. This simplifies things later.
   const array_with &w =
     get_array_update(ma->base_array_id, ma->array_update_num);
-  if (ma->array_update_num != 0 && !w.is_ite)
-  {
-    if (real_idx == w.idx)
-      return w.u.w.val;
-  }
+  if ((ma->array_update_num != 0 && !w.is_ite) && (real_idx == w.idx))
+
+    return w.u.w.val;
 
   // If the index has /already/ been selected for this particular array ast,
   // then we should return the fresh variable representing that select,
@@ -318,7 +316,7 @@ smt_astt array_convt::mk_unbounded_select(
   sel.converted = false;
   sel.src_array_update_num = ma->array_update_num;
   sel.idx = real_idx;
-  sel.val = NULL;
+  sel.val = nullptr;
   sel.ctx_level = ctx->ctx_level;
 
   // Record this index
@@ -387,7 +385,7 @@ smt_astt array_convt::array_ite(
 
   // For each element, make an ite.
   assert(
-    true_arr->array_fields.size() != 0 &&
+    !true_arr->array_fields.empty() &&
     true_arr->array_fields.size() == false_arr->array_fields.size());
   array_ast *mast = new_ast(thesort);
   unsigned long i;
@@ -740,22 +738,20 @@ void array_convt::join_array_indexes()
 
     for (auto const &update : array_updates[arrid])
     {
-      if (update.is_ite)
+      if (
+        (update.is_ite) && (update.u.i.true_arr_ast->base_array_id !=
+                            update.u.i.false_arr_ast->base_array_id))
+
       {
-        if (
-          update.u.i.true_arr_ast->base_array_id !=
-          update.u.i.false_arr_ast->base_array_id)
-        {
-          touched_arrayt t;
+        touched_arrayt t;
 
-          t.array_id = update.u.i.true_arr_ast->base_array_id;
-          t.ctx_level = ctx->ctx_level;
-          joined_array_ids.insert(t);
+        t.array_id = update.u.i.true_arr_ast->base_array_id;
+        t.ctx_level = ctx->ctx_level;
+        joined_array_ids.insert(t);
 
-          t.array_id = update.u.i.false_arr_ast->base_array_id;
-          t.ctx_level = ctx->ctx_level;
-          joined_array_ids.insert(t);
-        }
+        t.array_id = update.u.i.false_arr_ast->base_array_id;
+        t.ctx_level = ctx->ctx_level;
+        joined_array_ids.insert(t);
       }
     }
   }
@@ -863,7 +859,7 @@ void array_convt::add_new_indexes()
   unsigned int arrid = 0;
   for (const idx_record_containert &rec : array_indexes)
   {
-    auto &ctx_index = rec.get<1>();
+    const auto &ctx_index = rec.get<1>();
     auto pair = ctx_index.equal_range(ctx->ctx_level);
 
     if (pair.first == pair.second)
@@ -989,7 +985,7 @@ void array_convt::execute_new_updates()
       rit++;
     }
 
-    if (withs.size() == 0)
+    if (withs.empty())
       continue;
 
     // We've identified where to start encoding transitions -- from rit back
@@ -1218,7 +1214,8 @@ void array_convt::execute_array_joining_ite(
   smt_sortt subtype,
   unsigned int start_point)
 {
-  const array_ast *local_ast, *remote_ast;
+  const array_ast *local_ast;
+  const array_ast *remote_ast;
   bool local_arr_values_are_true = (true_arr_ast->base_array_id == cur_id);
   if (local_arr_values_are_true)
   {
@@ -1244,7 +1241,8 @@ void array_convt::execute_array_joining_ite(
   }
 
   // Now select which values are true or false
-  const ast_vect *true_vals, *false_vals;
+  const ast_vect *true_vals;
+  const ast_vect *false_vals;
   if (local_arr_values_are_true)
   {
     true_vals =

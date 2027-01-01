@@ -86,7 +86,7 @@ public:
 
   /* Native floating-point support, the default; under --fp2bv these are never
    * reached because solve.cpp installs a plain fp_convt instead. */
-  smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw) override;
+  smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw) override;
   smt_sortt mk_fpbv_rm_sort() override;
 
   smt_astt mk_smt_fpbv(const ieee_floatt &thereal) override;

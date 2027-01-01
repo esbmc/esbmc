@@ -1,4 +1,4 @@
-#if defined(_WIN32)
+#ifdef _WIN32
 
 #else
 #  include <csignal>
@@ -11,14 +11,14 @@
 
 void install_signal_catcher()
 {
-#if defined(_WIN32)
+#ifdef _WIN32
 #else
   // declare act to deal with action on signal set
   static struct sigaction act;
 
   act.sa_handler = signal_catcher;
   act.sa_flags = 0;
-  sigfillset(&(act.sa_mask));
+  sigfillset(&act.sa_mask);
 
   // install signal handler
   sigaction(SIGTERM, &act, nullptr);
@@ -30,7 +30,7 @@ void install_signal_catcher()
 // rather than exit(), which would run atexit handlers and destructors (#6201).
 void signal_catcher(int sig)
 {
-#if defined(_WIN32)
+#ifdef _WIN32
 #else
   // kill any children by killing group
   killpg(0, sig);
@@ -45,7 +45,7 @@ void signal_catcher(int sig)
 
 void signal_safe_write(int fd, const char *msg, size_t len)
 {
-#if defined(_WIN32)
+#ifdef _WIN32
   (void)fd;
   (void)msg;
   (void)len;
@@ -61,7 +61,7 @@ void signal_safe_write(int fd, const char *msg, size_t len)
 #endif
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 namespace
 {
 /// Set by install_fatal_signal_reporter; read from the handler, where anything
@@ -148,7 +148,7 @@ bool disposition_is_default(int sig)
 
 bool install_altstack_handler(int sig, void (*handler)(int), bool keep_existing)
 {
-#if defined(_WIN32)
+#ifdef _WIN32
   (void)sig;
   (void)handler;
   (void)keep_existing;
@@ -160,7 +160,7 @@ bool install_altstack_handler(int sig, void (*handler)(int), bool keep_existing)
   struct sigaction act = {};
   act.sa_handler = handler;
   act.sa_flags = ensure_alt_stack() ? SA_ONSTACK : 0;
-  sigemptyset(&(act.sa_mask));
+  sigemptyset(&act.sa_mask);
 
   return sigaction(sig, &act, nullptr) == 0;
 #endif
@@ -168,7 +168,7 @@ bool install_altstack_handler(int sig, void (*handler)(int), bool keep_existing)
 
 void install_fatal_signal_reporter(const char *extra_advice)
 {
-#if defined(_WIN32)
+#ifdef _WIN32
   (void)extra_advice;
 #else
   fatal_signal_advice = extra_advice;

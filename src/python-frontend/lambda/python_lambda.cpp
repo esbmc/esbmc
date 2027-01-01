@@ -61,7 +61,7 @@ void python_lambda::handle_lambda_assignment(
   // Create function pointer type
   typet func_ptr_type = gen_pointer_type(lambda_func_symbol->get_type());
   python_expr::set_function_type(*lhs_symbol, func_ptr_type);
-  lhs.type() = func_ptr_type;
+  lhs.type() = std::move(func_ptr_type);
 
   // Convert lambda symbol to address
   rhs = build_address_of(rhs);
@@ -94,14 +94,12 @@ static bool is_param_used_as_string(
              node.contains("id") && node["id"] == param_name;
     };
 
-    if (body_node.contains("left") && body_node.contains("right"))
-    {
-      if (
-        (is_param(body_node["left"]) &&
-         is_string_literal(body_node["right"])) ||
-        (is_string_literal(body_node["left"]) && is_param(body_node["right"])))
-        return true;
-    }
+    if (
+      (body_node.contains("left") && body_node.contains("right")) &&
+      ((is_param(body_node["left"]) && is_string_literal(body_node["right"])) ||
+       (is_string_literal(body_node["left"]) && is_param(body_node["right"]))))
+
+      return true;
   }
 
   // Check IfExp branches recursively
@@ -177,19 +175,17 @@ typet python_lambda::infer_lambda_return_type(
     std::string body_type = body_node["_type"].get<std::string>();
 
     // String concatenation (BinOp with Add and string constant)
+    // Check if the right operand is a string constant
     if (
-      body_type == "BinOp" && body_node.contains("op") &&
-      body_node["op"].contains("_type") && body_node["op"]["_type"] == "Add")
+      (body_type == "BinOp" && body_node.contains("op") &&
+       body_node["op"].contains("_type") &&
+       body_node["op"]["_type"] == "Add") &&
+      (body_node.contains("right") && body_node["right"].contains("_type") &&
+       body_node["right"]["_type"] == "Constant" &&
+       body_node["right"].contains("value") &&
+       body_node["right"]["value"].is_string()))
     {
-      // Check if the right operand is a string constant
-      if (
-        body_node.contains("right") && body_node["right"].contains("_type") &&
-        body_node["right"]["_type"] == "Constant" &&
-        body_node["right"].contains("value") &&
-        body_node["right"]["value"].is_string())
-      {
-        return gen_pointer_type(signed_char_type());
-      }
+      return gen_pointer_type(signed_char_type());
     }
 
     // Handle IfExp (ternary expressions)
@@ -364,7 +360,7 @@ bool opens_binding_scope(const std::string &kind)
     "SetComp",
     "DictComp",
     "GeneratorExp"};
-  return kinds.count(kind) != 0;
+  return kinds.contains(kind);
 }
 
 // Argument `index` of every call to `name` under `node`; with `chained`, of
@@ -488,7 +484,7 @@ bool bound_opaquely(const nlohmann::json &node, const std::string &name)
   if (!node.is_object())
     return false;
 
-  if (opaque_kinds.count(node.value("_type", "")) && stores_name(node, name))
+  if (opaque_kinds.contains(node.value("_type", "")) && stores_name(node, name))
     return true;
 
   for (const auto &child : node.items())
@@ -669,7 +665,7 @@ const nlohmann::json *enclosing_scope(
     const std::string kind = node.value("_type", "");
     if (kind == "Lambda" && same_position(node, lambda))
       return root;
-    if (scope_kinds.count(kind))
+    if (scope_kinds.contains(kind))
       root = &node;
   }
   for (const auto &child : node)
@@ -773,7 +769,7 @@ std::optional<typet> returned_scalar_type(
 
 /// The str type of \p name when its only binding, of \p bindings in \p scope,
 /// is a parameter of \p scope annotated `str` (#12935).
-static std::optional<typet> str_parameter_type(
+std::optional<typet> str_parameter_type(
   const nlohmann::json &scope,
   const std::string &name,
   size_t bindings)
@@ -992,7 +988,7 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
     collect_call_arguments(*scope, bound_name, i, false, scan);
     if (scan.foreign_scope_call)
     {
-      types.push_back(std::nullopt);
+      types.emplace_back(std::nullopt);
       continue;
     }
 
@@ -1074,7 +1070,7 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
       is_floatbv_type(python_expr::scalar_probe_type(params[i].type())) &&
       is_int_arithmetic(passed, is_int);
     narrowed |= narrows;
-    types.push_back(
+    types.emplace_back(
       narrows ? argument_type(passed).value_or(
                   type_handler_.get_typet(std::string("int")))
               : params[i].type());
@@ -1240,7 +1236,7 @@ exprt python_lambda::process_lambda_body(
 
   // Create return statement
   code_returnt return_stmt;
-  return_stmt.return_value() = body_expr;
+  return_stmt.return_value() = std::move(body_expr);
   return_stmt.location() = location;
 
   lambda_block.copy_to_operands(return_stmt);
@@ -1267,7 +1263,7 @@ exprt python_lambda::get_lambda_expr(
     call_site_argument_types(element, argument_types);
 
   // Determine if we're in a lambda (function name starts with "lam")
-  bool in_lambda = (old_func.find("lam") == 0);
+  bool in_lambda = (old_func.starts_with("lam"));
 
   // Lambda function symbol is always top-level: py:module@F@lambda_name
   std::string lambda_id = "py:" + module_name + "@F@" + lambda_name;
@@ -1401,7 +1397,7 @@ exprt python_lambda::get_lambda_expr(
       }
       for (const auto &op : lambda_body.operands())
         closure_body.copy_to_operands(op);
-      lambda_body = closure_body;
+      lambda_body = std::move(closure_body);
     }
 
     added_symbol->set_value(migrate_expr(lambda_body));

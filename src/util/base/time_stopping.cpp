@@ -37,13 +37,13 @@ fine_timet current_time()
 
   gettimeofday(&tv, &tz);
 
-  return tv.tv_usec / 1000 + (fine_timet)tv.tv_sec * 1000;
+  return (tv.tv_usec / 1000) + ((fine_timet)tv.tv_sec * 1000);
 }
 
 void output_time(const fine_timet &fine_time, std::ostream &out)
 {
   out << std::setiosflags(std::ios::fixed) << std::setprecision(3)
-      << (double)(fine_time) / 1000;
+      << (double)fine_time / 1000;
 }
 
 std::string time2string(const fine_timet &fine_time)

@@ -41,7 +41,7 @@ public:
   {
   }
 
-  ~esbmc_parseoptionst()
+  ~esbmc_parseoptionst() override
   {
     close_file(out);
   }

@@ -23,7 +23,9 @@ void parse_float(
 
   const char *p = src.c_str();
 
-  std::string str_whole_number, str_fraction_part, str_exponent;
+  std::string str_whole_number;
+  std::string str_fraction_part;
+  std::string str_exponent;
 
   exponent_base = 10;
 

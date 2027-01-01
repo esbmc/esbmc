@@ -430,6 +430,7 @@ void read_concurrently(Setup setup, Getter getter)
     std::barrier start(threads);
     threads_scope scope;
     std::vector<std::thread> pool;
+    pool.reserve(threads);
     for (int t = 0; t < threads; ++t)
       pool.emplace_back([&, t] {
         start.arrive_and_wait();
@@ -508,4 +509,28 @@ TEST_CASE(
   symbolt unannotated;
   unannotated.to_irep(on_disk = irept());
   REQUIRE(on_disk.find("python_annotations").is_nil());
+}
+
+TEST_CASE(
+  "symbolt: the attributes of an object are read off its legacy type",
+  "[core][utils][symbol]")
+{
+  symbolt plain;
+  plain.set_type(int_type());
+  CHECK_FALSE(plain.is_const_qualified());
+  CHECK_FALSE(plain.is_immutable_binding());
+  CHECK(plain.explicit_alignment() == 0);
+
+  const auto with = [](const char *attribute, const auto &value) {
+    typet type = int_type();
+    type.set(attribute, value);
+    symbolt sym;
+    sym.set_type(type);
+    return sym;
+  };
+  CHECK(with("#constant", true).is_const_qualified());
+  CHECK(with("#immutable_binding", true).is_immutable_binding());
+  CHECK(
+    with("alignment", from_integer(32, unsignedbv_typet(64)))
+      .explicit_alignment() == 32);
 }

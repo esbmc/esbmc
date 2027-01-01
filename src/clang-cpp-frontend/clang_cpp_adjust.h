@@ -21,7 +21,7 @@ class clang_cpp_adjust : public clang_c_adjust
 {
 public:
   explicit clang_cpp_adjust(contextt &_context);
-  virtual ~clang_cpp_adjust() = default;
+  ~clang_cpp_adjust() override = default;
 
   /**
    * methods for symbol adjustment

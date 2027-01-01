@@ -152,7 +152,7 @@ bool solidity_convertert::get_expr(
       f_name, f_id, unsignedbv_typet(256), location, call);
     call.arguments().push_back(l_expr);
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
   case SolidityGrammar::ExpressionT::Tuple:
@@ -230,7 +230,7 @@ bool solidity_convertert::get_expr(
         if (get_expr(callee_expr_json, value_opts, memcall))
           return true;
 
-        new_expr = memcall;
+        new_expr = std::move(memcall);
       }
     }
 
@@ -324,7 +324,8 @@ bool solidity_convertert::get_expr(
       std::string current_cName;
       get_current_contract_name(expr, current_cName);
 
-      std::string arr_name, arr_id;
+      std::string arr_name;
+      std::string arr_id;
       get_mapping_inf_arr_name(current_cName, path_name, arr_name, arr_id);
 
       if (context.find_symbol(arr_id) == nullptr)
@@ -556,7 +557,7 @@ bool solidity_convertert::get_expr(
         return true;
       if (ref_type == "StructDefinition")
       {
-        new_expr = callee;
+        new_expr = std::move(callee);
         break;
       }
 
@@ -569,7 +570,7 @@ bool solidity_convertert::get_expr(
           find_last_parent(src_ast_json["nodes"], expr),
           call))
         return true;
-      new_expr = call;
+      new_expr = std::move(call);
       break;
     }
 
@@ -626,9 +627,9 @@ bool solidity_convertert::get_expr(
       return true;
 
     exprt dump;
-    dump.type() = t;
+    dump.type() = std::move(t);
 
-    new_expr = dump;
+    new_expr = std::move(dump);
     break;
   }
   case SolidityGrammar::ExpressionT::TypeConversionExpression:
@@ -681,11 +682,11 @@ bool solidity_convertert::get_expr(
       c_implicit_typecast(from_expr, unsignedbv_typet(256), ns);
       call.arguments().push_back(from_expr);
       call.arguments().push_back(from_integer(count, unsignedbv_typet(256)));
-      from_expr = call;
+      from_expr = std::move(call);
     }
     convert_type_expr(ns, from_expr, type, expr);
 
-    new_expr = from_expr;
+    new_expr = std::move(from_expr);
     break;
   }
   case SolidityGrammar::ExpressionT::NullExpr:
@@ -704,7 +705,7 @@ bool solidity_convertert::get_expr(
   }
   }
 
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
 
   log_debug(
     "solidity",
@@ -803,11 +804,9 @@ bool solidity_convertert::get_decl_ref_expr(
           if (get_func_decl_this_ref(*current_functionDecl, new_expr))
             return true;
         }
-        else if (!expr.empty())
-        {
-          if (get_ctor_decl_this_ref(expr, new_expr))
-            return true;
-        }
+        else if ((!expr.empty()) && get_ctor_decl_this_ref(expr, new_expr))
+
+          return true;
       }
       else
       {
@@ -834,7 +833,7 @@ bool solidity_convertert::get_decl_ref_expr(
       assert(current_functionDecl);
       if (get_func_decl_this_ref(*current_functionDecl, this_expr))
         return true;
-      new_expr = this_expr;
+      new_expr = std::move(this_expr);
     }
     else
     {
@@ -898,7 +897,7 @@ bool solidity_convertert::get_literal_expr(
       val_str.erase(
         std::remove(val_str.begin(), val_str.end(), '_'), val_str.end());
 
-      if (val_str.rfind("0x", 0) == 0)
+      if (val_str.starts_with("0x"))
       {
         // e.g. 0x12, expected size is 2 → pad to 0x0012
         std::string hex_part = val_str.substr(2);
@@ -1025,7 +1024,7 @@ bool solidity_convertert::get_literal_expr(
   case SolidityGrammar::ElementaryTypeNameT::INT_LITERAL:
   {
     bool is_hex = false;
-    if (the_value.length() >= 2 && the_value.substr(0, 2) == "0x")
+    if (the_value.length() >= 2 && the_value.starts_with("0x"))
       is_hex = true;
     else if (expr["kind"] == "hexString")
     {
@@ -1155,7 +1154,7 @@ bool solidity_convertert::get_tuple_expr(
     inits.id("array");
 
     // They will be covnerted to an aux array in convert_type_expr() function
-    new_expr = inits;
+    new_expr = std::move(inits);
     break;
   }
 
@@ -1243,7 +1242,7 @@ bool solidity_convertert::get_tuple_expr(
           return true;
         _block.operands().push_back(op);
       }
-      new_expr = _block;
+      new_expr = std::move(_block);
     }
     else
     {
@@ -1357,14 +1356,13 @@ bool solidity_convertert::get_call_expr(
         const nlohmann::json &owner =
           find_node_by_id(src_ast_json, fdecl["scope"].get<int>());
         if (
-          !owner.empty() && !owner.is_null() &&
-          owner.value("nodeType", "") == "ContractDefinition" &&
-          owner.value("name", "") == delegate_shadow_target_cname)
-        {
-          if (!try_inline_delegate_shadow_helper_call(expr, fdecl, new_expr))
-            return false;
-          // Fall through on failure — normal call path will take over.
-        }
+          (!owner.empty() && !owner.is_null() &&
+           owner.value("nodeType", "") == "ContractDefinition" &&
+           owner.value("name", "") == delegate_shadow_target_cname) &&
+          (!try_inline_delegate_shadow_helper_call(expr, fdecl, new_expr)))
+
+          return false;
+        // Fall through on failure — normal call path will take over.
       }
     }
   }
@@ -1382,7 +1380,7 @@ bool solidity_convertert::get_call_expr(
       const nlohmann::json &arg0 = expr["arguments"][0];
       if (get_expr(arg0, arg0["typeDescriptions"], args))
         return true;
-      new_expr.op0() = args;
+      new_expr.op0() = std::move(args);
       return false;
     }
 
@@ -1417,7 +1415,7 @@ bool solidity_convertert::get_call_expr(
         exprt tmp = side_effect_exprt("assign", base_t);
         convert_type_expr(ns, new_expr, base_t, expr);
         tmp.copy_to_operands(base, new_expr);
-        new_expr = tmp;
+        new_expr = std::move(tmp);
         return false;
       }
       if (
@@ -1425,7 +1423,7 @@ bool solidity_convertert::get_call_expr(
         func_id == "c:@F@map_mapping_array_pop" ||
         func_id == "c:@F@_ESBMC_array_length")
         return false;
-      if (func_id.compare(0, 11, "c:@F@bytes_") == 0)
+      if (func_id.starts_with("c:@F@bytes_"))
         return false;
       if (func_id == "c:@F@string_concat")
         return false;
@@ -1465,7 +1463,7 @@ bool solidity_convertert::get_call_expr(
     {
       // other solidity built-in functions
       std::string func_id_str = new_expr.identifier().as_string();
-      bool is_abi_func = func_id_str.find("c:@F@abi_") == 0;
+      bool is_abi_func = func_id_str.starts_with("c:@F@abi_");
 
       if (is_abi_func)
       {
@@ -1485,15 +1483,15 @@ bool solidity_convertert::get_call_expr(
               .value("typeIdentifier", "");
           // Skip type expressions and function declarations
           if (
-            tid.compare(0, 7, "t_type$") == 0 ||
-            tid.compare(0, 23, "t_function_declaration_") == 0)
+            tid.starts_with("t_type$") ||
+            tid.starts_with("t_function_declaration_"))
             continue;
           // Skip dynamic bytes (t_bytes_memory_ptr etc.) — struct in ESBMC
-          if (tid.compare(0, 8, "t_bytes_") == 0)
+          if (tid.starts_with("t_bytes_"))
             continue;
           // Skip fixed bytesN (t_bytes1..t_bytes32) — struct in ESBMC
           if (
-            tid.compare(0, 7, "t_bytes") == 0 && tid.size() > 7 &&
+            tid.starts_with("t_bytes") && tid.size() > 7 &&
             std::isdigit(tid[7]))
             continue;
 
@@ -1515,7 +1513,7 @@ bool solidity_convertert::get_call_expr(
           // No compatible argument found. Pass a nondet uint256
           // (e.g. abi.decode where all args are type expressions).
           exprt nondet_arg = exprt("sideeffect");
-          nondet_arg.type() = target_type;
+          nondet_arg.type() = std::move(target_type);
           nondet_arg.statement("nondet");
           call.arguments().push_back(nondet_arg);
         }
@@ -1552,13 +1550,13 @@ bool solidity_convertert::get_call_expr(
               input);
             input.arguments().push_back(arg);
             input.arguments().push_back(get_dynamic_pool());
-            arg = input;
+            arg = std::move(input);
           }
         }
       }
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     return false;
   }
 
@@ -1604,7 +1602,7 @@ bool solidity_convertert::get_call_expr(
     callee_expr.is_code() && callee_expr.statement() == "function_call" &&
     callee_expr.op1().name() == "_ESBMC_Nondet_Extcall")
   {
-    new_expr = callee_expr;
+    new_expr = std::move(callee_expr);
     return false;
   }
 
@@ -1649,8 +1647,8 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
-      const bool is_storage =
-        get_data_location(args.at(i)["typeDescriptions"]).find("storage") == 0;
+      const bool is_storage = get_data_location(args.at(i)["typeDescriptions"])
+                                .starts_with("storage");
       if (
         get_sol_type(elem_type) == SolidityGrammar::SolType::ARRAY &&
         (init.id() == irept::id_array || is_storage))
@@ -1661,7 +1659,7 @@ bool solidity_convertert::get_call_expr(
       inits.operands().at(i) = init;
     }
 
-    new_expr = inits;
+    new_expr = std::move(inits);
     return false;
   }
 
@@ -1683,7 +1681,7 @@ bool solidity_convertert::get_call_expr(
     assert(expr.contains("arguments"));
     if (get_library_function_call(callee_expr, type, decl_ref, expr, call))
       return true;
-    new_expr = call;
+    new_expr = std::move(call);
     return false;
   }
 
@@ -1698,7 +1696,7 @@ bool solidity_convertert::get_call_expr(
     assert(expr.contains("arguments"));
     if (get_library_function_call(callee_expr, type, decl_ref, expr, call))
       return true;
-    new_expr = call;
+    new_expr = std::move(call);
     return false;
   }
 
@@ -1717,14 +1715,14 @@ bool solidity_convertert::get_call_expr(
     if (get_non_library_function_call(decl_ref, clean_expr, call))
       return true;
 
-    new_expr = call;
+    new_expr = std::move(call);
     return false;
   }
 
   if (get_non_library_function_call(decl_ref, expr, call))
     return true;
 
-  new_expr = call;
+  new_expr = std::move(call);
 
   return false;
 }
@@ -1775,7 +1773,7 @@ bool solidity_convertert::get_contract_member_call_expr(
   const bool is_address_cast =
     SolidityGrammar::get_expression_t(caller_expr_json) ==
       SolidityGrammar::TypeConversionExpression &&
-    resolved_type.compare(0, 10, "t_contract") != 0;
+    !resolved_type.starts_with("t_contract");
 
   // 0 is no declaration's id
   const int contract_var_id = resolved_caller.value("referencedDeclaration", 0);
@@ -1910,7 +1908,8 @@ bool solidity_convertert::get_contract_member_call_expr(
         }
 
         typet key_t;
-        SolidityGrammar::SolType key_sol_type, val_sol_type;
+        SolidityGrammar::SolType key_sol_type;
+        SolidityGrammar::SolType val_sol_type;
         if (
           get_mapping_key_value_type(
             *type_name, key_t, value_t, key_sol_type, val_sol_type))
@@ -1939,7 +1938,7 @@ bool solidity_convertert::get_contract_member_call_expr(
       }
 
       if (is_bound)
-        new_expr = value;
+        new_expr = std::move(value);
       else
         // x.member(); ==> nondet();
         get_nondet_expr(value_t, new_expr);
@@ -2037,7 +2036,7 @@ bool solidity_convertert::get_contract_member_call_expr(
       convert_expression_to_code(assign_sender_restore);
       move_to_back_block(assign_sender_restore);
 
-      new_expr = call;
+      new_expr = std::move(call);
     }
     else if (!is_bound)
     {
@@ -2087,7 +2086,8 @@ exprt solidity_convertert::copy_back_storage_args(
     return call;
 
   const std::string lib_cname = find_contract_name_for_id(func_id);
-  code_blockt alias_checks, tail;
+  code_blockt alias_checks;
+  code_blockt tail;
   exprt::operandst targets;
   const auto &params = func_ref["parameters"]["parameters"];
   const size_t count = std::min(params.size(), call.arguments().size());
@@ -2144,7 +2144,8 @@ exprt solidity_convertert::copy_back_storage_args(
   else
   {
     symbolt sym;
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_aux_var(name, id);
     get_default_symbol(
       sym,
@@ -2305,8 +2306,10 @@ bool solidity_convertert::get_index_access_expr(
       }
 
       // get key/value type
-      typet key_t, value_t;
-      SolidityGrammar::SolType key_sol_type, val_sol_type;
+      typet key_t;
+      typet value_t;
+      SolidityGrammar::SolType key_sol_type;
+      SolidityGrammar::SolType val_sol_type;
       if (
         get_mapping_key_value_type(
           type_name, key_t, value_t, key_sol_type, val_sol_type))
@@ -2369,7 +2372,8 @@ bool solidity_convertert::get_index_access_expr(
     typet result_type = byte_static_t;
     set_sol_bytesn_size(result_type, 1);
 
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     get_aux_var(aux_name, aux_id);
     std::string mod_name = get_modulename_from_path(absolute_path);
     symbolt aux_sym;
@@ -2383,7 +2387,8 @@ bool solidity_convertert::get_index_access_expr(
 
     if (!arg_val.is_symbol())
     {
-      std::string temp_name, temp_id;
+      std::string temp_name;
+      std::string temp_id;
       get_aux_var(temp_name, temp_id);
       symbolt temp_sym;
       get_default_symbol(
@@ -2519,7 +2524,7 @@ bool solidity_convertert::get_index_range_access_expr(
   // Both are modeled as nondet values of the result type.
   new_expr = exprt("sideeffect", t);
   new_expr.statement("nondet");
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
 
   return false;
 }
@@ -2668,9 +2673,9 @@ bool solidity_convertert::get_new_object_expr(
         if (!front_block.operands().empty())
           front_block.operands().pop_back();
 
-        for (auto op : front_block.operands())
+        for (const auto &op : front_block.operands())
           move_to_front_block(op);
-        for (auto op : back_block.operands())
+        for (const auto &op : back_block.operands())
           move_to_back_block(op);
         break;
       }
@@ -2788,13 +2793,14 @@ bool solidity_convertert::get_binary_operator_expr(
 {
   // preliminary step for recursive BinaryOperation
   StackGuard<const nlohmann::json *> binop_guard(
-    current_BinOp_type, &(expr["typeDescriptions"]));
+    current_BinOp_type, &expr["typeDescriptions"]);
 
   // 1. Convert LHS and RHS
   // For "Assignment" expression, it's called "leftHandSide" or "rightHandSide".
   // For "BinaryOperation" expression, it's called "leftExpression" or
   // "rightExpression"
-  exprt lhs, rhs;
+  exprt lhs;
+  exprt rhs;
   nlohmann::json rhs_json;
   locationt l;
   get_location_from_node(expr, l);
@@ -2829,7 +2835,7 @@ bool solidity_convertert::get_binary_operator_expr(
     const nlohmann::json &call = strip_parentheses(expr["leftHandSide"]);
     if (
       call.value("nodeType", "") == "Identifier" &&
-      storage_ref_elements.count(call["referencedDeclaration"].get<int>()))
+      storage_ref_elements.contains(call["referencedDeclaration"].get<int>()))
     {
       log_error("Reassigning a storage array reference is not supported");
       return true;
@@ -2846,7 +2852,8 @@ bool solidity_convertert::get_binary_operator_expr(
         return true;
       if (is_bytes_type(base_t))
       {
-        exprt base, value;
+        exprt base;
+        exprt value;
         if (
           get_expr(base_json, base) ||
           get_expr(expr["rightHandSide"], call["typeDescriptions"], value))
@@ -2862,7 +2869,7 @@ bool solidity_convertert::get_binary_operator_expr(
         push.arguments().push_back(address_of_exprt(base));
         push.arguments().push_back(value);
         push.arguments().push_back(get_dynamic_pool());
-        new_expr = push;
+        new_expr = std::move(push);
         return false;
       }
     }
@@ -2900,7 +2907,8 @@ bool solidity_convertert::get_binary_operator_expr(
     if (is_and || expr["operator"] == "||")
     {
       // what the right operand queues only runs when it is evaluated
-      code_blockt front, back;
+      code_blockt front;
+      code_blockt back;
       if (
         get_isolated_expr(
           expr["rightExpression"], literalType_r, rhs, front, back))
@@ -2937,17 +2945,17 @@ bool solidity_convertert::get_binary_operator_expr(
 
   // 2. Get type
   typet t;
-  assert(current_BinOp_type.size());
-  const nlohmann::json &binop_type = *(current_BinOp_type.top());
+  assert(!current_BinOp_type.empty());
+  const nlohmann::json &binop_type = *current_BinOp_type.top();
   if (get_type_description(binop_type, t))
     return true;
 
   typet common_type;
-  if (expr.contains("commonType"))
-  {
-    if (get_type_description(expr["commonType"], common_type))
-      return true;
-  }
+  if (
+    expr.contains("commonType") &&
+    get_type_description(expr["commonType"], common_type))
+
+    return true;
 
   typet lt = lhs.type();
   typet rt = rhs.type();
@@ -3016,7 +3024,8 @@ bool solidity_convertert::get_binary_operator_expr(
     case SolidityGrammar::ExpressionT::BO_NE:
     {
       side_effect_expr_function_callt call_expr;
-      std::string fname, fid;
+      std::string fname;
+      std::string fid;
       if (is_static)
       {
         // the model compares lengths: widen the shorter operand first
@@ -3032,7 +3041,7 @@ bool solidity_convertert::get_binary_operator_expr(
       }
       else
       {
-        assert(common_type.id() != "");
+        assert(!common_type.id().empty());
         // try to convert non-bytes operand to matching type
         // e.g. data2 == 0x00746573
         if (!is_byte_type(rhs.type()))
@@ -3092,10 +3101,10 @@ bool solidity_convertert::get_binary_operator_expr(
       }
 
       if (opcode == SolidityGrammar::ExpressionT::BO_EQ)
-        new_expr = call_expr;
+        new_expr = std::move(call_expr);
       else
         new_expr = not_exprt(call_expr);
-      new_expr.location() = l;
+      new_expr.location() = std::move(l);
       return false;
     }
 
@@ -3122,8 +3131,8 @@ bool solidity_convertert::get_binary_operator_expr(
       call_expr.arguments().push_back(address_of_exprt(lhs_tmp));
       call_expr.arguments().push_back(rhs);
 
-      new_expr = call_expr;
-      new_expr.location() = l;
+      new_expr = std::move(call_expr);
+      new_expr.location() = std::move(l);
       return false;
     }
 
@@ -3137,7 +3146,8 @@ bool solidity_convertert::get_binary_operator_expr(
         return true;
       }
 
-      std::string fname, fid;
+      std::string fname;
+      std::string fid;
       if (opcode == SolidityGrammar::ExpressionT::BO_And)
       {
         fname = "bytes_static_and";
@@ -3163,8 +3173,8 @@ bool solidity_convertert::get_binary_operator_expr(
       call_expr.arguments().push_back(address_of_exprt(lhs_tmp));
       call_expr.arguments().push_back(address_of_exprt(rhs_tmp));
 
-      new_expr = call_expr;
-      new_expr.location() = l;
+      new_expr = std::move(call_expr);
+      new_expr.location() = std::move(l);
       return false;
     }
     case SolidityGrammar::ExpressionT::BO_Assign:
@@ -3284,7 +3294,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(size_of_expr);
       c_implicit_typecast(acpy_call, lt, ns);
 
-      rhs = acpy_call;
+      rhs = std::move(acpy_call);
     }
     else if (
       rt_sol == SolidityGrammar::SolType::DYNARRAY && lhs.is_symbol() &&
@@ -3324,7 +3334,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(size_of_expr);
       c_implicit_typecast(acpy_call, lt, ns);
 
-      rhs = acpy_call;
+      rhs = std::move(acpy_call);
       // fall through to do assignment
     }
     else if (
@@ -3381,7 +3391,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(size_of_expr);
       c_implicit_typecast(acpy_call, lt, ns);
 
-      rhs = acpy_call;
+      rhs = std::move(acpy_call);
     }
     else if (lt_sol == SolidityGrammar::SolType::STRING)
     {
@@ -3552,9 +3562,9 @@ bool solidity_convertert::get_binary_operator_expr(
       call_expr.arguments().push_back(typecast_exprt(lhs, call_expr.type()));
       call_expr.arguments().push_back(typecast_exprt(rhs, u256));
 
-      new_expr = call_expr;
+      new_expr = std::move(call_expr);
     }
-    new_expr.location() = l;
+    new_expr.location() = std::move(l);
     // do not fall through
     return false;
   }
@@ -3683,8 +3693,8 @@ bool solidity_convertert::get_compound_assign_expr(
     }
 
     code_assignt assign(lhs, call_expr);
-    assign.location() = location;
-    new_expr = assign;
+    assign.location() = std::move(location);
+    new_expr = std::move(assign);
     return false;
   }
 
@@ -3754,7 +3764,7 @@ bool solidity_convertert::get_compound_assign_expr(
     expr);
 
   new_expr.copy_to_operands(lhs, rhs);
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
   if (lhs.type() == rhs.type())
   {
     // Keeps the C adjuster from promoting the operands to int.
@@ -3772,14 +3782,14 @@ void solidity_convertert::convert_operand_types(
   bool is_shift,
   const nlohmann::json &expr)
 {
-  if (common_type.id() != "")
+  if (!common_type.id().empty())
     convert_type_expr(ns, lhs, common_type, expr);
 
   // A shift's commonType is its left operand's type, but the count must not
   // be truncated to it (Solidity docs, Types, "Shifts").
   if (is_shift)
     convert_type_expr(ns, rhs, unsignedbv_typet(256), expr);
-  else if (common_type.id() != "")
+  else if (!common_type.id().empty())
     convert_type_expr(ns, rhs, common_type, expr);
   else if (lhs.type() != rhs.type())
     convert_type_expr(ns, rhs, lhs, expr);
@@ -3926,8 +3936,10 @@ bool solidity_convertert::get_conditional_operator_expr(
   if (get_expr(expr["condition"], cond))
     return true;
 
-  exprt then, else_expr;
-  std::array<code_blockt, 2> front, back;
+  exprt then;
+  exprt else_expr;
+  std::array<code_blockt, 2> front;
+  std::array<code_blockt, 2> back;
   if (
     get_isolated_expr(
       expr["trueExpression"],
@@ -3970,7 +3982,7 @@ bool solidity_convertert::get_conditional_operator_expr(
   exprt if_expr("if", t);
   if_expr.copy_to_operands(cond, then, else_expr);
 
-  new_expr = if_expr;
+  new_expr = std::move(if_expr);
 
   return false;
 }
@@ -4033,6 +4045,6 @@ bool solidity_convertert::get_cast_expr(
   }
   }
 
-  new_expr = expr;
+  new_expr = std::move(expr);
   return false;
 }

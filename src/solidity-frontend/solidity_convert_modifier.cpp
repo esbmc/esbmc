@@ -36,12 +36,12 @@ bool solidity_convertert::get_function_definition(
 
   current_functionDecl = &ast_node;
 
-  bool is_ctor = (*current_functionDecl)["name"].get<std::string>() == "" &&
+  bool is_ctor = (*current_functionDecl)["name"].get<std::string>().empty() &&
                  (*current_functionDecl).contains("kind") &&
                  (*current_functionDecl)["kind"] == "constructor";
 
   bool is_receive_fallback =
-    (*current_functionDecl)["name"].get<std::string>() == "" &&
+    (*current_functionDecl)["name"].get<std::string>().empty() &&
     (*current_functionDecl).contains("kind") &&
     ((*current_functionDecl)["kind"] == "receive" ||
      (*current_functionDecl)["kind"] == "fallback");
@@ -102,7 +102,8 @@ bool solidity_convertert::get_function_definition(
   get_location_from_node(ast_node, location_begin);
 
   // 7. Populate "std::string id, name"
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_function_definition_name(ast_node, name, id);
   assert(!name.empty());
   log_debug(
@@ -193,7 +194,8 @@ bool solidity_convertert::get_function_definition(
       "solidity", "\t parsing function {}'s body", current_functionName);
     bool add_reentry = is_reentry_check && !is_event_err_lib && !is_ctor;
 
-    code_blockt copy_out, copy_in;
+    code_blockt copy_out;
+    code_blockt copy_in;
     if (
       (is_event_err_lib || is_free_function) &&
       get_storage_param_copies(ast_node, c_name, name, copy_out, copy_in))
@@ -309,7 +311,7 @@ void solidity_convertert::add_code_before_returns(
     flush_expr_blocks(block);
   }
   block.copy_to_operands(exit_code, ret);
-  code = block;
+  code = std::move(block);
 }
 
 // Run exit_code whenever a function with this body is left
@@ -396,7 +398,7 @@ bool solidity_convertert::get_function_body(
                                 stmts.back().statement() == "return";
   if (ret_params.empty() || (ends_with_return && body.operands().empty()))
   {
-    body_exprt = block;
+    body_exprt = std::move(block);
     return false;
   }
   for (const exprt &op : stmts)
@@ -433,7 +435,7 @@ bool solidity_convertert::get_function_body(
     body.copy_to_operands(ret);
   }
   body.end_location(to_code_block(to_code(block)).end_location());
-  body_exprt = body;
+  body_exprt = std::move(body);
   return false;
 }
 
@@ -456,7 +458,7 @@ bool solidity_convertert::has_modifier_invocation(
     }
   }
   // if there is no modifier invocation, return
-  if (modifiers.size() == 0)
+  if (modifiers.empty())
     return false;
 
   return true;
@@ -722,8 +724,8 @@ bool solidity_convertert::get_func_modifier(
   if (has_return)
   {
     code_returnt ret;
-    ret.return_value() = call;
-    ret.location() = loc;
+    ret.return_value() = std::move(call);
+    ret.location() = std::move(loc);
     wrapper.copy_to_operands(ret);
   }
   else
@@ -732,6 +734,6 @@ bool solidity_convertert::get_func_modifier(
     convert_expression_to_code(code);
     wrapper.copy_to_operands(code);
   }
-  body_exprt = wrapper;
+  body_exprt = std::move(wrapper);
   return false;
 }

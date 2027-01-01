@@ -180,9 +180,9 @@ bool python_converter::is_model_file(const nlohmann::json &node) const
   if (model_path::in_models(file))
     return true;
 
-  if (file.find('/') == std::string::npos)
+  if (!file.contains('/'))
   {
-    if (file.size() >= 3 && file.compare(file.size() - 3, 3, ".py") == 0)
+    if (file.size() >= 3 && file.ends_with(".py"))
       return true;
     return false;
   }
@@ -191,9 +191,7 @@ bool python_converter::is_model_file(const nlohmann::json &node) const
   for (const auto &entry : imported_modules)
   {
     const std::string path = model_path::normalised(entry.second);
-    if (
-      path.size() >= suffix.size() &&
-      path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0)
+    if (path.size() >= suffix.size() && path.ends_with(suffix))
       return true;
   }
 
@@ -298,7 +296,7 @@ static bool may_build_nul(const nlohmann::json &node)
   {
     const std::string &text = node.get_ref<const std::string &>();
     return text == "chr" || text == "decode" || has_char_conversion(text) ||
-           text.find('\0') != std::string::npos;
+           text.contains('\0');
   }
   return node.is_structured() &&
          std::any_of(node.begin(), node.end(), may_build_nul);

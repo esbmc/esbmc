@@ -60,7 +60,7 @@ public:
   {
     // `void_ptr` is the universal pointer catch — always matchable (it catches
     // any thrown pointer), even when no throw names it explicitly.
-    return name == "void_ptr" || name_to_id.find(name) != name_to_id.end();
+    return name == "void_ptr" || name_to_id.contains(name);
   }
 
   /// Reflexive-transitive subtype test: true iff @p thrown equals @p caught

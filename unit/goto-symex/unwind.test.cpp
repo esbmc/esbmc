@@ -97,7 +97,7 @@ public:
   {
     for (const auto &[name, func] : prog.functions.function_map)
     {
-      if (name.as_string().find("@F@main") == std::string::npos)
+      if (!name.as_string().contains("@F@main"))
         continue;
       for (const auto &insn : func.body.instructions)
         if (insn.is_backwards_goto())
@@ -130,7 +130,7 @@ size_t assignments_to(const symex_target_equationt &eq, const char *var)
   for (const auto &step : eq.SSA_steps)
     if (
       step.is_assignment() && is_symbol2t(step.lhs) &&
-      to_symbol2t(step.lhs).thename.as_string().find(var) != std::string::npos)
+      to_symbol2t(step.lhs).thename.as_string().contains(var))
       ++found;
   return found;
 }
@@ -150,7 +150,7 @@ size_t unwinding_assertions(const symex_target_equationt &eq)
   for (const auto &step : eq.SSA_steps)
     if (
       step.is_assert() &&
-      step.comment.as_string().rfind("unwinding assertion loop", 0) == 0)
+      step.comment.as_string().starts_with("unwinding assertion loop"))
       ++found;
   return found;
 }
