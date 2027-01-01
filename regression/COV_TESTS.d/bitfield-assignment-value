@@ -1,0 +1,3 @@
+regression/esbmc/bitfield_assignment_value
+regression/esbmc/bitfield_assignment_value_fail
+regression/esbmc-cpp/cpp/bitfield_assignment_value

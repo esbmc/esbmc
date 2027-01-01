@@ -1732,6 +1732,11 @@ std::optional<exprt> python_converter::resolve_subscript_base(
       copy_elem_types_from_reordering_builtin(
         element["value"], call, array.identifier().as_string());
   }
+  // The size, the bound check and the element each read the base, so one such
+  // as rows.pop() is stored to run once.
+  if (array.type().is_pointer() && can_emit_operand_statement())
+    array =
+      hoist_side_effecting_operand(array, element["value"], "$subscript_base$");
 
   // A typed list (#10451) is read and written through its own storage, as
   // is a typed dict.
