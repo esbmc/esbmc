@@ -1,0 +1,5 @@
+CORE
+main.py
+--check-false-alarms
+^VERIFICATION SUCCESSFUL$
+CHECK_EXIT 0

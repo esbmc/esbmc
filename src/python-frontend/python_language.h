@@ -13,6 +13,20 @@ public:
   /** @brief Registers the bundled parser scripts with file_operations. */
   static void register_bundled();
 
+  /** @brief Runs @p program in CPython, its nondet calls returning the
+   *         `witness` list in @p values_file.
+   *
+   * The program's current directory is @p work_dir. @p report receives what
+   * happened, for the user.
+   * @return whether the program ended with the exception that @p claim, the
+   *         comment of a violated property, stands for. */
+  static bool replay(
+    const std::string &claim,
+    const std::string &program,
+    const std::string &values_file,
+    const std::string &work_dir,
+    std::string &report);
+
   bool parse(const std::string &path) override;
 
   bool final(contextt &context) override;

@@ -124,6 +124,49 @@ static fs::path find_python_executable()
   return python_exec_path;
 }
 
+static std::string materialize_bundled()
+{
+  python_languaget::register_bundled();
+  return file_operations::filesystemt::get().materialize(
+    vfs_prefix, "esbmc-python-astgen-%%%%-%%%%-%%%%");
+}
+
+bool python_languaget::replay(
+  const std::string &claim,
+  const std::string &program,
+  const std::string &values_file,
+  const std::string &work_dir,
+  std::string &report)
+{
+  const std::string output = work_dir + "/report";
+  // A group of its own, so that whatever the program starts ends with it.
+  bp::group group;
+  bp::child process(
+    find_python_executable(),
+    materialize_bundled() + "/replay/confirm.py",
+    claim,
+    program,
+    values_file,
+    work_dir,
+    bp::std_out > output,
+    group);
+#ifndef _WIN32
+  const long pgid = group.native_handle();
+  file_operations::register_pgroup_for_cleanup(pgid);
+#endif
+  process.wait();
+  std::error_code no_process_left;
+  group.terminate(no_process_left);
+#ifndef _WIN32
+  file_operations::unregister_pgroup(pgid);
+#endif
+
+  std::ifstream file(output);
+  if (!std::getline(file, report))
+    report = "cannot be replayed in Python: the replay script failed";
+  return process.exit_code() == 0;
+}
+
 bool python_languaget::parse(const std::string &path)
 {
   log_debug("python", "Parsing: {}", path);
@@ -133,9 +176,7 @@ bool python_languaget::parse(const std::string &path)
     return true;
 
   // The parser runs in a forked python3, which can only read real files.
-  register_bundled();
-  ast_output_dir = file_operations::filesystemt::get().materialize(
-    vfs_prefix, "esbmc-python-astgen-%%%%-%%%%-%%%%");
+  ast_output_dir = materialize_bundled();
   fs::path parser_path(ast_output_dir);
   parser_path /= "parser/__main__.py";
 

@@ -1,0 +1,5 @@
+CORE
+main.py
+--k-path-coverage --check-false-alarms
+^ERROR: --check-false-alarms cannot be combined with --k-path-coverage$
+CHECK_EXIT 1

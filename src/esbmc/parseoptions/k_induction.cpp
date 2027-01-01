@@ -788,6 +788,13 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   case P_UNSATISFIABLE:
     // start_bmc maps a counterexample against the invariant abstraction to
     // UNSAT for the exit code; it does not refute the base case.
+    if (bmc.violation_unconfirmed)
+    {
+      // The search ends here all the same: going on could only find the
+      // violation again or, past it, report a proof.
+      options.set_option("violation-unconfirmed", true);
+      return tvt(tvt::TV_TRUE);
+    }
     if (bmc.violates_only_the_abstraction())
       break;
     // Lets the inductive step at this k use the claims as its hypothesis

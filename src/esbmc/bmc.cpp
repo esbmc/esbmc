@@ -44,6 +44,9 @@
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <pointer-analysis/dereference.h>
+#ifdef ENABLE_PYTHON_FRONTEND
+#  include <python-frontend/python_language.h>
+#endif
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
 #include <util/base/filesystem.h>
@@ -488,6 +491,31 @@ smt_convt &bmct::record_satisfiable_claim(
   return *entry_solver;
 }
 
+bool bmct::confirms_violation(
+  [[maybe_unused]] const std::string &claim,
+  [[maybe_unused]] const symex_target_equationt &eq,
+  [[maybe_unused]] smt_convt &smt_conv)
+{
+  if (!options.get_bool_option("check-false-alarms"))
+    return true;
+#ifdef ENABLE_PYTHON_FRONTEND
+  if (!replayed)
+  {
+    log_progress("Replaying the counterexample in Python");
+    const auto dir =
+      file_operations::create_tmp_dir("esbmc-replay-%%%%-%%%%-%%%%");
+    const std::string values_file = dir.path() + "/values.py";
+    pytest_generator inputs;
+    inputs.collect(eq, smt_conv);
+    inputs.write_values(values_file);
+    replay_confirmed = python_languaget::replay(
+      claim, config.args.front(), values_file, dir.path(), replay_report);
+    replayed = true;
+  }
+#endif
+  return replay_confirmed;
+}
+
 void bmct::record_violated_properties(
   smt_convt &smt_conv,
   const symex_target_equationt &eq,
@@ -529,11 +557,15 @@ void bmct::record_violated_properties(
       abstraction_derived && !invariant_refutes(eq, claim_index);
     if (weak_invariant)
       weak_invariant_detected = true;
+    const bool unknown =
+      weak_invariant || !confirms_violation(description, eq, smt_conv);
     goto_functionst::property_verdicts.record(
       property_key(*step.source.pc, description, step.pointer),
-      weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
+      unknown ? property_verdictt::Unknown : property_verdictt::Failed,
       property_location(*step.source.pc, description, step.pointer),
-      weak_invariant ? weak_invariant_note : "");
+      weak_invariant ? weak_invariant_note
+      : unknown      ? replay_report
+                     : "");
   }
 }
 
@@ -601,6 +633,30 @@ void bmct::set_aside_abstraction_violations(symex_target_equationt &eq)
     entry.first->ignore = false;
 }
 
+void bmct::write_violation_witnesses(const goto_tracet &goto_trace)
+{
+  if (!options.get_option("witness-output-graphml").empty())
+    violation_graphml_goto_trace(options, ns, goto_trace);
+
+  if (!options.get_option("witness-output-yaml").empty())
+    violation_yaml_goto_trace(options, ns, goto_trace, program);
+
+  if (!options.get_option("sarif-output").empty())
+  {
+    sarif_goto_trace(options, ns, goto_trace, dead_store_advisories);
+    dead_store_sarif_written = true;
+  }
+}
+
+void bmct::write_violation_reports(const goto_tracet &goto_trace) const
+{
+  if (options.get_bool_option("generate-html-report"))
+    generate_html_report("1", ns, goto_trace, options);
+
+  if (options.get_bool_option("generate-json-report"))
+    generate_json_report("1", ns, goto_trace);
+}
+
 void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
 {
   if (options.get_bool_option("result-only"))
@@ -621,20 +677,12 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
     show_goto_trace(out, ns, goto_trace);
   }
 
-  std::string witness_graphml_output =
-    options.get_option("witness-output-graphml");
-  std::string witness_yaml_output = options.get_option("witness-output-yaml");
-  if (!witness_graphml_output.empty())
-    violation_graphml_goto_trace(options, ns, goto_trace);
-
-  if (!witness_yaml_output.empty())
-    violation_yaml_goto_trace(options, ns, goto_trace, program);
-
-  if (!options.get_option("sarif-output").empty())
-  {
-    sarif_goto_trace(options, ns, goto_trace, dead_store_advisories);
-    dead_store_sarif_written = true;
-  }
+  // A file that states a violation would contradict the verdict when the replay
+  // does not confirm it. start_bmc still writes the SARIF advisories.
+  const bool unconfirmed =
+    options.get_bool_option("check-false-alarms") && !replay_confirmed;
+  if (!unconfirmed)
+    write_violation_witnesses(goto_trace);
 
   if (options.get_bool_option("generate-testcase"))
   {
@@ -659,11 +707,8 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
     ctest_gen.generate_single(ctest_output_dir(options), eq, smt_conv, ns);
   }
 
-  if (options.get_bool_option("generate-html-report"))
-    generate_html_report("1", ns, goto_trace, options);
-
-  if (options.get_bool_option("generate-json-report"))
-    generate_json_report("1", ns, goto_trace);
+  if (!unconfirmed)
+    write_violation_reports(goto_trace);
 
   std::ostringstream oss;
   log_fail("\n[Counterexample]\n");
@@ -820,6 +865,17 @@ void bmct::report_violation()
   // is "cannot prove", not "the program is wrong" (issue #7480).
   if (!violates_only_the_abstraction())
   {
+    if (options.get_bool_option("check-false-alarms"))
+    {
+      log_status("\nThe violation {}", replay_report);
+      if (!replay_confirmed)
+      {
+        violation_unconfirmed = true;
+        verdict_is_unknown = true;
+        report_unknown();
+        return;
+      }
+    }
     // A k-step strategy that owns the property table goes on past a
     // base-case violation and prints the run's one verdict where it ends.
     if (!strategy_owns_property_table(options))
@@ -5008,6 +5064,19 @@ void bmct::report_reported_properties() const
   log_result("{}", oss.str());
 }
 
+// A violation was found but pinned on nothing: the solver answered sat without
+// a model to attribute it with (the subprocess SMT-LIB backends under
+// --result-only). Saying so beats a table that reads as contradicting the
+// verdict below it. A violation downgraded to unknown because it lies
+// downstream of a loop-invariant havoc is attributed to its own row, so it is
+// not this case (issue #7480), nor is one that --check-false-alarms could not
+// repeat.
+bool bmct::is_unattributed_violation(smt_resultt res, size_t failed) const
+{
+  return res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected &&
+         !replayed;
+}
+
 void bmct::report_property_verdicts(smt_resultt res) const
 {
   const bool final = reports_final_verdict(res);
@@ -5044,13 +5113,7 @@ void bmct::report_property_verdicts(smt_resultt res) const
   const size_t failed = counts.failed;
   const size_t not_checked = counts.not_checked;
 
-  // A violation was found but pinned on nothing: the solver answered sat
-  // without a model to attribute it with (the subprocess SMT-LIB backends
-  // under --result-only). Saying so beats a table that reads as contradicting
-  // the verdict below it. A violation downgraded to unknown because it lies
-  // downstream of a loop-invariant havoc is attributed to its own row, so it
-  // is not this case (issue #7480).
-  if (res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected)
+  if (is_unattributed_violation(res, failed))
     log_result(
       "   (a violation exists, but this solver produced no model, so which "
       "property it violates could not be determined)");

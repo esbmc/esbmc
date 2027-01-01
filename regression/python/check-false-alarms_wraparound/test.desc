@@ -1,0 +1,6 @@
+CORE
+main.py
+--check-false-alarms
+^The violation does not happen in Python with x = -?[0-9]+: the program ends normally$
+^VERIFICATION UNKNOWN$
+CHECK_EXIT 0

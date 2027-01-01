@@ -280,6 +280,11 @@ const struct group_opt_templ all_cmd_options[] = {
       "How many ulps a math or NumPy transcendental function's result may "
       "lie from the C library's value (default 8); 0 assumes a correctly "
       "rounded library"},
+     {"check-false-alarms",
+      NULL,
+      "Run the program in Python on the counterexample's inputs and report "
+      "VERIFICATION FAILED only if the same exception ends it, else "
+      "VERIFICATION UNKNOWN. This executes the program"},
      {"python-typecheck",
       nullptr,
       "Type-check the input with mypy --strict and print the report."},

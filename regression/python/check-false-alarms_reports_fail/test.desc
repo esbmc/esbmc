@@ -1,0 +1,10 @@
+CORE
+main.py
+--check-false-alarms --sarif-output out.sarif --witness-output-graphml out.graphml --witness-output-yaml out.yml --generate-html-report --generate-json-report
+^VERIFICATION FAILED$
+CHECK_FILE out.sarif contains "level": "error"
+CHECK_FILE out.graphml contains <data key="violation">true
+CHECK_FILE out.yml contains violation_sequence
+CHECK_FILE report-1.html contains Bug Summary
+CHECK_FILE report.json contains "type": "violation"
+CHECK_EXIT 1

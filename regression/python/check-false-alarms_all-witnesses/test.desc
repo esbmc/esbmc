@@ -1,0 +1,5 @@
+CORE
+main.py
+--check-false-alarms --all-witnesses
+^ERROR: --check-false-alarms cannot be combined with --all-witnesses$
+CHECK_EXIT 1

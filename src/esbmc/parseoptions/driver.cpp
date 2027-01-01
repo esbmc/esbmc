@@ -809,10 +809,60 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
+/// --check-false-alarms runs the whole Python program on the inputs of the one
+/// counterexample a run ends at. Most of the options listed turn
+/// --multi-property on, which reports its violations as it goes.
+static bool check_false_alarms_conflicts(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("check-false-alarms"))
+    return false;
+  if (cmdline.args.empty() || !has_suffix(cmdline.args.front(), ".py"))
+  {
+    log_error("--check-false-alarms needs a Python program");
+    return true;
+  }
+  for (const char *incompatible :
+       {"function",
+        "multi-property",
+        "all-witnesses",
+        "parallel-solving",
+        "report-property-class",
+        "should-panic",
+        "synthesise-loop-invariants",
+        "llm-invariants",
+        "assertion-coverage",
+        "assertion-coverage-claims",
+        "condition-coverage",
+        "condition-coverage-claims",
+        "condition-coverage-rm",
+        "condition-coverage-claims-rm",
+        "branch-coverage",
+        "branch-coverage-claims",
+        "branch-function-coverage",
+        "branch-function-coverage-claims",
+        "k-path-coverage",
+        "k-path-coverage-claims",
+        "dead-code-check",
+        "k-induction-parallel",
+        "termination",
+        "incremental-context-bound",
+        "ts-bmc",
+        "ts-pdr",
+        "ts-check",
+        "ts-btor2"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error(
+        "--check-false-alarms cannot be combined with --{}", incompatible);
+      return true;
+    }
+  return false;
+}
+
 static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
   return select_loop_synthesiser(cmdline, ts_strategy) ||
-         incompatible_flags(cmdline);
+         check_false_alarms_conflicts(cmdline) || incompatible_flags(cmdline);
 }
 
 // The Rust frontend assumes each allocation's result is not NULL; taking the

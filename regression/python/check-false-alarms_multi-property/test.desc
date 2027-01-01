@@ -1,0 +1,5 @@
+CORE
+main.py
+--check-false-alarms --multi-property
+^ERROR: --check-false-alarms cannot be combined with --multi-property$
+CHECK_EXIT 1

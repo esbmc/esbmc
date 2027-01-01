@@ -90,6 +90,10 @@ public:
   /// abstraction, so the run neither refutes nor proves the program (#7480).
   bool violates_only_the_abstraction() const;
 
+  /// Set when --check-false-alarms could not repeat the violation in Python, so
+  /// the run neither refutes nor proves the program.
+  bool violation_unconfirmed = false;
+
 protected:
   const contextt &context;
   namespacet ns;
@@ -162,6 +166,18 @@ protected:
   // because multi_property_check writes from parallel job threads.
   std::atomic<bool> weak_invariant_detected{false};
 
+  /// What the Python replay of the violation showed (--check-false-alarms).
+  std::string replay_report =
+    "cannot be replayed in Python: the solver gave no model";
+  bool replayed = false;
+  bool replay_confirmed = false;
+  /// Whether the model's violation of \p claim counts as one: always, or under
+  /// --check-false-alarms if it happens in Python too. Replays once per run.
+  bool confirms_violation(
+    const std::string &claim,
+    const symex_target_equationt &eq,
+    smt_convt &smt_conv);
+
   virtual void show_program(const symex_target_equationt &eq);
   virtual void report_success();
   virtual void report_failure();
@@ -178,6 +194,8 @@ protected:
 
   virtual void
   error_trace(smt_convt &smt_conv, const symex_target_equationt &eq);
+  void write_violation_witnesses(const goto_tracet &goto_trace);
+  void write_violation_reports(const goto_tracet &goto_trace) const;
 
   virtual void successful_trace(const symex_target_equationt &eq);
 
@@ -269,6 +287,7 @@ private:
   /// summary. A phase that decided nothing and does not conclude the run stays
   /// silent, leaving the report to the phase that does.
   void report_property_verdicts(smt_resultt res) const;
+  bool is_unattributed_violation(smt_resultt res, size_t failed) const;
 
   /// Kani's #[kani::should_panic] verdict (kani-driver
   /// verification_outcome_from_properties): the harness holds when a panic is

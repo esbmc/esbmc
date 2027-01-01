@@ -1,0 +1,5 @@
+CORE
+main.c
+--check-false-alarms
+^ERROR: --check-false-alarms needs a Python program$
+CHECK_EXIT 1
