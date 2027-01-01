@@ -42,6 +42,11 @@ def mentions(tree, name):
     return any(is_name(n, name) for n in ast.walk(tree))
 
 
+def name_loads(tree, name):
+    """Every read of `name` under `tree`, nested scopes included."""
+    return [n for n in ast.walk(tree) if is_name(n, name) and isinstance(n.ctx, ast.Load)]
+
+
 def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
