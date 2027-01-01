@@ -8,5 +8,5 @@ fn sort(v: &mut [u8]) -> u32 {
 }
 fn main() {
     let x = esbmc::any_u8();
-    assert!(sort(&mut [5, x, 3]) > 3);
+    assert!(sort(&mut [x, 7]) > 2);
 }

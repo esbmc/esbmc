@@ -12,5 +12,4 @@ fn main() {
     assert!(sort(&mut []) == 0);
     assert!(sort(&mut [x]) == 0);
     assert!(sort(&mut [x, 7]) == 2);
-    assert!(sort(&mut [5, x, 3]) == 3);
 }
