@@ -141,6 +141,28 @@ typet python_converter::clean_attribute_type(const typet &attr_type)
   return clean_type;
 }
 
+std::string python_converter::attribute_list_id(
+  const std::string &class_name,
+  const std::string &attr) const
+{
+  if (const auto mro = class_mro(class_name))
+    for (const std::string &cls : *mro)
+      if (!json_utils::find_attr_annotation(*sole_binding(cls), attr).empty())
+        return cls + "." + attr;
+  return class_name + "." + attr;
+}
+
+exprt python_converter::attribute_member(
+  const expr2tc &object,
+  const typet &type,
+  const std::string &attr) const
+{
+  exprt member = migrate_expr_back(member2tc(migrate_type(type), object, attr));
+  if (type_handler::is_list_type(type))
+    member.identifier(attribute_list_id(class_name_of(object->type), attr));
+  return member;
+}
+
 exprt python_converter::create_member_expression(
   const symbolt &symbol,
   const std::string &attr_name,
@@ -166,7 +188,7 @@ exprt python_converter::create_member_expression(
   if (!source_type.is_struct() && !source_type.is_union())
     return gen_zero(clean_type);
 
-  return migrate_expr_back(member2tc(migrate_type(clean_type), s2, attr_name));
+  return attribute_member(s2, clean_type, attr_name);
 }
 
 // Register instance attribute in maps
