@@ -1,0 +1,6 @@
+regression/esbmc/q6_nested_choice
+regression/esbmc/q6_nested_choice_cast_fail
+regression/esbmc/q6_nested_choice_differs_fail
+regression/esbmc/q6_nested_choice_fail
+regression/esbmc/q6_nested_choice_formula
+regression/esbmc/q6_nested_choice_leaf_fail
