@@ -3799,6 +3799,15 @@ void python_converter::forgive_retypable_int_read(
     --reads->second;
 }
 
+/// Whether @p element is an `in` or `not in` comparison.
+static bool is_membership_test(const nlohmann::json &element)
+{
+  if (!element.contains("ops"))
+    return false;
+  const std::string op = element["ops"][0].value("_type", "");
+  return op == "In" || op == "NotIn";
+}
+
 exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
 {
   if (std::optional<exprt> bound = try_lowered_compare(element))
@@ -3850,7 +3859,8 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
   numpy_view_operands_as_arrays(element, left, right, lhs, rhs);
 
   // Resolve dictionary subscript types for proper comparison
-  dict_handler_->resolve_dict_subscript_types(left, right, lhs, rhs);
+  dict_handler_->resolve_dict_subscript_types(
+    left, right, lhs, rhs, is_membership_test(element));
 
   // Extract operator
   std::string op;
