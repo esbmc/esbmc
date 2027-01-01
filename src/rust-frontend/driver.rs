@@ -4901,21 +4901,26 @@ fn type_id_data<'tcx>(tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
     Ty::new_array(tcx, tcx.types.usize, 2)
 }
 // The bytes of the integers a type holds, if it is only integers, arrays,
-// tuples and structs of them with no padding; every bit pattern of such a
-// type is valid.
-fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
+// tuples and structs of them with no padding. Every bit pattern of such a type
+// is valid, unless `niches` also admits `bool`, `char` and enums without fields.
+fn data_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, niches: bool) -> Option<u64> {
     let env = ty::TypingEnv::fully_monomorphized();
+    let size = |t: Ty<'tcx>| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
     let sum = |tys: Vec<Ty<'tcx>>| {
         tys.into_iter()
-            .try_fold(0u64, |n, t| Some(n + plain_bytes(tcx, t)?))
+            .try_fold(0u64, |n, t| Some(n + data_bytes(tcx, t, niches)?))
     };
     let bytes = match t.kind() {
-        ty::Int(_) | ty::Uint(_) => tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes(),
+        ty::Int(_) | ty::Uint(_) => size(t)?,
+        ty::Bool | ty::Char if niches => size(t)?,
+        ty::Adt(def, _) if niches && def.is_enum() && def.all_fields().next().is_none() => {
+            size(enum_layout(tcx, t, 0)?.tag?)?
+        }
         ty::Array(element, length) => {
-            plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
+            data_bytes(tcx, *element, niches)?.checked_mul(length.try_to_target_usize(tcx)?)?
         }
         ty::Tuple(ts) => sum(ts.iter().collect())?,
-        ty::Adt(..) if is_type_id(tcx, t) => plain_bytes(tcx, type_id_data(tcx))?,
+        ty::Adt(..) if is_type_id(tcx, t) => data_bytes(tcx, type_id_data(tcx), niches)?,
         ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
             .all_fields()
             .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
@@ -4924,7 +4929,8 @@ fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
         _ => return None,
     };
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+    let valid = niches || layout.largest_niche.is_none();
+    (bytes > 0 && layout.size.bytes() == bytes && valid && rust_layout(tcx, t, 0)).then_some(bytes)
 }
 // An enum of one byte whose tag is a niche of its one `bool` or `u8` payload
 // (`ControlFlow<bool>`, `Option<bool>`), transmuted to a `u8`: the index of
@@ -4986,7 +4992,21 @@ fn pointer_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool 
 }
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
+    same_bytes(tcx, from, to, false)
+}
+fn same_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>, niches: bool) -> bool {
+    from != to
+        && data_bytes(tcx, from, niches).is_some_and(|n| data_bytes(tcx, to, niches) == Some(n))
+}
+// A float and the unsigned integer of its width.
+fn float_bits<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    matches!(
+        (from.kind(), to.kind()),
+        (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
+            | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
+            | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
+            | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
+    )
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -7044,7 +7064,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         let operand = if uninit {
             FfiOperand::bits(Type::Unit, 0)
-        } else if layout.is_zst() || plain_bytes(self.tcx, args.type_at(0)).is_some() {
+        } else if layout.is_zst() || data_bytes(self.tcx, args.type_at(0), false).is_some() {
             let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
             self.materialize(value, field.ty(self.tcx, args))?
         } else {
@@ -8479,12 +8499,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
         // A transmute is lowered by representation, which core's callers keep
-        // valid; in the crate only a char (checked), a pointer's address, plain
-        // integer data, an array into its `MaybeUninit` elements, a function
-        // pointer's address and back (checked) and the identity are.
+        // valid; in the crate only a pointer's address, integers and types with
+        // fewer values (checked), a float's bits, an array into its `MaybeUninit`
+        // elements, a function pointer's address and back (checked) and the
+        // identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
-                && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                && !same_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, true)
+                && !float_bits(o.ty(&self.body.local_decls, self.tcx), *to)
                 && !str_to_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                     != Some(false)
@@ -8591,16 +8613,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // In the crate also to and from `bool`, `char` and enums without
+            // fields: bits that are no value of the type are undefined behaviour.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if self.body.source.def_id().is_local()
+                    && same_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, true) =>
+            {
+                let Some(value) = self.build(*to, 0, Op::Transmute, self.operand(o)?) else {
+                    return self.fail(span, "transmute in the crate");
+                };
+                self.push_validity(value.clone(), *to, false)?;
+                s.op = Op::Use;
+                s.lhs = value;
+            }
             // `to_bits` and `from_bits`: a float and the unsigned integer of
             // its width.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if matches!(
-                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                    (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
-                        | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
-                        | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
-                        | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
-                ) =>
+                if float_bits(o.ty(&self.body.local_decls, self.tcx), *to) =>
             {
                 s.op = Op::FloatBits;
                 s.lhs = self.operand(o)?;
@@ -10656,6 +10685,10 @@ fn lower<'tcx>(
                     AssertKind::NullPointerDereference => "null pointer dereference occurred",
                     AssertKind::MisalignedPointerDereference { .. } => {
                         "misaligned pointer dereference"
+                    }
+                    // rustc's check before a transmute to an enum.
+                    AssertKind::InvalidEnumConstruction(..) => {
+                        "trying to construct an enum from an invalid value"
                     }
                     _ => return ctx.fail(term.source_info.span, "assertion"),
                 }

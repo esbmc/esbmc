@@ -1829,7 +1829,7 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
 }
 
 // The bytes of plain integer data in memory order. The host is little-endian,
-// and the driver admits only types without padding or invalid values.
+// and the driver admits only types without padding.
 void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   const
 {
@@ -1875,8 +1875,8 @@ expr2tc convertert::from_bytes(
 {
   const auto &info = mir.types.data[type];
   const bool array = info.kind == rust_typet::array;
-  if (
-    array || info.kind == rust_typet::tuple || info.kind == rust_typet::struct_)
+  // The variants of an enum without fields take no bytes.
+  if (array || is_aggregate(info.kind) || info.kind == rust_typet::enum_)
   {
     const size_t length = array ? info.length : info.fields.size;
     const auto order = field_order.find("tag-" + text(info.name));
@@ -1891,7 +1891,7 @@ expr2tc convertert::from_bytes(
     return array ? constant_array2tc(types[type], members)
                  : padded_value(types[type], members);
   }
-  if (!is_integer(info.kind) || info.kind == rust_typet::char_)
+  if (!is_integer(info.kind) && info.kind != rust_typet::boolean)
     invalid("transmute of data that is not plain integers");
   const unsigned width = types[type]->get_width();
   const type2tc bits = unsignedbv_type2tc(width);
