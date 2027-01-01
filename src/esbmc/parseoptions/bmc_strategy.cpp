@@ -968,10 +968,9 @@ int esbmc_parseoptionst::do_bmc_strategy(
       // when its modified set is empty — in that case
       // disable-inductive-step gets set mid-symex by the function-
       // pointer / recursion / concurrency hooks and the IS verdict is
-      // treated as inconclusive below. Pointer-modifying loops are
-      // now sound under --add-symex-value-sets thanks to the
-      // value-set assume in symex_dereference, so no extra structural
-      // gate is needed.
+      // treated as inconclusive below. Loops that modify only
+      // pointers are gated by loop_is_is_unreliable in
+      // goto_termination.cpp.
       if (k_step > 1)
       {
         // The inductive step confirms a witness without reading where its
