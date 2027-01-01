@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3
+^  FAILED .* line +15  assertion .*rounds == 1$
+^VERIFICATION FAILED$

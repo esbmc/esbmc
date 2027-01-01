@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  FAILED .* line +5  dereference failure: NULL pointer$
+^VERIFICATION FAILED$

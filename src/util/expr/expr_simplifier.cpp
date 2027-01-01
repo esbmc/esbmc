@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -118,6 +119,104 @@ expr2tc simplify_operand(const expr2tc &e, bool suppress_reassoc)
   return result;
 }
 } // namespace
+
+static bool is_null_pointer(const expr2tc &expr);
+
+/// Whether the pointer @p e is NULL under any casts.
+static bool is_cast_null(const expr2tc &e)
+{
+  return is_pointer_type(e) &&
+         (is_typecast2t(e) ? is_cast_null(to_typecast2t(e).from)
+                           : is_null_pointer(e));
+}
+
+/// Whether the integer @p e is `(T)NULL`, or a sum or cast of at most @p depth
+/// levels with one in it.
+static bool has_null_number(const expr2tc &e, unsigned depth = 3)
+{
+  if (!is_bv_type(e) || depth == 0)
+    return false;
+  if (is_typecast2t(e))
+    return is_cast_null(to_typecast2t(e).from) ||
+           has_null_number(to_typecast2t(e).from, depth - 1);
+  if (is_add2t(e))
+    return has_null_number(to_add2t(e).side_1, depth - 1) ||
+           has_null_number(to_add2t(e).side_2, depth - 1);
+  return is_sub2t(e) && (has_null_number(to_sub2t(e).side_1, depth - 1) ||
+                         has_null_number(to_sub2t(e).side_2, depth - 1));
+}
+
+/// Writes each `(T)NULL` that has_null_number finds in @p e as the number zero.
+static void write_null_as_zero(expr2tc &e)
+{
+  if (!has_null_number(e))
+    return;
+  if (is_typecast2t(e) && is_cast_null(to_typecast2t(e).from))
+    e = gen_zero(e->type);
+  else
+    e->Foreach_operand([](expr2tc &op) {
+      if (!is_nil_expr(op))
+        write_null_as_zero(op);
+    });
+}
+
+/// Whether @p node only uses the numeric value of its integer operands, so that
+/// its result cannot be turned back into the pointer one was made from.
+static bool is_number_only(const expr2t &node)
+{
+  static constexpr std::array kinds{
+    expr2t::index_id,
+    expr2t::mul_id,
+    expr2t::div_id,
+    expr2t::modulus_id,
+    expr2t::shl_id,
+    expr2t::ashr_id,
+    expr2t::lshr_id,
+    expr2t::equality_id,
+    expr2t::notequal_id,
+    expr2t::lessthan_id,
+    expr2t::greaterthan_id,
+    expr2t::lessthanequal_id,
+    expr2t::greaterthanequal_id};
+  if (node.expr_id == expr2t::typecast_id)
+    return is_floatbv_type(node.type) ||
+           (is_bv_type(node.type) &&
+            node.type->get_width() < config.ansi_c.address_width);
+  return std::find(kinds.begin(), kinds.end(), node.expr_id) != kinds.end();
+}
+
+/// @p node with `(T)NULL` in its operands as the number zero, or nil. The cast
+/// stays where the value set may read NULL provenance through it
+/// (dereferencet::null_offset_check), but there a thread number passed as
+/// `(void *)0` is symbolic (#14539).
+static expr2tc read_null_as_zero(const expr2t &node)
+{
+  if (config.ansi_c.cheri || !is_number_only(node))
+    return expr2tc();
+  if (
+    is_bv_type(node.type) && node.expr_id == expr2t::typecast_id &&
+    is_cast_null(static_cast<const typecast2t &>(node).from))
+    return gen_zero(node.type);
+
+  bool found = false;
+  node.foreach_operand([&found](const expr2tc &op) {
+    found |= !is_nil_expr(op) && has_null_number(op);
+  });
+  if (!found)
+    return expr2tc();
+  expr2tc result = node.clone();
+  result->Foreach_operand([](expr2tc &op) {
+    if (!is_nil_expr(op))
+      write_null_as_zero(op);
+  });
+  return result;
+}
+
+static expr2tc top_level_rewrite(const expr2t &node)
+{
+  const expr2tc result = node.do_simplify();
+  return is_nil_expr(result) ? read_null_as_zero(node) : result;
+}
 
 expr2tc expr2t::simplify() const
 {
@@ -244,7 +343,7 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
     // structurally different, recurse once on the result so any new
     // sub-expressions it introduced get simplified too.
     expr2tc result;
-    expr2tc top = changed ? current->do_simplify() : do_simplify();
+    expr2tc top = top_level_rewrite(changed ? *current : *this);
     if (!is_nil_expr(top))
     {
       simplification_check::verify_rewrite_or_node(current, *this, top);
@@ -4035,8 +4134,6 @@ expr2tc bitcast2t::do_simplify() const
 
   return expr2tc();
 }
-
-static bool is_null_pointer(const expr2tc &expr);
 
 /* &x is the address of a real object and is never NULL. The shapes that look
  * like an address-of but need not be are the dereference-rooted ones: &*p is
