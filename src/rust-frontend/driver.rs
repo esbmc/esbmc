@@ -2285,6 +2285,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || sync_item(tcx, def)
                         || thread_local_item(tcx, def)
                         || io_item(tcx, def)
+                        || tcx.def_path_str(def).starts_with("<std::process::ExitCode as ")
                 }
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
@@ -2367,10 +2368,10 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
-// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`, or
-// the layout of the allocation of an `Rc` or `Arc`.
+// The body in `runtime.rs` of `def`, a function of alloc or std for which rustc exports
+// no MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
+// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`,
+// the layout of the allocation of an `Rc` or `Arc`, or `process::exit` or `abort`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     let path = tcx.def_path_str(def);
     match path.as_str() {
@@ -2395,6 +2396,12 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         }
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
+        }
+        "std::process::exit" if !def.is_local() => {
+            return runtime_item(tcx, &["process", "exit"]);
+        }
+        "std::process::abort" if !def.is_local() => {
+            return runtime_item(tcx, &["process", "abort"]);
         }
         _ => {}
     }
@@ -12076,9 +12083,15 @@ fn lower<'tcx>(
                     }
                     // A process abort ends the run abnormally, so a path that
                     // reaches one is reported as a failure.
-                    ("core", "std::intrinsics::abort", [], None) => {
+                    ("core", "std::intrinsics::abort", [], None)
+                    | ("std", "std::process::abort", [], None) => {
                         t.op = Op::Panic;
                         message = "abort".into();
+                    }
+                    // Ends the run with any status, without running destructors.
+                    ("std", "std::process::exit", [_], None) => {
+                        t.op = Op::Assume;
+                        t.arg = FfiOperand::bits(Type::Boolean, 0);
                     }
                     // `OnceLock::get_or_try_init`, which is unstable, calls it for an `Err`.
                     // The model of `Once` does not read what it sets.

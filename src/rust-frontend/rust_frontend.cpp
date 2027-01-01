@@ -60,6 +60,8 @@ bool rust_languaget::parse(const std::string &path)
         "inductive-step",
         "int-encoding",
         "no-assertions",
+        // `process::exit` does not look for leaks.
+        "exit-memory-leak",
         "no-unwinding-assertions",
         "partial-loops",
         "k-induction-parallel",
