@@ -3790,39 +3790,6 @@ exprt function_call_expr::raise_has_no_method(const std::string &type) const
 
 std::string function_call_expr::display_missing_method_type() const
 {
-  // The methods of a tuple, dict and set, as CPython 3.12 defines them.
-  static const std::map<std::string, std::set<std::string>> methods = {
-    {"tuple", {"count", "index"}},
-    {"dict",
-     {"clear",
-      "copy",
-      "fromkeys",
-      "get",
-      "items",
-      "keys",
-      "pop",
-      "popitem",
-      "setdefault",
-      "update",
-      "values"}},
-    {"set",
-     {"add",
-      "clear",
-      "copy",
-      "difference",
-      "difference_update",
-      "discard",
-      "intersection",
-      "intersection_update",
-      "isdisjoint",
-      "issubset",
-      "issuperset",
-      "pop",
-      "remove",
-      "symmetric_difference",
-      "symmetric_difference_update",
-      "union",
-      "update"}}};
   const auto &func = call_["func"];
   if (func["_type"] != "Attribute")
     return "";
@@ -3832,10 +3799,8 @@ std::string function_call_expr::display_missing_method_type() const
   const std::string &name = function_id_.get_function();
   if (type == "list")
     return type_utils::is_list_method(name) ? "" : type;
-  const auto display = methods.find(type);
-  if (
-    display == methods.end() || name.starts_with("__") ||
-    display->second.contains(name))
+  const std::set<std::string> *methods = type_utils::container_methods(type);
+  if (methods == nullptr || name.starts_with("__") || methods->contains(name))
     return "";
   return type;
 }

@@ -146,6 +146,46 @@ public:
     return names.contains(name) || name.starts_with("__");
   }
 
+  /// The methods of a tuple, dict or set, as CPython 3.12 defines them, or
+  /// null for any other type.
+  static const std::set<std::string> *container_methods(const std::string &type)
+  {
+    static const std::map<std::string, std::set<std::string>> methods = {
+      {"tuple", {"count", "index"}},
+      {"dict",
+       {"clear",
+        "copy",
+        "fromkeys",
+        "get",
+        "items",
+        "keys",
+        "pop",
+        "popitem",
+        "setdefault",
+        "update",
+        "values"}},
+      {"set",
+       {"add",
+        "clear",
+        "copy",
+        "difference",
+        "difference_update",
+        "discard",
+        "intersection",
+        "intersection_update",
+        "isdisjoint",
+        "issubset",
+        "issuperset",
+        "pop",
+        "remove",
+        "symmetric_difference",
+        "symmetric_difference_update",
+        "union",
+        "update"}}};
+    const auto found = methods.find(type);
+    return found == methods.end() ? nullptr : &found->second;
+  }
+
   static bool is_consensus_type(const std::string &name)
   {
     return (
