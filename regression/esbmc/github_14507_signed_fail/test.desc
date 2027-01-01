@@ -1,0 +1,5 @@
+CORE
+main.c
+--interval-analysis --interval-analysis-bitwise
+^VERIFICATION FAILED$
+reached when the high bits are dropped

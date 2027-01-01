@@ -703,9 +703,6 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     !cmdline.isset("incremental-context-bound"))
     options.set_option("no-por", true);
 
-  if (cmdline.isset("incremental-context-bound"))
-    options.set_option("incremental-context-bound", true);
-
   options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
@@ -799,7 +796,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     options.set_option("forward-condition", true);
     options.set_option("no-unwinding-assertions", false);
     options.set_option("partial-loops", false);
-    options.set_option("no-assertions", true);
+    // A strategy also runs phases that must check the assertions (#14403).
+    if (!strategy_requested())
+      options.set_option("no-assertions", true);
   }
 
   if (cmdline.isset("inductive-step"))
@@ -871,8 +870,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   // only kicks in when --add-symex-value-sets is enabled, and the
   // SV-COMP wrapper has been setting it for k-induction runs all
   // along. Mirror that default for direct CLI users so they get the
-  // same IS encoding (and the same proofs of pointer-traversing
-  // loops) without needing to know about the flag.
+  // same IS encoding without needing to know about the flag.
   if (
     cmdline.isset("k-induction") || cmdline.isset("k-induction-parallel") ||
     cmdline.isset("inductive-step"))

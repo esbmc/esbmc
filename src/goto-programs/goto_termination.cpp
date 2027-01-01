@@ -256,11 +256,8 @@ bool loop_is_is_unreliable(const loopst &loop)
   if (!modified.empty())
   {
     // Pointer-only-modified loops: k-induction's havoc emits
-    // `ASSIGN p = NONDET(ptr_t)` for each modified pointer. Under
-    // --add-symex-value-sets symex constrains the post-havoc value
-    // to remain inside the pre-havoc points-to set, so the
-    // dereferences are sound (they hit the same memory). But the
-    // *contents* of that memory are still whatever the pre-loop
+    // `ASSIGN p = NONDET(ptr_t)` for each modified pointer. The
+    // *contents* of the memory the loop walks are still whatever the pre-loop
     // state placed there — the havoc doesn't randomise the memory
     // the pointers refer to. For loops whose termination depends on
     // what's read through those pointers (e.g. strrchr's
@@ -270,10 +267,8 @@ bool loop_is_is_unreliable(const loopst &loop)
     //
     // Pre-merge HEAD had a dedicated `has_pointer_only_loop`
     // function gating IS for exactly this shape; the upstream
-    // k-induction merge removed it on the claim that the value-set
-    // assume made it unnecessary. The assume protects pointer
-    // *aliasing* but not pointed-to-data, so the gate is still
-    // needed.
+    // k-induction merge removed it. The havoc does not cover
+    // pointed-to data, so the gate is still needed.
     for (const auto &v : modified)
     {
       if (!is_pointer_type(v->type))
