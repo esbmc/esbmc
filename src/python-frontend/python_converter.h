@@ -1488,6 +1488,10 @@ private:
   // as a list, so refuse it.
   void refuse_list_of_instance(const typet &t);
 
+  /// Whether an object of type @p type is an instance of a class that has
+  /// neither __lt__ nor __gt__, so that ordering two of them raises TypeError.
+  bool is_unordered_instance(const typet &type);
+
   // @p operation calls one of @p dunders on the objects it handles, but its
   // model compares them without the call, so an exception or assert in a
   // user's method would be missed. Where @p t is an instance of a class that
@@ -4592,10 +4596,14 @@ private:
     const std::string &dunder,
     const nlohmann::json &args);
   bool is_plain_user_class(const std::string &class_name);
+  bool is_plain_instance(const typet &type);
+  bool may_bind_method(std::vector<std::string> methods) const;
   bool lacks_binary_dunder(
     const std::string &op,
     const exprt &lhs,
     const exprt &rhs);
+  exprt
+  operand_type_error(const std::string &op, const exprt &lhs, const exprt &rhs);
   bool holds_mixed_constructor_arg(const exprt &operand);
   exprt refuse_mixed_constructor_arg(
     const std::string &op,

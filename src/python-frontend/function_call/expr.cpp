@@ -3398,6 +3398,39 @@ bool function_call_expr::refuse_skipped_ordering(
   return false;
 }
 
+void function_call_expr::raise_on_unordered_items(
+  const std::string &list_id) const
+{
+  static const std::set<std::string> ordering = {
+    "sorted", "sort", "min", "max"};
+  const std::string &function = function_id_.get_function();
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  const symbolt *list = converter_.find_symbol(list_id);
+  if (
+    !ordering.count(function) || !recorded || recorded->empty() || !list ||
+    !type_handler::is_list_type(list->get_type()) ||
+    !converter_.can_emit_runtime_guard())
+    return;
+
+  for (const auto &keyword : call_.value("keywords", nlohmann::json::array()))
+    if (keyword["arg"] == "key")
+      return;
+  for (const auto &entry : *recorded)
+    if (!converter_.is_unordered_instance(entry.second))
+      return;
+
+  const std::string name =
+    "'" + type_handler_.get_python_type_name(recorded->front().second) + "'";
+  converter_.emit_guarded_raise(
+    build_greater_than(
+      build_deref_member(build_symbol(*list), "size", size_type()),
+      from_integer(1, size_type())),
+    "TypeError",
+    std::string(function == "max" ? "'>'" : "'<'") +
+      " not supported between instances of " + name + " and " + name,
+    converter_.get_location_from_decl(call_));
+}
+
 std::optional<typet>
 function_call_expr::sorted_tuple_type(const std::string &list_id) const
 {
@@ -3551,6 +3584,7 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
+  raise_on_unordered_items(list_id);
   // After a refusal of the elements' ordering, the call is lowered as before.
   if (!refuse_skipped_ordering(list_id))
     if (const std::optional<typet> tuple_type = sorted_tuple_type(list_id))
@@ -8013,6 +8047,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
     const bool ordering_refused = refuse_skipped_ordering(list_id);
+    raise_on_unordered_items(list_id);
     if (!list_id.empty())
     {
       // Check that all elements have the same type and get the common type
