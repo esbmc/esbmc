@@ -466,6 +466,14 @@ class EchoTest(unittest.TestCase):
         output, _ = self.echoed(f"echo '{self.INVARIANT}'")
         self.assertEqual(output, self.INVARIANT + "\n")
 
+    def test_a_long_output_is_cut_and_still_parsed_in_full(self):
+        output, printed = self.echoed(
+            "echo 'VERIFICATION FAILED'; yes '│ line' | head -n 200000; echo last")
+        self.assertIn("VERIFICATION FAILED", output)
+        self.assertLess(len(printed.encode()), wrapper.MAX_ECHO + 1000)
+        self.assertIn("bytes of ESBMC output omitted", printed)
+        self.assertTrue(printed.endswith("last\n\n"))
+
 # The scalar model's own TypeError on `r + 1`, where `r` is an int on one path
 # and a str on the other.
 PY_MODEL_TYPEERROR = """
@@ -1577,6 +1585,15 @@ class PthreadDetectionTest(unittest.TestCase):
         self.assertFalse(self.detects(
             "extern int pthread_create (pthread_t *__restrict __newthread,\n"))
 
+    def test_a_call_in_a_comment_is_not(self):
+        self.assertFalse(self.detects("// pthread_create(&t, 0, f, 0);\n"))
+        self.assertFalse(self.detects("/* starts\n   pthread_create(&t, 0, f, 0); */\n"))
+
+    def test_a_call_after_a_comment_or_literal_is_concurrent(self):
+        for before in ("/* a */", 'g("/*");', 'g("\\"//");', "c = '\"';", "// don't\n"):
+            self.assertTrue(self.detects(before + " pthread_create(&t, 0, f, 0); /* b */\n"),
+                            before)
+
 
 class ThreadedTaskCommandLineTest(unittest.TestCase):
     """ESBMC, not the wrapper, configures a program that starts a thread
@@ -1876,20 +1893,26 @@ VERIFICATION FAILED
     GRAPHML = ('<data key="specification">'
                'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
 
-    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=()):
+    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=(), per_claim="",
+                    program="int main() { return 0; }\n"):
         """Run the wrapper on a stand-in esbmc that answers a run with the leak
-        check with `second` and any other with `first`."""
+        check with `second`, a per-claim one with `per_claim` and any other with
+        `first`. A per-claim run tags its witnesses as ESBMC does."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
-                               ("task.c", "int main() { return 0; }\n"), ("witness.yml", self.YAML),
-                               ("witness.graphml", self.GRAPHML)):
+                               ("task.c", program), ("yml", self.YAML),
+                               ("graphml", self.GRAPHML), ("per_claim.out", per_claim)):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
                 f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--memory-leak-check*) cat second.out ;;'
-                        ' *) cat first.out ;; esac\n')
+                        'case "$*" in *--memory-leak-check*) cat second.out; exit ;;'
+                        ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
+                        ' *) out=first tag= ;; esac\n'
+                        'cat $out.out\n'
+                        'grep -q "VERIFICATION FAILED" $out.out || exit 0\n'
+                        'for e in yml graphml; do cp $e ${tag}witness.$e; done\n')
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
@@ -1913,6 +1936,7 @@ VERIFICATION FAILED
             verdict, calls, witness = self.run_wrapper(first, self.SUCCESSFUL)
             self.assertEqual(verdict, expected)
             self.assertEqual(len(calls), 1)
+            self.assertNotIn("--multi-property", calls[0])
             self.assertIn("--k-step 1 ", calls[0])
             self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[0])
             self.assertNotIn("memory-leak-check", calls[0])
@@ -1920,6 +1944,55 @@ VERIFICATION FAILED
             self.assertIn("--no-summarize-array-loops", calls[0])
             self.assertNotIn("call(", witness)
             self.assertEqual(witness.count("G valid-free|valid-deref|valid-memtrack"), 2)
+
+    def test_no_answer_is_followed_by_a_per_claim_round(self):
+        for first in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
+            verdict, calls, witness = self.run_wrapper(first, self.SUCCESSFUL, per_claim=self.DEREF)
+            self.assertEqual(verdict, "FALSE_DEREF")
+            self.assertEqual(calls[1:], [calls[0] + " " + wrapper.PER_CLAIM_FLAGS.strip()])
+            self.assertNotIn("call(", witness)
+            self.assertEqual(witness.count("G valid-free|valid-deref|valid-memtrack"), 2)
+
+    def test_the_per_claim_round_is_trusted_for_dereferences_only(self):
+        failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
+        for per_claim in (self.FREE, failed_assert + self.DEREF, self.SUCCESSFUL):
+            verdict, calls, witness = self.run_wrapper("ERROR: Timed out\n",
+                                                       self.LEAK,
+                                                       per_claim=per_claim)
+            self.assertEqual(verdict, "FALSE_MEMTRACK")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(witness, "")
+
+    def test_a_library_model_may_have_failed_before_the_dereference(self):
+        table = ("** Results:\ntask.c, function main\n"
+                 "  UNKNOWN      [main.free-non-zero-offset.1]  line   9  Operand of free must have"
+                 " zero pointer offset\n"
+                 "/esbmc-vfs/libc/library/io.c, function getdelim\n"
+                 "  %s  [getdelim.x.1]  line 306  %s\n")
+        free = "Operand of free must have zero pointer offset"
+        for status, comment, expected in (("UNKNOWN", "dereference failure: NULL pointer",
+                                           "FALSE_DEREF"), ("PASSED", free, "FALSE_DEREF"),
+                                          ("UNKNOWN", free, "TRUE"), ("NOT CHECKED", free, "TRUE"),
+                                          ("UNKNOWN", "the pointer must be valid", "TRUE")):
+            verdict, _, witness = self.run_wrapper("ERROR: Timed out\n",
+                                                   self.SUCCESSFUL,
+                                                   per_claim=self.DEREF + table % (status, comment))
+            self.assertEqual(verdict, expected)
+            self.assertEqual(witness == "", expected == "TRUE")
+
+    def test_a_solver_failure_before_the_dereference_is_not_trusted(self):
+        verdict, _, _ = self.run_wrapper("ERROR: Timed out\n",
+                                         self.SUCCESSFUL,
+                                         per_claim="ERROR: SMT solver failed on 'c'\n" + self.DEREF)
+        self.assertEqual(verdict, "TRUE")
+
+    def test_a_program_with_threads_has_no_per_claim_round(self):
+        verdict, calls, _ = self.run_wrapper("ERROR: Timed out\n",
+                                             self.SUCCESSFUL,
+                                             per_claim=self.DEREF,
+                                             program="int main() { pthread_create(0, 0, f, 0); }\n")
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
 
     def test_a_proof_is_not_kept(self):
         verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK)
@@ -1947,7 +2020,7 @@ VERIFICATION FAILED
         for first in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
             verdict, calls, _ = self.run_wrapper(first, self.SUCCESSFUL)
             self.assertEqual(verdict, "TRUE")
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
@@ -2063,6 +2136,7 @@ class StaticReachabilityCheckTest(unittest.TestCase):
         self.assertEqual(result, wrapper.Result.success)
         self.assertEqual(len(calls), 1)
         self.assertIn("--witness-output witness --static-reachability-check", calls[0])
+        self.assertIn("--memlimit " + wrapper.STATIC_CHECK_MEMLIMIT, calls[0])
 
     def test_an_unknown_answer_goes_on_to_bmc(self):
         result, calls = self.verify(wrapper.Property.reach, self.UNKNOWN, self.BMC)

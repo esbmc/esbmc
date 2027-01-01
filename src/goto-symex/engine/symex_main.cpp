@@ -85,8 +85,8 @@ bool goto_symext::diagnosed_unproved(const std::string &msg) const
   if (!options.get_bool_option("diagnose-unknown-properties"))
     return false;
   const goto_programt::instructiont &pc = *cur_state->source.pc;
-  return verdict_table(classified_location(options, pc, msg))
-    .is_unproved(property_key(pc, msg));
+  return verdict_table(classified_location(options, pc, msg, claim_pointer))
+    .is_unproved(property_key(pc, msg, claim_pointer));
 }
 
 void goto_symext::claim(
@@ -790,6 +790,33 @@ static type2tc pointee_type_or_nil(const expr2tc &ptr)
   return is_nil_expr(ptr) ? type2tc() : to_pointer_type(ptr->type).subtype;
 }
 
+bool goto_symext::run_memory_intrinsic(
+  const code_function_call2t &func_call,
+  reachability_treet &art,
+  const std::string &symname)
+{
+  static const std::map<
+    std::string,
+    void (goto_symext::*)(reachability_treet &, const code_function_call2t &)>
+    intrinsics = {
+      {"c:@F@__ESBMC_memset", &goto_symext::intrinsic_memset},
+      {"c:@F@__ESBMC_memcpy", &goto_symext::intrinsic_memcpy},
+      {"c:@F@__ESBMC_memchr", &goto_symext::intrinsic_memchr},
+      {"c:@F@__ESBMC_memcmp", &goto_symext::intrinsic_memcmp},
+      {"c:@F@__ESBMC_memmove", &goto_symext::intrinsic_memmove}};
+  const auto it = intrinsics.find(symname);
+  if (it == intrinsics.end())
+    return false;
+
+  // Stay on the call, so that the checks get its location. bump_call moves on
+  // to the body of the function that it runs instead (#1473).
+  const auto call = --cur_state->source.pc;
+  (this->*it->second)(art, func_call);
+  if (cur_state->source.pc == call)
+    cur_state->source.pc++;
+  return true;
+}
+
 void goto_symext::run_intrinsic(
   const code_function_call2t &func_call,
   reachability_treet &art,
@@ -895,35 +922,8 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  if (symname == "c:@F@__ESBMC_memset")
-  {
-    intrinsic_memset(art, func_call);
+  if (run_memory_intrinsic(func_call, art, symname))
     return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memcpy")
-  {
-    intrinsic_memcpy(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memchr")
-  {
-    intrinsic_memchr(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memcmp")
-  {
-    intrinsic_memcmp(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memmove")
-  {
-    intrinsic_memmove(art, func_call);
-    return;
-  }
 
   if (symname == "c:@F@__ESBMC_get_object_size")
   {
@@ -1283,9 +1283,13 @@ void goto_symext::run_intrinsic(
   if (symname == "c:@F@__ESBMC_unreachable")
   {
     if (options.get_bool_option("enable-unreachability-intrinsic"))
+    {
+      cur_state->source.pc--;
       claim(
         not2tc(cur_state->guard.as_expr()),
         "reachability: unreachable code reached");
+      cur_state->source.pc++;
+    }
     return;
   }
 
@@ -1296,6 +1300,7 @@ void goto_symext::run_intrinsic(
     has_prefix(symname, "c:@F@__ESBMC_atexit_handler") ||
     has_prefix(symname, "c:@F@__ESBMC_pylock_block_and_check"))
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
@@ -1327,6 +1332,7 @@ void goto_symext::run_intrinsic(
     has_prefix(symname, "c:@F@__ESBMC_dict") ||
     has_prefix(symname, "c:@F@__ESBMC_set"))
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
@@ -1452,6 +1458,7 @@ void goto_symext::run_intrinsic(
     func_it != goto_functions.function_map.end() &&
     func_it->second.body_available)
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
