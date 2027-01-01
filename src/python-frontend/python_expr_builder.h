@@ -199,6 +199,13 @@ expr2tc build_call2(
   const type2tc &return_type,
   const std::vector<exprt> &args);
 
+// As above, with operands in IREP2; `location` is the call's own.
+expr2tc build_call2(
+  const expr2tc &callee,
+  const type2tc &return_type,
+  const std::vector<expr2tc> &args,
+  const locationt &location);
+
 // Expression-context call `callee(args...) : return_type`, callee an already
 // built function expression (e.g. a by-name symbol carrying a code_typet).
 exprt build_call(
