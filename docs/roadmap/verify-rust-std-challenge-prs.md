@@ -5564,5 +5564,42 @@ Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates h
 
 ### Challenges 17, 23, 24 and 25: `Vec`, slices and `VecDeque` of any length (PR vrs/realloc-any-length)
 
-Status: in progress (this PR). The crates of these challenges have 3 elements, and the challenges ask for any length. A `realloc` of a symbolic size copies only the
-first 128 elements and leaves the others nondeterministic, which a `Vec` of any length meets each time it grows. Measurements pending.
+Status: done in this PR (`vrs/realloc-any-length`, esbmc#14645). Chosen because these challenges ask for any length and their crates have 3 elements; `from_slice` of any length for
+`Rc` and `Arc`, named next above, is claimed by esbmc#14614.
+
+**The obstacle fixed here, in shared code.** A `realloc` whose size is not a constant copied the first 128 bytes and left the others nondeterministic: a false alarm for each
+`Vec` of any length that grows, and in C. The bytes are now copied by one array lambda. Solvers other than Bitwuzla, Z3 and cvc5, and `--array-flattener`, keep the old copy.
+
+`scripts/vrs/any_length_vec_harnesses.py` writes 180 crates: 45 public functions or uses of them, for `u8` and `u32`, each with a `_fail` twin. The length is any from 1 to a quarter of the
+largest that fits in an allocation; the `Vec` holds zeros and one nondeterministic value at a nondeterministic index, and the assertions are on a nondeterministic index. They
+call alloc's and core's own functions. Run natively on 300 seeds with lengths up to 6, all 180 have the expected verdict.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `71f590846` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 4 GB, 3 or 4 jobs beside other runs:
+
+| 180 crates | Master, Bitwuzla, 30 s | This PR, Bitwuzla, 30 s | This PR, Z3, 60 s |
+|---|---|---|---|
+| expected verdict | 119 (66.1%) | 129 (71.7%) | 108 (60.0%) |
+| wrong verdict | 10 (5.6%), false alarms | 0 | 0 |
+| none: out of time or memory | 51 (28.3%) | 51 (28.3%) | 72 (40.0%) |
+| rejected | 0 | 0 | 0 |
+
+The 10 are `push`, `reserve`, `reserve_exact`, `shrink_to_fit` and `spare_capacity_mut`. For them and their twins, CBMC (Kani 0.69.0, mechanical copy, lengths up to 65536) gives the
+expected verdict on 20 of 20. With the full range CBMC stops with `vector::reserve` while it reports, so there is no verdict to compare. It was not run on the other 160.
+
+**What stops the 51 under Bitwuzla**, by crates:
+
+| First obstacle | Crates |
+|---|---|
+| a copy falls back to the byte loop, which has no bound: `insert`, `append`, `extend_from_slice`, `extend_from_within`; `push_front`, `push_back`, `insert`, `append`, `make_contiguous` of `VecDeque` | 36 |
+| `extend_with`, a loop in alloc: `resize` to a shorter length | 4 |
+| the solver, after symex: `remove`, `split_off`, `drain` of a middle range; `remove`, `rotate_left`, `split_off` of `VecDeque` | 11 |
+
+**What is proved** (Bitwuzla), **with no bound on the loops and any length in that range**, for `u8` and `u32`: the functions whose two crates have their verdict keep the length and
+the elements and have no undefined behaviour that ESBMC checks. Of Ch23's list: `from_raw_parts`, `into_boxed_slice`, `truncate`, `set_len`, `swap_remove`, `push`, `pop`, `clear`, `leak`,
+`spare_capacity_mut`, `deref`, `deref_mut`, `into_iter`, and `drain` of a prefix.
+**What is not.** A `Vec` with more than one value that is not zero, a generic `T`, elements with drop glue, and the crates in the table above. The functions have no contract annotations. No
+challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the copy of a symbolic length whose pointer has two possible targets, which the growth of a `Vec` leaves and the byte loop then handles (esbmc#14390; 36 crates here at most, the cause was
+not checked for each).

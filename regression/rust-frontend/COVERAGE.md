@@ -8870,7 +8870,8 @@ Challenges 17, 23, 24 and 25 of verify-rust-std need a `Vec` of any length; the 
 - Fixtures (new, 8): those in the matrix row, and 8 C tests `regression/esbmc/realloc24_any_size*`.
 - GOTO (`unsafe_realloc_any_length_pass`, `std::alloc::realloc`): `ASSIGN _0=REALLOC(ptr.pointer, new_size);`, `ASSUME _0 != 0`, then
   `ASSIGN rust_layout_size[POINTER_OBJECT(_0)]=new_size;`. The same as on master.
-- Rust fixtures: RUST_COUNTS
+- Rust fixtures: Bitwuzla 0.9.0 4375/4375, Z3 4.13.3 4350/4350; 25 are pinned to Bitwuzla. Under Z3, 3 failed in the loaded run and pass alone
+  (`chars_count_nondet_pass` in 123 s, as on master). Run before master was merged; the 8 new ones pass again after it, under both.
 - Native oracle and Kani 0.69.0: both agree on 6 of 8. `unsafe_realloc_any_length_{oob,uninit}_fail` do not panic natively, and Miri (nightly-2026-05-01)
   reports both on concrete lengths; Kani fails the first at its value assertion, not at the access.
 - Mutation (Bitwuzla): with master's symex the 3 `_pass` fixtures fail. The index bound, the guard and the contents of the new part are pinned by the C tests.
