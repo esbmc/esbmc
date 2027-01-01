@@ -34,6 +34,7 @@ CC_DIAGNOSTIC_POP()
 #include <util/base/i2string.h>
 #include <util/message/message.h>
 #include <util/arith/mp_arith.h>
+#include <util/irep/pad_names.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/expr/symbolic_types.h>
@@ -6203,7 +6204,8 @@ void clang_c_convertert::get_decl_name(
     {
       // Anonymous fields, generate a name based on the field index
       const clang::FieldDecl &fd = static_cast<const clang::FieldDecl &>(nd);
-      name = "__anon_field_" + std::to_string(fd.getFieldIndex());
+      name =
+        std::string(anon_field_prefix) + std::to_string(fd.getFieldIndex());
       id = name;
     }
     return;

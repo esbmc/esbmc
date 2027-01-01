@@ -144,6 +144,9 @@ exprt build_and(const exprt &a, const exprt &b);
 // bitxor2t is malformed and crashes the Bitwuzla BV encoder (GitHub #4548).
 exprt build_xor(const exprt &a, const exprt &b);
 
+// The rounding mode of the program, for an IEEE node.
+expr2tc rounding_mode();
+
 // `a + b : t` over same-width operands (add2t asserts width consistency).
 exprt build_add(const exprt &a, const exprt &b, const typet &t);
 
@@ -198,6 +201,13 @@ expr2tc build_call2(
   const exprt &callee,
   const type2tc &return_type,
   const std::vector<exprt> &args);
+
+// As above, with operands in IREP2; `location` is the call's own.
+expr2tc build_call2(
+  const expr2tc &callee,
+  const type2tc &return_type,
+  const std::vector<expr2tc> &args,
+  const locationt &location);
 
 // Expression-context call `callee(args...) : return_type`, callee an already
 // built function expression (e.g. a by-name symbol carrying a code_typet).
