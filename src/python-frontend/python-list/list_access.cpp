@@ -4327,7 +4327,7 @@ exprt python_list::record_slice_elem_types(
       if (elem_type != typet())
         elem_types().record(sliced_id, std::string(), elem_type);
     }
-    }
+  }
 
   return sliced;
 }
@@ -4871,25 +4871,37 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   if (converter_.is_store_target(list_value_) || converter_.in_rhs_type_probe_)
     return inner_ptr;
 
+  return hold_inner_list(
+    inner_ptr,
+    array.is_symbol() ? array.identifier().as_string() : "",
+    elem_id,
+    annotated_inner);
+}
+
+exprt python_list::hold_inner_list(
+  const exprt &inner,
+  const std::string &outer_id,
+  const std::string &elem_id,
+  const typet &annotated)
+{
   const locationt loc = converter_.get_location_from_decl(list_value_);
 
   symbolt &inner_sym = converter_.create_tmp_symbol(
-    list_value_, "$nested_list$", elem_type, exprt());
+    list_value_, "$nested_list$", inner.type(), exprt());
   code_declt inner_decl(build_symbol(inner_sym));
   inner_decl.location() = loc;
   converter_.add_instruction(inner_decl);
 
-  code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
+  code_assignt inner_assign(build_symbol(inner_sym), inner);
   inner_assign.location() = loc;
   converter_.add_instruction(inner_assign);
 
-  if (annotated_inner != typet())
-    elem_types().assign(inner_sym.id.as_string(), annotated_inner);
+  if (annotated != typet())
+    elem_types().assign(inner_sym.id.as_string(), annotated);
   else
     elem_types().assign_from(elem_id, inner_sym.id.as_string());
   // The inner list may be the one recorded for another index.
-  if (
-    array.is_symbol() && elem_types().is_mixed(array.identifier().as_string()))
+  if (elem_types().is_mixed(outer_id))
     elem_types().mark_mixed(inner_sym.id.as_string());
   return build_symbol(inner_sym);
 }
@@ -4938,7 +4950,27 @@ typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
 
 typet python_list::nested_attribute_elem_type(const exprt &array) const
 {
-  const nlohmann::json annotation = attribute_annotation(array);
+  return inner_annotation_elem_type(attribute_annotation(array));
+}
+
+typet python_list::declared_inner_elem_type(const symbolt &list) const
+{
+  // The list of an attribute is a temporary that holds the member.
+  const typet attribute = nested_attribute_elem_type(list.get_value());
+  if (attribute != typet())
+    return attribute;
+  const nlohmann::json decl = json_utils::find_var_decl(
+    list.name.as_string(),
+    converter_.current_function_name(),
+    converter_.ast());
+  return decl.is_object() && decl.contains("annotation")
+           ? inner_annotation_elem_type(decl["annotation"])
+           : typet();
+}
+
+typet python_list::inner_annotation_elem_type(
+  const nlohmann::json &annotation) const
+{
   const std::string base =
     annotation.is_object() && annotation.value("_type", "") == "Subscript"
       ? annotation["value"].value("id", "")
@@ -6290,42 +6322,50 @@ void python_list::record_item_type(
   block.copy_to_operands(decl, assign);
 }
 
+/// __ESBMC_float_buf[item->float_idx], where list.c keeps a float element.
+static expr2tc read_float_buf(
+  const contextt &context,
+  const exprt &pyobject_expr,
+  const type2tc &type)
+{
+  const symbolt *fbuf_sym = context.find_symbol("c:list.c@__ESBMC_float_buf");
+  assert(fbuf_sym && "could not find __ESBMC_float_buf symbol");
+  return index2tc(
+    type,
+    symbol_expr2tc(*fbuf_sym),
+    build_deref_member2(pyobject_expr, "float_idx", size_type2()));
+}
+
 exprt python_list::int_or_whole_float_element(
   const exprt &pyobject_expr,
   const typet &int_type)
 {
-  auto member_of = [&](const char *field, const typet &ftype) -> exprt {
-    return build_deref_member(pyobject_expr, field, ftype);
-  };
-  const symbolt *fbuf_sym =
-    converter_.symbol_table().find_symbol("c:list.c@__ESBMC_float_buf");
-  assert(fbuf_sym && "could not find __ESBMC_float_buf symbol");
-  const exprt float_val = build_index(
-    build_symbol(*fbuf_sym),
-    member_of("float_idx", size_type()),
-    double_type());
+  const type2tc int_t2 = migrate_type(int_type);
+  const expr2tc float_val =
+    read_float_buf(converter_.symbol_table(), pyobject_expr, double_type2());
   const size_t float_type_id = std::hash<std::string>{}(
     converter_.get_type_handler().type_to_string(double_type()));
-  const exprt is_float = build_equal(
-    member_of("type_id", size_type()),
-    from_integer(float_type_id, size_type()));
-  const exprt as_int = build_typecast(float_val, int_type);
+  const expr2tc is_float = equality2tc(
+    build_deref_member2(pyobject_expr, "type_id", size_type2()),
+    from_integer(float_type_id, size_type2()));
+  const expr2tc as_int = typecast2tc(int_t2, float_val);
 
-  code_assertt whole{or_exprt(
-    not_exprt(is_float),
-    build_equal(build_typecast(as_int, double_type()), float_val))};
+  code_assertt whole{migrate_expr_back(or2tc(
+    not2tc(is_float),
+    equality2tc(typecast2tc(double_type2(), as_int), float_val)))};
   whole.location() = converter_.get_location_from_decl(list_value_);
   whole.location().user_provided(true);
   whole.location().comment(
     "Unsupported: a float element read through a list[int] annotation");
   converter_.add_instruction(whole);
 
-  const exprt int_val = build_dereference(
-    build_typecast(
-      member_of("value", pointer_typet(empty_typet())),
-      pointer_typet(int_type)),
-    int_type);
-  return build_if(is_float, as_int, int_val);
+  const expr2tc value = build_deref_member2(
+    pyobject_expr, "value", pointer_type2tc(get_empty_type()));
+  const expr2tc int_val =
+    dereference2tc(int_t2, typecast2tc(pointer_type2tc(int_t2), value));
+  exprt result = migrate_expr_back(if2tc(int_t2, is_float, as_int, int_val));
+  result.type() = int_type;
+  return result;
 }
 
 exprt python_list::extract_pyobject_value(
@@ -6341,24 +6381,16 @@ exprt python_list::extract_pyobject_value(
   // correct real value.
   if (is_floatbv_type(scalar_probe_type(elem_type)))
   {
-    // Helper: build (*pyobject_expr).field for a given field/type.
-    auto member_of = [&](const char *field, const typet &ftype) -> exprt {
-      return build_deref_member(pyobject_expr, field, ftype);
-    };
-
-    // Look up __ESBMC_float_buf global (static in list.c, but still in symbol
-    // table)
-    const symbolt *fbuf_sym =
-      converter_.symbol_table().find_symbol("c:list.c@__ESBMC_float_buf");
-    assert(fbuf_sym && "could not find __ESBMC_float_buf symbol");
-
-    // Build __ESBMC_float_buf[item->float_idx]
-    exprt float_idx_member = member_of("float_idx", size_type());
-    exprt float_val =
-      build_index(build_symbol(*fbuf_sym), float_idx_member, elem_type);
+    const type2tc et2 = migrate_type(elem_type);
+    const expr2tc float_val =
+      read_float_buf(converter_.symbol_table(), pyobject_expr, et2);
 
     if (!mixed_numeric)
-      return float_val;
+    {
+      exprt result = migrate_expr_back(float_val);
+      result.type() = elem_type;
+      return result;
+    }
 
     // Dynamic index into a heterogeneous int/float list: the element may be an
     // int whose value lives behind item->value (not in float_buf), so reading
@@ -6370,24 +6402,21 @@ exprt python_list::extract_pyobject_value(
       converter_.get_type_handler().type_to_string(elem_type));
 
     // (double)*(long long *)item->value
-    exprt value_member = member_of("value", pointer_typet(empty_typet()));
-    exprt as_int_ptr =
-      build_typecast(value_member, pointer_typet(long_long_int_type()));
-    const expr2tc int_val =
-      build_dereference2(as_int_ptr, long_long_int_type2());
+    const expr2tc value = build_deref_member2(
+      pyobject_expr, "value", pointer_type2tc(get_empty_type()));
+    const expr2tc int_val = dereference2tc(
+      long_long_int_type2(),
+      typecast2tc(pointer_type2tc(long_long_int_type2()), value));
 
     // item->type_id == float_type_id ? float_buf[float_idx] : (double)int
     // V.3: built in IREP2 (both branches are elem_type, so the if2t types
     // agree), back-migrated at the return.
-    const type2tc et2 = migrate_type(elem_type);
     const expr2tc tid2 =
       build_deref_member2(pyobject_expr, "type_id", size_type2());
-    expr2tc fv2;
-    migrate_expr(float_val, fv2);
     const expr2tc iaf2 = typecast2tc(et2, int_val);
     const expr2tc is_float =
       equality2tc(tid2, from_integer(float_type_id, size_type2()));
-    return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
+    return migrate_expr_back(if2tc(et2, is_float, float_val, iaf2));
   }
 
   if (
@@ -6404,8 +6433,9 @@ exprt python_list::extract_pyobject_value(
     return build_dereference(pyobject_expr, elem_type);
 
   // Extract value from PyObject: (*pyobject_expr).value
-  exprt obj_value =
-    build_deref_member(pyobject_expr, "value", pointer_typet(empty_typet()));
+  const expr2tc obj_value2 = build_deref_member2(
+    pyobject_expr, "value", pointer_type2tc(get_empty_type()));
+  const exprt obj_value = migrate_expr_back(obj_value2);
 
   // No element type (a bare `tuple` annotation): reading a void object has
   // no meaning, and fails in symex when the object has no bytes (an empty
@@ -6439,15 +6469,13 @@ exprt python_list::extract_pyobject_value(
     const type2tc et2 = migrate_type(elem_type);
     const expr2tc tid2 =
       build_deref_member2(pyobject_expr, "type_id", size_type2());
-    expr2tc ov2;
-    migrate_expr(obj_value, ov2);
     // Default: cast void* to void** and dereference (the read that already
     // works for numeric / pointer-by-value elements).
     const expr2tc def2 =
-      dereference2tc(et2, typecast2tc(pointer_type2tc(et2), ov2));
+      dereference2tc(et2, typecast2tc(pointer_type2tc(et2), obj_value2));
     const expr2tc is_str =
       equality2tc(tid2, from_integer(str_type_id, size_type2()));
-    return migrate_expr_back(if2tc(et2, is_str, ov2, def2));
+    return migrate_expr_back(if2tc(et2, is_str, obj_value2, def2));
   }
 
   // For array types, return pointer to element type instead of pointer to array

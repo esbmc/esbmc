@@ -606,7 +606,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-  "python_adjust S1 adjust_type keeps a rebuilt union's alignment",
+  "python_adjust S1 adjust_type keeps a rebuilt union's alignments",
   "[python-adjust]")
 {
   // Expanding the macro member rebuilds the union, which must still be padded
@@ -628,7 +628,8 @@ TEST_CASE(
     std::vector<irep_idt>{"i"},
     "U2",
     false,
-    16);
+    16,
+    32);
 
   python_adjust adjuster(ctx);
   adjuster.adjust_type(t);
@@ -637,6 +638,7 @@ TEST_CASE(
   REQUIRE(ut.members.front() == get_int32_type());
   REQUIRE(ut.members.back()->get_width() == 128);
   REQUIRE(ut.alignment == 16);
+  REQUIRE(ut.max_field_alignment == 32);
 }
 
 TEST_CASE(
@@ -661,13 +663,20 @@ TEST_CASE(
     std::vector<irep_idt>{"v"},
     std::vector<irep_idt>{"v"},
     "Rec1",
-    false);
+    false,
+    std::vector<irep_idt>{},
+    0,
+    irep_idt(),
+    false,
+    std::vector<irep_idt>{},
+    2);
 
   python_adjust adjuster(ctx);
   adjuster.adjust_type(t);
 
   REQUIRE(is_struct_type(t));
   REQUIRE(to_struct_type(t).members.at(0) == get_int32_type());
+  REQUIRE(to_struct_type(t).max_field_alignment == 2);
 }
 
 TEST_CASE(

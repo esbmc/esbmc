@@ -389,10 +389,17 @@ public:
     return complement(over_join(complement(s), complement(t)));
   }
 
+  /// Whether values of the types are in the same range. The pointee does not
+  /// matter: `p == NULL` compares char * with void *.
+  static bool same_range(const type2tc &a, const type2tc &b)
+  {
+    return a == b || (is_pointer_type(a) && is_pointer_type(b));
+  }
+
   static std::vector<wrapped_interval>
   intersection(const wrapped_interval &s, const wrapped_interval &t)
   {
-    assert(s.t == t.t);
+    assert(same_range(s.t, t.t));
 
     std::vector<wrapped_interval> result;
 

@@ -64,8 +64,8 @@ static bool is_int_or_float_type(const type2tc &t)
 }
 
 std::optional<expr2tc> python_list::fast_elem_equality(
-  exprt lhs_val,
-  exprt rhs_val,
+  const exprt &lhs_val,
+  const exprt &rhs_val,
   const typet &lhs_type,
   const typet &rhs_type) const
 {
@@ -94,10 +94,9 @@ std::optional<expr2tc> python_list::fast_elem_equality(
       python_converter::exact_int_float_relation("Eq", lhs_val, rhs_val, true))
     return exact;
   else if (is_numeric(lhs_type) && is_numeric(rhs_type))
-  {
-    lhs_val = build_typecast(lhs_val, double_type());
-    rhs_val = build_typecast(rhs_val, double_type());
-  }
+    return converter_.member_equal(
+      build_typecast2(lhs_val, double_type2()),
+      build_typecast2(rhs_val, double_type2()));
   else if (lhs_tuple != rhs_tuple)
     return gen_false_expr();
   else
@@ -616,20 +615,19 @@ exprt python_list::compare(
               is_tuple(rhs_elem_type)))
             return false;
 
-          exprt lhs_value = extract_pyobject_value(lhs_at, lhs_elem_type);
-          exprt rhs_value = extract_pyobject_value(rhs_at, rhs_elem_type);
+          expr2tc lhs_value2, rhs_value2;
+          migrate_expr(
+            extract_pyobject_value(lhs_at, lhs_elem_type), lhs_value2);
+          migrate_expr(
+            extract_pyobject_value(rhs_at, rhs_elem_type), rhs_value2);
           if (lhs_elem_type != rhs_elem_type)
           {
             if (!(is_numeric(lhs_elem_type) && is_numeric(rhs_elem_type)))
               return false;
-            lhs_value = build_typecast(lhs_value, double_type());
-            rhs_value = build_typecast(rhs_value, double_type());
+            lhs_value2 = typecast2tc(double_type2(), lhs_value2);
+            rhs_value2 = typecast2tc(double_type2(), rhs_value2);
           }
 
-          expr2tc lhs_value2;
-          expr2tc rhs_value2;
-          migrate_expr(lhs_value, lhs_value2);
-          migrate_expr(rhs_value, rhs_value2);
           elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
         }
 

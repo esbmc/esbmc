@@ -77,6 +77,12 @@ bool is_assignable(const expr2tc &e)
   return is_lvalue(e);
 }
 
+bool declared_noreturn(const namespacet &ns, const irep_idt &identifier)
+{
+  const symbolt *s = ns.lookup(identifier);
+  return s && s->get_type().get_bool("#noreturn");
+}
+
 // A function declared noreturn does not return to its caller (C11 6.7.4p8),
 // so with no body to run, a call to it ends the path. Not so for longjmp and
 // the thread exits: control goes on at setjmp or in the other threads, which
@@ -91,8 +97,7 @@ bool never_returns(const namespacet &ns, const irep_idt &identifier)
     "__builtin_longjmp",
     "pthread_exit",
     "thrd_exit"};
-  const symbolt *s = ns.lookup(identifier);
-  return s && s->get_type().get_bool("#noreturn") &&
+  return declared_noreturn(ns, identifier) &&
          !resume_elsewhere.contains(trailing_symbol_name(identifier));
 }
 
@@ -107,56 +112,89 @@ void havoc_parameters(
     domain->havoc_rec(symbol2tc(type.arguments[i], type.argument_names[i]));
 }
 
-// Whether no path from the entry leaves the function, by END_FUNCTION or a
-// terminating call, without a direct call of itself first. Such a recursion
-// never ends (CWE-674 "Uncontrolled Recursion") rather than being merely deep.
-// The walk follows get_successors() and ignores whether a branch is feasible,
-// so the base case in `if (0) return 0;` counts as long as constant folding
-// keeps the branch. It sees only this body and the names in
-// is_terminating_call: a base case that ends in another way, as through a
-// helper that calls exit(), is missed, and a recursion that ends is then
-// labelled uncontrolled. The result only chooses the comment of a claim that is
-// made at the recursion bound in either case.
-bool recursion_has_no_base_case(
-  const goto_functiont &goto_function,
-  const irep_idt &identifier)
+// Looks for the base case of a recursion: a path that leaves the function, by
+// END_FUNCTION or a call that ends the path, without a direct call of the
+// function itself first. A recursion with none never ends (CWE-674
+// "Uncontrolled Recursion") rather than being merely deep. The walk follows
+// get_successors() and ignores whether a branch is feasible, so the base case
+// in `if (0) return 0;` counts as long as constant folding keeps the branch. A
+// call ends the path if its name is in is_terminating_call, if its function is
+// declared noreturn, or if the body of its function reaches such a call. The
+// result only chooses the comment of a claim that is made at the recursion
+// bound in either case.
+class base_case_findert
 {
-  const goto_programt &body = goto_function.body;
-  if (body.instructions.empty())
-    return false;
-
-  std::unordered_set<const goto_programt::instructiont *> visited;
-  std::vector<goto_programt::const_targett> work{body.instructions.begin()};
-  while (!work.empty())
+public:
+  base_case_findert(
+    const goto_functionst &functions,
+    const namespacet &ns,
+    const irep_idt &recursive)
+    : functions(functions), ns(ns), recursive(recursive)
   {
-    goto_programt::const_targett cur = work.back();
-    work.pop_back();
-    if (!visited.insert(&*cur).second)
-      continue;
-    if (cur->is_end_function())
-      return false; // a normal return: the base case is reachable
-    if (cur->is_function_call())
-    {
-      const code_function_call2t &c = to_code_function_call2t(cur->code);
-      if (is_symbol2t(c.function))
-      {
-        const irep_idt &callee = to_symbol2t(c.function).thename;
-        // An exit behind a self-call needs that call to return first.
-        if (callee == identifier)
-          continue;
-        if (is_terminating_call(callee))
-          return false;
-      }
-    }
-    goto_programt::const_targetst succs;
-    body.get_successors(cur, succs);
-    for (const auto &s : succs)
-      if (s != body.instructions.end())
-        work.push_back(s);
   }
 
-  return true; // every exit is behind a self-call
-}
+  bool has_base_case()
+  {
+    return leaves(recursive, true);
+  }
+
+private:
+  // Whether a path from the entry of \p function ends, or with \p by_return
+  // returns, before it calls the recursive function.
+  bool leaves(const irep_idt &function, bool by_return)
+  {
+    const auto it = functions.function_map.find(function);
+    if (it == functions.function_map.end() || !walked.insert(function).second)
+      return false;
+    const goto_programt &body = it->second.body;
+    if (body.instructions.empty())
+      return by_return;
+
+    std::unordered_set<const goto_programt::instructiont *> visited;
+    std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+    while (!work.empty())
+    {
+      const goto_programt::const_targett cur = work.back();
+      work.pop_back();
+      if (!visited.insert(&*cur).second)
+        continue;
+      if (cur->is_end_function() && by_return)
+        return true;
+      const irep_idt callee = called_function(*cur);
+      // An exit behind a self-call needs that call to return first.
+      if (callee == recursive)
+        continue;
+      if (!callee.empty() && ends_path(callee))
+        return true;
+      goto_programt::const_targetst succs;
+      body.get_successors(cur, succs);
+      for (const auto &s : succs)
+        if (s != body.instructions.end())
+          work.push_back(s);
+    }
+    return false;
+  }
+
+  bool ends_path(const irep_idt &callee)
+  {
+    return is_terminating_call(callee) || declared_noreturn(ns, callee) ||
+           leaves(callee, false);
+  }
+
+  // The function a call names, or "" for any other instruction.
+  static irep_idt called_function(const goto_programt::instructiont &i)
+  {
+    if (!i.is_function_call())
+      return irep_idt();
+    const expr2tc &function = to_code_function_call2t(i.code).function;
+    return is_symbol2t(function) ? to_symbol2t(function).thename : irep_idt();
+  }
+
+  const goto_functionst &functions;
+  const namespacet &ns;
+  const irep_idt &recursive;
+  std::unordered_set<irep_idt, irep_id_hash> walked;
+};
 
 // Whether parameter @p i of the function @p symbol points to const, which a
 // body may not write through (C11 6.7.3p6).
@@ -311,15 +349,13 @@ void goto_symext::havoc_bodyless_targets(
   merge_state_list.back().guard.add(reached);
 }
 
-void goto_symext::recursion_bound(
-  const goto_functiont &goto_function,
-  const irep_idt &identifier)
+void goto_symext::recursion_bound(const irep_idt &identifier)
 {
   if (!no_unwinding_assertions)
   {
     // Only a recursion with no reachable base case gets the comment that maps
     // to CWE-674; one that reached the bound stays unmapped.
-    if (recursion_has_no_base_case(goto_function, identifier))
+    if (!base_case_findert(goto_functions, ns, identifier).has_base_case())
       claim(
         gen_false_expr(),
         "uncontrolled recursion in " + get_pretty_name(identifier.as_string()));
@@ -744,7 +780,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   // where D is the largest depth the inputs allow.
   if (get_unwind_recursion(identifier, unwinding_counter))
   {
-    recursion_bound(goto_function, identifier);
+    recursion_bound(identifier);
     cur_state->source.pc++;
     return;
   }

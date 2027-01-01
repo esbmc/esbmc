@@ -278,13 +278,21 @@ static bool is_braced_list(const exprt &e)
   return e.id() == "struct" || e.id() == "array" || e.id() == "constant";
 }
 
-/// x=f(...), and a mem-initializer from a braced list, which initialises the
-/// member in place: convert_assign lowers both without removing the rhs first.
+static bool is_class_temporary(const exprt &e)
+{
+  return e.id() == "sideeffect" && e.statement() == "temporary_object";
+}
+
+/// x=f(...), and a mem-initializer from a braced list or a class temporary,
+/// which initialises the member in place: convert_assign lowers these without
+/// removing the rhs first.
 static bool is_assigned_whole(const exprt &assign)
 {
   const exprt &rhs = assign.op1();
-  return (rhs.id() == "sideeffect" && rhs.statement() == "function_call") ||
-         (assign.op0().get_bool("#member_init") && is_braced_list(rhs));
+  if (rhs.id() == "sideeffect" && rhs.statement() == "function_call")
+    return true;
+  return assign.op0().get_bool("#member_init") &&
+         (is_braced_list(rhs) || is_class_temporary(rhs));
 }
 
 /// A class temporary initialised from a braced list, whose class elements
@@ -2138,6 +2146,14 @@ static void convert_bool_bitfield_store(const exprt &lhs, exprt &rhs)
   rhs.make_typecast(rhs_type);
 }
 
+/// \p value is what an expression of type \p type was reduced to. A bit-field
+/// has a type of its own width, but the expression has the declared one.
+static void widen_bitfield_value(exprt &value, const typet &type)
+{
+  if (is_narrower_integer(value.type(), type))
+    value.make_typecast(type);
+}
+
 void goto_convertt::remove_assignment(
   exprt &expr,
   goto_programt &dest,
@@ -2215,6 +2231,7 @@ void goto_convertt::remove_assignment(
   if (result_is_used)
   {
     exprt lhs = skip_promotion(expr.op0(), expr.type());
+    widen_bitfield_value(lhs, expr.type());
     expr.swap(lhs);
   }
   else
@@ -2334,6 +2351,7 @@ void goto_convertt::remove_pre(
   {
     // revert to argument of pre-inc/pre-dec
     exprt tmp = expr.op0();
+    widen_bitfield_value(tmp, expr.type());
     expr.swap(tmp);
   }
   else
@@ -2560,13 +2578,37 @@ void goto_convertt::remove_function_call(
   expr = symbol_expr(new_symbol);
 }
 
-void goto_convertt::replace_new_object(const exprt &object, exprt &dest)
+/// Replace the reads of \p object in the initializer of a temporary that is
+/// part of its own initializer, as in `struct S { int a = 1; T t{a}; }`. The
+/// placeholders of another type name the temporary, or one inside it.
+static void
+replace_outer_object(const exprt &object, exprt &dest, const namespacet &ns)
+{
+  if (
+    dest.id() == "new_object" &&
+    ns.follow(dest.type()) == ns.follow(object.type()))
+    dest = object;
+  Forall_operands (it, dest)
+    replace_outer_object(object, *it, ns);
+  if (dest.id() == "sideeffect" && dest.initializer().is_not_nil())
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
+}
+
+void goto_convertt::replace_new_object(const exprt &object, exprt &dest) const
 {
   if (dest.id() == "new_object")
+  {
     dest = object;
-  else
-    Forall_operands (it, dest)
-      replace_new_object(object, *it);
+    return;
+  }
+  Forall_operands (it, dest)
+    replace_new_object(object, *it);
+  if (
+    is_class_temporary(dest) && dest.initializer().is_not_nil() &&
+    ns.follow(dest.type()) != ns.follow(object.type()))
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
 }
 
 void goto_convertt::remove_cpp_new(

@@ -625,8 +625,9 @@ exprt python_list::build_push_list_call(
   // For other types (including other pointers such None/bool*), we must pass
   // the address
   exprt element_arg;
-  if (is_empty_user_class_object_type(
-        elem_info.elem_symbol->get_type(), converter_.name_space()))
+  if (
+    is_empty_user_class_object_type(
+      elem_info.elem_symbol->get_type(), converter_.name_space()))
   {
     // Python list stores object references. For class objects, store a pointer
     // to the object (not a byte copy of the struct payload).
@@ -1998,6 +1999,44 @@ static size_t pop_position(const exprt &index, size_t size)
   return k >= 0 && k < size ? k.to_uint64() : size - 1;
 }
 
+element_type_registry::entry python_list::take_popped_entry(
+  const std::string &list_id,
+  const exprt &index,
+  const locationt &location)
+{
+  // One syntactic pop() consumes one recorded entry, but the assignment path
+  // converts its RHS more than once; replay the first answer rather than
+  // consuming a second entry (#4780).
+  const std::string site = list_id + ":" + location.get_line().as_string() +
+                           ":" + location.get_column().as_string();
+  element_type_registry::entry popped = elem_types().memoized_pop(site);
+  const auto *entries = elem_types().find(list_id);
+  if (popped.second != typet() || !entries || entries->empty())
+    return popped;
+
+  // Take the recorded entry the index names and drop it, keeping the recorded
+  // sequence aligned with the runtime list.
+  const size_t pos = pop_position(index, entries->size());
+  popped = entries->at(pos);
+  elem_types().erase_at(list_id, pos);
+  elem_types().memoize_pop(site, popped);
+  return popped;
+}
+
+exprt python_list::hold_popped_list(
+  const exprt &value,
+  const std::string &list_id,
+  const std::string &elem_id,
+  const typet &inner_type)
+{
+  // An index or a slice of an inner list reads it more than once.
+  if (
+    !type_handler::is_list_type(value.type()) ||
+    !converter_.can_emit_operand_statement())
+    return value;
+  return hold_inner_list(value, list_id, elem_id, inner_type);
+}
+
 exprt python_list::build_pop_list_call(
   const symbolt &list,
   const exprt &index,
@@ -2021,27 +2060,14 @@ exprt python_list::build_pop_list_call(
 
   // Determine the element type from the list's type map
   const std::string &list_id = list.id.as_string();
-  typet elem_type;
 
-  // One syntactic pop() consumes one recorded entry, but the assignment path
-  // converts its RHS more than once; replay the first answer rather than
-  // consuming a second entry (#4780).
-  const std::string site = list_id + ":" + location.get_line().as_string() +
-                           ":" + location.get_column().as_string();
-  elem_type = elem_types().memoized_pop_type(site);
-
-  // Take the recorded entry the index names and drop it, keeping the recorded
-  // sequence aligned with the runtime list.
-  if (elem_type == typet())
-  {
-    if (const auto *entries = elem_types().find(list_id))
-    {
-      const size_t pos = pop_position(index, entries->size());
-      elem_type = elem_types().element_type(list_id, pos);
-      elem_types().erase_at(list_id, pos);
-      elem_types().memoize_pop_type(site, elem_type);
-    }
-  }
+  const element_type_registry::entry popped =
+    take_popped_entry(list_id, index, location);
+  typet elem_type = popped.second;
+  const typet inner_type =
+    popped.first.empty() ? declared_inner_elem_type(list) : typet();
+  if (elem_type == typet() && inner_type != typet())
+    elem_type = converter_.get_type_handler().get_list_type();
 
   // If type map lookup failed, try to infer from list declaration
   if (elem_type == typet())
@@ -2077,8 +2103,9 @@ exprt python_list::build_pop_list_call(
   }
 
   // Extract and dereference PyObject value
-  return extract_pyobject_value(
+  const exprt value = extract_pyobject_value(
     check_mixed_element(build_symbol(list), pop_call, elem_type), elem_type);
+  return hold_popped_list(value, list_id, popped.first, inner_type);
 }
 
 static const symbolt &

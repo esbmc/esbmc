@@ -43,6 +43,26 @@ static std::string itos(int64_t i)
   return ss.str();
 }
 
+const smt_solver_baset::member_positionst &
+smt_solver_baset::positions_of_members(const type2tc &t) const
+{
+  if (
+    auto it = member_positions_by_node.find(t.get());
+    it != member_positions_by_node.end())
+    return *it->second.second;
+
+  auto [entry, inserted] = member_positions.try_emplace(t);
+  if (inserted)
+  {
+    unsigned int idx = 0;
+    // A repeated name keeps its first position.
+    for (const irep_idt &name : struct_union_member_names(t))
+      entry->second.emplace(name, idx++);
+  }
+  member_positions_by_node.emplace(t.get(), std::pair{t, &entry->second});
+  return entry->second;
+}
+
 unsigned int smt_solver_baset::get_member_name_field(
   const type2tc &t,
   const irep_idt &name) const
@@ -50,11 +70,9 @@ unsigned int smt_solver_baset::get_member_name_field(
   // Pointer types lower to the synthetic pointer_struct tuple in SMT;
   // for them the named lookup uses pointer_struct's member_names.
   const type2tc &lookup_type = is_pointer_type(t) ? pointer_struct : t;
-  const std::vector<irep_idt> &names = struct_union_member_names(lookup_type);
-
-  for (unsigned int idx = 0; idx < names.size(); idx++)
-    if (names[idx] == name)
-      return idx;
+  const member_positionst &positions = positions_of_members(lookup_type);
+  if (auto it = positions.find(name); it != positions.end())
+    return it->second;
 
   // Never fall out returning names.size(): both callers index a tuple with the
   // result, project() reading and update() writing, so an out-of-range answer
@@ -64,7 +82,7 @@ unsigned int smt_solver_baset::get_member_name_field(
     "Member '{}' is not a field of {}, whose members are: {}",
     name,
     struct_union_name(lookup_type),
-    fmt::join(names, ", "));
+    fmt::join(struct_union_member_names(lookup_type), ", "));
   throw std::string("member name not found in struct type");
 }
 

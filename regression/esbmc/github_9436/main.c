@@ -17,7 +17,7 @@ int main(void)
   signed char t = 1;
   t <<= 7;
 
-  unsigned short u = 0xffff;
+  unsigned short u = 0x7fff;
   u <<= 16;
   assert(u == 0);
 

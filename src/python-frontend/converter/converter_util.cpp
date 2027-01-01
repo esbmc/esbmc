@@ -223,6 +223,17 @@ void python_converter::append_models_from_directory(
   }
 }
 
+/// Whether \p node calls chr() with a code point that may not be ASCII.
+static bool may_build_non_ascii_char(const nlohmann::json &node)
+{
+  if (
+    node.value("_type", "") != "Call" || node["args"].size() != 1 ||
+    node["func"].value("id", "") != "chr")
+    return false;
+  const nlohmann::json value = node["args"][0].value("value", nlohmann::json());
+  return !value.is_number_integer() || value.get<long long>() >= 0x80;
+}
+
 static bool holds_non_ascii_str(const nlohmann::json &node)
 {
   if (!node.is_structured())
@@ -242,6 +253,8 @@ static bool holds_non_ascii_str(const nlohmann::json &node)
       return static_cast<unsigned char>(c) >= 0x80;
     });
   }
+  if (node.is_object() && may_build_non_ascii_char(node))
+    return true;
   return std::any_of(node.begin(), node.end(), holds_non_ascii_str);
 }
 

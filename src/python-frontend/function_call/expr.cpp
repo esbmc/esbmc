@@ -953,6 +953,8 @@ exprt function_call_expr::handle_bool_call(
   const nlohmann::json &arg,
   size_t arg_size) const
 {
+  const restore_on_exit<decltype(converter_.tested_boolops_)> tested_scope(
+    converter_.tested_boolops_, converter_.boolops_tested_by(arg));
   exprt value_expr = converter_.get_expr(arg);
   if (value_expr.is_nil())
     return value_expr;
@@ -1802,10 +1804,7 @@ exprt function_call_expr::build_constant_from_arg() const
       codet throw_code("expression");
       throw_code.operands().push_back(raise);
       code_ifthenelset guard;
-      // V.3: build the "not valid" guard condition in IREP2.
-      expr2tc valid2;
-      migrate_expr(valid, valid2);
-      guard.cond() = migrate_expr_back(not2tc(valid2));
+      guard.cond() = build_not(valid);
       guard.then_case() = std::move(throw_code);
       guard.location() = loc;
       guard.location().property("skipped");
@@ -2790,7 +2789,8 @@ exprt function_call_expr::handle_list_insert() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = converter_.get_expr(args[0]);
-  exprt value_to_insert = get_expr_without_lhs(args[1]);
+  exprt value_to_insert =
+    decay_function_to_pointer(get_expr_without_lhs(args[1]));
 
   if (value_to_insert.is_constant())
   {
@@ -2803,8 +2803,13 @@ exprt function_call_expr::handle_list_insert() const
 
   python_list list(converter_, nlohmann::json());
   value_to_insert = list.as_object_reference(call_, value_to_insert);
-  converter_.get_element_type_registry().record(
+  // A position not known here, or counted from the end, keeps the entry last.
+  BigInt position;
+  if (to_integer(index_expr, position) || position.is_negative())
+    position = SIZE_MAX;
+  converter_.get_element_type_registry().insert(
     list_symbol->id.as_string(),
+    position.to_uint64(),
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
 
@@ -2921,7 +2926,8 @@ exprt function_call_expr::handle_list_appendleft() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   exprt index_expr = from_integer(0, signedbv_typet(64));
-  exprt value_to_insert = get_expr_without_lhs(args[0]);
+  exprt value_to_insert =
+    decay_function_to_pointer(get_expr_without_lhs(args[0]));
 
   if (value_to_insert.is_constant())
   {
@@ -2934,8 +2940,9 @@ exprt function_call_expr::handle_list_appendleft() const
 
   python_list list(converter_, nlohmann::json());
   value_to_insert = list.as_object_reference(call_, value_to_insert);
-  converter_.get_element_type_registry().record(
+  converter_.get_element_type_registry().insert(
     list_symbol->id.as_string(),
+    0,
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
 
@@ -10142,7 +10149,7 @@ exprt function_call_expr::finalize_call(
             default_val = string_constantt(
               str_content, string_type, string_constantt::k_default);
           }
-          }
+        }
 
         // Handle Optional types: wrap default in Optional if needed
         default_val =

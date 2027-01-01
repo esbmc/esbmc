@@ -577,10 +577,7 @@ exprt python_set::get_from_iterable(
     {
       exprt contains_expr =
         list_helper.contains(elem_expr, build_symbol(set_symbol));
-      // V.3: build the "not contained" guard in IREP2.
-      expr2tc ce2;
-      migrate_expr(contains_expr, ce2);
-      exprt not_contains = migrate_expr_back(not2tc(ce2));
+      exprt not_contains = build_not(contains_expr);
 
       code_blockt push_block;
       exprt push_call =

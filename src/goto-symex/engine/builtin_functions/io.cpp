@@ -2,6 +2,7 @@
 #include <cctype>
 #include <climits>
 #include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/scheduler/reachability_tree.h>
 #include <goto-symex/trace/printf_formatter.h>
 #include <string>
 #include <util/arith/arith_tools.h>
@@ -69,7 +70,9 @@ bool goto_symext::recover_va_list_args(
     return false;
 
   const expr2tc ap = va_list_object(call.operands[fmt_idx + 1]);
-  if (!is_symbol2t(ap))
+  // va_start on a struct member takes its address, which keeps the struct
+  // unsplit, so a va_list in a split field was copied from another one.
+  if (!is_symbol2t(ap) || art1->split_structs.is_field(to_symbol2t(ap).thename))
     return false;
   const irep_idt &ap_id = to_symbol2t(ap).thename;
 
@@ -92,18 +95,18 @@ bool goto_symext::recover_va_list_args(
   const type2tc fn_type = migrate_symbol_type(*fsym);
   if (!is_code_type(fn_type))
     return false;
-  for (const irep_idt &param : to_code_type(fn_type).argument_names)
-    if (param == ap_id)
-      return false;
+  const std::vector<irep_idt> &params = to_code_type(fn_type).argument_names;
+  if (std::find(params.begin(), params.end(), ap_id) != params.end())
+    return false;
 
   // Freshness scan (condition 3 continued): being a non-parameter local is
   // not enough -- a foreign va_list can be laundered into one (va_copy from
-  // a parameter or a global, plain assignment on pointer-va_list targets, or
-  // memcpy), after which it denotes some OTHER activation's arguments. All
-  // such channels are visible in the function body: va_copy leaves a marker
-  // call on every target (builtin_functions.cpp). Decline unless the
-  // operand's only assignment is its declaration-time nondet, nothing copies
-  // into it, and its address is never taken.
+  // a parameter or a global, plain assignment or a call's result on
+  // pointer-va_list targets, or memcpy), after which it denotes some OTHER
+  // activation's arguments. All such channels are visible in the function body:
+  // va_copy leaves a marker call on every target (builtin_functions.cpp).
+  // Decline unless the operand's only assignment is its declaration-time
+  // nondet, nothing copies into it, and its address is never taken.
   auto fn_it = goto_functions.function_map.find(frame.function_identifier);
   if (
     fn_it == goto_functions.function_map.end() || !fn_it->second.body_available)
@@ -117,17 +120,15 @@ bool goto_symext::recover_va_list_args(
     if (is_code_function_call2t(insn.code))
     {
       const code_function_call2t &fc = to_code_function_call2t(insn.code);
-      if (is_symbol2t(fc.function))
+      if (mentions_symbol(fc.ret, ap_id))
+        return false;
+      if (is_symbol_named(fc.function, "c:@F@__builtin_va_start"))
+        continue;
+      if (is_symbol_named(fc.function, "c:@F@__builtin_va_copy"))
       {
-        const irep_idt &fn_name = to_symbol2t(fc.function).thename;
-        if (fn_name == "c:@F@__builtin_va_start")
-          continue;
-        if (fn_name == "c:@F@__builtin_va_copy")
-        {
-          if (is_symbol_named(va_list_object(fc.operands[0]), ap_id))
-            return false;
-          continue;
-        }
+        if (is_symbol_named(va_list_object(fc.operands[0]), ap_id))
+          return false;
+        continue;
       }
     }
     if (is_code_assign2t(insn.code))

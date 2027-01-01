@@ -228,7 +228,7 @@ bool esbmc_parseoptionst::process_function_contracts(
       contracts.enforce_contracts(to_enforce, entry_function, true).size());
 
   if (has_replace)
-    contracts.replace_calls(to_replace);
+    contracts.replace_calls(to_replace, entry_sym);
 
   if (has_enforce_all)
     log_status(
@@ -236,7 +236,7 @@ bool esbmc_parseoptionst::process_function_contracts(
       contracts.enforce_contracts(annotated, entry_function, true).size());
 
   if (has_replace_all)
-    contracts.replace_calls(annotated);
+    contracts.replace_calls(annotated, entry_sym);
 
   if (entry_sym != nullptr)
   {

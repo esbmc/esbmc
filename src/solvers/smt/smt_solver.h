@@ -1368,6 +1368,9 @@ public:
    *  there's no other way to initialize a pointer array in C, AFAIK. */
   smt_astt pointer_array_of(const expr2tc &init_val, unsigned long array_width);
 
+  typedef std::unordered_map<irep_idt, unsigned int, irep_id_hash>
+    member_positionst;
+  const member_positionst &positions_of_members(const type2tc &t) const;
   unsigned int
   get_member_name_field(const type2tc &t, const irep_idt &name) const;
   unsigned int
@@ -1414,6 +1417,16 @@ public:
   smt_cachet smt_cache;
   /** A cache of converted type2tc's to smt sorts */
   smt_sort_cachet sort_cache;
+
+  /** Position of each member name in a struct type. */
+  mutable std::unordered_map<type2tc, member_positionst, type2_hash>
+    member_positions;
+  /** Equal struct types are often distinct nodes, and a hit in
+   *  member_positions then compares every member. Each entry holds its node, so
+   *  the address is not reused while the entry exists. */
+  mutable std::
+    unordered_map<const type2t *, std::pair<type2tc, const member_positionst *>>
+      member_positions_by_node;
 
   /** Model-value cache for l_get(). Holds the current model's boolean
    *  assignments; cleared on every model-changing transition (pre_solve,

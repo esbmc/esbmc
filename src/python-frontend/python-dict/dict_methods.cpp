@@ -9,11 +9,10 @@ namespace
 exprt build_key_found(const symbolt &index_var)
 {
   const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-  const constant_exprt size_max(size_max_val, size_type());
-  expr2tc max2;
-  migrate_expr(size_max, max2);
-  return migrate_expr_back(
-    not2tc(equality2tc(symbol_expr2tc(index_var), max2)));
+  return migrate_expr_back(not2tc(equality2tc(
+    symbol_expr2tc(index_var),
+    constant_int2tc(
+      size_type2(), size_max_val, integer2string(size_max_val)))));
 }
 
 /// The Python name of @p t when it is None, a str or a number, else "".
@@ -175,6 +174,12 @@ exprt python_dict_handler::get_method_argument(const nlohmann::json &node)
   return converter_.hoist_side_effecting_operand(value, node, "$dict_arg$");
 }
 
+static bool is_char_sequence(const typet &type)
+{
+  return (type.is_array() || type.is_pointer()) &&
+         type_utils::is_char_integer(type.subtype());
+}
+
 exprt python_dict_handler::handle_dict_get(
   const exprt &dict_expr,
   const nlohmann::json &call_node)
@@ -227,12 +232,10 @@ exprt python_dict_handler::handle_dict_get(
   // struct field causes the ESBMC SMT encoder's dereference layer to fail
   // (is_struct_type assertion in dereference.cpp).
   const bool no_explicit_default = !has_explicit_default(args);
-  const bool is_string_result =
-    (result_type.is_array() &&
-     type_utils::is_char_integer(result_type.subtype())) ||
-    (result_type.is_pointer() &&
-     type_utils::is_char_integer(result_type.subtype()));
-  const bool use_optional = no_explicit_default && !is_string_result;
+  const bool is_string_result = is_char_sequence(result_type);
+  // A list result is a pointer already, NULL for None.
+  const bool use_optional = no_explicit_default && !is_string_result &&
+                            !type_handler::is_list_type(result_type);
   // A str result is typed as an Optional[str] annotation is: a pointer to its
   // char array, NULL for None, which `is None` tests (a bare char * may also
   // be a union that holds an int).
@@ -833,11 +836,7 @@ exprt python_dict_handler::handle_dict_pop(
   }
 
   // Normalize string types to char*
-  const bool is_string_result =
-    (result_type.is_array() &&
-     type_utils::is_char_integer(result_type.subtype())) ||
-    (result_type.is_pointer() &&
-     type_utils::is_char_integer(result_type.subtype()));
+  const bool is_string_result = is_char_sequence(result_type);
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
   const typet value_type = result_type;
