@@ -3793,7 +3793,7 @@ function_call_expr::builtin_receiver_type(const symbolt &callee) const
   if (receiver.value("_type", "") != "Name")
     return "";
   const std::string type =
-    type_handler_.get_var_type(receiver["id"].get<std::string>());
+    type_handler_.get_stable_var_type(receiver["id"].get<std::string>());
   const bool own_function = converter_.is_program_file(
     symbol_id::from_string(callee.id.as_string()).get_filename());
   return own_function && type_utils::is_builtin_type(type) ? type : "";
