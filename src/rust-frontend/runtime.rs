@@ -1732,3 +1732,16 @@ pub mod boxed_str {
         Box::from("")
     }
 }
+
+/// `exit` and `abort` as function values, for which rustc exports no MIR. The driver
+/// lowers the calls.
+pub mod process {
+    #[inline]
+    pub fn exit(code: i32) -> ! {
+        std::process::exit(code)
+    }
+    #[inline]
+    pub fn abort() -> ! {
+        std::process::abort()
+    }
+}

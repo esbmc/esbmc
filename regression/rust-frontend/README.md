@@ -38,6 +38,7 @@ crate-local traits, those core traits and `Fn`/`FnMut`/`FnOnce` (dynamic calls, 
 `io::Write` of `Vec<u8>` and `&mut [u8]`, `io::Read` and `BufRead` of `&[u8]`, `Read` and `Write` of `VecDeque<u8>` and of impls in the crate, and `io::Error` from an `ErrorKind` or an `errno` (not `Error::new`, `read_line`, `lines`, `Cursor`, `dyn Read` or the standard streams),
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
+`std::process::exit`, which ends the run without a failure whatever the status, `std::process::abort`, which fails the verification, and `ExitCode::from`,
 and `print!`, `println!`, `eprint!`, `eprintln!` and `dbg!` of scalars, text, collections and values with a derived or user `Display` or `Debug` impl, which runs if it can have an effect (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it; `esbmc::loop_invariant(|| condition)` right before a loop of
