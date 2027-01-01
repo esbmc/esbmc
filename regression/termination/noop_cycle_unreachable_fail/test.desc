@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination
+^VERIFICATION FAILED$
+non-terminating execution

@@ -1,0 +1,7 @@
+CORE
+main.c
+--k-induction --multi-property --bidirectional --smt-symex-guard --max-k-step 6
+^Bug found \(k = 4\)$
+^Diagnosing unresolved properties \(inductive step, k = 6\):$
+^  FAILED .*x is not 3$
+^VERIFICATION FAILED$

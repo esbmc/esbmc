@@ -2813,6 +2813,17 @@ static void prepare_property_verdicts(const optionst &options)
     goto_functionst::property_verdicts.begin_round();
 }
 
+/// Whether the phase gives each claim its own query (multi_property_check)
+/// instead of one query for all of them.
+static bool solves_claims_separately(const optionst &options)
+{
+  return options.get_bool_option("multi-property") &&
+         (options.get_bool_option("base-case") ||
+          options.get_bool_option("diagnose-unknown-properties") ||
+          (options.get_bool_option("inductive-step") &&
+           options.get_bool_option("loop-invariant")));
+}
+
 smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 {
   symex->options.set_option("unwind", options.get_option("unwind"));
@@ -2854,14 +2865,17 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
       if (config.options.get_bool_option("smt-model"))
         runtime_solver->print_model();
 
-      if (config.options.get_bool_option("bidirectional"))
+      // Solving claim by claim leaves no model in runtime_solver to read.
+      if (
+        config.options.get_bool_option("bidirectional") &&
+        !solves_claims_separately(options))
         bidirectional_search(*runtime_solver, *eq);
+
+      keep_failed_interleaving(eq);
     }
 
     if (res)
     {
-      if (res == P_SATISFIABLE)
-        keep_failed_interleaving(eq);
       undecided_seen |= res == P_ERROR;
 
       // --dead-code-check has to see every interleaving before it can call a
@@ -3273,12 +3287,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
         std::unique_ptr<smt_convt>(create_solver("", ns, options));
     }
 
-    if (
-      options.get_bool_option("multi-property") &&
-      (options.get_bool_option("base-case") ||
-       options.get_bool_option("diagnose-unknown-properties") ||
-       (options.get_bool_option("inductive-step") &&
-        options.get_bool_option("loop-invariant"))))
+    if (solves_claims_separately(options))
       return multi_property_check(
         *eq,
         solver_result.remaining_claims,

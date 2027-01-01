@@ -191,6 +191,11 @@ public:
     // loop exits at the unwinding bound, despite --partial-loops (#1320).
     bool exits_at_bound;
 
+    // Set by goto_k_induction on a call through a pointer that no function
+    // flows into. Any other call that symex cannot resolve may have lost its
+    // target to a havoc of the inductive step.
+    bool never_has_target;
+
     // Set by goto_k_induction on a claim it restates at a loop head for the
     // inductive step, and on each copy: the node the claim first occupied,
     // whose property both report as. Compared, never dereferenced.
@@ -231,6 +236,7 @@ public:
       flipped_guard = false;
       loop_invariant_havoc = false;
       exits_at_bound = false;
+      never_has_target = false;
       restates = nullptr;
       invariant_owner = invariant_ownert::user;
     }
@@ -414,6 +420,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        never_has_target(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -431,6 +438,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        never_has_target(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -460,6 +468,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        never_has_target(other.never_has_target),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
@@ -495,6 +504,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        never_has_target(other.never_has_target),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
@@ -537,6 +547,7 @@ public:
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
       std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(never_has_target, instruction.never_has_target);
       std::swap(restates, instruction.restates);
       std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);

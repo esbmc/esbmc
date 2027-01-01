@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-// Wide enough for any bound: BigInt::to_uint64/to_int64 give 64 bits
+// The bounds passed in must fit: see fits_uint64() and fits_int64()
 #define UINT_X uint64_t
 #define INT_X int64_t
 
@@ -502,6 +502,18 @@ INT_X signed_min_xor(INT_X a, INT_X b, INT_X c, INT_X d)
   }
 }
 
+static bool fits_uint64(const interval_templatet<BigInt> &i)
+{
+  // BigInt::is_uint64() ignores the sign
+  return i.get_lower() >= 0 && i.get_lower().is_uint64() &&
+         i.get_upper() >= 0 && i.get_upper().is_uint64();
+}
+
+static bool fits_int64(const interval_templatet<BigInt> &i)
+{
+  return i.get_lower().is_int64() && i.get_upper().is_int64();
+}
+
 #define UINT_FUNC(FUNC, LHS, RHS)                                              \
   FUNC(                                                                        \
     LHS.get_lower().to_uint64(),                                               \
@@ -525,12 +537,16 @@ INT_X signed_min_xor(INT_X a, INT_X b, INT_X c, INT_X d)
     interval_templatet<BigInt> result;                                         \
     if (!lhs.lower || !lhs.upper || !rhs.lower || !rhs.upper)                  \
       return result;                                                           \
-    if (is_unsignedbv_type(lhs.type) && is_unsignedbv_type(rhs.type))          \
+    if (                                                                       \
+      is_unsignedbv_type(lhs.type) && is_unsignedbv_type(rhs.type) &&          \
+      fits_uint64(lhs) && fits_uint64(rhs))                                    \
     {                                                                          \
       result.set_lower(UINT_FUNC(MIN_UFUNC, lhs, rhs));                        \
       result.set_upper(UINT_FUNC(MAX_UFUNC, lhs, rhs));                        \
     }                                                                          \
-    else if (is_signedbv_type(lhs.type) && is_signedbv_type(rhs.type))         \
+    else if (                                                                  \
+      is_signedbv_type(lhs.type) && is_signedbv_type(rhs.type) &&              \
+      fits_int64(lhs) && fits_int64(rhs))                                      \
     {                                                                          \
       result.set_lower(INT_FUNC(MIN_FUNC, lhs, rhs));                          \
       result.set_upper(INT_FUNC(MAX_FUNC, lhs, rhs));                          \
