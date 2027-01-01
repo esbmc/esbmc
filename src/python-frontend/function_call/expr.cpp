@@ -8059,6 +8059,8 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       if (std::optional<exprt> mixed = build_mixed_numeric_call(list_id))
         return mixed;
     }
+    else
+      elem_type = python_list(converter_, call_).attribute_elem_type(list_arg);
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
     if (
