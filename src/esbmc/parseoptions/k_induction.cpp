@@ -1233,9 +1233,9 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 }
 
 // When k-induction exhausts all k-steps without a definitive result, run one
-// final per-VCC inductive-step check at the last k to identify which specific
-// properties could not be resolved, without impacting the main k-induction
-// loop.
+// final per-VCC inductive-step check at the last k that --max-inductive-step
+// allows to identify which specific properties could not be resolved, without
+// impacting the main k-induction loop.
 //
 // Each claim is proved with the others as induction hypotheses, so a proof
 // counts only if they are proved too. The check is repeated without the claims
@@ -1243,7 +1243,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 void esbmc_parseoptionst::diagnose_unknown_properties(
   optionst &options,
   goto_functionst &goto_functions,
-  const uint64_t k_step)
+  const uint64_t last_k_step)
 {
   // Only the multi-property k-induction path leaves per-claim outcomes
   // undecided at the last k; every other strategy has already concluded.
@@ -1255,11 +1255,11 @@ void esbmc_parseoptionst::diagnose_unknown_properties(
   if (options.get_bool_option("disable-inductive-step"))
     return;
 
-  // Mirror the guards used by is_inductive_step_violated in the main loop:
-  // inductive step is skipped for k==1 and capped by --max-inductive-step.
+  // As in the main loop, --max-inductive-step caps the inductive step, and it
+  // does not run at k = 1.
+  const uint64_t k_step = std::min<uint64_t>(
+    last_k_step, strtoul(cmdline.getval("max-inductive-step"), nullptr, 10));
   if (k_step <= 1)
-    return;
-  if (strtoul(cmdline.getval("max-inductive-step"), nullptr, 10) < k_step)
     return;
 
   const bool saved_base_case = options.get_bool_option("base-case");
@@ -1277,6 +1277,9 @@ void esbmc_parseoptionst::diagnose_unknown_properties(
   options.set_option("no-unwinding-assertions", true);
   options.set_option("partial-loops", true);
   options.set_option("unwind", integer2string(k_step));
+  // The record of the last base case is for its own k only.
+  if (k_step != last_k_step)
+    record_base_case_cut_loops(options, goto_functions, k_step);
   options.set_option("diagnose-unknown-properties", true);
 
   log_progress(

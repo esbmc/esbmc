@@ -5785,7 +5785,11 @@ static bool nested_subscript_store(const nlohmann::json &node)
   if (node.is_object())
   {
     const std::string kind = node.value("_type", "");
-    if (kind == "Subscript" && node["ctx"].value("_type", "") == "Store")
+    // An annotation the frontend infers for a parameter has no ctx.
+    const auto ctx = node.find("ctx");
+    if (
+      kind == "Subscript" && ctx != node.end() &&
+      ctx->value("_type", "") == "Store")
       return node["value"].value("_type", "") != "Name";
   }
   if (node.is_structured())
@@ -6553,10 +6557,10 @@ static void copy_named_list_elem_types(
     registry.record(dest, std::string(), elem_type);
 }
 
-/// sorted()/reversed()/list() reorder or copy their argument, they do not
-/// retype it, so the result's elements are the argument's. Without this the
-/// runtime path leaves the result untyped and a tuple element reads back as an
-/// int -- `for u, v in sorted(d, key=d.__getitem__)` then fails to unpack.
+/// sorted()/reversed()/list()/deque() reorder or copy their argument, they do
+/// not retype it, so the result's elements are the argument's. Without this
+/// the runtime path leaves the result untyped and a tuple element reads back as
+/// an int -- `for u, v in sorted(d, key=d.__getitem__)` then fails to unpack.
 /// Only reached when nothing more precise has typed the destination.
 const nlohmann::json *
 python_converter::reordering_builtin_arg(const nlohmann::json &call)
@@ -6567,7 +6571,9 @@ python_converter::reordering_builtin_arg(const nlohmann::json &call)
     return nullptr;
 
   const std::string builtin = call["func"].value("id", "");
-  if (builtin != "sorted" && builtin != "reversed" && builtin != "list")
+  if (
+    builtin != "sorted" && builtin != "reversed" && builtin != "list" &&
+    builtin != "deque")
     return nullptr;
 
   if (!call.contains("args") || call["args"].empty())
