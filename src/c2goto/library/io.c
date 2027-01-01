@@ -498,22 +498,29 @@ __ESBMC_HIDE:;
   }
 }
 
+/* C17 7.21.7.1p2: an unsigned char converted to an int, or EOF. */
+static int __esbmc_read_character(void)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? EOF : nondet_uchar();
+}
+
 int fgetc(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getc(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getchar()
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getw(FILE *stream)
