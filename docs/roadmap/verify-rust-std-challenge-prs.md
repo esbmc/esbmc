@@ -5564,4 +5564,38 @@ Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates h
 
 ### Challenges 26, 27 and 29: slices of any length, copies of floats (PR vrs/float-copies-any-length)
 
-Status: in progress (this PR). Named next by the entry above.
+Status: in progress, measurements pending (`vrs/float-copies-any-length`, esbmc#14614), which also fixes esbmc#14633 and esbmc#14634. Named next by the entry above. The crates of these
+challenges had slices of 2 or 3 elements, and the challenges ask for any length, with `T` a primitive type.
+
+alloc copies the elements of a `Copy` type with one `copy_nonoverlapping`, so no loop invariant is needed. Integers, `bool` and `char` were one `memcpy` already; `f32` and `f64`
+were a loop over the elements, which symex unwound without bound. They are one `memcpy` now. Where symex cannot model it, whole floats are copied, as a float array cannot hold a
+partly copied NaN.
+
+**Found on the way, in shared code.** A `memmove` whose destination may be one of two objects copied twice if symex could model only one of them: a false proof, in C too
+(esbmc#14633). A copy of a part of an `f64` to another aborted in the solver (esbmc#14634).
+
+`scripts/vrs/any_length_slice_harnesses.py` writes 108 crates, 36 for each of `Rc`, `Arc` and `Box`: `from` a slice of each of 16 primitive types, `from` a `Vec<u32>` and
+`new_uninit_slice`, each with a `_fail` twin. The length is any from 1 to the largest that fits in an allocation; the source holds zeros and one nondeterministic value at a
+nondeterministic index, and the assertion is on a nondeterministic index.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `44e3a29b9` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 7 GB, 4 jobs:
+
+| Expected verdict | Bitwuzla, 60 s | Z3, PENDING |
+|---|---|---|
+| Ch26 `Rc`, 36 crates | PENDING | PENDING |
+| Ch27 `Arc`, 36 crates | PENDING | PENDING |
+| Ch29 `Box`, 36 crates | PENDING | PENDING |
+
+On master the 12 crates of `f32` and `f64` have no verdict in 8 s under Bitwuzla, and the loop never ends. The other 96 do not depend on this PR.
+
+Kani 0.69.0 was not run on the crates: CBMC's `memcpy` of a symbolic count loses elements that are not bytes. It denies `b[3] == 3` after `copy_nonoverlapping(a, b, n)` of
+`[u32; 4]` with `n == 4`, so it also gives the opposite verdict on the fixtures `unsafe_copy_float_symbolic_*`, where the native run agrees with ESBMC on every count.
+
+**What is proved.** With the allocator `Global`, for a slice of any length from 1, of every primitive number type, `bool` and `char`: alloc's own `RcFromSlice<T: Copy>::from_slice`,
+its `Arc` form and `Box::from` keep the length and the elements and have no undefined behaviour that ESBMC checks; so do `From<Vec<u32>>` and `new_uninit_slice` of `u32`. **No bound.**
+**What is not.** A source with more than one value that is not zero, `()`, pointers and references as `T`, elements with a `Clone` (`from_iter_exact` is a loop in alloc), `make_mut` and
+`to_rc_slice` of any length, and the payload of a copied NaN. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in
+`alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: `make_mut`, `try_from` and `str` of any length, which copy bytes as well; then `collect` and elements with a `Clone`, which need an invariant in alloc's loops.

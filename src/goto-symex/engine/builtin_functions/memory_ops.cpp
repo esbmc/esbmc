@@ -1594,8 +1594,7 @@ void goto_symext::intrinsic_memcpy_impl(
 
     // The actual copy
     check_read_only_write(
-      item.object,
-      and2tc(item.guard, constant_bool2tc(number_of_bytes != 0)));
+      item.object, and2tc(item.guard, constant_bool2tc(number_of_bytes != 0)));
     for (const auto &src_item : src_items)
     {
       // Offset is garanteed to be a constant
