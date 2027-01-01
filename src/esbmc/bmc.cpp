@@ -633,6 +633,30 @@ void bmct::set_aside_abstraction_violations(symex_target_equationt &eq)
     entry.first->ignore = false;
 }
 
+void bmct::write_violation_witnesses(const goto_tracet &goto_trace)
+{
+  if (!options.get_option("witness-output-graphml").empty())
+    violation_graphml_goto_trace(options, ns, goto_trace);
+
+  if (!options.get_option("witness-output-yaml").empty())
+    violation_yaml_goto_trace(options, ns, goto_trace, program);
+
+  if (!options.get_option("sarif-output").empty())
+  {
+    sarif_goto_trace(options, ns, goto_trace, dead_store_advisories);
+    dead_store_sarif_written = true;
+  }
+}
+
+void bmct::write_violation_reports(const goto_tracet &goto_trace) const
+{
+  if (options.get_bool_option("generate-html-report"))
+    generate_html_report("1", ns, goto_trace, options);
+
+  if (options.get_bool_option("generate-json-report"))
+    generate_json_report("1", ns, goto_trace);
+}
+
 void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
 {
   if (options.get_bool_option("result-only"))
@@ -653,20 +677,12 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
     show_goto_trace(out, ns, goto_trace);
   }
 
-  std::string witness_graphml_output =
-    options.get_option("witness-output-graphml");
-  std::string witness_yaml_output = options.get_option("witness-output-yaml");
-  if (!witness_graphml_output.empty())
-    violation_graphml_goto_trace(options, ns, goto_trace);
-
-  if (!witness_yaml_output.empty())
-    violation_yaml_goto_trace(options, ns, goto_trace, program);
-
-  if (!options.get_option("sarif-output").empty())
-  {
-    sarif_goto_trace(options, ns, goto_trace, dead_store_advisories);
-    dead_store_sarif_written = true;
-  }
+  // A file that states a violation would contradict the verdict when the replay
+  // does not confirm it. start_bmc still writes the SARIF advisories.
+  const bool unconfirmed =
+    options.get_bool_option("check-false-alarms") && !replay_confirmed;
+  if (!unconfirmed)
+    write_violation_witnesses(goto_trace);
 
   if (options.get_bool_option("generate-testcase"))
   {
@@ -691,11 +707,8 @@ void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
     ctest_gen.generate_single(ctest_output_dir(options), eq, smt_conv, ns);
   }
 
-  if (options.get_bool_option("generate-html-report"))
-    generate_html_report("1", ns, goto_trace, options);
-
-  if (options.get_bool_option("generate-json-report"))
-    generate_json_report("1", ns, goto_trace);
+  if (!unconfirmed)
+    write_violation_reports(goto_trace);
 
   std::ostringstream oss;
   log_fail("\n[Counterexample]\n");
@@ -5051,6 +5064,19 @@ void bmct::report_reported_properties() const
   log_result("{}", oss.str());
 }
 
+// A violation was found but pinned on nothing: the solver answered sat without
+// a model to attribute it with (the subprocess SMT-LIB backends under
+// --result-only). Saying so beats a table that reads as contradicting the
+// verdict below it. A violation downgraded to unknown because it lies
+// downstream of a loop-invariant havoc is attributed to its own row, so it is
+// not this case (issue #7480), nor is one that --check-false-alarms could not
+// repeat.
+bool bmct::is_unattributed_violation(smt_resultt res, size_t failed) const
+{
+  return res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected &&
+         !replayed;
+}
+
 void bmct::report_property_verdicts(smt_resultt res) const
 {
   const bool final = reports_final_verdict(res);
@@ -5087,16 +5113,7 @@ void bmct::report_property_verdicts(smt_resultt res) const
   const size_t failed = counts.failed;
   const size_t not_checked = counts.not_checked;
 
-  // A violation was found but pinned on nothing: the solver answered sat
-  // without a model to attribute it with (the subprocess SMT-LIB backends
-  // under --result-only). Saying so beats a table that reads as contradicting
-  // the verdict below it. A violation downgraded to unknown because it lies
-  // downstream of a loop-invariant havoc is attributed to its own row, so it
-  // is not this case (issue #7480), nor is one that --check-false-alarms could
-  // not repeat.
-  if (
-    res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected &&
-    !replayed)
+  if (is_unattributed_violation(res, failed))
     log_result(
       "   (a violation exists, but this solver produced no model, so which "
       "property it violates could not be determined)");

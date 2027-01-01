@@ -810,7 +810,8 @@ static bool redirect_output(const cmdlinet &cmdline)
 }
 
 /// --check-false-alarms runs the whole Python program on the inputs of the one
-/// counterexample a run ends at.
+/// counterexample a run ends at. Most of the options listed turn
+/// --multi-property on, which reports its violations as it goes.
 static bool check_false_alarms_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("check-false-alarms"))
@@ -823,7 +824,25 @@ static bool check_false_alarms_conflicts(const cmdlinet &cmdline)
   for (const char *incompatible :
        {"function",
         "multi-property",
+        "all-witnesses",
+        "parallel-solving",
         "report-property-class",
+        "should-panic",
+        "synthesise-loop-invariants",
+        "llm-invariants",
+        "assertion-coverage",
+        "assertion-coverage-claims",
+        "condition-coverage",
+        "condition-coverage-claims",
+        "condition-coverage-rm",
+        "condition-coverage-claims-rm",
+        "branch-coverage",
+        "branch-coverage-claims",
+        "branch-function-coverage",
+        "branch-function-coverage-claims",
+        "k-path-coverage",
+        "k-path-coverage-claims",
+        "dead-code-check",
         "k-induction-parallel",
         "termination",
         "incremental-context-bound",

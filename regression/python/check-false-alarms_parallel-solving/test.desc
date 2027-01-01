@@ -1,0 +1,5 @@
+CORE
+main.py
+--check-false-alarms --parallel-solving
+^ERROR: --check-false-alarms cannot be combined with --parallel-solving$
+CHECK_EXIT 1

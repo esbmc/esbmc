@@ -1,0 +1,15 @@
+CORE
+main.py
+--check-false-alarms --sarif-output out.sarif --witness-output-graphml out.graphml --witness-output-yaml out.yml --generate-html-report --generate-json-report
+^VERIFICATION UNKNOWN$
+SEED_FILE out.sarif untouched
+CHECK_FILE out.sarif contains ^untouched$
+SEED_FILE out.graphml untouched
+CHECK_FILE out.graphml contains ^untouched$
+SEED_FILE out.yml untouched
+CHECK_FILE out.yml contains ^untouched$
+SEED_FILE report-1.html untouched
+CHECK_FILE report-1.html contains ^untouched$
+SEED_FILE report.json untouched
+CHECK_FILE report.json contains ^untouched$
+CHECK_EXIT 0

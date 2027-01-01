@@ -1,0 +1,5 @@
+CORE
+main.py
+--check-false-alarms --branch-coverage
+^ERROR: --check-false-alarms cannot be combined with --branch-coverage$
+CHECK_EXIT 1

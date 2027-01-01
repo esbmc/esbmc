@@ -194,6 +194,8 @@ protected:
 
   virtual void
   error_trace(smt_convt &smt_conv, const symex_target_equationt &eq);
+  void write_violation_witnesses(const goto_tracet &goto_trace);
+  void write_violation_reports(const goto_tracet &goto_trace) const;
 
   virtual void successful_trace(const symex_target_equationt &eq);
 
@@ -285,6 +287,7 @@ private:
   /// summary. A phase that decided nothing and does not conclude the run stays
   /// silent, leaving the report to the phase that does.
   void report_property_verdicts(smt_resultt res) const;
+  bool is_unattributed_violation(smt_resultt res, size_t failed) const;
 
   /// Kani's #[kani::should_panic] verdict (kani-driver
   /// verification_outcome_from_properties): the harness holds when a panic is

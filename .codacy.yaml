@@ -93,6 +93,14 @@ engines:
       # (unpickling untrusted data) have no untrusted data to protect from.
       - 'src/python-frontend/parser/model_cache.py'
 
+      # The replay of --check-false-alarms. Running the user's program in a
+      # second interpreter is what the option is for, so B404 ("consider
+      # implications of the subprocess module") and B603 ("subprocess call -
+      # check for execution of untrusted input") cannot be fixed in the code.
+      # The call passes a fixed argv list with no shell, and the documentation
+      # says that the option executes the program without a sandbox.
+      - 'src/python-frontend/replay/confirm.py'
+
       # Pytest property-based tests for the Python frontend. Pytest's
       # assertion-rewriting machinery requires plain `assert` (Bandit
       # B101 is incompatible with the pytest idiom), and these suites

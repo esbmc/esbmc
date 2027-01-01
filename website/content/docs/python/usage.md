@@ -269,9 +269,33 @@ values.
   another intrinsic, takes its inputs from `random` or from a module of its own,
   reads a file by a relative path, depends on the order of its threads or runs
   for too long.
-- The option cannot be combined with `--function`, `--multi-property`,
-  `--k-induction-parallel`, `--termination`, `--incremental-context-bound` or
-  the transition-system strategies.
+- The search stops at the first violation, so a false alarm can hide a real bug.
+  Here ESBMC reports the `assert` in `f`, whose exception the program catches.
+  The verdict is unknown, although `x = 7` fails the last line:
+
+  ```python
+  def f(x: int) -> int:
+      assert x != 5
+      return x
+
+  x: int = nondet_int()
+  try:
+      f(x)
+  except AssertionError:
+      pass
+  assert x != 7
+  ```
+
+- With `--z3`, the value recorded for `nondet_str()` is empty, so a real bug that
+  needs another string is reported as unknown. The default solver, Bitwuzla,
+  records the string.
+- An unconfirmed violation is left out of the files written by
+  `--witness-output`, `--sarif-output`, `--generate-html-report` and
+  `--generate-json-report`. The counterexample is still printed.
+- The option cannot be combined with `--function`, `--multi-property` or the
+  options that turn it on, such as `--all-witnesses` and `--parallel-solving`,
+  with the coverage options, `--k-induction-parallel`, `--termination`,
+  `--incremental-context-bound` or the transition-system strategies.
 
 ## Examples
 
