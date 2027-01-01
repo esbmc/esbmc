@@ -12,17 +12,17 @@ namespace
 // stands behind.
 bool is_internal_check(const goto_programt::instructiont &i)
 {
-  return i.location.comment().as_string().find("__ESBMC_float_buf") !=
-         std::string::npos;
+  return i.location.comment().as_string().contains("__ESBMC_float_buf");
 }
 
 // A call cycle needs an unwinding assertion in symex, which has no GOTO ASSERT.
 // A call through a pointer may close one, so it counts as a cycle.
 bool has_call_cycle(const goto_functionst &goto_functions)
 {
-  std::set<irep_idt> done, on_path;
+  std::set<irep_idt> done;
+  std::set<irep_idt> on_path;
   std::function<bool(const irep_idt &)> cycles_from = [&](const irep_idt &id) {
-    if (on_path.count(id))
+    if (on_path.contains(id))
       return true;
     if (!done.insert(id).second)
       return false;
@@ -56,7 +56,7 @@ bool no_reachable_property(
     return false;
   for (const auto &[id, fn] : goto_functions.function_map)
   {
-    if (!fn.body_available || !reachable.count(id))
+    if (!fn.body_available || !reachable.contains(id))
       continue;
     for (const goto_programt::instructiont &i : fn.body.instructions)
       if (

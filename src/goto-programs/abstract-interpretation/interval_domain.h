@@ -45,7 +45,7 @@ public:
     goto_programt::const_targett from,
     goto_programt::const_targett to,
     ai_baset &ai,
-    const namespacet &ns) final override;
+    const namespacet &ns) final;
 
   void output(std::ostream &out) const override;
 
@@ -149,30 +149,30 @@ public:
   }
 
   // no states
-  void make_bottom() final override
+  void make_bottom() final
   {
     clear_state();
     bottom = true;
   }
 
   // all states
-  void make_top() final override
+  void make_top() final
   {
     clear_state();
     bottom = false;
   }
 
-  void make_entry() final override
+  void make_entry() final
   {
     make_top();
   }
 
-  bool is_bottom() const override final
+  bool is_bottom() const final
   {
     return bottom;
   }
 
-  bool is_top() const override final
+  bool is_top() const final
   {
     return !bottom && intervals->empty();
   }
@@ -280,8 +280,7 @@ public:
    * results. For example negating a disjunction makes it easier for assume to
    * handle.
    */
-  virtual bool
-  ai_simplify(expr2tc &condition, const namespacet &ns) const override;
+  bool ai_simplify(expr2tc &condition, const namespacet &ns) const override;
 
   std::shared_ptr<interval_map> intervals;
   bool copied = false;
@@ -306,7 +305,7 @@ public:
       return;
     std::shared_ptr<interval_map> cpy = std::make_shared<interval_map>();
     *cpy = *intervals;
-    intervals = cpy;
+    intervals = std::move(cpy);
     copied = true;
   }
 
@@ -359,7 +358,7 @@ protected:
    */
   void assign(
     const expr2tc &assignment,
-    const bool recursive = false,
+    bool recursive = false,
     const ai_baset *ai = nullptr);
 
   /**
@@ -512,7 +511,7 @@ protected:
   bool join(
     IntervalMap &new_map,
     const IntervalMap &previous_map,
-    const bool is_guard_instruction = true);
+    bool is_guard_instruction = true);
 
   /**
    * @brief Sets new interval for symbol

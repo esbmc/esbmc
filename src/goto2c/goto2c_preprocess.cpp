@@ -105,7 +105,7 @@ void goto2ct::sort_compound_types_rec(
   typet base_type = get_base_type(type, ns);
 
   // The compound type have not been seen before by now
-  if (observed_types.count(base_type) == 0)
+  if (!observed_types.contains(base_type))
   {
     observed_types.insert(base_type);
     // If "base_type" is struct/union, then iterate through its members.
@@ -132,7 +132,7 @@ void goto2ct::sort_compound_types(namespacet &ns, std::list<typet> &types)
   for (auto it = types.begin(); it != types.end(); it++)
     sort_compound_types_rec(ns, sorted_types, observed_types, *it);
 
-  types = sorted_types;
+  types = std::move(sorted_types);
 }
 
 // This method simply goes through all symbols in the program and places
@@ -145,7 +145,7 @@ void goto2ct::extract_symbol_tables()
     // or with an empty location.
     if (
       s.location.file().as_string() == "esbmc_intrinsics.h" ||
-      s.location.as_string() == "")
+      s.location.as_string().empty())
       return;
 
     // Extracting the name of the function where this symbol is declared.
@@ -197,12 +197,12 @@ void goto2ct::extract_symbol_tables()
 // which never seem to appear in our GOTO programs.
 void goto2ct::simplify_initializers()
 {
-  for (auto init : initializers)
+  for (const auto &init : initializers)
   {
     if (init.second.id() == "symbol")
     {
       std::string init_sym = init.second.identifier().as_string();
-      if (initializers.count(init_sym) > 0)
+      if (initializers.contains(init_sym))
         initializers[init.first] = initializers[init_sym];
     }
   }
@@ -221,7 +221,7 @@ void goto2ct::simplify_initializers()
 void goto2ct::extract_initializers_from_esbmc_main()
 {
   // The program does not feature a goto function "__ESBMC_main"
-  if (goto_functions.function_map.count("__ESBMC_main") == 0)
+  if (!goto_functions.function_map.contains("__ESBMC_main"))
     return;
 
   for (auto instr :
@@ -351,7 +351,7 @@ void goto2ct::assign_scope_ids(goto_programt &goto_program)
         // !!! Also probably need to check whether it == instructions.rend()
         if (std::next(it)->type != DEAD)
         {
-          scope_syms_stack.push_back({});
+          scope_syms_stack.emplace_back();
         }
       }
     }
@@ -386,7 +386,7 @@ void goto2ct::assign_scope_ids(goto_programt &goto_program)
           scope_ids_stack.pop_back();
       }
       // Finally, push back empty set
-      scope_syms_stack.push_back({});
+      scope_syms_stack.emplace_back();
     }
     it->scope_id = cur_scope_id;
     it->parent_scope_id = parent_scope_id;

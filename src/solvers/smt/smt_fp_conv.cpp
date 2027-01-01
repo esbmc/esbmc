@@ -151,7 +151,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //
       // TODO: extend to non-standard FP formats beyond single and double.
 
-      smt_astt eps_rel = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_nearest_eps(eps_rel, eps_abs))
       {
         // TODO: theorem-driven bounds for non-standard formats are not yet
@@ -202,7 +203,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   epsilon
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_up, eps_abs;
+      smt_astt eps_up;
+      smt_astt eps_abs;
       if (!select_directed_eps(eps_up, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -248,7 +250,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   ROUND_TO_PLUS_INF; the bound shape is the mirror image.
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel_dir = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_directed_eps(eps_rel_dir, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -301,7 +304,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   epsilon
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel_dir = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_directed_eps(eps_rel_dir, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -366,7 +370,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       // This is expected and correct -- the bound is identical.
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_nearest_eps(eps_rel, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -415,7 +420,9 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
     auto double_spec = ieee_float_spect::double_precision();
     auto single_spec = ieee_float_spect::single_precision();
 
-    smt_astt min_normal, min_subnormal, max_normal;
+    smt_astt min_normal;
+    smt_astt min_subnormal;
+    smt_astt max_normal;
 
     // IEEE 754 double precision (64-bit): 11 exponent bits, 52 fraction bits
     if (exponent_bits == double_spec.e && fraction_bits == double_spec.f)
@@ -847,7 +854,7 @@ smt_astt smt_solver_baset::convert_signbit(const expr2tc &expr)
   const signbit2t &signbit = to_signbit2t(expr);
 
   // Extract the top bit
-  auto value = convert_ast(signbit.operand);
+  const auto *value = convert_ast(signbit.operand);
 
   smt_astt is_neg;
 

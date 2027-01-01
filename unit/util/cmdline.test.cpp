@@ -24,8 +24,8 @@ static std::vector<group_opt_templ> make_test_options()
      {{"input-file",
        boost::program_options::value<std::vector<std::string>>(),
        "source file names"}}},
-    {"end", {{"", NULL, "end of options"}}},
-    {"Hidden Options", {{"", NULL, ""}}}};
+    {"end", {{"", nullptr, "end of options"}}},
+    {"Hidden Options", {{"", nullptr, ""}}}};
 }
 
 enum test_caset

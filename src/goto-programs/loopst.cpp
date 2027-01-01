@@ -57,8 +57,9 @@ void loopst::add_modified_member_to_loop(
 const loopst::loop_varst *loopst::partial_writes(const expr2tc &root) const
 {
   auto it = member_writes_.find(root);
-  return it == member_writes_.end() || whole_writes_.count(root) ? nullptr
-                                                                 : &it->second;
+  return it == member_writes_.end() || whole_writes_.contains(root)
+           ? nullptr
+           : &it->second;
 }
 
 void loopst::add_unmodified_var_to_loop(const expr2tc &expr)

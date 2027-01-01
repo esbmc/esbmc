@@ -17,7 +17,7 @@ void goto2lean_programt::check_call(const instructiont &i) const
     unsupported("indirect function call", i.location);
   const irep_idt &id = to_symbol2t(f).thename;
   const std::string name = shorthand(id.as_string());
-  if (fn_names.count(id.as_string()))
+  if (fn_names.contains(id.as_string()))
   {
     if (goto_functions.function_map.at(id).exception_spec.is_restrictive())
       unsupported("call to noexcept function " + name, i.location);
@@ -26,7 +26,7 @@ void goto2lean_programt::check_call(const instructiont &i) const
       if (!is_nil_expr(arg))
         type(arg->type);
   }
-  else if (name.rfind("__ESBMC", 0) == 0 || name.rfind("__VERIFIER", 0) == 0)
+  else if (name.starts_with("__ESBMC") || name.starts_with("__VERIFIER"))
     unsupported("call to intrinsic " + name, i.location);
 }
 
@@ -143,7 +143,8 @@ std::string goto2lean_programt::expr(const expr2tc &e)
     const char *op = is_shl2t(e)    ? ".bin .shl"
                      : is_lshr2t(e) ? ".bin .lshr"
                                     : ".bin .ashr";
-    const expr2tc &a = operand(e, 0), &b = operand(e, 1);
+    const expr2tc &a = operand(e, 0);
+    const expr2tc &b = operand(e, 1);
     const bool same = a->type->get_width() == b->type->get_width();
     return binary(op, a, same ? b : shift_count(a, b));
   }
@@ -328,6 +329,7 @@ std::string goto2lean_programt::translate()
   std::vector<std::string> lines;
   const code_type2t &entry_type =
     to_code_type(goto_functions.function_map.at(entry_id).type);
+  lines.reserve(entry_type.arguments.size());
   for (std::size_t k = 0; k < entry_type.arguments.size(); ++k)
     lines.push_back(
       havoc(entry_type.argument_names[k], entry_type.arguments[k]));
