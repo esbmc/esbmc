@@ -124,7 +124,7 @@ non-terminating program terminates. Two places need care.
   proved together, not separately [3]. If the supporting invariant cannot be
   established, the candidate is rejected rather than trusted. Releases up to
   v9.0.1 could still report a loop that runs forever as terminating, for example
-  when an unsigned counter wraps past its exit value; this is fixed after v9.0.1
+  when an unsigned counter wraps past its exit value; this is fixed in v9.0.2
   ([#13780](https://github.com/esbmc/esbmc/pull/13780)).
 - **The havoc must cover the variables termination depends on.** The inductive
   step is only a valid non-termination witness if the loop-head havoc actually
