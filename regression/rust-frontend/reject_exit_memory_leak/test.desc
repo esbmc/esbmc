@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check --exit-memory-leak
+Rust does not support option exit-memory-leak
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -455,6 +455,15 @@ iteration, downstream of the outer havoc, so the inner invariant must follow
 from the outer one (see the caveats of
 [`--loop-invariant-check`](#--loop-invariant-check--havoc-abstraction-mode)).
 
+**Loops without an invariant.** A loop never takes the invariant of an enclosing
+or preceding loop ([#13964](https://github.com/esbmc/esbmc/pull/13964)).
+
+**Calls in the loop.** A write in a called function is covered when it goes
+through a pointer parameter, a local that only holds such parameters
+([#13930](https://github.com/esbmc/esbmc/pull/13930)), or a pointer that a call returned ([#14225](https://github.com/esbmc/esbmc/pull/14225)). Otherwise ESBMC
+warns and unwinds the loop, for example when the callee is recursive or has no
+body.
+
 **Writing the invariant.** Apart from
 [`--synthesise-loop-invariants`](#synthesising-invariants-for-affine-loops),
 which covers one loop shape, and

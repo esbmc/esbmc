@@ -26,6 +26,8 @@ import ast
 import copy
 import itertools
 
+from preprocessor.binding_sites import stored_names
+
 TYPED_FLAG = "esbmc_typed_list"
 # On a typed node of a list whose elements are bools, held as 0 or 1.
 BOOL_FLAG = "esbmc_typed_bool"
@@ -139,13 +141,6 @@ def _parent(node):
 
 def _names_in(node):
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-
-
-def _stored_names(node):
-    return {
-        n.id
-        for n in ast.walk(node) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
 
 
 def _walk_scope(stmts):
@@ -528,7 +523,7 @@ class TypedListGate:
         if isinstance(node, _NESTED_SCOPES) and node not in self.top_defs.values():
             # A walrus in a comprehension, or a nonlocal or global store in a
             # nested function, rebinds a variable of this scope or the module.
-            for name in _stored_names(node):
+            for name in stored_names([node]):
                 self._bind(scope, name, None)
                 self._bind_location((MODULE, name), None, scope)
             return
