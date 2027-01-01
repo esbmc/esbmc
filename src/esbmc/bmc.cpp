@@ -788,9 +788,9 @@ void bmct::report_success()
   // An inductive-step proof covers the paths past the bound (#12006).
   if (saw_bounded_loop_truncation && !options.get_bool_option("inductive-step"))
     log_warning(
-      "the unwinding bound cut a loop short while unwinding checks were "
-      "disabled, so paths past the bound were assumed away rather than "
-      "verified; this result holds only up to that bound");
+      "the unwinding bound cut a loop or recursion short while unwinding "
+      "checks were disabled, so paths past the bound were assumed away rather "
+      "than verified; this result holds only up to that bound");
 
   log_success("\nVERIFICATION SUCCESSFUL");
 }
@@ -986,6 +986,16 @@ void bmct::show_program(const symex_target_equationt &eq)
   log_status("{}", oss.str());
 }
 
+bool bmct::has_more_to_explore() const
+{
+  // Only a strategy that raises the context bound sets this option.
+  const bool larger_context_bound =
+    symex->cs_bound_pruned &&
+    options.get_bool_option("suppress-bounded-success");
+  return symex->has_unexplored_schedule() || larger_context_bound ||
+         (saw_bounded_loop_truncation && has_larger_k(options));
+}
+
 void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
 {
   bool bs = options.get_bool_option("base-case");
@@ -1014,9 +1024,9 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
     // `is ? Unknown : Failed`). Printing that trace under --show-cex is a
     // separate decision from recording it, so the two conditions are separate.
     const bool is_violation = !is && !fc;
-    // A violation ends the run at this k. Where the bound cut a loop short, a
-    // claim symex discharged may still fail at a larger k (#13298).
-    if (is_violation && saw_bounded_loop_truncation && has_larger_k(options))
+    // A violation ends the run, and a claim symex discharged may still fail in
+    // what the run would have explored next (#13298, #14400).
+    if (is_violation && has_more_to_explore())
       goto_functionst::property_verdicts.withdraw_passed();
     // A verdict can be reached without a solver having been kept — no model to
     // read, so there is no trace to build and dereferencing it would crash.
@@ -3778,8 +3788,9 @@ smt_resultt bmct::multi_property_check(
   if (options.get_bool_option("coverage-measurement") && truncated_loops > 0)
     note_cov_incomplete(
       fmt::format(
-        "the unwinding bound cut off {} loop iteration(s) with unwinding "
-        "assertions disabled, so goals past the bound were never explored",
+        "the unwinding bound cut off {} loop or recursion iteration(s) with "
+        "unwinding assertions disabled, so goals past the bound were never "
+        "explored",
         truncated_loops));
   if (
     options.get_bool_option("coverage-measurement") &&
