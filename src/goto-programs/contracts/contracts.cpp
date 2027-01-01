@@ -1610,8 +1610,6 @@ static std::vector<expr2tc> parameters_of(const symbolt &function)
 {
   std::vector<expr2tc> parameters;
   const type2tc type = migrate_symbol_type(function);
-  if (!is_code_type(type))
-    return parameters;
   const code_type2t &code_type = to_code_type(type);
   for (size_t i = 0; i < code_type.arguments.size(); ++i)
     parameters.push_back(
