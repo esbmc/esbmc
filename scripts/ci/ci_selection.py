@@ -97,7 +97,10 @@ def shard_executors(scope="all"):
 
 def in_python_scope(test):
     """Whether a native test is sampled or may read Python; unknown commands count."""
-    if PYTHON_SCOPE_SAMPLE.intersection(properties(test).get("LABELS", [])):
+    labels = properties(test).get("LABELS", [])
+    if "libcxx" in labels:
+        return False
+    if PYTHON_SCOPE_SAMPLE.intersection(labels):
         return True
     options = dict(arg.split("=", 1) for arg in test.get("command", []) if "=" in arg)
     if "--regression" not in options or "--file" not in options:

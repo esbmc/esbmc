@@ -633,6 +633,7 @@ void esbmc_parseoptionst::default_kani_strategy()
     "k-path-coverage",
     "k-path-coverage-claims",
     "dead-code-check",
+    "parse-only",
     "parse-tree-only",
     "symbol-table-only",
     "goto-functions-only",

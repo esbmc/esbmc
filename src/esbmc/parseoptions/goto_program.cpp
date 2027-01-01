@@ -1124,6 +1124,9 @@ bool esbmc_parseoptionst::parse_goto_program(
     if (parse(cmdline))
       return true;
 
+    if (cmdline.isset("parse-only"))
+      exit(0);
+
     if (cmdline.isset("parse-tree-too") || cmdline.isset("parse-tree-only"))
     {
       std::ostringstream oss;

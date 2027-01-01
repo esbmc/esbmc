@@ -100,7 +100,9 @@ class PlanTest(unittest.TestCase):
         ci_selection.check_restored(plan, self.build, "native-1")
         changed = pr_suite()
         changed_name = plan["executors"]["native-1"][0]
-        next(test for test in changed if test["name"] == changed_name)["command"] = ["/bin/false"]
+        next(test for test in changed if test["name"] == changed_name)["command"] = [
+            "cmake", "-E", "false"
+        ]
         ci_fixture.write_project(self.tmp.name, changed)
         ci_fixture.configure(self.tmp.name)
         with self.assertRaisesRegex(SelectionError, "differs"):
@@ -133,6 +135,7 @@ class PythonScopeTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         suite = os.path.join(tmp.name, "witnesses")
         tests = pr_suite()
+        tests.append(ci_fixture.regression("regression/libcxx/cxx17/example.pass.cpp", "libcxx"))
         for name in ("from_c", "from_python"):
             ci_fixture.write_case(suite, name, "CORE")
             tests.append(
@@ -151,7 +154,9 @@ class PythonScopeTest(unittest.TestCase):
         build = ci_fixture.configure(tmp.name)
         full = ci_selection.make_plan(build)
         plan = ci_selection.make_plan(build, scope="python")
-        self.assertEqual(set(full["tests"]) - set(plan["tests"]), {"regression/witnesses/from_c"})
+        self.assertEqual(set(full["tests"]) - set(plan["tests"]), {
+            "regression/witnesses/from_c", "regression/libcxx/cxx17/example.pass.cpp"
+        })
         # The last two name no existing test directory, so they are kept.
         for name in ("regression/witnesses/from_python", "regression/cstd/sampled",
                      "regression/witnesses/moved", "regression/esbmc/a[z3]"):

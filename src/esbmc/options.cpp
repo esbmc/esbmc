@@ -35,6 +35,7 @@ const struct group_opt_templ all_cmd_options[] = {
   {"Printing options",
    {{"symbol-table-only", NULL, "Only show symbol table"},
     {"symbol-table-too", NULL, "Show symbol table and verify"},
+    {"parse-only", NULL, "Stop after parsing without printing the parse tree"},
     {"parse-tree-only", NULL, "Only show parse tree"},
     {"parse-tree-too", NULL, "Show parse tree and verify"},
     {"goto-functions-only", NULL, "Only show goto program"},
