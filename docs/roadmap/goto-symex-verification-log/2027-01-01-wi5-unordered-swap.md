@@ -55,8 +55,8 @@ What costs more:
   s with the change (Bitwuzla), since their numbers do not fold.
 - The same with `v[0].swap(v[1])` and then `*v[1].begin()`: 1.1 to 1.3 s
   (Bitwuzla), but Z3 goes from 1.1 s to no verdict in 50 s.
-- Two threads with a set each, `--context-bound 2`, no swap: 3,080 to 3,736
-  interleavings, 32.9 to 51.6 s.
+- Two threads with a set each, `--context-bound 2`, no swap: 3,080 to 3,203
+  interleavings, 33.5 to 42.2 s.
 
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Not covered:
 
