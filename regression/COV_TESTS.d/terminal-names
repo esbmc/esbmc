@@ -1,2 +1,4 @@
+regression/esbmc-unix/terminal_name
+regression/esbmc-unix/terminal_name_fail
 regression/esbmc-unix/terminal_names
 regression/esbmc-unix/terminal_names_fail
