@@ -90,6 +90,13 @@ float wcstof(const wchar_t *s, wchar_t **end);
 double wcstod(const wchar_t *s, wchar_t **end);
 long double wcstold(const wchar_t *s, wchar_t **end);
 int mbsinit(const mbstate_t *ps);
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps);
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps);
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps);
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps);
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps);
+wint_t btowc(int c);
+int wctob(wint_t c);
 
 /* C11 7.29.2.3/7.29.2.7. The format is not interpreted: ESBMC's printf
  * modelling (goto_convertt::do_printf, printf_kindt) covers the narrow family

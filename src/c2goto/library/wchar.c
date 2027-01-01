@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -314,6 +315,102 @@ __ESBMC_HIDE:;
     if (state[i] != 0)
       return 0;
   return 1;
+}
+
+/* C17 7.29.6: as mbtowc and wctomb in stdlib.c, so a character is one byte and
+ * the state is always the initial one. */
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if (!n)
+    return (size_t)-2;
+  return (size_t)mbtowc(pwc, s, n);
+}
+
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  return mbrtowc(NULL, s, n, ps);
+}
+
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  return s ? (size_t)wctomb(s, wc) : 1;
+}
+
+/* With a DST, *SRC is set to the first character that is not converted, or to
+ * a null pointer after the end of the string. */
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  const char *s = *src;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    wchar_t c;
+    if (mbtowc(&c, s + i, 1) < 0)
+    {
+      if (dst)
+        *src = s + i;
+      return (size_t)-1;
+    }
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  if (dst)
+    *src = i < n ? NULL : s + i;
+  return i;
+}
+
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  const wchar_t *s = *src;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    char c;
+    if (wctomb(&c, s[i]) < 0)
+    {
+      if (dst)
+        *src = s + i;
+      return (size_t)-1;
+    }
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  if (dst)
+    *src = i < n ? NULL : s + i;
+  return i;
+}
+
+wint_t btowc(int c)
+{
+__ESBMC_HIDE:;
+  if (c == EOF)
+    return WEOF;
+  if ((unsigned char)c < 128)
+    return (unsigned char)c;
+  wint_t wide = (wint_t)nondet_int();
+  __ESBMC_assume(wide == WEOF || wide >= 128);
+  return wide;
+}
+
+int wctob(wint_t c)
+{
+__ESBMC_HIDE:;
+  if (c < 128)
+    return (int)c;
+  int byte = nondet_int();
+  __ESBMC_assume(byte == EOF || (c != WEOF && byte >= 128 && byte <= 255));
+  return byte;
 }
 
 /* swprintf/vswprintf over-approximate: every wide character the destination can
