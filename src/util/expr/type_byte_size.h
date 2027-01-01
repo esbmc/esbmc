@@ -108,4 +108,11 @@ BigInt object_base_alignment(
   const expr2tc &size,
   const namespacet &ns);
 
+/* Storage from an allocation function suits any object of its size. Give
+ * `type`, the legacy form of `type2`, that alignment if it declines its own. */
+void raise_to_allocated_alignment(
+  typet &type,
+  const type2tc &type2,
+  const namespacet &ns);
+
 #endif
