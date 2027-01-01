@@ -1,3 +1,9 @@
+esbmc (9.0.3+dfsg-1) noble; urgency=medium
+
+  * New upstream release 9.0.3.
+
+ -- Lucas C. Cordeiro <lucasccordeiro@gmail.com>  Fri, 01 Jan 2027 09:15:00 +0000
+
 esbmc (9.0.1+dfsg-1) noble; urgency=medium
 
   * New upstream release 9.0.1.
