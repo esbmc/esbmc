@@ -106,8 +106,36 @@ void frame_enforcert::capture_pointee_targets(
 
     const expr2tc at_entry = if2tc(ptr->type, valid, ptr, gen_zero(ptr->type));
     pointee_targets.push_back(
-      {capture(at_entry, dest, loc, "frame: capture target pointer"), path});
+      {ptr,
+       capture(at_entry, dest, loc, "frame: capture target pointer"),
+       path});
   }
+}
+
+// Whether one of two member paths names part of what the other names.
+static bool
+paths_overlap(const std::vector<irep_idt> &a, const std::vector<irep_idt> &b)
+{
+  return std::equal(
+    a.begin(), a.begin() + std::min(a.size(), b.size()), b.begin());
+}
+
+expr2tc frame_enforcert::named_by_pointer(
+  const expr2tc &ptr,
+  const type2tc &pointee,
+  const std::vector<irep_idt> &path,
+  const std::function<bool(const expr2tc &)> &excluded) const
+{
+  const namespacet ns(context);
+  expr2tc result = gen_false_expr();
+  for (const pointee_targett &t : pointee_targets)
+    if (
+      !excluded(strip_typecasts(t.ptr)) &&
+      (paths_overlap(t.path, path) ||
+       ns.follow(to_pointer_type(t.entry_ptr->type).subtype) !=
+         ns.follow(pointee)))
+      result = or2tc(result, same_object2tc(ptr, t.entry_ptr));
+  return result;
 }
 
 expr2tc frame_enforcert::frame_baseline(
@@ -123,34 +151,24 @@ expr2tc frame_enforcert::frame_baseline(
   return entry.snapshot_sym;
 }
 
-// The parameter a path is rooted at, and the field of *that* parameter the path
-// goes through: `o->sub->a` is rooted at `o` through `sub`. Recording that much
-// lets the per-field check hold every other field of `*o` unchanged, which is
-// what catches a write to `o->x`. What happens under `o->sub` is not covered --
-// the pointee of a field is not a parameter, so Phase 2C has nothing to root a
-// snapshot at (github_7055_assigns_multilevel_inner_knownbug).
-static bool root_pointer_field(const expr2tc &e, irep_idt &ptr, irep_idt &field)
+// The pointer a path is rooted at, `o` for `o->sub->a`. Recording it lets the
+// per-field check hold every field of `*o` unchanged, `o->sub` too, as the path
+// names none of them. The other fields of what `o->sub` points at are held by
+// the snapshots of materialize_param_field_pointee_snapshots.
+static irep_idt root_pointer(const expr2tc &e)
 {
   if (!is_member2t(e))
-    return false;
+    return irep_idt();
 
   // A cast anywhere along the path -- `((Inner *)o->sub)->a` -- must not lose
   // the root, or the target falls back to direct_targets and no obligation is
   // generated at all.
-  const member2t &mem = to_member2t(e);
-  const expr2tc &src = strip_typecasts(mem.source_value);
+  const expr2tc &src = strip_typecasts(to_member2t(e).source_value);
   if (!is_dereference2t(src))
-    return false;
+    return irep_idt();
 
   const expr2tc &under = strip_typecasts(to_dereference2t(src).value);
-  if (is_symbol2t(under))
-  {
-    ptr = to_symbol2t(under).thename;
-    field = mem.member;
-    return true;
-  }
-
-  return root_pointer_field(under, ptr, field);
+  return is_symbol2t(under) ? to_symbol2t(under).thename : root_pointer(under);
 }
 
 frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
@@ -211,18 +229,16 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         const expr2tc ptr = is_dereference2t(src)
                               ? strip_typecasts(to_dereference2t(src).value)
                               : expr2tc();
-        irep_idt root_ptr;
-        irep_idt root_field;
+        const irep_idt root = root_pointer(inner);
         if (ptr && is_symbol2t(ptr))
           result.ptr_field_targets[to_symbol2t(ptr).thename].insert(path);
         // A path through more than one pointer, e.g. `o->sub->a`. Record the
-        // parameter it is rooted at and the field it enters, so the per-field
-        // check still holds every other field of that parameter unchanged.
-        // Left in direct_targets it matched no snapshot and no obligation was
-        // generated at all, so a body writing outside its frame verified
-        // (#7055).
-        else if (root_pointer_field(inner, root_ptr, root_field))
-          result.ptr_field_targets[root_ptr].insert({root_field});
+        // parameter it is rooted at, so the per-field check still holds every
+        // field of that parameter unchanged. Left in direct_targets it matched
+        // no snapshot and no obligation was generated at all, so a body writing
+        // outside its frame verified (#7055).
+        else if (!root.empty())
+          result.ptr_field_targets[root];
         else
           result.direct_targets.push_back(target);
       }
