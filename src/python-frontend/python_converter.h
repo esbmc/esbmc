@@ -4370,7 +4370,12 @@ private:
 
   void adopt_tagged_element(symbolt *lhs_symbol, exprt &lhs, const exprt &rhs);
 
-  void adopt_array_type(symbolt &lhs_symbol, exprt &lhs, exprt &rhs);
+  void adopt_array_type(
+    symbolt &lhs_symbol,
+    exprt &lhs,
+    exprt &rhs,
+    bool rebound = false);
+  bool takes_other_strs(const symbolt &symbol, const typet &type);
 
   /// Handle Optional value access
   exprt materialize_optional(const exprt &expr, const nlohmann::json &element);
