@@ -8705,3 +8705,22 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
 - Limitations: those in the matrix row. A `static mut` is initialised even if no code uses it, so a crate with an unused one that points to a function
   whose body does not lower is now rejected, as for a struct that holds such a pointer.
 - Next run: `char::is_alphabetic` and `is_numeric`, which stop at a call in core's `unicode_data.rs`.
+## `Default` of unsized `Arc`s increment
+
+Named next by the ledger entry of esbmc#14561. No irep2 extension, no FFI change and no shared code.
+
+- Fixtures (new, 16): those in the matrix row, 15 with a verdict and 1 rejected. `arc_default_crate_alloc_pass` is a crate named `alloc` with a static of
+  the same path as alloc's.
+- GOTO (`arc_default_slice_fail`): `ASSIGN alloc::sync::STATIC_INNER_SLICE=const#17` once, at entry, and `ASSIGN const#28=&alloc::sync::STATIC_INNER_SLICE`
+  at the use. `unsafe_arc_default_decrement_pass`: the assertion on the pointer gains `|| SAME-OBJECT(_8, &alloc::sync::STATIC_INNER_SLICE)`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4210/4210, Z3 4.8.12 4186/4186; 24 are pinned to Bitwuzla. 5 runs
+  ran out of time beside other jobs and pass alone in 52 to 158 s: `memrchr_rfind_pass` (both), `chars_count_nondet_pass`, `float_log_pass` and
+  `float_rem_pass`. The suite ran before the last change to the driver, which writes the same MIR for all but 3 fixtures; those pass with it under both.
+  Unit tests: 1036/1036. Built with LLVM 18.1.3.
+- Native oracle: 12 agree; 3 have no panic to compare. Of these Miri reports `unsafe_arc_default_decrement_fail` (it frees a static), as Kani does at its
+  own line. `unsafe_arc_default_from_raw_value_fail` and `unsafe_rc_from_raw_arc_default_fail` break the documented contract of `from_raw` without undefined
+  behaviour: Miri and Kani 0.69.0 accept them. Kani gives the same verdict for the other 12.
+- Mutation (Bitwuzla, without the fixture of the crate `alloc`): master's driver fails 15 of 15; the static initialised at each borrow fails 9, no exemption
+  in the check of `from_raw` 3, one for a `T` with a size 1, one for `Rc` 1.
+- Coverage: unmeasured.
+- Found on the way: a read of the padding of a static is not reported (esbmc#14574).
