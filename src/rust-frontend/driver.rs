@@ -2285,6 +2285,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || sync_item(tcx, def)
                         || thread_local_item(tcx, def)
                         || io_item(tcx, def)
+                        || tcx.def_path_str(def).starts_with("<std::process::ExitCode as ")
                 }
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
@@ -2368,9 +2369,10 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     .any(|module| path.starts_with(module))
 }
 // The body in `runtime.rs` of `def`: a lookup in a Unicode table of core, or a function
-// of alloc for which rustc exports no MIR: a method of `String` that decodes UTF-16,
-// `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
-// `Box<str>`, `try_reserve`, or the layout of the allocation of an `Rc` or `Arc`.
+// of alloc or std for which rustc exports no MIR: a method of `String` that decodes
+// UTF-16, `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
+// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`, or
+// `process::exit` or `abort`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     // The crate may name its own modules as std does.
     if def.is_local() {
@@ -2410,6 +2412,12 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         }
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
+        }
+        "std::process::exit" => {
+            return runtime_item(tcx, &["process", "exit"]);
+        }
+        "std::process::abort" => {
+            return runtime_item(tcx, &["process", "abort"]);
         }
         _ => {}
     }
@@ -12091,9 +12099,17 @@ fn lower<'tcx>(
                     }
                     // A process abort ends the run abnormally, so a path that
                     // reaches one is reported as a failure.
-                    ("core", "std::intrinsics::abort", [], None) => {
+                    ("core", "std::intrinsics::abort", [], None)
+                    | ("std", "std::process::abort", [], None)
+                        if !id.is_local() =>
+                    {
                         t.op = Op::Panic;
                         message = "abort".into();
+                    }
+                    // Ends the run with any status, without running destructors.
+                    ("std", "std::process::exit", [_], None) if !id.is_local() => {
+                        t.op = Op::Assume;
+                        t.arg = FfiOperand::bits(Type::Boolean, 0);
                     }
                     // `OnceLock::get_or_try_init`, which is unstable, calls it for an `Err`.
                     // The model of `Once` does not read what it sets.
@@ -12724,7 +12740,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=downcast_unchecked,get_mut_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=unique_rc_arc,downcast_unchecked,get_mut_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
