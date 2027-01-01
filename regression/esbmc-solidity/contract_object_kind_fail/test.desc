@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --k-induction --no-standard-checks --bound
+^VERIFICATION FAILED$
+Bug found \(k = 6\)
