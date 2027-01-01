@@ -72,6 +72,15 @@ void stops_first(int cond)
   }
 }
 
+void exits_first(int cond)
+{
+  if (!cond)
+  {
+    abort();
+    reach_error();
+  }
+}
+
 void branches(int cond)
 {
   if (!cond)
@@ -105,6 +114,8 @@ int main(void)
     calls_pointer(a[i]);
   for (int i = 0; i < 4; i++)
     stops_first(a[i]);
+  for (int i = 0; i < 4; i++)
+    exits_first(a[i]);
   for (int i = 0; i < 4; i++)
     branches(a[i]);
   for (int i = 0; i < 4; i++)
