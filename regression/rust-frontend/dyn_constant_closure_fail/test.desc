@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 11 
+^  assertion failed: i == 2 \|\| y < x$
+^VERIFICATION FAILED$

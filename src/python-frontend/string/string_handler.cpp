@@ -158,25 +158,6 @@ static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
   return sz;
 }
 
-static exprt
-make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
-{
-  // V.3: build the boolean binop in IREP2 (the only ids used are =/and/or),
-  // back-migrated for the legacy callers.
-  expr2tc l2, r2;
-  migrate_expr(lhs, l2);
-  migrate_expr(rhs, r2);
-  if (id == "=")
-    return migrate_expr_back(equality2tc(l2, r2));
-  if (id == "and")
-    return migrate_expr_back(and2tc(l2, r2));
-  if (id == "or")
-    return migrate_expr_back(or2tc(l2, r2));
-  exprt out(id, bool_type()); // fallback for any other id
-  out.copy_to_operands(lhs, rhs);
-  return out;
-}
-
 static std::optional<exprt> build_symbolic_membership_from_array(
   const exprt &haystack_array_expr,
   const std::vector<BigInt> &needle_values)
@@ -218,8 +199,7 @@ static std::optional<exprt> build_symbolic_membership_from_array(
     prefix_index.copy_to_operands(haystack_array_expr);
     prefix_index.copy_to_operands(from_integer(start, int_type()));
     exprt prefix_expected = from_integer(needle_values.front(), char_type());
-    exprt conjunction =
-      make_binary_bool_expr("=", prefix_index, prefix_expected);
+    exprt conjunction = build_equal(prefix_index, prefix_expected);
 
     for (std::size_t i = 1; i < needle_values.size(); ++i)
     {
@@ -229,10 +209,10 @@ static std::optional<exprt> build_symbolic_membership_from_array(
         from_integer(static_cast<long long>(start + i), int_type()));
 
       exprt expected = from_integer(needle_values[i], char_type());
-      exprt equal_expr = make_binary_bool_expr("=", index_expr, expected);
-      conjunction = make_binary_bool_expr("and", conjunction, equal_expr);
+      exprt equal_expr = build_equal(index_expr, expected);
+      conjunction = build_and(conjunction, equal_expr);
     }
-    disjunction = make_binary_bool_expr("or", disjunction, conjunction);
+    disjunction = build_or(disjunction, conjunction);
   }
 
   return disjunction;
@@ -3278,6 +3258,16 @@ exprt string_handler::type_or_parameter_length(
 {
   if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
     return length;
+  // A folded `chr(233) + "a"` is an array whose type does not give the length.
+  if (
+    arg_expr.type().is_array() &&
+    type_utils::is_char_integer(arg_expr.type().subtype()) &&
+    converter_.has_non_ascii_str_literal())
+  {
+    exprt call = codepoint_length(get_array_base_address(arg_expr));
+    call.location() = converter_.get_location_from_decl(call_json);
+    return call;
+  }
   if (
     arg_expr.is_code() || !arg_expr.type().is_pointer() ||
     !type_utils::is_char_storage(arg_expr.type().subtype()))
