@@ -338,6 +338,7 @@ scalar becomes `esbmc::any_<type>()` and `kani::assume` becomes
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
+| `std::process::exit` and `std::process::abort` | `code_assume2t(false)`; `code_assert2t(false)` and `code_assume2t(false)` | in progress (this PR) | | |
 | adapted | 603 | 603 |
 | verdict matches Kani | 2 (0.3%) | 22 (3.6%) |
 | matches with Kani's unwind bound (`--incremental-bmc --unwind 20`) | 0 | 4 (0.7%) |
