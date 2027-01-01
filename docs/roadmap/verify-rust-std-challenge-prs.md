@@ -5407,4 +5407,38 @@ that copy for a text of any length.
 
 ### Challenges 26 and 27: the `Rc` and `Arc` functions that take an allocator, `get_mut_unchecked` (PR vrs/rc-arc-allocator-api)
 
-Status: in progress (this PR).
+Status: done in this PR (`vrs/rc-arc-allocator-api`, esbmc#14521). Named next by the entry of esbmc#14509: `from_raw_in` of `Rc`, `Arc` and their `Weak`,
+`increment_strong_count_in`, `decrement_strong_count_in` and `get_mut_unchecked` are in the lists of unsafe functions of both challenges and no crate called them.
+
+alloc's own bodies run. The crate's calls get the check of the forms without an allocator: the pointer is the data pointer of an allocation of the size and
+alignment of an `RcInner<T>`. New, also for those forms: `from_raw` and the functions that change the strong count assert that it is not zero. A `Weak` keeps the
+allocation after the last `Rc`, and a second `drop(Rc::from_raw(p))` was proved on master; std's debug build panics at it. The driver allows the feature
+`get_mut_unchecked`, for a sized `T`.
+
+Measured 2027-01-01 on ESBMC 9.0.2, master `70bf7b7f8` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 228 crates, 114 each: these functions, the safe ones that take
+`Global`, the `try_new` forms and `into_array`, for `u8`, `u32` and `i64`, each with a `_fail` twin. Plain `esbmc main.rs`, 60 s, 7 GB, 3 jobs beside the fixtures:
+
+| 396 crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch26, expected verdict (198) | not run to a verdict | 198 (100%), at most 2.4 s | 197 (99.5%) |
+| Ch27, expected verdict (198) | not run to a verdict | 198 (100%), at most 2 s | 197 (99.5%) |
+| wrong verdict | | 0 | 0 |
+| rejected | 72 (18.2%): `unsafe` call 48, feature `get_mut_unchecked` 24 | 0 | 0 |
+
+The two without a verdict from Z3 are `rc_new_cyclic` and `arc_new_cyclic`, which are older and do not call these functions.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6, 20 for `into_array`; `-Z uninit-checks` for the crates that must fail at uninitialised memory) gives the expected
+verdict for 222 of the 228. It verifies the 6 of `Arc` that change a strong count of zero: that breaks the documented contract, but the atomic counter wraps
+without undefined behaviour, and Miri accepts the fixtures of that shape too.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: these functions of alloc itself keep the value and the counts and have
+no undefined behaviour that ESBMC checks. **Bounded evidence:** the slices have 2 or 3 elements. With `downcast_unchecked` (esbmc#14509) the crates call all 12
+unsafe functions of each list.
+
+**What is not.** That `T` has the size of the value is checked only through the rounded size of the allocation, so an `Rc<u8>` passes as an `Rc<u64>`. That no
+other borrow is active during `get_mut_unchecked`, and that a `Weak` still owns its count at `Weak::from_raw`, is not checked. The allocator `System`, which the
+challenges also name, and unsized `T` are rejected. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses
+in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (feature `unique_rc_arc`), then slices of any length.
