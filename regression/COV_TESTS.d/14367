@@ -1,0 +1,7 @@
+regression/rust-frontend/github_14367_fail
+regression/rust-frontend/github_14367_kinduction_fail
+regression/rust-frontend/github_14367_kinduction_pass
+regression/rust-frontend/github_14367_kinduction_unknown
+regression/rust-frontend/github_14367_pass
+regression/rust-frontend/github_14367_search_fail
+regression/rust-frontend/github_14367_search_pass
