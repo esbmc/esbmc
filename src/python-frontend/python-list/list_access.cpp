@@ -3692,6 +3692,54 @@ static void record_float_slice_type(
     registry.record(sliced_id, std::string(), source_numeric);
 }
 
+/// The index of the first element that @p slice takes, when it takes every
+/// element from a constant one on.
+static std::optional<size_t> constant_slice_start(const nlohmann::json &slice)
+{
+  const auto bound = [&slice](const char *name) {
+    return slice.is_object() ? slice.value(name, nlohmann::json())
+                             : nlohmann::json();
+  };
+  if (!bound("step").is_null())
+    return std::nullopt;
+  const nlohmann::json lower = bound("lower");
+  if (lower.is_null())
+    return 0;
+  const nlohmann::json value = lower.value("value", nlohmann::json());
+  return value.is_number_unsigned() ? std::optional(value.get<size_t>())
+                                    : std::nullopt;
+}
+
+/// Records for @p sliced_id, a slice of @p array that has no element types yet,
+/// those recorded for @p array: the one of each element when the position of
+/// the first is known, else the type they share.
+static void record_source_elem_types(
+  element_type_registry &registry,
+  const exprt &array,
+  const nlohmann::json &slice,
+  const std::string &sliced_id)
+{
+  if (registry.size(sliced_id) != 0 || !array.is_symbol())
+    return;
+  const std::string source_id = array.identifier().as_string();
+  const element_type_registry::entries *recorded = registry.find(source_id);
+  if (!recorded || registry.is_mixed(source_id))
+    return;
+  const std::optional<size_t> start = constant_slice_start(slice);
+  const typet shared = registry.uniform_element_type(source_id);
+  if (start)
+  {
+    // A read past the recorded elements takes the last one.
+    const element_type_registry::entries from_start(
+      recorded->begin() + std::min(*start, recorded->size() - 1),
+      recorded->end());
+    for (const auto &[elem_id, elem_type] : from_start)
+      registry.record(sliced_id, elem_id, elem_type);
+  }
+  else if (shared != typet())
+    registry.assign(sliced_id, shared);
+}
+
 exprt python_list::handle_range_slice(
   const exprt &array,
   const nlohmann::json &slice_node)
@@ -4328,6 +4376,12 @@ exprt python_list::record_slice_elem_types(
         elem_types().record(sliced_id, std::string(), elem_type);
     }
   }
+
+  record_source_elem_types(
+    elem_types(),
+    array,
+    list_value_.value("slice", nlohmann::json()),
+    sliced_id);
 
   return sliced;
 }

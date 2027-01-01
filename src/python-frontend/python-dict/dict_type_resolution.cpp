@@ -668,6 +668,21 @@ typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
   return empty_typet();
 }
 
+/// The number or bool type that every key recorded for the dict has; empty
+/// when there is no such type.
+typet python_dict_handler::recorded_number_key_type(
+  const exprt &dict_expr) const
+{
+  if (!dict_expr.is_symbol())
+    return empty_typet();
+  const typet uniform =
+    converter_.get_element_type_registry().uniform_element_type(
+      get_internal_list_id(dict_expr.identifier().as_string(), true));
+  return is_number(uniform) || uniform.is_bool()
+           ? uniform
+           : static_cast<typet>(empty_typet());
+}
+
 typet python_dict_handler::key_type_or_default(
   const typet &key_type,
   const exprt &dict_expr)
@@ -675,6 +690,8 @@ typet python_dict_handler::key_type_or_default(
   typet key = key_type;
   if (key.is_nil() || key.is_empty())
     key = resolve_stored_key_type(dict_expr);
+  if (key.is_nil() || key.is_empty())
+    key = recorded_number_key_type(dict_expr);
   if (key.is_nil() || key.is_empty())
     key = gen_pointer_type(char_type());
   return key;

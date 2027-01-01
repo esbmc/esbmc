@@ -1068,26 +1068,46 @@ goto_symext::targets_named_on_path(const expr2tc &function)
 std::list<std::pair<guard2tc, expr2tc>>
 goto_symext::call_targets(const expr2tc &function, bool &known)
 {
+  // --closed-world-fnptr: the whole program is given, so a call with no
+  // compatible target cannot happen and its path is dead. Decide that without
+  // the pointer-safety claims: they would first claim that the pointer is
+  // invalid (#604). If there is a target, nothing is skipped.
+  const bool closed_world = options.get_bool_option("closed-world-fnptr");
   expr2tc func_ptr = function;
-  dereference(func_ptr, dereferencet::READ);
+  dereference(func_ptr, dereferencet::READ, closed_world);
   known = has_call_target(func_ptr);
   // What the pointer holds is unknown, but a condition on the path may compare
   // it with a function, as `if (p == f) p();` does (#14511).
-  return known ? get_function_list(func_ptr) : targets_named_on_path(function);
+  std::list<std::pair<guard2tc, expr2tc>> named;
+  if (!known)
+    named = targets_named_on_path(function);
+  if (closed_world && (known || !named.empty()))
+  {
+    func_ptr = function;
+    dereference(func_ptr, dereferencet::READ);
+  }
+  return known ? get_function_list(func_ptr) : named;
 }
 
 void goto_symext::skip_call_without_target(const code_function_call2t &call)
 {
   // XXX jmorse - no location information any more.
-  log_status(
-    "No target candidate for function call {}",
-    from_expr(ns, "", call.function));
-  // By default the definition may be in a translation unit we were not given,
-  // so skip the call and leave its result nondeterministic.
+  const std::string call_expr = from_expr(ns, "", call.function);
   if (options.get_bool_option("closed-world-fnptr"))
+  {
+    log_status(
+      "No target candidate for function call {}; assuming unreachable "
+      "(--closed-world-fnptr)",
+      call_expr);
     assume(gen_false_expr());
+  }
   else
+  {
+    // The definition may be in a translation unit we were not given, so skip
+    // the call and leave its result nondeterministic.
+    log_status("No target candidate for function call {}", call_expr);
     assign_nondet_call_result(call.ret);
+  }
   cur_state->source.pc++;
 }
 
@@ -1125,40 +1145,17 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     abort();
   }
 
-  // --closed-world-fnptr: the whole program is given, so a call with no
-  // compatible target cannot happen and its path is dead. Decide that on a
-  // copy, without the pointer-safety claims: the dereference below would first
-  // claim that the pointer is invalid (#604). If there is a target, nothing is
-  // skipped.
-  if (options.get_bool_option("closed-world-fnptr"))
-  {
-    expr2tc probe = call.function;
-    dereference(probe, dereferencet::READ, true);
-    if (!has_call_target(probe) && targets_named_on_path(call.function).empty())
-    {
-      log_status(
-        "No target candidate for function call {}; assuming unreachable "
-        "(--closed-world-fnptr)",
-        from_expr(ns, "", call.function));
-      assume(gen_false_expr());
-      cur_state->source.pc++;
-      return;
-    }
-  }
-
   bool known_target = false;
   std::list<std::pair<guard2tc, expr2tc>> l =
     call_targets(call.function, known_target);
-  if (!known_target && l.empty())
-  {
-    skip_call_without_target(call);
-    return;
-  }
+  const bool has_target = known_target || !l.empty();
 
-  // A call with a target is not modelled by the inductive step; a call with
-  // none is skipped the same way in both steps and costs the proof nothing.
+  // A call with a target is not modelled by the inductive step. One that never
+  // has a target is skipped the same way in both steps and costs the proof
+  // nothing. For any other, the step may have lost the target to a havoc.
   if (
     (k_induction || inductive_step) &&
+    (has_target || !cur_state->source.pc->never_has_target) &&
     !options.get_bool_option("disable-inductive-step"))
   {
     log_warning(
@@ -1169,6 +1166,12 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     // See get_unwind_recursion for the reason.
     if (inductive_step)
       throw inductive_step_disabled_exceptiont("function pointer call");
+  }
+
+  if (!has_target)
+  {
+    skip_call_without_target(call);
+    return;
   }
 
   const std::list<std::pair<guard2tc, expr2tc>> named = l;

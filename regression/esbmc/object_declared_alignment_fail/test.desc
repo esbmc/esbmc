@@ -1,0 +1,7 @@
+CORE
+main.c
+
+REQUIRES arch_x86
+REQUIRES bitint
+^  16-aligned$
+^VERIFICATION FAILED$

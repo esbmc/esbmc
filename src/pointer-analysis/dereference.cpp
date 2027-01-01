@@ -16,7 +16,6 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
 #include <util/message/format.h>
-#include <util/irep/migrate.h>
 #include <util/base/prefix.h>
 #include <util/symtab/pretty.h>
 #include <util/symtab/rename.h>
@@ -4110,8 +4109,8 @@ void dereferencet::bounds_check(
      *
      * We actually allow also the first case since there is not enough
      * information about the type (it's incomplete). This is in line with how
-     * we handle functions with no body. See also the comments in migrate_type()
-     * about incomplete types and Github issue #1210. */
+     * we handle functions with no body. See also the comments on incomplete
+     * types in util/irep/migrate.cpp and Github issue #1210. */
     assert(arr_type.size_is_infinite);
     return;
   }
@@ -4280,12 +4279,6 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
    * back to the object it lives in before its alignment means anything. */
   const expr2tc &base = get_base_object(object);
 
-  /* The symbol's legacy typet, not migrate_type_back(): `#exact_alignment` and
-   * the alignment of an object do not survive migration. */
-  const symbolt *sym =
-    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
-  const typet type = sym ? sym->get_type() : migrate_type_back(base->type);
-
   expr2tc size;
   try
   {
@@ -4298,7 +4291,10 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
     size = gen_ulong(0x10000);
   }
 
-  return ::object_base_alignment(type, size, ns);
+  const symbolt *sym =
+    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
+  return sym ? ::object_base_alignment(*sym, size, ns)
+             : ::object_base_alignment(base->type, size, ns);
 }
 
 void dereferencet::check_alignment(

@@ -4524,7 +4524,20 @@ smt_astt smt_solver_baset::term_of(const expr2tc &expr)
   if (has_term(expr))
     return convert_ast(expr);
   if (is_index2t(expr))
-    return infinite_array_row_term(to_index2t(expr));
+    return is_tuple_ast_type(expr) ? tuple_element_term(expr)
+                                   : infinite_array_row_term(to_index2t(expr));
+  if (
+    is_pointer_object2t(expr) || is_pointer_offset2t(expr) ||
+    is_pointer_capability2t(expr))
+  {
+    smt_astt pointer = term_of(*expr->get_sub_expr(0));
+    return pointer ? pointer->project(
+                       this,
+                       is_pointer_object2t(expr)   ? 0
+                       : is_pointer_offset2t(expr) ? 1
+                                                   : 2)
+                   : nullptr;
+  }
   if (!is_member2t(expr) || is_union_type(to_member2t(expr).source_value))
     return nullptr;
   const member2t &member = to_member2t(expr);
@@ -4551,6 +4564,25 @@ smt_astt smt_solver_baset::infinite_array_row_term(const index2t &index)
   if (!source || !is_constant_int2t(idx))
     return nullptr;
   return source->select(this, fix_array_idx(idx, src_type));
+}
+
+/* An element read only through a symbolic index has no term of its own. The
+ * symbol flattener constrains what it selects, which a model read may not do.
+ */
+smt_astt smt_solver_baset::tuple_element_term(const expr2tc &expr)
+{
+  const index2t &index = to_index2t(expr);
+  expr2tc array = index.source_value;
+  const expr2tc idx = get(
+    selects_flattened_dimension(index)
+      ? decompose_select_chain(expr, array)
+      : fix_array_idx(index.index, array->type));
+  smt_astt source = term_of(array);
+  if (
+    !source || !is_constant_int2t(idx) ||
+    options.get_bool_option("tuple-sym-flattener"))
+    return nullptr;
+  return source->element_in_model(this, idx);
 }
 
 /* Converting an expression the encoding never saw builds new formula, and some
@@ -4598,19 +4630,22 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
     // Read as convert_member() encodes it: a field of the source's tuple, or
     // the member's bits of the union's.
     const expr2tc &source = to_member2t(expr).source_value;
-    if (!is_union_type(source))
+    if (is_union_type(source))
     {
-      smt_astt field = term_of(expr);
-      if (!field)
-        break;
-      return get_by_ast(expr->type, field);
+      const expr2tc bits = bitcast2tc(
+        get_uint_type(type_byte_size_bits(source->type).to_uint64()), source);
+      return value_of(bitcast2tc(
+        expr->type,
+        union_member_bits(bits, type_byte_size_bits(expr->type).to_uint64())));
     }
-    const expr2tc bits = bitcast2tc(
-      get_uint_type(type_byte_size_bits(source->type).to_uint64()), source);
-    return value_of(bitcast2tc(
-      expr->type,
-      union_member_bits(bits, type_byte_size_bits(expr->type).to_uint64())));
+    [[fallthrough]];
   }
+  case expr2t::pointer_object_id:
+  case expr2t::pointer_offset_id:
+  case expr2t::pointer_capability_id:
+    if (smt_astt field = term_of(expr))
+      return get_by_ast(expr->type, field);
+    break;
 
   case expr2t::bitcast_id:
   {
@@ -5200,6 +5235,12 @@ smt_astt smt_ast::select(smt_solver_baset *ctx, const expr2tc &idx) const
   args[0] = this;
   args[1] = ctx->convert_ast(idx);
   return ctx->mk_select(args[0], args[1]);
+}
+
+smt_astt
+smt_ast::element_in_model(smt_solver_baset *ctx, const expr2tc &index) const
+{
+  return select(ctx, index);
 }
 
 smt_astt smt_ast::project(

@@ -31,6 +31,7 @@ from preprocessor.ragged_tuple_lists import build_ragged_tuple_lists
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
+from preprocessor.property_setters import call_property_setters
 from preprocessor.path_join import nest_path_join_parts
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
@@ -631,6 +632,7 @@ class ModuleRewriteMixin:
         nest_path_join_parts(node)
         lower_builtin_open(node, self.module_name)
         guard_frozen_fields(node)
+        call_property_setters(node, self.module_name)
         _rename_shadowed_classes(node)
         lower_class_hooks(node, self.module_name)
         alias_dotted_imports(node)
