@@ -600,20 +600,21 @@ local_names(const goto_functiont &callee)
   return locals;
 }
 
-// A write through the address of the callee's own variable, `*(T *)&tmp`,
-// changes storage that dies when the call returns.
-static bool
-writes_callee_local(const expr2tc &target, const local_namest &locals)
+// The callee's own variable that a write through its address, `*(T *)&tmp`,
+// changes: storage that dies when the call returns. Nil for any other write.
+static expr2tc
+written_callee_local(const expr2tc &target, const local_namest &locals)
 {
   if (!is_dereference2t(target))
-    return false;
+    return expr2tc();
   expr2tc ptr = to_dereference2t(target).value;
   while (is_typecast2t(ptr))
     ptr = to_typecast2t(ptr).from;
   if (!is_address_of2t(ptr))
-    return false;
+    return expr2tc();
   const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
-  return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename);
+  return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename) ? obj
+                                                                    : expr2tc();
 }
 
 void goto_loopst::function_summaryt::drop_callee_locals(
@@ -709,15 +710,24 @@ void goto_loopst::merge_summary(
     from.address_taken.begin(), from.address_taken.end());
 }
 
-/// The caller havocs what a call's pointer arguments point to, which covers a
-/// write through a parameter the callee never reassigns, and nothing else: not
-/// a global pointer, nor a pointer loaded through the parameter. The havoc
-/// covers the whole object, so an offset from the parameter (`p[1]`) is
-/// covered too.
-static bool is_unassigned_parameter(
-  expr2tc ptr,
-  const std::vector<irep_idt> &params,
-  const loopst::loop_varst &modified)
+/// What a function assigns to each variable: nil for a value it does not name,
+/// such as the result of a call, and for a write to part of the variable.
+using definitionst =
+  std::unordered_map<irep_idt, std::vector<expr2tc>, irep_id_hash>;
+
+static void
+define(definitionst &definitions, const expr2tc &target, const expr2tc &value)
+{
+  if (is_nil_expr(target))
+    return;
+  const expr2tc object = whole_object(target);
+  if (is_symbol2t(object))
+    definitions[to_symbol2t(object).thename].push_back(
+      object == target ? value : expr2tc());
+}
+
+/// The pointer that \p ptr is cast or offset from.
+static expr2tc base_pointer(expr2tc ptr)
 {
   while (!is_nil_expr(ptr))
   {
@@ -729,13 +739,51 @@ static bool is_unassigned_parameter(
       ptr = to_add2t(ptr).side_2;
     else if (is_sub2t(ptr) && is_pointer_type(to_sub2t(ptr).side_1->type))
       ptr = to_sub2t(ptr).side_1;
+    else if (is_address_of2t(ptr))
+    {
+      const expr2tc object = whole_object(to_address_of2t(ptr).ptr_obj);
+      if (!is_dereference2t(object))
+        break;
+      ptr = to_dereference2t(object).value;
+    }
     else
       break;
   }
-  return !is_nil_expr(ptr) && is_symbol2t(ptr) &&
-         std::find(params.begin(), params.end(), to_symbol2t(ptr).thename) !=
-           params.end() &&
-         !modified.count(ptr);
+  return ptr;
+}
+
+/// The caller havocs what a call's pointer arguments point to, which covers a
+/// write through a pointer parameter, or through a local that only ever holds
+/// one (#13877), and nothing else: not a global pointer, nor a pointer loaded
+/// through the parameter. The havoc covers the whole object, so an offset from
+/// the parameter (`p[1]`) is covered too.
+static bool holds_argument(
+  const expr2tc &ptr,
+  const std::vector<irep_idt> &params,
+  const local_namest &locals,
+  const definitionst &definitions,
+  local_namest &visited)
+{
+  const expr2tc base = base_pointer(ptr);
+  if (is_nil_expr(base) || !is_symbol2t(base))
+    return false;
+  const irep_idt &name = to_symbol2t(base).thename;
+  if (!visited.insert(name).second)
+    return true;
+
+  const auto assigned = definitions.find(name);
+  // The caller only havocs through the arguments that have a pointer type.
+  const bool holds = std::count(params.begin(), params.end(), name)
+                       ? is_pointer_type(base->type)
+                       : locals.count(name) && assigned != definitions.end();
+  return holds && (assigned == definitions.end() ||
+                   std::all_of(
+                     assigned->second.begin(),
+                     assigned->second.end(),
+                     [&](const expr2tc &value) {
+                       return holds_argument(
+                         value, params, locals, definitions, visited);
+                     }));
 }
 
 /// Whether \p ptr is, or is cast from, a pointer to storage that can hold a
@@ -817,16 +865,16 @@ bool goto_loopst::summarise_call(
   std::vector<expr2tc> &written_ptrs,
   const std::unordered_set<irep_idt, irep_id_hash> &locals)
 {
+  note_pointer_write(call.ret, local, written_ptrs);
+  local.pointer_stores.add(call.ret, locals);
+  collect_loop_symbols(call.ret, local.modified);
+
   if (is_dereference2t(call.function))
   {
     local.writes_through_pointer = true;
     local.pointer_write_unresolvable = true;
     return true;
   }
-
-  note_pointer_write(call.ret, local, written_ptrs);
-  local.pointer_stores.add(call.ret, locals);
-  collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
   if (is_loop_region_marker(callee))
@@ -895,6 +943,7 @@ bool goto_loopst::compute_function_summary(
   bool complete = true;
   function_summaryt local;
   std::vector<expr2tc> written_ptrs;
+  definitionst definitions;
   const local_namest locals = local_names(it->second);
 
   for (const auto &instr : it->second.body.instructions)
@@ -906,13 +955,17 @@ bool goto_loopst::compute_function_summary(
     if (instr.is_assign())
     {
       const expr2tc &target = to_code_assign2t(instr.code).target;
-      if (!writes_callee_local(target, locals))
+      if (const expr2tc object = written_callee_local(target, locals))
+        define(definitions, object, expr2tc());
+      else
         note_pointer_write(target, local, written_ptrs);
+      define(definitions, target, to_code_assign2t(instr.code).source);
       local.pointer_stores.add(target, locals);
       collect_lhs_symbols(target, local);
     }
     else if (instr.is_function_call())
     {
+      define(definitions, to_code_function_call2t(instr.code).ret, expr2tc());
       if (!summarise_call(
             to_code_function_call2t(instr.code),
             in_progress,
@@ -933,7 +986,8 @@ bool goto_loopst::compute_function_summary(
     to_code_type(it->second.type).argument_names;
   local.pointer_write_unresolvable |= !std::all_of(
     written_ptrs.begin(), written_ptrs.end(), [&](const expr2tc &ptr) {
-      return is_unassigned_parameter(ptr, params, local.modified);
+      local_namest visited;
+      return holds_argument(ptr, params, locals, definitions, visited);
     });
 
   // Fold local into out regardless of completeness.
@@ -999,6 +1053,11 @@ void goto_loopst::get_modified_variables(
     code_function_call2t &function_call =
       to_code_function_call2t(instruction->code);
 
+    // First, add its return
+    if (writes_through_pointer(function_call.ret))
+      record_pointer_write(*loop, function_call.ret);
+    add_loop_var(*loop, function_call.ret, true);
+
     // A call through a function pointer hides the callee's writes from the
     // summary, so a pointer write inside it would leave the loop looking
     // havoc-covered when it is not (issue #7478).
@@ -1006,14 +1065,9 @@ void goto_loopst::get_modified_variables(
     {
       loop->set_writes_through_pointer();
       loop->set_pointer_array_write_unresolvable();
-      loop->set_unnamed_pointer_write();
+      loop->add_indirect_callee(to_dereference2t(function_call.function).value);
       return;
     }
-
-    // First, add its return
-    if (writes_through_pointer(function_call.ret))
-      record_pointer_write(*loop, function_call.ret);
-    add_loop_var(*loop, function_call.ret, true);
 
     const irep_idt &identifier = to_symbol2t(function_call.function).thename;
     if (is_loop_region_marker(identifier))
