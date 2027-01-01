@@ -5606,3 +5606,8 @@ its `Arc` form and `Box::from` keep the length and the elements and have no unde
 `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
 Next: `make_mut`, `try_from` and `str` of any length, which copy bytes as well; then `collect` and elements with a `Clone`, which need an invariant in alloc's loops.
+
+### Challenges 23 and 24: enums laid out as one variant (esbmc#14665)
+
+Status: in progress (this PR, `vrs/fix-14665-single-variant-enum`). Chosen by the rule that a wrong verdict outranks a missing feature: Ch23 and Ch24 ask for a generic
+`T`, and a valid `Vec` of an enum with one variant is reported as `array bounds violated`.
