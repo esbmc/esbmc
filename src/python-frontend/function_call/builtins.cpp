@@ -1127,8 +1127,12 @@ exprt function_call_expr::handle_hasattr() const
     to_value_expr(converter_.get_expr(args[0]), converter_.ns);
   // Symex sees a list as the model's struct and a str as chars, neither of
   // which carries the methods, so answer for their public names here. A deque
-  // is also a "list" here, and has every list method but sort.
-  const std::string obj_type = type_handler_.get_operand_type(args[0]);
+  // is also a "list" here, and has every list method but sort. A name rebound
+  // to another type has no answer here, as its type is not tracked per path.
+  const std::string obj_type =
+    json_utils::is_name(args[0])
+      ? type_handler_.get_stable_var_type(args[0]["id"].get<std::string>())
+      : type_handler_.get_operand_type(args[0]);
   if (!attr_name.starts_with('_'))
   {
     if (
