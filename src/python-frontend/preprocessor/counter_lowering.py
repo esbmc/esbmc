@@ -8,7 +8,10 @@ The Counter model has one key type and cannot iterate an argument whose
 element type it does not know, so it refuses a non-empty one; at the call
 the converter knows it. Only a list display, a str constant or a name is
 taken. CPython copies the counts of a mapping, so a name is first checked to
-be no dict. `Counter` must be imported from
+be no dict. A comprehension that iterates `Counter(iterable)`, or its
+items(), keys() or values(), in its first loop gets a counter built before
+the statement it is the value of, since that iterable is evaluated once,
+before the comprehension runs. `Counter` must be imported from
 `collections` once, and the name it is bound to bound nowhere else. Each loop gets its own
 variable, as a variable bound to an int and then to a str loses its type.
 """
@@ -30,6 +33,9 @@ def _counter_name(module, sites):
     return names[0] if len(names) == 1 and sites[names[0]] == 1 else None
 
 
+_COUNTER_VIEWS = ("items", "keys", "values")
+
+
 def _counted_argument(call, counter):
     """The argument of `counter(iterable)` when it is a list display, a str
     constant or a name, else None."""
@@ -47,6 +53,21 @@ def _counted_iterable(stmt, counter):
             and isinstance(stmt.targets[0], ast.Name)):
         return _counted_argument(stmt.value, counter)
     return None
+
+
+def _counted_comprehension(stmt, counter):
+    """The first loop of the comprehension that *stmt* returns, binds or
+    evaluates, when it iterates `counter(iterable)` or one of its views, else
+    None."""
+    if not isinstance(stmt, (ast.Return, ast.Assign, ast.Expr)) or not isinstance(
+            stmt.value, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        return None
+    generator = stmt.value.generators[0]
+    call = generator.iter
+    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr in _COUNTER_VIEWS and not call.args and not call.keywords):
+        call = call.func.value
+    return generator if _counted_argument(call, counter) is not None else None
 
 
 def _counting_statements(target, iterable, variable, stmt):
@@ -74,6 +95,24 @@ def _counting_statements(target, iterable, variable, stmt):
     return [ast.fix_missing_locations(ast.copy_location(s, stmt)) for s in statements]
 
 
+def _build_counter(generator, counter, name, variable, stmt):
+    """Bind *name* to the counter that *generator* iterates, and iterate it by
+    *name* instead."""
+    call = generator.iter
+    if isinstance(call.func, ast.Attribute):
+        view = call.func
+        call = view.value
+        view.value = ast.Name(id=name, ctx=ast.Load())
+    else:
+        generator.iter = ast.Name(id=name, ctx=ast.Load())
+    bound = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())],
+                       value=ast.Call(func=ast.Name(id=counter, ctx=ast.Load()),
+                                      args=[],
+                                      keywords=[]))
+    bound = ast.fix_missing_locations(ast.copy_location(bound, stmt))
+    return [bound] + _counting_statements(name, call.args[0], variable, stmt)
+
+
 def lower_counter_iterables(module):
     """Rewrite each such `Counter(iterable)` (see above)."""
     sites = binding_sites(module)
@@ -91,11 +130,18 @@ def lower_counter_iterables(module):
             i = 0
             while i < len(block):
                 stmt = block[i]
+                variable = f"{_LOOP_VARIABLE}_{loops}"
                 iterable = _counted_iterable(stmt, counter)
+                generator = _counted_comprehension(stmt, counter)
                 if iterable is not None:
                     stmt.value.args = []
-                    variable = f"{_LOOP_VARIABLE}_{loops}"
-                    loops += 1
                     block[i + 1:i + 1] = _counting_statements(stmt.targets[0].id, iterable,
                                                               variable, stmt)
+                    loops += 1
+                elif generator is not None:
+                    built = _build_counter(generator, counter, f"{variable}_counter", variable,
+                                           stmt)
+                    block[i:i] = built
+                    i += len(built)
+                    loops += 1
                 i += 1
