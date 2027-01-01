@@ -2363,7 +2363,6 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::strings::",
         "::locks::",
         "::once::",
-        "::unicode::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -2373,6 +2372,10 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
 // `Box<str>`, `try_reserve`, or the layout of the allocation of an `Rc` or `Arc`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    // The crate may name its own modules as std does.
+    if def.is_local() {
+        return None;
+    }
     let path = tcx.def_path_str(def);
     if let Some(lookup) = path.strip_prefix("core::unicode::unicode_data::") {
         let class = match lookup {
@@ -2383,7 +2386,7 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
             "uppercase::lookup" => "uppercase",
             _ => return None,
         };
-        return (!def.is_local()).then(|| runtime_item(tcx, &["unicode", class]))?;
+        return runtime_item(tcx, &["unicode", class]);
     }
     match path.as_str() {
         "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
@@ -2411,7 +2414,7 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         _ => {}
     }
     let name = path.strip_prefix("std::string::String::")?;
-    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+    if name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
     }
     runtime_item(tcx, &["utf16", name])
