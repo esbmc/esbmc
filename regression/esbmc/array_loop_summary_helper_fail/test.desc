@@ -1,0 +1,5 @@
+CORE
+main.c
+--summarize-array-loops
+^Summarised 2 array loop
+^VERIFICATION FAILED$

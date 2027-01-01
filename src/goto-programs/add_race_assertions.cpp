@@ -620,6 +620,17 @@ static bool emitted_after_atomic_block(
           call_runs_body(instruction.code, ns));
 }
 
+// Other threads need a turn after the atomic block, except ahead of a call that
+// runs a body: the block then only read (stores_call_result_in_shared).
+static bool switch_after_atomic_block(
+  const goto_programt::instructiont &instruction,
+  const namespacet &ns,
+  bool races_only)
+{
+  return races_only && !(instruction.is_function_call() &&
+                         call_runs_body(instruction.code, ns));
+}
+
 // The `IF __ESBMC_exc_thrown GOTO dispatch` that remove_exceptions places
 // behind a call.
 static bool
@@ -671,15 +682,6 @@ static void store_call_result_via_local(
   t->code = code_dead2tc(type, tmp_id);
   t->function = original.function;
   t->location = original.location;
-}
-
-// The pthread operational models take their locks inside atomic regions;
-// flagging those writes would make every lock operation an interleaving point.
-static bool is_sync_primitive(const irep_idt &function)
-{
-  const std::string name = id2string(function);
-  return name.find("@F@pthread_") != std::string::npos ||
-         name.find("@F@__ESBMC_") != std::string::npos;
 }
 
 // The loops symex runs when it cannot model a call to __ESBMC_memcpy and the
@@ -921,7 +923,7 @@ void add_race_assertions(
         i_it = ++t;
       }
 
-      if (races_only)
+      if (switch_after_atomic_block(original_instruction, ns, races_only))
       {
         goto_programt::targett t = goto_program.insert(i_it);
         *t = yield_instruction(context, original_instruction.location);

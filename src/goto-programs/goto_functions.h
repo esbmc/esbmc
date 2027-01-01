@@ -151,6 +151,21 @@ collect_address_taken(const goto_functionst &gf, const contextt &context);
 
 bool spawns_threads(const goto_functionst &goto_functions);
 
+/// Whether \p call, `f(c);`, only ends the program when c is zero and otherwise
+/// only returns, as calling `void f(int c) { if (!c) abort(); }` does. With
+/// \p may_do_more, what it does when c is zero need not end the program on
+/// every path and may have other effects.
+bool aborts_unless_argument(
+  const expr2tc &call,
+  const goto_functionst &goto_functions,
+  bool may_do_more = false);
+
+/// Whether the whole effect of \p call, `f(c);`, is to fail an assertion when c
+/// is zero, whether or not it then ends the program.
+bool asserts_argument(
+  const expr2tc &call,
+  const goto_functionst &goto_functions);
+
 /// The functions the entry point may reach, calls through function pointers
 /// included: every function named in a reachable body.
 std::unordered_set<irep_idt, irep_id_hash>
