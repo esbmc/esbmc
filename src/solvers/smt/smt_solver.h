@@ -886,19 +886,19 @@ public:
    *  address space juggling required to make a new pointer.
    *  @param expr The symbol2tc expression of this symbol.
    *  @param sym The textual representation of this symbol.
-   *  @param type Optionally a pointer to the type of the symbol in the context.
+   *  @param object Optionally a pointer to the symbol in the context.
    *  @return A pointer-typed AST representing the address of this symbol. */
   smt_astt convert_identifier_pointer(
     const expr2tc &expr,
     const std::string &sym,
-    const typet *type);
+    const symbolt *object);
 
   /** @param may_be_freed The object is heap-allocated: once freed it stops
    *  keeping later objects off its addresses. */
   smt_astt init_pointer_obj(
     unsigned int obj_num,
     const expr2tc &size,
-    const typet *type,
+    const symbolt *object,
     bool may_be_freed);
 
   /** Checks for equality with NaN representation. */

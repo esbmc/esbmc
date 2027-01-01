@@ -337,6 +337,11 @@ BigInt symbolt::explicit_alignment() const
   return ::explicit_alignment(get_type());
 }
 
+bool symbolt::has_exact_alignment() const
+{
+  return get_type().get_bool("#exact_alignment");
+}
+
 irep_idt symbolt::get_function_name() const
 {
   irep_idt func_name = location.get_function();

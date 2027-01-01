@@ -519,6 +519,7 @@ TEST_CASE(
   CHECK_FALSE(plain.is_const_qualified());
   CHECK_FALSE(plain.is_immutable_binding());
   CHECK(plain.explicit_alignment() == 0);
+  CHECK_FALSE(plain.has_exact_alignment());
 
   const auto with = [](const char *attribute, const auto &value) {
     typet type = int_type();
@@ -529,6 +530,7 @@ TEST_CASE(
   };
   CHECK(with("#constant", true).is_const_qualified());
   CHECK(with("#immutable_binding", true).is_immutable_binding());
+  CHECK(with("#exact_alignment", true).has_exact_alignment());
   CHECK(
     with("alignment", from_integer(32, unsignedbv_typet(64)))
       .explicit_alignment() == 32);
