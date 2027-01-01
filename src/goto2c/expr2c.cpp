@@ -20,7 +20,7 @@ std::string expr2ct::get_name_shorthand(std::string fullname)
 {
   std::string shorthand = fullname;
 
-  std::string::size_type pos = shorthand.rfind("@");
+  std::string::size_type pos = shorthand.rfind('@');
   if (pos != std::string::npos)
     shorthand.erase(0, pos + 1);
 
@@ -105,11 +105,11 @@ std::string expr2ct::convert_struct_union_typedef(const struct_union_typet &src)
     if (is_padding(comp_name))
       continue;
 
-    dest += " ";
+    dest += ' ';
     dest += convert_rec(component.type(), c_qualifierst(), comp_name);
     dest += ";\n";
   }
-  dest += "}";
+  dest += '}';
 
   if (is_typedef_struct_union(tag))
     dest += " " + tag;
@@ -138,7 +138,7 @@ std::string expr2ct::convert_rec(
   if (new_qualifiers.is_restricted)
     rst_q += "__restrict ";
 
-  std::string d = declarator == "" ? declarator : " " + declarator;
+  std::string d = declarator.empty() ? declarator : " " + declarator;
 
   if (src.is_bool())
   {
@@ -170,7 +170,7 @@ std::string expr2ct::convert_rec(
     if (!cpp_type.empty() && width % 8 == 0)
     {
       std::replace(cpp_type.begin(), cpp_type.end(), '_', ' ');
-      size_t sign_pos = cpp_type.find(" ");
+      size_t sign_pos = cpp_type.find(' ');
       std::string sign_str = cpp_type.substr(0, sign_pos + 1);
       if (sign_str == "signed ")
         sign_str = "";
@@ -244,7 +244,7 @@ std::string expr2ct::convert_rec(
   else if (src.id() == "c_enum" || src.id() == "incomplete_c_enum")
   {
     std::string result = q + "enum";
-    if (src.name() != "")
+    if (!src.name().empty())
       result += " " + src.tag().as_string();
     result += d;
     return result;
@@ -253,7 +253,7 @@ std::string expr2ct::convert_rec(
   {
     std::string dest = q + "struct";
     const std::string &tag = src.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + tag;
     dest += d;
     return dest;
@@ -268,7 +268,7 @@ std::string expr2ct::convert_rec(
       // Building the resulting string
       std::string dest = "";
       // Starting with the function parameters
-      dest += "(";
+      dest += '(';
       // Converting the function parameters just as
       // regular variable declarations (perhaps we should implement
       // a separate method in the future for this)
@@ -285,9 +285,9 @@ std::string expr2ct::convert_rec(
       }
       // Before finishing with the parameters list,
       // check if it is a variadic function
-      if (type.has_ellipsis() && type.arguments().size() > 0)
+      if (type.has_ellipsis() && !type.arguments().empty())
         dest += ", ... ";
-      dest += ")";
+      dest += ')';
 
       // Now converting everything else (the return type and the function name)
       // "d" holds the declarator (e.g., function name)
@@ -337,7 +337,7 @@ std::string expr2ct::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -352,7 +352,7 @@ std::string expr2ct::convert_rec(
     // Building the resulting string
     std::string dest = "";
     // Starting with the function parameters
-    dest += "(";
+    dest += '(';
     // Converting the function parameters just as
     // regular variable declarations (perhaps we should implement
     // a separate method in the future for this)
@@ -369,9 +369,9 @@ std::string expr2ct::convert_rec(
     }
     // Before finishing with the parameters list,
     // check if it is a variadic function
-    if (type.has_ellipsis() && type.arguments().size() > 0)
+    if (type.has_ellipsis() && !type.arguments().empty())
       dest += ", ... ";
-    dest += ")";
+    dest += ')';
 
     // Now converting everything else (the return type and the function name)
     // "d" holds the declarator (e.g., function name)
@@ -403,7 +403,7 @@ std::string expr2ct::convert_code_printf(const codet &src, unsigned indent)
     dest += arg_str;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -421,7 +421,7 @@ std::string expr2ct::convert_code_free(const codet &src, unsigned indent)
 
 std::string expr2ct::convert_code_return(const codet &src, unsigned indent)
 {
-  if (src.operands().size() != 0 && src.operands().size() != 1)
+  if (!src.operands().empty() && src.operands().size() != 1)
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -440,7 +440,7 @@ std::string expr2ct::convert_code_assign(const codet &src, unsigned indent)
 {
   unsigned int precedence = 15;
   std::string dest = convert(src.op0(), precedence);
-  dest += "=";
+  dest += '=';
 
   exprt rhs = src.op1();
   // Form a compound literal if assigning an array/struct/union aggregate
@@ -481,7 +481,7 @@ std::string expr2ct::convert_symbol(const exprt &src, unsigned &)
   const irep_idt &id = src.identifier();
   std::string dest;
 
-  if (ns_collision.find(id) == ns_collision.end())
+  if (!ns_collision.contains(id))
     dest = id_shorthand(src);
   else
     dest = id2string(id);
@@ -1074,13 +1074,13 @@ std::string expr2ct::convert_union(const exprt &src, unsigned &precedence)
     assert(!init.empty());
 
     std::string dest = "(" + to_union_type(full_type).tag().as_string() + ")";
-    dest += "{";
+    dest += '{';
     std::string tmp = convert(src.op0());
-    dest += ".";
+    dest += '.';
     dest += init.as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
-    dest += "}";
+    dest += '}';
 
     return dest;
   }
@@ -1118,7 +1118,7 @@ std::string expr2ct::convert_struct_union_body(
 
   dest += "(" + tag + ")";
 
-  dest += "{";
+  dest += '{';
 
   for (size_t i = 0; i < n; i++)
   {
@@ -1141,16 +1141,16 @@ std::string expr2ct::convert_struct_union_body(
 
     std::string tmp = convert(operand);
 
-    dest += ".";
+    dest += '.';
     dest += component.get_name().as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
 
     if (i < n - 1)
       dest += ", ";
   }
 
-  dest += "}";
+  dest += '}';
 
   return dest;
 }
@@ -1213,7 +1213,7 @@ std::string expr2ct::convert_constant(const exprt &src, unsigned &precedence)
   const std::string &value = src.value().as_string();
   std::string dest;
 
-  if (cformat != "")
+  if (!cformat.empty())
     dest = cformat;
   else if (src.id() == "string-constant")
   {
@@ -1258,14 +1258,14 @@ std::string expr2ct::convert_constant(const exprt &src, unsigned &precedence)
   {
     dest = ieee_floatt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (type.id() == "fixedbv")
   {
     dest = fixedbvt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (is_array_like(type))
@@ -1282,7 +1282,7 @@ std::string expr2ct::convert_constant(const exprt &src, unsigned &precedence)
       dest += tmp;
     }
 
-    dest += "}";
+    dest += '}';
   }
   else if (type.id() == "pointer")
   {
@@ -1380,7 +1380,8 @@ std::string expr2ct::convert_realloc(const exprt &src, unsigned &precedence)
   if (src.operands().size() != 1)
     return convert_norep(src, precedence);
 
-  unsigned p0, p1;
+  unsigned p0;
+  unsigned p1;
   std::string op0 = convert(src.op0(), p0);
   std::string size = convert(static_cast<const exprt &>(src.cmt_size()), p1);
 
@@ -1414,7 +1415,7 @@ std::string expr2ct::convert_alloca(const exprt &src, unsigned &precedence)
 // that appear in "esbmc_intrinsics.h".
 std::string expr2ct::convert_nondet(const exprt &src, unsigned &precedence)
 {
-  if (src.operands().size() != 0)
+  if (!src.operands().empty())
     return convert_norep(src, precedence);
 
   std::string type_str = "";
@@ -1427,7 +1428,7 @@ std::string expr2ct::convert_nondet(const exprt &src, unsigned &precedence)
     BigInt width = string2integer(src.type().width().as_string());
 
     if (src.type().id() == "unsignedbv")
-      type_str += "u";
+      type_str += 'u';
 
     if (width == config.ansi_c.int_width)
       type_str += "int";
@@ -1461,10 +1462,10 @@ std::string expr2ct::convert_array_of(const exprt &src, unsigned precedence)
     return convert_norep(src, precedence);
 
   std::string dest = "";
-  dest += "{";
+  dest += '{';
   if (!src.op0().is_zero() && !src.op0().is_false())
     dest += convert(src.op0());
-  dest += "}";
+  dest += '}';
 
   return dest;
 }
@@ -1476,12 +1477,12 @@ expr2ct::convert_dynamic_size(const exprt &src, unsigned &precedence)
     return convert_norep(src, precedence);
 
   std::string dest = "dynamic_size";
-  dest += "(";
+  dest += '(';
   if (!src.op0().is_zero() && !src.op0().is_false())
   {
     dest += convert(src.op0());
   }
-  dest += ")";
+  dest += ')';
 
   return dest;
 }

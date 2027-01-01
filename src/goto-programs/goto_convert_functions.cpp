@@ -6,6 +6,7 @@
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
@@ -45,19 +46,6 @@ void goto_convert_functionst::goto_convert()
   functions.compute_location_numbers();
 }
 
-static bool names_symbol(const expr2tc &expr, const irep_idt &id)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_symbol2t(expr) && to_symbol2t(expr).thename == id)
-    return true;
-  bool found = false;
-  expr->foreach_operand([&found, &id](const expr2tc &op) {
-    found = found || names_symbol(op, id);
-  });
-  return found;
-}
-
 // Calls by name are already lowered, so a body that still names an allocator
 // takes its address.
 static bool
@@ -66,8 +54,8 @@ is_address_taken(const goto_functionst &functions, const irep_idt &id)
   forall_goto_functions (it, functions)
     for (const auto &instruction : it->second.body.instructions)
       if (
-        names_symbol(instruction.code, id) ||
-        names_symbol(instruction.guard, id))
+        mentions_symbol(instruction.code, id) ||
+        mentions_symbol(instruction.guard, id))
         return true;
   return false;
 }
@@ -763,7 +751,7 @@ bool goto_convert_functionst::convert_native_rec(
     // and the convert_assign_atomic dispatch. On the fallback path that same
     // function converted the statement anyway, so the instructions are
     // unchanged; delegating keeps the rest of the function native.
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(
         op, effective_location(assign.location, inherited));
@@ -952,7 +940,7 @@ bool goto_convert_functionst::convert_native_rec(
       abort();
     }
 
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(decl.location, inherited));
       convert(to_code(op), dest);
@@ -1057,7 +1045,7 @@ bool goto_convert_functionst::convert_native_rec(
     // destructor runs twice. Any temp it allocates is covered by
     // convert_function's snapshot/restore on a later fallback; restore the
     // value-operand locations first as the legacy body round-trip does.
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(ret.location, inherited));
       convert(to_code(op), dest);
@@ -1131,7 +1119,7 @@ bool goto_convert_functionst::convert_native_rec(
     unsigned tmp_before = tmp_symbol.counter;
     irep_idt ctx_before = context.mark();
     targetst targets_before = targets;
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
       targets = targets_before;
@@ -1341,7 +1329,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(w.location, inherited));
       convert(to_code(op), dest);
@@ -1428,7 +1416,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, here);
       convert(to_code(op), dest);
@@ -1562,7 +1550,7 @@ bool goto_convert_functionst::convert_native_rec(
       // below does; the surrounding statements stay native either way.
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);
@@ -1585,7 +1573,7 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);
@@ -1668,14 +1656,15 @@ bool goto_convert_functionst::convert_native_rec(
     {
       tmp_symbol.counter = tmp_before;
       context.erase_since(ctx_before);
-      targets = targets_before;
+      targets = std::move(targets_before);
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, here);
       convert(to_code(op), dest);
       return true;
     }
 
-    goto_programt tmp_cases, stubs;
+    goto_programt tmp_cases;
+    goto_programt stubs;
     for (auto &it : targets.cases)
     {
       exprt guard_expr;
@@ -1688,7 +1677,7 @@ bool goto_convert_functionst::convert_native_rec(
       x->location = sw.location;
       if (
         options.get_bool_option("validate-violation-witness") ||
-        options.get_option("witness-output-yaml") != "")
+        !options.get_option("witness-output-yaml").empty())
         for (const auto &op : it.second)
         {
           BigInt val;
@@ -1744,7 +1733,7 @@ bool goto_convert_functionst::convert_native_rec(
     cases_mapt::iterator entry = targets.cases_map.find(target);
     if (entry == targets.cases_map.end())
     {
-      targets.cases.push_back(std::make_pair(target, caset()));
+      targets.cases.emplace_back(target, caset());
       entry =
         targets.cases_map.insert(std::make_pair(target, --targets.cases.end()))
           .first;
@@ -1857,7 +1846,7 @@ bool goto_convert_functionst::convert_native_rec(
   {
     const code_function_call2t &f = to_code_function_call2t(code2);
 
-    auto delegate_to_legacy = [&]() {
+    auto delegate_to_legacy = [&] {
       exprt op = migrate_expr_back(code2);
       restore_value_locations(op, effective_location(f.location, inherited));
       convert(to_code(op), dest);
@@ -1915,7 +1904,7 @@ bool goto_convert_functionst::convert_native_rec(
     t->make_goto();
     t->location = g.location;
     t->code = code2;
-    targets.gotos.push_back(std::make_pair(t, targets.destructor_stack));
+    targets.gotos.emplace_back(t, targets.destructor_stack);
     return true;
   }
 
@@ -2216,7 +2205,7 @@ void goto_convert_functionst::collect_type(
 
   if (type.id() == "symbol")
   {
-    assert(type.identifier() != "");
+    assert(!type.identifier().empty());
     deps.insert(type.identifier());
     return;
   }
@@ -2459,11 +2448,11 @@ void goto_convert_functionst::wallop_type_impl(
   std::set<irep_idt> &deps = it->second;
 
   // If this type doesn't depend on anything, no need to rename anything.
-  if (deps.size() == 0)
+  if (deps.empty())
     return;
 
   // Check if we're already processing this type (cycle detection)
-  if (in_progress.find(name) != in_progress.end())
+  if (in_progress.contains(name))
   {
     // We have a cycle - just return without processing to break the cycle
     // Don't clear dependencies as the original type processing will handle that
@@ -2524,7 +2513,7 @@ void goto_convert_functionst::thrash_type_symbols()
 
   typename_mapt typenames;
   context.foreach_operand([this, &names, &typenames](const symbolt &s) {
-    if (names.find(s.id) != names.end())
+    if (names.contains(s.id))
     {
       typename_sett list;
       collect_expr(s.get_value(), list);

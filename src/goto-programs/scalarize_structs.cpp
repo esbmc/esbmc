@@ -29,7 +29,7 @@ public:
           analyse(i);
 
     for (const auto &[name, type] : seen)
-      if (!excluded.count(name))
+      if (!excluded.contains(name))
         make_fields(name, type);
     if (fields.empty())
       return;
@@ -159,7 +159,7 @@ private:
     {
       f.index.emplace(st.member_names[k], k);
       if (
-        !read_whole.count(name) &&
+        !read_whole.contains(name) &&
         is_padding_name(id2string(st.member_names[k])))
       {
         f.vars.emplace_back();
@@ -183,7 +183,7 @@ private:
 
   bool scalarized(const expr2tc &e) const
   {
-    return is_symbol2t(e) && fields.count(to_symbol2t(e).thename);
+    return is_symbol2t(e) && fields.contains(to_symbol2t(e).thename);
   }
 
   expr2tc whole(const expr2tc &sym) const
@@ -249,7 +249,7 @@ private:
     else if (
       is_code_assign2t(code) && is_symbol2t(to_code_assign2t(code).target))
       name = to_symbol2t(to_code_assign2t(code).target).thename;
-    return fields.count(name) ? name : irep_idt();
+    return fields.contains(name) ? name : irep_idt();
   }
 
   /* @p code, which names a scalarized struct, for member @p k's variable. */

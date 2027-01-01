@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <python-frontend/module/model_reach.h>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {
@@ -48,7 +48,8 @@ json module(json body)
 std::unordered_set<std::string>
 reach(const std::vector<json> &program, const std::vector<json> &models)
 {
-  std::vector<const json *> p, m;
+  std::vector<const json *> p;
+  std::vector<const json *> m;
   for (const json &j : program)
     p.push_back(&j);
   for (const json &j : models)

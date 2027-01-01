@@ -100,7 +100,8 @@ std::string ieee_floatt::format(const format_spect &format_spec) const
   case format_spect::AUTOMATIC:
   {
     // special cases
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     if (_exponent >= 0)
@@ -169,7 +170,8 @@ std::string ieee_floatt::to_string_decimal(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base2(_fraction, _exponent);
 
     // convert to base 10
@@ -251,7 +253,8 @@ std::string ieee_floatt::to_string_scientific(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     // C99 appears to say that conversion to decimal should
@@ -298,7 +301,7 @@ std::string ieee_floatt::to_string_scientific(unsigned precision) const
     std::string exponent_str =
       integer2string(base10_digits(_fraction) + _exponent - 1);
 
-    if (exponent_str.size() > 0 && exponent_str[0] != '-')
+    if (!exponent_str.empty() && exponent_str[0] != '-')
       result += '+';
 
     result += exponent_str;
@@ -616,7 +619,7 @@ void ieee_floatt::align()
     // rounding might make the fraction too big!
     if (fraction == f_power_next)
     {
-      fraction = f_power;
+      fraction = std::move(f_power);
       ++exponent;
     }
   }
@@ -767,7 +770,7 @@ ieee_floatt &ieee_floatt::operator/=(const ieee_floatt &other)
   // Scale so the quotient keeps at least two bits below the f+1 that align()
   // keeps, even for a subnormal dividend, then fold any remainder into a
   // sticky bit: a truncated quotient on a halfway point would round as a tie.
-  const unsigned shift = 2 * spec.f + 3;
+  const unsigned shift = (2 * spec.f) + 3;
   exponent -= other.exponent;
   exponent += spec.f;
   exponent -= shift;

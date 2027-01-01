@@ -85,7 +85,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -112,7 +111,8 @@ static std::optional<goto_programt::const_targett> loop_of_marker(
     if (!b->is_backwards_goto())
       continue;
     const auto h = b->targets.front();
-    const unsigned lo = h->location_number, hi = b->location_number;
+    const unsigned lo = h->location_number;
+    const unsigned hi = b->location_number;
     bool exits = (m >= lo && m <= hi) || std::next(b) == marker;
     for (auto p = h; !exits && p != std::next(b); ++p)
       exits =
@@ -156,7 +156,7 @@ static goto_programt::const_targetst live_successors(
 {
   goto_programt::const_targetst next;
   const auto *callee = callee_of(goto_functions, *it);
-  if (!callee || returns.count(callee->first))
+  if (!callee || returns.contains(callee->first))
     body.get_successors(it, next);
   return next;
 }
@@ -200,7 +200,7 @@ static function_sett returning_functions(const goto_functionst &goto_functions)
     for (const auto &[id, fn] : goto_functions.function_map)
       if (
         fn.body_available && !fn.body.instructions.empty() &&
-        !returns.count(id) &&
+        !returns.contains(id) &&
         live_path(
           goto_functions,
           returns,
@@ -260,7 +260,7 @@ static instruction_sett loops_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
     {
-      if (!b->is_backwards_goto() || !live.count(&*b))
+      if (!b->is_backwards_goto() || !live.contains(&*b))
         continue;
       const auto head = b->targets.front();
       const std::string at = head->location.as_string();
@@ -306,7 +306,7 @@ static bool cycle_on_loop_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
       if (
-        forever.count(&*b) &&
+        forever.contains(&*b) &&
         std::all_of(lines.begin(), lines.end(), [&](const irep_idt &line) {
           return std::any_of(
             goto_programt::const_targett(b->targets.front()),
@@ -352,7 +352,7 @@ static std::optional<goto_programt::const_targett> find_termination_marker(
     loops_that_may_run_forever(goto_functions, terminating_loops);
   const auto may_run_forever = [&](goto_programt::const_targett marker) {
     const auto back_edge = loop_of_marker(goto_functions, marker);
-    return back_edge && forever.count(&**back_edge);
+    return back_edge && forever.contains(&**back_edge);
   };
 
   goto_programt::const_targett marker;
@@ -525,7 +525,7 @@ static uint64_t next_k_step(
 {
   auto advance = [k](uint64_t by, uint64_t add) {
     constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
-    return k > (top - add) / by ? top : k * by + add;
+    return k > (top - add) / by ? top : (k * by) + add;
   };
   uint64_t next = advance(factor, inc);
   if (max_jump > 0)
@@ -788,7 +788,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // proof or refutation has been found.  In multi-property mode the loop may
   // have continued past an earlier violation, so we must return 1 even when
   // the closing step (FC/IS) itself succeeds.
-  auto conclude = [&]() -> int {
+  auto conclude = [&] -> int {
     // A coverage run measures reachability; it neither proved nor refuted
     // anything about the program, so it emits no verdict and always exits 0.
     // report_coverage has already printed the completeness line.
@@ -804,7 +804,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
 
   // Where a run ends at a violation: a single BMC run has printed its verdict,
   // while a --multi-property run has yet to print its table and verdict.
-  auto end_at_violation = [&]() -> int {
+  auto end_at_violation = [&] -> int {
     if (!options.get_bool_option("multi-property"))
       return 1;
     report_k_step_property_table(options, goto_functions, namespacet(context));
@@ -857,22 +857,20 @@ int esbmc_parseoptionst::do_bmc_strategy(
       }
 
       // Don't run inductive step for k_step == 1
-      if (k_step > 1)
+      if (
+        (k_step > 1) && (may_prove && is_inductive_step_violated(
+                                        options, goto_functions, k_step)
+                                        .is_false()))
+
       {
-        if (
-          may_prove &&
-          is_inductive_step_violated(options, goto_functions, k_step)
-            .is_false())
-        {
-          if (is_coverage)
-            report_coverage(
-              options,
-              goto_functions.reached_claims,
-              goto_functions.reached_mul_claims,
-              pytest_gen,
-              ctest_gen);
-          return conclude();
-        }
+        if (is_coverage)
+          report_coverage(
+            options,
+            goto_functions.reached_claims,
+            goto_functions.reached_mul_claims,
+            pytest_gen,
+            ctest_gen);
+        return conclude();
       }
     }
     // termination

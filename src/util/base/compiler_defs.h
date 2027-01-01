@@ -5,7 +5,7 @@
   These warnings come from Clang, so it might
   have a slight difference between Clang 11 and 14 warnings
 */
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 #  define CC_DIAGNOSTIC_PUSH() __pragma(warning(push))
 #  define CC_DIAGNOSTIC_POP() __pragma(warning(pop))
 #  define CC_DIAGNOSTIC_DISABLE(x) __pragma(warning(disable : x))
@@ -40,7 +40,7 @@
 // emitting the pragma on older compilers trips -Wunknown-warning-option
 // (Clang) or -Wpragmas (GCC). Probe with Clang's __has_warning where
 // available, and fall back to a GCC version check otherwise.
-#  if defined(__has_warning)
+#  ifdef __has_warning
 #    if __has_warning("-Wdeprecated-literal-operator")
 #      define CC_DIAGNOSTIC_IGNORE_DEPRECATED_LITERAL_OPERATOR()               \
         DO_PRAGMA(GCC diagnostic ignored "-Wdeprecated-literal-operator")
@@ -77,7 +77,7 @@
 #  endif
 #endif
 
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 #  define ATTRIBUTE_NOINLINE __declspec(noinline)
 #elif __has_attribute(noinline) || GNUC_PREREQ(3, 4, 0)
 #  define ATTRIBUTE_NOINLINE __attribute__((noinline))
@@ -93,7 +93,7 @@
 #  endif
 #endif
 
-#if !defined(NDEBUG)
+#ifndef NDEBUG
 #  define DUMP_METHOD ATTRIBUTE_NOINLINE ATTRIBUTE_USED
 #else
 #  define DUMP_METHOD ATTRIBUTE_NOINLINE

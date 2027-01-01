@@ -150,7 +150,8 @@ void btor2_writert::collect_leaves(
 unsigned
 btor2_writert::cast(unsigned node, const type2tc &from, const type2tc &to)
 {
-  const unsigned fw = width_of(from), tw = width_of(to);
+  const unsigned fw = width_of(from);
+  const unsigned tw = width_of(to);
   if (is_bool_type(to))
     return is_bool_type(from)
              ? node
@@ -205,7 +206,7 @@ unsigned btor2_writert::convert_expr(const expr2tc &e)
     if (d != defs.end())
       return convert(d->second);
     unsigned id;
-    if (ts.get_step_local().count(e))
+    if (ts.get_step_local().contains(e))
       id = op("input", w, {});
     else
     {
@@ -350,7 +351,8 @@ void btor2_writert::write()
     if (is_constant_int2t(v) || is_constant_bool2t(v))
       init_value[i] = convert_as(v, ts.states[i].pre->type);
   }
-  const unsigned yes = bool_const(true), no = bool_const(false);
+  const unsigned yes = bool_const(true);
+  const unsigned no = bool_const(false);
 
   std::vector<unsigned> state(n);
   for (size_t i = 0; i < n; i++)
@@ -367,7 +369,8 @@ void btor2_writert::write()
   // the back edge with its assumptions satisfied. A plain BTOR2 constraint
   // would also demand the back edge in the violating step, and so lose
   // violations followed by a loop exit.
-  unsigned first = op("state", 1, {}), valid = op("state", 1, {});
+  unsigned first = op("state", 1, {});
+  unsigned valid = op("state", 1, {});
   op("init", 1, {first, yes});
   op("next", 1, {first, no});
   op("init", 1, {valid, yes});
@@ -389,13 +392,14 @@ void btor2_writert::write()
     init_uses[resolve(s.init)]++;
 
   std::vector<unsigned> start;
+  start.reserve(ts.prefix_assumes.size());
   for (const auto &e : ts.prefix_assumes)
     start.push_back(convert(e));
   for (size_t i = 0; i < n; i++)
   {
     const expr2tc &v = resolve(ts.states[i].init);
-    const bool free_init = is_symbol2t(v) && !ts.get_step_local().count(v) &&
-                           !used.count(v) && init_uses[v] == 1;
+    const bool free_init = is_symbol2t(v) && !ts.get_step_local().contains(v) &&
+                           !used.contains(v) && init_uses[v] == 1;
     if (!init_value[i] && !free_init)
       start.push_back(
         op("eq", 1, {state[i], convert_as(v, ts.states[i].pre->type)}));
@@ -413,7 +417,8 @@ void btor2_writert::write()
       width_of(ts.states[i].pre->type),
       {state[i], convert_as(ts.states[i].post, ts.states[i].pre->type)});
 
-  std::vector<unsigned> violated, prefix_violated;
+  std::vector<unsigned> violated;
+  std::vector<unsigned> prefix_violated;
   for (const auto &p : ts.bad)
     violated.push_back(convert(p.violated));
   for (const auto &p : ts.prefix_bad)

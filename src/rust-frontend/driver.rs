@@ -3742,6 +3742,20 @@ fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
 }
+// `ManuallyDrop::drop` and `ManuallyDrop::take`, whose bodies drop or read the value
+// through a reference to it.
+fn manually_drop_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    matches!(tcx.item_name(def).as_str(), "drop" | "take")
+        && tcx
+            .inherent_impl_of_assoc(def)
+            .and_then(|i| {
+                tcx.type_of(i)
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .ty_adt_def()
+            })
+            .is_some_and(|adt| adt.is_manually_drop())
+}
 // The slice or `str` a struct wraps when it is the struct's only field
 // (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`) and does not raise its alignment.
 fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
@@ -10671,6 +10685,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
+                    && !manually_drop_method(tcx, id)
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !rc_get_mut_unchecked(tcx, id, fn_args)
@@ -10944,6 +10959,30 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                     }
+                    ctx.flush(&mut stmts, line);
+                }
+                // `ManuallyDrop::drop` in the crate's `unsafe` code: the value must be live and
+                // aligned, though its drop glue may not read it. The reference to it is
+                // checked, as `ValidValue` skips one to a struct with an unsized tail.
+                if let ([slot], true, "std::mem::ManuallyDrop::<T>::drop") =
+                    (&args[..], ctx.user_unsafe, name.as_str())
+                {
+                    let span = term.source_info.span;
+                    let value = fn_args.type_at(0);
+                    let (local, mut projection) = ctx.operand_place(&slot.node)?;
+                    // `ManuallyDrop.value: MaybeDangling`, then `MaybeDangling.0` unless that
+                    // is a slice, which a struct of only it is lowered as.
+                    projection.extend([Projection::Deref, Projection::Field(0)]);
+                    if value.is_sized(tcx, env) || value.is_trait() {
+                        projection.push(Projection::Field(0));
+                    } else if !value.is_slice() && !value.is_str() {
+                        return ctx.fail(span, "unsafe call");
+                    }
+                    let reference = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, value);
+                    let checked = ctx
+                        .build(reference, 0, Op::Ref, ctx.slot(local, projection))
+                        .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?;
+                    ctx.push_validity(checked, reference, false)?;
                     ctx.flush(&mut stmts, line);
                 }
                 // `downcast_unchecked` and its siblings in the crate's `unsafe` code: std

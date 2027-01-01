@@ -59,7 +59,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     const clang::LinkageSpecDecl &lsd =
       static_cast<const clang::LinkageSpecDecl &>(decl);
 
-    for (auto decl : lsd.decls())
+    for (auto *decl : lsd.decls())
       if (get_decl(*decl, new_expr))
         return true;
     break;
@@ -96,7 +96,7 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     const clang::NamespaceDecl &namesd =
       static_cast<const clang::NamespaceDecl &>(decl);
 
-    for (auto decl : namesd.decls())
+    for (auto *decl : namesd.decls())
       if (get_decl(*decl, new_expr))
         return true;
 
@@ -137,9 +137,10 @@ bool clang_cpp_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   {
     const clang::FriendDecl &fd = static_cast<const clang::FriendDecl &>(decl);
 
-    if (fd.getFriendDecl() != nullptr)
-      if (get_decl(*fd.getFriendDecl(), new_expr))
-        return true;
+    if (
+      (fd.getFriendDecl() != nullptr) &&
+      get_decl(*fd.getFriendDecl(), new_expr))
+      return true;
     break;
   }
 
@@ -283,25 +284,26 @@ void clang_cpp_convertert::get_decl_name(
     // stable name so the inheriting ctor body can forward them.
     if (
       const auto *ctor = llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(
-        pd.getParentFunctionOrMethod()))
+        pd.getParentFunctionOrMethod());
+      ctor && ctor->isInheritingConstructor())
+
     {
-      if (ctor->isInheritingConstructor())
-      {
-        std::string parent_name, parent_id;
-        get_decl_name(*ctor, parent_name, parent_id);
-        std::string suffix = "::p" + std::to_string(pd.getFunctionScopeIndex());
-        name = parent_name + suffix;
-        id = parent_id + suffix;
-        return;
-      }
+      std::string parent_name;
+      std::string parent_id;
+      get_decl_name(*ctor, parent_name, parent_id);
+      std::string suffix = "::p" + std::to_string(pd.getFunctionScopeIndex());
+      name = parent_name + suffix;
+      id = parent_id + suffix;
+      return;
     }
+
     clang_c_convertert::get_decl_name(nd, name, id);
     return;
   }
 
   default:
     clang_c_convertert::get_decl_name(nd, name, id);
-    if (id.rfind("c:", 0) == 0)
+    if (id.starts_with("c:"))
       id += usr_gap_suffix(nd, *ASTContext);
     /* A lambda's operator(), __invoke and conversion-operator USRs name the
      * enclosing specialisation but not the closure, so siblings in one
@@ -312,7 +314,8 @@ void clang_cpp_convertert::get_decl_name(
       const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&nd);
       md && md->getParent()->isLambda())
     {
-      std::string closure_name, closure_id;
+      std::string closure_name;
+      std::string closure_id;
       get_decl_name(*md->getParent(), closure_name, closure_id);
       id += "@" + closure_id;
     }
@@ -470,7 +473,8 @@ bool clang_cpp_convertert::get_method_declaration(
   const clang::CXXMethodDecl &md,
   const symbolt *&symbol)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_decl_name(md, name, id);
   symbol = context.find_symbol(id);
   if (symbol)
@@ -562,16 +566,15 @@ bool clang_cpp_convertert::get_struct_union_class_fields(
   // Note: If a struct is defined inside an extern C, it will be a RecordDecl
 
   // pull bases in
-  if (auto cxxrd = llvm::dyn_cast<clang::CXXRecordDecl>(&rd))
+  if (
+    const auto *cxxrd = llvm::dyn_cast<clang::CXXRecordDecl>(&rd);
+    cxxrd && (cxxrd->bases_begin() != cxxrd->bases_end()))
+
   {
-    if (cxxrd->bases_begin() != cxxrd->bases_end())
-    {
-      base_map bases;
-      if (get_base_map(*cxxrd, bases))
-        return true;
-      get_base_components_methods(
-        bases, type, cxxrd->getNumVBases() > 0, *cxxrd);
-    }
+    base_map bases;
+    if (get_base_map(*cxxrd, bases))
+      return true;
+    get_base_components_methods(bases, type, cxxrd->getNumVBases() > 0, *cxxrd);
   }
 
   // Parse the fields
@@ -762,11 +765,11 @@ static const clang::FunctionDecl *resolve_deallocation_function(
 
   for (const clang::NamedDecl *d :
        op_del->getDeclContext()->lookup(op_del->getDeclName()))
-    if (const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(d))
-      if (
-        fd->getNumParams() == unsized_params &&
-        is_aligned_deallocation(*fd) == aligned && fd->isDefined())
-        return fd;
+    if (
+      const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(d);
+      fd && (fd->getNumParams() == unsized_params &&
+             is_aligned_deallocation(*fd) == aligned && fd->isDefined()))
+      return fd;
 
   return nullptr;
 }
@@ -1150,7 +1153,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1211,7 +1214,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1358,7 +1361,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       typet destt;
       if (get_type(destroyed, destt))
         return true;
-      new_expr.type() = destt;
+      new_expr.type() = std::move(destt);
     }
 
     break;
@@ -1407,7 +1410,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     {
       typet ref = reference_typet();
       ref.subtype() = new_expr.type();
-      new_expr.type() = ref;
+      new_expr.type() = std::move(ref);
     }
     break;
   }
@@ -1752,7 +1755,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt sym("struct", lambda_class_type);
     // both `captures` (via `capture_begin`) and `capture_inits` have hopefully
     // the same size and order
-    auto capture = lambda_expr.capture_begin();
+    const auto *capture = lambda_expr.capture_begin();
     for (const auto &it : lambda_expr.capture_inits())
     {
       assert(capture != lambda_expr.capture_end());
@@ -1769,7 +1772,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       sym.move_to_operands(init);
       capture++;
     }
-    new_expr = sym;
+    new_expr = std::move(sym);
 
     break;
   }
@@ -1798,7 +1801,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // Implicit construction of a std::initializer_list<T> objectcal
     // from an array temporary within list-initialization
     // Therefore the AST does not call the constructor
-    new_expr = sym;
+    new_expr = std::move(sym);
 
     break;
   }
@@ -1825,9 +1828,8 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet inc = code_skipt();
     const clang::Stmt *inc_stmt = cxxfor.getInc();
-    if (inc_stmt)
-      if (get_expr(*inc_stmt, inc))
-        return true;
+    if (inc_stmt && get_expr(*inc_stmt, inc))
+      return true;
     convert_expression_to_code(inc);
 
     exprt range;
@@ -1850,15 +1852,13 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet body = code_skipt();
     const clang::Stmt *body_stmt = cxxfor.getBody();
-    if (body_stmt)
-      if (get_expr(*body_stmt, body))
-        return true;
+    if (body_stmt && get_expr(*body_stmt, body))
+      return true;
 
     const clang::Stmt *loop_var = cxxfor.getLoopVarStmt();
     exprt loop;
-    if (loop_var)
-      if (get_expr(*loop_var, loop))
-        return true;
+    if (loop_var && get_expr(*loop_var, loop))
+      return true;
 
     // When body is not a block (single-statement without braces), it is a raw
     // expression or non-block code node.
@@ -1868,12 +1868,12 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     ops.insert(ops.begin(), loop);
 
     code_fort code_for;
-    code_for.init() = decls;
-    code_for.cond() = cond;
-    code_for.iter() = inc;
-    code_for.body() = body;
+    code_for.init() = std::move(decls);
+    code_for.cond() = std::move(cond);
+    code_for.iter() = std::move(inc);
+    code_for.body() = std::move(body);
 
-    new_expr = code_for;
+    new_expr = std::move(code_for);
     break;
   }
 
@@ -1955,7 +1955,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       call.arguments().push_back(single_arg);
     }
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -1967,7 +1967,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
   reduce_pseudo_destructor_call(new_expr);
 
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
   return false;
 }
 
@@ -2103,7 +2103,7 @@ void clang_cpp_convertert::build_member_from_component(
   std::size_t address = reinterpret_cast<std::size_t>(fd.getFirstDecl());
 
   this_mapt::iterator it = this_map.find(address);
-  if (this_map.find(address) == this_map.end())
+  if (!this_map.contains(address))
   {
     log_error(
       "Pointer `this' for method {} was not added to scope",
@@ -2136,7 +2136,8 @@ exprt clang_cpp_convertert::base_this(
   const irep_idt &this_id,
   const typet &this_ptr_type)
 {
-  std::string base_name, base_id;
+  std::string base_name;
+  std::string base_id;
   get_decl_name(base, base_name, base_id);
   const irep_idt comp = base_subobject_name(base_id);
   const typet derived_struct = ns.follow(this_ptr_type.subtype());
@@ -2248,7 +2249,7 @@ static code_function_callt destructor_call(const symbolt &sym, exprt arg)
   exprt fn("symbol", sym.get_type());
   fn.identifier(sym.id);
   code_function_callt call;
-  call.function() = fn;
+  call.function() = std::move(fn);
   call.arguments().push_back(std::move(arg));
   return call;
 }
@@ -2285,7 +2286,8 @@ bool clang_cpp_convertert::member_destructor(
   if (get_type(qt, field_type))
     return true;
 
-  std::string field_name, field_id;
+  std::string field_name;
+  std::string field_id;
   get_decl_name(field, field_name, field_id);
 
   // C++ [class.dtor]/9: array elements are destroyed in reverse index
@@ -2747,11 +2749,11 @@ bool clang_cpp_convertert::build_lambda_static_invoker(
   else
   {
     code_returnt ret;
-    ret.return_value() = call;
+    ret.return_value() = std::move(call);
     body.copy_to_operands(ret);
   }
 
-  new_expr = body;
+  new_expr = std::move(body);
   return false;
 }
 
@@ -2871,7 +2873,8 @@ bool clang_cpp_convertert::get_base_initializer(
   exprt &initializer)
 {
   const clang::CXXRecordDecl *base = init.getBaseClass()->getAsCXXRecordDecl();
-  std::string base_name, base_id;
+  std::string base_name;
+  std::string base_id;
   if (base)
     get_decl_name(*base, base_name, base_id);
 
@@ -2916,9 +2919,10 @@ bool clang_cpp_convertert::get_function_body(
   // forwarding body is synthesised in CodeGen, which never runs here -- so a
   // captureless lambda converted to a function pointer called into an empty
   // function (issue #4077).
-  if (const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd))
-    if (md->isLambdaStaticInvoker())
-      return build_lambda_static_invoker(*md, new_expr);
+  if (
+    const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd);
+    md && md->isLambdaStaticInvoker())
+    return build_lambda_static_invoker(*md, new_expr);
 
   // For implicit or explicitly-defaulted destructors, Clang does not
   // synthesise a body (hasBody() returns false), leaving symbol.value as nil.
@@ -2939,18 +2943,18 @@ bool clang_cpp_convertert::get_function_body(
     // Retrieve the mapping between captured variables and the members that
     // store their values or references. Must be populated before parsing the
     // body so that cap_map lookups inside the body translation succeed.
-    if (const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd))
-    {
-      if (md->getParent()->getLambdaCallOperator() == md)
-      {
-        field_mapt captures;
-        clang::FieldDecl *thisCapture{};
-        md->getParent()->getCaptureFields(captures, thisCapture);
+    if (
+      const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd);
+      md && (md->getParent()->getLambdaCallOperator() == md))
 
-        std::size_t address = reinterpret_cast<std::size_t>(md->getFirstDecl());
-        cap_map[address] =
-          std::pair<field_mapt, clang::FieldDecl *>(captures, thisCapture);
-      }
+    {
+      field_mapt captures;
+      clang::FieldDecl *thisCapture{};
+      md->getParent()->getCaptureFields(captures, thisCapture);
+
+      std::size_t address = reinterpret_cast<std::size_t>(md->getFirstDecl());
+      cap_map[address] =
+        std::pair<field_mapt, clang::FieldDecl *>(captures, thisCapture);
     }
 
     if (clang_c_convertert::get_function_body(fd, new_expr, ftype))
@@ -2971,24 +2975,24 @@ bool clang_cpp_convertert::get_function_body(
 
   // Clang leaves the body of an implicit union copy/move assignment without
   // the object-representation copy ([class.copy.assign]/12); CodeGen adds it.
-  if (const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd))
-    if (
-      md->isImplicit() && md->getParent()->isUnion() &&
-      (md->isCopyAssignmentOperator() || md->isMoveAssignmentOperator()))
-    {
-      const auto &args = ftype.arguments();
-      const typet &other_type = args.at(1).type();
-      exprt rhs = dereference_exprt(
-        symbol_exprt(args.at(1).cmt_identifier(), other_type),
-        other_type.subtype());
-      code_assignt copy(
-        dereference_exprt(
-          symbol_exprt(args.at(0).cmt_identifier(), args.at(0).type()),
-          args.at(0).type().subtype()),
-        rhs);
-      copy.location() = body.location();
-      body.operands().insert(body.operands().begin(), copy);
-    }
+  if (
+    const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd);
+    md && (md->isImplicit() && md->getParent()->isUnion() &&
+           (md->isCopyAssignmentOperator() || md->isMoveAssignmentOperator())))
+  {
+    const auto &args = ftype.arguments();
+    const typet &other_type = args.at(1).type();
+    exprt rhs = dereference_exprt(
+      symbol_exprt(args.at(1).cmt_identifier(), other_type),
+      other_type.subtype());
+    code_assignt copy(
+      dereference_exprt(
+        symbol_exprt(args.at(0).cmt_identifier(), args.at(0).type()),
+        args.at(0).type().subtype()),
+      rhs);
+    copy.location() = body.location();
+    body.operands().insert(body.operands().begin(), copy);
+  }
 
   // if it's a constructor, check for initializers
   if (fd.getKind() == clang::Decl::CXXConstructor)
@@ -3020,7 +3024,7 @@ bool clang_cpp_convertert::get_function_body(
     // Where each initializer's code starts in `initializers`.
     std::vector<std::size_t> starts;
     llvm::SaveAndRestore<bool> ctor_init(in_ctor_initializer, true);
-    for (auto init : cxxcd.inits())
+    for (auto *init : cxxcd.inits())
     {
       starts.push_back(initializers.size());
       exprt initializer;
@@ -3306,13 +3310,12 @@ bool clang_cpp_convertert::get_function_body(
 
   // if it's a destructor, append the implicit chain of member-subobject
   // and base-subobject destructor calls.
-  else if (fd.getKind() == clang::Decl::CXXDestructor)
-  {
-    if (
-      build_destructor_chain(
-        static_cast<const clang::CXXDestructorDecl &>(fd), body))
-      return true;
-  }
+  else if (
+    (fd.getKind() == clang::Decl::CXXDestructor) &&
+    build_destructor_chain(
+      static_cast<const clang::CXXDestructorDecl &>(fd), body))
+
+    return true;
 
   // C++ [except.handle]/15: if control reaches the end of a handler of a
   // constructor's or destructor's function-try-block, the currently handled
@@ -3390,7 +3393,8 @@ bool clang_cpp_convertert::get_function_this_pointer_param(
   locationt location_begin;
   get_location_from_decl(cxxmd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(cxxmd, name, id);
 
   name = "this";
@@ -3438,7 +3442,8 @@ bool clang_cpp_convertert::get_cxx_constructor_is_complete_param(
   locationt location_begin;
   get_location_from_decl(cxxcd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(cxxcd, name, id);
 
   name = "__is_complete";
@@ -3673,7 +3678,8 @@ bool clang_cpp_convertert::get_decl_ref(
         return false;
       }
   }
-  std::string name, id;
+  std::string name;
+  std::string id;
   typet type;
   /**
    * References are modeled as pointers in ESBMC.
@@ -3753,7 +3759,8 @@ bool clang_cpp_convertert::get_ctor_dtor_ref(
   const clang::CXXMethodDecl &md,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_decl_name(md, name, id);
 
   code_typet type;
@@ -3847,7 +3854,8 @@ bool clang_cpp_convertert::annotate_class_method(
   // The multi-TU vptr-init fallback below needs the class id; derive it via
   // get_decl_name so it matches the record's symbol id exactly (Clang 22+
   // prepends the kind name; older versions don't).
-  std::string parent_class_name, parent_class_id;
+  std::string parent_class_name;
+  std::string parent_class_id;
   get_decl_name(*cxxmdd.getParent(), parent_class_name, parent_class_id);
 
   // annotate ctor and dtor
@@ -3903,7 +3911,8 @@ bool clang_cpp_convertert::annotate_class_method(
   }
 
   // annotate name
-  std::string method_id, method_name;
+  std::string method_id;
+  std::string method_name;
   get_decl_name(cxxmdd, method_name, method_id);
   new_expr.name(method_id);
 
@@ -3925,13 +3934,12 @@ bool clang_cpp_convertert::annotate_class_method(
   // annotate location
   locationt location_begin;
   get_location_from_decl(cxxmdd, location_begin);
-  new_expr.location() = location_begin;
+  new_expr.location() = std::move(location_begin);
 
   // We need to add a non-static method as a `component` to class symbol's type
   // remove "statement: skip" otherwise it won't be added
-  if (!cxxmdd.isStatic())
-    if (to_code(new_expr).statement() == "skip")
-      to_code(new_expr).remove("statement");
+  if ((!cxxmdd.isStatic()) && (to_code(new_expr).statement() == "skip"))
+    to_code(new_expr).remove("statement");
   return false;
 }
 
@@ -3971,7 +3979,7 @@ void clang_cpp_convertert::gen_typecast_base_ctor_call(
   exprt &initializer)
 {
   // sanity checks
-  assert(initializer.derived_this_arg() != "");
+  assert(!initializer.derived_this_arg().empty());
   assert(initializer.base_ctor_derived());
 
   // get base ctor this type
@@ -3979,7 +3987,7 @@ void clang_cpp_convertert::gen_typecast_base_ctor_call(
   const code_typet::argumentst &base_ctor_arguments =
     base_ctor_code_type.arguments();
   // at least one argument representing `this` in base class ctor
-  assert(base_ctor_arguments.size() >= 1);
+  assert(!base_ctor_arguments.empty());
   // Get the type of base `this` represented by the base class ctor
   const typet base_ctor_this_type = base_ctor_arguments.at(0).type();
 
@@ -4065,10 +4073,11 @@ bool clang_cpp_convertert::need_new_object(
 
 symbolt *clang_cpp_convertert::get_fd_symbol(const clang::FunctionDecl &fd)
 {
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(fd, name, id);
   // if not found, nullptr is returned
-  return (context.find_symbol(id));
+  return context.find_symbol(id);
 }
 
 bool clang_cpp_convertert::get_base_map(
@@ -4083,18 +4092,20 @@ bool clang_cpp_convertert::get_base_map(
   {
     // The base class is always a CXXRecordDecl
     const clang::CXXRecordDecl &base_cxxrd =
-      *(base.getType().getTypePtr()->getAsCXXRecordDecl());
+      *base.getType().getTypePtr()->getAsCXXRecordDecl();
 
     if (get_struct_union_class(base_cxxrd))
       return true;
 
     // recursively get more bases for this `base`
-    if (base_cxxrd.bases_begin() != base_cxxrd.bases_end())
-      if (get_base_map(base_cxxrd, map))
-        return true;
+    if (
+      (base_cxxrd.bases_begin() != base_cxxrd.bases_end()) &&
+      get_base_map(base_cxxrd, map))
+      return true;
 
     // get base class id
-    std::string class_id, class_name;
+    std::string class_id;
+    std::string class_name;
     get_decl_name(base_cxxrd, class_name, class_id);
 
     // avoid adding the same base, e.g. in case of diamond problem; keep
@@ -4189,7 +4200,8 @@ void clang_cpp_convertert::get_base_components_methods(
     if (!base_rd)
       continue;
 
-    std::string base_name, base_id;
+    std::string base_name;
+    std::string base_id;
     get_decl_name(*base_rd, base_name, base_id);
     const symbolt *s = context.find_symbol(base_id);
     if (!s)
@@ -4223,7 +4235,8 @@ void clang_cpp_convertert::add_vbase_components(
     if (!vbase_rd)
       continue;
 
-    std::string vbase_name, vbase_id;
+    std::string vbase_name;
+    std::string vbase_id;
     get_decl_name(*vbase_rd, vbase_name, vbase_id);
     const symbolt *s = context.find_symbol(vbase_id);
     if (!s)
@@ -4299,7 +4312,7 @@ void clang_cpp_convertert::annotate_ctor_dtor_rtn_type(
                            ? "destructor"
                            : "constructor";
   typet tmp_rtn_type(mark_rtn);
-  rtn_type = tmp_rtn_type;
+  rtn_type = std::move(tmp_rtn_type);
 }
 
 bool clang_cpp_convertert::is_aggregate_type(const clang::QualType &q_type)
@@ -4415,7 +4428,7 @@ bool clang_cpp_convertert::get_conditional_class_prvalue(
   gen_typecast_bool(ns, cond);
 
   code_ifthenelset ite;
-  ite.cond() = cond;
+  ite.cond() = std::move(cond);
   ite.then_case() = to_code(static_cast<const exprt &>(then.initializer()));
   ite.else_case() =
     to_code(static_cast<const exprt &>(else_expr.initializer()));
@@ -4423,7 +4436,7 @@ bool clang_cpp_convertert::get_conditional_class_prvalue(
   side_effect_exprt tmp_obj("temporary_object", t);
   tmp_obj.initializer(ite);
 
-  new_expr = tmp_obj;
+  new_expr = std::move(tmp_obj);
   elided = true;
   return false;
 }
@@ -4558,7 +4571,7 @@ bool clang_cpp_convertert::get_array_init_loop(
 
   array_init_index = outer_index;
   array_init_sources.erase(loop.getCommonExpr());
-  new_expr = inits;
+  new_expr = std::move(inits);
   return false;
 }
 
@@ -4616,7 +4629,7 @@ bool clang_cpp_convertert::get_placement_new(
     code_declt decl(symbol_expr(tmp));
     decl.copy_to_operands(place);
     decl.location() = location;
-    bound = decl;
+    bound = std::move(decl);
     place = symbol_expr(tmp);
   }
 
@@ -4662,7 +4675,7 @@ bool clang_cpp_convertert::get_placement_new(
       comma.copy_to_operands(assign);
     }
     comma.copy_to_operands(tp);
-    new_expr = comma;
+    new_expr = std::move(comma);
   }
 
   if (bound.is_not_nil())
@@ -4673,7 +4686,7 @@ bool clang_cpp_convertert::get_placement_new(
     block.move_to_operands(bound, value);
     side_effect_exprt stmt_expr("statement_expression", t);
     stmt_expr.move_to_operands(block);
-    new_expr = stmt_expr;
+    new_expr = std::move(stmt_expr);
   }
   return false;
 }

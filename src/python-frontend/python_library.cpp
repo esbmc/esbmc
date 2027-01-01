@@ -22,7 +22,8 @@ void add_cpython_library(contextt &context)
   if (pysrc64_buf_size == 0)
     return;
 
-  contextt models_ctx, ignored_ctx;
+  contextt models_ctx;
+  contextt ignored_ctx;
   goto_binary_reader reader;
   if (
     reader.read_goto_binary_array(

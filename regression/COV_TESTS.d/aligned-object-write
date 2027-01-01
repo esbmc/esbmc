@@ -1,0 +1,3 @@
+regression/esbmc/aligned_object_write
+regression/esbmc/aligned_object_write_fail
+regression/esbmc/value_set_object_alignment

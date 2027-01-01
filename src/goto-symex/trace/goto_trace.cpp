@@ -87,25 +87,23 @@ void goto_trace_stept::output(const namespacet &ns, std::ostream &out) const
     out << "  " << identifier << " = " << from_expr(ns, identifier, value)
         << "\n";
   }
-  else if (pc->is_assert())
-  {
-    if (!guard)
-    {
-      out << "Violated property:"
-          << "\n";
-      if (pc->location.is_nil())
-        out << "  " << pc->location << "\n";
+  else if (pc->is_assert() && (!guard))
 
-      if (!comment.empty())
-      {
-        out << "  " << comment << "\n";
-        std::string cwes = format_cwe_list(cwe_for(comment));
-        if (!cwes.empty())
-          out << "  CWE: " << cwes << "\n";
-      }
-      out << "  " << from_expr(ns, "", pc->guard) << "\n";
-      out << "\n";
+  {
+    out << "Violated property:"
+        << "\n";
+    if (pc->location.is_nil())
+      out << "  " << pc->location << "\n";
+
+    if (!comment.empty())
+    {
+      out << "  " << comment << "\n";
+      std::string cwes = format_cwe_list(cwe_for(comment));
+      if (!cwes.empty())
+        out << "  CWE: " << cwes << "\n";
     }
+    out << "  " << from_expr(ns, "", pc->guard) << "\n";
+    out << "\n";
   }
 
   out << "\n";
@@ -184,7 +182,7 @@ void counterexample_value(
 bool input_file_check(const locationt &l)
 {
   // probably esbmc internally converted stuff
-  if (l.as_string() == "" || l.location().user_provided())
+  if (l.as_string().empty() || l.location().user_provided())
     return true;
   const irep_idt &f_name = l.get_file();
   if (f_name.empty())
@@ -863,7 +861,7 @@ void correctness_graphml_goto_trace(
   {
     /* checking restrictions for correctness GraphML */
     if (
-      (!(is_valid_witness_step(ns, step))) ||
+      (!is_valid_witness_step(ns, step)) ||
       (!(step.is_assume() || step.is_assert())))
       continue;
 
@@ -956,7 +954,7 @@ void appendInfo(
   if (!value.empty())
   {
     if (!dest.empty())
-      dest += " ";
+      dest += ' ';
     // Append in place rather than `label + " " + id2string(value)`, which
     // builds two throwaway temporaries per trace label (this scales with
     // counterexample size).
@@ -973,11 +971,11 @@ void show_simplified_location(std::ostream &out, const locationt &location)
   const irep_idt &line = location.get_line();
   const irep_idt &function = location.get_function();
 
-  if (file != "")
+  if (!file.empty())
     appendInfo(dest, "file", id2string(file));
-  if (line != "")
+  if (!line.empty())
     appendInfo(dest, "line", id2string(line));
-  if (function != "")
+  if (!function.empty())
     appendInfo(dest, "function", id2string(function));
   out << dest << "\n";
 }
@@ -1159,13 +1157,11 @@ void show_goto_trace(
         (step.pc->is_other() && is_nil_expr(step.lhs)) ||
         step.pc->is_function_call() || binds_parameter(ns, step))
       {
-        if (simplify_trace)
-        {
-          // if the file is empty then it's probably internally created and
-          // should not print out
-          if (!input_file_check(step.pc->location))
-            break;
-        }
+        // if the file is empty then it's probably internally created and
+        // should not print out
+        if (simplify_trace && (!input_file_check(step.pc->location)))
+          break;
+
         if (prev_step_nr != step.step_nr || first_step)
         {
           first_step = false;

@@ -1,4 +1,4 @@
-#include <assert.h>
+#include <cassert>
 #include <jimple-frontend/jimple-language.h>
 
 #include <c2goto/cprover_library.h>
@@ -90,7 +90,7 @@ void jimple_languaget::setup_main(contextt &context)
   irep_idt main_symbol;
 
   std::string main =
-    (config.main != "") ? config.main : "main_0"; // main(String[])
+    (!config.main.empty()) ? config.main : "main_0"; // main(String[])
 
   // find main symbol
   std::list<irep_idt> matches;
@@ -162,6 +162,4 @@ void jimple_languaget::setup_main(contextt &context)
     log_error("main already defined by another language module");
     return;
   }
-
-  return;
 }

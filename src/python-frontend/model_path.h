@@ -29,8 +29,7 @@ inline bool is_model(const std::string &path, const std::string &file)
 {
   const std::string suffix = "/models/" + file;
   const std::string p = normalised(path);
-  return p.size() >= suffix.size() &&
-         p.compare(p.size() - suffix.size(), suffix.size(), suffix) == 0;
+  return p.size() >= suffix.size() && p.ends_with(suffix);
 }
 
 // The NumPy model or one of its numpy.linalg modules.

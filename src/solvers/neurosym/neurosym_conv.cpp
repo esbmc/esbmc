@@ -162,7 +162,8 @@ void neurosym_convt::parse_model_block(const std::string &output)
     if (output[pos] != '(')
       break; // unrecognized content where another define-fun was expected
 
-    std::string name, value;
+    std::string name;
+    std::string value;
     if (!parse_define_fun(output, pos, name, value))
       break;
     if (!name.empty() && !value.empty())

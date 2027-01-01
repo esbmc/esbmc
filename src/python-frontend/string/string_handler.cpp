@@ -41,7 +41,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <string_view>
 #include <set>
 #include <functional>
@@ -66,7 +65,7 @@ string_handler::string_handler(
 
 namespace
 {
-static size_t utf8_codepoint_count(const std::string &text)
+size_t utf8_codepoint_count(const std::string &text)
 {
   size_t count = 0;
   for (unsigned char c : text)
@@ -77,7 +76,7 @@ static size_t utf8_codepoint_count(const std::string &text)
   return count;
 }
 
-static std::optional<std::vector<BigInt>>
+std::optional<std::vector<BigInt>>
 extract_constant_char_values(const exprt *array_expr)
 {
   if (array_expr == nullptr || !array_expr->type().is_array())
@@ -101,7 +100,7 @@ extract_constant_char_values(const exprt *array_expr)
 }
 
 /// len() of a constant UTF-8 char array: its code points, not its bytes.
-static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
+std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
 {
   auto chars = extract_constant_char_values(&array_expr);
   if (!chars)
@@ -112,10 +111,10 @@ static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
   return utf8_codepoint_count(bytes);
 }
 
-static constexpr long long kMembershipMaxHaystackContentLen = 256;
-static constexpr long long kMembershipMaxNeedleLen = 64;
+constexpr long long kMembershipMaxHaystackContentLen = 256;
+constexpr long long kMembershipMaxNeedleLen = 64;
 
-static bool contains_subsequence(
+bool contains_subsequence(
   const std::vector<BigInt> &haystack,
   const std::vector<BigInt> &needle)
 {
@@ -143,7 +142,7 @@ static bool contains_subsequence(
   return false;
 }
 
-static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
+std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
 {
   if (!array_expr.type().is_array())
     return std::nullopt;
@@ -218,7 +217,7 @@ static std::optional<exprt> build_symbolic_membership_from_array(
   return disjunction;
 }
 
-static int count_name_assignments_in_node(
+int count_name_assignments_in_node(
   const nlohmann::json &node,
   const std::string &var_name,
   bool &has_augassign)
@@ -299,14 +298,13 @@ struct list_use_scan
   std::unordered_set<const nlohmann::json *> safe_reads;
 };
 
-static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
+void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
   if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
-static void
-mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
+void mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
 {
   static const std::set<std::string> pure_methods = {"count", "index", "copy"};
   static const std::set<std::string> pure_builtins = {
@@ -330,20 +328,19 @@ mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
   if (func["_type"] == "Attribute")
   {
     const std::string attr = func["attr"].get<std::string>();
-    if (pure_methods.count(attr))
+    if (pure_methods.contains(attr))
       mark_if_list_name(func["value"], scan);
     args_safe = attr == "join";
   }
   else if (func["_type"] == "Name")
-    args_safe = pure_builtins.count(func["id"].get<std::string>()) > 0;
+    args_safe = pure_builtins.contains(func["id"].get<std::string>());
 
   if (args_safe)
     for (const auto &arg : call["args"])
       mark_if_list_name(arg, scan);
 }
 
-static void
-mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
+void mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
 {
   const std::string type = node["_type"].get<std::string>();
   if (type == "Call" && node.contains("func") && node.contains("args"))
@@ -362,7 +359,7 @@ mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
   }
 }
 
-static bool declares_list_name_outer(
+bool declares_list_name_outer(
   const nlohmann::json &node,
   const std::string &var_name)
 {
@@ -377,7 +374,7 @@ static bool declares_list_name_outer(
 // it (`ys = xs; ys.append(..)`, #8422). str.join folds a list variable from
 // its initialiser only when this is false. Conservative by design: a false
 // "may change" only costs the (correct) runtime dispatch.
-static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
+bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
 {
   if (node.is_array())
   {
@@ -393,7 +390,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
-    return scan.safe_reads.count(&node) == 0;
+    return !scan.safe_reads.contains(&node);
   }
   if (declares_list_name_outer(node, scan.var_name))
     return true;
@@ -405,8 +402,9 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   return false;
 }
 
-static bool
-list_var_may_change(const std::string &var_name, python_converter &converter)
+bool list_var_may_change(
+  const std::string &var_name,
+  python_converter &converter)
 {
   list_use_scan scan{var_name, 0, {}};
   return list_var_may_change(converter.get_ast_json()["body"], scan);
@@ -1154,7 +1152,7 @@ std::string string_handler::float_to_string(
   if (n < 0)
     throw std::runtime_error("float formatting failed");
   std::string out(static_cast<std::size_t>(n), '\0');
-  std::snprintf(&out[0], out.size() + 1, "%.*f", precision, val);
+  std::snprintf(out.data(), out.size() + 1, "%.*f", precision, val);
   return out;
 }
 
@@ -1361,7 +1359,8 @@ exprt string_handler::apply_format_specification(
 
   // Pad/align prefix ([[fill]align][width]). Default-align right for
   // numerics and left for strings, matching CPython.
-  char fill, align;
+  char fill;
+  char align;
   int width;
   bool zero_pad;
   std::string rest;
@@ -1375,7 +1374,7 @@ exprt string_handler::apply_format_specification(
   // The '0'-shorthand's implied alignment is type-dependent (CPython:
   // sign-aware '=' for numbers, '<' for strings — format('ab', '05') is
   // 'ab000').
-  auto resolve_zero_pad_align = [&]() {
+  auto resolve_zero_pad_align = [&] {
     if (zero_pad && align == '\0')
       align = numeric_expr ? '=' : '<';
   };
@@ -1419,7 +1418,7 @@ exprt string_handler::apply_format_specification(
     // the unpadded body would be a wrong value whenever the width exceeds
     // the runtime length. Model decimal padding and use a nondet string for
     // other specifications.
-    auto unfoldable_padding = [&]() {
+    auto unfoldable_padding = [&] {
       return format_runtime_padding(expr, format, rest, width, align, fill);
     };
     if (
@@ -1520,11 +1519,11 @@ exprt string_handler::apply_format_specification(
   }
 
   // Handle float formatting with precision
-  else if (format.find(".") != std::string::npos && format.back() == 'f')
+  else if (format.contains('.') && format.back() == 'f')
   {
     // Extract precision from format string (e.g., ".2f" -> 2)
-    size_t dot_pos = format.find(".");
-    size_t f_pos = format.find("f");
+    size_t dot_pos = format.find('.');
+    size_t f_pos = format.find('f');
     if (
       dot_pos != std::string::npos && f_pos != std::string::npos &&
       f_pos > dot_pos)
@@ -1721,7 +1720,8 @@ exprt string_handler::format_runtime_value(
       {build_typecast(expr, double_type()),
        from_integer(*precision, long_long_int_type())});
 
-  char fill, align;
+  char fill;
+  char align;
   int width;
   bool zero_pad;
   std::string presentation;
@@ -1729,7 +1729,7 @@ exprt string_handler::format_runtime_value(
   symbolt *to_base = find_cached_c_function_symbol("c:@F@__python_int_to_base");
   if (
     to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
-    std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
+    std::string_view("xXob").contains(presentation[0]) &&
     is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()))
   {
     const int shift = presentation[0] == 'o'   ? 3
@@ -2001,14 +2001,14 @@ exprt string_handler::convert_to_string(const exprt &expr)
     code_ifthenelset inner;
     inner.cond() = build_equal(tagged_type_id, int_id);
     inner.location() = location;
-    inner.then_case() = int_assign;
-    inner.else_case() = fallback_assign;
+    inner.then_case() = std::move(int_assign);
+    inner.else_case() = std::move(fallback_assign);
 
     code_ifthenelset outer;
     outer.cond() = build_equal(tagged_type_id, str_id);
     outer.location() = location;
-    outer.then_case() = str_assign;
-    outer.else_case() = inner;
+    outer.then_case() = std::move(str_assign);
+    outer.else_case() = std::move(inner);
 
     converter_.add_instruction(outer);
     return build_symbol(result_sym);
@@ -2125,7 +2125,8 @@ exprt string_handler::get_fstring_expr(const nlohmann::json &element)
   exprt result = parts[0];
   for (size_t i = 1; i < parts.size(); ++i)
   {
-    nlohmann::json empty_left, empty_right;
+    nlohmann::json empty_left;
+    nlohmann::json empty_right;
     result =
       handle_string_concatenation(result, parts[i], empty_left, empty_right);
   }
@@ -2202,7 +2203,7 @@ void string_handler::ensure_string_array(exprt &expr)
     typet t = type_handler_.build_array(expr.type(), 2);
     exprt arr = gen_zero(t);
     arr.operands().at(0) = expr;
-    expr = arr;
+    expr = std::move(arr);
   }
 }
 
@@ -2274,7 +2275,9 @@ exprt string_handler::compare_str_or_none(
 
   // Nil means the operands were rewritten to strcmp(a, b) and 0.
   const exprt folded = handle_string_comparison("Eq", lhs, rhs, element);
-  expr2tc values2, lhs2, rhs2;
+  expr2tc values2;
+  expr2tc lhs2;
+  expr2tc rhs2;
   if (folded.is_nil())
   {
     migrate_expr(lhs, lhs2);
@@ -2327,7 +2330,7 @@ exprt string_handler::handle_string_concatenation_with_promotion(
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = rhs;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      rhs = str_array;
+      rhs = std::move(str_array);
     }
   }
   else if (!lhs.type().is_array() && rhs.type().is_array())
@@ -2351,7 +2354,7 @@ exprt string_handler::handle_string_concatenation_with_promotion(
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = lhs_value;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      lhs = str_array;
+      lhs = std::move(str_array);
     }
   }
 
@@ -2784,7 +2787,9 @@ static bool fold_string_method_call(
 
   if (method == "replace")
   {
-    std::string subject, old_sub, new_sub;
+    std::string subject;
+    std::string old_sub;
+    std::string new_sub;
     if (
       args.size() < 2 || args.size() > 3 ||
       !fold_constant_string(func["value"], converter, subject, depth + 1) ||
@@ -2854,7 +2859,8 @@ static bool fold_constant_string(
     node["op"]["_type"] == "Add" && node.contains("left") &&
     node.contains("right"))
   {
-    std::string lhs, rhs;
+    std::string lhs;
+    std::string rhs;
     if (
       fold_constant_string(node["left"], converter, lhs, depth + 1) &&
       fold_constant_string(node["right"], converter, rhs, depth + 1))
@@ -2971,7 +2977,7 @@ exprt string_handler::handle_string_to_int(
         "ValueError", "invalid literal for int()"));
     code_ifthenelset guard;
     guard.cond() = not_exprt(valid);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -3134,7 +3140,7 @@ exprt string_handler::handle_chr_conversion(
       result.copy_to_operands(codepoint_expr);
       result.copy_to_operands(from_integer(1, int_type()));
       result.copy_to_operands(from_integer(0, int_type()));
-      codepoint_expr = result;
+      codepoint_expr = std::move(result);
     }
     else
       throw std::runtime_error("chr() argument must be an integer");
@@ -3488,7 +3494,7 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     {
       const std::string &file = converter_.python_file();
       size_t last_slash = file.find_last_of("/\\");
-      size_t last_dot = file.find_last_of(".");
+      size_t last_dot = file.find_last_of('.');
       if (
         last_slash != std::string::npos && last_dot != std::string::npos &&
         last_dot > last_slash)
@@ -3579,10 +3585,9 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     }
   }
 
-  if (binds_only_one_char(
-        converter_.get_ast_json(),
-        converter_.get_current_func_name(),
-        var_name))
+  if (
+    binds_only_one_char(
+      converter_.get_ast_json(), converter_.get_current_func_name(), var_name))
     return from_integer(1, size_type());
 
   return nil_exprt();
@@ -3650,8 +3655,8 @@ exprt string_handler::held_tagged_receiver(
     throw std::runtime_error(refusal);
   exprt held = converter_.store_call_result(
     receiver, converter_.get_location_from_decl(call_json), "tagged_recv");
-  held = converter_.hoist_side_effecting_operand(
-    held, call_json, "$tagged_recv$");
+  held =
+    converter_.hoist_side_effecting_operand(held, call_json, "$tagged_recv$");
   if (!held.is_symbol())
     throw std::runtime_error(refusal);
   return held;
@@ -3738,7 +3743,7 @@ exprt string_handler::handle_string_attribute_call(
     return nil_exprt();
 
   std::optional<exprt> cached_receiver_expr;
-  auto get_receiver_expr = [&]() -> exprt {
+  auto get_receiver_expr = [&] -> exprt {
     if (!cached_receiver_expr.has_value())
       cached_receiver_expr = to_value_expr(
         read_tagged_str_receiver(
@@ -4114,7 +4119,10 @@ exprt string_handler::handle_string_attribute_call(
       mk.contains("args") && mk["args"].is_array())
     {
       const nlohmann::json &mkargs = mk["args"];
-      std::string from_chars, to_chars, del_chars, recv;
+      std::string from_chars;
+      std::string to_chars;
+      std::string del_chars;
+      std::string recv;
       auto all_ascii = [](const std::string &s) {
         for (unsigned char ch : s)
           if (ch >= 0x80)
@@ -4142,7 +4150,7 @@ exprt string_handler::handle_string_attribute_call(
         result.reserve(recv.size());
         for (char c : recv)
         {
-          if (del_chars.find(c) != std::string::npos)
+          if (del_chars.contains(c))
             continue;
           const std::size_t pos = from_chars.find(c);
           result.push_back(pos == std::string::npos ? c : to_chars[pos]);
@@ -4153,13 +4161,13 @@ exprt string_handler::handle_string_attribute_call(
   }
 
   std::optional<locationt> cached_location;
-  auto get_location = [&]() -> locationt {
+  auto get_location = [&] -> locationt {
     if (!cached_location.has_value())
       cached_location = converter_.get_location_from_decl(call_json);
     return *cached_location;
   };
 
-  auto has_keyword_unpacking = [&]() -> bool {
+  auto has_keyword_unpacking = [&] -> bool {
     for (const auto &kw : keywords)
     {
       if (kw.contains("arg") && kw["arg"].is_null())

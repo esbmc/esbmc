@@ -16,14 +16,10 @@ class ai_domain_baset
 {
 protected:
   /// The constructor is expected to produce 'false' or 'bottom'
-  ai_domain_baset()
-  {
-  }
+  ai_domain_baset() = default;
 
 public:
-  virtual ~ai_domain_baset()
-  {
-  }
+  virtual ~ai_domain_baset() = default;
 
   /// how function calls are treated:
   /// a) there is an edge from each call site to the function head

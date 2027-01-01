@@ -446,7 +446,7 @@ distribute_vector_operation(Func func, const expr2tc &op1, const expr2tc &op2)
     for (size_t i = 0; i < members.size(); i++)
     {
       auto &A = members[i];
-      auto &B = vec2->datatype_members[i];
+      const auto &B = vec2->datatype_members[i];
       auto new_op = func(A->type, A, B);
       members[i] = new_op;
     }
@@ -519,6 +519,11 @@ void get_address_taken(
 /// The array or struct that the element or field @p e is part of, or @p e
 /// itself when it is neither. Stops at a dereference or a cast.
 expr2tc whole_object(expr2tc e);
+
+/** Whether the pointer @p e, bitcast to an integer and back, simplifies to e:
+ *  NULL, or the address of a declared object plus constants, under pointer
+ *  casts. Never for CHERI, where the integer loses the capability. */
+bool pointer_survives_bitcast(const expr2tc &e);
 
 /// The symbol under the members, indices and casts of @p e, or nil if
 /// something else, e.g. a dereference, is under them.

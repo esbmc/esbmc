@@ -17,7 +17,7 @@ public:
     : tuple_sym_smt_ast(ctx, s, _name)
   {
   }
-  virtual ~array_sym_smt_ast() = default;
+  ~array_sym_smt_ast() override = default;
 
   smt_astt
   ite(smt_solver_baset *ctx, smt_astt cond, smt_astt falseop) const override;
