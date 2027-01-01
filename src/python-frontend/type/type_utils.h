@@ -103,7 +103,7 @@ public:
   /// other function, such as a parameter called nondet_value.
   static std::string nondet_call_type(const std::string &func_name)
   {
-    if (func_name.rfind("nondet_", 0) != 0)
+    if (!func_name.starts_with("nondet_"))
       return "";
     const std::string name = func_name.substr(func_name.rfind('_') + 1);
     return is_builtin_type(name) || name == "uint" || name == "string" ? name
@@ -125,7 +125,7 @@ public:
       "rpartition",   "rsplit",       "rstrip",    "split",     "splitlines",
       "startswith",   "strip",        "swapcase",  "title",     "translate",
       "upper",        "zfill"};
-    return str_only_methods.count(name) > 0;
+    return str_only_methods.contains(name);
   }
 
   static bool is_consensus_type(const std::string &name)
@@ -153,8 +153,7 @@ public:
 
   static bool is_consensus_func(const std::string &name)
   {
-    return consensus_func_to_type().find(name) !=
-           consensus_func_to_type().end();
+    return consensus_func_to_type().contains(name);
   }
 
   static std::string get_type_from_consensus_func(const std::string &name)
@@ -169,8 +168,8 @@ public:
   /// preprocessor substitutes for `nondet_list`/`nondet_dict`.
   static bool is_nondet_collection_builder(const std::string &name)
   {
-    return name.rfind("_nondet_list_", 0) == 0 ||
-           (name.rfind("_nondet_dict_", 0) == 0 && name != "_nondet_dict_size");
+    return name.starts_with("_nondet_list_") ||
+           (name.starts_with("_nondet_dict_") && name != "_nondet_dict_size");
   }
 
   static bool is_python_model_func(const std::string &name)
@@ -198,7 +197,7 @@ public:
       "EOFError",          "UnboundLocalError",
       "ArithmeticError",   "FloatingPointError",
       "LookupError",       "LinAlgError"};
-    return exceptions.count(name) != 0;
+    return exceptions.contains(name);
   }
 
   static bool is_c_model_func(const std::string &func_name)
@@ -554,6 +553,15 @@ public:
     return integer_spelling(scalar_kind(type)) == "fixed_width_unsigned";
   }
 
+  /// A Python int in the type of the C helper that computed it: `size_t` from
+  /// len(), `int` from str.find().
+  static bool is_c_helper_int(const typet &type)
+  {
+    const type2tc kind = scalar_kind(type);
+    return (kind == size_type2() || kind == int_type2()) &&
+           !is_numpy_numeric_element(kind) && !is_fixed_width_unsigned(type);
+  }
+
   /// A scalar a NumPy operation reads at its dtype: a tagged integer, or a
   /// float narrower than a Python float.
   static bool is_numpy_scalar_type(const typet &type)
@@ -651,7 +659,7 @@ public:
            element.contains("value");
   }
 
-  static inline bool is_type_identifier(const std::string &name)
+  static bool is_type_identifier(const std::string &name)
   {
     static const std::unordered_set<std::string> type_identifiers = {
       "int",
@@ -667,7 +675,7 @@ public:
       "complex",
       "frozenset",
       "NoneType"};
-    return type_identifiers.find(name) != type_identifiers.end();
+    return type_identifiers.contains(name);
   }
 
   /// Copies @p s to @p out with PEP 515 underscore separators removed.

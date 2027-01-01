@@ -17,7 +17,7 @@
 #include <irep2/irep2_utils.h>
 #include <functional>
 // Windows lacks fork() and <sys/wait.h>, so the abort half is POSIX-only.
-#if !defined(_WIN32)
+#ifndef _WIN32
 #  include <csignal>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -87,7 +87,7 @@ bool native_accepts(const shapet &make, bool code_operand)
     return conv.try_convert_body_native(body2, dest);
   }
 
-#if defined(_WIN32)
+#ifdef _WIN32
   return false;
 #else
   const pid_t pid = fork();
@@ -109,7 +109,7 @@ bool native_accepts(const shapet &make, bool code_operand)
 void require_aborts_only_for_non_code(const shapet &make)
 {
   CHECK(native_accepts(make, true));
-#if !defined(_WIN32)
+#ifndef _WIN32
   CHECK_FALSE(native_accepts(make, false));
 #endif
 }

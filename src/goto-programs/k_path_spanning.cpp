@@ -127,7 +127,7 @@ void k_path_spanning_sett::finalize()
   {
     if (g.maximal)
       ++spanning_size_;
-    else if (feasible_claims.count({g.msg, g.loc}) == 0)
+    else if (!feasible_claims.contains({g.msg, g.loc}))
       redundant_claims_.emplace(g.msg, g.loc);
   }
 }
@@ -136,7 +136,7 @@ bool k_path_spanning_sett::is_redundant(
   const std::string &msg,
   const std::string &loc) const
 {
-  return redundant_claims_.count({msg, loc}) > 0;
+  return redundant_claims_.contains({msg, loc});
 }
 
 void k_path_spanning_sett::clear()

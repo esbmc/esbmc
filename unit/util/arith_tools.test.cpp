@@ -84,7 +84,8 @@ TEST_CASE(
     expr2tc migrated;
     migrate_expr(legacy, migrated);
 
-    BigInt vl, v2;
+    BigInt vl;
+    BigInt v2;
     bool fl = to_integer(legacy, vl);
     bool f2 = to_integer(migrated, v2);
     REQUIRE(fl == f2);

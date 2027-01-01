@@ -1,0 +1,3 @@
+regression/esbmc-unix/named_semaphore
+regression/esbmc-unix/named_semaphore_fail
+regression/esbmc-unix/named_semaphore_names

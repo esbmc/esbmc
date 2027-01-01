@@ -110,7 +110,7 @@ raise_to_explicit_alignment(BigInt &max_alignment, const exprt &alignment)
   if (to_integer(alignment, value))
     return;
   if (value > max_alignment)
-    max_alignment = value;
+    max_alignment = std::move(value);
 }
 
 /* A C++ data member of empty class type has no components, yet occupies one
@@ -218,7 +218,7 @@ static void add_padding(struct_typet &type, const namespacet &ns)
         if ((bit_field_bits % config.ansi_c.char_width) != 0)
         {
           const std::size_t pad = config.ansi_c.char_width -
-                                  bit_field_bits % config.ansi_c.char_width;
+                                  (bit_field_bits % config.ansi_c.char_width);
           it = pad_bit_field(
             components, it, pad, std::to_string(it - components.begin()));
         }
@@ -247,7 +247,7 @@ static void add_padding(struct_typet &type, const namespacet &ns)
     if ((bit_field_bits % config.ansi_c.char_width) != 0)
     {
       const std::size_t pad =
-        config.ansi_c.char_width - bit_field_bits % config.ansi_c.char_width;
+        config.ansi_c.char_width - (bit_field_bits % config.ansi_c.char_width);
       pad_bit_field(
         components, components.end(), pad, std::to_string(components.size()));
     }
@@ -442,7 +442,7 @@ static void add_padding(union_typet &type, const namespacet &ns)
     unsignedbv_typet padding_type((size_bits + padding_bits).to_uint64());
 
     struct_typet::componentt component;
-    component.type() = padding_type;
+    component.type() = std::move(padding_type);
     component.set_name(std::string(pad_union_name));
     component.set_is_padding(true);
 
@@ -451,17 +451,20 @@ static void add_padding(union_typet &type, const namespacet &ns)
 
   // Record the union's effective alignment for base-address constraints, as
   // for structs above (see the comment there).
-  if (!type.get_bool("packed") && type.find("alignment").is_nil())
-  {
-    if (union_alignment > 1)
-      type.set("alignment", constant_exprt(union_alignment, size_type()));
-  }
+  if (
+    (!type.get_bool("packed") && type.find("alignment").is_nil()) &&
+    (union_alignment > 1))
+
+    type.set("alignment", constant_exprt(union_alignment, size_type()));
 }
 
 void add_padding(typet &type, const namespacet &ns)
 {
   if (type.is_symbol())
-    return add_padding(const_cast<typet &>(ns.lookup(type)->get_type()), ns);
+  {
+    add_padding(const_cast<typet &>(ns.lookup(type)->get_type()), ns);
+    return;
+  }
 
   /* Only structs and unions get padded, all other types are fine */
   if (type.is_struct())

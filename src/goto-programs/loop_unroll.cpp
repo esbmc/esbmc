@@ -139,7 +139,7 @@ static bool only_back_edge_repeats(
     for (const auto &target : it->targets)
       if (
         (target == head && it != back_edge) || target == back_edge ||
-        (body.count(&*target) && !body.count(&*it)))
+        (body.contains(&*target) && !body.contains(&*it)))
         return false;
   return true;
 }
@@ -248,7 +248,7 @@ bool bounded_loop_unroller::runOnProgram(goto_functionst &goto_functions)
     }
 
   forall_goto_functions (f_it, goto_functions)
-    if (unknown.count(f_it->first) && !is_nil_type(f_it->second.type))
+    if (unknown.contains(f_it->first) && !is_nil_type(f_it->second.type))
       for (const irep_idt &param :
            to_code_type(f_it->second.type).argument_names)
         unknown.insert(param);
@@ -558,7 +558,7 @@ bool apply_intrinsic_unroller::run(goto_functionst &goto_functions)
       continue;
 
     forall_goto_program_instructions (iit, fit->second.body)
-      if (is_unroll_intrinsic(*iit) && !matched_calls.count(&*iit))
+      if (is_unroll_intrinsic(*iit) && !matched_calls.contains(&*iit))
         log_warning(
           "__ESBMC_unroll at {} is not directly followed by a loop; the "
           "annotation will be ignored. Place it immediately before the loop "

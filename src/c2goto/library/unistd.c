@@ -129,4 +129,31 @@ __ESBMC_HIDE:;
   __esbmc_any_bytes(buf, size);
   return (ssize_t)len;
 }
+
+/* Any string, as getenv returns, or a null pointer. */
+static char *__esbmc_text_or_error(void)
+{
+__ESBMC_HIDE:;
+  size_t size = nondet_ulong();
+  if (!size)
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  char *text = __ESBMC_alloca(size);
+  text[size - 1] = 0;
+  return text;
+}
+
+char *ttyname(int fd)
+{
+__ESBMC_HIDE:;
+  return __esbmc_text_or_error();
+}
+
+char *getlogin(void)
+{
+__ESBMC_HIDE:;
+  return __esbmc_text_or_error();
+}
 #endif

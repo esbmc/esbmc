@@ -164,7 +164,7 @@ bool calls_are_supported(
 irep_idt loop_function(const goto_functionst &fns)
 {
   const irep_idt c_main = "c:@F@main";
-  return fns.function_map.count(c_main) ? c_main : irep_idt(ld_scan_loop_id);
+  return fns.function_map.contains(c_main) ? c_main : irep_idt(ld_scan_loop_id);
 }
 
 bool recognise(const goto_functionst &fns, loop_shapet &shape)
@@ -457,10 +457,17 @@ bool extract_transition_system(
   // Marker regions: [init_first, init_last] [pre_first, pre_last]
   // [post_first, post_last], then the suffix.
   const size_t none = SIZE_MAX;
-  size_t init_first = none, pre_first = none, pre_last = none,
-         post_first = none, post_last = none;
-  std::vector<expr2tc> init(n), pre(n), post(n);
-  std::vector<int> seen_init(n), seen_pre(n), seen_post(n);
+  size_t init_first = none;
+  size_t pre_first = none;
+  size_t pre_last = none;
+  size_t post_first = none;
+  size_t post_last = none;
+  std::vector<expr2tc> init(n);
+  std::vector<expr2tc> pre(n);
+  std::vector<expr2tc> post(n);
+  std::vector<int> seen_init(n);
+  std::vector<int> seen_pre(n);
+  std::vector<int> seen_post(n);
   for (size_t i = 0; i < steps.size(); i++)
   {
     const auto &s = *steps[i];
@@ -542,8 +549,10 @@ bool extract_transition_system(
   // Prefix [0, init_first), havoc region (init, pre_first), body
   // (pre_last, post_first), suffix (post_last, ...). The suffix runs in the
   // step that exits, which has no successor, so what it writes is not state.
-  std::unordered_set<expr2tc, irep2_hash> body_lhs, suffix_lhs;
-  expr2tc prefix_assumpt = gen_true_expr(), body_assumpt = gen_true_expr();
+  std::unordered_set<expr2tc, irep2_hash> body_lhs;
+  std::unordered_set<expr2tc, irep2_hash> suffix_lhs;
+  expr2tc prefix_assumpt = gen_true_expr();
+  expr2tc body_assumpt = gen_true_expr();
   for (size_t i = 0; i < steps.size(); i++)
   {
     const auto &s = *steps[i];
@@ -641,7 +650,7 @@ bool extract_transition_system(
   for (const auto &e : init)
     collect_symbols(e, prefix_syms, prefix_seen);
   for (const auto &e : step_local)
-    if (prefix_syms.count(e))
+    if (prefix_syms.contains(e))
     {
       log_warning(
         "step variable {} is also defined before the loop",
@@ -650,14 +659,15 @@ bool extract_transition_system(
     }
   ts.set_step_local(std::move(step_local));
 
-  std::unordered_set<std::string> before_loop, state;
+  std::unordered_set<std::string> before_loop;
+  std::unordered_set<std::string> state;
   for (const auto &d : ts.prefix_defs)
     before_loop.insert(l1_name(to_equality2t(d).side_1));
   for (const auto &e : pre)
     state.insert(l1_name(e));
   for (const auto &e : body_lhs)
     if (
-      before_loop.count(l1_name(e)) && !state.count(l1_name(e)) &&
+      before_loop.contains(l1_name(e)) && !state.contains(l1_name(e)) &&
       !has_prefix(to_symbol2t(e).thename, "goto_symex::"))
     {
       log_warning(
@@ -671,11 +681,13 @@ bool extract_transition_system(
 
   std::set<std::string> input_names;
   for (const auto &s : eq->SSA_steps)
-    if (s.is_assignment() && is_input_symbol(s.rhs) && body_syms.count(s.rhs))
-      if (input_names.insert(to_symbol2t(s.rhs).thename.as_string()).second)
-        ts.inputs.emplace_back(
-          s.rhs,
-          from_expr(ns, "", s.original_lhs) + " line " +
-            s.source.pc->location.get_line().as_string());
+    if (
+      (s.is_assignment() && is_input_symbol(s.rhs) &&
+       body_syms.contains(s.rhs)) &&
+      (input_names.insert(to_symbol2t(s.rhs).thename.as_string()).second))
+      ts.inputs.emplace_back(
+        s.rhs,
+        from_expr(ns, "", s.original_lhs) + " line " +
+          s.source.pc->location.get_line().as_string());
   return true;
 }

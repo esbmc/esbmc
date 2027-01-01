@@ -33,7 +33,8 @@ exprt jimple_method::to_exprt(
   if (!modifiers.is_static())
   {
     auto this_type = int_type(); // TODO: support the struct type
-    std::string param_id, param_name;
+    std::string param_id;
+    std::string param_name;
 
     std::ostringstream oss;
     oss << "@this";
@@ -63,7 +64,8 @@ exprt jimple_method::to_exprt(
 
     code_typet::argumentt param;
 
-    std::string param_id, param_name;
+    std::string param_id;
+    std::string param_name;
 
     std::ostringstream oss;
     oss << "@parameter" << i;
@@ -86,7 +88,7 @@ exprt jimple_method::to_exprt(
   }
 
   // Apparently, if the type has no arguments, we assume ellipsis
-  if (!method_type.arguments().size())
+  if (method_type.arguments().empty())
     method_type.make_ellipsis();
 
   added_symbol.set_type(migrate_type(method_type));
@@ -103,7 +105,7 @@ void jimple_method::from_json(const json &j)
   // Method type
   j.at("type").get_to(type);
 
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     jimple_type t;
     x.get_to(t);

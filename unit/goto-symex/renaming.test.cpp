@@ -382,7 +382,7 @@ TEST_CASE(
   REQUIRE(a == b);
   REQUIRE(a.compare(b) == 0);
 
-  REQUIRE(a.base_name == irep_idt());
+  REQUIRE(a.base_name.empty());
   REQUIRE(a.lev == symbol_renaming_level::level0);
   REQUIRE(a.l1_num == 0);
   REQUIRE(a.t_num == 0);

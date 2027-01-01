@@ -186,7 +186,7 @@ static bool is_pure_clause_node(const std::string &node_type)
     "Div",   "FloorDiv",  "Mod",    "Pow",     "LShift", "RShift",
     "BitOr", "BitXor",    "BitAnd", "Eq",      "NotEq",  "Lt",
     "LtE",   "Gt",        "GtE",    "Is",      "IsNot"};
-  return pure.count(node_type) != 0;
+  return pure.contains(node_type);
 }
 
 /// Names the Python construct rather than the AST spelling where they differ.
@@ -426,7 +426,7 @@ exprt function_call_builder::build_old_snapshot() const
 
   exprt snapshot("dereference", target.type());
   snapshot.copy_to_operands(typed);
-  snapshot.location() = location;
+  snapshot.location() = std::move(location);
   return snapshot;
 }
 
@@ -1060,7 +1060,7 @@ std::string function_call_builder::subscript_receiver_class(
 
   // A push converted later, e.g. further down a loop body, must not change
   // the class this call was dispatched on.
-  converter_.defer_check([&converter = converter_, list_id, cls, message]() {
+  converter_.defer_check([&converter = converter_, list_id, cls, message] {
     if (recorded_element_classes(converter, list_id) != std::set{cls})
       throw std::runtime_error(message);
   });
@@ -1118,6 +1118,21 @@ bool function_call_builder::overridden_below(
   return false;
 }
 
+/// What @p expr, read in @p def, stands for: the value assigned to it when it
+/// is a name @p def binds nowhere else, else @p expr itself.
+static const nlohmann::json &
+once_assigned_value(const nlohmann::json &expr, const nlohmann::json &def)
+{
+  if (expr.value("_type", "") != "Name")
+    return expr;
+  const std::string name = expr["id"].get<std::string>();
+  std::vector<const nlohmann::json *> values;
+  json_utils::collect_plain_assigned_values(def["body"], name, values, true);
+  return values.size() == 1 && json_utils::count_name_bindings(def, name) == 1
+           ? *values[0]
+           : expr;
+}
+
 /// The module class built by the only return of @p def when that return is
 /// its last statement; empty otherwise.
 std::string
@@ -1126,12 +1141,14 @@ function_call_builder::sole_constructed_class(const nlohmann::json &def) const
   std::vector<const nlohmann::json *> returns;
   collect_returns(def["body"], returns);
   const nlohmann::json &last = def["body"].back();
-  if (
-    returns.size() != 1 || returns[0] != &last || last["value"].is_null() ||
-    last["value"].value("_type", "") != "Call" ||
-    last["value"]["func"].value("_type", "") != "Name")
+  if (returns.size() != 1 || returns[0] != &last || last["value"].is_null())
     return "";
-  const std::string built = last["value"]["func"].value("id", "");
+  const nlohmann::json &value = once_assigned_value(last["value"], def);
+  if (
+    value.value("_type", "") != "Call" ||
+    value["func"].value("_type", "") != "Name")
+    return "";
+  const std::string built = value["func"].value("id", "");
   return json_utils::is_class(built, converter_.ast()) &&
              converter_.class_mro(built)
            ? built
@@ -1139,9 +1156,9 @@ function_call_builder::sole_constructed_class(const nlohmann::json &def) const
 }
 
 /// The class `cls.method` constructs when its only return is the last
-/// statement and builds a module class, provided no class derived from @p cls,
-/// wherever it is defined, overrides it (the receiver may be an instance of
-/// one). Empty otherwise.
+/// statement and gives a new instance of a module class, provided no class
+/// derived from @p cls, wherever it is defined, overrides it (the receiver may
+/// be an instance of one). Empty otherwise.
 std::string function_call_builder::method_result_class(
   const std::string &cls,
   const std::string &method) const
@@ -1204,7 +1221,7 @@ bool function_call_builder::program_defines_method(
 std::string function_call_builder::call_receiver_class(
   const nlohmann::json &inner_call) const
 {
-  const auto inferred = [&]() {
+  const auto inferred = [&] {
     return converter_.get_type_handler().get_operand_type(inner_call);
   };
   const std::string from_self = self_method_result_class(inner_call);
@@ -1276,6 +1293,18 @@ function_call_builder::called_name_receiver(const std::string &name) const
   return returns_list ? "list" : name;
 }
 
+// The id of a callee that is no nested function. It starts out with the class
+// of the caller, but a bare name read in a method is never a method.
+static symbol_id callee_id(
+  symbol_id id,
+  const std::string &func_type,
+  const std::string &class_name)
+{
+  if (func_type == "Name" && class_name.empty())
+    id.set_class("");
+  return id;
+}
+
 symbol_id function_call_builder::build_function_id() const
 {
   const std::string &python_file = converter_.python_file();
@@ -1290,7 +1319,9 @@ symbol_id function_call_builder::build_function_id() const
 
   const std::string &func_type = func_json["_type"];
 
-  std::string func_name, obj_name, class_name;
+  std::string func_name;
+  std::string obj_name;
+  std::string class_name;
 
   symbol_id function_id(python_file, current_class_name, current_function_name);
 
@@ -1670,7 +1701,7 @@ symbol_id function_call_builder::build_function_id() const
       // would read the struct's bytes as a C string and yield a wrong size.
       const bool var_symbol_is_dict = converter_.holds_dict(var_symbol);
 
-      auto is_list_slice_assignment = [&]() -> bool {
+      auto is_list_slice_assignment = [&] -> bool {
         nlohmann::json var_value = json_utils::get_var_value(
           var_name,
           converter_.get_current_func_name(),
@@ -1714,20 +1745,20 @@ symbol_id function_call_builder::build_function_id() const
       };
 
       // Check if this is a tuple by looking up the variable's type
-      if (var_type == "tuple" || var_type.empty())
+      if (
+        (var_type == "tuple" || var_type.empty()) &&
+        (var_symbol &&
+         tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol))))
+
       {
-        if (
-          var_symbol &&
-          tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol)))
-        {
-          // Mark this as a tuple len() call
-          func_name = "__ESBMC_len_tuple";
-          function_id.clear();
-          function_id.set_prefix("esbmc:");
-          function_id.set_function(func_name);
-          return function_id;
-        }
+        // Mark this as a tuple len() call
+        func_name = "__ESBMC_len_tuple";
+        function_id.clear();
+        function_id.set_prefix("esbmc:");
+        function_id.set_function(func_name);
+        return function_id;
       }
+
       if (var_type == "dict" || var_symbol_is_dict)
       {
         // Mark this as a dict len() call
@@ -1897,7 +1928,7 @@ symbol_id function_call_builder::build_function_id() const
     }
   }
 
-  return function_id;
+  return callee_id(function_id, func_type, class_name);
 }
 
 static bool defines_class(const nlohmann::json &node, const std::string &name)
@@ -2291,7 +2322,7 @@ exprt function_call_builder::build_c_intrinsic_call(
   code_typet fn_type;
   fn_type.return_type() = empty_typet();
   if (is_unroll)
-    fn_type.arguments().push_back(code_typet::argumentt(int_type()));
+    fn_type.arguments().emplace_back(int_type());
 
   locationt location = converter_.get_location_from_decl(call_);
   const std::string symbol_name = "c:@F@" + func_name;
@@ -2305,7 +2336,7 @@ exprt function_call_builder::build_c_intrinsic_call(
     call.arguments().push_back(
       build_typecast(converter_.get_expr(call_["args"][0]), int_type()));
   call.type() = empty_typet();
-  call.location() = location;
+  call.location() = std::move(location);
   return call;
 }
 
@@ -2425,7 +2456,7 @@ exprt function_call_builder::build() const
     code_typet list_get_size_type;
     list_get_size_type.return_type() = size_type();
     code_typet::argumentt arg_type;
-    arg_type.type() = keys_type;
+    arg_type.type() = std::move(keys_type);
     list_get_size_type.arguments().push_back(arg_type);
 
     symbol_exprt list_get_size_func(
@@ -2507,7 +2538,7 @@ exprt function_call_builder::build() const
     // Create code_assert statement with cover property
     code_assertt cover_code(negated_condition);
     locationt loc = converter_.get_location_from_decl(call_);
-    cover_code.location() = loc;
+    cover_code.location() = std::move(loc);
 
     return cover_code;
   }
@@ -2545,7 +2576,7 @@ exprt function_call_builder::build() const
       code_function_callt atomic_call;
       atomic_call.function() = symbol_exprt("c:@F@" + func_name, atomic_type);
       atomic_call.type() = empty_typet();
-      atomic_call.location() = location;
+      atomic_call.location() = std::move(location);
       return atomic_call;
     }
   }
@@ -2578,7 +2609,7 @@ exprt function_call_builder::build() const
 
       code_typet fn_type;
       fn_type.return_type() = uint_type();
-      fn_type.arguments().push_back(code_typet::argumentt(param_type));
+      fn_type.arguments().emplace_back(param_type);
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2591,7 +2622,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = fn_type.return_type();
-      call.location() = location;
+      call.location() = std::move(location);
       call.arguments().push_back(arg);
       return call;
     }
@@ -2622,7 +2653,7 @@ exprt function_call_builder::build() const
       code_typet fn_type;
       fn_type.return_type() = empty_typet();
       if (takes_uint_arg)
-        fn_type.arguments().push_back(code_typet::argumentt(uint_type()));
+        fn_type.arguments().emplace_back(uint_type());
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2635,7 +2666,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = empty_typet();
-      call.location() = location;
+      call.location() = std::move(location);
 
       if (takes_uint_arg)
       {
@@ -2665,7 +2696,7 @@ exprt function_call_builder::build() const
     {
       code_typet code_type;
       code_type.return_type() = long_long_int_type();
-      code_type.arguments().push_back(pointer_typet(empty_typet()));
+      code_type.arguments().emplace_back(pointer_typet(empty_typet()));
 
       const std::string &python_file = converter_.python_file();
       const std::string &func_name = function_id.get_function();

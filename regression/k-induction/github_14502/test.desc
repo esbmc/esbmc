@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --bidirectional --smt-symex-guard --max-k-step 6
+^  PASSED .*assertion !\(y == 
+^VERIFICATION SUCCESSFUL$

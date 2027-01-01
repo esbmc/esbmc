@@ -724,11 +724,14 @@ list before the havoc and assumes it is unchanged afterward, so the run reports
 a target the clause does not list, such as `global[6]` here, fails with
 `assigns compliance: ... not in assigns clause`.
 
-For an array of more than 256 elements, the element-wise frame is not
-generated: the loop rule then says nothing about the array's other elements,
-so an assertion about one of them cannot be proved. The compliance check still
-applies, against the array as it is after the havoc
-([#10745](https://github.com/esbmc/esbmc/pull/10745)).
+An index that the loop changes, as in `__ESBMC_loop_assigns(i, global[i])`,
+names the element at the value `i` has when an iteration starts. Each iteration
+may write only the element it names. An element stays unchanged over the loop if
+the invariant and the loop condition rule out every iteration that names it:
+with the invariant `i >= 0 && i <= 7` and the condition `i < 7`, `global[7]` does.
+ESBMC assumes nothing about such an array if it has more than 256 elements, or
+if the loop also writes through a pointer, so an assertion about one of its
+elements cannot be proved. The check of each iteration still applies.
 
 Both macros must be placed **before the loop**, as statements ending with `;`.
 `__ESBMC_loop_assigns` takes one to sixteen targets. More than sixteen fail
