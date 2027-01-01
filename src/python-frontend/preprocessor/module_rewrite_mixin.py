@@ -33,7 +33,7 @@ from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
 from preprocessor.property_setters import call_property_setters
 from preprocessor.path_join import nest_path_join_parts
-from preprocessor.function_value_dispatch import dispatch_mixed_function_values
+from preprocessor.function_copies import dispatch_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
 from preprocessor.imported_class_aliases import unalias_imported_classes
 from preprocessor.unread_loop_targets import mark_unread_loop_targets
@@ -596,7 +596,7 @@ class ModuleRewriteMixin:
         if not decorated:
             return
         if entry:
-            dispatch_mixed_function_values(node, self.module_name)
+            dispatch_function_values(node, self.module_name)
         reject_mixed_function_values(node, self.module_name)
 
     def prepare_module(self, node, alias_seed=frozenset(), wrapper_seed=None, entry=False):
@@ -647,7 +647,7 @@ class ModuleRewriteMixin:
         if entry:
             lower_dict_function_reads(node)
             wrap_never_callable_values(node)
-            dispatch_mixed_function_values(node, self.module_name)
+            dispatch_function_values(node, self.module_name)
         reject_mixed_function_values(node, self.module_name)
         if entry:
             tag_held_methods(node)
