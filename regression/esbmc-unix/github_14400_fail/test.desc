@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 1
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+\d+\s+y is not 1$
+^\s+NOT CHECKED\s+\[t\.assertion\.1\]\s+line\s+\d+\s+x is not 1
+^VERIFICATION FAILED$
