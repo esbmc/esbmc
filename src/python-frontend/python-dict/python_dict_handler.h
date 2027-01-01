@@ -639,6 +639,13 @@ public:
     return it != m.end() ? it->second : empty;
   }
 
+  /// Records the key type that the annotation `dict[K, V]` of a parameter
+  /// states. The dict itself is built by the caller, so nothing else tells how
+  /// to read a key taken from `list(d)` or `sorted(d)`.
+  void seed_param_key_type(
+    const std::string &param_id,
+    const nlohmann::json &annotation);
+
   /**
    * @brief Handles dict.update() method calls.
    * Implements Python's dict.update(other) semantics:
