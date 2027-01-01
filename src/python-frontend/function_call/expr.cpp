@@ -666,6 +666,9 @@ exprt function_call_expr::abstract_instantiation_error(
 
 exprt function_call_expr::call_argument_error(const symbolt &func_symbol) const
 {
+  const std::string receiver = builtin_receiver_type(func_symbol);
+  if (!receiver.empty())
+    return raise_has_no_method(receiver);
   exprt error =
     check_argument_types(&func_symbol, call_["args"], call_["keywords"]);
   return error.is_nil() ? unbound_method_error(func_symbol) : error;
@@ -3776,6 +3779,24 @@ bool function_call_expr::is_unknown_method_on_list_attribute() const
   return attribute_only_stores(
            converter_.ast(), func["value"].value("attr", ""), stores_list) &&
          type_handler::is_list_type(converter_.get_expr(func["value"]).type());
+}
+
+/// The builtin type of the receiver in `a.put(v)` when the call resolved to
+/// the program's own function put, which is not a method of that type; else
+/// empty.
+std::string
+function_call_expr::builtin_receiver_type(const symbolt &callee) const
+{
+  if (call_["func"]["_type"] != "Attribute")
+    return "";
+  const nlohmann::json &receiver = call_["func"]["value"];
+  if (receiver.value("_type", "") != "Name")
+    return "";
+  const std::string type =
+    type_handler_.get_var_type(receiver["id"].get<std::string>());
+  const bool own_function = converter_.is_program_file(
+    symbol_id::from_string(callee.id.as_string()).get_filename());
+  return own_function && type_utils::is_builtin_type(type) ? type : "";
 }
 
 exprt function_call_expr::raise_has_no_method(const std::string &type) const
