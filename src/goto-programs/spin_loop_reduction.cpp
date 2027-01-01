@@ -3,7 +3,9 @@
 #include <irep2/irep2_utils.h>
 #include <util/symtab/symbol_generator.h>
 
+#include <algorithm>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -87,62 +89,200 @@ bool is_inert(const goto_programt::instructiont &i)
          i.type == DEAD || (i.is_other() && is_code_expression2t(i.code));
 }
 
-/// Records the assignment \p it in \p loop, if it writes a scalar local that
-/// no pointer reaches or a shared global scalar.
-bool record_assignment(
-  spin_loopt &loop,
-  targett it,
-  const namespacet &ns,
-  const std::set<irep_idt> &escaped,
-  const std::set<irep_idt> &declared,
-  std::set<irep_idt> &assigned)
+/// Whether \p e allocates, or has another effect than a nondet value.
+bool has_side_effect(const expr2tc &e)
 {
-  const expr2tc &lhs = to_code_assign2t(it->code).target;
-  if (!is_symbol2t(lhs) || !(is_number_type(lhs) || is_pointer_type(lhs)))
+  if (is_nil_expr(e))
     return false;
-  const irep_idt &name = to_symbol2t(lhs).thename;
-  const symbolt *symbol = ns.lookup(name);
-  if (!symbol || escaped.count(name))
-    return false;
-  if (symbol->static_lifetime)
-  {
-    if (!is_partial_order_global(ns, name))
-      return false;
-    loop.shared_writes.push_back(it);
-  }
-  else if (!declared.count(name) && assigned.insert(name).second)
-    loop.locals.push_back(lhs);
-  return true;
+  if (
+    is_sideeffect2t(e) &&
+    to_sideeffect2t(e).kind != sideeffect2t::allockind::nondet)
+    return true;
+  bool found = false;
+  e->foreach_operand([&](const expr2tc &op) { found |= has_side_effect(op); });
+  return found;
 }
 
-/// The loop that ends in the backward goto \p back, if its body is
-/// straight-line code and branches that stay inside it, with assignments only
-/// to scalar locals that no pointer reaches and to shared global scalars.
+/// Finds the functions that leave no trace but the value they return: each
+/// writes only its own locals, has no loop, and calls only such functions.
+class reading_functionst
+{
+public:
+  reading_functionst(const goto_functionst &functions, const namespacet &ns)
+    : functions(functions), ns(ns)
+  {
+  }
+
+  /// Whether \p code calls one of them by name.
+  bool is_call(const expr2tc &code)
+  {
+    const expr2tc &callee = to_code_function_call2t(code).function;
+    return is_symbol2t(callee) && contains(to_symbol2t(callee).thename);
+  }
+
+private:
+  const goto_functionst &functions;
+  const namespacet &ns;
+  /// A function whose body is being read counts as writing: it is recursive.
+  std::map<irep_idt, bool> known{{"c:@F@__ESBMC_yield", true}};
+
+  bool contains(const irep_idt &name)
+  {
+    const auto [entry, unseen] = known.emplace(name, false);
+    const auto fn = functions.function_map.find(name);
+    if (
+      unseen && fn != functions.function_map.end() && fn->second.body_available)
+      entry->second = std::all_of(
+        fn->second.body.instructions.begin(),
+        fn->second.body.instructions.end(),
+        [this](const auto &i) { return only_reads(i); });
+    return entry->second;
+  }
+
+  bool only_reads(const goto_programt::instructiont &i)
+  {
+    if (i.is_goto())
+      return !i.is_backwards_goto();
+    if (i.is_assign())
+      return writes_local(to_code_assign2t(i.code).target) &&
+             !has_side_effect(to_code_assign2t(i.code).source);
+    if (i.is_function_call())
+      return writes_local(to_code_function_call2t(i.code).ret) &&
+             is_call(i.code);
+    return is_inert(i) || i.is_decl() || i.is_return() || i.is_end_function() ||
+           i.is_atomic_begin() || i.is_atomic_end();
+  }
+
+  /// Whether \p lhs is nil or part of a local, and not reached by a pointer.
+  bool writes_local(const expr2tc &lhs) const
+  {
+    if (is_nil_expr(lhs))
+      return true;
+    if (is_member2t(lhs))
+      return writes_local(to_member2t(lhs).source_value);
+    if (is_index2t(lhs))
+      return is_array_type(to_index2t(lhs).source_value) &&
+             writes_local(to_index2t(lhs).source_value);
+    const symbolt *symbol =
+      is_symbol2t(lhs) ? ns.lookup(to_symbol2t(lhs).thename) : nullptr;
+    return symbol && !symbol->static_lifetime;
+  }
+};
+
+/// Reads a loop's body and records what it writes: scalar locals that no
+/// pointer reaches, and shared global scalars.
+class body_readert
+{
+public:
+  body_readert(
+    spin_loopt &loop,
+    const namespacet &ns,
+    const std::set<irep_idt> &escaped,
+    reading_functionst &readers)
+    : loop(loop), ns(ns), escaped(escaped), readers(readers)
+  {
+  }
+
+  /// Whether the loop may have the instruction \p it: an inert one, a branch
+  /// inside the loop, a write it can record, a call of a function that only
+  /// reads, or the start or end of an atomic section.
+  bool accepts(targett it)
+  {
+    if (!tracks_section(*it))
+      return false;
+    switch (it->type)
+    {
+    case DECL:
+      declared.insert(to_code_decl2t(it->code).value);
+      return true;
+    case GOTO:
+      return branches_inside(
+        it, loop.head->location_number, loop.back->location_number + 1);
+    case ASSIGN:
+      return record_write(it, to_code_assign2t(it->code).target);
+    case FUNCTION_CALL:
+    {
+      const expr2tc &ret = to_code_function_call2t(it->code).ret;
+      return readers.is_call(it->code) &&
+             (is_nil_expr(ret) || record_write(it, ret));
+    }
+    case ATOMIC_BEGIN:
+    case ATOMIC_END:
+      return true;
+    default:
+      return is_inert(*it);
+    }
+  }
+
+  bool in_section() const
+  {
+    return atomic;
+  }
+
+private:
+  spin_loopt &loop;
+  const namespacet &ns;
+  const std::set<irep_idt> &escaped;
+  reading_functionst &readers;
+  std::set<irep_idt> declared, assigned;
+  bool atomic = false;
+
+  /// False if an atomic section is nested or a jump may enter or leave it,
+  /// since an iteration might then end inside one.
+  bool tracks_section(const goto_programt::instructiont &i)
+  {
+    if (atomic && (i.is_goto() || i.is_target()))
+      return false;
+    if (!i.is_atomic_begin() && !i.is_atomic_end())
+      return true;
+    const bool was_atomic = atomic;
+    atomic = i.is_atomic_begin();
+    return atomic != was_atomic;
+  }
+
+  bool record_write(targett it, const expr2tc &lhs)
+  {
+    if (!is_symbol2t(lhs) || !(is_number_type(lhs) || is_pointer_type(lhs)))
+      return false;
+    const irep_idt &name = to_symbol2t(lhs).thename;
+    const symbolt *symbol = ns.lookup(name);
+    if (!symbol || escaped.count(name))
+      return false;
+    if (symbol->static_lifetime)
+    {
+      if (!is_partial_order_global(ns, name))
+        return false;
+      loop.shared_writes.push_back(it);
+    }
+    else if (!declared.count(name) && assigned.insert(name).second)
+      loop.locals.push_back(lhs);
+    return true;
+  }
+};
+
+/// The loop that ends in the backward goto \p back, if it is entered only at
+/// its head, a body_readert accepts all of its body, and no iteration ends in
+/// an atomic section.
 std::optional<spin_loopt> analyse_loop(
   const goto_programt &body,
   targett back,
   const namespacet &ns,
-  const std::set<irep_idt> &escaped)
+  const std::set<irep_idt> &escaped,
+  reading_functionst &readers)
 {
   if (back->targets.size() != 1)
     return {};
   spin_loopt loop{back->get_target(), back, {}, {}};
-  const unsigned first = loop.head->location_number;
-  const unsigned last = back->location_number + 1;
-  if (!entered_only_at_head(body, first, last - 1))
+  if (!entered_only_at_head(
+        body, loop.head->location_number, back->location_number))
     return {};
 
-  std::set<irep_idt> declared, assigned;
+  body_readert reader(loop, ns, escaped, readers);
   for (targett it = loop.head; it != back; ++it)
-  {
-    if (it->is_decl())
-      declared.insert(to_code_decl2t(it->code).value);
-    else if (
-      !(it->is_goto() && branches_inside(it, first, last)) && !is_inert(*it) &&
-      !(it->is_assign() &&
-        record_assignment(loop, it, ns, escaped, declared, assigned)))
+    if (!reader.accepts(it))
       return {};
-  }
+  if (reader.in_section())
+    return {};
   return loop;
 }
 
@@ -207,6 +347,7 @@ unsigned reduce_spin_loops(goto_functionst &goto_functions, contextt &context)
 {
   const namespacet ns(context);
   symbol_generator names("partial_order::");
+  reading_functionst readers(goto_functions, ns);
   unsigned reduced = 0;
   for (auto &[name, fn] : goto_functions.function_map)
   {
@@ -218,7 +359,7 @@ unsigned reduce_spin_loops(goto_functionst &goto_functions, contextt &context)
          it != fn.body.instructions.end();
          ++it)
       if (it->is_backwards_goto())
-        if (auto loop = analyse_loop(fn.body, it, ns, escaped))
+        if (auto loop = analyse_loop(fn.body, it, ns, escaped, readers))
           loops.push_back(*loop);
     for (spin_loopt &loop : loops)
       cut_idle_iterations(loop, fn.body, context, names);
