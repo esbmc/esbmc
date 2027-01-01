@@ -871,6 +871,19 @@ static bool is_generic_input_name(const std::string &name)
   return generic.count(name) != 0;
 }
 
+/// @p name, or, when it is generic, the source variable @p names gives for the
+/// nondet symbol @p nondet.
+static std::string input_name(
+  const std::string &name,
+  const std::string &nondet,
+  const std::unordered_map<std::string, std::string> &names)
+{
+  if (!is_generic_input_name(name))
+    return name;
+  const auto named = names.find(nondet);
+  return named == names.end() ? name : named->second;
+}
+
 /// The name of the first variable or parameter each nondet symbol is copied
 /// into. nondet_int() fills a `$nondet_int$` temporary first (#9923), so the
 /// step that draws the value names only the temporary (#10009).
@@ -1113,12 +1126,7 @@ void pytest_generator::collect(
         continue;
       }
 
-      if (is_generic_input_name(var_name))
-      {
-        const auto named = source_names.find(sym.thename.as_string());
-        if (named != source_names.end())
-          var_name = named->second;
-      }
+      var_name = input_name(var_name, sym.thename.as_string(), source_names);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
@@ -1339,6 +1347,8 @@ void pytest_generator::generate_single(
   if (func_name.empty())
     func_name = "test_function"; // Fallback
 
+  const auto source_names = input_source_names(target);
+
   // Traverse SSA steps to extract nondet variables
   for (auto const &SSA_step : target.SSA_steps)
   {
@@ -1507,6 +1517,8 @@ void pytest_generator::generate_single(
         composites.dict_values.push_back({sym.thename.as_string(), value_str});
         continue;
       }
+
+      var_name = input_name(var_name, sym.thename.as_string(), source_names);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
