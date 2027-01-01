@@ -877,6 +877,10 @@ static bool is_generic_input_name(const std::string &name)
 std::unordered_map<std::string, std::string>
 pytest_generator::input_source_names(const symex_target_equationt &target)
 {
+  // Names the generated file binds itself; a parameter of that name would
+  // shadow them, so such an input keeps its argN name.
+  static const std::unordered_set<std::string> generated_names = {
+    "deque", "builtins", "runpy", "pytest", "NONDET", "assume", "monkeypatch"};
   // The nondet symbol each symbol was last assigned, by its unrenamed name.
   std::unordered_map<std::string, std::string> origin;
   std::unordered_map<std::string, std::string> names;
@@ -900,7 +904,7 @@ pytest_generator::input_source_names(const symex_target_equationt &target)
     const symbol2t &lhs = to_symbol2t(step.lhs);
     origin[lhs.thename.as_string()] = nondet;
     const std::string name = clean_variable_name(lhs.get_symbol_name());
-    if (!is_generic_input_name(name))
+    if (!is_generic_input_name(name) && !generated_names.count(name))
       names.emplace(nondet, name);
   }
   return names;
