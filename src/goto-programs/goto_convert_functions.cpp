@@ -6,6 +6,7 @@
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
@@ -45,19 +46,6 @@ void goto_convert_functionst::goto_convert()
   functions.compute_location_numbers();
 }
 
-static bool names_symbol(const expr2tc &expr, const irep_idt &id)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_symbol2t(expr) && to_symbol2t(expr).thename == id)
-    return true;
-  bool found = false;
-  expr->foreach_operand([&found, &id](const expr2tc &op) {
-    found = found || names_symbol(op, id);
-  });
-  return found;
-}
-
 // Calls by name are already lowered, so a body that still names an allocator
 // takes its address.
 static bool
@@ -66,8 +54,8 @@ is_address_taken(const goto_functionst &functions, const irep_idt &id)
   forall_goto_functions (it, functions)
     for (const auto &instruction : it->second.body.instructions)
       if (
-        names_symbol(instruction.code, id) ||
-        names_symbol(instruction.guard, id))
+        mentions_symbol(instruction.code, id) ||
+        mentions_symbol(instruction.guard, id))
         return true;
   return false;
 }

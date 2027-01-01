@@ -6416,7 +6416,9 @@ void clang_c_convertert::get_start_location_from_stmt(
     function_name = get_decl_name(*current_functionDecl);
 
   clang::PresumedLoc PLoc;
-  get_presumed_location(stmt.getSourceRange().getBegin(), PLoc);
+  // Not the whole range: the end of a case label is found by walking the
+  // labels nested in it.
+  get_presumed_location(stmt.getBeginLoc(), PLoc);
 
   set_location(PLoc, function_name, location);
 }

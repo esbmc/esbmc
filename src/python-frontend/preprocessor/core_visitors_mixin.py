@@ -855,13 +855,28 @@ class CoreVisitorsMixin:
             return isinstance(arg.value, str)
         return self._is_str_name(arg)
 
-    def _maybe_rewrite_sorted_over_str(self, node):
-        """sorted(s) of a str -> sorted([c for c in s]).
+    def _is_deque_over_str_or_tuple(self, node):
+        """Whether node is deque(s) of a str or tuple constant or name."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "deque" and len(node.args) == 1 and not node.keywords):
+            return False
+        arg = node.args[0]
+        if isinstance(arg, ast.Tuple):
+            return True
+        if isinstance(arg, ast.Name) and self.known_variable_types.get(arg.id) == "tuple":
+            return True
+        if isinstance(arg, ast.Constant):
+            return isinstance(arg.value, str)
+        return self._is_str_name(arg)
 
-        sorted() reads its argument as a list, so a str's bytes were read as
-        list items (an array bounds violation).
+    def _maybe_rewrite_sorted_over_str(self, node):
+        """sorted(s) of a str, or deque(s) of a str or tuple ->
+        sorted([c for c in s]) or deque([c for c in s]).
+
+        Both models read their argument as a list, so a str's bytes or a
+        tuple's members were read as list items (an array bounds violation).
         """
-        if not self._is_sorted_over_str(node):
+        if not (self._is_sorted_over_str(node) or self._is_deque_over_str_or_tuple(node)):
             return None
         arg = node.args[0]
         elem = f"__esbmc_sorted_char_{node.lineno}_{node.col_offset}"

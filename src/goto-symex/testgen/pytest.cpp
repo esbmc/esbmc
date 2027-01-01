@@ -871,12 +871,35 @@ static bool is_generic_input_name(const std::string &name)
   return generic.count(name) != 0;
 }
 
+/// @p name, or, when it is generic, the source variable @p names gives for the
+/// nondet symbol @p nondet. A name equal to @p callee would shadow the function
+/// the test calls, so it comes back empty, which becomes argN.
+static std::string input_name(
+  const std::string &name,
+  const std::string &nondet,
+  const std::unordered_map<std::string, std::string> &names,
+  const std::string &callee)
+{
+  std::string result = name;
+  if (is_generic_input_name(name))
+  {
+    const auto named = names.find(nondet);
+    if (named != names.end())
+      result = named->second;
+  }
+  return result == callee ? std::string() : result;
+}
+
 /// The name of the first variable or parameter each nondet symbol is copied
 /// into. nondet_int() fills a `$nondet_int$` temporary first (#9923), so the
 /// step that draws the value names only the temporary (#10009).
 std::unordered_map<std::string, std::string>
 pytest_generator::input_source_names(const symex_target_equationt &target)
 {
+  // Names the generated file binds itself; a parameter of that name would
+  // shadow them, so such an input keeps its argN name.
+  static const std::unordered_set<std::string> generated_names = {
+    "deque", "builtins", "runpy", "pytest", "NONDET", "assume", "monkeypatch"};
   // The nondet symbol each symbol was last assigned, by its unrenamed name.
   std::unordered_map<std::string, std::string> origin;
   std::unordered_map<std::string, std::string> names;
@@ -900,7 +923,7 @@ pytest_generator::input_source_names(const symex_target_equationt &target)
     const symbol2t &lhs = to_symbol2t(step.lhs);
     origin[lhs.thename.as_string()] = nondet;
     const std::string name = clean_variable_name(lhs.get_symbol_name());
-    if (!is_generic_input_name(name))
+    if (!is_generic_input_name(name) && !generated_names.count(name))
       names.emplace(nondet, name);
   }
   return names;
@@ -920,6 +943,8 @@ void pytest_generator::collect(
   std::string extracted_func_name;
   if (function_name.empty())
     extracted_func_name = extract_function_name(target, smt_conv);
+  const std::string callee =
+    function_name.empty() ? extracted_func_name : function_name;
 
   // Extract nondet values from counterexample
   int checked_assignments = 0;
@@ -1109,12 +1134,8 @@ void pytest_generator::collect(
         continue;
       }
 
-      if (is_generic_input_name(var_name))
-      {
-        const auto named = source_names.find(sym.thename.as_string());
-        if (named != source_names.end())
-          var_name = named->second;
-      }
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, callee);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
@@ -1335,6 +1356,8 @@ void pytest_generator::generate_single(
   if (func_name.empty())
     func_name = "test_function"; // Fallback
 
+  const auto source_names = input_source_names(target);
+
   // Traverse SSA steps to extract nondet variables
   for (auto const &SSA_step : target.SSA_steps)
   {
@@ -1503,6 +1526,9 @@ void pytest_generator::generate_single(
         composites.dict_values.push_back({sym.thename.as_string(), value_str});
         continue;
       }
+
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, func_name);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
