@@ -28,6 +28,7 @@ expr2tc testing_array(unsigned count)
   type2tc subtype = get_uint_type(config.ansi_c.word_size);
   type2tc array_ty = array_type2tc(subtype, expr2tc(), true);
   std::vector<expr2tc> members;
+  members.reserve(count);
   for (unsigned i = 0; i < count; ++i)
     members.push_back(gen_ulong(i));
   return constant_array2tc(array_ty, members);

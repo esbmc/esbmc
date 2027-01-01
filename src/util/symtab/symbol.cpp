@@ -20,7 +20,7 @@ void fill_once(bool &valid, Fill fill)
 {
   if (std::atomic_ref(valid).load(std::memory_order_acquire))
     return;
-  std::lock_guard lock(lazy_cache_mutex);
+  std::scoped_lock lock(lazy_cache_mutex);
   if (std::atomic_ref(valid).load(std::memory_order_relaxed))
     return;
   fill();

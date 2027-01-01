@@ -177,8 +177,7 @@ public:
   typedef std::vector<smt_astt> ast_vec;
 
   template <typename the_solver_ast>
-  smt_astt
-  new_solver_ast(typename the_solver_ast::solver_ast_type ast, smt_sortt sort)
+  smt_astt new_solver_ast(the_solver_ast::solver_ast_type ast, smt_sortt sort)
   {
     return new the_solver_ast(this, ast, sort);
   }
@@ -1405,7 +1404,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(smt_cache_entryt, const expr2tc, val)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(smt_cache_entryt, unsigned int, level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     smt_cachet;
 
   typedef std::unordered_map<type2tc, smt_sortt, type2_hash> smt_sort_cachet;
@@ -1736,7 +1735,7 @@ typedef boost::multi_index_container<
       BOOST_MULTI_INDEX_MEMBER(symtab_entryt, std::string, val)>,
     boost::multi_index::ordered_non_unique<
       BOOST_MULTI_INDEX_MEMBER(symtab_entryt, unsigned int, level),
-      std::greater<unsigned int>>>>
+      std::greater<>>>>
   symtabt;
 
 #endif /* _ESBMC_PROP_SMT_SMT_SOLVER_H_ */

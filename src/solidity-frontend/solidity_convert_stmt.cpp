@@ -45,12 +45,14 @@ bool solidity_convertert::get_function_params(
     return true;
 
   // 2a. get id and name
-  std::string id, name;
-  assert(current_functionName != ""); // we are converting a function param now
+  std::string id;
+  std::string name;
+  assert(
+    !current_functionName.empty()); // we are converting a function param now
   assert(current_functionDecl);
   get_local_var_decl_name(pd, cname, name, id);
   // 2b. handle Omitted Names in Function Definitions
-  if (name == "")
+  if (name.empty())
   {
     // Items with omitted names will still be present on the stack, but they are
     // inaccessible by name. e.g. ~omitted1, ~omitted2. which is a invalid name
@@ -160,7 +162,7 @@ bool solidity_convertert::get_block(
     get_final_location_from_stmt(block, location_end);
 
     _block.end_location(location_end);
-    new_expr = _block;
+    new_expr = std::move(_block);
 
     // Restore unchecked flag
     in_unchecked_block = prev_unchecked;
@@ -178,7 +180,7 @@ bool solidity_convertert::get_block(
     if (get_statement(block, statement))
       return true;
     convert_expression_to_code(statement);
-    new_expr = statement;
+    new_expr = std::move(statement);
     break;
   }
   case SolidityGrammar::BlockT::BlockExpressionStatement:
@@ -194,7 +196,7 @@ bool solidity_convertert::get_block(
   }
   }
 
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
   return false;
 }
 
@@ -204,12 +206,12 @@ static bool is_noop_expression(const nlohmann::json &expr)
   const std::string type_id =
     expr.value("typeDescriptions", nlohmann::json::object())
       .value("typeIdentifier", "");
-  if (type_id.compare(0, 7, "t_type$") == 0)
+  if (type_id.starts_with("t_type$"))
     return true;
   const auto is_identifier = [](const nlohmann::json &node) {
     return node.value("nodeType", "") == "Identifier";
   };
-  return type_id.compare(0, 11, "t_function_") == 0 &&
+  return type_id.starts_with("t_function_") &&
          (is_identifier(expr) ||
           (expr.value("nodeType", "") == "MemberAccess" &&
            is_identifier(expr["expression"])));
@@ -279,7 +281,8 @@ bool solidity_convertert::get_loop_condition(
   exprt &cond,
   code_blockt &check)
 {
-  code_blockt front, back;
+  code_blockt front;
+  code_blockt back;
   if (get_isolated_expr(condition, nullptr, cond, front, back))
     return true;
   if (front.operands().empty() && back.operands().empty())
@@ -333,7 +336,7 @@ bool solidity_convertert::get_nested_statement(
     block.copy_to_operands(op);
   for (exprt &op : block.operands())
     convert_expression_to_code(op);
-  body = block;
+  body = std::move(block);
   return false;
 }
 
@@ -452,7 +455,7 @@ bool solidity_convertert::get_statement(
     }
     log_debug("solidity", " \t@@@ DeclStmt group has {} decls", ctr);
 
-    new_expr = decls;
+    new_expr = std::move(decls);
     break;
   }
   case SolidityGrammar::StatementT::ReturnStatement:
@@ -482,7 +485,7 @@ bool solidity_convertert::get_statement(
       code_returnt ret_expr;
       if (current_modifier_return && !current_modifier_return->is_nil())
         ret_expr.return_value() = *current_modifier_return;
-      new_expr = ret_expr;
+      new_expr = std::move(ret_expr);
       return false;
     }
     assert(stmt["expression"].contains("nodeType"));
@@ -507,7 +510,8 @@ bool solidity_convertert::get_statement(
       }
 
       // get tuple instance
-      std::string tname, tid;
+      std::string tname;
+      std::string tid;
       if (get_tuple_instance_name(*current_functionDecl, tname, tid))
         return true;
       if (context.find_symbol(tid) == nullptr)
@@ -669,9 +673,9 @@ bool solidity_convertert::get_statement(
       convert_type_expr(ns, rhs, return_type, stmt["expression"]);
     else
       c_implicit_typecast(rhs, return_type, ns);
-    ret_expr.return_value() = rhs;
+    ret_expr.return_value() = std::move(rhs);
 
-    new_expr = ret_expr;
+    new_expr = std::move(ret_expr);
 
     break;
   }
@@ -702,21 +706,22 @@ bool solidity_convertert::get_statement(
     // condition is true.
     exprt cond = true_exprt();
     code_blockt check;
-    if (!stmt.value("condition", nlohmann::json()).empty())
-      if (get_loop_condition(stmt["condition"], cond, check))
-        return true;
+    if (
+      (!stmt.value("condition", nlohmann::json()).empty()) &&
+      (get_loop_condition(stmt["condition"], cond, check)))
+      return true;
 
     // 3. annotate increment
     codet inc = code_skipt();
-    if (stmt.contains("loopExpression"))
-      if (get_nested_statement(stmt["loopExpression"], inc))
-        return true;
+    if (
+      (stmt.contains("loopExpression")) &&
+      (get_nested_statement(stmt["loopExpression"], inc)))
+      return true;
 
     // 4. annotate body
     codet body = code_skipt();
-    if (stmt.contains("body"))
-      if (get_nested_statement(stmt["body"], body))
-        return true;
+    if ((stmt.contains("body")) && (get_nested_statement(stmt["body"], body)))
+      return true;
 
     if (!check.operands().empty())
     {
@@ -743,7 +748,7 @@ bool solidity_convertert::get_statement(
       }
       code_for.init() = code_skipt();
       block.copy_to_operands(code_for);
-      new_expr = block;
+      new_expr = std::move(block);
     }
     current_forStmt = old_forStmt;
     break;
@@ -775,7 +780,7 @@ bool solidity_convertert::get_statement(
       if_expr.copy_to_operands(else_expr);
     }
 
-    new_expr = if_expr;
+    new_expr = std::move(if_expr);
     break;
   }
   case SolidityGrammar::StatementT::WhileStatement:
@@ -792,14 +797,14 @@ bool solidity_convertert::get_statement(
     if (!check.operands().empty())
     {
       check.copy_to_operands(body);
-      body = check;
+      body = std::move(check);
     }
 
     code_whilet code_while;
-    code_while.cond() = cond;
-    code_while.body() = body;
+    code_while.cond() = std::move(cond);
+    code_while.body() = std::move(body);
 
-    new_expr = code_while;
+    new_expr = std::move(code_while);
     break;
   }
   case SolidityGrammar::StatementT::DoWhileStatement:
@@ -828,18 +833,18 @@ bool solidity_convertert::get_statement(
       iteration.copy_to_operands(test, body);
       code_whilet loop;
       loop.cond() = true_exprt();
-      loop.body() = iteration;
+      loop.body() = std::move(iteration);
       code_blockt block;
       block.copy_to_operands(decl, loop);
-      new_expr = block;
+      new_expr = std::move(block);
       break;
     }
 
     code_dowhilet code_dowhile;
-    code_dowhile.cond() = cond;
-    code_dowhile.body() = body;
+    code_dowhile.cond() = std::move(cond);
+    code_dowhile.body() = std::move(body);
 
-    new_expr = code_dowhile;
+    new_expr = std::move(code_dowhile);
     break;
   }
   case SolidityGrammar::StatementT::ContinueStatement:
@@ -883,7 +888,7 @@ bool solidity_convertert::get_statement(
   {
     code_skipt placeholder;
     placeholder.set("#is_modifier_placeholder", true);
-    new_expr = placeholder;
+    new_expr = std::move(placeholder);
     break;
   }
   case SolidityGrammar::StatementT::TryStatement:
@@ -995,7 +1000,7 @@ bool solidity_convertert::get_statement(
         return true;
       convert_expression_to_code(catch_body);
       catch_block.copy_to_operands(catch_body);
-      catch_expr = catch_block;
+      catch_expr = std::move(catch_block);
     }
     else
     {
@@ -1059,7 +1064,7 @@ bool solidity_convertert::get_statement(
     try_if.copy_to_operands(nondet_bool_expr, success_block, catch_expr);
     try_if.location() = loc;
 
-    new_expr = try_if;
+    new_expr = std::move(try_if);
     break;
   }
   case SolidityGrammar::StatementT::InlineAssemblyStatement:
@@ -1119,7 +1124,7 @@ bool solidity_convertert::get_statement(
           continue;
 
         int decl_id = ref["declaration"].get<int>();
-        if (seen_decls.count(decl_id))
+        if (seen_decls.contains(decl_id))
           continue; // already havoc'd above
         seen_decls.insert(decl_id);
 
@@ -1147,7 +1152,7 @@ bool solidity_convertert::get_statement(
     }
     else
     {
-      new_expr = havoc_block;
+      new_expr = std::move(havoc_block);
     }
     break;
   }
@@ -1163,6 +1168,6 @@ bool solidity_convertert::get_statement(
 
   log_debug(
     "solidity", "finish statement {}", SolidityGrammar::statement_to_str(type));
-  new_expr.location() = loc;
+  new_expr.location() = std::move(loc);
   return false;
 }

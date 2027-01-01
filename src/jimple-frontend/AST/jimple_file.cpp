@@ -28,7 +28,7 @@ std::string jimple_file::to_string() const
       << this->modifiers.to_string();
 
   oss << "\n\n";
-  for (auto &x : body)
+  for (const auto &x : body)
   {
     oss << x->to_string();
     oss << "\n\n";
@@ -116,7 +116,8 @@ exprt jimple_file::to_exprt(contextt &ctx) const
 
   exprt e = code_skipt();
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   id = "tag-" + this->class_name;
   name = this->class_name;
 

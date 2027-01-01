@@ -15,7 +15,7 @@ public:
     contextt &_context,
     std::unique_ptr<clang::ASTUnit> &_AST,
     irep_idt _mode);
-  virtual ~clang_cpp_convertert() = default;
+  ~clang_cpp_convertert() override = default;
 
 protected:
   // this_map contains key-value pairs in the form of <method address,

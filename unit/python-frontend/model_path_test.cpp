@@ -12,8 +12,7 @@ TEST_CASE(
 {
   const std::string posix = "/tmp/esbmc-python-astgen-1/models/numpy.py";
   const std::string windows =
-    "C:\\Users\\u\\AppData\\Local\\Temp\\esbmc-python-astgen-1\\models\\numpy."
-    "py";
+    R"(C:\Users\u\AppData\Local\Temp\esbmc-python-astgen-1\models\numpy.py)";
 
   CHECK(model_path::is_model(posix, "numpy.py"));
   CHECK(model_path::is_model(windows, "numpy.py"));

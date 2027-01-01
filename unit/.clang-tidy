@@ -1,0 +1,4 @@
+# Catch2's REQUIRE/CHECK expand to chained comparisons, and the optional
+# checker cannot see that a failed REQUIRE ends the test case.
+InheritParentConfig: true
+Checks: '-bugprone-chained-comparison,-bugprone-unchecked-optional-access'

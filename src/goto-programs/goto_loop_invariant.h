@@ -86,7 +86,7 @@ public:
       context(_context),
       use_frame_rule(_use_frame_rule)
   {
-    if (function_loops.size())
+    if (!function_loops.empty())
       goto_loop_invariant();
   }
 

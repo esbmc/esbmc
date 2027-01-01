@@ -103,7 +103,7 @@ void grapht::create_initial_edge()
   edget first_edge(first_node, initial_node);
   first_edge.enter_function = "main";
   first_edge.create_thread = std::to_string(0);
-  this->threads.push_back(0);
+  this->threads.emplace_back(0);
   this->edges.push_back(first_edge);
 }
 
@@ -1018,7 +1018,7 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
     assignment += from_expr(ns, "", step.value, presentationt::WITNESS);
-    assignment += ";";
+    assignment += ';';
 
     std::replace(assignment.begin(), assignment.end(), '$', '_');
     check_replace_invalid_assignment(assignment);
@@ -1114,7 +1114,8 @@ static locationt moved_to(const locationt &call, size_t line, size_t column)
 
 std::optional<locationt> nondet_call_rparen(const locationt &call)
 {
-  size_t line, column;
+  size_t line;
+  size_t column;
   const std::vector<std::string> *lines = source_at(call, line, column);
   if (lines == nullptr)
     return std::nullopt;
@@ -1171,7 +1172,8 @@ closing_paren(const std::vector<std::string> &lines, size_t line, size_t column)
 
 std::optional<locationt> call_rparen(const locationt &call)
 {
-  size_t line, column;
+  size_t line;
+  size_t column;
   const std::vector<std::string> *lines = source_at(call, line, column);
   if (lines == nullptr)
     return std::nullopt;
@@ -1316,7 +1318,7 @@ get_invariant(std::string verified_file, BigInt line_number, optionst &options)
   }
   if (std::regex_match(line_code, regex_invariants))
   {
-    std::regex re("(\\([a-zA-Z(-?(0-9))\\[\\]_>=+/*<~.&! \\(\\)]+\\))");
+    std::regex re(R"((\([a-zA-Z(-?(0-9))\[\]_>=+/*<~.&! \(\)]+\)))");
     using reg_itr = std::regex_token_iterator<std::string::iterator>;
     for (reg_itr it{line_code.begin(), line_code.end(), re, 1}, end{};
          it != end;)
@@ -1370,7 +1372,7 @@ void generate_testcase_metadata()
     boost::posix_time::microsec_clock::universal_time();
 
   std::string tmp = boost::posix_time::to_iso_extended_string(creation_time);
-  std::string new_creation_time = tmp.substr(0, tmp.find(".", 0));
+  std::string new_creation_time = tmp.substr(0, tmp.find('.', 0));
   metadata.put("test-metadata.creationtime", new_creation_time);
 
   std::ofstream file("metadata.xml");
@@ -1384,8 +1386,7 @@ static bool is_nondet_symbol_name(const std::string &name)
   // Internal sideeffect::nondet assignments (e.g. from fscanf) are excluded:
   // those model I/O, not formal nondeterminism, and must not appear as
   // assumption waypoints in the witness.
-  return name.find("return_value$") != std::string::npos &&
-         name.find("nondet") != std::string::npos;
+  return name.contains("return_value$") && name.contains("nondet");
 }
 
 bool find_nondet_in_expr(const expr2tc &expr)
@@ -1416,7 +1417,6 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <util/expr/type_byte_size.h>
 #include <algorithm>
 #include <climits>
-#include <optional>
 #include <set>
 #include <unordered_set>
 #include <boost/property_tree/detail/xml_parser_writer_settings.hpp>

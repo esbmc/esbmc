@@ -446,7 +446,7 @@ distribute_vector_operation(Func func, const expr2tc &op1, const expr2tc &op2)
     for (size_t i = 0; i < members.size(); i++)
     {
       auto &A = members[i];
-      auto &B = vec2->datatype_members[i];
+      const auto &B = vec2->datatype_members[i];
       auto new_op = func(A->type, A, B);
       members[i] = new_op;
     }
