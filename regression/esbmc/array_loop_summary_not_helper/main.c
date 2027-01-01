@@ -2,6 +2,8 @@
 // summarised.
 extern void abort(void);
 void unknown(void);
+void no_body(int cond);
+void two_parameters();
 int a[4];
 int calls;
 
@@ -107,4 +109,17 @@ int main(void)
     branches(a[i]);
   for (int i = 0; i < 4; i++)
     two(a[i], 0);
+  for (int i = 0; i < 4; i++)
+    no_body(a[i]);
+  for (int i = 0; i < 4; i++)
+    two_parameters(a[i]);
+}
+
+void two_parameters(cond, other) int cond, other;
+{
+  if (!cond)
+  {
+    reach_error();
+    abort();
+  }
 }
