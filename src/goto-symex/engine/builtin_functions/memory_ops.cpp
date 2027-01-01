@@ -855,7 +855,8 @@ static expr2tc copy_aggregate(
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
 }
 
-// gen_byte_memcpy, or the float copy when it declines.
+// gen_byte_memcpy, or the float copy when it declines. The former has no masks
+// for a part of a float.
 static expr2tc copy_primitive(
   const expr2tc &dst,
   uint64_t dst_offset,
@@ -863,6 +864,8 @@ static expr2tc copy_primitive(
   uint64_t src_offset,
   uint64_t n)
 {
+  if (src->type == dst->type && lacks_byte_model(dst->type))
+    return expr2tc();
   expr2tc result =
     goto_symex_utils::gen_byte_memcpy(src, dst, n, src_offset, dst_offset);
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
@@ -1539,6 +1542,9 @@ void goto_symext::intrinsic_memcpy_impl(
   expr2tc dst_deref = dereference2tc(get_empty_type(), dst_arg);
   dereference(dst_deref, dereferencet::INTERNAL);
 
+  // Nothing is assigned until every object can be: the C loop would copy from
+  // an object that the copy had already changed.
+  std::vector<std::pair<expr2tc, guard2tc>> copies;
   for (dereference_callbackt::internal_item &item : internal_deref_items)
   {
     guard2tc guard = ex_state.cur_state->guard;
@@ -1593,8 +1599,9 @@ void goto_symext::intrinsic_memcpy_impl(
       continue;
     }
 
-    // Time to do the actual copy
-    bool write_checked = number_of_bytes == 0;
+    // The actual copy
+    check_read_only_write(
+      item.object, and2tc(item.guard, constant_bool2tc(number_of_bytes != 0)));
     for (const auto &src_item : src_items)
     {
       // Offset is garanteed to be a constant
@@ -1613,19 +1620,15 @@ void goto_symext::intrinsic_memcpy_impl(
         return;
       }
 
-      if (!write_checked)
-      {
-        check_read_only_write(item.object, item.guard);
-        write_checked = true;
-      }
-
       guard2tc assignment_guard = guard;
       assignment_guard.add(src_item.guard);
 
-      symex_assign(
-        code_assign2tc(item.object, new_object), false, assignment_guard);
+      copies.emplace_back(
+        code_assign2tc(item.object, new_object), assignment_guard);
     }
   }
+  for (const auto &[copy, guard] : copies)
+    symex_assign(copy, false, guard);
   memcpy_finish(func_call, dst_arg, src_arg, n_arg);
 }
 
