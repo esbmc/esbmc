@@ -1276,6 +1276,18 @@ function_call_builder::called_name_receiver(const std::string &name) const
   return returns_list ? "list" : name;
 }
 
+// The id of a callee that is no nested function. It starts out with the class
+// of the caller, but a bare name read in a method is never a method.
+static symbol_id callee_id(
+  symbol_id id,
+  const std::string &func_type,
+  const std::string &class_name)
+{
+  if (func_type == "Name" && class_name.empty())
+    id.set_class("");
+  return id;
+}
+
 symbol_id function_call_builder::build_function_id() const
 {
   const std::string &python_file = converter_.python_file();
@@ -1897,7 +1909,7 @@ symbol_id function_call_builder::build_function_id() const
     }
   }
 
-  return function_id;
+  return callee_id(function_id, func_type, class_name);
 }
 
 static bool defines_class(const nlohmann::json &node, const std::string &name)

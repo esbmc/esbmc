@@ -678,6 +678,7 @@ private:
   bool receiver_is_tracked_numpy_view(const std::string &recv_type) const;
   bool receiver_is_binop_or_list_symbol() const;
   bool receiver_class_defines_method(const std::string &method_name) const;
+  bool names_user_function() const;
   bool is_user_def_named_like_builtin() const;
 
   /// The callee's symbol. An instance method of no known class has none: it

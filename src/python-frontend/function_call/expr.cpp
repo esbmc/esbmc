@@ -4022,6 +4022,14 @@ bool function_call_expr::receiver_class_defines_method(
   return converter_.class_defines_method(cls, method_name);
 }
 
+/// `s.sum(x)` where the class of s defines sum, or `sum(x)` after
+/// `from other import sum`: the builtin of that name must not claim the call.
+bool function_call_expr::names_user_function() const
+{
+  return receiver_class_defines_method(function_id_.get_function()) ||
+         converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
+}
+
 /// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
 /// in a module that defines `float`: the builtin of that name must not claim
 /// the call. A model's calls keep the builtin.
@@ -6446,8 +6454,7 @@ exprt function_call_expr::handle_general_function_call()
 
   // Skip builtin dispatch if the user imported a function with the same name
   // e.g. "from other import sum" defines a user sum that shadows the builtin
-  bool is_user_imported =
-    converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
+  bool is_user_imported = names_user_function();
   const bool is_numpy_model_call =
     model_path::is_model(function_id_.get_filename(), "numpy.py");
 
@@ -6934,8 +6941,9 @@ std::optional<exprt> function_call_expr::try_numpy_tolist_or_inplace_sort()
 
 std::optional<exprt> function_call_expr::try_fold_sorted()
 {
-  const std::string &func_name = function_id_.get_function();
-  if (func_name != "sorted" || call_["args"].size() != 1)
+  if (
+    function_id_.get_function() != "sorted" || names_user_function() ||
+    call_["args"].size() != 1)
     return std::nullopt;
 
   bool fast_path_reverse = false;
@@ -8416,10 +8424,16 @@ static exprt passed_value(const exprt &arg, const namespacet &ns)
   return value.type().id() == "constructor" ? arg : value;
 }
 
-static bool defines_function(const nlohmann::json &ast, const std::string &name)
+/// Whether the program defines the function @p name that @p func, the callee's
+/// node, calls. A bare name is no method.
+static bool defines_function(
+  const nlohmann::json &ast,
+  const std::string &name,
+  const nlohmann::json &func)
 {
   if (name.find("@F@") == std::string::npos)
-    return json_utils::search_function_in_ast(ast, name);
+    return json_utils::search_function_in_ast(
+      ast, name, func.value("_type", "") != "Name");
   return !forward_function_node(ast, name).empty();
 }
 
@@ -8636,7 +8650,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
       // module attribute is unresolved, not user code (#6742).
       const bool is_forward_reference =
         function_id_.get_filename() == converter_.python_file() &&
-        defines_function(converter_.ast(), function_id_.get_function());
+        defines_function(
+          converter_.ast(), function_id_.get_function(), call_["func"]);
 
       if (is_forward_reference)
       {
