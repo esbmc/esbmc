@@ -8705,3 +8705,26 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
 - Limitations: those in the matrix row. A `static mut` is initialised even if no code uses it, so a crate with an unused one that points to a function
   whose body does not lower is now rejected, as for a struct that holds such a pointer.
 - Next run: `char::is_alphabetic` and `is_numeric`, which stop at a call in core's `unicode_data.rs`.
+
+## `process::exit` and `process::abort` increment
+
+Chosen from a survey of small std programs: both stop at a call that Rust programs often make. No irep2 extension, no FFI change and no shared code; the only
+C++ change rejects `--exit-memory-leak`.
+
+- Fixtures (new, 22): those in the matrix row, 19 with a verdict and 3 rejected.
+- GOTO: `ASSUME 0` at the call of `exit` (`process_exit_fail`); `ASSERT 0 // abort`, `ASSUME 0 // abort` (`process_abort_fail`).
+- A false proof in the first version, found in review: in a crate named `std`, its own `std::process::exit` was lowered as the library's
+  (`process_exit_local_crate_fail`). The driver matches other functions of std, core and alloc by crate name and path too; those were not examined.
+- Rust fixtures (`scripts/ci/rust_regressions.sh`): Bitwuzla 0.9.0 4216/4216, Z3 4.8.12 4192/4192; 24 are pinned to Bitwuzla. Unit tests: 1036/1036.
+  Built with LLVM 18.1.3.
+- Native oracle: 19/19 agree, with the counterexamples of both solvers. Kani 0.69.0: 19/19 agree, where `process::exit` ends the path in its copy, as Kani
+  reports it as a failed check. An abort names no line, so for the 2 of `abort` only the abort itself is compared.
+- Mutation (Bitwuzla), on the first 20: master's driver fails 16; the other 4 pin what it also does or an option that only C++ checks. `exit` as a panic fails
+  8, `abort` without a failure 2, no check that the function is std's 2, no function values 3, no `ExitCode` 2, the option accepted 1. Of the 2 later ones,
+  `process_exit_local_crate_fail` fails with the first version.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): each harness has the same outcome as with master's driver: 355
+  (43.9%) lower, the frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only.
+- Coverage: unmeasured.
+- Limitations: `--memory-leak-check` does not report what is lost before a call of `exit`, though LeakSanitizer does. An `abort` or `exit` called through
+  a `fn` pointer or `Fn` value is reported at the line that makes the pointer or value. `process::id`, `Command` and `{:?}` of an `ExitCode` are rejected.
+- Next run: `ManuallyDrop::drop`, or `sort_by_cached_key`.
