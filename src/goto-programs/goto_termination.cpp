@@ -561,9 +561,9 @@ void build_abort_summary(
 ///     ASSERT(false). The call unconditionally exits, so the marker
 ///     fires unconditionally on the abort path.
 ///
-///   * Calls to `assert(cond)` or to a function that aborts unless its
-///     argument holds (aborts_unless_argument): emit ASSERT(cond), which
-///     fires exactly when the abort path would be taken. The call-site
+///   * Calls to `assert(cond)`: emit ASSERT(cond), which fires exactly
+///     when the abort path would be taken. A function of the program that
+///     aborts has its marker inside abort() instead. The call-site
 ///     argument is already expressed in caller-local terms, so no
 ///     parameter substitution is needed.
 ///
@@ -636,9 +636,7 @@ void insert_abort_call_markers_for_function(
 
       // An integer cond is coerced to bool via `cond != 0`, so the
       // assertion guard has bool type downstream in the solver.
-      if (
-        asserts.contains(callee) ||
-        aborts_unless_argument(p->code, goto_functions, true))
+      if (asserts.contains(callee))
       {
         if (call.operands.empty())
           continue;

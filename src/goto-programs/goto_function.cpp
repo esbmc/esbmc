@@ -331,65 +331,65 @@ static bool has_effect(const goto_programt::instructiont &ins)
                              !is_code_expression2t(ins.code));
 }
 
-static bool ends_program(const irep_idt &function)
+bool ends_program(const goto_programt::instructiont &ins)
 {
-  return function == "c:@F@abort" || function == "c:@F@exit" ||
-         function == "c:@F@_Exit" || function == "c:@F@__assert_fail";
-}
-
-/// Whether a call of \p function ends, or ends the program, and assigns
-/// nothing.
-static bool ends_without_effect(
-  const expr2tc &function,
-  const goto_functionst &goto_functions,
-  unsigned depth = 0)
-{
+  if (!ins.is_function_call())
+    return false;
+  const expr2tc &function = to_code_function_call2t(ins.code).function;
   if (!is_symbol2t(function))
     return false;
   const irep_idt &name = to_symbol2t(function).thename;
-  if (ends_program(name))
-    return true;
-  auto it = goto_functions.function_map.find(name);
-  if (
-    depth > 4 || it == goto_functions.function_map.end() ||
-    !it->second.body_available)
-    return false;
-  const auto &body = it->second.body.instructions;
-  return std::all_of(body.begin(), body.end(), [&](const auto &ins) {
-    if (ins.is_function_call())
-      return ends_without_effect(
-        to_code_function_call2t(ins.code).function, goto_functions, depth + 1);
-    return !ins.is_backwards_goto() && !ins.is_throw() && !has_effect(ins);
-  });
+  return name == "c:@F@abort" || name == "c:@F@exit" || name == "c:@F@_Exit" ||
+         name == "c:@F@__assert_fail";
 }
 
-/// Whether some instruction in [it, end), or in a function it calls, ends the
-/// program.
-static bool may_end_program(
+/// The body of the function \p ins calls, or null if it is not known.
+static const goto_programt *called_body(
+  const goto_programt::instructiont &ins,
+  const goto_functionst &goto_functions)
+{
+  const expr2tc &function = to_code_function_call2t(ins.code).function;
+  if (!is_symbol2t(function))
+    return nullptr;
+  auto f = goto_functions.function_map.find(to_symbol2t(function).thename);
+  return f != goto_functions.function_map.end() && f->second.body_available
+           ? &f->second.body
+           : nullptr;
+}
+
+/// Whether the instructions in [it, end) assign nothing and do not loop.
+static bool has_no_effect(
   goto_programt::const_targett it,
   goto_programt::const_targett end,
   const goto_functionst &goto_functions,
   unsigned depth = 0)
 {
-  return std::any_of(it, end, [&](const auto &ins) {
-    // abort() may already be lowered to ASSUME(false).
-    if (ins.is_assume())
-      return is_false(ins.guard);
+  return std::all_of(it, end, [&](const auto &ins) {
     if (!ins.is_function_call())
-      return false;
-    const expr2tc &callee = to_code_function_call2t(ins.code).function;
-    if (!is_symbol2t(callee))
-      return false;
-    if (ends_program(to_symbol2t(callee).thename))
+      return !ins.is_backwards_goto() && !ins.is_throw() && !has_effect(ins);
+    if (ends_program(ins))
       return true;
-    auto f = goto_functions.function_map.find(to_symbol2t(callee).thename);
-    if (
-      depth > 4 || f == goto_functions.function_map.end() ||
-      !f->second.body_available)
-      return false;
-    const auto &body = f->second.body.instructions;
-    return may_end_program(body.begin(), body.end(), goto_functions, depth + 1);
+    const goto_programt *body = called_body(ins, goto_functions);
+    return body && depth < 5 &&
+           has_no_effect(
+             body->instructions.begin(),
+             body->instructions.end(),
+             goto_functions,
+             depth + 1);
   });
+}
+
+bool call_has_no_effect(
+  const goto_programt::instructiont &call,
+  const goto_functionst &goto_functions)
+{
+  if (!is_nil_expr(to_code_function_call2t(call.code).ret))
+    return false;
+  const goto_programt *body = called_body(call, goto_functions);
+  return body && has_no_effect(
+                   body->instructions.begin(),
+                   body->instructions.end(),
+                   goto_functions);
 }
 
 /// Whether \p guard holds exactly when \p parameter is non-zero.
@@ -429,55 +429,28 @@ static bool does_nothing(const goto_programt::instructiont &ins)
   return ins.is_skip() || ins.is_location();
 }
 
-/// Whether the instructions in [it, end) always end the program, and assign
-/// nothing before.
-static bool only_ends_program(
-  goto_programt::const_targett it,
-  goto_programt::const_targett end,
-  const goto_functionst &goto_functions)
-{
-  bool ends = false;
-  for (; it != end; ++it)
-  {
-    if (
-      it->is_goto() || it->is_return() || it->is_throw() || has_effect(*it) ||
-      (it->is_assume() && !is_false(it->guard)))
-      return false;
-    ends = ends || it->is_assume();
-    if (!it->is_function_call())
-      continue;
-    const expr2tc &callee = to_code_function_call2t(it->code).function;
-    if (!ends_without_effect(callee, goto_functions))
-      return false;
-    ends = ends || ends_program(to_symbol2t(callee).thename);
-  }
-  return ends;
-}
-
-/// Whether the instructions in [it, end) always fail an assertion.
+/// Whether the instructions in [it, end), which have no effect, always fail an
+/// assertion: no assumption, exit or branch comes before it.
 static bool always_fails(
   goto_programt::const_targett it,
   goto_programt::const_targett end,
-  const goto_functionst &goto_functions,
-  unsigned depth = 0)
+  const goto_functionst &goto_functions)
 {
   for (; it != end && !it->is_goto() && !it->is_return() && !it->is_assume();
        ++it)
   {
     if (it->is_assert() && is_false(it->guard))
       return true;
-    if (!it->is_function_call() || depth > 4)
+    if (!it->is_function_call())
       continue;
-    const expr2tc &callee = to_code_function_call2t(it->code).function;
-    if (!is_symbol2t(callee) || ends_program(to_symbol2t(callee).thename))
+    if (ends_program(*it))
       return false;
-    auto f = goto_functions.function_map.find(to_symbol2t(callee).thename);
-    if (f == goto_functions.function_map.end() || !f->second.body_available)
-      continue;
-    const auto &body = f->second.body.instructions;
-    if (always_fails(body.begin(), body.end(), goto_functions, depth + 1))
+    const auto &body = called_body(*it, goto_functions)->instructions;
+    if (always_fails(body.begin(), body.end(), goto_functions))
       return true;
-    if (may_end_program(body.begin(), body.end(), goto_functions))
+    if (std::any_of(body.begin(), body.end(), [](const auto &ins) {
+          return ins.is_assume() || ins.is_function_call();
+        }))
       return false;
   }
   return false;
@@ -533,20 +506,6 @@ static bool zero_branch(
   return does_nothing_but_return(end, ins.end());
 }
 
-bool aborts_unless_argument(
-  const expr2tc &call,
-  const goto_functionst &goto_functions,
-  bool may_do_more)
-{
-  irep_idt parameter;
-  goto_programt::const_targett begin, end;
-  const goto_programt *body =
-    one_argument_body(call, goto_functions, parameter);
-  return body && zero_branch(*body, parameter, begin, end) &&
-         (may_do_more ? may_end_program(begin, end, goto_functions)
-                      : only_ends_program(begin, end, goto_functions));
-}
-
 bool asserts_argument(
   const expr2tc &call,
   const goto_functionst &goto_functions)
@@ -558,7 +517,7 @@ bool asserts_argument(
   if (!body)
     return false;
   if (zero_branch(*body, parameter, begin, end))
-    return only_ends_program(begin, end, goto_functions) &&
+    return has_no_effect(begin, end, goto_functions) &&
            always_fails(begin, end, goto_functions);
 
   const auto &ins = body->instructions;

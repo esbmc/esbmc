@@ -151,14 +151,14 @@ collect_address_taken(const goto_functionst &gf, const contextt &context);
 
 bool spawns_threads(const goto_functionst &goto_functions);
 
-/// Whether \p call, `f(c);`, only ends the program when c is zero and otherwise
-/// only returns, as calling `void f(int c) { if (!c) abort(); }` does. With
-/// \p may_do_more, what it does when c is zero need not end the program on
-/// every path and may have other effects.
-bool aborts_unless_argument(
-  const expr2tc &call,
-  const goto_functionst &goto_functions,
-  bool may_do_more = false);
+/// Whether \p ins calls a library function that does not return.
+bool ends_program(const goto_programt::instructiont &ins);
+
+/// Whether \p call returns or ends the program, and assigns nothing, as calling
+/// `void f(int c) { if (!c) abort(); }` does.
+bool call_has_no_effect(
+  const goto_programt::instructiont &call,
+  const goto_functionst &goto_functions);
 
 /// Whether the whole effect of \p call, `f(c);`, is to fail an assertion when c
 /// is zero, whether or not it then ends the program.

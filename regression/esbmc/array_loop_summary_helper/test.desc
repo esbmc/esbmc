@@ -1,5 +1,5 @@
 CORE
 main.c
 --summarize-array-loops
-^Summarised 2 array loop
+^Summarised 6 array loop
 ^VERIFICATION SUCCESSFUL$

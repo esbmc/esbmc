@@ -288,10 +288,10 @@ bool try_inline_pure_helper(
 /// `assume(c)` — a path filter that doesn't change state or whether the
 /// loop runs forever) or end the program via abort if the predicate
 /// fails (`assert`, `reach_error`, `__assert_fail`, `abort`, `exit`, or a
-/// function that aborts unless its argument holds). An execution that aborts is
-/// *terminating*, so for the termination property these are equivalent to a
-/// no-op: they neither preserve nor invent infinite executions, and their
-/// counterfactual (where the assert didn't fire) is the path the
+/// function that assigns nothing and returns or aborts). An execution that
+/// aborts is *terminating*, so for the termination property these are
+/// equivalent to a no-op: they neither preserve nor invent infinite executions,
+/// and their counterfactual (where the assert didn't fire) is the path the
 /// certifier already analyses.
 ///
 /// We let these survive `collect_straight_line` / Shape B's span
@@ -319,20 +319,7 @@ bool is_termination_irrelevant_call(
   for (const char *nm : allowlist)
     if (fname == nm)
       return true;
-  return goto_functions && aborts_unless_argument(instr.code, *goto_functions);
-}
-
-/// Whether @p instr calls a library function that does not return.
-bool ends_program(const goto_programt::instructiont &instr)
-{
-  if (!instr.is_function_call())
-    return false;
-  const expr2tc &function = to_code_function_call2t(instr.code).function;
-  if (!is_symbol2t(function))
-    return false;
-  const irep_idt &name = to_symbol2t(function).thename;
-  return name == "c:@F@abort" || name == "c:@F@exit" ||
-         name == "c:@F@__assert_fail";
+  return goto_functions && call_has_no_effect(instr, *goto_functions);
 }
 
 /// True if @p e contains a memory-dependent subexpression (dereference,
