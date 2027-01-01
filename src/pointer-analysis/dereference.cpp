@@ -552,7 +552,7 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
 static BigInt record_alignment(const type2tc &type, const namespacet &ns)
 {
   const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
-  return ::alignment(sym ? sym->get_type() : migrate_type_back(type), ns);
+  return sym ? ::alignment(sym->get_type(), ns) : ::alignment(type, ns);
 }
 
 static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
@@ -562,7 +562,7 @@ static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
 
   const member2t &member = to_member2t(expr);
   const expr2tc &structure = member.source_value;
-  const BigInt align = alignment(migrate_type_back(member.type), ns);
+  const BigInt align = alignment(member.type, ns);
 
   // A packed union with an explicit alignment still aligns some members.
   if (
@@ -2712,9 +2712,8 @@ BigInt dereferencet::spanning_step(
   uint64_t step = std::max<uint64_t>(alignment, config.ansi_c.char_width);
   if (!mode.unaligned && !options.get_bool_option("producer-asserts-alignment"))
   {
-    const BigInt type_align = std::min(
-      ::alignment(migrate_type_back(type), ns),
-      ::alignment(migrate_type_back(container), ns));
+    const BigInt type_align =
+      std::min(::alignment(type, ns), ::alignment(container, ns));
     step = std::max<uint64_t>(step, type_align.to_uint64() * 8);
   }
   return std::gcd(step, type_byte_size_bits(container, &ns).to_uint64());
@@ -3473,8 +3472,7 @@ void dereferencet::add_stitched_struct_candidate(
     !(is_bv_type(subtype) || aggregate) ||
     (aggregate && base_type_eq(type, subtype, ns)) ||
     (aggregate && !options.get_bool_option("producer-asserts-alignment") &&
-     ::alignment(migrate_type_back(type), ns) >=
-       ::alignment(migrate_type_back(subtype), ns)))
+     ::alignment(type, ns) >= ::alignment(subtype, ns)))
     return;
   expr2tc size = gen_long(offs->type, type_byte_size_bits(type));
   expr2tc fits = and2tc(
@@ -3487,8 +3485,7 @@ void dereferencet::add_stitched_struct_candidate(
   tmp_guard.add(fits);
   // The struct's own alignment, not its width, is what the access needs.
   if (!mode.unaligned)
-    check_alignment(
-      ::alignment(migrate_type_back(type), ns) * 8, offs, tmp_guard, value);
+    check_alignment(::alignment(type, ns) * 8, offs, tmp_guard, value);
   modet unaligned_mode = mode;
   unaligned_mode.unaligned = true;
   // From aggregate elements the struct is stitched as an integer of its width.
