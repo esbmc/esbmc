@@ -226,7 +226,7 @@ private:
         return {};
       }
       const expr2tc &obj = to_object_descriptor2t(v).object;
-      if (is_symbol2t(obj) && candidates.count(to_symbol2t(obj).thename))
+      if (is_symbol2t(obj) && candidates.contains(to_symbol2t(obj).thename))
         hit.push_back(to_symbol2t(obj).thename);
     }
     return hit;
@@ -286,7 +286,7 @@ std::unordered_map<irep_idt, type2tc, irep_id_hash> pointer_accessible(
 {
   std::unordered_map<irep_idt, type2tc, irep_id_hash> candidates;
   for (const irep_idt &name : scan.addressed)
-    if (!scan.excluded.count(name))
+    if (!scan.excluded.contains(name))
       candidates.emplace(name, scan.seen.at(name));
   if (candidates.empty())
     return candidates;
@@ -481,12 +481,12 @@ void split_structst::analyse(
   for (const auto &[name, type] : scan.seen)
   {
     const bool addressed =
-      scan.addressed.count(name) || address_taken_locals.count(name);
+      scan.addressed.contains(name) || address_taken_locals.contains(name);
     if (!used_by_field(
-          scan.excluded.count(name),
-          scan.fielded.count(name),
+          scan.excluded.contains(name),
+          scan.fielded.contains(name),
           addressed,
-          is_array_type(type) || !by_field_paths.count(name)))
+          is_array_type(type) || !by_field_paths.contains(name)))
       continue;
     const symbolt *s = ns.lookup(name);
     if (!s || !splittable(*s, type, leak_roots))

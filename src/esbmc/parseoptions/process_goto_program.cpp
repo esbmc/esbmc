@@ -306,7 +306,7 @@ static void answer_static_reachability_check(
     "lock-order-check",
     "termination",
     "havoc-undefined-functions"};
-  const auto option = std::find_if(
+  const auto *const option = std::find_if(
     std::begin(uncovered), std::end(uncovered), [&](const char *name) {
       return cmdline.isset(name);
     });
@@ -501,7 +501,7 @@ imported_python_modules(const goto_functionst &goto_functions)
     {
       const std::string file = it->location.file().as_string();
       if (
-        file.size() > 3 && file.compare(file.size() - 3, 3, ".py") == 0 &&
+        file.size() > 3 && file.ends_with(".py") &&
         !has_prefix(file, file_operations::ESBMC_VFS_ROOT))
         modules.insert(file);
     }
@@ -580,7 +580,7 @@ bool esbmc_parseoptionst::process_goto_program(
         Forall_goto_functions (f_it, goto_functions)
         {
           std::string fname = f_it->first.as_string();
-          if (fname.find("_ESBMC_Main") == std::string::npos)
+          if (!fname.contains("_ESBMC_Main"))
             continue;
           Forall_goto_program_instructions (it, f_it->second.body)
           {
@@ -615,7 +615,7 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_library_assertions(goto_functions);
 
     // Start by removing all no-op instructions and unreachable code
-    if (!(cmdline.isset("no-remove-no-op")))
+    if (!cmdline.isset("no-remove-no-op"))
       remove_no_op(goto_functions);
 
     // We should skip this 'remove-unreachable' removal in goto-cov and
@@ -909,17 +909,16 @@ bool esbmc_parseoptionst::process_goto_program(
     bool has_replace = cmdline.isset("replace-call-with-contract");
     bool has_enforce_all = cmdline.isset("enforce-all-contracts");
     bool has_replace_all = cmdline.isset("replace-all-contracts");
-    if (has_enforce || has_replace || has_enforce_all || has_replace_all)
-    {
-      if (
-        process_function_contracts(
-          goto_functions,
-          has_replace,
-          has_enforce,
-          has_enforce_all,
-          has_replace_all))
-        return true;
-    }
+    if (
+      (has_enforce || has_replace || has_enforce_all || has_replace_all) &&
+      process_function_contracts(
+        goto_functions,
+        has_replace,
+        has_enforce,
+        has_enforce_all,
+        has_replace_all))
+
+      return true;
 
     // add re-evaluations of monitored properties
     add_property_monitors(goto_functions, ns);

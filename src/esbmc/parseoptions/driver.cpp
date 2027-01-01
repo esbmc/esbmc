@@ -89,7 +89,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -583,7 +582,7 @@ void esbmc_parseoptionst::imply_should_panic_report()
   if (cmdline.isset("report-property-class"))
     classes = cmdline.get_values("report-property-class");
   if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
-    classes.push_back("panic");
+    classes.emplace_back("panic");
   cmdline.set(
     "report-property-class",
     std::vector<std::string>(classes.begin(), classes.end()),
@@ -725,22 +724,27 @@ int esbmc_parseoptionst::do_partial_order(
   return do_bmc(bmc);
 }
 
+bool esbmc_parseoptionst::strategy_requested() const
+{
+  return cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
+         cmdline.isset("falsification") || cmdline.isset("k-induction") ||
+         cmdline.isset("k-induction-parallel") ||
+         cmdline.isset("loop-invariant") || ts_strategy_requested();
+}
+
 int esbmc_parseoptionst::run_chosen_strategy(
   optionst &options,
   goto_functionst &goto_functions)
 {
-  const bool k_step =
-    cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
-    cmdline.isset("falsification") || cmdline.isset("k-induction") ||
-    cmdline.isset("loop-invariant") ||
+  const bool strategy =
+    strategy_requested() ||
     // --sv-comp switches a program that starts a thread to incremental BMC.
     options.get_bool_option("incremental-bmc");
 
   // Only a single BMC run keeps a reported check out of its verdict (#10875).
   if (
     cmdline.isset("report-property-class") &&
-    (k_step || ts_strategy_requested() ||
-     cmdline.isset("incremental-context-bound")))
+    (strategy || cmdline.isset("incremental-context-bound")))
   {
     log_error(
       "{} needs a single BMC run, not a verification strategy",
@@ -758,7 +762,7 @@ int esbmc_parseoptionst::run_chosen_strategy(
   if (ts_strategy_requested())
     return do_ts_strategy(options, goto_functions);
 
-  if (k_step)
+  if (strategy)
     return do_bmc_strategy(options, goto_functions);
 
   // No strategy chosen: rely on the simplifier and the flags set through CMD.
@@ -1186,7 +1190,7 @@ void esbmc_parseoptionst::help()
     80 - static_cast<ptrdiff_t>(
            title_start.length() + title_end.length() + esbmc_string.length()));
   auto const left_pad = std::string(inner / 2, '=');
-  auto const right_pad = std::string(inner - inner / 2, '=');
+  auto const right_pad = std::string(inner - (inner / 2), '=');
   log_status(
     "\n{}{}{}{}{}", title_start, left_pad, esbmc_string, right_pad, title_end);
 

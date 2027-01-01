@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 8
+\A(?![\s\S]*(Checking inductive step|PASSED +\[.*s is not))
+^VERIFICATION SUCCESSFUL$

@@ -51,7 +51,7 @@ TEST_CASE(
     std::string code = "int main() { return 0; }";
     return goto_factory::get_goto_functions(code);
   });
-  CHECK(leftovers == std::vector<std::string>{});
+  CHECK(leftovers.empty());
 }
 
 TEST_CASE(
@@ -62,5 +62,5 @@ TEST_CASE(
     std::istringstream code("int main() { return 0; }");
     return goto_factory::get_goto_functions(code);
   });
-  CHECK(leftovers == std::vector<std::string>{});
+  CHECK(leftovers.empty());
 }

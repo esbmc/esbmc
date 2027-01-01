@@ -26,6 +26,8 @@ import ast
 import copy
 import itertools
 
+from preprocessor.binding_sites import names_in, stored_names
+
 TYPED_FLAG = "esbmc_typed_list"
 # On a typed node of a list whose elements are bools, held as 0 or 1.
 BOOL_FLAG = "esbmc_typed_bool"
@@ -135,17 +137,6 @@ def _unshare(module):
 
 def _parent(node):
     return getattr(node, "_typed_parent", None)
-
-
-def _names_in(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-
-
-def _stored_names(node):
-    return {
-        n.id
-        for n in ast.walk(node) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
 
 
 def _walk_scope(stmts):
@@ -528,7 +519,7 @@ class TypedListGate:
         if isinstance(node, _NESTED_SCOPES) and node not in self.top_defs.values():
             # A walrus in a comprehension, or a nonlocal or global store in a
             # nested function, rebinds a variable of this scope or the module.
-            for name in _stored_names(node):
+            for name in stored_names([node]):
                 self._bind(scope, name, None)
                 self._bind_location((MODULE, name), None, scope)
             return
@@ -766,8 +757,8 @@ class TypedListGate:
             # A followed function is its own scope; only what the definition
             # evaluates here is a use.
             parts = node.decorator_list + node.args.defaults + node.args.kw_defaults
-            return set().union(*(_names_in(p) for p in parts if p is not None))
-        return _names_in(node)
+            return set().union(*(names_in(p) for p in parts if p is not None))
+        return names_in(node)
 
     def _record_nested(self, node, scope):
         reason = f"used in a nested {type(node).__name__}"
@@ -799,7 +790,7 @@ class TypedListGate:
                                         f"result used in {_describe(_parent(node))}")
         elif isinstance(node.func, ast.Name) and node.func.id.startswith(
                 "__ESBMC_") and node.func.id not in _PLAIN_INTRINSICS:
-            for name in _names_in(node):
+            for name in names_in(node):
                 self.classes.poison_loc(scope.loc(name), f"used in {node.func.id}")
 
     def _result_followed(self, call, scope):

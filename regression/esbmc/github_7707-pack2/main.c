@@ -1,8 +1,7 @@
 #include <stdint.h>
 
-/* `#pragma pack(n)` reaches the type as `max_field_alignment`, which does not
- * survive migration to irep2 -- the base alignment has to be read off the
- * legacy type or this access reads as naturally aligned. */
+/* `#pragma pack(n)` reaches the type as `max_field_alignment`, which lowers the
+ * base alignment -- without it this access reads as naturally aligned. */
 
 #pragma pack(2)
 struct S

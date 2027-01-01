@@ -228,8 +228,8 @@ bool numpy_consumer_is_modelled(
     "ravel",  "swapaxes",    "moveaxis", "squeeze", "expand_dims", "T",
     "eig",    "eigvals"};
   if (kind == numpy_dtypet::kindt::string)
-    return over_strings.count(name) != 0;
-  return kind != numpy_dtypet::kindt::complex || over_complex.count(name) != 0;
+    return over_strings.contains(name);
+  return kind != numpy_dtypet::kindt::complex || over_complex.contains(name);
 }
 
 std::string numpy_kind_name(numpy_dtypet::kindt kind)

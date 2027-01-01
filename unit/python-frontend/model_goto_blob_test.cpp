@@ -27,7 +27,7 @@ namespace
 {
 bool is_model(const symbolt &s)
 {
-  return s.id.as_string().compare(0, 3, "py:") == 0;
+  return s.id.as_string().starts_with("py:");
 }
 
 size_t functions_with_bodies(const goto_functionst &gf)

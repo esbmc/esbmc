@@ -20,10 +20,25 @@ __ESBMC_C_CPP_BEGIN
  * in io.c (e.g. malloc(sizeof(FILE))).  The exact layout is irrelevant for
  * verification — ESBMC never reads its fields.
  */
+#if defined(__FILE_defined) || defined(__DEFINED_FILE)
+/* A header such as <pwd.h> declared FILE first, in glibc and musl as
+ * struct _IO_FILE. */
+#  ifndef __struct_FILE_defined
+#    define __struct_FILE_defined 1
+struct _IO_FILE
+{
+  unsigned char __dummy[64];
+};
+#  endif
+#else
+/* Keep those headers from declaring it again. */
+#  define __FILE_defined 1
+#  define __DEFINED_FILE
 typedef struct __esbmc_file_t
 {
   unsigned char __dummy[64];
 } FILE;
+#endif
 
 /* Standard streams */
 extern FILE *stdin;
@@ -167,6 +182,7 @@ int remove(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
 FILE *tmpfile(void);
 char *tmpnam(char *str);
+char *tempnam(const char *directory, const char *prefix);
 void perror(const char *s);
 void setbuf(FILE *__ESBMC_restrict stream, char *__ESBMC_restrict buf);
 int setvbuf(

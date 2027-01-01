@@ -165,6 +165,7 @@ public:
     expr2tc field_expr;   ///< Member not in assigns, e.g. ctx->capacity
     std::string label;    ///< How the property names it, e.g. "ctx->capacity"
     expr2tc snapshot_sym; ///< Snapshot symbol holding pre-call field value
+    expr2tc excused; ///< Whether an assigns target names it by another pointer
   };
 
   /// \brief Snapshot for pointer-parameter dereference assigns compliance
@@ -186,9 +187,9 @@ public:
                              ///< an assigns target reached by another name
   };
 
-  /// \brief Snapshot of the object a static-lifetime pointer points at, for
-  /// globals the assigns clause does not mention (#11938) or of which it names
-  /// some members only (#7055).
+  /// \brief Snapshot of the object that a static-lifetime pointer, or a pointer
+  /// field, points at, where the assigns clause does not name it (#11938) or
+  /// names some of its members only (#7055).
   struct global_ptr_snapshot_t
   {
     expr2tc ptr_snap;   ///< The pointer's pre-call value
@@ -196,9 +197,25 @@ public:
     expr2tc val_snap;   ///< The pointee's pre-call value
     type2tc pointee;
     std::string label;
-    std::set<irep_idt> assigned_members; ///< Members of the pointee that the
-                                         ///< assigns clause names
+    /// Whether the clause goes through the pointer, and the members of the
+    /// pointee that it names there.
+    bool named_through = false;
+    std::set<irep_idt> assigned_members;
   };
+
+  /// The condition that \p ptr points at a \p pointee that can be read. A
+  /// pointer that the contract leaves open may point anywhere in an object.
+  expr2tc is_readable(const expr2tc &ptr, const type2tc &pointee) const;
+
+  /// The condition that \p targets name part of the object that \p ptr points
+  /// at, other than through \p ptr: the pointer \p path of \p root, as in
+  /// `root->f->g`.
+  expr2tc named_elsewhere(
+    const expr2tc &ptr,
+    const type2tc &pointee,
+    const std::vector<expr2tc> &targets,
+    const irep_idt &root,
+    const std::vector<irep_idt> &path) const;
 
   std::vector<global_ptr_snapshot_t> materialize_global_ptr_snapshots(
     const std::vector<expr2tc> &assigns_targets,
@@ -617,12 +634,13 @@ private:
     const std::string &func_name,
     std::vector<global_ptr_snapshot_t> &result);
 
-  /// A pointer that a pointer parameter reaches through a path of pointer
-  /// fields, such as `p->f->g`, with its pre-call value.
+  /// A pointer that a pointer parameter or global reaches through a path of
+  /// pointer fields, such as `p->f->g`, with its pre-call value.
   struct field_pointer_t
   {
-    expr2tc param;              ///< The parameter the path starts at
-    std::vector<irep_idt> path; ///< The fields, read from *param on
+    irep_idt root;              ///< The pointer that the path starts at
+    std::string label;          ///< How the property names it
+    std::vector<irep_idt> path; ///< The fields, read from *root on
     expr2tc ptr;                ///< The pointer's pre-call value
     expr2tc reached; ///< Whether its pointee is a live object checked here
     type2tc pointee;

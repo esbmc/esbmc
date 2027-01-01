@@ -81,6 +81,7 @@ protected:
   void adjust_derived_to_base(exprt &expr, const irep_idt &base_id);
   void adjust_call_argument(exprt &arg);
   void adjust_struct(exprt &expr);
+  void adjust_row_pointer_elements(exprt &init);
   void adjust_ptr_mem(exprt &expr);
   void adjust_side_effect_assignment(exprt &expr);
   virtual void

@@ -269,7 +269,7 @@ public:
       return;
     }
     for (const auto &[name, function] : functions.function_map)
-      if (function.body_available && reachable.count(name))
+      if (function.body_available && reachable.contains(name))
         for (auto i = function.body.instructions.begin();
              i != function.body.instructions.end();
              ++i)

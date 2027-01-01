@@ -100,6 +100,9 @@ char * getenv(const char * name);
 
 #ifndef _WIN32
 /* POSIX.1-2008 */
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
+int putenv(char *text);
 char *realpath(
   const char *__ESBMC_restrict path,
   char *__ESBMC_restrict resolved);
@@ -127,6 +130,19 @@ int rand_r(unsigned int *seedp);
 long random(void);
 
 void srandom(unsigned int seed);
+
+#if !defined(_WIN32) && (!defined(__STRICT_ANSI__) || defined(_GNU_SOURCE))
+double drand48(void);
+double erand48(unsigned short state[3]);
+long lrand48(void);
+long nrand48(unsigned short state[3]);
+long mrand48(void);
+long jrand48(unsigned short state[3]);
+void srand48(long seed);
+unsigned short *seed48(unsigned short state[3]);
+char *mktemp(char *name);
+int getsubopt(char **options, char *const *names, char **value);
+#endif
 
 void srand(unsigned int s);
 

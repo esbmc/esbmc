@@ -228,6 +228,12 @@ public:
    */
   bool setup_next_formula();
 
+  /**
+   *  Tell whether setup_next_formula would find another schedule, without
+   *  taking it. Call it after get_next_formula or setup_next_formula.
+   */
+  bool has_unexplored_schedule();
+
   /** GOTO functions we're operating over. */
   goto_functionst &goto_functions;
   /** Context we're operating upon */
@@ -451,27 +457,27 @@ public:
 
   bool is_address_taken_local(const irep_idt &name) const
   {
-    return address_taken_locals.count(name) != 0;
+    return address_taken_locals.contains(name);
   }
 
   /** Static or heap storage, or a local whose address may reach a thread. */
   bool is_shared_storage(const symbolt &s) const
   {
-    return has_shared_lifetime(s) || address_taken_locals.count(s.id) != 0;
+    return has_shared_lifetime(s) || address_taken_locals.contains(s.id);
   }
 
   /** True if `name` may be written by some thread somewhere in the program.
    *  Conservatively returns true when the optimisation is disabled. */
   bool may_be_written(const irep_idt &name) const
   {
-    if (!readonly_global_opt || address_taken_locals.count(name) != 0)
+    if (!readonly_global_opt || address_taken_locals.contains(name))
       return true;
     // A direct, named write somewhere in the program.
-    if (ever_written_globals.count(name) != 0)
+    if (ever_written_globals.contains(name))
       return true;
     // A write through an unresolved pointer can only target a global whose
     // address has escaped; a never-address-taken global stays read-only.
-    return any_indirect_write && pointer_writable_globals.count(name) != 0;
+    return any_indirect_write && pointer_writable_globals.contains(name);
   }
 
 protected:

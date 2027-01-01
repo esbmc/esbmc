@@ -291,7 +291,8 @@ struct_member_index(const type2tc &type, const expr2tc &name)
 /* The whole value's tags: any member may carry the pointer. */
 static void join_members(smt_solver_baset &s, tagt &t)
 {
-  smt_solver_baset::ast_vec base, offset;
+  smt_solver_baset::ast_vec base;
+  smt_solver_baset::ast_vec offset;
   for (const tagt &m : t.members)
   {
     base.push_back(m.base);
@@ -320,7 +321,8 @@ smt_solver_baset::provenance_tagt smt_solver_baset::symbol_provenance_tag(
   const irep_idt &name,
   provenance_memot &memo)
 {
-  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  const smt_astt yes = mk_smt_bool(true);
+  const smt_astt no = mk_smt_bool(false);
   auto cls = symbol_provenance->find(name);
   if (cls == symbol_provenance->end())
     return {no, no, {}};
@@ -329,7 +331,7 @@ smt_solver_baset::provenance_tagt smt_solver_baset::symbol_provenance_tag(
   auto def = provenance_definitions.find(name);
   if (
     def == provenance_definitions.end() || is_nil_expr(def->second) ||
-    memo.open.count(name))
+    memo.open.contains(name))
     // No single definition to follow: what the static pass recorded.
     return {yes, cls->second == int_provenancet::offset ? yes : no, {}};
   memo.open.insert(name);
@@ -374,7 +376,8 @@ smt_solver_baset::struct_provenance_tag(
 smt_solver_baset::provenance_tagt
 smt_solver_baset::provenance_tag(const expr2tc &x, provenance_memot &memo)
 {
-  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  const smt_astt yes = mk_smt_bool(true);
+  const smt_astt no = mk_smt_bool(false);
   if (!x)
     return {no, no, {}};
   if (auto it = memo.exprs.find(x.get()); it != memo.exprs.end())
@@ -395,7 +398,8 @@ smt_solver_baset::provenance_tag(const expr2tc &x, provenance_memot &memo)
     r = *s;
   else
   {
-    ast_vec base, offset;
+    ast_vec base;
+    ast_vec offset;
     for (const expr2tc &op : value_operands(x))
     {
       const provenance_tagt t = provenance_tag(op, memo);
@@ -506,10 +510,12 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   //      arithmatic is going to lead to an invalid pointer, that falls out of
   //      all dereference switch cases. So, we need to verify that all derefs
   //      have a finally case that asserts the val was a valid ptr XXXjmorse.
-  int ret_is_ptr, op1_is_ptr, op2_is_ptr;
-  ret_is_ptr = (is_pointer_type(type)) ? 4 : 0;
-  op1_is_ptr = (is_pointer_type(side1)) ? 2 : 0;
-  op2_is_ptr = (is_pointer_type(side2)) ? 1 : 0;
+  int ret_is_ptr;
+  int op1_is_ptr;
+  int op2_is_ptr;
+  ret_is_ptr = is_pointer_type(type) ? 4 : 0;
+  op1_is_ptr = is_pointer_type(side1) ? 2 : 0;
+  op2_is_ptr = is_pointer_type(side2) ? 1 : 0;
 
   switch (ret_is_ptr | op1_is_ptr | op2_is_ptr)
   {
@@ -573,8 +579,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   case 1:
   case 2:
   { // Block required to give a variable lifetime to the cast/add variables
-    expr2tc ptr_op = (op1_is_ptr) ? side1 : side2;
-    expr2tc non_ptr_op = (op1_is_ptr) ? side2 : side1;
+    expr2tc ptr_op = op1_is_ptr ? side1 : side2;
+    expr2tc non_ptr_op = op1_is_ptr ? side2 : side1;
 
     expr2tc add = add2tc(ptr_op->type, ptr_op, non_ptr_op);
     // That'll generate the correct pointer arithmetic; now typecast
@@ -584,8 +590,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
   case 5:
   case 6:
   {
-    expr2tc ptr_op = (op1_is_ptr) ? side1 : side2;
-    expr2tc non_ptr_op = (op1_is_ptr) ? side2 : side1;
+    expr2tc ptr_op = op1_is_ptr ? side1 : side2;
+    expr2tc non_ptr_op = op1_is_ptr ? side2 : side1;
 
     // Actually perform some pointer arith
     const pointer_type2t &ptr_type = to_pointer_type(ptr_op->type);
@@ -610,8 +616,8 @@ smt_astt smt_solver_baset::convert_pointer_arith(
     else
     {
       // Preserve order for subtraction.
-      expr2tc tmp_op1 = (op1_is_ptr) ? ptr_offset : mul;
-      expr2tc tmp_op2 = (op1_is_ptr) ? mul : ptr_offset;
+      expr2tc tmp_op1 = op1_is_ptr ? ptr_offset : mul;
+      expr2tc tmp_op2 = op1_is_ptr ? mul : ptr_offset;
       newexpr = sub2tc(inttype, tmp_op1, tmp_op2);
     }
 
@@ -637,9 +643,7 @@ void smt_solver_baset::renumber_symbol_address(
   const symbol2t &sym = to_symbol2t(addr_symbol);
   std::string str = sym.get_symbol_name();
 
-  const typet *t = nullptr;
-  if (const symbolt *s = ns.lookup(sym.thename))
-    t = &s->get_type();
+  const symbolt *object = ns.lookup(sym.thename);
 
   // Two different approaches if we do or don't have an address-of pointer
   // variable already.
@@ -651,7 +655,7 @@ void smt_solver_baset::renumber_symbol_address(
     // object number, and nondeterministically pick the new value.
 
     unsigned int new_obj_num = pointer_logic.back().get_free_obj_num();
-    smt_astt output = init_pointer_obj(new_obj_num, new_size, t, true);
+    smt_astt output = init_pointer_obj(new_obj_num, new_size, object, true);
 
     // Now merge with the old value for all future address-of's
 
@@ -661,7 +665,7 @@ void smt_solver_baset::renumber_symbol_address(
   {
     // Newly bumped pointer. Still needs a new number though.
     unsigned int obj_num = pointer_logic.back().get_free_obj_num();
-    smt_astt output = init_pointer_obj(obj_num, new_size, t, true);
+    smt_astt output = init_pointer_obj(obj_num, new_size, object, true);
 
     // Store in renumbered store.
     renumber_mapt::value_type v(str, output);
@@ -672,10 +676,11 @@ void smt_solver_baset::renumber_symbol_address(
 smt_astt smt_solver_baset::convert_identifier_pointer(
   const expr2tc &expr,
   const std::string &symbol,
-  const typet *type)
+  const symbolt *object)
 {
   smt_astt a;
-  std::string cte, identifier;
+  std::string cte;
+  std::string identifier;
   unsigned int obj_num;
 
   if (!ptr_foo_inited)
@@ -729,7 +734,7 @@ smt_astt smt_solver_baset::convert_identifier_pointer(
   // If this object hasn't yet been put in the address space record, we need to
   // assert that the symbol has the object ID we've allocated, and then fill out
   // the address space record.
-  if (addr_space_data.back().find(obj_num) == addr_space_data.back().end())
+  if (!addr_space_data.back().contains(obj_num))
   {
     // Fetch a size.
     type2tc ptr_loc_type = size_type2();
@@ -749,7 +754,7 @@ smt_astt smt_solver_baset::convert_identifier_pointer(
     const bool heap =
       is_symbol2t(expr) &&
       has_prefix(to_symbol2t(expr).thename.as_string(), "symex_dynamic::");
-    smt_astt output = init_pointer_obj(obj_num, size, type, heap);
+    smt_astt output = init_pointer_obj(obj_num, size, object, heap);
     assert_ast(a->eq(this, output));
   }
 
@@ -770,7 +775,7 @@ static BigInt reserved_extent(const expr2tc &size, const BigInt &align)
 smt_astt smt_solver_baset::init_pointer_obj(
   unsigned int obj_num,
   const expr2tc &size,
-  const typet *type,
+  const symbolt *object,
   bool may_be_freed)
 {
   std::vector<expr2tc> membs;
@@ -785,7 +790,8 @@ smt_astt smt_solver_baset::init_pointer_obj(
 
   type2tc ptr_loc_type = ptraddr_type2();
 
-  std::stringstream sse1, sse2;
+  std::stringstream sse1;
+  std::stringstream sse2;
   sse1 << "__ESBMC_ptr_obj_start_" << obj_num;
   sse2 << "__ESBMC_ptr_obj_end_" << obj_num;
   std::string start_name = sse1.str();
@@ -854,8 +860,9 @@ smt_astt smt_solver_baset::init_pointer_obj(
    * misaligned (#6951). object_base_alignment() is that shared assumption --
    * the deref check consults it too, so a packed object, whose base this
    * leaves unconstrained, no longer reads as aligned there (#7707). */
-  const BigInt a = type ? object_base_alignment(*type, size, ns) : BigInt(1);
-  if (type)
+  const BigInt a =
+    object ? object_base_alignment(*object, size, ns) : BigInt(1);
+  if (object)
   {
     if (
       a > 1 && !int_encoding && is_power_of_two(a) &&
@@ -877,7 +884,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
 
   // Rounding an address inside the object up to an alignment must not wrap. An
   // aligned base ensures it; a base aligned below its size does not (#13032).
-  if (type && type->get_bool("#exact_alignment"))
+  if (object && object->has_exact_alignment())
     assert_expr(lessthanequal2tc(
       end_sym,
       constant_int2tc(
@@ -893,7 +900,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
   /* SIG_DFL, SIG_ERR and SIG_IGN compare unequal to the address of any
    * function (C11 7.14p3). glibc, Darwin and the UCRT spell them 0, -1 and 1;
    * NULL already owns 0, so keep a function off the other two. */
-  if (type && type->is_code())
+  if (object && object->get_type().is_code())
   {
     assert_expr(greaterthan2tc(start_sym, constant_int2tc(ptr_loc_type, 1)));
     assert_expr(lessthan2tc(
@@ -992,20 +999,23 @@ void smt_solver_baset::finalize_pointer_chain(
 {
   type2tc inttype = ptraddr_type2();
 
-  std::stringstream start1, end1;
+  std::stringstream start1;
+  std::stringstream end1;
   start1 << "__ESBMC_ptr_obj_start_" << objnum;
   end1 << "__ESBMC_ptr_obj_end_" << objnum;
   expr2tc start_i = symbol2tc(inttype, start1.str());
   expr2tc end_i = symbol2tc(inttype, end1.str());
 
-  unsigned int eager = 0, deferred = 0;
+  unsigned int eager = 0;
+  unsigned int deferred = 0;
   for (unsigned int j = 0; j < objnum; j++)
   {
     // Obj1 is designed to overlap
     if (j == 1)
       continue;
 
-    std::stringstream startj, endj;
+    std::stringstream startj;
+    std::stringstream endj;
     startj << "__ESBMC_ptr_obj_start_" << j;
     endj << "__ESBMC_ptr_obj_end_" << j;
     expr2tc start_j = symbol2tc(inttype, startj.str());
@@ -1024,10 +1034,10 @@ void smt_solver_baset::finalize_pointer_chain(
      *   (__ESBMC_alloc[j] == true) => (i_end < j_start || i_start > j_end)
      * __ESBMC_alloc is never set for a stack or static object, so those stay
      * disjoint from every other object unconditionally. */
-    if (valid_objects && registered.count(j) && addr_space_data.back().at(j))
+    if (valid_objects && registered.contains(j) && addr_space_data.back().at(j))
       e = implies2tc(index2tc(get_bool_type(), valid_objects, gen_ulong(j)), e);
 
-    if (lazy.count(objnum) || lazy.count(j))
+    if (lazy.contains(objnum) || lazy.contains(j))
     {
       lazy_layouts.push_back({objnum, j, e, ctx_level, std::nullopt});
       ++deferred;
@@ -1181,7 +1191,8 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 {
   const address_of2t &obj = to_address_of2t(expr);
 
-  std::string symbol_name, out;
+  std::string symbol_name;
+  std::string out;
 
   if (is_index2t(obj.ptr_obj) || is_member2t(obj.ptr_obj))
   {
@@ -1208,11 +1219,8 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
   {
     const symbol2t &symbol = to_symbol2t(obj.ptr_obj);
 
-    const typet *t = nullptr;
-    if (const symbolt *s = ns.lookup(symbol.thename))
-      t = &s->get_type();
-
-    return convert_identifier_pointer(obj.ptr_obj, symbol.get_symbol_name(), t);
+    return convert_identifier_pointer(
+      obj.ptr_obj, symbol.get_symbol_name(), ns.lookup(symbol.thename));
   }
 
   if (is_constant_string2t(obj.ptr_obj))
@@ -1305,15 +1313,14 @@ void smt_solver_baset::init_addr_space_array()
 
   const struct_type2t &ptr_struct = to_struct_type(pointer_struct);
 
-  std::vector<expr2tc> null_members =
-                         {
-                           constant_int2tc(ptr_struct.members[0], 0),
-                           constant_int2tc(ptr_struct.members[1], 0),
-                         },
-                       inv_members = {
-                         constant_int2tc(ptr_struct.members[0], 1),
-                         constant_int2tc(ptr_struct.members[1], 0),
-                       };
+  std::vector<expr2tc> null_members = {
+    constant_int2tc(ptr_struct.members[0], 0),
+    constant_int2tc(ptr_struct.members[1], 0),
+  };
+  std::vector<expr2tc> inv_members = {
+    constant_int2tc(ptr_struct.members[0], 1),
+    constant_int2tc(ptr_struct.members[1], 0),
+  };
   if (config.ansi_c.cheri)
   {
     null_members.emplace_back(constant_int2tc(ptr_struct.members[2], 0));

@@ -12,8 +12,8 @@ A use neither rewrite covers is refused.
 import ast
 import itertools
 
-from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, parent_map,
-                                        stored_names)
+from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, name_loads,
+                                        names_in, parent_map, stored_names)
 from preprocessor.rejection import refuse_unsupported
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -24,10 +24,6 @@ _CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max"
 # Builtins that leave their arguments unchanged and do not advance an iterator.
 _INSPECTORS = {"print", "isinstance", "type", "id", "len", "callable"}
 _PURE = _INSPECTORS | {"range", "str", "int", "float", "bool", "abs", "ord", "chr", "repr"}
-
-
-def _loads(tree, name):
-    return [n for n in ast.walk(tree) if is_name(n, name) and isinstance(n.ctx, ast.Load)]
 
 
 def _scalars(module):
@@ -111,7 +107,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
         self.free = {n.id for n in names} - targets
         if isinstance(self.value, ast.GeneratorExp):
             source = self.value.generators[0].iter
-            self.free |= {n.id for n in ast.walk(source) if isinstance(n, ast.Name)}
+            self.free |= names_in(source)
 
     def _ancestors(self, node):
         """The nodes around `node`, innermost first, up to a statement after the binding in
@@ -140,7 +136,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
         stmt, stmts, between = self.stmt, self.stmts, []
         while True:
             for later in stmts[stmts.index(stmt) + 1:]:
-                if _loads(later, self.name):
+                if name_loads(later, self.name):
                     break
                 between.append(later)
             else:
@@ -152,16 +148,16 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
             break
         block = stmts if stmts is self.stmts else None
         reader = later
-        while block and isinstance(reader, ast.If) and not _loads(reader.test, self.name):
+        while block and isinstance(reader, ast.If) and not name_loads(reader.test, self.name):
             branches = [
-                b for b in (reader.body, reader.orelse) if any(_loads(s, self.name) for s in b)
+                b for b in (reader.body, reader.orelse) if any(name_loads(s, self.name) for s in b)
             ]
-            inside = sum(len(_loads(s, self.name)) for b in branches for s in b)
+            inside = sum(len(name_loads(s, self.name)) for b in branches for s in b)
             if len(branches) != 1 or inside != len(self.reads):
                 break
             between.append(ast.Expr(value=reader.test))
             block = branches[0]
-            first = next(i for i, s in enumerate(block) if _loads(s, self.name))
+            first = next(i for i, s in enumerate(block) if name_loads(s, self.name))
             between += block[:first]
             reader = block[first]
         return block, reader, between
@@ -173,8 +169,8 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
         late = isinstance(self.value, ast.GeneratorExp)
         block, reader, between = self._first_reader()
         header = reader.iter if isinstance(reader, ast.For) else getattr(reader, "test", reader)
-        in_header = isinstance(reader, _SIMPLE +
-                               (ast.Return, ast.For, ast.If)) and bool(_loads(header, self.name))
+        in_header = isinstance(reader, _SIMPLE + (ast.Return, ast.For, ast.If)) and bool(
+            name_loads(header, self.name))
         crossed = between + ([] if in_header or reader is None else [reader])
         body = reader.body if isinstance(reader, ast.For) and in_header else []
         body_changes = any(self._changes(s, late) for s in body)
@@ -280,7 +276,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
             reader = self._statement_running(parent)
         else:
             reader = None
-        if reader is None or len(_loads(reader, self.name)) != 1:
+        if reader is None or len(name_loads(reader, self.name)) != 1:
             return None
         around = list(self._ancestors(reader))
         return None if any(isinstance(n, _FUNCTIONS + (ast.Try, )) for n in around) else reader

@@ -171,7 +171,7 @@ irep_idt irep_serializationt::read_string(std::istream &in)
     read_buffer.resize(read_buffer.size() * 2, 0);
   read_buffer[i] = 0;
 
-  return irep_idt(&(read_buffer[0]));
+  return irep_idt(read_buffer.data());
 }
 
 void irep_serializationt::write_string_ref(std::ostream &out, const irep_idt &s)
@@ -215,7 +215,7 @@ irep_idt irep_serializationt::read_string_ref(std::istream &in)
     // under.
     using entryt = std::pair<bool, irep_idt>;
     static constexpr std::size_t max_table_bytes = std::size_t(512) << 20;
-    const std::size_t entries = 1 + static_cast<std::size_t>(id) * 2;
+    const std::size_t entries = 1 + (static_cast<std::size_t>(id) * 2);
     if (entries > max_table_bytes / sizeof(entryt))
     {
       log_error("goto binary: string id {} needs an unservable table", id);

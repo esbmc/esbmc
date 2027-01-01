@@ -107,7 +107,7 @@ bool mentions_modified_var(
   const expr2tc &expr,
   const loopst::loop_varst &modified)
 {
-  if (modified.find(expr) != modified.end())
+  if (modified.contains(expr))
     return true;
 
   bool found = false;
@@ -517,7 +517,7 @@ bool assertion_only_region(
 /// the counter advances by exactly one. Anything that is not a plain
 /// self-increment, or a second write to a variable already summarised, makes
 /// the per-iteration effect something this pass cannot express in closed form.
-static bool summarise_body(
+bool summarise_body(
   goto_programt::targett head,
   goto_programt::targett exit,
   const expr2tc &counter,
@@ -590,7 +590,7 @@ static bool summarise_body(
 /// whose per-iteration addend is loop-invariant, recording its entry value. A
 /// variable we cannot classify means we have misread the loop, so reject
 /// rather than emit a summary alongside it.
-static bool classify_accumulators(
+bool classify_accumulators(
   goto_programt::targett head,
   goto_programt::targett begin,
   const loopst::loop_varst &modified,
@@ -648,7 +648,7 @@ bool match_counter_and_bound(
   if (!split_bound(out.cond, out.counter, out.bound, out.inclusive))
     return false;
 
-  if (!is_symbol2t(out.counter) || modified.find(out.counter) == modified.end())
+  if (!is_symbol2t(out.counter) || !modified.contains(out.counter))
     return false;
   if (!is_integer(out.counter) || !is_integer(out.bound))
     return false;
@@ -877,7 +877,7 @@ void goto_synthesise_loop_invariants(
     if (!it->second.body_available || it->second.body.hide)
       continue;
 
-    if (deps.functions.count(it->first))
+    if (deps.functions.contains(it->first))
       continue;
 
     goto_loopst loops(it->first, goto_functions, it->second);

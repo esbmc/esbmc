@@ -359,11 +359,15 @@ private:
   /// not emit one table per k.
   bool reports_final_verdict(smt_resultt res) const;
 
-  /// Set when exploration cut a loop short at the unwinding bound while
-  /// unwinding assertions were disabled, so the paths past the bound were
+  /// Set when exploration cut a loop or recursion short at the unwinding bound
+  /// while unwinding assertions were disabled, so the paths past the bound were
   /// assumed away rather than checked. Read by report_success(), which is
   /// otherwise the only place a user learns the run proved anything.
   bool saw_bounded_loop_truncation = false;
+
+  /// Whether a run that did not stop here would explore more: another schedule,
+  /// or what a bound cut, where the strategy goes on to a larger bound.
+  bool has_more_to_explore() const;
 
   /// Whether this phase's UNSAT may be reported as a proof of the program: no
   /// claim discharged vacuously, the LTL monitor instrumented, and, under a

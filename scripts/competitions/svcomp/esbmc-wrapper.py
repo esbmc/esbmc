@@ -134,12 +134,26 @@ def echo(text):
   print(VERDICT_WORD.sub(lambda word: word.group(0).lower(), text))
 
 
+# Most bytes of one ESBMC run echoed to stdout: the competitions cap a tool's
+# output at 2 MB, and a task takes up to four runs.
+MAX_ECHO = 300000
+
+
+def echo_output(text):
+  """Echo the end of an ESBMC run's output, which holds its verdict."""
+  data = text.encode()
+  if len(data) > MAX_ECHO:
+    print(f"[... {len(data) - MAX_ECHO} bytes of ESBMC output omitted ...]")
+    text = data[-MAX_ECHO:].decode(errors="ignore")
+  echo(text)
+
+
 # Function to run esbmc
 def run(cmd_line, timeout=None):
   print("Verifying with ESBMC")
   echo("Command: " + cmd_line)
   out = do_exec(cmd_line, timeout)
-  echo(out.decode())
+  echo_output(out.decode())
   return out
 
 # A property table row, e.g. "  FAILED       [main.assertion.1]  line 7  x != 0".
@@ -476,14 +490,26 @@ esbmc_dargs += "--no-vla-size-check "
 # k-induction needs no unwinding of them (#10563).
 esbmc_dargs += "--summarize-array-loops "
 
+# Unrolls every loop with a constant bound in the GOTO program.
+GOTO_UNWIND = "--goto-unwind --unlimited-goto-unwind "
+
+
+# A literal is matched too, so that "/*" inside one starts no comment.
+LITERAL_OR_COMMENT = re.compile(
+  r'''("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*''', re.DOTALL)
+
+
+def without_comments(source):
+  return LITERAL_OR_COMMENT.sub(lambda m: m.group(1) or " ", source)
+
 
 def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
   # (`extern int (...) pthread_create)(...)`) and never start a thread.
   call = re.compile(r"\bpthread_create\s*\(")
-  with open(benchmark, "r") as f:
+  with open(benchmark, "r", encoding="utf-8", errors="replace") as f:
     return any(call.search(line) and not line.lstrip().startswith("extern")
-               for line in f)
+               for line in without_comments(f.read()).splitlines())
 
 def strategy_flags(strat):
   if strat in ("fixed", "kinduction"):
@@ -625,7 +651,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += ("--interval-analysis-arithmetic --interval-analysis-extrapolate "
                      "--interval-analysis-extrapolate-under-approximate ")
     if not keep_loops:
-      command_line += "--goto-unwind --unlimited-goto-unwind "
+      command_line += GOTO_UNWIND
   elif prop == Property.datarace:
     command_line += "--no-pointer-check --no-bounds-check --data-races-check-only --no-assertions "
   else:
@@ -658,9 +684,10 @@ def partial_order_timeout(time_limit):
   return min(time_limit, TOTAL_BUDGET) // 2
 
 
-# Wall-clock seconds and memory cap for the k-induction round of a no-overflow
-# task.
+# Wall-clock seconds and memory caps for the k-induction rounds of a
+# no-overflow task.
 KIND_OVERFLOW_TIMEOUT = 60
+KIND_OVERFLOW_UNROLL_TIMEOUT = 30
 KIND_OVERFLOW_MEMLIMIT = "2500m"
 # Bounds for the inductive step's havoced loop variables. Assuming the overflow
 # checks keeps a counter's bound when widening sends the other one to infinity.
@@ -676,6 +703,17 @@ KIND_OVERFLOW_INTERVALS = ("--interval-analysis --interval-analysis-arithmetic "
 LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
 LEAK_FREE_TIMEOUT = 60
 LEAK_FREE_MEMLIMIT = "4g"
+# Reach a violation behind a long loop in few rounds: unroll loops of at most 1000
+# iterations, and double k while every path is still inside a loop, by at most
+# 4000, so that a violation at a small k is not skipped.
+LEAK_FREE_SEARCH = "--goto-unwind --k-step 1 --k-step-factor 2 --k-step-max-jump 4000 "
+# All claims in one formula can stall the solver, so a round that reached no
+# answer is followed by one that solves them one at a time and stops at the first
+# violated one.
+PER_CLAIM_FLAGS = "--multi-property --multi-fail-fast 1 --multi-stop-at-violation "
+PER_CLAIM_TIMEOUT = 30
+# file_operations::is_model_source
+MODEL_SOURCE = re.compile(r"^/esbmc-vfs/|c2goto/library")
 
 # An ESBMC without #13363 labels a memory-safety witness as a reach_error one
 # unless it runs with --memory-leak-check.
@@ -703,22 +741,59 @@ def settle_memory_witness(name, keep):
       os.remove(path)
 
 
-def verify_without_leak_check(command_line, prop, witness, witness_path):
+def rename_per_claim_witness(name):
+  """Give the witness of a per-claim run the name a run with one formula uses.
+  ESBMC tags it with the phase, the bound and a number (base-k1-0-witness.yml)."""
+  for extension, _, _ in WITNESS_SPECIFICATIONS:
+    for path in glob.glob("base-k*-0-" + glob.escape(name + extension)):
+      os.replace(path, name + extension)
+
+
+def first_violation_is_certain(per_claim_output):
+  """Whether no claim that decides otherwise can fail before the invalid
+  dereference a per-claim run found. It solves the claims in program order, but
+  those of ESBMC's library models last, and goes on after a solver failure."""
+  if "SMT solver failed" in per_claim_output:
+    return False
+  in_model = False
+  for line in per_claim_output.splitlines():
+    header = ROW_FILE.match(line)
+    if header:
+      in_model = MODEL_SOURCE.search(header.group(1)) is not None
+      continue
+    row = PROPERTY_ROW.match(line)
+    if (in_model and row and row.group(1) != "PASSED"
+        and classify_memory_violation(line) != Result.fail_deref):
+      return False
+  return True
+
+
+def verify_without_leak_check(command_line, prop, benchmark, witness, witness_path):
   """An invalid dereference or free found without the leak check, or None.
 
   Only the leak check makes --no-assertions end a path at a failed assert, so
   the assertions stay on: a violation after a failed assert then reports the
   assert first, which decides nothing here. A summarised loop checks its assert
-  at one index only, so it would let such a path go on unreported (#13379)."""
+  at one index only, so it would let such a path go on unreported (#13379).
+
+  A program with threads gets no per-claim round: that one goes on to further
+  interleavings after a violation."""
   if prop != Property.memory or witness_path:
     return None
   command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
-                  .replace("--k-step 2 ", "--k-step 1 ")
+                  .replace("--k-step 2 ", LEAK_FREE_SEARCH)
                   + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
   output = run(command_line, LEAK_FREE_TIMEOUT).decode()
   res = parse_result(output, prop)
+  trusted = res in (Result.fail_deref, Result.fail_free)
+  if (Result.is_out(res) and "VERIFICATION FAILED" not in output
+      and not check_if_benchmark_contains_pthread(benchmark)):
+    output = run(command_line + PER_CLAIM_FLAGS, PER_CLAIM_TIMEOUT).decode()
+    res = parse_result(output, prop)
+    trusted = res == Result.fail_deref and first_violation_is_certain(output)
+    rename_per_claim_witness(witness)
   # An assert's comment quotes its source, which may spell a dereference failure.
-  keep = (res in (Result.fail_deref, Result.fail_free)
+  keep = (trusted
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
   return res if keep else None
@@ -1250,6 +1325,30 @@ def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
   return STATIC_PROOF.search(output) is not None
 
 
+def verify_overflow_by_k_induction(command_line, benchmark, keep_loops):
+  """The verdict of the k-induction rounds of a no-overflow task, or None.
+
+  The inductive step proves most no-overflow loops in seconds, but on
+  nonlinear arithmetic its solve can stall, and on goto-heavy code it can
+  path-explode; those runs fall back to incremental BMC. The memory cap stops
+  a run before it reaches the competition's limit, which would end the task
+  instead.
+
+  The second round unrolls the loops with a constant bound, so the inductive
+  step does not havoc what they write. It comes second because unrolling a
+  long loop can cost more than its inductive step. ESBMC ignores
+  --goto-unwind on a threaded program, and a first round that ran out of
+  memory leaves little hope for a larger program."""
+  command_line += "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " " + KIND_OVERFLOW_INTERVALS
+  decided = (Result.success, Result.fail_overflow)
+  res = parse_result(run(command_line, KIND_OVERFLOW_TIMEOUT).decode(), Property.overflow)
+  if (res not in decided and res != Result.err_memout and not keep_loops
+      and not check_if_benchmark_contains_pthread(benchmark)):
+    res = parse_result(run(command_line + GOTO_UNWIND, KIND_OVERFLOW_UNROLL_TIMEOUT).decode(),
+                       Property.overflow)
+  return res if res in decided else None
+
+
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
            partial_order=True, time_limit=DEFAULT_TIME_LIMIT):
   if statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
@@ -1276,21 +1375,14 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
                                 witness_path, time_limit)
   if result:
     return result
-  result = verify_without_leak_check(esbmc_command_line, prop, witness_name(benchmark, esbmc_ci),
-                                     witness_path)
+  result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
+                                     witness_name(benchmark, esbmc_ci), witness_path)
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
-    # The inductive step proves most no-overflow loops in seconds, but on
-    # nonlinear arithmetic its solve can stall, and on goto-heavy code it can
-    # path-explode; those runs fall back to incremental BMC. The memory cap
-    # stops this run before it reaches the competition's limit, which would
-    # end the task instead.
-    memlimit = "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " "
-    output = run(esbmc_command_line + memlimit + KIND_OVERFLOW_INTERVALS, KIND_OVERFLOW_TIMEOUT)
-    res = parse_result(output.decode(), prop)
-    if res in (Result.success, Result.fail_overflow):
-      return res
+    result = verify_overflow_by_k_induction(esbmc_command_line, benchmark, keep_loops)
+    if result:
+      return result
     esbmc_command_line = esbmc_command_line.replace(strategy_flags(strat), "--incremental-bmc ")
   if prop in PYTHON_EXCEPTION_FAMILIES and not witness_path:
     return verify_python(esbmc_command_line, prop, benchmark, started, python_search_flags(strat))
@@ -1412,10 +1504,6 @@ class TestGoal:
 # it finds it, so a run killed at the time limit still leaves its test suite.
 TEST_DIR = "test-suite"
 
-# Most characters of ESBMC output echoed to stdout: Test-Comp caps a tool's
-# output at 2 MB and long counterexample traces exceed it.
-MAX_ECHO = 1000000
-
 # Unlike SV-COMP, Test-Comp runs assume allocation succeeds.
 testcomp_dargs = "--sv-comp --no-div-by-zero-check --force-malloc-success --state-hashing --add-symex-value-sets "
 testcomp_dargs += "--no-align-check --k-step 2 --floatbv --unlimited-k-steps --no-vla-size-check "
@@ -1501,12 +1589,7 @@ def testcomp_run(cmd_line):
   print("Verifying with ESBMC")
   echo("Command: " + cmd_line)
   out = do_exec(cmd_line, cwd=TEST_DIR).decode(errors="replace")
-  # The result is parsed from the full output; only the tail is echoed
-  if len(out) > MAX_ECHO:
-    print(f"[... {len(out) - MAX_ECHO} characters of ESBMC output omitted ...]")
-    echo(out[-MAX_ECHO:])
-  else:
-    echo(out)
+  echo_output(out)
   return out
 
 

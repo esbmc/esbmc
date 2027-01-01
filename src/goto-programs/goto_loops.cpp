@@ -79,10 +79,10 @@ bool check_var_name(const expr2tc &expr)
   {
     for (const char *internal :
          {"::$", "$@", "$init_guard", "array_init$", "subobjects_built$"})
-      if (identifier.find(internal) != std::string::npos)
+      if (identifier.contains(internal))
         return false;
   }
-  else if (identifier.find('$') != std::string::npos)
+  else if (identifier.contains('$'))
     return false;
 
   if (identifier == "__func__")
@@ -269,11 +269,14 @@ cycle_components(const goto_programt &program)
     std::vector<goto_programt::const_targett> next;
     size_t visited = 0;
   };
-  std::unordered_map<const instructiont *, size_t> index, low, component;
+  std::unordered_map<const instructiont *, size_t> index;
+  std::unordered_map<const instructiont *, size_t> low;
+  std::unordered_map<const instructiont *, size_t> component;
   std::unordered_set<const instructiont *> on_stack;
   std::vector<const instructiont *> stack;
   std::vector<framet> frames;
-  size_t counter = 0, components = 0;
+  size_t counter = 0;
+  size_t components = 0;
 
   auto enter = [&](goto_programt::const_targett it) {
     index[&*it] = low[&*it] = counter++;
@@ -286,7 +289,7 @@ cycle_components(const goto_programt &program)
        root != program.instructions.end();
        ++root)
   {
-    if (index.count(&*root))
+    if (index.contains(&*root))
       continue;
     enter(root);
     while (!frames.empty())
@@ -295,9 +298,9 @@ cycle_components(const goto_programt &program)
       if (top.visited < top.next.size())
       {
         const goto_programt::const_targett to = top.next[top.visited++];
-        if (!index.count(&*to))
+        if (!index.contains(&*to))
           enter(to);
-        else if (on_stack.count(&*to))
+        else if (on_stack.contains(&*to))
           low[top.node] = std::min(low[top.node], index[&*to]);
         continue;
       }
@@ -409,7 +412,7 @@ void goto_loopst::create_function_loop(
   goto_programt::instructionst::iterator loop_head,
   goto_programt::instructionst::iterator loop_exit)
 {
-  function_loops.push_front(loopst());
+  function_loops.emplace_front();
   function_loopst::iterator it1 = function_loops.begin();
 
   // Set original iterators
@@ -426,7 +429,7 @@ void goto_loopst::create_function_loop(
     for (auto i = goto_function.body.instructions.begin();
          i != goto_function.body.instructions.end();
          ++i)
-      if (members.count(&*i))
+      if (members.contains(&*i))
         get_modified_variables(i, it1, function_names);
   }
   else if (writes == loop_walkt::cycling)
@@ -573,7 +576,7 @@ void goto_loopst::function_summaryt::bind_arguments(
   for (std::size_t i = 0; i < n; ++i)
     if (
       !is_nil_expr(arguments[i]) && !type.argument_names[i].empty() &&
-      !reassigned.count(type.argument_names[i]) &&
+      !reassigned.contains(type.argument_names[i]) &&
       check_var_name(symbol2tc(type.arguments[i], type.argument_names[i])))
       actual.emplace(type.argument_names[i], arguments[i]);
   if (actual.empty())
@@ -613,8 +616,9 @@ written_callee_local(const expr2tc &target, const local_namest &locals)
   if (!is_address_of2t(ptr))
     return expr2tc();
   const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
-  return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename) ? obj
-                                                                    : expr2tc();
+  return is_symbol2t(obj) && locals.contains(to_symbol2t(obj).thename)
+           ? obj
+           : expr2tc();
 }
 
 void goto_loopst::function_summaryt::drop_callee_locals(
@@ -624,7 +628,7 @@ void goto_loopst::function_summaryt::drop_callee_locals(
 
   for (loopst::loop_varst *vars : {&modified, &unmodified})
     for (auto it = vars->begin(); it != vars->end();)
-      it = is_symbol2t(*it) && locals.count(to_symbol2t(*it).thename)
+      it = is_symbol2t(*it) && locals.contains(to_symbol2t(*it).thename)
              ? vars->erase(it)
              : std::next(it);
 }
@@ -775,7 +779,7 @@ static bool holds_argument(
   // The caller only havocs through the arguments that have a pointer type.
   const bool holds = std::count(params.begin(), params.end(), name)
                        ? is_pointer_type(base->type)
-                       : locals.count(name) && assigned != definitions.end();
+                       : locals.contains(name) && assigned != definitions.end();
   return holds && (assigned == definitions.end() ||
                    std::all_of(
                      assigned->second.begin(),
@@ -834,7 +838,7 @@ void pointer_storest::add(
   const expr2tc object = whole_object(target);
   if (!is_symbol2t(object))
     reached = true;
-  else if (!unaliased.count(to_symbol2t(object).thename))
+  else if (!unaliased.contains(to_symbol2t(object).thename))
     named = true;
 }
 
@@ -1161,7 +1165,8 @@ void goto_loopst::add_loop_var(
   // pointer at loop entry — unsound if the loop never reassigns it.
   if (is_modified)
   {
-    expr2tc root, chain;
+    expr2tc root;
+    expr2tc chain;
     std::vector<expr2tc> indices;
     if (split_member_write(expr, root, chain, indices) && check_var_name(root))
     {
@@ -1209,6 +1214,6 @@ void goto_loopst::add_loop_var(
 
 void goto_loopst::dump() const
 {
-  for (auto &function_loop : function_loops)
+  for (const auto &function_loop : function_loops)
     function_loop.dump();
 }

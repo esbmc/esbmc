@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract write_third --function write_third
+^VERIFICATION FAILED$
+^  assigns compliance: .*n->next->val not in assigns clause$

@@ -10,6 +10,7 @@ module, for every such value that is not called on the spot.
 
 import ast
 
+from preprocessor.binding_sites import names_in
 from preprocessor.function_value_methods import (_DYNAMIC, KIND_ATTRIBUTE, _binding_count,
                                                  _receiver_uses_are_attributes,
                                                  _stores_a_method_name)
@@ -100,7 +101,7 @@ def _liftable(module, analysis, receiver, dotted, values):
 
 def lift_module_functions(module, path):
     """Lift in place the functions read as values of imported modules; return whether any was."""
-    if {n.id for n in ast.walk(module) if isinstance(n, ast.Name)} & _DYNAMIC:
+    if names_in(module) & _DYNAMIC:
         return False
     analysis = _Analysis(module, path)
     lifts = []

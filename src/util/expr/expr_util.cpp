@@ -79,7 +79,7 @@ exprt gen_zero(const typet &type, bool array_as_array_of)
   else if (type_id == "union")
   {
     union_exprt new_result(type);
-    if (to_union_type(type).components().size() > 0)
+    if (!to_union_type(type).components().empty())
     {
       new_result.set_component_name(
         to_union_type(type).components().begin()->name());
@@ -88,7 +88,7 @@ exprt gen_zero(const typet &type, bool array_as_array_of)
         to_union_type(type).components().begin()->type(), array_as_array_of));
     }
 
-    result = new_result;
+    result = std::move(new_result);
   }
   else
     result.make_nil();
@@ -198,7 +198,7 @@ exprt gen_or(const exprt &op1, const exprt &op2, const exprt &op3)
 
 void gen_binary(exprt &expr, const std::string &id, bool default_value)
 {
-  if (expr.operands().size() == 0)
+  if (expr.operands().empty())
   {
     if (default_value)
       expr.make_true();
@@ -282,7 +282,7 @@ bool has_side_effect(const exprt &expr)
 bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
 {
   if (e.is_symbol())
-    return ids.count(e.identifier()) != 0;
+    return ids.contains(e.identifier());
   forall_operands (it, e)
     if (mentions_symbol(*it, ids))
       return true;

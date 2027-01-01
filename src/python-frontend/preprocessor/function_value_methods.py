@@ -10,7 +10,8 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import classes_by_name, mentions, parent_map
+from preprocessor.binding_sites import (classes_by_name, mentions, names_in, parent_map,
+                                        stored_names)
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -259,12 +260,7 @@ def _method_value_nodes(expr):
 
 
 def _locals_of(fn):
-    names = {a.arg for a in fn.args.args}
-    names |= {
-        n.id
-        for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
-    return names
+    return {a.arg for a in fn.args.args} | stored_names([fn])
 
 
 def _has_plain_signature(fn):
@@ -381,7 +377,7 @@ def _lift_returners(module, receiver, assign, table):
 
 def lift_bound_methods(module):
     """Lift in place the bound methods that a module-level instance returns or is passed."""
-    names = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    names = names_in(module)
     if names & _DYNAMIC or any(
             isinstance(n, ast.Attribute) and n.attr in ("__dict__", "__class__")
             for n in ast.walk(module)):

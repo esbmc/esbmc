@@ -537,7 +537,8 @@ void symex_target_equationt::event(
   const sourcet &source,
   const expr2tc &old,
   const expr2tc &footprint,
-  const expr2tc &touches)
+  const expr2tc &touches,
+  bool atomic)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -547,6 +548,7 @@ void symex_target_equationt::event(
   SSA_step.rhs = old;
   SSA_step.original_lhs = footprint;
   SSA_step.original_rhs = touches;
+  SSA_step.atomic = atomic;
   SSA_step.type = type;
   SSA_step.source = source;
   assert(SSA_step.is_event());
@@ -790,22 +792,9 @@ bool symex_target_equationt::check_for_duplicate_assigns() const
   return well_formed;
 }
 
-unsigned int symex_target_equationt::clear_assertions()
+void symex_target_equationt::clear_assertions()
 {
-  unsigned int num_asserts = 0;
-
-  for (SSA_stepst::iterator it = SSA_steps.begin(); it != SSA_steps.end(); ++it)
-  {
-    if (it->type == symex_targett::ASSERT)
-    {
-      SSA_stepst::iterator it2 = it;
-      --it;
-      SSA_steps.erase(it2);
-      num_asserts++;
-    }
-  }
-
-  return num_asserts;
+  SSA_steps.remove_if([](const SSA_stept &step) { return step.is_assert(); });
 }
 
 struct runtime_encoded_equationt::solver_statet
@@ -859,7 +848,7 @@ void runtime_encoded_equationt::pre_register_addresses(
 
 void runtime_encoded_equationt::flush_latest_instructions()
 {
-  if (SSA_steps.size() == 0)
+  if (SSA_steps.empty())
     return;
 
   SSA_stepst::iterator run_it = cvt_progress;
@@ -938,6 +927,25 @@ void runtime_encoded_equationt::pop_ctx()
   solver_state->states.pop_back();
 }
 
+void runtime_encoded_equationt::clear_assertions()
+{
+  // Both the scopes and the conversion resume after a step that must outlive
+  // the removal; end() stands for the start of the equation.
+  const auto last_kept = [this](SSA_stepst::iterator it) {
+    while (it != SSA_steps.end() && it->is_assert())
+      it = it == SSA_steps.begin() ? SSA_steps.end() : std::prev(it);
+    return it;
+  };
+  for (SSA_stepst::iterator &end_point : scoped_end_points)
+    end_point = last_kept(end_point);
+  cvt_progress = last_kept(cvt_progress);
+
+  for (equation_conversion_statet &state : solver_state->states)
+    state.assertions.clear();
+
+  symex_target_equationt::clear_assertions();
+}
+
 void runtime_encoded_equationt::convert(
   smt_convt &smt_conv,
   assertion_modet mode)
@@ -969,7 +977,7 @@ std::shared_ptr<symex_targett> runtime_encoded_equationt::clone() const
   // reachability_treet can take a template equation and clone it ever time it
   // sets up a new exploration.
   assert(
-    SSA_steps.size() == 0 &&
+    SSA_steps.empty() &&
     "runtime_encoded_equationt shouldn't be "
     "cloned when it contains data");
   return std::shared_ptr<symex_targett>(
@@ -1072,7 +1080,7 @@ bool runtime_encoded_equationt::ask_scratch_solver(
   {
     if (!it->is_assignment() || it->ignore)
       continue;
-    if (!needed.count(to_symbol2t(it->lhs).get_symbol_name()))
+    if (!needed.contains(to_symbol2t(it->lhs).get_symbol_name()))
       continue;
     if (needs_memory_model(it->cond, seen))
       return false;
