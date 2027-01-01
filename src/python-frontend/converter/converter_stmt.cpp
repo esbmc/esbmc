@@ -12868,6 +12868,10 @@ exprt python_converter::get_block(
             "'yield from' is not supported in ESBMC's Python frontend");
       }
 
+      // Reading a method and dropping it, as in `a.append`, has no effect.
+      if (!builtin_method_read(element["value"]).empty())
+        break;
+
       // Function calls are handled here
       reject_numpy_view_identity_query(element["value"]);
       reject_numpy_view_mutating_method_call(element["value"]);
