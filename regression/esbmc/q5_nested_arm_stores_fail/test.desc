@@ -1,0 +1,6 @@
+CORE
+main.c
+--no-pointer-check --no-bounds-check --no-align-check
+^  k = 4 
+^  in\.h1$
+^VERIFICATION FAILED$

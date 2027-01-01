@@ -1,0 +1,4 @@
+CORE
+main.rs
+--z3-opt random_seed=2
+^VERIFICATION SUCCESSFUL$

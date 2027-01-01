@@ -79,7 +79,7 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 class _GeneratorConsumerScan:
     """Per scope, the names used and stored, each `g = genfunc(...)` binding
     and each `next(g)` call, with the context it runs in: "linear", "loop",
-    "try" or "branch"."""
+    "try", "loop-try" (a try body in a loop) or "branch"."""
 
     def __init__(self, gen_defs, whole_value, new_scope, branching):
         self.gen_defs = gen_defs
@@ -133,6 +133,8 @@ class _GeneratorConsumerScan:
 
     def _child_ctx(self, n, field, ctx):
         if field == "body" and isinstance(n, _LOOPS + (ast.Try, )):
+            if isinstance(n, ast.Try) and ctx in ("loop", "loop-try"):
+                return "loop-try"
             if ctx != "linear":
                 return "branch"
             return "try" if isinstance(n, ast.Try) else "loop"
@@ -1038,7 +1040,8 @@ class GeneratorMixin:
             one inside a try body. A generator whose only yield sits in a loop
             gives the same value at every call, so after the first call any
             position works, and the first may be an assignment directly in a
-            straight-line loop, whose setup _hoist_generator_inits emits;
+            straight-line loop, whose setup _hoist_generator_inits emits, or in
+            a try body there, when that setup cannot raise;
           * no name the generator binds is used by the caller, nor (in a
             function) any name it reads bound by the caller.
 
@@ -1118,10 +1121,16 @@ class GeneratorMixin:
     def _consumers_in_order(self, var, scan, gen_defs):
         """Whether every next(var) can be inlined at its place in the source."""
         uses = scan.calls.get(var, [])
-        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        setup, yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)
         only_loop = len(yields) == 1 and yields[0][3]
+        # A setup moved before the loop leaves the try that catches what it raises.
+        quiet = all(
+            isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, ast.Constant)
+            for s in setup)
+        loops = ("loop", "loop-try") if quiet else ("loop", )
         return self._consumers_fit(var, scan) and all(
-            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            self._use_in_order(i == 0, i == len(uses) -
+                               1, "loop" if c in loops else c, kind, only_loop)
             for i, (_, c, kind) in enumerate(uses))
 
     def _consumers_on_state(self, var, scan, gen_defs):
@@ -2380,16 +2389,17 @@ class GeneratorMixin:
 
         Instead of a struct-to-struct equality (which requires identical Z3
         sorts and fails when the function-return struct type differs from the
-        literal tuple struct type), we **unpack** the tuple and compare each
-        element individually:
+        literal tuple struct type), we compare each element individually:
 
-            _u0, _u1, ... = expr
-            assert _u0 == c0 and _u1 == c1 and ...
+            _t = expr
+            assert len(_t) == n and _t[0] == c0 and _t[1] == c1 and ...
 
-        Tuple unpacking is implemented in ESBMC via struct member access
-        (``element_0``, ``element_1``, ...), so each unpacked variable carries
-        the correct element type (e.g. ``double_floatbv``).  Element-wise scalar
-        comparisons then avoid the struct-sort mismatch entirely.
+        A constant index of a tuple is a struct member access (``element_0``,
+        ``element_1``, ...), so each element carries its own type (e.g.
+        ``double_floatbv``), and element-wise scalar comparisons avoid the
+        struct-sort mismatch entirely. The length comes first: an ``expr`` of
+        another length fails the assertion, as in CPython, and its elements
+        are not read.
 
         Returns ``(prefix_stmts, new_test)`` when the pattern matches, or
         ``(None, None)`` when it does not.  Only applies when *tuple_side* is a
@@ -2403,46 +2413,41 @@ class GeneratorMixin:
         if not all(self._is_assert_literal_shape(e) for e in tuple_side.elts):
             return None, None
 
-        n = len(tuple_side.elts)
         counter = self.listcomp_counter
         self.listcomp_counter += 1
+        whole_name = f"ESBMC_assert_unpack_{counter}"
 
-        # Generate unique names for the unpacked elements.
-        unpack_names = [f"ESBMC_assert_unpack_{counter}_{i}" for i in range(n)]
-
-        # Build: ESBMC_assert_unpack_N_0, ESBMC_assert_unpack_N_1, ... = expr
-        unpack_targets = [ast.Name(id=name, ctx=ast.Store()) for name in unpack_names]
-        unpack_target_tuple = ast.Tuple(elts=unpack_targets, ctx=ast.Store())
-        ast.copy_location(unpack_target_tuple, source_node)
-
-        unpack_assign = ast.Assign(
-            targets=[unpack_target_tuple],
+        whole_assign = ast.Assign(
+            targets=[ast.Name(id=whole_name, ctx=ast.Store())],
             value=copy.deepcopy(expr_side),
             type_comment=None,
         )
-        ast.copy_location(unpack_assign, source_node)
-        ast.fix_missing_locations(unpack_assign)
+        ast.copy_location(whole_assign, source_node)
+        ast.fix_missing_locations(whole_assign)
 
-        # Build element-wise comparisons: _u0 == c0 and _u1 == c1 ...
-        comparisons = []
+        # len(_t) == n and _t[0] == c0 and _t[1] == c1 ...
+        length = ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
+                          args=[ast.Name(id=whole_name, ctx=ast.Load())],
+                          keywords=[])
+        checks = [
+            ast.Compare(left=length,
+                        ops=[ast.Eq()],
+                        comparators=[ast.Constant(value=len(tuple_side.elts))])
+        ]
         for i, elt in enumerate(tuple_side.elts):
-            cmp = ast.Compare(
-                left=ast.Name(id=unpack_names[i], ctx=ast.Load()),
-                ops=[ast.Eq()],
-                comparators=[copy.deepcopy(elt)],
-            )
-            ast.copy_location(cmp, source_node)
-            ast.fix_missing_locations(cmp)
-            comparisons.append(cmp)
+            checks.append(
+                ast.Compare(
+                    left=ast.Subscript(value=ast.Name(id=whole_name, ctx=ast.Load()),
+                                       slice=ast.Constant(value=i),
+                                       ctx=ast.Load()),
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(elt)],
+                ))
+        new_test = ast.BoolOp(op=ast.And(), values=checks)
+        ast.copy_location(new_test, source_node)
+        ast.fix_missing_locations(new_test)
 
-        if len(comparisons) == 1:
-            new_test = comparisons[0]
-        else:
-            new_test = ast.BoolOp(op=ast.And(), values=comparisons)
-            ast.copy_location(new_test, source_node)
-            ast.fix_missing_locations(new_test)
-
-        return [unpack_assign], new_test
+        return [whole_assign], new_test
 
     def _is_assert_literal_shape(self, node):
         if isinstance(node, ast.Constant):
@@ -2526,7 +2531,8 @@ class GeneratorMixin:
 
     def _hoist_generator_inits(self, body, template_node):
         """
-        Scan a loop body for direct `var = next(gen_var)` assignments.
+        Scan a loop body, and the try bodies in it, for direct
+        `var = next(gen_var)` assignments.
         For each normal generator whose outer_init hasn't been emitted yet,
         deep-copy the outer_init statements and return them (to be placed
         before the loop), and mark the generator as initialized so that
@@ -2535,6 +2541,8 @@ class GeneratorMixin:
 
         pre_stmts = []
         for stmt in body:
+            if isinstance(stmt, ast.Try):
+                pre_stmts += self._hoist_generator_inits(stmt.body, template_node)
             if not isinstance(stmt, ast.Assign):
                 continue
             info = self._find_generator_next_call(stmt.value)

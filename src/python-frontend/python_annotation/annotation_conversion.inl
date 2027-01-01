@@ -976,7 +976,7 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string source = get_argument_type(iterable);
   if (source == "range")
     return "list[int]";
-  if (source.rfind("list[", 0) == 0)
+  if (source.rfind("list", 0) == 0)
     return source;
   return reverses ? "" : dict_view_list_type(iterable);
 }
@@ -1479,7 +1479,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       // Handle arg nodes (function parameters)
       if (var_node["_type"] == "arg")
       {
-        return json_utils::get_annotation_type_name(var_node["annotation"]);
+        const std::string type =
+          json_utils::get_annotation_type_name(var_node["annotation"]);
+        return rebinds_param_type(var_name, type) ? "" : type;
       }
       // Handle generic type annotations like list[int] (Subscript nodes)
       else if (
@@ -1998,14 +2000,17 @@ static bool names(const Json &node, const std::string &name)
          node.value("id", std::string()) == name;
 }
 
-/// The argument of @p call when it is `<name>.append(arg)`, else empty.
+/// The argument of @p call when it is `<name>.<method>(arg)`, else empty.
 template <class Json>
-static Json append_arg(const Json &call, const std::string &name)
+static Json append_arg(
+  const Json &call,
+  const std::string &name,
+  const std::string &method = "append")
 {
   const Json &func = call["func"];
   if (
     func.value("_type", std::string()) == "Attribute" &&
-    func.value("attr", std::string()) == "append" &&
+    func.value("attr", std::string()) == method &&
     names(func["value"], name) && call["args"].size() == 1)
     return call["args"][0];
   return Json();
@@ -2103,10 +2108,8 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
       return "";
     if (current_type.empty())
       continue;
-    if (current_type == "float")
-      saw_float = true;
-    if (!is_numeric(current_type))
-      all_numeric = false;
+    saw_float |= current_type == "float";
+    all_numeric &= is_numeric(current_type);
 
     if (current_type != element_type)
     {
@@ -2128,6 +2131,13 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
           (current_type.rfind("list", 0) == 0) ||
         (element_type == "str") != (current_type == "str"))
         return "";
+      // An empty inner list is spelled a bare "list", which the list[T]
+      // beside it refines; "list" is a prefix of it, so std::max picks it.
+      if (element_type == "list" || current_type == "list")
+      {
+        element_type = std::max(element_type, current_type);
+        continue;
+      }
       // Other non-numeric heterogeneity (e.g. None vs int) has no common
       // element type we can represent, so keep the historical int fallback.
       if (!all_numeric)
@@ -2406,6 +2416,29 @@ std::string python_annotation<Json>::heap_list_type(
   return is_builtin_scalar_or_tuple(elem_type) ? "list[" + elem_type + "]" : "";
 }
 
+/// `list[T]` for an empty list @p var_name that grows only by `extend` calls,
+/// each passing a list[T]; "" otherwise.
+template <class Json>
+std::string python_annotation<Json>::extend_list_type(
+  const Json &body,
+  const std::string &var_name)
+{
+  std::string type;
+  const Json other = find_first_item_arg(body, [&](const Json &call) {
+    const Json item = append_arg(call, var_name, "extend");
+    if (item.empty())
+      return Json();
+    const std::string item_type = get_argument_type(item);
+    if (
+      item_type.rfind("list[", 0) != 0 || item_type == "list[Any]" ||
+      (!type.empty() && item_type != type))
+      return item;
+    type = item_type;
+    return Json();
+  });
+  return other.empty() ? type : "";
+}
+
 template <class Json>
 std::string python_annotation<Json>::recover_list_type_from_appends(
   const std::string &var_name)
@@ -2423,7 +2456,10 @@ std::string python_annotation<Json>::recover_list_type_from_appends(
 
   Json append_arg = find_first_append_arg(body, var_name);
   if (append_arg.empty())
-    return heap_list_type(body, var_name);
+  {
+    const std::string extended = extend_list_type(body, var_name);
+    return extended.empty() ? heap_list_type(body, var_name) : extended;
+  }
 
   // Only commit to a parameterised list when the element type resolves to a
   // concrete type. An unresolved ("") or dynamic ("Any") element keeps the
@@ -3049,15 +3085,11 @@ std::string python_annotation<Json>::get_function_return_type(
   // Add function to set before analysis
   functions_in_analysis_.insert(func_name);
 
-  // Get type from nondet_<type> functions
-  if (func_name.find("nondet_") == 0)
+  const std::string nondet_type = type_utils::nondet_call_type(func_name);
+  if (!nondet_type.empty())
   {
-    size_t last_underscore_pos = func_name.find_last_of('_');
-    if (last_underscore_pos != std::string::npos)
-    {
-      functions_in_analysis_.erase(func_name);
-      return func_name.substr(last_underscore_pos + 1);
-    }
+    functions_in_analysis_.erase(func_name);
+    return nondet_type;
   }
 
   // Check override flag
@@ -3271,10 +3303,12 @@ std::string python_annotation<Json>::get_function_return_type(
       if (!module)
         throw std::runtime_error("module not found");
 
+      // `from m import f as h` names f in m.
+      const std::string name = json_utils::get_object_alias(ast_, func_name);
       // Try to get it as a function first
       try
       {
-        auto func_info = module->get_function(func_name);
+        auto func_info = module->get_function(name);
 
         // If return_type is empty or "NoneType", check if it's actually a class
         if (
@@ -3284,9 +3318,9 @@ std::string python_annotation<Json>::get_function_return_type(
           // A class constructor (__init__ returns None) gives the class; a
           // function of unknown return type is no type at all (#8980).
           functions_in_analysis_.erase(func_name);
-          return module->get_class(func_name).name_.empty()
+          return module->get_class(name).name_.empty()
                    ? func_info.return_type_
-                   : func_name;
+                   : name;
         }
 
         functions_in_analysis_.erase(func_name);
@@ -3296,7 +3330,7 @@ std::string python_annotation<Json>::get_function_return_type(
       {
         // If get_function fails, it might be a class
         functions_in_analysis_.erase(func_name);
-        return func_name;
+        return name;
       }
     }
   }
@@ -5259,6 +5293,30 @@ bool python_annotation<Json>::is_rebound_in_scope(const std::string &var_name)
   return json_utils::has_multiple_assignments_in_block(var_name, ast_);
 }
 
+/// Whether the current function assigns parameter @p name a value whose type
+/// is known and is not @p type, so the annotation no longer types every read.
+template <class Json>
+bool python_annotation<Json>::rebinds_param_type(
+  const std::string &name,
+  const std::string &type)
+{
+  // `axis = [axis]` reads the parameter while its rebinding is typed.
+  if (!params_in_rebind_check_.insert(name).second)
+    return false;
+  const Json func = json_utils::find_function_by_path(
+    ast_, json_utils::split_function_path(get_current_func_name()));
+  std::vector<const Json *> values;
+  if (func.contains("body"))
+    json_utils::collect_plain_assigned_values(func["body"], name, values, true);
+  const bool rebinds =
+    std::any_of(values.begin(), values.end(), [&](const Json *value) {
+      const std::string value_type = get_argument_type(*value);
+      return !value_type.empty() && value_type != "Any" && value_type != type;
+    });
+  params_in_rebind_check_.erase(name);
+  return rebinds;
+}
+
 template <class Json>
 Json python_annotation<Json>::find_var_node_for_inference(
   const std::string &var_name)
@@ -6551,13 +6609,6 @@ std::string python_annotation<Json>::infer_type_from_parameter_default(
   return "";
 }
 
-template <class Json>
-static bool is_none_constant(const Json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 /// The calls that type parameter @p index. A None passed to a None default is
 /// left out, as the converter tracks that None itself (#9286), unless every
 /// call passes it.
@@ -6573,13 +6624,13 @@ static std::vector<Json> calls_typing_param(
   const size_t first_default = args["args"].size() - args["defaults"].size();
   if (
     index < first_default ||
-    !is_none_constant(args["defaults"][index - first_default]))
+    !json_utils::is_none_literal(args["defaults"][index - first_default]))
     return calls;
   std::vector<Json> typing;
   for (const Json &call : calls)
     if (
       !call.contains("args") || index >= call["args"].size() ||
-      !is_none_constant(call["args"][index]))
+      !json_utils::is_none_literal(call["args"][index]))
       typing.push_back(call);
   return typing.empty() ? calls : typing;
 }
@@ -7161,6 +7212,7 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
 {
   std::map<std::pair<Json *, size_t>, std::set<std::string>> seen;
   std::map<Json *, std::pair<std::string, std::string>> owner;
+  call_sitest sites;
   std::function<void(Json &)> walk = [&](Json &node) {
     if (node.is_array())
     {
@@ -7219,6 +7271,7 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
                 ? get_argument_type(args[a])
                 : std::string();
             seen[{method, i}].insert(is_unresolved_arg_type(type) ? "" : type);
+            sites[{method, i}].emplace_back(&node, type);
           }
           break;
         }
@@ -7243,7 +7296,69 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
     else if (retype_from_calls(param, "receiver", types))
       typed.push_back(owner[key.first]);
   }
+  for (auto &copy : split_static_method_calls(seen, owner, sites))
+    typed.push_back(std::move(copy));
   return typed;
+}
+
+/// Copies a static method once per type its parameter is passed, as a module
+/// function is copied (#8627), and points each call in @p sites at the copy
+/// for its argument's type. Only a method with one such parameter, called
+/// only as `recv.m(args)`, is copied; a call this pass did not see keeps the
+/// original. Returns the (class, copy) pairs it added.
+template <class Json>
+std::vector<std::pair<std::string, std::string>>
+python_annotation<Json>::split_static_method_calls(
+  const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+  const std::map<Json *, std::pair<std::string, std::string>> &owner,
+  const call_sitest &sites)
+{
+  std::map<Json *, std::vector<size_t>> mixed;
+  for (const auto &[key, types] : seen)
+    if (types.size() > 1)
+      mixed[key.first].push_back(
+        !types.count("") &&
+            are_specializable_types({types.begin(), types.end()})
+          ? key.second
+          : SIZE_MAX);
+  const auto plain_call = [](const auto &site) {
+    const Json &call = *site.first;
+    return call.value("_type", "") == "Call" &&
+           call["func"].value("_type", "") == "Attribute" &&
+           call.value("keywords", Json::array()).empty();
+  };
+  std::vector<std::tuple<std::string, Json, size_t, std::vector<site_typet>>>
+    splits;
+  for (const auto &[method, params] : mixed)
+  {
+    if (
+      params.size() != 1 || params[0] == SIZE_MAX ||
+      !json_utils::is_staticmethod_def(*method))
+      continue;
+    const auto &calls = sites.at({method, params[0]});
+    if (std::all_of(calls.begin(), calls.end(), plain_call))
+      splits.emplace_back(owner.at(method).first, *method, params[0], calls);
+  }
+  // Copies are added once every pointer into the class bodies is read.
+  std::vector<std::pair<std::string, std::string>> added;
+  for (auto &[cls, def, param, calls] : splits)
+    for (auto &[call, type] : calls)
+    {
+      const std::string name = build_specialized_function_name(
+        def["name"].template get<std::string>(), type);
+      if (!class_method(cls, name))
+      {
+        Json copy = def;
+        copy["name"] = name;
+        add_parameter_annotation(copy["args"]["args"][param], type);
+        for (Json &class_node : ast_["body"])
+          if (class_node["_type"] == "ClassDef" && class_node["name"] == cls)
+            class_node["body"].push_back(copy);
+        added.emplace_back(cls, name);
+      }
+      (*call)["func"]["attr"] = name;
+    }
+  return added;
 }
 
 /// Runs preprocess_self_method_calls until it types no further parameter.

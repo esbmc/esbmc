@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 5 function .*
+^  assertion failed: to\[0\] && to\[1\]
+^VERIFICATION FAILED$

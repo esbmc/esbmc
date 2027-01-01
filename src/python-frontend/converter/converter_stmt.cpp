@@ -1342,16 +1342,51 @@ void python_converter::retype_resized_str(
   const bool may_join = block_nesting_ != function_body_depth_ + 1 ||
                         !symbol.get_value().is_constant();
   if (
-    may_join && rhs.is_constant() && !is_class_object(rhs) &&
-    is_char_array(rhs.type()) && is_char_array(symbol.get_type()) &&
-    rhs.type() != symbol.get_type() &&
-    str_assigned_symbols_.count(symbol.id.as_string()))
+    !rhs.is_constant() || is_class_object(rhs) || !is_char_array(rhs.type()) ||
+    !is_char_array(symbol.get_type()))
+    return;
+  // A read in another scope may be converted before the literal that resizes
+  // the array.
+  if (
+    (may_join && rhs.type() != symbol.get_type() &&
+     str_assigned_symbols_.count(symbol.id.as_string())) ||
+    (rebound_across_scopes(symbol) &&
+     !binds_only_literals(
+       scope_statements(symbol), symbol.name.as_string(), rhs.type())))
   {
     symbol.set_type(gen_pointer_type(char_type()));
     symbol.set_value(nil_exprt());
     lhs.type() = symbol.get_type();
     rhs = string_handler_.get_array_base_address(rhs);
   }
+}
+
+/// Assigns the str variable \p rhs: the literal it holds, if only that.
+void python_converter::read_str_variable(
+  const nlohmann::json &ast_node,
+  symbolt &symbol,
+  exprt &lhs,
+  exprt &rhs)
+{
+  const symbolt *source = symbol_table_.find_symbol(rhs.identifier());
+  if (!source)
+    return;
+  const bool decays = lhs.type().is_pointer() && rebound_across_scopes(symbol);
+  const exprt &value = source->get_value();
+  if (value.is_constant() && value.type().is_array())
+  {
+    rhs = value;
+    // An attribute keeps its class's char * field, to which the store decays
+    // the literal (#13046).
+    if (!decays && lhs.id() != "member")
+    {
+      symbol.set_type(migrate_type(rhs.type()));
+      lhs.type() = rhs.type();
+    }
+  }
+  if (decays && rhs.type().is_array())
+    rhs =
+      string_handler_.get_array_base_address(detach_argument(ast_node, rhs));
 }
 
 // Retyping a str that may be None to char* would lose the NULL that stands
@@ -1687,22 +1722,7 @@ void python_converter::handle_assignment_type_adjustments(
     retype_resized_str(*lhs_symbol, lhs, rhs);
     // Handle string-to-string variable assignments
     if (lhs_type == "str" && rhs.is_symbol())
-    {
-      symbolt *rhs_symbol = symbol_table_.find_symbol(rhs.identifier());
-      if (
-        rhs_symbol && rhs_symbol->get_value().is_constant() &&
-        rhs_symbol->get_value().type().is_array())
-      {
-        rhs = rhs_symbol->get_value();
-        // An attribute keeps its class's char * field, to which the store
-        // decays the literal (#13046).
-        if (lhs.id() != "member")
-        {
-          lhs_symbol->set_type(migrate_type(rhs.type()));
-          lhs.type() = rhs.type();
-        }
-      }
-    }
+      read_str_variable(ast_node, *lhs_symbol, lhs, rhs);
     // Array to pointer decay
     else if (lhs.type().id().empty() && rhs.type().is_array())
     {
@@ -1759,8 +1779,7 @@ void python_converter::handle_assignment_type_adjustments(
             !lhs_symbol->get_type().id().empty() &&
             !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
-            migrate_symbol_type(*lhs_symbol) !=
-              migrate_type(type_handler_.get_list_type());
+            migrate_symbol_type(*lhs_symbol) != type_handler_.get_list_type2();
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
@@ -1914,10 +1933,10 @@ bool python_converter::binds_runtime_class(
 
 void python_converter::set_assigned_value(symbolt &symbol, const exprt &rhs)
 {
-  symbol.set_value(rhs);
-  if (
-    rhs.is_constant() && type_utils::is_string_type(rhs.type()) &&
-    !is_class_object(rhs))
+  const bool literal = rhs.is_constant() && !is_class_object(rhs);
+  symbol.set_value(
+    literal && rebound_across_scopes(symbol) ? nil_exprt() : rhs);
+  if (literal && type_utils::is_string_type(rhs.type()))
   {
     str_valued_symbols_.insert(symbol.id.as_string());
     str_assigned_symbols_.insert(symbol.id.as_string());
@@ -1974,12 +1993,10 @@ void python_converter::handle_array_unpacking(
     // index_exprt); this path runs only when rhs is array-typed (see the
     // is_array() guard at the call site), so the index2t source precondition
     // holds.
-    exprt index_expr = from_integer(i, size_type());
-    expr2tc rhs2, idx2;
+    expr2tc rhs2;
     migrate_expr(rhs, rhs2);
-    migrate_expr(index_expr, idx2);
-    exprt subscript = migrate_expr_back(
-      index2tc(migrate_type(rhs.type().subtype()), rhs2, idx2));
+    exprt subscript = migrate_expr_back(index2tc(
+      migrate_type(rhs.type().subtype()), rhs2, from_integer(i, size_type2())));
 
     code_assignt assign(symbol_expr(*var_symbol), subscript);
     assign.location() = get_location_from_decl(ast_node);
@@ -3830,6 +3847,23 @@ bool python_converter::call_passes_numpy_array(
   return false;
 }
 
+/// Whether @p call gives the parameter @p name of @p params no value to read an
+/// element of: it passes None, or leaves the parameter to its default.
+static bool passes_no_value(
+  const nlohmann::json &call,
+  const nlohmann::json &params,
+  const std::string &name)
+{
+  const nlohmann::json &args = call["args"];
+  for (std::size_t i = 0; i < params.size() && i < args.size(); ++i)
+    if (params[i].value("arg", "") == name)
+      return json_utils::is_none_literal(args[i]);
+  for (const auto &keyword : call.value("keywords", nlohmann::json::array()))
+    if (keyword.value("arg", nlohmann::json()) == name)
+      return json_utils::is_none_literal(keyword["value"]);
+  return true;
+}
+
 bool python_converter::return_value_uses_call_argument(
   const nlohmann::json &return_value,
   const nlohmann::json &call_node) const
@@ -3853,7 +3887,7 @@ bool python_converter::return_value_uses_call_argument(
   if (
     return_value.value("_type", "") == "Subscript" &&
     return_value.contains("value") && is_param_name(return_value["value"]))
-    return true;
+    return !passes_no_value(call_node, params, return_value["value"]["id"]);
 
   // return <call>(<param>, ...): e.g. `def transposed(a): return
   // np.transpose(a)`. Split out to keep this function's own decision count
@@ -5453,6 +5487,8 @@ bool python_converter::handle_unpacking_assignment(
   rhs = tuple_handler_->prepare_rhs_for_unpacking(ast_node, rhs, target_block);
   rhs = optional_tuple_payload(
     rhs, ast_node["value"], "cannot unpack non-iterable NoneType object");
+
+  rhs = python_list(*this, ast_node["value"]).split_non_ascii(rhs);
 
   // Handle different unpacking types
   if (rhs.type().id() == "struct")
@@ -7671,9 +7707,12 @@ static bool is_read_in_other_scope(
     nested || (scope && node.value("name", "") != current));
 }
 
-// The block holding \p stmt, reached from \p body through if/else arms only.
-static const nlohmann::json *
-if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
+// The block holding \p stmt, reached from \p body through if/else arms and
+// the try bodies of \p spine only.
+static const nlohmann::json *if_arm_holding(
+  const nlohmann::json &body,
+  const nlohmann::json &stmt,
+  const std::unordered_set<const nlohmann::json *> &spine)
 {
   for (const auto &s : body)
   {
@@ -7681,8 +7720,11 @@ if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
       return &body;
     if (s.value("_type", "") == "If")
       for (const char *arm : {"body", "orelse"})
-        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt))
+        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt, spine))
           return block;
+    if (s.value("_type", "") == "Try" && spine.count(&s["body"]))
+      if (const nlohmann::json *block = if_arm_holding(s["body"], stmt, spine))
+        return block;
   }
   return nullptr;
 }
@@ -7707,10 +7749,58 @@ bool python_converter::is_local_number_to_list_rebind(
     !type_handler::is_list_type(rhs.type()))
     return false;
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
-  const nlohmann::json *block = if_arm_holding(body, stmt);
+  const nlohmann::json *block = if_arm_holding(body, stmt, spine_arms_);
   return block &&
-         (block == &body || python_annotation_utils::never_falls_off(*block)) &&
+         (block == &body || spine_arms_.count(block) ||
+          python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
+}
+
+bool python_converter::always_runs_on_spine(
+  const nlohmann::json &if_node,
+  const exprt &test)
+{
+  expr2tc decided;
+  migrate_expr(test, decided);
+  simplify(decided);
+  if (
+    if_node.value("_type", "") != "If" || !is_true(decided) ||
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1)
+    return false;
+  spine_arms_.insert(&if_node["body"]);
+  return true;
+}
+
+bool python_converter::try_body_on_spine(const nlohmann::json &try_node)
+{
+  if (
+    enclosing_function_node_ == nullptr ||
+    block_nesting_ != function_body_depth_ + 1 ||
+    !try_node.value("orelse", nlohmann::json::array()).empty() ||
+    !try_node.value("finalbody", nlohmann::json::array()).empty())
+    return false;
+  const nlohmann::json &body = try_node["body"];
+  const bool rebinds =
+    std::any_of(body.begin(), body.end(), [&](const nlohmann::json &s) {
+      const std::string kind = s.value("_type", "");
+      const nlohmann::json *target =
+        kind == "AnnAssign"                            ? &s["target"]
+        : kind == "Assign" && s["targets"].size() == 1 ? &s["targets"][0]
+                                                       : nullptr;
+      if (
+        !target || target->value("_type", "") != "Name" ||
+        s["value"].is_null() || s["value"].value("_type", "") != "List")
+        return false;
+      symbol_id sid = create_symbol_id();
+      sid.set_object((*target)["id"].get<std::string>());
+      const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
+      return symbol && symbol->is_parameter &&
+             type_handler_.is_numeric_scalar_type(symbol->get_type());
+    });
+  if (rebinds)
+    spine_arms_.insert(&body);
+  return rebinds;
 }
 
 // A list rebound to a str: retyping its one symbol in place would retype the
@@ -8028,6 +8118,8 @@ symbolt *python_converter::mint_retyped_symbol(
     target_block.copy_to_operands(decl);
   }
 
+  if (spine_arm_depth_ > 0)
+    spine_slots_.insert(new_id);
   retype_aliases_[alias_key] = new_id;
   return new_symbol_ptr;
 }
@@ -8336,36 +8428,50 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
-/// Gives @p to the element types of `then if c else else_expr`: those of
-/// then when the arms record alike, else a type per index that reads either
-/// arm's element. With no such type (a str and a number) it takes both arms'
+/// Gives @p to the element types of a value that is one of @p arms: those of
+/// the first when the arms record alike, else a type per index that reads any
+/// arm's element. With no such type (a str and a number) it takes every arm's
 /// entries, so a read sees the mix and is refused.
 static void join_list_arms(
   element_type_registry &registry,
-  const exprt &then,
-  const exprt &else_expr,
+  const exprt::operandst &arms,
   const std::string &to)
 {
-  if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), to);
-  else if (
-    then.is_symbol() && else_expr.is_symbol() &&
-    !registry.assign_join(
-      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  std::vector<std::string> ids;
+  for (const exprt &arm : arms)
   {
-    const std::string a = then.identifier().as_string();
-    const std::string b = else_expr.identifier().as_string();
+    if (!arm.is_symbol())
+      return;
+    ids.push_back(arm.identifier().as_string());
+  }
+  if (std::all_of(arms.begin() + 1, arms.end(), [&](const exprt &arm) {
+        return list_arms_record_alike(registry, arms.front(), arm);
+      }))
+    registry.assign_from(ids.front(), to);
+  else if (!registry.assign_join(ids, to))
+  {
     std::vector<typet> types;
-    for (const std::string &id : {a, b})
+    for (const std::string &id : ids)
       if (const auto *entries = registry.find(id))
         for (const auto &e : *entries)
           types.push_back(e.second);
-    if (element_type_registry::mixes_str_and_number(types))
-    {
-      registry.assign_from(a, to);
-      registry.append_from(b, to);
-    }
+    if (!element_type_registry::mixes_str_and_number(types))
+      return;
+    registry.assign_from(ids.front(), to);
+    for (size_t i = 1; i < ids.size(); ++i)
+      registry.append_from(ids[i], to);
   }
+}
+
+/// Gives \p result, a list that holds the value of an and/or, the element types
+/// of the \p operands, one of which it is.
+void python_converter::record_boolop_list(
+  const exprt &result,
+  const exprt::operandst &operands)
+{
+  if (type_handler::is_list_type(result.type()))
+    join_list_arms(
+      element_type_registry_, operands, result.identifier().as_string());
 }
 
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
@@ -8384,6 +8490,18 @@ list_arm_of_conditional(const exprt &rhs, const element_type_registry &registry)
   if (list_arms_record_alike(registry, ite.true_case(), ite.false_case()))
     return ite.true_case();
   return rhs;
+}
+
+/// Gives list @p to the element types recorded for list @p from, which it is
+/// bound to here.
+void python_converter::take_element_types(
+  const std::string &from,
+  const std::string &to)
+{
+  if (block_nesting_ == function_body_depth_ + 1)
+    element_type_registry_.assign_from(from, to);
+  else
+    element_type_registry_.assign_on_one_path(from, to);
 }
 
 void python_converter::propagate_list_type_info(
@@ -8416,12 +8534,11 @@ void python_converter::propagate_list_type_info(
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
-    element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+    take_element_types(rhs_identifier, lhs_identifier);
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
-      to_if_expr(rhs).true_case(),
-      to_if_expr(rhs).false_case(),
+      {to_if_expr(rhs).true_case(), to_if_expr(rhs).false_case()},
       lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
@@ -8498,14 +8615,10 @@ static bool ctor_arms_are_spellable(
   const std::string &then_class,
   const std::string &else_class)
 {
-  auto is_none = [](const nlohmann::json &v) {
-    return v.value("_type", "") == "Constant" && v.contains("value") &&
-           v["value"].is_null();
-  };
   if (then_class.empty())
-    return is_none(ifexp["body"]);
+    return json_utils::is_none_literal(ifexp["body"]);
   if (else_class.empty())
-    return is_none(ifexp["orelse"]);
+    return json_utils::is_none_literal(ifexp["orelse"]);
   return true;
 }
 
@@ -9014,6 +9127,33 @@ static void refuse_dropped_attribute_store(const exprt &lhs)
       "changes is not modelled");
 }
 
+// Indexing a str gives a char here, but in Python it is a one-character str.
+// A name whose str has a length already takes the char as it is.
+static exprt indexed_char_to_string(
+  string_handler &strings,
+  const std::string &lhs_type,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  if (
+    lhs_type != "str" || !strings.is_zero_length_array(lhs) ||
+    !type_utils::is_char_storage(rhs.type()))
+    return rhs;
+  return strings.char_to_string(rhs);
+}
+
+/// The variable that an assignment to @p sid binds: @p found, or the module's
+/// one, which `global s` makes `s = s.upper()` bind.
+static symbolt *bound_symbol(
+  contextt &symbols,
+  const symbol_id &sid,
+  symbolt *found,
+  bool is_global)
+{
+  return found || !is_global ? found
+                             : symbols.find_symbol(sid.global_to_string());
+}
+
 void python_converter::get_var_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9519,6 +9659,7 @@ void python_converter::get_var_assign(
       target, name, symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
+    lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);
 
     reject_copied_numpy_view_in_container(ast_node, {"Dict"});
 
@@ -9674,6 +9815,7 @@ void python_converter::get_var_assign(
 
     // Handle string literal conversion
     rhs = handle_string_literal_rhs(effective_ast_node, lhs_type, rhs);
+    rhs = indexed_char_to_string(string_handler_, lhs_type, lhs, rhs);
     fit_numpy_string_store(lhs, rhs);
     reject_numpy_scalar_in_attribute(lhs, rhs);
     rhs = fit_numpy_integer_store(lhs, rhs, effective_ast_node["value"]);
@@ -10776,9 +10918,9 @@ exprt python_converter::apply_string_truthiness(
   expr2tc strlen_arg2;
   migrate_expr(string_handler_.get_array_base_address(str), strlen_arg2);
   expr2tc strlen_call2 = side_effect_function_call2tc(
-    migrate_type(size_type()), symbol_expr2tc(*strlen_sym), {strlen_arg2});
-  exprt cond = migrate_expr_back(
-    notequal2tc(strlen_call2, gen_zero(migrate_type(size_type()))));
+    size_type2(), symbol_expr2tc(*strlen_sym), {strlen_arg2});
+  exprt cond =
+    migrate_expr_back(notequal2tc(strlen_call2, gen_zero(size_type2())));
   cond.location() = location;
   cond.op0().location() = location;
   // An Optional[str] holding None is a null pointer, which strlen must not
@@ -10823,8 +10965,8 @@ exprt python_converter::optional_or_instance_truth(
   const locationt &location)
 {
   if (
-    type_utils::is_optional_struct(value.type()) ||
-    is_always_true_instance(value))
+    type_utils::is_optional_struct(value.type()) || is_dict(value.type()) ||
+    is_optional_dict(value.type()) || is_always_true_instance(value))
     return apply_bool_dunder(value, location);
   const exprt bool_call = instance_bool_call(value, location);
   return bool_call.is_nil() ? value : bool_call;
@@ -10868,6 +11010,17 @@ exprt python_converter::instance_bool_call(
     not_exprt(equality_exprt(value, gen_zero(value.type()))), truth);
 }
 
+/// An optional is truthy when it holds a truthy value (#8016).
+exprt python_converter::optional_truthiness(const exprt &optional)
+{
+  const exprt base = materialize_optional(optional, nlohmann::json());
+  const exprt value = unwrap_optional_if_needed(base);
+  return and_exprt(
+    not_exprt(member_exprt(base, "is_none", bool_type())),
+    is_always_true_instance(value) ? exprt(true_exprt())
+                                   : exprt(typecast_exprt(value, bool_type())));
+}
+
 exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 {
   if (is_untyped_nondet(cond))
@@ -10884,17 +11037,12 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
       return truth;
   }
 
-  // An optional is truthy when it holds a truthy value (#8016).
+  const exprt dict_truth = dict_truthiness(cond, location);
+  if (dict_truth.is_not_nil())
+    return dict_truth;
+
   if (type_utils::is_optional_struct(cond.type()))
-  {
-    const exprt base = materialize_optional(cond, nlohmann::json());
-    const exprt value = unwrap_optional_if_needed(base);
-    return and_exprt(
-      not_exprt(member_exprt(base, "is_none", bool_type())),
-      is_always_true_instance(value)
-        ? exprt(true_exprt())
-        : exprt(typecast_exprt(value, bool_type())));
-  }
+    return optional_truthiness(cond);
 
   if (is_always_true_instance(cond))
     return true_exprt();
@@ -10977,9 +11125,6 @@ codet lower_while_with_condition_prelude(
   const exprt &orelse,
   const locationt &location)
 {
-  expr2tc cond2;
-  migrate_expr(cond, cond2);
-
   code_blockt exit_block;
   if (!orelse.id_string().empty())
     exit_block.copy_to_operands(orelse);
@@ -10988,7 +11133,7 @@ codet lower_while_with_condition_prelude(
   exit_block.copy_to_operands(break_stmt);
 
   code_ifthenelset exit_if;
-  exit_if.cond() = migrate_expr_back(not2tc(cond2));
+  exit_if.cond() = python_expr::build_not(cond);
   exit_if.then_case() = exit_block;
   exit_if.location() = location;
 
@@ -11132,7 +11277,7 @@ static void copy_list_arm_types(
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
   else
-    join_list_arms(registry, then, else_expr, result_id);
+    join_list_arms(registry, {then, else_expr}, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
@@ -11154,6 +11299,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   const loop_depth_guard loop_guard(numpy_loop_depth_, is_while);
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
+
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_by(ast_node["test"]));
 
   // Copy current type
   typet t = current_element_type;
@@ -11237,12 +11385,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     exprt overall_cond = cond_tmp;
     if (is_wrapped_in_unary)
-    {
-      // V.3: build the unary-not condition in IREP2.
-      expr2tc ct2;
-      migrate_expr(cond_tmp, ct2);
-      overall_cond = migrate_expr_back(not2tc(ct2));
-    }
+      overall_cond = python_expr::build_not(cond_tmp);
 
     exprt body_expr;
     if (ast_node["body"].is_array())
@@ -11279,36 +11422,14 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   const bool coverage_mode = is_coverage_mode();
   const bool pytest_generation_mode = is_pytest_generation_mode();
   const bool model_mode = is_model_file(ast_node["test"]);
-  // `__ESBMC_list_size(xs) != 0` for a list or a dict (sized by its keys),
-  // else \p value unchanged. The size query stays inside the condition so
-  // `while heap:` re-evaluates it every iteration.
+  // Whether a list or a tuple has items, else \p value unchanged. The query
+  // stays inside the condition, so `while heap:` runs it on every iteration.
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
     if (is_list_value(value.type()))
       return list_truthiness(value, location);
     if (tuple_handler_->is_tuple_type(value.type()))
       return exprt(not_exprt(build_emptiness_check(value, ast_node["test"])));
-    if (!dict_handler_->is_dict_type(value.type()))
-      return value;
-
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for list condition check");
-
-    // The call is built directly in IREP2; it carries no IREP2 location, so
-    // the location is re-attached to the back-migrated operand below.
-    expr2tc dict2;
-    migrate_expr(value, dict2);
-    const expr2tc size_arg2 =
-      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
-    expr2tc size_call2 = side_effect_function_call2tc(
-      migrate_type(size_type()), symbol_expr2tc(*size_func), {size_arg2});
-    exprt cond = migrate_expr_back(
-      notequal2tc(size_call2, gen_zero(migrate_type(size_type()))));
-    cond.location() = location;
-    cond.op0().location() = location;
-    return cond;
+    return value;
   };
 
   auto to_bool_condition =
@@ -11418,14 +11539,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         if (is_and)
           short_circuit_if.cond() = result_expr;
         else
-        {
-          // V.1k keystone: `not result` over the bool short-circuit accumulator
-          // (a symbol) built in IREP2 (exact not2tc round-trip, matching the
-          // not2tc uses above).
-          expr2tc result2;
-          migrate_expr(result_expr, result2);
-          short_circuit_if.cond() = migrate_expr_back(not2tc(result2));
-        }
+          short_circuit_if.cond() = python_expr::build_not(result_expr);
         short_circuit_if.then_case() = next_operand_block;
         current_block->copy_to_operands(short_circuit_if);
       }
@@ -11565,10 +11679,15 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   }
   else
   {
+    // A body that always runs is on the spine, so a rebind in it is seen
+    // after the if as one on the function's own body is.
+    const bool always = always_runs_on_spine(ast_node, cond);
+    const restore_on_exit<unsigned> spine_depth(
+      spine_arm_depth_, spine_arm_depth_ + always);
     if (ast_node["body"].is_array())
       then = get_block(
         ast_node["body"],
-        /*is_function_body=*/false,
+        /*is_function_body=*/always,
         /*is_loop_body=*/type == "While");
     else if (type == "IfExp")
       then = get_ifexp_arm(ast_node, "body", then_side_effects);
@@ -12610,6 +12729,7 @@ exprt python_converter::get_block(
 
       current_element_type = bool_type();
       asserted_test_ = &element["test"];
+      tested_boolops_ = boolops_tested_by(element["test"]);
       exprt test = get_expr(element["test"]);
       asserted_test_ = nullptr;
       // An object asserted directly is truth-tested like any condition, so a
@@ -12624,54 +12744,6 @@ exprt python_converter::get_block(
         code_expr.operands().push_back(test);
         block.move_to_operands(code_expr);
         break;
-      }
-
-      // Convert dictionary to boolean (truthiness check)
-      if (dict_handler_->is_dict_type(test.type()))
-      {
-        locationt location = get_location_from_decl(element);
-        typet list_type = type_handler_.get_list_type();
-
-        // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
-        // member_exprt); `test` is dict-typed (is_dict_type ⇒ struct), so the
-        // member2t source precondition holds.
-        expr2tc dict2;
-        migrate_expr(test, dict2);
-        exprt keys_member =
-          migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
-
-        // Find __ESBMC_list_size function
-        const symbolt *size_func =
-          symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-        if (!size_func)
-          throw std::runtime_error(
-            "__ESBMC_list_size not found for dict truthiness check");
-
-        // Create temporary variable to store the size result
-        symbolt &size_result = create_tmp_symbol(
-          element, "$dict_size$", size_type(), gen_zero(size_type()));
-        code_declt size_decl(symbol_expr(size_result));
-        size_decl.location() = location;
-        block.copy_to_operands(size_decl);
-
-        // Call __ESBMC_list_size(dict.keys)
-        code_function_callt size_call;
-        size_call.function() = symbol_expr(*size_func);
-        size_call.lhs() = symbol_expr(size_result);
-        size_call.arguments().push_back(keys_member);
-        size_call.type() = size_type();
-        size_call.location() = location;
-        block.copy_to_operands(size_call);
-
-        // Replace test with: size != 0 (non-empty dict is truthy)
-        // V.3: build `$dict_size$ != 0` in IREP2, back-migrating once
-        // (mirrors the list/string truthiness paths above).
-        expr2tc size2;
-        migrate_expr(symbol_expr(size_result), size2);
-        exprt is_not_empty = migrate_expr_back(
-          notequal2tc(size2, gen_zero(migrate_type(size_type()))));
-        is_not_empty.location() = location;
-        test = is_not_empty;
       }
 
       // Attach assertion message if present

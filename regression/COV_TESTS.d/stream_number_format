@@ -1,0 +1,4 @@
+regression/esbmc-cpp/stream/stream_number_format
+regression/esbmc-cpp/stream/stream_number_format_fail
+regression/esbmc-cpp/stream/stream_integer_format
+regression/esbmc-cpp/stream/to_string_floating_point

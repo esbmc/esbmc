@@ -24,15 +24,14 @@ exprt python_list::build_split_list(
         "rsplit() with maxsplit and no separator is not supported");
 
     // Whitespace split: split on any whitespace and collapse runs.
-    auto is_space = [bytes](char c) {
-      return python_char_utils::is_space(static_cast<unsigned char>(c), !bytes);
+    auto skip_ws = [&input, bytes](size_t &idx) {
+      idx = python_char_utils::skip_spaces(input, idx, !bytes);
     };
 
     if (count == 0)
     {
       size_t first = 0;
-      while (first < input.size() && is_space(input[first]))
-        ++first;
+      skip_ws(first);
 
       if (first == input.size())
       {
@@ -66,13 +65,9 @@ exprt python_list::build_split_list(
     size_t i = 0;
     const size_t n = input.size();
 
-    auto skip_ws = [&](size_t &idx) {
-      while (idx < n && is_space(input[idx]))
-        ++idx;
-    };
-
     auto scan_token = [&](size_t &idx) {
-      while (idx < n && !is_space(input[idx]))
+      while (idx < n &&
+             python_char_utils::space_length_at(input, idx, !bytes) == 0)
         ++idx;
     };
 
@@ -255,25 +250,13 @@ exprt python_list::build_split_list(
   {
     // Create function type: PyListObject* __python_str_split(char* str, char*
     // sep, int maxsplit)
-    code_typet func_type;
-    func_type.return_type() = converter.get_type_handler().get_list_type();
-
-    code_typet::argumentt str_arg;
-    str_arg.type() = pointer_typet(char_type());
-    func_type.arguments().push_back(str_arg);
-
-    code_typet::argumentt sep_arg;
-    sep_arg.type() = pointer_typet(char_type());
-    func_type.arguments().push_back(sep_arg);
-
-    code_typet::argumentt count_arg;
-    count_arg.type() = long_long_int_type();
-    func_type.arguments().push_back(count_arg);
-
+    const type2tc char_ptr = pointer_type2tc(char_type2());
     symbolt new_symbol;
     new_symbol.name = func_name;
     new_symbol.id = func_name;
-    new_symbol.set_type(migrate_type(func_type));
+    new_symbol.set_type(function_type2(
+      converter.get_type_handler().get_list_type2(),
+      {char_ptr, char_ptr, long_long_int_type2()}));
     new_symbol.mode = "C";
     new_symbol.module = "python";
     new_symbol.location = location;

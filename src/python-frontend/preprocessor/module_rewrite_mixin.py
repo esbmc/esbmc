@@ -2,6 +2,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.arm_names import name_variables_per_arm
 from preprocessor.binding_sites import binding_sites, has_yield
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
@@ -19,13 +20,17 @@ from preprocessor.literal_eval_inlining import inline_literal_eval
 from preprocessor.coroutine_lowering import lower_coroutines
 from preprocessor.array_typecodes import route_array_typecodes
 from preprocessor.bytearray_lowering import lower_bytearray
+from preprocessor.bytes_lowering import lower_bytes_methods
 from preprocessor.counter_lowering import lower_counter_iterables
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
+from preprocessor.frozen_dataclasses import guard_frozen_fields
+from preprocessor.ragged_tuple_lists import build_ragged_tuple_lists
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
+from preprocessor.path_join import nest_path_join_parts
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
 from preprocessor.imported_class_aliases import unalias_imported_classes
@@ -34,10 +39,12 @@ from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
+from preprocessor.one_shot_iterators import lower_one_shot_iterators
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
 from preprocessor.rebound_defs import rename_rebound_defs
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
+from preprocessor.class_hooks import lower_class_hooks
 from preprocessor.class_value_calls import dispatch_class_value_calls
 from preprocessor.sibling_defs import define_read_siblings_first
 from preprocessor.skipped_base_init import flag_skipped_base_init
@@ -609,16 +616,22 @@ class ModuleRewriteMixin:
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
+        lower_one_shot_iterators(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
+        build_ragged_tuple_lists(node)
         lower_counter_iterables(node)
         _drop_none_slice_bounds(node)
         lower_coroutines(node, self.module_name)
         route_array_typecodes(node, self.module_name)
         lower_bytearray(node, self.module_name)
+        lower_bytes_methods(node)
         lower_check_type(node, self.module_name)
+        nest_path_join_parts(node)
         lower_builtin_open(node, self.module_name)
+        guard_frozen_fields(node)
         _rename_shadowed_classes(node)
+        lower_class_hooks(node, self.module_name)
         alias_dotted_imports(node)
         spell_out_dict_splats(node)
         inline_zip_names(node)
@@ -641,6 +654,7 @@ class ModuleRewriteMixin:
         unroll_mixed_class_loops(node)
         if entry:
             dispatch_class_value_calls(node)
+            name_variables_per_arm(node)
             split_path_dependent_receivers(node, self.module_name)
         refuse_path_dependent_receivers(node, self.module_name)
         flag_skipped_base_init(node)
@@ -693,6 +707,7 @@ class ModuleRewriteMixin:
                 self.called_names.add(n.func.id)
         self.referenced_names = _referenced_names(node)
         self.outer_stored_names = self._outer_stored_names(node)
+        self.literals_changed_across_scopes = self._literals_changed_across_scopes(node)
         self.rebindable_names = self._rebindable_names(node)
         self.rebindable_attributes = self._rebindable_attributes(node)
         self._scan_fixed_receivers(node)

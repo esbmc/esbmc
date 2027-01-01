@@ -1,0 +1,4 @@
+CORE
+main.c
+--interval-analysis --interval-analysis-arithmetic --interval-analysis-extrapolate --interval-analysis-extrapolate-return-limit 1 --interval-analysis-simplify --goto-functions-only
+^        ASSERT k <= 2 // k keeps its range$

@@ -158,25 +158,6 @@ static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
   return sz;
 }
 
-static exprt
-make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
-{
-  // V.3: build the boolean binop in IREP2 (the only ids used are =/and/or),
-  // back-migrated for the legacy callers.
-  expr2tc l2, r2;
-  migrate_expr(lhs, l2);
-  migrate_expr(rhs, r2);
-  if (id == "=")
-    return migrate_expr_back(equality2tc(l2, r2));
-  if (id == "and")
-    return migrate_expr_back(and2tc(l2, r2));
-  if (id == "or")
-    return migrate_expr_back(or2tc(l2, r2));
-  exprt out(id, bool_type()); // fallback for any other id
-  out.copy_to_operands(lhs, rhs);
-  return out;
-}
-
 static std::optional<exprt> build_symbolic_membership_from_array(
   const exprt &haystack_array_expr,
   const std::vector<BigInt> &needle_values)
@@ -218,8 +199,7 @@ static std::optional<exprt> build_symbolic_membership_from_array(
     prefix_index.copy_to_operands(haystack_array_expr);
     prefix_index.copy_to_operands(from_integer(start, int_type()));
     exprt prefix_expected = from_integer(needle_values.front(), char_type());
-    exprt conjunction =
-      make_binary_bool_expr("=", prefix_index, prefix_expected);
+    exprt conjunction = build_equal(prefix_index, prefix_expected);
 
     for (std::size_t i = 1; i < needle_values.size(); ++i)
     {
@@ -229,10 +209,10 @@ static std::optional<exprt> build_symbolic_membership_from_array(
         from_integer(static_cast<long long>(start + i), int_type()));
 
       exprt expected = from_integer(needle_values[i], char_type());
-      exprt equal_expr = make_binary_bool_expr("=", index_expr, expected);
-      conjunction = make_binary_bool_expr("and", conjunction, equal_expr);
+      exprt equal_expr = build_equal(index_expr, expected);
+      conjunction = build_and(conjunction, equal_expr);
     }
-    disjunction = make_binary_bool_expr("or", disjunction, conjunction);
+    disjunction = build_or(disjunction, conjunction);
   }
 
   return disjunction;
@@ -935,9 +915,9 @@ exprt string_handler::untyped_to_string(
   const locationt &location,
   bool repr)
 {
-  expr2tc value2, str2;
+  expr2tc value2;
   migrate_expr(value, value2);
-  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const expr2tc str2 = gen_zero(untyped_str_type2());
   const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
   const exprt none_str = bind_string_to_tmp(
     converter_.get_string_builder().build_string_literal("None"),
@@ -1880,7 +1860,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
     is_array_type(symbol_type) &&
-    to_array_type(symbol_type).subtype == migrate_type(char_type()))
+    to_array_type(symbol_type).subtype == char_type2())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())
@@ -1888,12 +1868,35 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   return nil_exprt();
 }
 
+static bool names_frozenset(const nlohmann::json &node)
+{
+  if (node.is_string())
+    return node == "frozenset" || node == "FrozenSet";
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), names_frozenset);
+}
+
+/// The text of a list or a set, which are both held as a list (#13737). A set
+/// that may be a frozenset, whose text differs, gives any string.
+exprt string_handler::list_to_string(const exprt &expr)
+{
+  string_builder &builder = converter_.get_string_builder();
+  const symbolt *symbol = expr.is_symbol()
+                            ? find_cached_symbol(expr.identifier().as_string())
+                            : nullptr;
+  if (!symbol || !symbol->is_set)
+    return builder.build_runtime_list_repr_call(expr);
+  if (converter_.any_program_ast(names_frozenset))
+    return build_nondet_string_fallback(expr.location());
+  return builder.build_runtime_list_repr_call(expr, "__python_set_repr");
+}
+
 /// A str held as a pointer, or any string for a pointer to a list or a class
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
   if (type_handler::is_list_type(expr.type()))
-    return converter_.get_string_builder().build_runtime_list_repr_call(expr);
+    return list_to_string(expr);
   if (expr.is_symbol() && python_expr::is_void_pointer(expr.type()))
     return untyped_to_string(expr, expr.location());
   if (expr.type().subtype().id() == typet::t_symbol)
@@ -2037,6 +2040,7 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if ((has_spec || conversion != -1) && converter_.can_emit_runtime_guard())
     expr = converter_.store_call_result(expr, expr.location(), "fstring_arg");
   converter_.convert_function_call_to_side_effect(expr);
+  converter_.run_element_reprs(expr, value["value"]);
 
   if (conversion != -1 && conversion != 's')
     return has_spec ? build_nondet_string_fallback(expr.location())
@@ -2046,7 +2050,9 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if (has_spec)
     return apply_format_specification(
       expr, process_format_spec(value["format_spec"]));
-  return convert_to_string(expr);
+  // An instance renders as str() does, running its class's __str__ (#13733).
+  const exprt str_call = converter_.str_dunder_call(expr, expr.location());
+  return convert_to_string(str_call.is_nil() ? expr : str_call);
 }
 
 exprt string_handler::get_fstring_expr(const nlohmann::json &element)
@@ -2405,12 +2411,8 @@ exprt string_handler::handle_string_membership(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet strchr_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      strchr_type.return_type() = char_ptr;
-      strchr_type.arguments().push_back(code_typet::argumentt(char_ptr));
-      strchr_type.arguments().push_back(code_typet::argumentt(int_type()));
-      new_symbol.set_type(migrate_type(strchr_type));
+      const type2tc char_ptr = pointer_type2tc(char_type2());
+      new_symbol.set_type(function_type2(char_ptr, {char_ptr, int_type2()}));
 
       symbol_table_.add(new_symbol);
       strchr_symbol = find_cached_c_function_symbol("c:@F@strchr");
@@ -3256,6 +3258,16 @@ exprt string_handler::type_or_parameter_length(
 {
   if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
     return length;
+  // A folded `chr(233) + "a"` is an array whose type does not give the length.
+  if (
+    arg_expr.type().is_array() &&
+    type_utils::is_char_integer(arg_expr.type().subtype()) &&
+    converter_.has_non_ascii_str_literal())
+  {
+    exprt call = codepoint_length(get_array_base_address(arg_expr));
+    call.location() = converter_.get_location_from_decl(call_json);
+    return call;
+  }
   if (
     arg_expr.is_code() || !arg_expr.type().is_pointer() ||
     !type_utils::is_char_storage(arg_expr.type().subtype()))
@@ -3367,7 +3379,8 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
 }
 
 /// Whether @p var_name is bound exactly once in the current scope, by a plain
-/// assignment, so a value recorded at that binding holds on every path.
+/// assignment, and by no function in it, so a value recorded at that binding
+/// holds on every path.
 bool string_handler::is_single_binding(const std::string &var_name)
 {
   const std::string current_scope_id = converter_.get_current_func_name();
@@ -3390,7 +3403,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
     if (current_scope_id.empty())
     {
       assign_count =
-        count_name_assignments_in_node(ast["body"], var_name, has_augassign);
+        count_name_assignments_in_node(ast["body"], var_name, has_augassign) +
+        json_utils::rebinds_outer(ast["body"], var_name);
     }
     else
     {
@@ -3401,7 +3415,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
       if (!func_node.empty() && func_node.contains("body"))
       {
         assign_count = count_name_assignments_in_node(
-          func_node["body"], var_name, has_augassign);
+                         func_node["body"], var_name, has_augassign) +
+                       json_utils::rebinds_outer(func_node["body"], var_name);
       }
     }
 
@@ -4520,21 +4535,15 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         {
           const bool str_ws = !type_utils::is_bytes_value(
             converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
-          auto is_space = [str_ws](char c) {
-            return python_char_utils::is_space(
-              static_cast<unsigned char>(c), str_ws);
-          };
-          size_t i = 0;
+          size_t i = python_char_utils::skip_spaces(input, 0, str_ws);
           while (i < input.size())
           {
-            while (i < input.size() && is_space(input[i]))
-              i++;
-            if (i >= input.size())
-              break;
             size_t start = i;
-            while (i < input.size() && !is_space(input[i]))
+            while (i < input.size() &&
+                   !python_char_utils::space_length_at(input, i, str_ws))
               i++;
             parts.push_back(input.substr(start, i - start));
+            i = python_char_utils::skip_spaces(input, i, str_ws);
           }
         }
         else

@@ -74,6 +74,14 @@ public:
   bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
+  /// A call and the type of the argument it passes a parameter.
+  using site_typet = std::pair<Json *, std::string>;
+  using call_sitest =
+    std::map<std::pair<Json *, size_t>, std::vector<site_typet>>;
+  std::vector<std::pair<std::string, std::string>> split_static_method_calls(
+    const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+    const std::map<Json *, std::pair<std::string, std::string>> &owner,
+    const call_sitest &sites);
   void retype_methods_called_on_receivers();
   bool preprocess_self_method_calls();
   void settle_self_method_calls();
@@ -161,6 +169,8 @@ private:
   // ----- type inspectors -----
   std::string get_current_func_name();
   bool is_rebound_in_scope(const std::string &var_name);
+  bool rebinds_param_type(const std::string &name, const std::string &type);
+  std::set<std::string> params_in_rebind_check_;
   unsigned arg_type_depth_ = 0;
   std::string get_type_from_constant(const Json &element);
   std::string get_type_from_lhs(const std::string &id, const Json &body);
@@ -184,6 +194,7 @@ private:
   // type does not resolve concretely (then the caller keeps the bare list).
   std::string recover_list_type_from_appends(const std::string &var_name);
   std::string heap_list_type(const Json &body, const std::string &var_name);
+  std::string extend_list_type(const Json &body, const std::string &var_name);
   std::string bare_list_subscript_type(
     const Json &var_node,
     const std::string &var_name,

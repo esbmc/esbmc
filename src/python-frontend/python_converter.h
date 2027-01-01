@@ -74,6 +74,25 @@ struct numpy_param_call_site
   std::string enclosing_function;
 };
 
+// Sets @p var to @p value for the lifetime of this object.
+template <typename T>
+class restore_on_exit
+{
+public:
+  restore_on_exit(T &var, T value)
+    : var_(var), saved_(std::exchange(var, std::move(value)))
+  {
+  }
+  ~restore_on_exit()
+  {
+    var_ = std::move(saved_);
+  }
+
+private:
+  T &var_;
+  T saved_;
+};
+
 /**
  * @class python_converter
  * @brief Main converter for transforming Python AST into ESBMC's intermediate
@@ -294,8 +313,8 @@ public:
   }
 
   /// Whether a str literal in the user's files, other than a str expression
-  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
-  /// which are its code points (#11690).
+  /// statement, has a non-ASCII byte, or a chr() may make one. Without either,
+  /// a str index counts bytes, which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   /// Whether some str of the program may hold a NUL, which a `char *` str is
@@ -591,6 +610,11 @@ public:
     const std::string &exception,
     const std::string &message,
     const locationt &location);
+  void emit_guarded_raise(
+    const expr2tc &cond,
+    const std::string &exception,
+    const std::string &message,
+    const locationt &location);
 
   exprt handle_tuple_add(
     const exprt &lhs,
@@ -608,6 +632,23 @@ public:
     const std::string &op,
     const exprt &lhs,
     const exprt &rhs,
+    const nlohmann::json &element);
+  bool lacks_list_operator(
+    const std::string &op,
+    const nlohmann::json &left,
+    const nlohmann::json &right) const;
+  exprt operator_type_error(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
+  std::optional<exprt> cross_type_result(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right,
     const nlohmann::json &element);
   std::optional<exprt> cross_type_comparison(
     const std::string &op,
@@ -649,6 +690,14 @@ public:
   void guard_ints_to_float(
     exprt::operandst &args,
     const std::vector<bool> &converted,
+    const nlohmann::json &element);
+
+  /// Raises OverflowError when the int @p operand does not fit in @p length
+  /// bytes, two's complement if @p is_signed; returns the operand to convert.
+  exprt guard_int_fits_bytes(
+    exprt operand,
+    std::size_t length,
+    bool is_signed,
     const nlohmann::json &element);
 
   // Raises TypeError with @p message before a None-typed @p operand of
@@ -1066,7 +1115,7 @@ private:
 
   /// Moves the declaration of each local first assigned in a nested block of
   /// @p body to the top, as a Python local belongs to its whole function.
-  static exprt hoist_local_declarations(exprt body);
+  exprt hoist_local_declarations(exprt body) const;
 
   bool function_may_be_called(const nlohmann::json &function_node) const;
 
@@ -1194,10 +1243,13 @@ private:
   /// still be dispatched). The caller MUST fall through to the existing
   /// handling on the empty result.
   std::string get_python_type_category(const typet &t) const;
+  bool may_be_union(const exprt &value, const nlohmann::json &node) const;
   exprt char_operand_type_error(
     const std::string &op,
     const exprt &lhs,
-    const exprt &rhs);
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
 
   bool is_bytes_literal(const nlohmann::json &element);
 
@@ -1258,8 +1310,12 @@ private:
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
   nlohmann::json called_def(const nlohmann::json &call) const;
+  typet list_dict_value_type(
+    const nlohmann::json &dict,
+    std::set<std::string> followed = {});
   typet param_list_dict_value_type(const std::string &list);
 
+  bool is_boolop_bound(const nlohmann::json &name);
   bool is_call_bound_dict(const nlohmann::json &name);
 
   symbolt create_return_temp_variable(
@@ -1427,6 +1483,9 @@ private:
     const typet &t,
     const std::string &operation,
     const locationt &loc);
+  // Raise TypeError where @p key, which a set, a dict or hash() hashes, is sure
+  // to be a list, a set or a dict, or a tuple that holds one.
+  void raise_if_unhashable(const nlohmann::json &key);
   // The same for the element types recorded for the container @p id.
   bool refuse_skipped_element_dunder(
     const std::string &id,
@@ -1504,10 +1563,19 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool is_literal_of(
+    const nlohmann::json &value,
+    const typet &type,
+    const nlohmann::json *scope);
+  /// The names is_literal_of() is looking at.
+  std::set<std::string> literal_names_;
   bool binds_only_literals(
     const nlohmann::json &node,
     const std::string &name,
-    const typet &type);
+    const typet &type,
+    const nlohmann::json *scope = nullptr);
+  const nlohmann::json &scope_statements(const symbolt &symbol) const;
+  bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
   exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
@@ -1605,7 +1673,18 @@ private:
   /// `main_python_file` alone before extra command-line files existed.
   bool is_program_file(const std::string &file) const;
 
+  /// Applies dict_argument to the arguments @p args of a call of a function of
+  /// type @p type.
+  void coerce_dict_arguments(
+    const nlohmann::json &element,
+    const code_typet &type,
+    exprt::operandst &args);
+
   exprt get_function_call(const nlohmann::json &ast_block);
+  exprt dict_argument(
+    const nlohmann::json &element,
+    const typet &dict_type,
+    const exprt &arg);
   void coerce_struct_argument(
     const nlohmann::json &element,
     const typet &param_type,
@@ -2402,6 +2481,8 @@ private:
   exprt get_class_dunder_attribute(const nlohmann::json &element);
   exprt get_class_attribute(const nlohmann::json &element);
   exprt get_class_name(const nlohmann::json &value);
+  bool is_hoisted_class(const std::string &name) const;
+  exprt caught_class_name(const nlohmann::json &value);
   exprt get_function_name(const nlohmann::json &value);
   exprt
   get_module_member(const std::string &var_name, const nlohmann::json &element);
@@ -2475,6 +2556,11 @@ private:
     const std::string &dir_path);
 
   typet nullable_dict_pointee(const typet &t) const;
+  bool is_dict(const typet &t) const;
+  exprt stored_none_flag(const exprt &value) const;
+  typet parameter_type(const nlohmann::json &element);
+  bool holds_dict(const symbolt *symbol) const;
+  bool is_optional_dict(const typet &t) const;
   bool keeps_pointer_type_on_none(const typet &t);
   void adopt_none_rhs(symbolt &lhs_symbol, exprt &lhs, exprt &rhs);
   void guard_none_container(
@@ -2646,6 +2732,11 @@ private:
 
   void set_assigned_value(symbolt &symbol, const exprt &rhs);
   void retype_resized_str(symbolt &symbol, exprt &lhs, exprt &rhs);
+  void read_str_variable(
+    const nlohmann::json &ast_node,
+    symbolt &symbol,
+    exprt &lhs,
+    exprt &rhs);
   bool store_optional_str(symbolt *lhs_symbol, const exprt &lhs, exprt &rhs);
 
   /// True when an assignment's annotation is only a guess that the rhs type
@@ -2671,7 +2762,10 @@ private:
     bool is_ctor_call);
 
   std::string element_kind(const std::string &id) const;
+  void take_element_types(const std::string &from, const std::string &to);
   bool element_kinds_differ(const std::string &a, const std::string &b) const;
+  void
+  record_boolop_list(const exprt &result, const exprt::operandst &operands);
   /// Carries the list element-type map from @p rhs to @p lhs on a
   /// container-level list assignment, resolving dict `.keys`/`.values`
   /// members to the dict's internal list symbol.
@@ -3150,6 +3244,13 @@ private:
     const exprt &rhs,
     const symbol_id &sid,
     const nlohmann::json &stmt) const;
+  /// Whether the body of \p if_node, whose test is \p test, always runs on
+  /// the spine of a function; it is then recorded in spine_arms_.
+  bool always_runs_on_spine(const nlohmann::json &if_node, const exprt &test);
+  /// Whether \p try_node, on the spine of a function and with no else or
+  /// finally, binds a list to a number parameter in its body; the body is
+  /// then recorded in spine_arms_.
+  bool try_body_on_spine(const nlohmann::json &try_node);
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
@@ -4102,8 +4203,11 @@ private:
   /// n times over (#13385); nil_exprt otherwise.
   exprt build_bytes_repeat(const exprt &bytes, const exprt &count);
   /// `bytes + bytes` or a bytes repetition; nil_exprt for any other operands.
-  exprt
-  bytes_operation(const std::string &op, const exprt &lhs, const exprt &rhs);
+  exprt bytes_operation(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
 
   // A right operand of list + that is never a list: a scalar, a str, or a
   // tuple outside `+=` (which extends the list).
@@ -4169,15 +4273,6 @@ private:
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
-
-  /// TypeError for `str + number` when the str is a char pointer (a
-  /// parameter, method result or attribute); nil otherwise (#8380).
-  exprt str_pointer_add_error(
-    const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
-    const nlohmann::json &left,
-    const nlohmann::json &right);
 
   /**
    * @brief Builds a binary expression with proper type and location.
@@ -4300,6 +4395,7 @@ private:
   // =========================================================================
 
   static std::string op_to_rdunder(const std::string &op);
+  exprt optional_truthiness(const exprt &optional);
   /// Rewrite @p cond into its class's __bool__, or else __len__() != 0, when
   /// it has one.
   exprt apply_bool_dunder(exprt cond, const locationt &location);
@@ -4433,6 +4529,14 @@ private:
   bool has_dunder_method(
     const nlohmann::json &value_node,
     const std::string &dunder_name);
+  std::string new_instance_class(const exprt &operand) const;
+  /// `C() == C()` for classes that define no equality: each call makes an
+  /// object of its own, so equal fields do not make them equal (#13737). Nil
+  /// for any other operator or operands.
+  exprt compare_new_instances(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs);
   exprt dispatch_dunder_operator(
     const std::string &op,
     exprt &lhs,
@@ -4442,6 +4546,12 @@ private:
     const std::string &op,
     exprt &operand,
     const locationt &loc);
+  symbolt *own_text_method(
+    const std::string &cls,
+    std::initializer_list<const char *> names);
+  exprt str_dunder_call(const exprt &value, const locationt &loc);
+  const symbolt *exact_repr_method(const nlohmann::json &node);
+  void run_element_reprs(const exprt &list, const nlohmann::json &node);
   bool try_dispatch_dunder_setitem(
     const nlohmann::json &target,
     const nlohmann::json &ast_node,
@@ -4554,6 +4664,10 @@ private:
   {
     return is_converting_lhs && lhs_store_target_ == &node;
   }
+
+  /// The operand of an isinstance() that asks only for int, float, bool or str.
+  const nlohmann::json *scalar_isinstance_operand_ = nullptr;
+
   // The ZeroDivisionError guard (and its divisor hoist) must be emitted only
   // where the division is really code-generated in its execution context.
   // Keep it inside a lambda body converted at its definition (the enclosing
@@ -4580,6 +4694,14 @@ private:
   // The test of the assert statement being converted; see
   // lower_short_circuit_boolop.
   const nlohmann::json *asserted_test_ = nullptr;
+  // The and/or nodes whose value is only tested; see take_dict_operand_truth.
+  std::set<const nlohmann::json *> tested_boolops_;
+  static std::set<const nlohmann::json *>
+  boolops_tested_by(const nlohmann::json &test);
+  /// tested_boolops_ for the operand of the UnaryOp @p unary: `not` only needs
+  /// its truth.
+  std::set<const nlohmann::json *>
+  boolops_tested_under(const nlohmann::json &unary);
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;
@@ -5074,6 +5196,14 @@ private:
   /// block_nesting_ == 1 (an unconditional top-level statement), where there is
   /// no control-flow join that could make the runtime type ambiguous.
   std::unordered_map<std::string, std::string> retype_aliases_;
+
+  /// The bodies of the `if` statements whose test is always true: each runs
+  /// on the spine of its function.
+  std::unordered_set<const nlohmann::json *> spine_arms_;
+  /// How many of spine_arms_ are being converted, and the retype slots made
+  /// in them: such a slot outlives its arm, so its declaration is hoisted.
+  unsigned spine_arm_depth_ = 0;
+  std::unordered_set<std::string> spine_slots_;
   /// The symbol holding @p symbol's current value after a retype, else
   /// @p symbol itself, which may be null.
   symbolt *follow_retype_alias(symbolt *symbol) const;
@@ -5100,6 +5230,8 @@ private:
   std::unordered_map<std::string, std::string> call_temp_callees_;
   /// Symbols whose stored value is a str literal; see str_value_scope_guard.
   std::unordered_set<std::string> str_valued_symbols_;
+  /// The answers of rebound_across_scopes, by symbol.
+  std::unordered_map<std::string, bool> rebound_across_scopes_;
   /// Symbols ever assigned a str literal; see retype_resized_str.
   std::unordered_set<std::string> str_assigned_symbols_;
   /// Locals declared directly in a nested body that has been closed.
@@ -5197,4 +5329,12 @@ private:
   void type_none_operands_as_list(exprt &logical_expr) const;
   bool is_list_value(const typet &type) const;
   exprt list_truthiness(const exprt &value, const locationt &location);
+  exprt dict_truthiness(const exprt &value, const locationt &location);
+  void take_dict_operand_truth(
+    exprt &logical_expr,
+    bool &contains_non_boolean,
+    const std::function<exprt(const exprt &)> &truthy,
+    const nlohmann::json &element);
+  exprt or_yielded_types(const exprt &logical_expr) const;
+  exprt value_held(const exprt &value, const nlohmann::json &element);
 };

@@ -142,7 +142,8 @@ bool cse_domaint::merge(
     return true;
   }
 
-  if (!(to->is_target() || from->is_function_call()))
+  // Every RETURN reaches END_FUNCTION, which is not marked as a target.
+  if (!(to->is_target() || to->is_end_function() || from->is_function_call()))
   {
     bool changed = available_expressions != b.available_expressions;
     available_expressions = b.available_expressions;
@@ -251,14 +252,9 @@ bool cse_domaint::should_remove_expr(const irep_idt &sym, const expr2tc &E)
 
 void cse_domaint::havoc_symbol(const irep_idt &sym)
 {
-  std::vector<expr2tc> to_remove;
-  for (auto x : available_expressions)
-  {
-    if (should_remove_expr(sym, x))
-      to_remove.push_back(x);
-  }
-  for (auto x : to_remove)
-    available_expressions.erase(x);
+  std::erase_if(available_expressions, [&](const expr2tc &x) {
+    return should_remove_expr(sym, x);
+  });
 }
 
 static void collect_dereferences(const expr2tc &e, std::vector<expr2tc> &dest)
@@ -394,16 +390,10 @@ void cse_domaint::havoc_expr(
 
   // `*q + 1` reads x when q may point to x, whether x was written directly or
   // through another pointer (#7992).
-  std::vector<expr2tc> to_remove;
-  for (auto x : available_expressions)
-  {
-    if (
-      should_remove_expr(target, x) ||
-      (vsa != nullptr && may_read_through_pointer(x, written, i_it)))
-      to_remove.push_back(x);
-  }
-  for (auto x : to_remove)
-    available_expressions.erase(x);
+  std::erase_if(available_expressions, [&](const expr2tc &x) {
+    return should_remove_expr(target, x) ||
+           (vsa != nullptr && may_read_through_pointer(x, written, i_it));
+  });
 }
 
 void cse_domaint::havoc_pointee(

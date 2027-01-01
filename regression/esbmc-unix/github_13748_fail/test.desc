@@ -1,0 +1,5 @@
+CORE
+main.c
+--data-races-check-only
+^  R/W data race on c:@d$
+^VERIFICATION FAILED$

@@ -703,13 +703,15 @@ void goto_checkt::input_overflow_check(
       // width-less non-string conversion is therefore recorded as BOUNDED
       // rather than INF, so it does not trip the unlimited buffer-overflow rule
       // below (esbmc/esbmc#1470, scanf "%ld" false alarm).
-      long unsigned int conv_pos = pos;
-      while (conv_pos < fmt.length() &&
-             (fmt[conv_pos] == 'h' || fmt[conv_pos] == 'l' ||
-              fmt[conv_pos] == 'L' || fmt[conv_pos] == 'j' ||
-              fmt[conv_pos] == 'z' || fmt[conv_pos] == 't' ||
-              fmt[conv_pos] == 'q'))
-        conv_pos++;
+      const size_t conv_pos =
+        std::min(fmt.find_first_not_of("hlLjztq", pos), fmt.length());
+      // %ms allocates its buffer (POSIX), so a field width cannot overflow it.
+      if (conv_pos < fmt.length() && fmt[conv_pos] == 'm')
+      {
+        limits.push_back("BOUNDED");
+        tmp_str = "";
+        continue;
+      }
       const bool is_string_conv =
         conv_pos < fmt.length() &&
         (fmt[conv_pos] == 's' || fmt[conv_pos] == 'S' || fmt[conv_pos] == '[');
@@ -1416,6 +1418,15 @@ void goto_checkt::check_rec(
     // the whole node so the array theory (not goto_check) models the body.
     return;
 
+  case expr2t::overflow_id:
+    // overflow(a * b) only asks whether a * b would overflow: a and b are
+    // evaluated, the product is not.
+    to_overflow2t(expr).operand->foreach_operand(
+      [this, &guard, &loc](const expr2tc &e) {
+        check_rec(e, guard, loc, false);
+      });
+    return;
+
   default:
     break;
   }
@@ -1700,6 +1711,9 @@ void goto_checkt::goto_check(goto_programt &goto_program)
     // insert new instructions -- make sure targets are not moved
     while (!new_code.instructions.empty())
     {
+      // A check can become a function's first instruction, which the
+      // value-set analysis uses to look up the callee.
+      new_code.instructions.front().function = it->function;
       goto_program.insert_swap(it, new_code.instructions.front());
       new_code.instructions.pop_front();
       ++it;

@@ -6,6 +6,7 @@
 #include <cassert>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,14 @@ public:
     const std::string &elem_id,
     const typet &elem_type,
     type_slot slot = type_slot::elements);
+
+  /// Records an element that `insert(position, x)` places at @p position, or
+  /// at the end when @p position is past it.
+  void insert(
+    const std::string &id,
+    size_t position,
+    const std::string &elem_id,
+    const typet &elem_type);
 
   /// Updates the type of the element at @p index.
   void set_element_type(
@@ -127,6 +136,16 @@ public:
   size_t
   size(const std::string &id, type_slot slot = type_slot::elements) const;
 
+  /// Whether @p id has held elements that do not read alike, such as an int
+  /// and a list. A change that the conversion cannot follow (a pop on one path,
+  /// in a loop or in a callee) may have moved them, so its entries are a guess
+  /// that a read has to check.
+  bool is_mixed(const std::string &id) const;
+  void mark_mixed(const std::string &id);
+
+  /// assign_from() for a rebinding of @p to that not every path runs.
+  void assign_on_one_path(const std::string &from, const std::string &to);
+
   /// The recorded entries, or nullptr when nothing is recorded.
   const entries *
   find(const std::string &id, type_slot slot = type_slot::elements) const;
@@ -162,15 +181,15 @@ public:
     type_slot slot = type_slot::elements) const;
   static bool mixes_str_and_number(const std::vector<typet> &types);
 
-  /// Records for @p to, index by index, a type that reads the element either
-  /// @p a or @p b holds there: their shared type, double_type() for an int and
-  /// a float (a float read dispatches on the stored type_id), or the one entry
-  /// when only one has that index. Records nothing, and returns false, when
-  /// either records nothing or a pair has no common read type, such as two
-  /// nested lists with records of their own.
+  /// Records for @p to, index by index, a type that reads the element any of
+  /// @p from holds there: their shared type, double_type() for an int and a
+  /// float (a float read dispatches on the stored type_id), char * for two str
+  /// of different lengths, or the one entry when only one has that index.
+  /// Records nothing, and returns false, when one of them records nothing or
+  /// two entries have no common read type, such as nested lists of an int and
+  /// of a str.
   bool assign_join(
-    const std::string &a,
-    const std::string &b,
+    const std::vector<std::string> &from,
     const std::string &to,
     type_slot slot = type_slot::elements);
   /// True when @p a and @p b are both recorded with the same element types, and
@@ -205,14 +224,14 @@ public:
     const std::string &func_name,
     type_slot slot = type_slot::elements) const;
 
-  /// The element type already answered for one syntactic pop() site, or nil
+  /// The entry already answered for one syntactic pop() site, or an empty one
   /// when that site has not been answered yet. The assignment path converts
   /// its RHS more than once, and a pop consumes a recorded entry, so the
   /// second conversion must replay the first answer rather than consume
   /// another entry (#4780).
-  typet memoized_pop_type(const std::string &site) const;
+  entry memoized_pop(const std::string &site) const;
 
-  void memoize_pop_type(const std::string &site, const typet &elem_type);
+  void memoize_pop(const std::string &site, const entry &popped);
 
   /// Computes the type_flag and float_type_id encoding shared with
   /// __ESBMC_list_sort and __ESBMC_list_lt:
@@ -225,6 +244,14 @@ public:
     int &type_flag,
     size_t &float_type_id,
     type_slot slot = type_slot::elements) const;
+
+  /// type_flags merged over the inner lists, when every element of @p id is
+  /// a recorded list; false otherwise.
+  bool nested_type_flags(
+    const std::string &id,
+    const type_handler &th,
+    int &type_flag,
+    size_t &float_type_id) const;
 
 private:
   using slot_map = std::unordered_map<std::string, entries>;
@@ -250,12 +277,25 @@ private:
     bool active;
   };
 
+  /// Whether an element of either entry can be read as the other's type.
+  bool read_alike(const entry &l, const entry &r) const;
+
+  /// Marks @p id as mixed when @p added and its first entry do not read alike.
+  void note_mix(const std::string &id, const entry &added, type_slot slot);
+
+  /// The one of @p l and @p r that types a read of either, or nullptr.
+  const entry *
+  common_entry(const entry &l, const entry &r, type_slot slot) const;
+
   /// Makes @p id's entries real; returns whether they were its placeholder.
   bool settle_placeholder(const std::string &id, type_slot slot);
 
   /// The `elements` instances given a placeholder.
   std::unordered_map<std::string, placeholder> placeholders_;
 
+  /// The `elements` instances of is_mixed().
+  std::unordered_set<std::string> mixed_;
+
   /// Keyed by "<list id>:<line>:<column>" — one syntactic pop() site.
-  std::unordered_map<std::string, typet> pop_memo_;
+  std::unordered_map<std::string, entry> pop_memo_;
 };

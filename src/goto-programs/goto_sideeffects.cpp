@@ -278,13 +278,21 @@ static bool is_braced_list(const exprt &e)
   return e.id() == "struct" || e.id() == "array" || e.id() == "constant";
 }
 
-/// x=f(...), and a mem-initializer from a braced list, which initialises the
-/// member in place: convert_assign lowers both without removing the rhs first.
+static bool is_class_temporary(const exprt &e)
+{
+  return e.id() == "sideeffect" && e.statement() == "temporary_object";
+}
+
+/// x=f(...), and a mem-initializer from a braced list or a class temporary,
+/// which initialises the member in place: convert_assign lowers these without
+/// removing the rhs first.
 static bool is_assigned_whole(const exprt &assign)
 {
   const exprt &rhs = assign.op1();
-  return (rhs.id() == "sideeffect" && rhs.statement() == "function_call") ||
-         (assign.op0().get_bool("#member_init") && is_braced_list(rhs));
+  if (rhs.id() == "sideeffect" && rhs.statement() == "function_call")
+    return true;
+  return assign.op0().get_bool("#member_init") &&
+         (is_braced_list(rhs) || is_class_temporary(rhs));
 }
 
 /// A class temporary initialised from a braced list, whose class elements
@@ -2086,11 +2094,15 @@ void goto_convertt::guard_arm_destructors(
   cond = flag_expr;
 }
 
-/// clang_c_adjust promotes E1 of a compound assignment narrower than int, so
-/// it arrives as (int)x.
-static const exprt &skip_promotion(const exprt &lhs)
+/// clang_c_adjust promotes E1 of a compound assignment to the type the
+/// operation runs in, so it arrives as (int)x. Returns E1 in its own type,
+/// which is that of the assignment (C11 6.5.16p3).
+static const exprt &skip_promotion(const exprt &lhs, const typet &type)
 {
-  return lhs.is_typecast() ? lhs.op0() : lhs;
+  const exprt *object = &lhs;
+  while (object->is_typecast() && object->type() != type)
+    object = &object->op0();
+  return *object;
 }
 
 // A _Bool bit-field has the semantics of a _Bool (C11 6.7.2.1p10), but
@@ -2126,6 +2138,14 @@ static void convert_bool_bitfield_store(const exprt &lhs, exprt &rhs)
   const typet rhs_type = rhs.type();
   rhs.make_typecast(bool_type());
   rhs.make_typecast(rhs_type);
+}
+
+/// \p value is what an expression of type \p type was reduced to. A bit-field
+/// has a type of its own width, but the expression has the declared one.
+static void widen_bitfield_value(exprt &value, const typet &type)
+{
+  if (is_narrower_integer(value.type(), type))
+    value.make_typecast(type);
 }
 
 void goto_convertt::remove_assignment(
@@ -2191,7 +2211,7 @@ void goto_convertt::remove_assignment(
     // C11 compound assignments on _Atomic are RMW: the read and write must
     // happen in a single indivisible atomic section (no context-switch window
     // between the load and the store, unlike plain "x = x op y").
-    if (is_atomic_lvalue(skip_promotion(lhs), ns))
+    if (is_atomic_lvalue(skip_promotion(lhs, expr.type()), ns))
       convert_assign_rmw_atomic(lhs, rhs, expr.location(), dest);
     else
     {
@@ -2204,8 +2224,8 @@ void goto_convertt::remove_assignment(
   // revert assignment in the expression to its LHS
   if (result_is_used)
   {
-    exprt lhs;
-    lhs.swap(expr.op0());
+    exprt lhs = skip_promotion(expr.op0(), expr.type());
+    widen_bitfield_value(lhs, expr.type());
     expr.swap(lhs);
   }
   else
@@ -2325,6 +2345,7 @@ void goto_convertt::remove_pre(
   {
     // revert to argument of pre-inc/pre-dec
     exprt tmp = expr.op0();
+    widen_bitfield_value(tmp, expr.type());
     expr.swap(tmp);
   }
   else
@@ -2551,13 +2572,37 @@ void goto_convertt::remove_function_call(
   expr = symbol_expr(new_symbol);
 }
 
-void goto_convertt::replace_new_object(const exprt &object, exprt &dest)
+/// Replace the reads of \p object in the initializer of a temporary that is
+/// part of its own initializer, as in `struct S { int a = 1; T t{a}; }`. The
+/// placeholders of another type name the temporary, or one inside it.
+static void
+replace_outer_object(const exprt &object, exprt &dest, const namespacet &ns)
+{
+  if (
+    dest.id() == "new_object" &&
+    ns.follow(dest.type()) == ns.follow(object.type()))
+    dest = object;
+  Forall_operands (it, dest)
+    replace_outer_object(object, *it, ns);
+  if (dest.id() == "sideeffect" && dest.initializer().is_not_nil())
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
+}
+
+void goto_convertt::replace_new_object(const exprt &object, exprt &dest) const
 {
   if (dest.id() == "new_object")
+  {
     dest = object;
-  else
-    Forall_operands (it, dest)
-      replace_new_object(object, *it);
+    return;
+  }
+  Forall_operands (it, dest)
+    replace_new_object(object, *it);
+  if (
+    is_class_temporary(dest) && dest.initializer().is_not_nil() &&
+    ns.follow(dest.type()) != ns.follow(object.type()))
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
 }
 
 void goto_convertt::remove_cpp_new(
@@ -2678,9 +2723,18 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
   new_symbol.mode = expr.mode();
 
   // declare this symbol first
+  destructor_stackt &stack = targets.destructor_stack;
+  const std::size_t stack_size = stack.size();
   code_declt decl(symbol_expr(new_symbol));
   decl.location() = expr.location();
   convert_decl(decl, dest);
+
+  // An exception that leaves the initializer finds no object to destroy, so
+  // its destructor calls have to wait until it is there ([except.ctor]/3).
+  const auto own =
+    std::find_if(stack.begin() + stack_size, stack.end(), is_destructor_entry);
+  const destructor_stackt destructors(own, stack.end());
+  stack.erase(own, stack.end());
 
   if (expr.operands().size() == 1)
   {
@@ -2707,6 +2761,8 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
     convert(to_code(initializer), tmp_program);
     dest.destructive_append(tmp_program);
   }
+
+  stack.insert(stack.end(), destructors.begin(), destructors.end());
 
   const locationt loc = expr.location();
   expr = symbol_expr(new_symbol);

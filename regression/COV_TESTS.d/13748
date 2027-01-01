@@ -1,0 +1,4 @@
+regression/esbmc-cpp/cpp/github_13748_cond_write_1_fail
+regression/esbmc-unix/github_13748
+regression/esbmc-unix/github_13748_fail
+regression/esbmc-unix/github_13748_short_circuit_fail

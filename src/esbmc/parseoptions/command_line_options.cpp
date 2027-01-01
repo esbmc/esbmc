@@ -555,18 +555,53 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
   options.set_option("multi-property", true);
 }
 
+// A phase the user selected stays the only one. With base-case set as well, the
+// inductive step would explore the first k iterations and report the claims
+// they do not violate as proved (#14398).
+static void enable_multi_property(const cmdlinet &cmdline, optionst &options)
+{
+  options.set_option("multi-property", true);
+  if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
+    options.set_option("base-case", true);
+}
+
 // This method creates a set of options based on the CMD arguments passed to
 // ESBMC. Also, it sets some options that are used across various
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
-// --k-step-factor scales k between steps (#13445).
+// --k-step-factor scales k between steps (#13445), and --k-step-max-jump
+// limits where and by how much (#13762).
 static void check_k_step_factor(const cmdlinet &cmdline)
 {
   const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
   if (factor < 1)
   {
     log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+  const long jump = strtol(cmdline.getval("k-step-max-jump"), nullptr, 10);
+  if (jump < 0 || (jump > 0 && factor == 1))
+  {
+    log_error(
+      "--k-step-max-jump ({}) must not be negative and needs --k-step-factor "
+      "above 1.",
+      jump);
+    exit(1);
+  }
+}
+
+// The parallel driver runs no check of the bounds (#13765).
+static void check_interval_bounds_option(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("check-interval-bounds") &&
+    (!cmdline.isset("interval-analysis") || !cmdline.isset("k-induction") ||
+     cmdline.isset("k-induction-parallel")))
+  {
+    log_error(
+      "--check-interval-bounds needs --interval-analysis and --k-induction, "
+      "without --k-induction-parallel");
     exit(1);
   }
 }
@@ -657,19 +692,21 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("floatbv", true);
 
-  if (cmdline.isset("context-bound"))
-    options.set_option("context-bound", cmdline.getval("context-bound"));
-  else
-    options.set_option("context-bound", -1);
+  options.set_option("context-bound", cmdline.getval("context-bound"));
+
+  // The schedule that MPOR keeps can need more context switches than an
+  // equivalent one it prunes, so a bound could cut both (#14415). The
+  // strategies that raise the bound themselves keep MPOR: they claim no proof
+  // from a round that the bound cut.
+  if (
+    atoi(options.get_option("context-bound").c_str()) >= 0 &&
+    !cmdline.isset("incremental-context-bound"))
+    options.set_option("no-por", true);
 
   if (cmdline.isset("incremental-context-bound"))
     options.set_option("incremental-context-bound", true);
 
-  if (cmdline.isset("max-context-bound"))
-    options.set_option(
-      "max-context-bound", cmdline.getval("max-context-bound"));
-  else
-    options.set_option("max-context-bound", 20);
+  options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
   {
@@ -716,6 +753,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   }
 
   check_k_step_factor(cmdline);
+
+  check_interval_bounds_option(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))
@@ -942,10 +981,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // parallel solving activates "--multi-property"
   if (cmdline.isset("parallel-solving"))
-  {
-    options.set_option("base-case", true);
-    options.set_option("multi-property", true);
-  }
+    enable_multi_property(cmdline, options);
 
   // --all-witnesses also activates --multi-property
   if (cmdline.isset("all-witnesses"))
@@ -964,18 +1000,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
                            cmdline.isset("multi-property");
     if (!was_multi)
       log_status("--all-witnesses: auto-enabling --multi-property");
-    options.set_option("multi-property", true);
-    // Don't disturb base-case if the user explicitly picked a different
-    // k-induction phase (forward-condition-only or inductive-step-only).
-    if (!cmdline.isset("forward-condition") && !cmdline.isset("inductive-step"))
-      options.set_option("base-case", true);
+    enable_multi_property(cmdline, options);
   }
 
-  // If multi-property is on, we should set base-case
   if (cmdline.isset("multi-property"))
-  {
-    options.set_option("base-case", true);
-  }
+    enable_multi_property(cmdline, options);
 
   /* compatibility: --cvc maps to --cvc4 */
   if (cmdline.isset("cvc"))

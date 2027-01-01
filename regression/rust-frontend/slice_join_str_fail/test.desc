@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: s\.as_bytes\(\)\[s\.len\(\) - 2\] == b'-'$
+^VERIFICATION FAILED$

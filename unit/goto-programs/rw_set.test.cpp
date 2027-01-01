@@ -31,6 +31,8 @@
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
 
+#include <algorithm>
+
 namespace
 {
 // Build a contextt with the symbols the tests reference, all marked
@@ -204,7 +206,87 @@ TEST_CASE(
   // The x branch carries a guard with cond; the y branch carries a guard
   // with not(cond). Both guards must be non-trivial (their as_expr() form
   // is not the bare cond, because the guard is the accumulated chain).
-  REQUIRE(rw.entries["x"].guard != rw.entries["y"].guard);
+  REQUIRE(
+    rw.entries.find("x")->second.guard != rw.entries.find("y")->second.guard);
+}
+
+TEST_CASE(
+  "rw_set: two elements of one array have an entry each",
+  "[core][goto-programs][rw_set]")
+{
+  auto elem = [](int i) {
+    return index2tc(
+      get_int_type(32),
+      sym("arr"),
+      constant_int2tc(get_uint_type(64), BigInt(i)));
+  };
+
+  rw_sett copy = make_rw_set();
+  copy.compute(code_assign2tc(elem(2), elem(0)));
+  REQUIRE(copy.entries.count("arr") == 2);
+  for (const auto &[object, entry] : copy.entries)
+  {
+    REQUIRE(entry.w == (entry.original_expr == elem(2)));
+    REQUIRE(entry.r == (entry.original_expr == elem(0)));
+  }
+
+  rw_sett update = make_rw_set();
+  update.compute(code_assign2tc(elem(0), elem(0)));
+  REQUIRE(update.entries.size() == 1);
+  REQUIRE(update.entries.find("arr")->second.r);
+  REQUIRE(update.entries.find("arr")->second.w);
+}
+
+TEST_CASE(
+  "rw_set: a conditional write keeps its guard next to a plain read",
+  "[core][goto-programs][rw_set]")
+{
+  expr2tc target = if2tc(get_int_type(32), sym("cond"), sym("x"), sym("y"));
+
+  rw_sett rw = make_rw_set();
+  rw.compute(code_assign2tc(target, sym("x")));
+
+  const auto range = rw.entries.equal_range("x");
+  REQUIRE(std::distance(range.first, range.second) == 2);
+  for (auto it = range.first; it != range.second; ++it)
+  {
+    REQUIRE(it->second.w != it->second.r);
+    REQUIRE(it->second.guard.is_true() == it->second.r);
+  }
+}
+
+TEST_CASE(
+  "rw_set: the right operand of && and || is read under a guard",
+  "[core][goto-programs][rw_set]")
+{
+  const expr2tc bool_x = typecast2tc(get_bool_type(), sym("x"));
+
+  rw_sett conj = make_rw_set();
+  conj.read_rec(and2tc(sym("cond"), bool_x));
+  REQUIRE(conj.entries.find("cond")->second.guard.is_true());
+  REQUIRE(conj.entries.find("x")->second.guard.as_expr() == sym("cond"));
+
+  rw_sett disj = make_rw_set();
+  disj.read_rec(or2tc(sym("cond"), bool_x));
+  REQUIRE(disj.entries.find("cond")->second.guard.is_true());
+  REQUIRE(
+    disj.entries.find("x")->second.guard.as_expr() == not2tc(sym("cond")));
+}
+
+TEST_CASE(
+  "rw_set: a shared index or pointer may change unreported",
+  "[core][goto-programs][rw_set]")
+{
+  const type2tc int32 = get_int_type(32);
+  const expr2tc zero = constant_int2tc(get_uint_type(64), BigInt(0));
+
+  const rw_sett rw = make_rw_set();
+  REQUIRE_FALSE(rw.may_change_unreported(expr2tc()));
+  REQUIRE_FALSE(rw.may_change_unreported(sym("cond")));
+  REQUIRE_FALSE(rw.may_change_unreported(index2tc(int32, sym("arr"), zero)));
+  REQUIRE(rw.may_change_unreported(index2tc(int32, sym("arr"), sym("x"))));
+  REQUIRE(rw.may_change_unreported(
+    not2tc(typecast2tc(get_bool_type(), dereference2tc(int32, sym("fp"))))));
 }
 
 TEST_CASE(
@@ -236,10 +318,10 @@ TEST_CASE(
   rw.compute(assign);
 
   REQUIRE(rw.entries.size() == 2);
-  REQUIRE(rw.entries["y"].r);
-  REQUIRE_FALSE(rw.entries["y"].w);
-  REQUIRE(rw.entries["x"].w);
-  REQUIRE_FALSE(rw.entries["x"].r);
+  REQUIRE(rw.entries.find("y")->second.r);
+  REQUIRE_FALSE(rw.entries.find("y")->second.w);
+  REQUIRE(rw.entries.find("x")->second.w);
+  REQUIRE_FALSE(rw.entries.find("x")->second.r);
 }
 
 TEST_CASE(
@@ -308,4 +390,58 @@ TEST_CASE(
   rw.compute(call);
 
   REQUIRE(rw.entries.empty());
+}
+
+TEST_CASE(
+  "rw_set: printf reads its format and its %s arguments",
+  "[core][goto-programs][rw_set]")
+{
+  const type2tc char_type = get_int_type(8);
+  const auto pointer_to = [](const std::string &name) {
+    return address_of2tc(sym(name)->type, sym(name));
+  };
+  const auto reads = [&](const std::string &format, const std::string &object) {
+    const expr2tc literal = constant_string2tc(
+      array_type2tc(
+        char_type,
+        constant_int2tc(get_uint_type(64), format.size() + 1),
+        false),
+      format,
+      constant_string2t::kindt::DEFAULT);
+    rw_sett rw = make_rw_set();
+    rw.compute(code_printf2tc(
+      std::vector<expr2tc>{
+        address_of2tc(
+          char_type,
+          index2tc(
+            char_type, literal, constant_int2tc(get_uint_type(64), BigInt(0)))),
+        pointer_to("x"),
+        pointer_to("y")},
+      printf_kindt::PRINTF));
+    return std::any_of(
+      rw.entries.begin(), rw.entries.end(), [&](const auto &entry) {
+        return entry.second.object == irep_idt(object);
+      });
+  };
+
+  REQUIRE(reads("%s %p", "x"));
+  REQUIRE_FALSE(reads("%s %p", "y"));
+  REQUIRE(reads("%% %-8lx %s", "y"));
+  REQUIRE(reads("%m %s", "x"));
+  // A precision can be 0, and `%1$s` is not a conversion this reads.
+  REQUIRE_FALSE(reads("%.*s", "y"));
+  REQUIRE_FALSE(reads("%1$s", "x"));
+  REQUIRE_FALSE(reads("100%", "x"));
+
+  rw_sett rw = make_rw_set();
+  rw.compute(
+    code_printf2tc(std::vector<expr2tc>{sym("fp")}, printf_kindt::PRINTF));
+  // The pointer itself, and the first byte it points to.
+  REQUIRE(rw.entries.size() == 2);
+  REQUIRE(rw.entries.count("fp") == 2);
+
+  rw_sett no_format = make_rw_set();
+  no_format.compute(
+    code_printf2tc(std::vector<expr2tc>{}, printf_kindt::PRINTF));
+  REQUIRE(no_format.entries.empty());
 }

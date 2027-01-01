@@ -32,13 +32,10 @@ static typet unary_numeric_type(
 
 // The emptiness test behind Python truthiness (`not x`, and `bool(x)`
 // negated) for a dict, str, list or tuple literal, or nil for any other value.
-// A dict or list needs a statement context: its size is read into a temporary.
 exprt python_converter::build_emptiness_check(
   const exprt &value,
   const nlohmann::json &element)
 {
-  typet list_type = type_handler_.get_list_type();
-
   // A tuple literal's length is its type's. A tuple variable keeps its first
   // binding's type when rebound (x = (1,); x = ()), so its length is unknown.
   if (tuple_handler_->is_tuple_type(value.type()))
@@ -51,55 +48,10 @@ exprt python_converter::build_emptiness_check(
                                     : exprt(false_exprt());
   }
 
-  if (dict_handler_->is_dict_type(value.type()))
-  {
-    if (!current_block)
-      throw std::runtime_error(
-        "Dictionary truthiness check requires a statement context");
-
-    locationt location = get_location_from_decl(element);
-
-    // Get dict.keys member. V.3: IREP2 member access (exact round-trip of
-    // member_exprt); `value` is dict-typed (is_dict_type ⇒ struct), so the
-    // member2t source precondition holds.
-    expr2tc dict2;
-    migrate_expr(value, dict2);
-    exprt keys_member =
-      migrate_expr_back(member2tc(migrate_type(list_type), dict2, "keys"));
-
-    // Find __ESBMC_list_size function
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for dict truthiness check");
-
-    // Create temporary variable to store the size result
-    symbolt &size_result = create_tmp_symbol(
-      element, "$dict_size$", size_type(), gen_zero(size_type()));
-    code_declt size_decl(symbol_expr(size_result));
-    size_decl.location() = location;
-    current_block->copy_to_operands(size_decl);
-
-    // Call __ESBMC_list_size(dict.keys)
-    code_function_callt size_call;
-    size_call.function() = symbol_expr(*size_func);
-    size_call.lhs() = symbol_expr(size_result);
-    size_call.arguments().push_back(keys_member);
-    size_call.type() = size_type();
-    size_call.location() = location;
-    current_block->copy_to_operands(size_call);
-
-    // Return comparison: size == 0 (empty dict is truthy for 'not'). Phase 4.4:
-    // build the returned comparison in IREP2 and lower once at the return. The
-    // size_decl/size_call statements above stay legacy — their operands feed
-    // legacy code_*t shells, so moving them in isolation buys nothing (P1).
-    expr2tc is_empty2 = equality2tc(
-      symbol_expr2tc(size_result), gen_zero(migrate_type(size_type())));
-    exprt is_empty = migrate_expr_back(is_empty2);
-    is_empty.location() = location;
-    return is_empty;
-  }
+  const exprt dict_truth =
+    dict_truthiness(value, get_location_from_decl(element));
+  if (dict_truth.is_not_nil())
+    return not_exprt(dict_truth);
 
   // A string is empty when strlen(a) == 0.
   // In Python, a non-empty string is truthy; only "" is falsy.
@@ -142,6 +94,13 @@ static void reject_complex_truth_value(const typet &type)
       "TypeError: the truth value of a complex number is not supported");
 }
 
+std::set<const nlohmann::json *>
+python_converter::boolops_tested_under(const nlohmann::json &unary)
+{
+  return unary["op"]["_type"] == "Not" ? boolops_tested_by(unary["operand"])
+                                       : tested_boolops_;
+}
+
 exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
 {
   typet type = current_element_type;
@@ -159,6 +118,8 @@ exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
   }
 
   // Get the operand expression
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_under(element));
   exprt unary_sub = get_expr(element["operand"]);
   convert_function_call_to_side_effect(unary_sub);
 

@@ -389,10 +389,17 @@ public:
     return complement(over_join(complement(s), complement(t)));
   }
 
+  /// Whether values of the types are in the same range. The pointee does not
+  /// matter: `p == NULL` compares char * with void *.
+  static bool same_range(const type2tc &a, const type2tc &b)
+  {
+    return a == b || (is_pointer_type(a) && is_pointer_type(b));
+  }
+
   static std::vector<wrapped_interval>
   intersection(const wrapped_interval &s, const wrapped_interval &t)
   {
-    assert(s.t == t.t);
+    assert(same_range(s.t, t.t));
 
     std::vector<wrapped_interval> result;
 
@@ -1063,21 +1070,12 @@ public:
   wrapped_interval trunc(const type2tc &cast) const
   {
     wrapped_interval result(cast);
-    auto k = cast->get_width();
+    const auto k = cast->get_width();
     assert(k <= t->get_width());
     if (is_bottom())
       result.bottom = true;
-
-    else if (
-      (*lower >> k) == (*upper >> k) && (trunc(*lower, k) <= trunc(*upper, k)))
-    {
-      result.lower = trunc(*lower, k);
-      result.upper = trunc(*upper, k);
-    }
-
-    else if (
-      ((*lower >> k) + 1 % 2) == (*upper >> k) % 2 &&
-      (trunc(*lower, k) > trunc(*upper, k)))
+    // A full cycle of 2^k consecutive values covers the entire target range.
+    else if (cardinality() < result.get_upper_bound())
     {
       result.lower = trunc(*lower, k);
       result.upper = trunc(*upper, k);

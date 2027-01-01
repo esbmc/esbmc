@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+assertion out\[0\] == 4
+^VERIFICATION FAILED$

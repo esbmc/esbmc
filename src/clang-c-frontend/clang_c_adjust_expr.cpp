@@ -908,33 +908,21 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
 }
 
 /// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
-/// the element pointer type and the offset would be scaled by the element, not
-/// by the array. Restore the type clang gave the sum (#12691).
-static void restore_array_pointer_operand(
-  const namespacet &ns,
-  const exprt &expr,
-  exprt &op0,
-  exprt &op1)
+/// the element pointer type and an offset or a difference would be scaled by
+/// the element, not by the array. Restore the type clang gave the operand
+/// (#12691, #14088).
+static void
+restore_array_pointer(const namespacet &ns, exprt &op, const typet &type)
 {
-  const typet type = ns.follow(expr.type());
-  if (
-    (expr.id() != "+" && expr.id() != "-") || !type.is_pointer() ||
-    !ns.follow(type.subtype()).is_array())
-    return;
-  const bool is_add = expr.id() == "+";
-  for (exprt *op : {&op0, is_add ? &op1 : &op0})
-  {
-    const typet t = ns.follow(op->type());
-    if (t.is_pointer() && t != type)
-    {
-      gen_typecast(ns, *op, expr.type());
-      return;
-    }
-  }
+  const typet t = ns.follow(type);
+  if (t.is_pointer() && ns.follow(t.subtype()).is_array() && op.type() != type)
+    gen_typecast(ns, op, type);
 }
 
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 {
+  const typet clang_type0 = expr.op0().type();
+  const typet clang_type1 = expr.op1().type();
   adjust_operands(expr);
 
   if (lower_complex_binary_arithmetic(expr))
@@ -946,7 +934,8 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
 
-  restore_array_pointer_operand(ns, expr, op0, op1);
+  restore_array_pointer(ns, op0, clang_type0);
+  restore_array_pointer(ns, op1, clang_type1);
 
   if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
     gen_typecast_arithmetic(ns, op0, op1);
@@ -1160,9 +1149,21 @@ void clang_c_adjust::adjust_float_arith(exprt &expr)
 
 void clang_c_adjust::adjust_address_of(exprt &expr)
 {
+  const bool is_function = expr.op0().type().is_code();
   adjust_operands(expr);
 
   exprt &op = expr.op0();
+
+  // Adjusting a function, be it `f`, `*p` or `c ? f : g`, has already made it a
+  // pointer to the function, which is its address (C17 6.3.2.1p4).
+  if (is_function && op.type().is_pointer())
+  {
+    exprt tmp;
+    tmp.swap(op);
+    tmp.implicit(false);
+    expr.swap(tmp);
+    return;
+  }
 
   // &(cond ? a : b) is (cond ? &a : &b). In C++ a conditional whose arms are
   // lvalues of the same type is itself an lvalue ([expr.cond]), so its address
@@ -1214,21 +1215,6 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
     exprt referent = dereference_exprt(op, op.type());
     referent.location() = op.location();
     op.swap(referent);
-  }
-
-  // special case: address of function designator
-  // ANSI-C 99 section 6.3.2.1 paragraph 4
-
-  if (
-    op.is_address_of() && op.implicit() && op.operands().size() == 1 &&
-    op.op0().id() == "symbol" && op.op0().type().is_code())
-  {
-    // make the implicit address_of an explicit address_of
-    exprt tmp;
-    tmp.swap(op);
-    tmp.implicit(false);
-    expr.swap(tmp);
-    return;
   }
 
   expr.type() = typet("pointer");
@@ -1374,9 +1360,13 @@ void clang_c_adjust::adjust_type(typet &type)
     }
     adjust_type(type.subtype());
   }
-  else if ((type.is_struct() || type.is_union()) && !type.incomplete())
+  else if (type.is_struct() || type.is_union())
   {
-    /* components only exist for complete types */
+    /* A type that is only declared has another id. One marked incomplete here
+     * is a copy that a method made of the class it is defined in: the fields
+     * are converted before the methods, so the copy has them all. */
+    type.remove(irept::a_incomplete);
+
     for (auto &f : to_struct_union_type(type).components())
       adjust_expr(f);
 
@@ -1455,7 +1445,8 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
   exprt &op1 = expr.op1();
 
   const typet type0 = op0.type();
-  expr.type() = type0;
+  if (!is_narrower_integer(type0, expr.type()))
+    expr.type() = type0;
 
   if (statement == "assign")
   {
@@ -1880,7 +1871,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       isnormal_expr.operands() = expr.arguments();
       expr.swap(isnormal_expr);
     }
-    else if (compare_unscore_builtin(identifier, "signbit"))
+    else if (is_signbit_name(identifier))
     {
       exprt sign_expr("signbit", int_type());
       sign_expr.operands() = expr.arguments();
@@ -2311,6 +2302,10 @@ void clang_c_adjust::adjust_if(exprt &expr)
 {
   // Check all operands
   adjust_operands(expr);
+
+  // In C++, `c ? f : g` is a function too, and the arms are now pointers.
+  if (expr.type().is_code())
+    expr.type() = expr.op1().type();
 
   // If the condition is not of boolean type, it must be casted
   gen_typecast(ns, expr.op0(), bool_type());

@@ -1,0 +1,2 @@
+regression/esbmc-cpp17/cpp/scoped_lock_release
+regression/esbmc-cpp17/cpp/scoped_lock_release_fail

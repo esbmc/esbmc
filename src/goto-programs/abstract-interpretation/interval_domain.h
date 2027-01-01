@@ -92,6 +92,13 @@ public:
   // Widening options
   static unsigned
     fixpoint_limit; /// Sets a limit for number of iterations before widening
+  /// Value of return_changes from which a join is widened. Far above
+  /// fixpoint_limit by default, as few of the calls that return are recursive.
+  static unsigned return_limit;
+  /// Value of return_changes from which a recursive call is widened without
+  /// widening_extrapolate. Each change nests a fixpoint per function in the
+  /// call cycle, so it bounds the memory the analysis takes.
+  static constexpr unsigned recursion_limit = 1000;
   static bool widening_under_approximate_bound; /// Whether to considers
                                                 /// overflows for Integers
   static bool widening_extrapolate; /// Extrapolate bound to infinity based on
@@ -238,10 +245,7 @@ public:
   void havoc_arguments(const irep_idt &function_id, const namespacet &ns);
   /// Binds each parameter of the function @p call enters to its argument.
   void assign_call_parameters(const code_function_call2t &call);
-  void apply_return(
-    goto_programt::const_targett call,
-    const ai_baset &ai,
-    const namespacet &ns);
+  void apply_return(goto_programt::const_targett call, const ai_baset &ai);
 
   /// Forget what a body-less call that symex models may write through its
   /// pointer arguments (#8083).
@@ -284,6 +288,12 @@ public:
   /// Times a join that closes a cycle changed this state; widening waits for
   /// fixpoint_limit of them, so a variable with few values keeps its bounds.
   unsigned cycle_changes = 0;
+  /// Whether this state crossed a recursive call, into the callee or back.
+  bool on_call_cycle = false;
+
+  /// Times a join where a call returns, or without widening_extrapolate a
+  /// recursive call enters or returns, changed this state.
+  unsigned return_changes = 0;
 
   static std::shared_ptr<interval_map> get_empty()
   {
@@ -329,6 +339,10 @@ protected:
    * @param rhs
    */
   void assume_rec(const expr2tc &lhs, expr2t::expr_ids id, const expr2tc &rhs);
+
+  /// Assumes symbol != value when value is a constant at an end of the range of
+  /// symbol.
+  void exclude_endpoint(const expr2tc &symbol, const expr2tc &value);
 
   /// Narrows the operands of \p op to where op does not overflow its type.
   void assume_no_overflow(const expr2tc &op);

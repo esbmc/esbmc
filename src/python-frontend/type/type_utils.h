@@ -6,6 +6,7 @@
 #include <util/expr/expr_util.h>
 #include <util/irep/type.h>
 #include <util/lang/python_types.h>
+#include <python-frontend/json_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
 
@@ -96,6 +97,17 @@ public:
       name == "bytearray" || name == "range" || name == "complex" ||
       name == "type" || name == "object" || name == "abs" || name == "None" ||
       name == "divmod" || name == "slice");
+  }
+
+  /// The type that a call of a nondet_<type> function gives, or "" for any
+  /// other function, such as a parameter called nondet_value.
+  static std::string nondet_call_type(const std::string &func_name)
+  {
+    if (func_name.rfind("nondet_", 0) != 0)
+      return "";
+    const std::string name = func_name.substr(func_name.rfind('_') + 1);
+    return is_builtin_type(name) || name == "uint" || name == "string" ? name
+                                                                       : "";
   }
 
   /// A method of str that int and float lack: set(dir(str)) - set(dir(int))
@@ -469,30 +481,31 @@ public:
     return false;
   }
 
-  /// The name `T` of an annotation `Optional[T]`, `T | None` or `None | T`;
-  /// "" otherwise.
-  static std::string optional_inner_name(const nlohmann::json &ann)
+  /// The `T` of an annotation `Optional[T]`, `T | None` or `None | T`, and any
+  /// other annotation itself.
+  static const nlohmann::json &optional_inner(const nlohmann::json &ann)
   {
     if (!ann.is_object())
-      return "";
+      return ann;
     if (
       ann.value("_type", "") == "Subscript" && ann.contains("value") &&
       ann["value"].value("id", "") == "Optional" && ann.contains("slice"))
-      return ann["slice"].value("id", "");
+      return ann["slice"];
     if (
       ann.value("_type", "") != "BinOp" || !ann.contains("op") ||
       ann["op"].value("_type", "") != "BitOr" || !ann.contains("left") ||
       !ann.contains("right"))
-      return "";
-    auto is_none = [](const nlohmann::json &n) {
-      return n.value("_type", "") == "Constant" && n.contains("value") &&
-             n["value"].is_null();
-    };
-    if (is_none(ann["right"]))
-      return ann["left"].value("id", "");
-    if (is_none(ann["left"]))
-      return ann["right"].value("id", "");
-    return "";
+      return ann;
+    if (json_utils::is_none_literal(ann["right"]))
+      return ann["left"];
+    return json_utils::is_none_literal(ann["left"]) ? ann["right"] : ann;
+  }
+
+  /// The name `T` of such an annotation; "" for any other.
+  static std::string optional_inner_name(const nlohmann::json &ann)
+  {
+    const nlohmann::json &inner = optional_inner(ann);
+    return &inner == &ann ? "" : inner.value("id", "");
   }
 
   /// A bool, an int or a float.
@@ -555,7 +568,7 @@ public:
   /// character, or a numeric 8-bit element.
   static bool is_char_integer(const type2tc &type)
   {
-    return type == migrate_type(char_type());
+    return type == char_type2();
   }
 
   static bool is_char_integer(const typet &type)

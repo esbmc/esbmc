@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <python-frontend/model_path.h>
 #include <map>
 #include <set>
 
@@ -6,7 +7,35 @@ using namespace python_expr;
 
 exprt python_dict_handler::get_key_expr(const nlohmann::json &slice_node)
 {
-  return converter_.get_expr(slice_node);
+  exprt key = intern_tuple_key(
+    converter_.get_expr(slice_node),
+    converter_.get_location_from_decl(slice_node));
+  converter_.raise_if_unhashable(slice_node);
+  return key;
+}
+
+exprt python_dict_handler::intern_tuple_key(
+  const exprt &key,
+  const locationt &location)
+{
+  if (!type_handler::is_list_type(key.type()))
+    return key;
+  // A list key is a tuple stored as a marked list: use the pooled one equal
+  // to it, so keys of one value share one pointer.
+  const symbolt *intern =
+    symbol_table_.find_symbol("c:@F@__ESBMC_tuple_key_intern");
+  assert(intern);
+  symbolt &pooled =
+    converter_.create_tmp_symbol(location, "$tuple_key$", key.type(), exprt());
+  converter_.add_instruction(code_declt(build_symbol(pooled)));
+  code_function_callt call;
+  call.function() = build_symbol(*intern);
+  call.lhs() = build_symbol(pooled);
+  call.arguments() = {key};
+  call.type() = key.type();
+  call.location() = location;
+  converter_.add_instruction(call);
+  return build_symbol(pooled);
 }
 
 void python_dict_handler::check_value_type(
@@ -41,6 +70,22 @@ void python_dict_handler::refuse_untyped_key(
       location);
 }
 
+// The callee of the call whose result the declaration of @p dict binds, or
+// null.
+static nlohmann::json
+bound_callee(const python_converter &converter, const symbolt &dict)
+{
+  const nlohmann::json decl = json_utils::find_var_decl(
+    dict.name.as_string(),
+    converter.get_current_func_name(),
+    converter.get_ast_json());
+  const nlohmann::json value =
+    decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
+  return value.is_object() && value.value("_type", "") == "Call"
+           ? value["func"]
+           : nlohmann::json();
+}
+
 // The name of the function whose result @p dict is bound to, or "".
 static std::string
 returning_function(const python_converter &converter, const symbolt &dict)
@@ -48,28 +93,44 @@ returning_function(const python_converter &converter, const symbolt &dict)
   const auto &temps = converter.call_temp_callees();
   if (const auto it = temps.find(dict.id.as_string()); it != temps.end())
     return it->second;
-  const nlohmann::json decl = json_utils::find_var_decl(
-    dict.name.as_string(),
-    converter.get_current_func_name(),
-    converter.get_ast_json());
-  const nlohmann::json value =
-    decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
-  return value.is_object() && value.value("_type", "") == "Call" &&
-             value["func"].value("_type", "") == "Name"
-           ? value["func"]["id"].get<std::string>()
-           : "";
+  const nlohmann::json func = bound_callee(converter, dict);
+  const std::string kind = func.is_object() ? func.value("_type", "") : "";
+  return kind == "Name"        ? func["id"].get<std::string>()
+         : kind == "Attribute" ? func["attr"].get<std::string>()
+                               : "";
 }
 
-// Whether @p dict is bound to the result of a call to a function this module
-// defines, which may hold a float or bool key no recorded key type shows.
+// Whether @p dict is bound to the result of `m.f()` or of `f()` after
+// `from m import f`, where `m` is a module of the user's, not a model.
+static bool
+returned_by_user_module(const python_converter &converter, const symbolt &dict)
+{
+  const nlohmann::json func = bound_callee(converter, dict);
+  if (!func.is_object())
+    return false;
+  const std::string callee = json_utils::resolve_import(
+    converter.get_ast_json(), json_utils::dotted_name(func));
+  const size_t dot = callee.rfind('.');
+  const std::string path =
+    dot == std::string::npos
+      ? std::string()
+      : converter.get_imported_module_path(callee.substr(0, dot));
+  return !path.empty() && !model_path::in_models(path);
+}
+
+// Whether @p dict is bound to the result of a call to a function or a method
+// this module or a module of the user's defines, which may hold a float or
+// bool key no recorded key type shows.
 static bool returned_by_module_function(
   const python_converter &converter,
   const symbolt &dict)
 {
   const std::string function = returning_function(converter, dict);
-  return !function.empty() && !json_utils::try_find_function(
-                                 converter.get_ast_json()["body"], function)
-                                 .empty();
+  const nlohmann::json &body = converter.get_ast_json()["body"];
+  return !function.empty() &&
+         (!json_utils::try_find_function(body, function).empty() ||
+          json_utils::any_class_defines_method(body, function) ||
+          returned_by_user_module(converter, dict));
 }
 
 bool python_dict_handler::may_hold_other_number_key(
@@ -122,6 +183,31 @@ exprt python_dict_handler::contains_key(const exprt &key, const exprt &keys)
 {
   const nlohmann::json no_node;
   python_list list_handler(converter_, no_node);
+  if (type_handler::is_list_type(key.type()))
+  {
+    // An interned tuple key is stored as its pointer: find that pointer
+    // rather than compare the tuples item by item.
+    const list_elem_info info =
+      list_handler.get_list_element_info(no_node, key);
+    const symbolt *func =
+      symbol_table_.find_symbol("c:@F@__ESBMC_list_contains");
+    assert(func);
+    symbolt &ret = converter_.create_tmp_symbol(
+      key.location(), "contains_tmp", bool_type(), gen_zero(bool_type()));
+    converter_.add_instruction(code_declt(build_symbol(ret)));
+    code_function_callt call;
+    call.function() = build_symbol(*func);
+    call.lhs() = build_symbol(ret);
+    call.arguments() = {
+      keys,
+      build_address_of(build_symbol(*info.elem_symbol)),
+      build_symbol(*info.elem_type_sym),
+      info.elem_size};
+    call.type() = bool_type();
+    call.location() = key.location();
+    converter_.add_instruction(call);
+    return build_symbol(ret);
+  }
   return may_hold_other_number_key(key, keys)
            ? list_handler.contains(key, keys)
            : list_handler.contains_same_type(key, keys);
@@ -455,9 +541,10 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -475,11 +562,10 @@ exprt python_dict_handler::handle_dict_subscript(
   {
     // V.3: build the not-found check (index == SIZE_MAX) in IREP2.
     const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-    const constant_exprt size_max(size_max_val, size_type());
-    expr2tc idx2, max2;
-    migrate_expr(build_symbol(index_var), idx2);
-    migrate_expr(size_max, max2);
-    exprt key_not_found = migrate_expr_back(equality2tc(idx2, max2));
+    exprt key_not_found = migrate_expr_back(equality2tc(
+      symbol_expr2tc(index_var),
+      constant_int2tc(
+        size_type2(), size_max_val, integer2string(size_max_val))));
 
     std::string keyerror_msg = "KeyError: key not found in dictionary";
     std::string keyerror_type_str = "KeyError";
@@ -889,9 +975,10 @@ void python_dict_handler::handle_dict_subscript_assign(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -912,9 +999,10 @@ void python_dict_handler::handle_dict_subscript_assign(
   set_value_call.arguments().push_back(build_symbol(index_var));
 
   exprt value_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     value_arg = build_symbol(*value_info.elem_symbol);
   else
     value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
@@ -1001,20 +1089,13 @@ exprt python_dict_handler::handle_dict_membership(
 {
   typet list_type = type_handler_.get_list_type();
   exprt keys_member = build_member(dict_expr, "keys", list_type);
+  const exprt key = intern_tuple_key(key_expr, key_expr.location());
 
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result = contains_key(key_expr, keys_member);
+  exprt contains_result = contains_key(key, keys_member);
 
-  if (negated)
-  {
-    // V.3: build the negated-membership result in IREP2.
-    expr2tc cr2;
-    migrate_expr(contains_result, cr2);
-    return migrate_expr_back(not2tc(cr2));
-  }
-
-  return contains_result;
+  return negated ? build_not(contains_result) : contains_result;
 }
 
 void python_dict_handler::handle_dict_delete(
@@ -1112,9 +1193,10 @@ void python_dict_handler::handle_dict_delete(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
-      is_pointer_type(sym_type) &&
-      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
+  if (
+    const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    to_pointer_type(sym_type).subtype == char_type2())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));

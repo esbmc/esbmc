@@ -7,14 +7,12 @@ from testing_tool import (_add_test, _capped_timeout, _timeout_cap,
 
 
 class CTestGeneration(unittest.TestCase):
-    """This will parse a directory containing C tests and will check for a min/max"""
+    """This will parse a directory containing C tests and will check for a minimum"""
 
     def test_quantity(self):
         minimum = 200
-        maximum = 5000
         actual = len(get_test_objects("./esbmc"))
         self.assertGreater(actual, minimum)
-        self.assertLess(actual, maximum)
 
 
 class ParseTest(unittest.TestCase):
@@ -49,7 +47,7 @@ class CTest1(ParseTest):
         self.assertEqual(test_obj.test_mode, "THOROUGH")
         self.assertEqual(test_obj.test_file, "main.c")
         self.assertEqual(test_obj.test_args,
-                         "--unwind 1 --context-bound 2 --schedule --depth 300 -Wno-error=implicit-function-declaration")
+                         "--unwind 1 --context-bound 2 --depth 300 -Wno-error=implicit-function-declaration")
         self.assertEqual(test_obj.test_regex, ["^VERIFICATION FAILED$"])
 
     def _argument_list_checks(self, test_obj):

@@ -1182,18 +1182,6 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
-/// Whether a function under \p node declares \p name global or nonlocal.
-static bool declares_outer(const nlohmann::json &node, const std::string &name)
-{
-  const std::string kind = node.is_object() ? node.value("_type", "") : "";
-  if (kind == "Global" || kind == "Nonlocal")
-    return json_utils::binds_by_field(node, kind, name) != 0;
-  return node.is_structured() &&
-         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
-           return declares_outer(c, name);
-         });
-}
-
 /// How often \p body binds \p name in its own scope in a statement that ends at
 /// \p line or later, a loop counting twice since it may bind it again.
 static size_t
@@ -1213,36 +1201,101 @@ bindings_from(const nlohmann::json &body, const std::string &name, int line)
   return bindings;
 }
 
+/// Whether a function under \p node reads the \p name of the scope around it.
+static bool
+read_in_function(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (
+    (kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "Lambda") &&
+    !json_utils::count_name_bindings(node["args"], name) &&
+    !(node["body"].is_array() && bindings_from(node["body"], name, 0)) &&
+    json_utils::count_name_nodes(node, name))
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+           return read_in_function(c, name);
+         });
+}
+
+/// The statements of the scope of the variable \p symbol.
+const nlohmann::json &
+python_converter::scope_statements(const symbolt &symbol) const
+{
+  return symbol.file_local && enclosing_function_node_
+           ? (*enclosing_function_node_)["body"]
+           : (*ast_json)["body"];
+}
+
+/// Whether the literal last converted for \p symbol may not be what a read
+/// finds: a function rebinds it through global or nonlocal, or reads it while
+/// its own scope binds it more than once.
+bool python_converter::rebound_across_scopes(const symbolt &symbol)
+{
+  const auto [it, added] =
+    rebound_across_scopes_.emplace(symbol.id.as_string(), false);
+  if (added)
+  {
+    const nlohmann::json &body = scope_statements(symbol);
+    const std::string name = symbol.name.as_string();
+    it->second =
+      json_utils::rebinds_outer(body, name) ||
+      (bindings_from(body, name, 0) > 1 && read_in_function(body, name));
+  }
+  return it->second;
+}
+
+/// Whether \p value is a literal of \p type, a choice between two, or a name
+/// that \p scope, if given, only binds to such values.
+bool python_converter::is_literal_of(
+  const nlohmann::json &value,
+  const typet &type,
+  const nlohmann::json *scope)
+{
+  const std::string kind = value["_type"];
+  if (kind == "IfExp")
+    return is_literal_of(value["body"], type, scope) &&
+           is_literal_of(value["orelse"], type, scope);
+  if (kind != "Name" || !scope)
+    return kind == "Constant" && get_expr(value).type() == type;
+
+  const std::string name = value["id"];
+  // In `s = t; t = s`, the other bindings of the two decide.
+  if (!literal_names_.insert(name).second)
+    return true;
+  const bool literals = bindings_from(*scope, name, 0) &&
+                        binds_only_literals(*scope, name, type, scope);
+  literal_names_.erase(name);
+  return literals;
+}
+
 /// Whether each binding of \p name in the scope of \p node, or in a function
-/// that declares it global or nonlocal, assigns a literal of \p type, or a
-/// choice between two. Another value may retype the variable, and a copy of
-/// \p type would then read the wrong length.
+/// that declares it global or nonlocal, assigns what is_literal_of() accepts
+/// for \p scope. Another value may retype the variable, and a copy of \p type
+/// would then read the wrong length.
 bool python_converter::binds_only_literals(
   const nlohmann::json &node,
   const std::string &name,
-  const typet &type)
+  const typet &type,
+  const nlohmann::json *scope)
 {
   const auto in_children = [&](const nlohmann::json &parent) {
     return std::all_of(parent.begin(), parent.end(), [&](const auto &child) {
-      return !child.is_structured() || binds_only_literals(child, name, type);
+      return !child.is_structured() ||
+             binds_only_literals(child, name, type, scope);
     });
   };
   if (!node.is_object())
     return in_children(node);
   if (node.contains("name") && node.contains("body"))
-    return !declares_outer(node["body"], name) || in_children(node["body"]);
+    // A name the function reads may be a variable of its own.
+    return !json_utils::count_outer_declarations(node["body"], name) ||
+           binds_only_literals(node["body"], name, type);
   const std::string kind = node.value("_type", "");
   if (kind == "Global" || kind == "Nonlocal")
     return true;
   if (const auto *value = json_utils::plain_assigned_value(node, name))
-  {
-    const auto is_literal = [&](const nlohmann::json &e) {
-      return e["_type"] == "Constant" && get_expr(e).type() == type;
-    };
-    return (*value)["_type"] == "IfExp"
-             ? is_literal((*value)["body"]) && is_literal((*value)["orelse"])
-             : is_literal(*value);
-  }
+    return is_literal_of(*value, type, scope);
   if (kind == "Name" || kind == "alias" || kind == "ExceptHandler")
     return json_utils::count_name_bindings(node, name) == 0;
   return in_children(node);
@@ -1267,9 +1320,9 @@ bool python_converter::may_be_rebound(
     local ? (*enclosing_function_node_)["body"] : (*ast_json)["body"];
   // A function may run between any two of the module's bindings.
   const bool any_order = !local && enclosing_function_node_;
-  return (declares_outer(body, name) ||
+  return (json_utils::count_outer_declarations(body, name) ||
           bindings_from(body, name, any_order ? 0 : line) > any_order) &&
-         binds_only_literals(body, name, arg.type());
+         binds_only_literals(body, name, arg.type(), &body);
 }
 
 /// \p arg, or a copy of it if it is a str or bytes variable that may be bound
@@ -1747,62 +1800,6 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
   return elements ? *elements : get_expr(arg);
 }
 
-// Append every value of a dict literal, or `value` itself when it is not one.
-static void
-push_dict_values(const nlohmann::json &value, std::vector<nlohmann::json> &out)
-{
-  if (value.is_object() && value.value("_type", "") == "Dict")
-    for (const auto &v : value["values"])
-      out.push_back(v);
-  else
-    out.push_back(value);
-}
-
-// The values a store statement puts into the dict `name`: `name = {...}`,
-// `name[k] = v`, `name.update({...})` and `name.setdefault(k, v)`.
-static void collect_dict_stores(
-  const nlohmann::json &node,
-  const std::string &name,
-  std::vector<nlohmann::json> &out)
-{
-  const std::string type = node.value("_type", "");
-  if (type == "Assign" || type == "AnnAssign")
-  {
-    const nlohmann::json targets = type == "Assign"
-                                     ? node["targets"]
-                                     : nlohmann::json::array({node["target"]});
-    for (const auto &t : targets)
-      if (is_name(t, name))
-        push_dict_values(node["value"], out);
-      else if (t.value("_type", "") == "Subscript" && is_name(t["value"], name))
-        out.push_back(node["value"]);
-    return;
-  }
-  if (
-    type != "Call" || node["func"].value("_type", "") != "Attribute" ||
-    !is_name(node["func"]["value"], name) || node["args"].empty())
-    return;
-  const std::string attr = node["func"].value("attr", "");
-  if (attr == "update")
-    push_dict_values(node["args"][0], out);
-  else if (attr == "setdefault" && node["args"].size() > 1)
-    out.push_back(node["args"][1]);
-}
-
-// Every value the program may store into the dict named `name`. Scoping is
-// ignored, so a same-named dict elsewhere only adds candidates.
-static void collect_dict_values(
-  const nlohmann::json &node,
-  const std::string &name,
-  std::vector<nlohmann::json> &out)
-{
-  if (node.is_object())
-    collect_dict_stores(node, name, out);
-  if (node.is_object() || node.is_array())
-    for (const auto &child : node)
-      collect_dict_values(child, name, out);
-}
-
 // The `return` statements of a function body, not of the defs nested in it.
 static void collect_own_returns(
   const nlohmann::json &node,
@@ -1867,9 +1864,9 @@ static bool returned_dict_values(
         return false;
     for (const auto &ret : returns)
       if (ret["value"]["_type"] == "Name")
-        collect_dict_values(module, ret["value"]["id"], out);
+        json_utils::collect_dict_values(module, ret["value"]["id"], out);
       else
-        push_dict_values(ret["value"], out);
+        json_utils::push_dict_values(ret["value"], out);
     return !returns.empty();
   }
   return false;
@@ -1901,7 +1898,7 @@ static void collect_nested_stores(
     {
       int d = 0;
       if (is_name(subscript_root(t, d), root["id"]) && d == depth)
-        push_dict_values(node["value"], out);
+        json_utils::push_dict_values(node["value"], out);
     }
   if (node.is_object() || node.is_array())
     for (const auto &child : node)
@@ -1917,11 +1914,11 @@ bool python_converter::dict_values(
 {
   const std::string type = container.value("_type", "");
   if (type == "Dict")
-    push_dict_values(container, out);
+    json_utils::push_dict_values(container, out);
   else if (type == "Name")
   {
     std::vector<nlohmann::json> stored;
-    collect_dict_values(*ast_json, container["id"], stored);
+    json_utils::collect_dict_values(*ast_json, container["id"], stored);
     for (const auto &v : stored)
     {
       // A nondet collection's elements are never functions (#8947).
@@ -1942,7 +1939,7 @@ bool python_converter::dict_values(
       {
         if (arg->value("_type", "") != "Dict")
           return false;
-        push_dict_values(*arg, out);
+        json_utils::push_dict_values(*arg, out);
       }
   }
   else if (type == "Subscript")
@@ -1954,7 +1951,7 @@ bool python_converter::dict_values(
     {
       if (v.value("_type", "") != "Dict")
         return false;
-      push_dict_values(v, out);
+      json_utils::push_dict_values(v, out);
     }
     collect_nested_stores(*ast_json, container, out);
   }
@@ -2217,6 +2214,47 @@ static void reject_unknown_keyword(
       "' to the modelled method " + name);
 }
 
+/// \p arg for a parameter of the dict type \p dict_type, which holds None as a
+/// dict with no lists: None, or what an Optional[dict] holds.
+exprt python_converter::dict_argument(
+  const nlohmann::json &element,
+  const typet &dict_type,
+  const exprt &arg)
+{
+  if (type_utils::is_none_type(arg.type()))
+    return gen_zero(dict_type);
+  if (!is_optional_dict(arg.type()))
+    return arg;
+  if (!arg.type().is_pointer())
+  {
+    const exprt optional = materialize_optional(arg, element);
+    return if_exprt(
+      member_exprt(optional, "is_none", bool_type()),
+      gen_zero(dict_type),
+      unwrap_optional_if_needed(optional, element));
+  }
+  const typet pointee = nullable_dict_pointee(arg.type());
+  const exprt dict = hoist_side_effecting_operand(arg, element, "$dict_arg$");
+  return if_exprt(
+    equality_exprt(dict, gen_zero(dict.type())),
+    gen_zero(dict_type),
+    python_expr::build_dereference(dict, pointee));
+}
+
+void python_converter::coerce_dict_arguments(
+  const nlohmann::json &element,
+  const code_typet &type,
+  exprt::operandst &args)
+{
+  const code_typet::argumentst &params = type.arguments();
+  for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
+  {
+    const typet held_type = ns.follow(params[i].type());
+    if (dict_handler_->is_dict_type(held_type))
+      args[i] = dict_argument(element, held_type, args[i]);
+  }
+}
+
 /// Passes a struct argument to a pointer parameter by address. An rvalue
 /// struct is first materialised in a temporary.
 void python_converter::coerce_struct_argument(
@@ -2225,6 +2263,10 @@ void python_converter::coerce_struct_argument(
   const typet &arg_actual_type,
   exprt &arg)
 {
+  const typet held_type = ns.follow(param_type);
+  if (dict_handler_->is_dict_type(held_type))
+    arg = dict_argument(element, held_type, arg);
+
   // Handle union types: if param is pointer and arg is struct (or
   // symbol to struct), take address. This is the post-processing pass
   // for general pointer-to-struct coercion. NOTE:
@@ -2514,7 +2556,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         // call statement.
         obj_expr = store_call_result(
           obj_expr, get_location_from_decl(element), "dict_view_of");
-        typet list_type = type_handler_.get_list_type();
+        const type2tc list_type = type_handler_.get_list_type2();
         // V.3: IREP2 member access (exact round-trip of member_exprt);
         // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
         // source precondition holds.
@@ -2528,13 +2570,13 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
           // return the keys member as a placeholder — same size as the dict,
           // so size/emptiness comparisons (e.g. list(d.items()) == []) work.
           // Full (key, value) tuple semantics are not modelled.
-          exprt items_view = migrate_expr_back(
-            member2tc(migrate_type(list_type), dict2, "keys"));
+          exprt items_view =
+            migrate_expr_back(member2tc(list_type, dict2, "keys"));
           items_view.set(PYTHON_ITEMS_VIEW_ATTR, true);
           return items_view;
         }
-        exprt view = migrate_expr_back(
-          member2tc(migrate_type(list_type), dict2, method_name));
+        exprt view =
+          migrate_expr_back(member2tc(list_type, dict2, method_name));
         if (method_name == "keys")
           view.set(PYTHON_KEYS_VIEW_ATTR, true);
         return view;

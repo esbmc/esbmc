@@ -126,6 +126,10 @@ protected:
   int doit_k_induction_parallel();
   int build_k_induction_child_program(optionst &options);
 
+  void drop_unproved_interval_bounds(
+    const optionst &options,
+    goto_functionst &goto_functions);
+
   tvt is_base_case_violated(
     optionst &options,
     goto_functionst &goto_functions,
@@ -177,7 +181,7 @@ protected:
   uint64_t read_time_spec(std::string_view str);
   uint64_t read_mem_spec(std::string_view str);
 
-  void preprocessing();
+  bool preprocessing();
 
   void add_property_monitors(goto_functionst &goto_functions, namespacet &ns);
   expr2tc calculate_a_property_monitor(

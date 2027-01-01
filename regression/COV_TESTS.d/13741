@@ -1,0 +1,3 @@
+regression/esbmc/github_13741_strftime
+regression/esbmc/github_13741_strftime_fail
+regression/esbmc-unix/github_13741_strptime_fail

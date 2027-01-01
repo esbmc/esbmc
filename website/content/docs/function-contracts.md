@@ -187,10 +187,11 @@ More than sixteen targets fail with the static assertion `__ESBMC_assigns
 takes at most 16 targets`. `__ESBMC_assigns(0)` is a parse error, since the
 macro takes the address of each target.
 
-For a `void *` parameter `p`, `__ESBMC_assigns(p)` makes
-`--replace-call-with-contract` havoc the object the argument points to at the
-call, whether the argument is a converted typed pointer (`wipe(&x)`) or a
-`void *` variable (`wipe(v)`)
+For a pointer parameter `p`, `__ESBMC_assigns(p)` makes
+`--replace-call-with-contract` havoc the whole object a pointer variable passed
+for it points to at the call. This includes a `void *` parameter, whether the
+argument is a converted typed pointer (`wipe(&x)`) or a `void *` variable
+(`wipe(v)`)
 ([#11816](https://github.com/esbmc/esbmc/pull/11816),
 [#11822](https://github.com/esbmc/esbmc/pull/11822)).
 
@@ -212,7 +213,9 @@ snapshots cover:
 - the fields of `*p` for each pointer parameter `p` whose extent is known (see
   [Known limitations](#known-limitations));
 - for each pointer-typed global `g` that no target mentions, the object `*g`
-  points at on entry ([#12600](https://github.com/esbmc/esbmc/pull/12600));
+  points at on entry ([#12600](https://github.com/esbmc/esbmc/pull/12600)). If
+  every target that mentions `g` goes through a member of `*g`, as `g->x` does,
+  the other members are checked, except arrays;
 - for each pointer field of a parameter's struct, followed up to three
   pointer fields deep (`p->f`, `p->f->g`, `p->f->g->h`), the object it points
   at on entry, unless a target writes through that path, as
@@ -278,7 +281,8 @@ ESBMC builds a checking harness:
 1. Allocates fresh, unconstrained values for all parameters and globals.
 2. **Assumes** the `requires` clause (restricts the space of inputs).
 3. Runs the function body symbolically.
-4. **Asserts** the `ensures` clause and assigns compliance.
+4. **Asserts** that no exception leaves the function, the `ensures` clause and
+   assigns compliance.
 
 Step 1 is unconstrained in the extent of pointer parameters too, **in
 entry-harness mode only**. That is, when the enforced function is also the
@@ -307,6 +311,12 @@ frame, the result is `VERIFICATION SUCCESSFUL`. Otherwise, ESBMC reports a
 counterexample showing which input values and which execution path caused a
 violation.
 
+A contract describes a normal return, and a replaced call always returns. An
+exception that leaves the function is therefore reported as
+`contract returns without an exception`, in C++ and in Python, also when the
+caller catches it. If the function throws for some arguments, exclude them in
+the `requires` clause.
+
 Loops in the body are unwound as in any BMC run. A loop whose bound depends on
 an input needs `--unwind` (without it, symbolic execution keeps unrolling), and
 the result covers every path only if the unwinding assertions, checked by
@@ -324,6 +334,9 @@ At each call site, ESBMC replaces the call with three steps:
 1. **Asserts** the `requires` clause (the caller must have satisfied it).
 2. **Havocs** the targets in `assigns` (models all possible side effects).
 3. **Assumes** the `ensures` clause (takes the postcondition as given).
+
+A call through a function pointer does the same, but a violated `requires` is
+reported at the function rather than at the call.
 
 The function body is never unrolled. This keeps the verification of the caller
 fast, at the cost of trusting the contract. If the contract is wrong, the caller
@@ -935,8 +948,9 @@ are skipped rather than reported, so a contract that wants frame checking for a
 pointer must state its extent with `__ESBMC_is_fresh`. The warning names the
 parameters this applies to.
 
-**A C++ `this` addresses exactly one object.** Calling a member function
-requires `this` to point at an object of its class, so the harness backs it with
+**A C++ `this` or reference parameter addresses exactly one object.** Calling a
+member function requires `this` to point at an object of its class, and a
+reference is bound to an object of its type, so the harness backs each with
 one object rather than a nondet extent. Struct pointer parameters get no such
 exception: like any other pointer, `s->field` needs
 `__ESBMC_requires(__ESBMC_is_fresh(s, sizeof(*s)))`.

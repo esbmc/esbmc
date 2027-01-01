@@ -61,6 +61,7 @@ static_assert(static_cast<int>(std::errc::operation_in_progress) == EINPROGRESS,
 static_assert(static_cast<int>(std::errc::operation_not_permitted) == EPERM, "operation_not_permitted");
 static_assert(static_cast<int>(std::errc::operation_not_supported) == EOPNOTSUPP, "operation_not_supported");
 static_assert(static_cast<int>(std::errc::operation_would_block) == EWOULDBLOCK, "operation_would_block");
+static_assert(static_cast<int>(std::errc::owner_dead) == EOWNERDEAD, "owner_dead");
 static_assert(static_cast<int>(std::errc::permission_denied) == EACCES, "permission_denied");
 static_assert(static_cast<int>(std::errc::protocol_error) == EPROTO, "protocol_error");
 static_assert(static_cast<int>(std::errc::protocol_not_supported) == EPROTONOSUPPORT, "protocol_not_supported");

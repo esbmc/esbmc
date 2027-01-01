@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --depth 20 --overflow-check --interval-analysis --interval-analysis-arithmetic --interval-analysis-extrapolate --interval-analysis-extrapolate-under-approximate --interval-analysis-assume-asserts --check-interval-bounds
+^Interval bounds: 0 proved, 1 dropped$

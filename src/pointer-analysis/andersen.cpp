@@ -4,6 +4,8 @@
 #include <util/base/prefix.h>
 #include <util/lang/c_types.h>
 
+#include <deque>
+
 namespace
 {
 expr2tc strip_casts(const expr2tc &e)
@@ -488,7 +490,9 @@ void andersent::solve()
     }
 
   std::vector<bool> queued(pts.size(), false);
-  std::vector<node_id> worklist;
+  // First in, first out: a set gathers what its predecessors add before it is
+  // propagated, rather than being propagated again for each addition.
+  std::deque<node_id> worklist;
   const auto enqueue = [&queued, &worklist](node_id n) {
     if (!queued[n])
     {
@@ -508,8 +512,8 @@ void andersent::solve()
 
   while (!worklist.empty())
   {
-    const node_id n = worklist.back();
-    worklist.pop_back();
+    const node_id n = worklist.front();
+    worklist.pop_front();
     queued[n] = false;
 
     // Snapshot: resolving a dereference through n can grow pts[n] itself.
@@ -944,6 +948,54 @@ void andersent::bind_call(
     handle_assign(ret, return_symbol(callee_name), loc);
 }
 
+bool andersent::handle_memory_intrinsic(
+  const irep_idt &callee,
+  const code_function_call2t &call,
+  unsigned loc)
+{
+  const std::string &name = callee.as_string();
+  const bool copies =
+    name == "c:@F@__ESBMC_memcpy" || name == "c:@F@__ESBMC_memmove";
+  const bool sets = name == "c:@F@__ESBMC_memset";
+  const bool compares = name == "c:@F@__ESBMC_memcmp";
+  const bool searches = name == "c:@F@__ESBMC_memchr";
+  const bool measures = name == "c:@F@__ESBMC_get_object_size" ||
+                        name == "c:@F@__ESBMC_builtin_object_size";
+  if (measures)
+  {
+    // A size carries no address.
+    if (!is_nil_expr(call.ret))
+      assign_node(call.ret, fresh_node(), loc);
+    return true;
+  }
+  if ((!copies && !sets && !compares && !searches) || call.operands.size() != 3)
+    return false;
+
+  const node_id first = eval_rhs(call.operands[0], loc);
+  node_id result = first;
+  if (copies || compares)
+  {
+    const node_id contents = fresh_node();
+    add_constraint(
+      constraint_kindt::LOAD, contents, eval_rhs(call.operands[1], loc));
+    if (copies)
+      add_constraint(constraint_kindt::STORE, first, contents);
+    else
+    {
+      // The result is a difference of the bytes compared.
+      add_constraint(constraint_kindt::LOAD, contents, first);
+      result = contents;
+    }
+  }
+  else if (sets)
+    add_constraint(
+      constraint_kindt::STORE, first, eval_rhs(call.operands[1], loc));
+
+  if (!is_nil_expr(call.ret))
+    assign_node(call.ret, result, loc);
+  return true;
+}
+
 void andersent::handle_function_call(
   const code_function_call2t &call,
   const goto_functionst &goto_functions,
@@ -955,6 +1007,8 @@ void andersent::handle_function_call(
     auto it = goto_functions.function_map.find(callee_name);
     if (it != goto_functions.function_map.end() && it->second.body_available)
       bind_call(callee_name, it->second, call.ret, call.operands, loc);
+    else if (handle_memory_intrinsic(callee_name, call, loc))
+      return;
     else if (symex_runs(callee_name))
       widen_call(call.ret, call.operands, loc);
     // Symex gives a call to any other function without a body a fresh
@@ -1118,9 +1172,9 @@ void andersent::operator()(const goto_functionst &goto_functions)
   solve();
 
   // A call through a function pointer can only be lowered once that pointer's
-  // set is known, and binding its arguments can in turn grow other sets (and
-  // so reach further call targets).  Alternate until a round adds nothing;
-  // this terminates because each site binds a given callee at most once.
+  // set is known, and binding its arguments can in turn grow other sets.
+  // Alternate until a round adds nothing; this terminates because each site
+  // binds a given callee at most once.
   while (resolve_indirect_calls(goto_functions))
     solve();
 }

@@ -165,7 +165,7 @@ protected:
   virtual void
   do_cpp_new(const exprt &lhs, const exprt &rhs, goto_programt &dest);
 
-  static void replace_new_object(const exprt &object, exprt &dest);
+  void replace_new_object(const exprt &object, exprt &dest) const;
 
   void cpp_new_at(
     const exprt &lhs,
@@ -251,6 +251,8 @@ protected:
   // conversion
   //
   void convert_block(const codet &code, goto_programt &dest);
+  /// The blocks converted so far, to number them for mark_longjmp_block.
+  unsigned block_count = 0;
   void convert_controlled(const codet &code, goto_programt &dest);
   void convert_decl(const codet &code, goto_programt &dest);
   /// Schedules the 'dead' of a declared symbol for the end of the enclosing
@@ -408,6 +410,7 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void record_exception_unwind(goto_programt::instructiont &call);
+  void transfer_arguments(const expr2tc &code);
 
   //
   // Try-catch conversion
@@ -719,6 +722,12 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest,
     const std::string &bs_name);
+  bool do_operator_new_delete(
+    const std::string &base_name,
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest);
   void do_operator_new(
     const exprt &lhs,
     const exprt &function,

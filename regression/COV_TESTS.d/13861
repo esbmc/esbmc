@@ -1,0 +1,5 @@
+regression/esbmc/github_13861
+regression/esbmc/github_13861_fail
+regression/esbmc/github_13861_malloc_fail
+regression/esbmc/github_13861_realloc_fail
+regression/esbmc/github_13861_threads

@@ -1,0 +1,4 @@
+CORE
+main.c
+--interval-analysis --interval-analysis-eval-assumptions --interval-analysis-simplify --goto-functions-only
+^     1: ASSERT 1 // the branch is not taken$

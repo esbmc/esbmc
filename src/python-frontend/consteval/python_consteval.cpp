@@ -209,6 +209,19 @@ static bool is_str_only_method(const std::string &m)
   return m == "casefold" || m == "isdecimal" || m == "isprintable";
 }
 
+// Whether the bytes of @p recv decide its method @p m. A str predicate goes by
+// code point, which a character beyond ASCII needs a Unicode table for.
+static bool folds_by_bytes(const PyConstValue &recv, const std::string &m)
+{
+  if (recv.from_bytes)
+    return !is_str_only_method(m);
+  return !m.starts_with("is") || m == "isascii" ||
+         std::all_of(
+           recv.string_val.begin(), recv.string_val.end(), [](unsigned char c) {
+             return c < 0x80;
+           });
+}
+
 // A comparison of two STRINGs. bytes never equal a str; ordering them raises
 // TypeError, which is left to the converter.
 static std::optional<bool> compare_strings(
@@ -828,13 +841,27 @@ bool python_consteval::bind_target(
   return false;
 }
 
+// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
+// here are byte-wise, while CPython counts code points (#7552).
+static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
+{
+  if (std::any_of(s.begin(), s.end(), [](char c) {
+        return static_cast<unsigned char>(c) >= 0x80;
+      }))
+    return std::nullopt;
+  return PyConstValue::make_string(s);
+}
+
 bool python_consteval::resolve_str_window(
   const nlohmann::json &args,
   const Env &env,
-  long long sz,
+  const PyConstValue &str,
   long long &start,
   long long &end)
 {
+  if (!str.from_bytes && !ascii_string_constant(str.string_val))
+    return false;
+  const long long sz = static_cast<long long>(str.string_val.size());
   start = 0;
   end = sz;
   if (args.size() >= 2)
@@ -1142,17 +1169,6 @@ python_consteval::exec_stmt(const nlohmann::json &stmt, Env &env)
   }
 
   return std::nullopt; // Unsupported statement type
-}
-
-// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
-// here are byte-wise, while CPython counts code points (#7552).
-static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
-{
-  if (std::any_of(s.begin(), s.end(), [](char c) {
-        return static_cast<unsigned char>(c) >= 0x80;
-      }))
-    return std::nullopt;
-  return PyConstValue::make_string(s);
 }
 
 // A str reaches here as a call's argument too, not only as a literal (#7552).
@@ -1659,13 +1675,10 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       {
         const std::string &s = recv->string_val;
         const std::string &m = node["func"]["attr"].get<std::string>();
-        if (recv->from_bytes && is_str_only_method(m))
+        if (!folds_by_bytes(*recv, m))
           return std::nullopt;
         const auto &args_arr = node["args"];
         const bool str_ws = !recv->from_bytes;
-        const auto is_space = [str_ws](unsigned char c) {
-          return python_char_utils::is_space(c, str_ws);
-        };
 
         auto unary = [&](auto &&op) -> std::optional<PyConstValue> {
           if (!args_arr.empty())
@@ -1765,7 +1778,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return pred_all(
             [](unsigned char c) { return std::isalnum(c) != 0; }, false);
         if (m == "isspace")
-          return pred_all(is_space, false);
+        {
+          if (!args_arr.empty())
+            return std::nullopt;
+          return PyConstValue::make_bool(
+            !s.empty() &&
+            python_char_utils::skip_spaces(s, 0, str_ws) == s.size());
+        }
         // isascii/isprintable return True on the empty string (unlike the
         // other predicates); isdecimal returns False. Over byte strings the
         // ASCII range coincides with CPython for isdecimal (the '0'..'9'
@@ -1861,8 +1880,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           const std::string &needle = sub->string_val;
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
           return PyConstValue::make_int(count_in_window(s, needle, start, end));
         }
@@ -1880,8 +1898,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           // end)).
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
 
           size_t pos = find_in_window(
@@ -1902,11 +1919,10 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           size_t lo = 0;
           size_t hi = s.size();
           if (m != "rstrip")
-            while (lo < hi && is_space(static_cast<unsigned char>(s[lo])))
-              ++lo;
+            lo = python_char_utils::skip_spaces(s, 0, str_ws);
           if (m != "lstrip")
-            while (hi > lo && is_space(static_cast<unsigned char>(s[hi - 1])))
-              --hi;
+            hi = std::max(
+              lo, python_char_utils::skip_spaces_back(s, s.size(), str_ws));
           auto stripped = PyConstValue::make_string(s.substr(lo, hi - lo));
           stripped.from_bytes = recv->from_bytes;
           return stripped;

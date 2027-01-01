@@ -585,14 +585,9 @@ void goto_convertt::do_cpp_new(
 
   // grab initializer
   goto_programt tmp_initializer;
-  // With no initializer the built-in path zero-fills, which models a fresh
-  // object well enough. Storage from a replaced operator new is not fresh --
-  // the program decides its contents ([expr.new]/17 default-initialises a
-  // scalar to nothing at all) -- so zero-filling it would overwrite what the
-  // replacement just returned, and the same holds for placement storage.
-  if (
-    (alloc_function.is_nil() && placement.is_nil()) ||
-    rhs.initializer().is_not_nil())
+  // With no initializer the object is default-initialised, which leaves a
+  // scalar indeterminate ([dcl.init.general]).
+  if (rhs.initializer().is_not_nil())
     cpp_new_initializer(lhs, rhs, elem_count, tmp_initializer);
 
   if (alloc_size.is_nil())
@@ -1036,18 +1031,34 @@ void goto_convertt::convert_cpp_new_elements(
   targets.destructor_stack.resize(stack_size);
 }
 
-void goto_convertt::cpp_new_initializer(
-  const exprt &lhs,
-  const exprt &rhs,
-  const exprt &elem_count,
-  goto_programt &dest)
+/// Turn the initializer of the new expression @p rhs into a statement that
+/// initializes its `new_object`.
+static void
+initialize_new_object(const exprt &rhs, code_expressiont &initializer)
 {
-  // grab initializer
-  code_expressiont initializer;
-
-  if (rhs.initializer().is_nil())
+  // The wrap below is scalar-shaped: it assigns into a `new_object` of the
+  // element type. For the array form the frontend supplies an array-typed
+  // temporary_object, so wrapping it assigns a T* into a T. The cpp_new[]
+  // arm retargets the element constructor itself instead (github #6584).
+  const exprt &value = initializer.op0();
+  if (
+    rhs.statement() == "cpp_new" && value.id() == "sideeffect" &&
+    value.statement() == "temporary_object" &&
+    value.initializer().is_not_nil() && value.initializer().id() == "code")
   {
-    // Initialize with default value
+    // The aggregate form `new T{...}` with an initializer that reads other
+    // members: build them in the new object, not in a copy.
+    const exprt in_place = static_cast<const exprt &>(value.initializer());
+    static_cast<exprt &>(initializer) = in_place;
+  }
+  else if (
+    rhs.statement() != "cpp_new[]" &&
+    !initializer.op0().get_bool("constructor"))
+  {
+    // for auto *p = Foo(3) and int *p = 3
+    // constructor case:  init is Foo(&(*new_object), 3)
+    // other case: init is 3,
+    // we turn "3" into "*new_object = 3"
     side_effect_exprt assignment("assign");
     assignment.type() = rhs.type().subtype();
 
@@ -1055,42 +1066,23 @@ void goto_convertt::cpp_new_initializer(
     exprt new_object("new_object");
     new_object.type() = rhs.type().subtype();
 
-    // Default value is zero
-    exprt default_value = gen_zero(rhs.type().subtype());
-
-    assignment.move_to_operands(new_object, default_value);
+    assignment.move_to_operands(new_object, initializer.op0());
     initializer.expression() = assignment;
   }
-  else
-  {
-    initializer = static_cast<const code_expressiont &>(rhs.initializer());
+}
 
-    // The wrap below is scalar-shaped: it assigns into a `new_object` of the
-    // element type. For the array form the frontend supplies an array-typed
-    // temporary_object, so wrapping it assigns a T* into a T. The cpp_new[]
-    // arm retargets the element constructor itself instead (github #6584).
-    if (
-      rhs.statement() != "cpp_new[]" &&
-      !initializer.op0().get_bool("constructor"))
-    {
-      // for auto *p = Foo(3) and int *p = 3
-      // constructor case:  init is Foo(&(*new_object), 3)
-      // other case: init is 3,
-      // we turn "3" into "*new_object = 3"
-      side_effect_exprt assignment("assign");
-      assignment.type() = rhs.type().subtype();
+void goto_convertt::cpp_new_initializer(
+  const exprt &lhs,
+  const exprt &rhs,
+  const exprt &elem_count,
+  goto_programt &dest)
+{
+  code_expressiont initializer =
+    static_cast<const code_expressiont &>(rhs.initializer());
+  initialize_new_object(rhs, initializer);
 
-      // the new object
-      exprt new_object("new_object");
-      new_object.type() = rhs.type().subtype();
-
-      assignment.move_to_operands(new_object, initializer.op0());
-      initializer.expression() = assignment;
-    }
-
-    // XXX jmorse, const-qual misery
-    const_cast<exprt &>(rhs).remove("initializer");
-  }
+  // XXX jmorse, const-qual misery
+  const_cast<exprt &>(rhs).remove("initializer");
 
   if (initializer.is_not_nil())
   {
@@ -1185,7 +1177,7 @@ void goto_convertt::cpp_new_initializer(
     }
     else if (rhs.statement() == "cpp_new")
     {
-      exprt deref_new("dereference", rhs.type().subtype());
+      exprt deref_new("dereference", ns.follow(rhs.type().subtype()));
       deref_new.copy_to_operands(lhs);
       replace_new_object(deref_new, initializer);
 
@@ -1445,15 +1437,70 @@ static exprt assigns_marker_operand(const exprt &target)
   return address_of_exprt(target);
 }
 
-/// Lower a call to ::operator new(n) into a cpp_new side effect. Kept out of
+/// Whether @p type is that of an allocation or deallocation function of the
+/// library ([new.delete]), which takes a size, an alignment or a nothrow tag
+/// after its first argument, not that of a program's own, such as
+/// operator new(size_t, Arena &).
+static bool is_library_allocation_function(const typet &type)
+{
+  const code_typet::argumentst &params = to_code_type(type).arguments();
+  for (size_t i = 1; i < params.size(); i++)
+  {
+    // Newer versions of Clang put the class-key in the tag.
+    const typet &param = params[i].type();
+    if (
+      param.is_pointer() &&
+      param.subtype().identifier() != "tag-std::nothrow_t" &&
+      param.subtype().identifier() != "tag-struct std::nothrow_t")
+      return false;
+  }
+  return true;
+}
+
+/// Lower a direct call of the library's operator new or operator delete. An
+/// operator delete frees as free() does: operator new may have allocated an
+/// array of bytes, which a delete-expression must not be given. Kept out of
 /// do_function_call_symbol, which is already over the complexity gate.
+bool goto_convertt::do_operator_new_delete(
+  const std::string &base_name,
+  const exprt &lhs,
+  const exprt &function,
+  const exprt::operandst &arguments,
+  goto_programt &dest)
+{
+  const bool is_new =
+    base_name == "operator new" || base_name == "operator new[]";
+  if (
+    !is_new && base_name != "operator delete" &&
+    base_name != "operator delete[]")
+    return false;
+
+  if (!is_library_allocation_function(function.type()))
+    return false;
+
+  if (is_new)
+    do_operator_new(lhs, function, arguments, dest);
+  else
+    do_free(lhs, function, arguments, dest);
+  return true;
+}
+
+/// Lower a call to ::operator new(n) into a cpp_new side effect. The alignment
+/// and the nothrow tag that may follow n do not change what is allocated.
 void goto_convertt::do_operator_new(
   const exprt &lhs,
   const exprt &function,
   const exprt::operandst &arguments,
   goto_programt &dest)
 {
-  assert(arguments.size() == 1);
+  // do_cpp_new needs somewhere to put the pointer
+  if (lhs.is_nil())
+  {
+    const typet &type = to_code_type(function.type()).return_type();
+    symbol_exprt discarded(new_tmp_symbol(type).id, type);
+    do_operator_new(discarded, function, arguments, dest);
+    return;
+  }
 
   // A byte count that is not a constant cannot be encoded in a type's
   // width, and the fallback below would model operator new(n) as a
@@ -1483,9 +1530,7 @@ void goto_convertt::do_operator_new(
   // The allocated element type is the T of a `sizeof(T)` size argument,
   // recovered from the unfolded sizeof node (esbmc/esbmc#5337). When the
   // argument is not a sizeof (e.g. operator new(n) for a raw byte count),
-  // fall back to a single zero-initialised unsigned integer spanning the
-  // requested bytes: operator new(n) allocates n raw bytes, so a later typed
-  // read sees zero, matching the sizeof-present path.
+  // fall back to a single unsigned integer spanning the requested bytes.
   typet sizeof_type = sizeof_measured_type(arguments.front());
   if (sizeof_type.is_nil())
   {
@@ -2009,8 +2054,8 @@ void goto_convertt::do_function_call_symbol(
     // this is Windows: #e, __FILE__, __LINE__
     do_assert_fail(function, arguments, dest, base_name, 3, 0);
   }
-  else if (base_name == "operator new")
-    do_operator_new(lhs, function, arguments, dest);
+  else if (do_operator_new_delete(base_name, lhs, function, arguments, dest))
+    return;
   else if (base_name == "__ESBMC_va_arg")
   {
     // This does two things.

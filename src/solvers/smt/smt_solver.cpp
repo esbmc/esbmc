@@ -43,6 +43,26 @@ static std::string itos(int64_t i)
   return ss.str();
 }
 
+const smt_solver_baset::member_positionst &
+smt_solver_baset::positions_of_members(const type2tc &t) const
+{
+  if (
+    auto it = member_positions_by_node.find(t.get());
+    it != member_positions_by_node.end())
+    return *it->second.second;
+
+  auto [entry, inserted] = member_positions.try_emplace(t);
+  if (inserted)
+  {
+    unsigned int idx = 0;
+    // A repeated name keeps its first position.
+    for (const irep_idt &name : struct_union_member_names(t))
+      entry->second.emplace(name, idx++);
+  }
+  member_positions_by_node.emplace(t.get(), std::pair{t, &entry->second});
+  return entry->second;
+}
+
 unsigned int smt_solver_baset::get_member_name_field(
   const type2tc &t,
   const irep_idt &name) const
@@ -50,11 +70,9 @@ unsigned int smt_solver_baset::get_member_name_field(
   // Pointer types lower to the synthetic pointer_struct tuple in SMT;
   // for them the named lookup uses pointer_struct's member_names.
   const type2tc &lookup_type = is_pointer_type(t) ? pointer_struct : t;
-  const std::vector<irep_idt> &names = struct_union_member_names(lookup_type);
-
-  for (unsigned int idx = 0; idx < names.size(); idx++)
-    if (names[idx] == name)
-      return idx;
+  const member_positionst &positions = positions_of_members(lookup_type);
+  if (auto it = positions.find(name); it != positions.end())
+    return it->second;
 
   // Never fall out returning names.size(): both callers index a tuple with the
   // result, project() reading and update() writing, so an out-of-range answer
@@ -64,7 +82,7 @@ unsigned int smt_solver_baset::get_member_name_field(
     "Member '{}' is not a field of {}, whose members are: {}",
     name,
     struct_union_name(lookup_type),
-    fmt::join(names, ", "));
+    fmt::join(struct_union_member_names(lookup_type), ", "));
   throw std::string("member name not found in struct type");
 }
 
@@ -2053,6 +2071,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         expanded = simplified;
 
     std::vector<smt_astt> bound_asts;
+    bound_asts.reserve(bound_leaves.size());
     for (const expr2tc &leaf : bound_leaves)
       bound_asts.push_back(convert_ast(leaf));
     a = mk_quantifier(is_forall2t(expr), bound_asts, convert_ast(expanded));
@@ -2193,7 +2212,7 @@ smt_astt smt_solver_baset::abstract_nonlinear(const expr2tc &expr)
       return nullptr;
     args.push_back(convert_ast(side));
   }
-  abstracted_nonlinear = true;
+  abstracted_division |= !is_mul2t(expr);
   // Signed and unsigned division differ, so each has its own function.
   return mk_smt_uninterpreted_function(
     fmt::format(
@@ -2744,6 +2763,7 @@ smt_astt smt_solver_baset::convert_bswap(const expr2tc &expr)
     return convert_ast(op);
 
   std::vector<expr2tc> thebytes;
+  thebytes.reserve(bytes);
   for (std::size_t byte = 0; byte < bytes; byte++)
   {
     thebytes.emplace_back(extract2tc(
@@ -2770,6 +2790,7 @@ static expr2tc nest_row_major(
   const array_type2t &arr = to_array_type(type);
   const uint64_t n = to_constant_int2t(arr.array_size).value.to_uint64();
   std::vector<expr2tc> members;
+  members.reserve(n);
   for (uint64_t i = 0; i < n; i++)
     members.push_back(
       is_array_type(arr.subtype) ? nest_row_major(arr.subtype, elems, next)
@@ -3604,6 +3625,7 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
     return expr2tc();
   const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
   std::vector<expr2tc> elements;
+  elements.reserve(size);
   for (uint64_t i = 0; i < size; ++i)
     elements.push_back(
       index2tc(type.subtype, row, constant_int2tc(index_type2(), BigInt(i))));

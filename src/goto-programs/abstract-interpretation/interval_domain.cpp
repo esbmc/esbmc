@@ -1,6 +1,7 @@
 /// \file
 /// Interval Domain
 // TODO: Ternary operators, lessthan into lessthanequal for integers
+#include <algorithm>
 #include <goto-programs/abstract-interpretation/interval_domain.h>
 #include <goto-programs/abstract-interpretation/bitwise_bounds.h>
 #include <util/arith/arith_tools.h>
@@ -924,6 +925,8 @@ void interval_domaint::output(std::ostream &out) const
 
 bool contains_float(const expr2tc &e)
 {
+  if (is_nil_expr(e))
+    return false;
   if (is_floatbv_type(e->type))
     return true;
 
@@ -941,6 +944,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
   assert(is_code_type(call.function->type));
   const code_type2t &function = to_code_type(call.function->type);
 
+  std::unordered_set<irep_idt, irep_id_hash> assigned;
   for (size_t i = 0; i < function.arguments.size(); i++)
   {
     // Only a prototype with no definition leaves a parameter unnamed, and
@@ -956,6 +960,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     if (i >= call.operands.size() || is_nil_expr(call.operands[i]))
     {
       havoc_rec(arg_symbol);
+      assigned.insert(function.argument_names[i]);
       continue;
     }
 
@@ -964,6 +969,18 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     // Are we dealing with a recursive function?
     std::unordered_set<expr2tc, irep2_hash> symbols;
     get_symbols(arg_value, symbols);
+
+    // f(b, a) inside f(a, b) reads the a of before the call.
+    const bool overwritten =
+      std::any_of(symbols.begin(), symbols.end(), [&](const expr2tc &symbol) {
+        return assigned.count(to_symbol2t(symbol).thename);
+      });
+    assigned.insert(function.argument_names[i]);
+    if (overwritten)
+    {
+      havoc_rec(arg_symbol);
+      continue;
+    }
 
     bool is_recursive_arg = symbols.count(arg_symbol);
     assign(code_assign2tc(arg_symbol, arg_value), is_recursive_arg);
@@ -977,6 +994,7 @@ void interval_domaint::transform(
   const namespacet &ns)
 {
   (void)ns;
+  on_call_cycle = false;
 
   const goto_programt::instructiont &instruction = *from;
 
@@ -988,6 +1006,8 @@ void interval_domaint::transform(
   if (
     skip_inductive_step_instructions && instruction.inductive_step_instruction)
     return;
+  if (contains_printf(instruction))
+    havoc_through_pointer(&ai);
   switch (instruction.type)
   {
   case DECL:
@@ -1053,8 +1073,15 @@ void interval_domaint::transform(
     break;
 
   case FUNCTION_CALL:
-    havoc_written_arguments(to_code_function_call2t(instruction.code), &ai);
+  {
+    const code_function_call2t &call =
+      to_code_function_call2t(instruction.code);
+    havoc_written_arguments(call, &ai);
+    on_call_cycle =
+      to != std::next(from) &&
+      ai.reentered_locals(ai.function_of(from), ai.callee_of(call));
     break;
+  }
 
   case END_FUNCTION:
   case ATOMIC_BEGIN:
@@ -1076,7 +1103,7 @@ void interval_domaint::transform(
    * instruction is a function call!
    */
   if (from->is_end_function() && std::prev(to)->is_function_call())
-    apply_return(std::prev(to), ai, ns);
+    apply_return(std::prev(to), ai);
 
   if (to->is_function_call())
   {
@@ -1091,32 +1118,37 @@ void interval_domaint::transform(
   }
 }
 
-/// The edge from the callee's END_FUNCTION back to @p call. A body is entered
-/// only through a direct call (see ai_baset::do_function_call_rec), and the
-/// caller is the function holding @p call, which an inlined instruction's
-/// own `function` does not name (#9500).
+/// The edge from the callee's END_FUNCTION back to @p call. The caller is the
+/// function holding @p call, which an inlined instruction's own `function` does
+/// not name (#9500).
 void interval_domaint::apply_return(
   goto_programt::const_targett call,
-  const ai_baset &ai,
-  const namespacet &ns)
+  const ai_baset &ai)
 {
   const code_function_call2t &code = to_code_function_call2t(call->code);
   const irep_idt &caller = ai.function_of(call);
-  const irep_idt &callee = to_symbol2t(code.function).thename;
+  const irep_idt &callee = ai.callee_of(code);
 
   // The callee's exit state may hold a nested activation's values for the
   // caller's own locals.
   if (const std::vector<expr2tc> *locals = ai.reentered_locals(caller, callee))
   {
+    on_call_cycle = true;
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
-    havoc_arguments(caller, ns);
   }
   else
     restore_unwritten(call, callee, ai);
 
   if (is_nil_expr(code.ret))
     return;
+
+  // The targets of a function pointer may return different types.
+  if (!is_symbol2t(code.function))
+  {
+    havoc_target(code.ret, &ai);
+    return;
+  }
 
   // c:callee:ret is not tracked across a self-recursive return.
   if (caller == callee)
@@ -1191,7 +1223,7 @@ bool interval_domaint::join_intervals(
   joined.join(*after);
   if (before != joined)
   {
-    if (widening_extrapolate && can_extrapolate)
+    if (can_extrapolate)
       joined = extrapolate_intervals(before, joined);
 
     dst = std::make_shared<Interval>(joined);
@@ -1328,17 +1360,36 @@ bool interval_domaint::join(
   copy_if_needed();
 
   // Widen only where a cycle closes: a loop's back edge, or a call into a
-  // function's entry (recursion). Widening at a guard inside the body would
-  // throw away the bound the loop condition just gave.
+  // function's entry or a return from it (recursion). Widening at a guard
+  // inside the body would throw away the bound the loop condition just gave.
   const bool closes_cycle =
     (from->is_goto() && to->location_number <= from->location_number) ||
-    (from->is_function_call() && std::next(from) != to);
+    (from->is_function_call() && std::next(from) != to) || b.on_call_cycle;
 
-  // Prevent short-circuit
-  bool result = join(
-    *intervals, *b.intervals, closes_cycle && cycle_changes >= fixpoint_limit);
-  if (result && closes_cycle)
-    ++cycle_changes;
+  // Any join not counted here is never widened.
+  unsigned uncounted = 0;
+  unsigned *changes = &uncounted;
+  unsigned limit = return_limit;
+  if (!widening_extrapolate)
+  {
+    // A loop is followed until its range settles, but each recursive call nests
+    // another fixpoint, which overflows the stack (#13779).
+    limit = recursion_limit;
+    if (b.on_call_cycle)
+      changes = &return_changes;
+  }
+  else if (closes_cycle)
+  {
+    changes = &cycle_changes;
+    limit = fixpoint_limit;
+  }
+  // A recursive call also closes a cycle where it returns. Most calls that
+  // return are not recursive, so they must not use up the limit of a loop head.
+  else if (from->is_end_function())
+    changes = &return_changes;
+
+  const bool result = join(*intervals, *b.intervals, *changes >= limit);
+  *changes += result;
   return result;
 }
 
@@ -1510,6 +1561,24 @@ void interval_domaint::havoc_rec(const expr2tc &expr)
     log_debug("interval", "[havoc_rec] Missing support: {}", *expr);
 }
 
+void interval_domaint::exclude_endpoint(
+  const expr2tc &symbol,
+  const expr2tc &value)
+{
+  if (!enable_eval_assumptions || enable_wrapped_intervals)
+    return;
+  if (!is_symbol2t(symbol) || !is_bv_type(symbol) || !is_bv_type(value))
+    return;
+  const auto range = get_interval<integer_intervalt>(symbol);
+  const auto excluded = get_interval<integer_intervalt>(value);
+  if (!excluded.singleton())
+    return;
+  if (range.lower && *range.lower == *excluded.lower)
+    assume_rec(symbol, expr2t::greaterthan_id, value);
+  else if (range.upper && *range.upper == *excluded.lower)
+    assume_rec(symbol, expr2t::lessthan_id, value);
+}
+
 void interval_domaint::assume_rec(
   const expr2tc &lhs,
   expr2t::expr_ids id,
@@ -1523,7 +1592,11 @@ void interval_domaint::assume_rec(
   }
 
   if (id == expr2t::notequal_id)
+  {
+    exclude_endpoint(lhs, rhs);
+    exclude_endpoint(rhs, lhs);
     return; // won't do split
+  }
 
   if (id == expr2t::greaterthanequal_id)
     return assume_rec(rhs, expr2t::lessthanequal_id, lhs);
@@ -1590,17 +1663,14 @@ void interval_domaint::assume(const expr2tc &cond)
   expr2tc new_cond = cond;
   simplify(new_cond);
 
-#if 0
-  // Let's check whether this condition is always false
-  if(
+  if (
     enable_eval_assumptions &&
     eval_boolean_expression(new_cond, *this).is_false())
   {
-    log_debug("interval", "The expr {} is always false. Returning bottom", *cond);
     make_bottom();
     return;
   }
-#endif
+
 #ifdef ENABLE_GOTO_CONTRACTOR
   /// use ibex contractors to reduce the intervals for interval analysis
   if (enable_ibex_contractor)
@@ -1729,27 +1799,11 @@ void interval_domaint::assume_rec(const expr2tc &cond, bool negation)
   {
     assert(cond->get_num_sub_exprs() == 2);
 
-    if (negation) // !x<y  ---> x>=y
+    if (negation)
     {
-      if (is_lessthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_lessthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthan_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::lessthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0), expr2t::lessthan_id, *cond->get_sub_expr(1));
-      else if (is_equality2t(cond))
+      // simplify() rewrites !(x<y) to x>=y for integers. For floats neither
+      // holds when an operand is NaN, so nothing is assumed.
+      if (is_equality2t(cond))
         assume_rec(
           *cond->get_sub_expr(0), expr2t::notequal_id, *cond->get_sub_expr(1));
       else if (is_notequal2t(cond))
@@ -1886,6 +1940,10 @@ void interval_domaint::set_options(const optionst &options)
   auto fixpoint_str = options.get_option("interval-analysis-extrapolate-limit");
   fixpoint_limit = fixpoint_str.empty() ? 3 : atoi(fixpoint_str.c_str());
 
+  auto return_str =
+    options.get_option("interval-analysis-extrapolate-return-limit");
+  return_limit = return_str.empty() ? 10000 : atoi(return_str.c_str());
+
   widening_extrapolate =
     options.get_bool_option("interval-analysis-extrapolate");
   widening_under_approximate_bound =
@@ -1946,6 +2004,7 @@ thread_local bool interval_domaint::skip_inductive_step_instructions = false;
 
 // Widening options
 unsigned interval_domaint::fixpoint_limit = 3;
+unsigned interval_domaint::return_limit = 10000;
 bool interval_domaint::widening_under_approximate_bound = false;
 bool interval_domaint::widening_extrapolate = false;
 bool interval_domaint::widening_narrowing = false;
