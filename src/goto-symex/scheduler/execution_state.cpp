@@ -1,4 +1,5 @@
 #include <goto-programs/partial_order_scope.h>
+#include <goto-programs/rw_set.h>
 #include <goto-symex/equation/symex_target_equation.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/scheduler/reachability_tree.h>
@@ -1223,7 +1224,7 @@ void execution_statet::record_shared_reads(
   for (const auto &[sym, parts] : reads)
   {
     const expr2tc reached = reached_through(through[sym], sym);
-    for (const expr2tc &part : read_footprints(sym, parts))
+    for (const auto &[part, atomic] : read_footprints(sym, parts))
       target->event(
         cur_state->guard.as_expr(),
         symex_targett::SHARED_READ,
@@ -1231,7 +1232,8 @@ void execution_statet::record_shared_reads(
         cur_state->source,
         expr2tc(),
         part,
-        reached);
+        reached,
+        atomic);
     ++value;
   }
   // After the fresh names, so that a shared pointer this instruction reads
@@ -1240,21 +1242,26 @@ void execution_statet::record_shared_reads(
     claim_local_live(ptr, sym);
 }
 
-std::vector<expr2tc> execution_statet::read_footprints(
+std::vector<std::pair<expr2tc, bool>> execution_statet::read_footprints(
   const expr2tc &object,
   const std::set<expr2tc> &parts)
 {
+  const auto atomic = [this](const expr2tc &part) {
+    return accesses_atomic_object(part, ns);
+  };
+  const std::pair<expr2tc, bool> whole{
+    expr2tc(), std::all_of(parts.begin(), parts.end(), atomic)};
   // A whole read is exact without the race check, and costs one event.
   if (parts.size() > 1 && !options.get_bool_option("data-races-check"))
-    return {expr2tc()};
+    return {whole};
   // Under it, a whole read would race with a write to any other part. The
   // events share one value, and each compares only its own part of it.
-  std::vector<expr2tc> footprints;
+  std::vector<std::pair<expr2tc, bool>> footprints;
   for (const expr2tc &part : parts)
   {
-    footprints.push_back(footprint(part, object));
-    if (is_nil_expr(footprints.back()))
-      return {expr2tc()};
+    footprints.emplace_back(footprint(part, object), atomic(part));
+    if (is_nil_expr(footprints.back().first))
+      return {whole};
   }
   return footprints;
 }
@@ -1998,6 +2005,8 @@ bool execution_statet::partial_order_update(
     for (const expr2tc &sym : written)
       touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
+  const bool atomic =
+    accesses_atomic_object(strip_lvalue_casts(assign.target), ns);
   for (auto &[sym, old, part] : updates)
   {
     collect_pointer_targets(sym);
@@ -2012,7 +2021,8 @@ bool execution_statet::partial_order_update(
       cur_state->source,
       old,
       part,
-      reached);
+      reached,
+      atomic);
   }
   return true;
 }
