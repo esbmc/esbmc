@@ -117,7 +117,11 @@ public:
   /// CRITICAL: We must havoc everything the function might modify,
   /// otherwise the effects cannot propagate from the removed function body.
   /// \param to_replace Set of function names to replace with contracts
-  void replace_calls(const std::set<std::string> &to_replace);
+  /// \param entry_function The function verification starts from, whose body
+  ///        stays as it is; may be null
+  void replace_calls(
+    const std::set<std::string> &to_replace,
+    const symbolt *entry_function);
 
   /// \brief Drop the requires/ensures ASSUMEs of every function the passes
   /// above left in place: a clause of a function that is neither enforced nor
@@ -183,7 +187,8 @@ public:
   };
 
   /// \brief Snapshot of the object a static-lifetime pointer points at, for
-  /// globals the assigns clause does not mention (#11938).
+  /// globals the assigns clause does not mention (#11938) or of which it names
+  /// some members only (#7055).
   struct global_ptr_snapshot_t
   {
     expr2tc ptr_snap;   ///< The pointer's pre-call value
@@ -191,6 +196,8 @@ public:
     expr2tc val_snap;   ///< The pointee's pre-call value
     type2tc pointee;
     std::string label;
+    std::set<irep_idt> assigned_members; ///< Members of the pointee that the
+                                         ///< assigns clause names
   };
 
   std::vector<global_ptr_snapshot_t> materialize_global_ptr_snapshots(
@@ -349,6 +356,22 @@ private:
     const goto_programt &function_body,
     goto_programt::targett call_instruction,
     goto_programt &caller_body);
+
+  /// \brief Give each function called through a pointer its contract as body
+  /// \param replaceable Goto keys of the functions whose calls are replaced
+  /// \param entry_function See replace_calls
+  /// \param to_delete Functions to delete, from which these are removed
+  void replace_address_taken_bodies(
+    const std::set<std::string> &replaceable,
+    const symbolt *entry_function,
+    std::set<irep_idt> &to_delete);
+
+  /// \brief A body that does what a replaced call of the function does
+  /// \param function_symbol Function whose contract \p function_body states
+  /// \param function_body Function body (to extract contracts from)
+  goto_programt contract_as_body(
+    const symbolt &function_symbol,
+    const goto_programt &function_body);
 
   /// \brief Extract requires clauses from function body
   /// \param function_body Function goto program
@@ -958,6 +981,16 @@ private:
     const symbolt &func,
     const locationt &location);
 
+  /// \brief A pointer parameter that may alias an earlier one.
+  struct aliasable_paramt
+  {
+    expr2tc ptr;
+    std::string name;     ///< Pretty name, for the flag symbols
+    expr2tc bytes;        ///< Byte extent of what it points at
+    bool names_an_object; ///< True for `this` and for a reference, which are
+                          ///< bound to an object of the pointee type
+  };
+
   /// \brief Let harness-backed pointer parameters alias one another.
   ///
   /// Backing each pointer parameter separately would let a callee's proof rest
@@ -968,13 +1001,12 @@ private:
   /// __ESBMC_is_fresh are excluded by their caller: is_fresh does state
   /// separation, so it keeps it.
   ///
-  /// \param params Pointer parameters backed by the harness, each with the
-  ///        pretty name used to build readable flag symbols.
+  /// \param params Pointer parameters backed by the harness.
   void emit_pointer_param_aliasing(
     goto_programt &wrapper,
     const symbolt &func,
     const locationt &location,
-    const std::vector<std::pair<expr2tc, std::string>> &params);
+    std::vector<aliasable_paramt> params);
 
   /// \brief Back a C++ `this` with one stack-allocated object of its class.
   void emit_receiver_backing(

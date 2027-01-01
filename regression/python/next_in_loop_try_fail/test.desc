@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  FAILED .*assertion t != 23$
+^VERIFICATION FAILED$
