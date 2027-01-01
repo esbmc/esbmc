@@ -5086,21 +5086,26 @@ fn type_id_data<'tcx>(tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
     Ty::new_array(tcx, tcx.types.usize, 2)
 }
 // The bytes of the integers a type holds, if it is only integers, arrays,
-// tuples and structs of them with no padding; every bit pattern of such a
-// type is valid.
-fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
+// tuples and structs of them with no padding. Every bit pattern of such a type
+// is valid, unless `niches` also admits `bool`, `char` and enums without fields.
+fn data_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, niches: bool) -> Option<u64> {
     let env = ty::TypingEnv::fully_monomorphized();
+    let size = |t: Ty<'tcx>| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
     let sum = |tys: Vec<Ty<'tcx>>| {
         tys.into_iter()
-            .try_fold(0u64, |n, t| Some(n + plain_bytes(tcx, t)?))
+            .try_fold(0u64, |n, t| Some(n + data_bytes(tcx, t, niches)?))
     };
     let bytes = match t.kind() {
-        ty::Int(_) | ty::Uint(_) => tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes(),
+        ty::Int(_) | ty::Uint(_) => size(t)?,
+        ty::Bool | ty::Char if niches => size(t)?,
+        ty::Adt(def, _) if niches && def.is_enum() && def.all_fields().next().is_none() => {
+            size(enum_layout(tcx, t, 0)?.tag?)?
+        }
         ty::Array(element, length) => {
-            plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
+            data_bytes(tcx, *element, niches)?.checked_mul(length.try_to_target_usize(tcx)?)?
         }
         ty::Tuple(ts) => sum(ts.iter().collect())?,
-        ty::Adt(..) if is_type_id(tcx, t) => plain_bytes(tcx, type_id_data(tcx))?,
+        ty::Adt(..) if is_type_id(tcx, t) => data_bytes(tcx, type_id_data(tcx), niches)?,
         ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
             .all_fields()
             .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
@@ -5109,7 +5114,8 @@ fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
         _ => return None,
     };
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+    let valid = niches || layout.largest_niche.is_none();
+    (bytes > 0 && layout.size.bytes() == bytes && valid && rust_layout(tcx, t, 0)).then_some(bytes)
 }
 // An enum of one byte whose tag is a niche of its one `bool` or `u8` payload
 // (`ControlFlow<bool>`, `Option<bool>`), transmuted to a `u8`: the index of
@@ -5171,7 +5177,21 @@ fn pointer_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool 
 }
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
+    same_bytes(tcx, from, to, false)
+}
+fn same_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>, niches: bool) -> bool {
+    from != to
+        && data_bytes(tcx, from, niches).is_some_and(|n| data_bytes(tcx, to, niches) == Some(n))
+}
+// A float and the unsigned integer of its width.
+fn float_bits<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    matches!(
+        (from.kind(), to.kind()),
+        (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
+            | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
+            | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
+            | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
+    )
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -7229,7 +7249,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         let operand = if uninit {
             FfiOperand::bits(Type::Unit, 0)
-        } else if layout.is_zst() || plain_bytes(self.tcx, args.type_at(0)).is_some() {
+        } else if layout.is_zst() || data_bytes(self.tcx, args.type_at(0), false).is_some() {
             let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
             self.materialize(value, field.ty(self.tcx, args))?
         } else {
@@ -8664,12 +8684,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
         // A transmute is lowered by representation, which core's callers keep
-        // valid; in the crate only a char (checked), a pointer's address, plain
-        // integer data, an array into its `MaybeUninit` elements, a function
-        // pointer's address and back (checked) and the identity are.
+        // valid; in the crate only a pointer's address, integers and types with
+        // fewer values (checked), a float's bits, an array into its `MaybeUninit`
+        // elements, a function pointer's address and back (checked) and the
+        // identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
-                && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                && !same_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, true)
+                && !float_bits(o.ty(&self.body.local_decls, self.tcx), *to)
                 && !str_to_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                     != Some(false)
@@ -8776,16 +8798,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // In the crate also to and from `bool`, `char` and enums without
+            // fields: bits that are no value of the type are undefined behaviour.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if self.body.source.def_id().is_local()
+                    && same_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, true) =>
+            {
+                let Some(value) = self.build(*to, 0, Op::Transmute, self.operand(o)?) else {
+                    return self.fail(span, "transmute in the crate");
+                };
+                self.push_validity(value.clone(), *to, false)?;
+                s.op = Op::Use;
+                s.lhs = value;
+            }
             // `to_bits` and `from_bits`: a float and the unsigned integer of
             // its width.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if matches!(
-                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                    (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
-                        | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
-                        | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
-                        | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
-                ) =>
+                if float_bits(o.ty(&self.body.local_decls, self.tcx), *to) =>
             {
                 s.op = Op::FloatBits;
                 s.lhs = self.operand(o)?;
@@ -9947,14 +9976,15 @@ fn dispatch<'tcx>(
         } else {
             concrete.into()
         };
-        // A fn item's `Fn` impl is rustc's shim, which calls the item; the
-        // item takes no receiver.
+        // The `Fn` impl of a fn item or `fn` pointer is rustc's shim, which
+        // calls the item, or through the pointer (no callee); neither takes a
+        // receiver.
         let resolve = |id, args| {
             let callee = ty::Instance::try_resolve(tcx, env, id, args).ok()??;
             model_instance(tcx, id, args, callee)
         };
         let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
-            (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
+            (Some(callee), _) if lowerable(tcx, callee.def) => (Some(callee), false, false),
             (
                 Some(
                     glue @ ty::Instance {
@@ -9974,7 +10004,7 @@ fn dispatch<'tcx>(
                     });
                     continue;
                 }
-                (glue, false, false)
+                (Some(glue), false, false)
             }
             // As in a direct call: the body runs on a reference to the value, in
             // rustc's shim if the closure must be dropped afterwards.
@@ -9988,9 +10018,9 @@ fn dispatch<'tcx>(
                 &ty::Closure(id, a),
             ) if by_value && id.is_local() => {
                 if concrete.needs_drop(tcx, env) {
-                    (shim, false, false)
+                    (Some(shim), false, false)
                 } else {
-                    (ty::Instance::new_raw(id, a), false, true)
+                    (Some(ty::Instance::new_raw(id, a)), false, true)
                 }
             }
             (
@@ -10000,9 +10030,16 @@ fn dispatch<'tcx>(
                 }),
                 &ty::FnDef(id, a),
             ) => match resolve(id, a) {
-                Some(item) if lowerable(tcx, item.def) => (item, true, false),
+                Some(item) if lowerable(tcx, item.def) => (Some(item), true, false),
                 _ => return Err(fail()),
             },
+            (
+                Some(ty::Instance {
+                    def: ty::InstanceKind::FnPtrShim(..),
+                    ..
+                }),
+                ty::FnPtr(..),
+            ) => (None, false, false),
             _ => return Err(fail()),
         };
         let data = locals.len();
@@ -10015,26 +10052,40 @@ fn dispatch<'tcx>(
             name: format!("_{data}"),
             ..Default::default()
         });
-        let mut call_args = if fn_item {
+        let no_receiver = fn_item || callee.is_none();
+        let mut call_args = if no_receiver {
             vec![]
         } else if by_value && !by_ref {
             vec![slot(data, vec![Projection::Deref])]
         } else {
             vec![slot(data, vec![])]
         };
-        // A closure body or fn item takes the argument tuple of `Fn::call`
-        // untupled.
+        // A closure body, fn item or `fn` pointer takes the argument tuple of
+        // `Fn::call` untupled.
         match inputs.get(1).map(|t| t.kind()) {
             Some(ty::Tuple(fields))
-                if fn_item || tcx.def_kind(callee.def_id()) == DefKind::Closure =>
+                if no_receiver
+                    || callee.is_some_and(|f| tcx.def_kind(f.def_id()) == DefKind::Closure) =>
             {
                 call_args
                     .extend((0..fields.len() as u32).map(|f| slot(2, vec![Projection::Field(f)])))
             }
             _ => call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![]))),
         }
-        let entry = entry.filter(|_| !callee.def_id().is_local());
-        let target = known_instance(tcx, ids, (callee, index, entry));
+        let mut call = Terminator {
+            dst: slot(0, vec![]),
+            ..jump(Op::CallIndirect, finish)
+        };
+        if let Some(callee) = callee {
+            let entry = entry.filter(|_| !callee.def_id().is_local());
+            call.op = Op::Call;
+            call.callee = known_instance(tcx, ids, (callee, index, entry)).unwrap_or_else(|| {
+                ids.push((callee, index, entry));
+                ids.len() - 1
+            });
+        } else {
+            call.arg = slot(data, vec![Projection::Deref]);
+        }
         blocks.push(Block {
             statements: (!fn_item)
                 .then(|| Statement {
@@ -10046,17 +10097,7 @@ fn dispatch<'tcx>(
                 })
                 .into_iter()
                 .collect(),
-            terminator: Terminator {
-                op: Op::Call,
-                line,
-                dst: slot(0, vec![]),
-                target: finish,
-                callee: target.unwrap_or_else(|| {
-                    ids.push((callee, index, entry));
-                    ids.len() - 1
-                }),
-                ..Default::default()
-            },
+            terminator: call,
             message: String::new(),
             targets: vec![],
             args: call_args,
@@ -10831,6 +10872,10 @@ fn lower<'tcx>(
                     AssertKind::NullPointerDereference => "null pointer dereference occurred",
                     AssertKind::MisalignedPointerDereference { .. } => {
                         "misaligned pointer dereference"
+                    }
+                    // rustc's check before a transmute to an enum.
+                    AssertKind::InvalidEnumConstruction(..) => {
+                        "trying to construct an enum from an invalid value"
                     }
                     _ => return ctx.fail(term.source_info.span, "assertion"),
                 }

@@ -100,6 +100,9 @@ char * getenv(const char * name);
 
 #ifndef _WIN32
 /* POSIX.1-2008 */
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
+int putenv(char *text);
 char *realpath(
   const char *__ESBMC_restrict path,
   char *__ESBMC_restrict resolved);

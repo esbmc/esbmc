@@ -1,0 +1,2 @@
+regression/esbmc-unix/thread_scheduling
+regression/esbmc-unix/thread_scheduling_fail
