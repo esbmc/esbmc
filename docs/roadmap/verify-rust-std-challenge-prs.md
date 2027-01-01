@@ -5476,3 +5476,8 @@ challenges also name, and unsized `T` are rejected. The functions have no contra
 in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
 Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (feature `unique_rc_arc`), then slices of any length.
+
+### Challenges 26 and 27: `UniqueRc` and `UniqueArc` (PR vrs/unique-rc-arc)
+
+Status: in progress (this PR). Named next by the entry above: `UniqueRc` and `UniqueArc` are in the lists of both challenges, and rustc rejects a crate
+that names them (feature `unique_rc_arc`).
