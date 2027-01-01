@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract set_end
+^VERIFICATION FAILED$
+l->n not in assigns clause

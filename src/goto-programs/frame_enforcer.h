@@ -127,9 +127,9 @@ public:
     /// Direct struct field targets: maps global struct symbol name to the set
     /// of field names explicitly assigned.  Used to generate per-field
     /// compliance assertions instead of a coarse whole-struct assertion.
-    /// Example: __ESBMC_assigns(global_pt.x) →
-    /// struct_field_targets["global_pt"] = {"x"}
-    std::map<irep_idt, std::set<irep_idt>> struct_field_targets;
+    /// Example: __ESBMC_assigns(global_pt.x, global_pt.end.v) →
+    /// struct_field_targets["global_pt"] = {{"x"}, {"end", "v"}}
+    std::map<irep_idt, std::set<std::vector<irep_idt>>> struct_field_targets;
     /// Pointer-struct-field targets: maps pointer symbol name to the member
     /// paths explicitly assigned through that pointer.
     /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
