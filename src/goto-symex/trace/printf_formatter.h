@@ -68,7 +68,7 @@ protected:
   std::list<expr2tc> operands;
   std::list<expr2tc>::const_iterator next_operand;
   unsigned format_pos;
-  inline bool eol() const
+  bool eol() const
   {
     return format_pos >= format.size();
   }

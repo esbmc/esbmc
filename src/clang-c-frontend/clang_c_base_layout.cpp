@@ -136,7 +136,7 @@ static bool flattened_base_offset(
   if (!seen || delta < 0)
     return false;
 
-  offset = delta;
+  offset = std::move(delta);
   return true;
 }
 

@@ -151,7 +151,8 @@ TEST_CASE(
   const expr2tc claim = notequal2tc(
     local("x", 100, 0), constant_int2tc(get_int32_type(), BigInt(5)));
 
-  symex_target_equationt::SSA_stepst assumed_first, asserted_first;
+  symex_target_equationt::SSA_stepst assumed_first;
+  symex_target_equationt::SSA_stepst asserted_first;
   add_typed_step(assumed_first, symex_targett::ASSUME, assumption);
   add_typed_step(assumed_first, symex_targett::ASSERT, claim);
   add_typed_step(asserted_first, symex_targett::ASSERT, claim);
@@ -170,7 +171,8 @@ TEST_CASE(
   "a symbol's source offset does not change the digest",
   "[fingerprint]")
 {
-  symex_target_equationt::SSA_stepst before, after;
+  symex_target_equationt::SSA_stepst before;
+  symex_target_equationt::SSA_stepst after;
   add_step(before, local("x", 100, 0), 7);
   // Same variable after an edit inserted text earlier in the file.
   add_step(after, local("x", 144, 0), 7);
@@ -185,7 +187,8 @@ TEST_CASE(
 
 TEST_CASE("distinct cones keep distinct digests", "[fingerprint]")
 {
-  symex_target_equationt::SSA_stepst one, other;
+  symex_target_equationt::SSA_stepst one;
+  symex_target_equationt::SSA_stepst other;
   add_step(one, local("x", 100, 0), 7);
   add_step(other, local("x", 100, 0), 8);
 
@@ -196,7 +199,8 @@ TEST_CASE("distinct cones keep distinct digests", "[fingerprint]")
 
 TEST_CASE("ignored steps are excluded", "[fingerprint]")
 {
-  symex_target_equationt::SSA_stepst kept, with_ignored;
+  symex_target_equationt::SSA_stepst kept;
+  symex_target_equationt::SSA_stepst with_ignored;
   add_step(kept, local("x", 100, 0), 7);
   add_step(with_ignored, local("x", 100, 0), 7);
   add_step(with_ignored, local("y", 200, 0), 9);
@@ -214,7 +218,8 @@ TEST_CASE("a name with no source position is not merged", "[fingerprint]")
   // `__ESBMC_alloc` carries no `c:` prefix and `c:t.c@100` no closing `@`, so
   // there is nothing for srcloc to strip. Such names must still stay distinct
   // from one another.
-  symex_target_equationt::SSA_stepst one, other;
+  symex_target_equationt::SSA_stepst one;
+  symex_target_equationt::SSA_stepst other;
   add_step(one, plain("__ESBMC_alloc", 3), 7);
   add_step(other, plain("c:t.c@100", 3), 7);
 
@@ -225,7 +230,9 @@ TEST_CASE("a name with no source position is not merged", "[fingerprint]")
 
 TEST_CASE("a step with no guard or condition still counts", "[fingerprint]")
 {
-  symex_target_equationt::SSA_stepst output, skip, empty;
+  symex_target_equationt::SSA_stepst output;
+  symex_target_equationt::SSA_stepst skip;
+  symex_target_equationt::SSA_stepst empty;
   add_bare_step(output, symex_targett::OUTPUT);
   add_bare_step(skip, symex_targett::SKIP);
 
@@ -244,7 +251,8 @@ TEST_CASE(
   "[fingerprint]")
 {
   // The shape clang_c_convert.cpp:4893 emits, `__anon_` marker and all.
-  symex_target_equationt::SSA_stepst before, after;
+  symex_target_equationt::SSA_stepst before;
+  symex_target_equationt::SSA_stepst after;
   add_typed_step(before, "tag-struct __anon_struct_at_t.c_main_3_9");
   // The same type after an edit inserted a line above its declaration.
   add_typed_step(after, "tag-struct __anon_struct_at_t.c_main_5_9");
@@ -262,7 +270,8 @@ TEST_CASE("a tag containing _at_ is not truncated", "[fingerprint]")
   // Only an anonymous type's position may be cut. A user type whose name
   // happens to contain `_at_` carries no `__anon_` marker, and cutting there
   // would leave two distinct types digesting alike.
-  symex_target_equationt::SSA_stepst one, other;
+  symex_target_equationt::SSA_stepst one;
+  symex_target_equationt::SSA_stepst other;
   add_typed_step(one, "tag-struct s_at_a");
   add_typed_step(other, "tag-struct s_at_b");
 
@@ -276,7 +285,8 @@ TEST_CASE("members differing only after _at_ are not merged", "[fingerprint]")
   // Reading `val_at_a` where `val_at_b` was written is a different claim, and
   // an unanchored `_at_` strip digested the two alike: a proof stored for one
   // file discharged another file's violated claim (esbmc/esbmc#7143).
-  symex_target_equationt::SSA_stepst reads_a, reads_b;
+  symex_target_equationt::SSA_stepst reads_a;
+  symex_target_equationt::SSA_stepst reads_b;
   add_member_claim(reads_a, "val_at_a");
   add_member_claim(reads_b, "val_at_b");
 
@@ -291,7 +301,8 @@ TEST_CASE("a renumbered object's size reaches the digest", "[fingerprint]")
   // object size in `lhs`/`rhs`, which convert_internal_step passes to
   // renumber_symbol_address. Two cones differing only there are different
   // proof obligations.
-  symex_target_equationt::SSA_stepst small, large;
+  symex_target_equationt::SSA_stepst small;
+  symex_target_equationt::SSA_stepst large;
   add_renumber_step(small, 8);
   add_renumber_step(large, 16);
 
@@ -304,7 +315,8 @@ TEST_CASE("an output step's arguments reach the digest", "[fingerprint]")
 {
   // OUTPUT arguments are converted into the formula but live in the step's
   // payload rather than in `cond`.
-  symex_target_equationt::SSA_stepst prints_x, prints_y;
+  symex_target_equationt::SSA_stepst prints_x;
+  symex_target_equationt::SSA_stepst prints_y;
   add_output_step(prints_x, local("x", 100, 0));
   add_output_step(prints_y, local("y", 200, 0));
 

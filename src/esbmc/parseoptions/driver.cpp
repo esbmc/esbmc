@@ -89,7 +89,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -581,7 +580,7 @@ void esbmc_parseoptionst::imply_should_panic_report()
   if (cmdline.isset("report-property-class"))
     classes = cmdline.get_values("report-property-class");
   if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
-    classes.push_back("panic");
+    classes.emplace_back("panic");
   cmdline.set(
     "report-property-class",
     std::vector<std::string>(classes.begin(), classes.end()),
@@ -1158,7 +1157,7 @@ void esbmc_parseoptionst::help()
     80 - static_cast<ptrdiff_t>(
            title_start.length() + title_end.length() + esbmc_string.length()));
   auto const left_pad = std::string(inner / 2, '=');
-  auto const right_pad = std::string(inner - inner / 2, '=');
+  auto const right_pad = std::string(inner - (inner / 2), '=');
   log_status(
     "\n{}{}{}{}{}", title_start, left_pad, esbmc_string, right_pad, title_end);
 

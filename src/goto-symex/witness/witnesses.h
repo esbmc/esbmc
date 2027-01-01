@@ -31,7 +31,7 @@ public:
   std::string invariant;
   std::string invariant_scope;
   std::string cwe; // comma-separated CWE list (e.g. "CWE-476, CWE-125")
-  nodet(void)
+  nodet()
   {
     id = "N" + integer2string(_id);
     _id += 1;
@@ -61,12 +61,12 @@ public:
   bool enter_loop_head = false;
   nodet *from_node;
   nodet *to_node;
-  edget(void)
+  edget()
   {
     id = "E" + integer2string(_id);
     _id += 1;
-    from_node = NULL;
-    to_node = NULL;
+    from_node = nullptr;
+    to_node = nullptr;
   }
   edget(nodet *from_node, nodet *to_node)
   {

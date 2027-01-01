@@ -11,7 +11,8 @@ void convert_float_literal(const std::string &src, exprt &dest)
 {
   BigInt significand;
   BigInt exponent;
-  bool is_float, is_long;
+  bool is_float;
+  bool is_long;
   unsigned base;
 
   parse_float(src, significand, exponent, base, is_float, is_long);
@@ -42,7 +43,7 @@ void convert_float_literal(const std::string &src, exprt &dest)
     unsigned fraction_bits;
     const std::string &integer_bits = dest.type().integer_bits().as_string();
 
-    if (integer_bits == "")
+    if (integer_bits.empty())
       fraction_bits = width / 2;
     else
       fraction_bits = width - atoi(integer_bits.c_str());
