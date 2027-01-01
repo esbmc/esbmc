@@ -52,7 +52,7 @@ std::vector<std::string> claimants(const expr2tc &expr)
   std::vector<std::string> names;
   for (const arm_info &a : chain())
     if (a.when != nullptr && a.when(expr))
-      names.push_back(a.name);
+      names.emplace_back(a.name);
   return names;
 }
 
@@ -102,7 +102,7 @@ SCENARIO(
     {
       std::vector<std::string> names;
       for (const arm_info &a : chain())
-        names.push_back(a.name);
+        names.emplace_back(a.name);
       std::sort(names.begin(), names.end());
       REQUIRE(std::adjacent_find(names.begin(), names.end()) == names.end());
     }

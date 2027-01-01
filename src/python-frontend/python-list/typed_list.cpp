@@ -276,7 +276,7 @@ exprt python_list::typed_extremum(const std::string &func_name)
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(list, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   converter_.add_instruction(guard);
 
@@ -296,7 +296,8 @@ exprt python_list::typed_range()
     args.push_back(from_integer(0, typed_int_type()));
   for (const auto &bound : bounds)
     args.push_back(to_value_expr(converter_.get_expr(bound), converter_.ns));
-  BigInt start, stop;
+  BigInt start;
+  BigInt stop;
   if (
     !args[0].is_constant() || !args[1].is_constant() ||
     to_integer(args[0], start) || to_integer(args[1], stop) ||
@@ -405,7 +406,7 @@ exprt python_list::typed_dict_get()
       "KeyError", "key not found in dictionary"));
   code_ifthenelset guard;
   guard.cond() = build_equal(slot, gen_zero(slot.type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return build_deref_member(slot, "v", typed_int_type());
@@ -424,7 +425,7 @@ exprt python_list::typed_dict_max()
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(dict, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return typed_int_call(
@@ -490,7 +491,7 @@ exprt python_list::typed_heapq()
   code_ifthenelset guard;
   guard.cond() = build_equal(
     build_deref_member(heap, "size", size_type()), gen_zero(size_type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = location;
   converter_.add_instruction(guard);
   return typed_int_call("c:@F@__ESBMC_tlist_heappop", {heap});
@@ -631,7 +632,10 @@ void python_list::assign_slice(
   const nlohmann::json &value)
 {
   if (!is_typed(list_value_))
-    return handle_slice_assignment(list, slice, value);
+  {
+    handle_slice_assignment(list, slice, value);
+    return;
+  }
   typed_slice_assign(
     list.type().is_pointer() ? list : build_address_of(list), slice, value);
 }

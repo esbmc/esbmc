@@ -529,7 +529,7 @@ static bool withhold_whole_object_frame(
 {
   return mode == frame_modet::ASSUME && is_symbol2t(var) &&
          is_array_type(var->type) &&
-         classified.array_elem_targets.count(to_symbol2t(var).thename) != 0;
+         classified.array_elem_targets.contains(to_symbol2t(var).thename);
 }
 
 void frame_enforcert::enforce_frame_rule(
@@ -684,7 +684,7 @@ expr2tc frame_enforcert::replace_old_with_snapshots(const expr2tc &expr) const
     std::string sym_name = id2string(sym.thename);
 
     // Check for __ESBMC_old pattern (from function contracts old() support)
-    if (sym_name.find("___ESBMC_old") != std::string::npos)
+    if (sym_name.contains("___ESBMC_old"))
     {
       for (const auto &entry : active_snapshots)
       {

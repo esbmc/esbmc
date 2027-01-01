@@ -1093,10 +1093,10 @@ public:
 
     auto up = lhs.get_upper_bound();
 
-    auto &a = *lhs.lower;
-    auto &b = *lhs.upper;
-    auto &c = *rhs.lower;
-    auto &d = *rhs.upper;
+    const auto &a = *lhs.lower;
+    const auto &b = *lhs.upper;
+    const auto &c = *rhs.lower;
+    const auto &d = *rhs.upper;
 
     if (b * d - a * c < up)
     {
@@ -1252,7 +1252,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_or =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {
@@ -1280,7 +1281,8 @@ public:
       };
     const auto max_or =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         if (width == 32)
           assert(m == 0x80000000);
@@ -1314,7 +1316,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_and =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
 
         m = compute_m(width);
         while (m != 0)
@@ -1340,7 +1343,8 @@ public:
       };
     const auto max_and =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
 
         m = compute_m(width);
         while (m != 0)
@@ -1376,7 +1380,8 @@ public:
     const unsigned width = lhs.t->get_width();
     const auto min_xor =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {
@@ -1402,7 +1407,8 @@ public:
       };
     const auto max_xor =
       [&width](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-        uint64_t m, temp;
+        uint64_t m;
+        uint64_t temp;
         m = compute_m(width);
         while (m != 0)
         {

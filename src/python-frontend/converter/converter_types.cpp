@@ -257,9 +257,8 @@ typet python_converter::get_callable_type(
     {
       // A str parameter is a char pointer, as a def's own is (#12998).
       const typet type = get_type_from_annotation(arg, stmt);
-      fn_type.arguments().push_back(
-        code_typet::argumentt(
-          type.is_array() ? gen_pointer_type(type.subtype()) : type));
+      fn_type.arguments().emplace_back(
+        type.is_array() ? gen_pointer_type(type.subtype()) : type);
     }
     fn_type.return_type() = get_type_from_annotation(slice["elts"][1], stmt);
   }
@@ -286,8 +285,8 @@ bool mixes_scalar_and_container(const std::set<std::string> &names)
   bool has_container = false;
   for (const std::string &name : names)
   {
-    has_scalar = has_scalar || scalars.count(name);
-    has_container = has_container || containers.count(name);
+    has_scalar = has_scalar || scalars.contains(name);
+    has_container = has_container || containers.contains(name);
   }
   return has_scalar && has_container;
 }
@@ -472,7 +471,7 @@ static bool names_list_annotation(const std::string &name)
 {
   static const std::set<std::string> names = {
     "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
-  return names.count(name) != 0;
+  return names.contains(name);
 }
 
 /// The type an annotation spelling class \p name stands for. A class of a
@@ -532,18 +531,17 @@ typet python_converter::get_type_from_annotation(
       if (type_id == "NoneType")
         return any_type();
 
-      if (type_id == "dict" || type_id == "Dict")
-      {
-        // User-defined class named "dict"/"Dict" takes precedence over built-in
-        if (!json_utils::is_class(type_id, *ast_json))
-          return dict_handler_->get_dict_struct_type();
-      }
-      if (type_id == "list" || type_id == "List")
-      {
-        // User-defined class named "list"/"List" takes precedence over built-in
-        if (!json_utils::is_class(type_id, *ast_json))
-          return type_handler_.get_list_type();
-      }
+      // User-defined class named "dict"/"Dict" takes precedence over built-in
+      if (
+        (type_id == "dict" || type_id == "Dict") &&
+        (!json_utils::is_class(type_id, *ast_json)))
+        return dict_handler_->get_dict_struct_type();
+
+      // User-defined class named "list"/"List" takes precedence over built-in
+      if (
+        (type_id == "list" || type_id == "List") &&
+        (!json_utils::is_class(type_id, *ast_json)))
+        return type_handler_.get_list_type();
 
       return type_handler_.get_typet(type_id);
     }
@@ -555,7 +553,7 @@ typet python_converter::get_type_from_annotation(
   if (annotation_node["_type"] == "Subscript")
   {
     // Helper to safely get id from value node
-    auto get_value_id = [&]() -> std::string {
+    auto get_value_id = [&] -> std::string {
       if (
         annotation_node.contains("value") &&
         annotation_node["value"].is_object() &&
@@ -779,19 +777,17 @@ typet python_converter::get_type_from_annotation(
 
     // Handle Optional[T] - extract the inner type T
     if (
-      annotation_node.contains("value") &&
-      annotation_node["value"].is_object() &&
-      annotation_node["value"].contains("id") &&
-      annotation_node["value"]["id"] == "Optional")
+      (annotation_node.contains("value") &&
+       annotation_node["value"].is_object() &&
+       annotation_node["value"].contains("id") &&
+       annotation_node["value"]["id"] == "Optional") &&
+      (annotation_node.contains("slice") &&
+       annotation_node["slice"].is_object()))
+
     {
-      if (
-        annotation_node.contains("slice") &&
-        annotation_node["slice"].is_object())
-      {
-        const typet optional_type = get_optional_type(annotation_node["slice"]);
-        if (!optional_type.id().empty())
-          return optional_type;
-      }
+      const typet optional_type = get_optional_type(annotation_node["slice"]);
+      if (!optional_type.id().empty())
+        return optional_type;
     }
 
     // Handle external module types in Subscript (e.g., re.Match[str])
@@ -821,7 +817,7 @@ typet python_converter::get_type_from_annotation(
     std::string type_string = annotation_node["value"].get<std::string>();
     type_string = type_utils::remove_quotes(type_string);
     // Support PEP 604 unions inside string annotations: "T | None"
-    if (type_string.find('|') != std::string::npos)
+    if (type_string.contains('|'))
     {
       // Split by '|' and trim whitespace
       auto trim_ws = [](std::string s) -> std::string {
@@ -1029,7 +1025,8 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
   typet found_type = empty_typet();
   assert(found_type.is_empty());
 
-  bool has_bool = false, has_str = false;
+  bool has_bool = false;
+  bool has_str = false;
   for (exprt e : bool_op.operands())
   {
     // First, try to solve the underlying type...

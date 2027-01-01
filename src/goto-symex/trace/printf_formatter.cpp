@@ -168,7 +168,7 @@ size_t max_digits(size_t bits, int base, bool is_signed)
     return (bits + 2) / 3;
   const size_t mag_bits = is_signed ? bits - 1 : bits;
   // ceil(mag_bits * log10(2)) via integer arithmetic (30103/100000 ≈ log10(2))
-  return (mag_bits * 30103 + 99999) / 100000;
+  return ((mag_bits * 30103) + 99999) / 100000;
 }
 
 // Bounds on the length of an integer conversion of an unknown bits-wide value.
@@ -267,7 +267,8 @@ std::optional<std::string> literal_text(const expr2tc &arg, bool wide)
 std::pair<std::string, int64_t>
 significant_digits(const ieee_floatt &v, unsigned n)
 {
-  BigInt fraction, exponent;
+  BigInt fraction;
+  BigInt exponent;
   v.extract_base10(fraction, exponent);
   if (fraction.is_zero())
     return {std::string(n, '0'), 0};
@@ -454,7 +455,7 @@ char printf_formattert::parse_width(char ch, unsigned &width, bool &left)
   {
     while (isdigit(ch))
     {
-      width = width * 10 + (ch - '0');
+      width = (width * 10) + (ch - '0');
       ch = next();
     }
     return ch;
@@ -477,7 +478,7 @@ char printf_formattert::parse_precision(
   {
     while (isdigit(ch))
     {
-      *precision = *precision * 10 + (ch - '0');
+      *precision = (*precision * 10) + (ch - '0');
       ch = next();
     }
     return ch;

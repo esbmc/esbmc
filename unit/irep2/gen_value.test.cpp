@@ -14,7 +14,7 @@
 // The abort-path death-test forks and waits on a POSIX child; guard the whole
 // mechanism (and the test case that uses it) out on Windows, which has neither
 // fork() nor <sys/wait.h>.
-#if !defined(_WIN32)
+#ifndef _WIN32
 #  include <csignal>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -34,7 +34,7 @@ expr2tc size_of(unsigned long n)
   return constant_int2tc(get_uint_type(32), BigInt(n));
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 // Fork a child, run fn (expected to abort()), and require SIGABRT.
 void require_aborts(const std::function<void()> &fn)
 {
@@ -171,7 +171,7 @@ TEST_CASE("gen_one on scalar types (H-A10)", "[core][irep2]")
     gen_one(get_int_type(64)) == constant_int2tc(get_int_type(64), BigInt(1)));
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST_CASE(
   "gen_zero / gen_one abort on unsupported types (H-A10)",
   "[core][irep2]")
@@ -180,12 +180,12 @@ TEST_CASE(
 
   // gen_zero has no case for empty_type.
   type2tc empty = empty_type2tc();
-  require_aborts([&]() { (void)gen_zero(empty); });
+  require_aborts([&] { (void)gen_zero(empty); });
 
   // gen_one only handles scalars; an aggregate hits its abort path.
   std::vector<type2tc> memb{get_int_type(32)};
   std::vector<irep_idt> names{"a"};
   type2tc st = struct_type2tc(memb, names, names, "s");
-  require_aborts([&]() { (void)gen_one(st); });
+  require_aborts([&] { (void)gen_one(st); });
 }
 #endif

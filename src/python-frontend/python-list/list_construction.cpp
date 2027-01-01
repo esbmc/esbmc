@@ -38,7 +38,7 @@ symbolt &python_list::create_list()
   list_create_func_call.function() = build_symbol(*create_func_sym);
   list_create_func_call.lhs() = build_symbol(list_symbol);
   list_create_func_call.type() = list_type;
-  list_create_func_call.location() = location;
+  list_create_func_call.location() = std::move(location);
   converter_.add_instruction(list_create_func_call);
 
   return list_symbol;
@@ -85,7 +85,7 @@ exprt python_list::build_symbolic_fill_list(
     throw_code.operands().push_back(raise);
     code_ifthenelset guard;
     guard.cond() = build_less_than(size, gen_zero(size.type()));
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -147,7 +147,7 @@ exprt python_list::build_symbolic_fill_list(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_cond, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   elem_types().record(result_id, "", elem_type);
@@ -189,8 +189,10 @@ exprt python_list::get()
   // element's own type (#8629).
   std::vector<exprt> elems;
   elems.reserve(list_value_["elts"].size());
-  bool has_int = false, has_float = false, has_other = false;
-  for (auto &e : list_value_["elts"])
+  bool has_int = false;
+  bool has_float = false;
+  bool has_other = false;
+  for (const auto &e : list_value_["elts"])
   {
     // Clear current_lhs so that constructor calls inside list elements
     // (e.g. [A(), B()]) create their own self temp variable instead of
@@ -495,7 +497,7 @@ static void raise_on_zero_step(
   throw_code.operands().push_back(raise);
   code_ifthenelset guard;
   guard.cond() = build_equal(step, gen_zero(step.type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter.get_location_from_decl(element);
   converter.add_instruction(guard);
 }
@@ -571,7 +573,9 @@ exprt python_list::build_concrete_range(
   const std::optional<long long> &arg2)
 {
   // Determine start, stop, step based on argument count
-  long long start, stop, step;
+  long long start;
+  long long stop;
+  long long step;
 
   switch (range_args.size())
   {

@@ -64,7 +64,7 @@ std::string solidity_languaget::get_temp_file()
   static std::once_flag flag;
   static std::string p;
 
-  std::call_once(flag, [&]() {
+  std::call_once(flag, [&] {
     p = file_operations::create_tmp_dir("esbmc_solidity_temp-%%%%-%%%%-%%%%")
           .path();
     boost::filesystem::create_directories(p);
@@ -342,7 +342,7 @@ bool solidity_languaget::typecheck(contextt &context, const std::string &module)
   // adjusted by c2goto's clang_c_adjust).
   std::unordered_map<std::string, exprt> saved_values;
   new_context.Foreach_operand([&](symbolt &s) {
-    if (lib_symbols.count(s.id.as_string()) && s.get_value().is_not_nil())
+    if (lib_symbols.contains(s.id.as_string()) && s.get_value().is_not_nil())
       saved_values[s.id.as_string()] = s.get_value();
   });
 

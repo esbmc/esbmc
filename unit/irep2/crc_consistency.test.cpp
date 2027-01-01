@@ -27,7 +27,8 @@ namespace
 template <typename C>
 void check_crc_consistency(const std::vector<C> &corpus)
 {
-  size_t distinct_pairs = 0, collisions = 0;
+  size_t distinct_pairs = 0;
+  size_t collisions = 0;
   for (size_t i = 0; i < corpus.size(); ++i)
     for (size_t j = 0; j < corpus.size(); ++j)
     {
@@ -181,7 +182,8 @@ TEST_CASE("separately built DAGs compare in linear time", "[core][irep2]")
   // The walk of a and b passes the threshold, so the last operands are
   // compared while pairs are being recorded.
   const type2tc u32 = get_uint_type(32);
-  const expr2tc one = shared_add_dag(12, 1), two = shared_add_dag(12, 2);
+  const expr2tc one = shared_add_dag(12, 1);
+  const expr2tc two = shared_add_dag(12, 2);
   REQUIRE((add2tc(u32, a, one) != add2tc(u32, b, two)));
   REQUIRE((add2tc(u32, a, one) == add2tc(u32, b, shared_add_dag(12, 1))));
 }

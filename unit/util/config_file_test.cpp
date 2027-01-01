@@ -57,7 +57,7 @@ TEST_CASE_METHOD(
     std::istringstream iss("");
     boost::program_options::basic_parsed_options<char> options =
       parse_toml_file(iss, *desc);
-    REQUIRE(options.options.size() == 0);
+    REQUIRE(options.options.empty());
   }
 
   SECTION("Load values")
@@ -88,7 +88,7 @@ TEST_CASE_METHOD(
     std::istringstream iss("flag-option = false");
     boost::program_options::basic_parsed_options<char> options =
       parse_toml_file(iss, *desc);
-    REQUIRE(options.options.size() == 0);
+    REQUIRE(options.options.empty());
   }
 
   SECTION("Integer value for bool flag is passed through")

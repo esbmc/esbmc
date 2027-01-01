@@ -6,7 +6,6 @@
 #include <unordered_set>
 #include <array>
 #include <atomic>
-#include <map>
 #include <mutex>
 
 class goto_coveraget

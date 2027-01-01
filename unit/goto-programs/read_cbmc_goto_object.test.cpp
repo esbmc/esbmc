@@ -166,7 +166,7 @@ TEST_CASE("reads no-op after the reader has failed", "[cbmc-reader]")
   REQUIRE(reader.read_word() == 0);
   REQUIRE(reader.failed());
 
-  REQUIRE(reader.read_string_ref() == irep_idt());
+  REQUIRE(reader.read_string_ref().empty());
   irept dummy;
   reader.read_reference(dummy);
   REQUIRE(reader.failed());

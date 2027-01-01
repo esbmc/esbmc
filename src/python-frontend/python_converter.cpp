@@ -182,7 +182,7 @@ void python_converter::load_c_intrisics(code_blockt &)
 void python_converter::create_builtin_symbols()
 {
   const std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
 
   locationt location;
   location.set_file(current_python_file.c_str());
@@ -231,7 +231,7 @@ void python_converter::create_builtin_symbols()
   else
   {
     size_t last_slash = current_python_file.find_last_of("/\\");
-    size_t last_dot = current_python_file.find_last_of(".");
+    size_t last_dot = current_python_file.find_last_of('.');
     if (
       last_slash != std::string::npos && last_dot != std::string::npos &&
       last_dot > last_slash)
@@ -471,7 +471,7 @@ bool python_converter::import_one_module(
       imported_annotator.add_extra_subscript_inference_source(entry.second);
   imported_annotator.add_type_annotation();
 
-  exprt imported_code = with_ast(&nested_module_json, [&]() {
+  exprt imported_code = with_ast(&nested_module_json, [&] {
     // Pre-register this module's annotated globals before converting its body
     // so that its methods can reference module globals declared textually
     // after the class that uses them (Python LEGB forward reference). The main
@@ -517,7 +517,7 @@ void python_converter::pre_collect_import(
     node.value("module_unmodelled", false))
     return;
   const std::string module_name = import_module_name(node);
-  if (module_ast_pool_.count(module_name))
+  if (module_ast_pool_.contains(module_name))
     return;
   std::ifstream f = locator.open_module_file(module_name);
   if (!f.is_open())
@@ -643,7 +643,7 @@ void python_converter::convert_extra_translation_unit(
   if (!extra_imports_block.operands().empty())
     init_code.copy_to_operands(extra_imports_block);
 
-  exprt extra_block = with_ast(&extra_ast, [&]() {
+  exprt extra_block = with_ast(&extra_ast, [&] {
     preregister_global_variables(extra_ast["body"]);
     return get_block(extra_ast["body"]);
   });
@@ -773,7 +773,7 @@ void python_converter::collect_model_namespaces()
   std::set<std::string> seen;
   symbol_table_.foreach_operand([&](const symbolt &sym) {
     const std::string id = sym.id.as_string();
-    if (id.compare(0, prefix.size(), prefix) != 0)
+    if (!id.starts_with(prefix))
       return;
     const std::size_t at = id.find('@', prefix.size());
     const std::string ns =
@@ -852,11 +852,11 @@ void python_converter::build_models_block(
     model_file.close();
 
     bool imported = false;
-    size_t pos = file.rfind("/");
+    size_t pos = file.rfind('/');
     if (pos != std::string::npos)
     {
       std::string filename = file.substr(pos + 1);
-      if (imported_modules.find(filename) != imported_modules.end())
+      if (imported_modules.contains(filename))
       {
         current_python_file = imported_modules[filename];
         imported = true;
@@ -869,7 +869,7 @@ void python_converter::build_models_block(
     model_namespaces_.push_back(current_python_file);
 
     exprt model_code =
-      with_ast(&model_json, [&]() { return get_block((*ast_json)["body"]); });
+      with_ast(&model_json, [&] { return get_block((*ast_json)["body"]); });
 
     convert_expression_to_code(model_code);
 
@@ -1120,7 +1120,7 @@ void python_converter::convert()
         convert_extra_translation_unit(
           extra_ast, init_code, combined_user_code);
       current_python_file = main_python_file;
-      user_code = combined_user_code;
+      user_code = std::move(combined_user_code);
     }
   }
 
