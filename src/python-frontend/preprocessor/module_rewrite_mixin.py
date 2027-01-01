@@ -697,6 +697,10 @@ class ModuleRewriteMixin:
             self._build_var_class_map(node)
         self.plain_user_classes = self._plain_user_classes(node)
         self.class_bases = self._scan_class_bases(node)
+        self._class_defines_items = any(
+            isinstance(cls, ast.ClassDef) and any(
+                getattr(member, "name", "") == "items" for member in cls.body)
+            for cls in ast.walk(node))
         self.factory_classes = self._scan_factory_classes(node, self.module_class_names)
         self._call_raised_classes(node)
         self.attr_list_element_classes = self._scan_attr_list_element_classes(node)
