@@ -44,8 +44,8 @@ esac
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/.." && git rev-parse --show-toplevel)
 
-clang_format_version="23.1.1"
-cache_dir="$repo_root/.cache/clang-format-23"
+clang_format_version=$(cat "$repo_root/scripts/clang-tools-version")
+cache_dir="$repo_root/.cache/clang-format-$clang_format_version"
 clang_format="$cache_dir/bin/clang-format"
 git_clang_format="$cache_dir/bin/git-clang-format"
 
@@ -98,7 +98,6 @@ if [ "$mode" = "fix" ]; then
   mapfile -t files < <(
     git -C "$repo_root" diff --name-only --diff-filter=d "$fix_base"...HEAD -- src unit |
     grep -E '\.(h|c|cpp|hpp|hh)$' |
-    grep -v '^src/ansi-c/cpp/' |
     grep -v '^src/clang-c-frontend/headers/' |
     grep -v '^src/c2goto/library/libm/musl/' || true
   )
@@ -144,7 +143,6 @@ fi
 mapfile -d '' -t files < <(
   git diff --cached --name-only --diff-filter=ACMR -z -- src unit |
   grep -zE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)\$' |
-  grep -zv '^src/ansi-c/cpp/' |
   grep -zv '^src/clang-c-frontend/headers/' |
   grep -zv '^src/c2goto/library/libm/musl/' || true
 )

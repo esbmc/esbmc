@@ -34,7 +34,8 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
   struct_typet t = struct_typet();
 
   // get name/id:
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_tuple_name(ast_node, name, id);
 
   // get type:
@@ -55,9 +56,9 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
   symbol.file_local = true;
   symbolt &added_symbol = *move_symbol_to_context(symbol);
 
-  auto &args = ast_node.contains("components")
-                 ? ast_node["components"]
-                 : ast_node["returnParameters"]["parameters"];
+  const auto &args = ast_node.contains("components")
+                       ? ast_node["components"]
+                       : ast_node["returnParameters"]["parameters"];
 
   // populate params
   // TODO: flatten the nested tuple (e.g. ((x,y),z) = (func(),1); )
@@ -100,7 +101,7 @@ bool solidity_convertert::get_tuple_definition(const nlohmann::json &ast_node)
     ++counter;
   }
 
-  t.location() = location_begin;
+  t.location() = std::move(location_begin);
   added_symbol.set_type(t);
 
   return false;
@@ -110,7 +111,8 @@ bool solidity_convertert::get_tuple_instance(
   const nlohmann::json &ast_node,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_tuple_name(ast_node, name, id);
 
   if (context.find_symbol(id) == nullptr)
@@ -156,7 +158,7 @@ bool solidity_convertert::get_tuple_instance(
   }
 
   // do assignment
-  auto &args = ast_node["components"];
+  const auto &args = ast_node["components"];
 
   size_t i = 0;
   size_t j = 0;
@@ -332,7 +334,8 @@ void solidity_convertert::get_llc_ret_tuple(symbolt &s)
   typet sym_t = struct_sym.get_type();
   set_sol_type(sym_t, SolidityGrammar::SolType::TUPLE_INSTANCE);
 
-  std::string name, id;
+  std::string name;
+  std::string id;
   name = "tuple_instance$" + std::to_string(aux_counter);
   id = "sol:@" + name;
   locationt l;
@@ -352,9 +355,9 @@ void solidity_convertert::get_llc_ret_tuple(symbolt &s)
   if (inits.op0().type() != nondet_bool_expr.type())
   {
     typecast_exprt cast(nondet_bool_expr, inits.op0().type());
-    bool_val = cast;
+    bool_val = std::move(cast);
   }
-  inits.op0() = bool_val;
+  inits.op0() = std::move(bool_val);
   inits.op1() = nondet_uint_expr;
   added_sym.set_value(inits);
   s = added_sym;
@@ -377,7 +380,7 @@ void solidity_convertert::get_string_assignment(
     // pass a dump json as we will not reach bytes part anyway
     convert_type_expr(ns, new_rhs, lhs, empty_json);
     _assign.copy_to_operands(lhs, new_rhs);
-    new_expr = _assign;
+    new_expr = std::move(_assign);
   }
   else
   {
@@ -392,7 +395,7 @@ void solidity_convertert::get_string_assignment(
     get_str_assign_function_call(lhs.location(), call);
     call.arguments().push_back(address_of_exprt(lhs));
     call.arguments().push_back(rhs);
-    new_expr = call;
+    new_expr = std::move(call);
   }
 }
 
@@ -490,7 +493,7 @@ bool solidity_convertert::construct_tuple_assigments(
   for (size_t i = 0; i < lhs.operands().size(); i++)
   {
     exprt lop = lhs.operands().at(i);
-    if (lop.is_nil() || assigned_symbol.count(lop))
+    if (lop.is_nil() || assigned_symbol.contains(lop))
       continue;
 
     // Try positional name "mem{i}" first (generated tuple structs),
@@ -614,7 +617,8 @@ bool solidity_convertert::collect_tuple_assignments(
 
   if (!is_tuple_literal(lhs_json))
   {
-    exprt target, value;
+    exprt target;
+    exprt value;
     if (
       get_target(lhs_json, target) ||
       get_expr(rhs_json, rhs_json["typeDescriptions"], value))
@@ -650,7 +654,8 @@ bool solidity_convertert::collect_tuple_assignments(
 
   // The call fills the tuple instance of the callee, which the next call to
   // the same function overwrites.
-  exprt func_call, instance;
+  exprt func_call;
+  exprt instance;
   if (
     !rhs_json.contains("expression") ||
     get_expr(rhs_json, rhs_json["typeDescriptions"], func_call) ||
@@ -669,7 +674,8 @@ bool solidity_convertert::collect_tuple_assignments(
       members.begin(), members.end(), [&name](const exprt &member) {
         return member.name() == name;
       });
-    exprt target, member;
+    exprt target;
+    exprt member;
     if (
       comp == members.end() || get_target(lhs_comps[i], target) ||
       get_tuple_member_call(instance.identifier(), *comp, member))

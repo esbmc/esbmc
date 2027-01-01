@@ -51,7 +51,7 @@ bool noop_witness_holds(
       const code_assign2t &a = to_code_assign2t(q->code);
       if (
         is_symbol2t(a.target) &&
-        guard_syms.count(to_symbol2t(a.target).thename))
+        guard_syms.contains(to_symbol2t(a.target).thename))
         return false;
     }
     else if (q->is_function_call())
@@ -59,7 +59,7 @@ bool noop_witness_holds(
       const code_function_call2t &fc = to_code_function_call2t(q->code);
       if (
         !is_nil_expr(fc.ret) && is_symbol2t(fc.ret) &&
-        guard_syms.count(to_symbol2t(fc.ret).thename))
+        guard_syms.contains(to_symbol2t(fc.ret).thename))
         return false;
     }
   }
@@ -76,7 +76,7 @@ bool noop_witness_holds(
     loop.get_modified_loop_vars().begin(),
     loop.get_modified_loop_vars().end(),
     [&guard_syms](const expr2tc &v) {
-      return is_symbol2t(v) && guard_syms.count(to_symbol2t(v).thename);
+      return is_symbol2t(v) && guard_syms.contains(to_symbol2t(v).thename);
     });
 }
 
@@ -312,7 +312,7 @@ bool loop_is_is_unreliable(const loopst &loop)
 
 /// A marker for a loop with an entry flag fails only once the loop is entered,
 /// and any other only once some loop has completed an iteration.
-static expr2tc exit_marker_guard(
+expr2tc exit_marker_guard(
   const loop_entry_flagst &entered,
   const goto_programt::targett &loop_head,
   const expr2tc &iterated)
@@ -580,7 +580,7 @@ bool body_unconditionally_aborts(
       const code_function_call2t &call = to_code_function_call2t(inst.code);
       if (!is_symbol2t(call.function))
         return false;
-      if (aborts.count(to_symbol2t(call.function).thename))
+      if (aborts.contains(to_symbol2t(call.function).thename))
       {
         saw_abort = true;
         continue;
@@ -605,7 +605,7 @@ void build_abort_summary(
     changed = false;
     for (const auto &kv : goto_functions.function_map)
     {
-      if (aborts.count(kv.first))
+      if (aborts.contains(kv.first))
         continue;
       if (body_unconditionally_aborts(kv.second, aborts))
       {
@@ -707,7 +707,7 @@ void insert_abort_call_markers_for_function(
         continue;
       const irep_idt &callee = to_symbol2t(call.function).thename;
 
-      if (aborts.count(callee))
+      if (aborts.contains(callee))
       {
         marks.push_back({p, expr2tc()}); // unconditional ASSERT(false)
         continue;
@@ -722,7 +722,7 @@ void insert_abort_call_markers_for_function(
       // cond (the typical signature in SV-COMP), coerce to bool via
       // `cond != 0` so the assertion guard has bool type downstream
       // in the solver.
-      if (conditional_abort_wrappers.count(callee))
+      if (conditional_abort_wrappers.contains(callee))
       {
         if (call.operands.empty() || is_nil_expr(call.operands[0]))
           continue;

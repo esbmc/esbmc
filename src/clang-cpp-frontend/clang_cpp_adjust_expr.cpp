@@ -60,8 +60,8 @@ void clang_cpp_adjust::gen_implicit_union_copy_move_constructor(symbolt &symbol)
     this_argument.type());
   exprt rhs = symbol_exprt(
     this_copy_ref_argument.cmt_identifier(), this_copy_ref_argument.type());
-  copy_ctor_assign.lhs() = lhs;
-  copy_ctor_assign.rhs() = rhs;
+  copy_ctor_assign.lhs() = std::move(lhs);
+  copy_ctor_assign.rhs() = std::move(rhs);
   copy_ctor_assign.location() = ctor_body.location();
   adjust_assign(copy_ctor_assign);
   ctor_body.operands().push_back(copy_ctor_assign);
@@ -403,10 +403,10 @@ void clang_cpp_adjust::align_se_function_call_return_type(
 void clang_cpp_adjust::adjust_side_effect_throw(side_effect_exprt &expr)
 {
   // throw or rethrow
-  assert(expr.operands().size() == 1 || expr.operands().size() == 0);
+  assert(expr.operands().size() == 1 || expr.operands().empty());
 
   // no ajustment for rethrow
-  if (expr.operands().size() == 0)
+  if (expr.operands().empty())
     return;
 
   // Adjust the thrown expression like any other operand. In particular, when

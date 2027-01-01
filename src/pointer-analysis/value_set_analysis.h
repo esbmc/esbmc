@@ -22,7 +22,7 @@ public:
   // value_setst and static_analysis_baset each declare a locationt (both
   // goto_programt::const_targett); name one to keep member declarations
   // unambiguous.
-  using locationt = baset::locationt;
+  using baset::locationt;
 
   // overloading
   void initialize(const goto_programt &goto_program) override;

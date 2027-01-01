@@ -9,6 +9,7 @@ find_package(FLEX 2.6.1 REQUIRED)
 bison_target(smtliby smtlib.ypp ${CMAKE_CURRENT_BINARY_DIR}/smtlib.cpp COMPILE_FLAGS "-d -psmtlib")
 flex_target(smtlibl smtlib_tok.lpp ${CMAKE_CURRENT_BINARY_DIR}/lexer.cpp COMPILE_FLAGS "--header-file=smtlib_tok.hpp -Psmtlib_tok -osmtlib_tok.cpp ${OS_FLEX_SMTLIB_FLAGS}")
 add_flex_bison_dependency(smtlibl smtliby)
+add_generated_sources(${BISON_smtliby_OUTPUTS} ${FLEX_smtlibl_OUTPUTS})
 
 # For Coverage
 configure_file(smtlib.ypp  ${CMAKE_BINARY_DIR}/smtlib.ypp COPYONLY)

@@ -105,7 +105,7 @@ void lift_call_expressions(contextt &context, goto_functionst &goto_functions)
         // function_map first and errors out on a name that is not there. A
         // native goto-binary compiles no C, so nothing else declares it.
         const irep_idt callee = to_symbol2t(call.operand).thename;
-        if (!goto_functions.function_map.count(callee))
+        if (!goto_functions.function_map.contains(callee))
         {
           goto_functiont &decl = goto_functions.function_map[callee];
           decl.type = call.operand->type;

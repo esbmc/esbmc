@@ -141,7 +141,6 @@ public:
       abort();
     }
 
-  public:
     ~merge_statet() = default;
 
   protected:
@@ -289,13 +288,13 @@ public:
   }
 
   /** Fetch the topmost stack frame: that of the function being interpreted. */
-  inline framet &top()
+  framet &top()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
   }
 
-  inline const framet &top() const
+  const framet &top() const
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
@@ -314,14 +313,14 @@ public:
    *  @param thread_id Thread identifier of current state.
    *  @return New stack frame.
    */
-  inline framet &new_frame(unsigned int thread_id)
+  framet &new_frame(unsigned int thread_id)
   {
     call_stack.emplace_back(thread_id, &ns);
     return call_stack.back();
   }
 
   /** Remove the topmost stack frame, which must have no unmerged paths. */
-  inline void pop_frame()
+  void pop_frame()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to pop");
     // I6: a dropped merge snapshot silently discards the paths it holds.
@@ -332,7 +331,7 @@ public:
   }
 
   /** Return the stack frame of the current function's caller. */
-  inline const framet &previous_frame()
+  const framet &previous_frame()
   {
     // Indexed rather than `*(--(--end()))`, which at size 1 forms a pointer
     // before the start of the vector ([expr.add]/4).

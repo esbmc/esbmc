@@ -256,7 +256,7 @@ void static_analysis_baset::do_function_call(
       new_data = true;
 
     // do each function at least once
-    if (functions_done.find(f_it->first) == functions_done.end())
+    if (!functions_done.contains(f_it->first))
     {
       new_data = true;
       functions_done.insert(f_it->first);
@@ -305,7 +305,7 @@ void static_analysis_baset::do_function_call_rec(
   {
     irep_idt identifier = to_symbol2t(function).get_symbol_name();
 
-    if (recursion_set.find(identifier) != recursion_set.end())
+    if (recursion_set.contains(identifier))
     {
       // recursion detected!
       return;
@@ -390,7 +390,7 @@ void static_analysis_baset::fixedpoint(const goto_functionst &goto_functions)
          goto_functions.function_map.begin();
        it != goto_functions.function_map.end();
        it++)
-    if (functions_done.find(it->first) == functions_done.end())
+    if (!functions_done.contains(it->first))
     {
       fixedpoint(it, goto_functions);
     }

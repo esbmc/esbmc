@@ -42,7 +42,7 @@ class guard_seq
     std::size_t,
     std::size_t,
     std::hash<std::size_t>,
-    std::equal_to<std::size_t>,
+    std::equal_to<>,
     memory_policy>;
 
   vector_t v_;

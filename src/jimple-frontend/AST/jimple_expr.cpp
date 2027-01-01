@@ -332,7 +332,7 @@ void jimple_expr_invoke::from_json(const json &j)
   lhs = expr2tc();
   j.at("base_class").get_to(base_class);
   j.at("method").get_to(method);
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     parameters.push_back(std::move(jimple_expr::get_expression(x)));
   }
@@ -437,7 +437,7 @@ void jimple_virtual_invoke::from_json(const json &j)
   j.at("base_class").get_to(base_class);
   j.at("method").get_to(method);
   j.at("name").get_to(variable);
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     parameters.push_back(std::move(jimple_expr::get_expression(x)));
   }

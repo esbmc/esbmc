@@ -235,7 +235,7 @@ void python_exception_handler::emit_else_clause(
     codet else_catch("cpp-catch");
     else_catch.move_to_operands(else_block);
     else_catch.copy_to_operands(make_finally_rethrow_handler(element));
-    else_block = else_catch;
+    else_block = std::move(else_catch);
   }
   code_ifthenelset run_else;
   run_else.cond() = no_raise;
@@ -662,7 +662,7 @@ exprt python_exception_handler::build_builtin_exception(
       // front (e.g. an f-string with a variable in it). string_constantt
       // needs a fixed-size array type, so just reuse tmp instead of
       // rebuilding one with the wrong type.
-      arg = tmp;
+      arg = std::move(tmp);
     else
     {
       // A scalar argument's message is its str() (#12711).
@@ -942,6 +942,7 @@ python_exception_handler::derived_classes(const std::string &cls) const
       return a.first < b.first;
     });
   std::vector<std::string> names;
+  names.reserve(derived.size());
   for (const auto &[depth, name] : derived)
     names.push_back(name);
   return names;
@@ -1043,7 +1044,7 @@ void python_exception_handler::get_raise_statement(
     restore_handled_exception(element["exc"], location, block);
 
     side_effect_exprt side("cpp-throw", empty_typet());
-    side.location() = location;
+    side.location() = std::move(location);
 
     codet code_expr("expression");
     code_expr.operands().push_back(side);
@@ -1120,7 +1121,7 @@ void python_exception_handler::get_raise_statement(
       exprt tmp = migrate_expr_back(
         side_effect_function_call2tc(migrate_type(type), fn2, args2));
       tmp.location() = location;
-      raise = tmp;
+      raise = std::move(tmp);
     }
     else if (
       raise.id() == "sideeffect" && raise.get("statement") == "cpp-throw")
@@ -1151,7 +1152,7 @@ void python_exception_handler::get_raise_statement(
   }
 
   side_effect_exprt side("cpp-throw", type);
-  side.location() = location;
+  side.location() = std::move(location);
   side.move_to_operands(raise);
 
   codet code_expr("expression");
@@ -1287,7 +1288,7 @@ void python_exception_handler::emit_catch_block(
   // Add type and declaration if exception variable was created
   if (exception_symbol != nullptr)
   {
-    catch_block.type() = exception_type;
+    catch_block.type() = std::move(exception_type);
     exprt sym = build_symbol(*exception_symbol);
     code_declt decl(sym);
     exprt decl_code = converter_.convert_expression_to_code(decl);
@@ -1323,7 +1324,7 @@ void python_exception_handler::emit_catch_block(
     if (ct.id() == "symbol")
     {
       const std::string tid = ct.identifier().as_string();
-      exc_id = tid.rfind("tag-", 0) == 0 ? tid.substr(4) : tid;
+      exc_id = tid.starts_with("tag-") ? tid.substr(4) : tid;
     }
     else if (ct.ellipsis())
       exc_id = "ellipsis";
@@ -1335,7 +1336,7 @@ void python_exception_handler::emit_catch_block(
       // which matches no throw id.
       const std::string name = ct.get("name").as_string();
       exc_id = !name.empty()
-                 ? (name.rfind("tag-", 0) == 0 ? name.substr(4) : name)
+                 ? (name.starts_with("tag-") ? name.substr(4) : name)
                  : ct.get("tag").as_string();
       if (exc_id.empty())
         exc_id = ct.id().as_string();
@@ -1427,8 +1428,8 @@ void python_exception_handler::handle_list_assertion(
     build_greater_than(build_symbol(size_result), gen_zero(size_type()));
 
   code_assertt assert_code;
-  assert_code.assertion() = assertion;
-  assert_code.location() = location;
+  assert_code.assertion() = std::move(assertion);
+  assert_code.location() = std::move(location);
   attach_assert_message(assert_code);
   block.move_to_operands(assert_code);
 }
@@ -1453,7 +1454,7 @@ void python_exception_handler::handle_function_call_assertion(
     code_assertt assert_code;
     // V.3: build the always-fail assert condition in IREP2.
     assert_code.assertion() = migrate_expr_back(gen_false_expr());
-    assert_code.location() = location;
+    assert_code.location() = std::move(location);
     assert_code.location().comment("Assertion on None-returning function");
     attach_assert_message(assert_code);
     block.move_to_operands(assert_code);
@@ -1487,8 +1488,8 @@ void python_exception_handler::handle_function_call_assertion(
   }
 
   code_assertt assert_code;
-  assert_code.assertion() = assertion_expr;
-  assert_code.location() = location;
+  assert_code.assertion() = std::move(assertion_expr);
+  assert_code.location() = std::move(location);
   attach_assert_message(assert_code);
   block.move_to_operands(assert_code);
 }

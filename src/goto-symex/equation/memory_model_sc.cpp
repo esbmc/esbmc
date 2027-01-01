@@ -82,7 +82,8 @@ expr2tc bytes_meet(
 /// the whole object.
 expr2tc overlap(const expr2tc &a, const expr2tc &b)
 {
-  const std::vector<expr2tc> pa = access_path(a), pb = access_path(b);
+  const std::vector<expr2tc> pa = access_path(a);
+  const std::vector<expr2tc> pb = access_path(b);
   std::vector<expr2tc> same;
   for (size_t i = 0; i < std::min(pa.size(), pb.size()); ++i)
   {
@@ -104,7 +105,8 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
     }
     else if (is_index2t(pa[i]) && is_index2t(pb[i]))
     {
-      expr2tc ia = to_index2t(pa[i]).index, ib = to_index2t(pb[i]).index;
+      expr2tc ia = to_index2t(pa[i]).index;
+      expr2tc ib = to_index2t(pb[i]).index;
       if (ia->type != ib->type)
       {
         ia = typecast2tc(get_int64_type(), ia);
@@ -124,7 +126,8 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
 {
   if (is_nil_expr(footprint))
     return value;
-  expr2tc *e = &footprint, *outer = nullptr;
+  expr2tc *e = &footprint;
+  expr2tc *outer = nullptr;
   while (is_index2t(*e) || is_member2t(*e))
   {
     outer = e;
@@ -196,6 +199,7 @@ expr2tc memory_model_sct::same_value(const expr2tc &a, const expr2tc &b)
   {
     const struct_type2t &type = to_struct_type(a->type);
     std::vector<expr2tc> fields;
+    fields.reserve(type.members.size());
     for (size_t i = 0; i < type.members.size(); ++i)
       fields.push_back(same_value(
         member2tc(type.members[i], a, type.member_names[i]),
@@ -700,7 +704,7 @@ void memory_model_sct::mutexes()
   for (const auto &[mutex, lock_ids] : locks)
   {
     const std::vector<size_t> &unlock_ids = unlocks[mutex];
-    const bool rwlock = rwlocks.count(mutex) != 0;
+    const bool rwlock = rwlocks.contains(mutex);
     auto is_read = [this](size_t id) {
       return events[id].step->type == symex_targett::RDLOCK;
     };
@@ -806,7 +810,7 @@ void memory_model_sct::data_races()
           !(is_atomic_access(object, events[w].step->original_lhs) &&
             is_atomic_access(object, events[other].step->original_lhs)) &&
           !same_thread(w, other) &&
-          !(in_atomic.count(w) && in_atomic.count(other)) &&
+          !(in_atomic.contains(w) && in_atomic.contains(other)) &&
           (w < other ||
            events[other].step->type != symex_targett::SHARED_WRITE))
           claim_no_race(w, other);
@@ -874,7 +878,8 @@ void memory_model_sct::claim_no_deadlock()
     unspawned[thread_of(*events[s].step)].push_back(
       and2tc(events[s].step->guard, not2tc(done(s))));
 
-  std::vector<expr2tc> all_wait, some_waits{gen_false_expr()};
+  std::vector<expr2tc> all_wait;
+  std::vector<expr2tc> some_waits{gen_false_expr()};
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
@@ -938,7 +943,7 @@ expr2tc memory_model_sct::waits(size_t id) const
   }
   if (
     (step.type != symex_targett::LOCK && step.type != symex_targett::RDLOCK) ||
-    trylocks.count(id))
+    trylocks.contains(id))
     return gen_false_expr();
   return held(
     object_of(step),
@@ -959,7 +964,7 @@ expr2tc memory_model_sct::held(
   if (lock_it == locks.end())
     return gen_false_expr();
   auto unlock_it = unlocks.find(mutex);
-  const bool rwlock = rwlocks.count(mutex) != 0;
+  const bool rwlock = rwlocks.contains(mutex);
   // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
   for (size_t taken : lock_it->second)
@@ -1079,8 +1084,8 @@ bool memory_model_sct::is_barrier_object(const irep_idt &object) const
   if (!symbol)
     return false;
   const type2tc t = ns->follow(migrate_symbol_type(*symbol));
-  return is_structure_type(t) && struct_union_name(t).as_string().find(
-                                   "pthread_barrier_t") != std::string::npos;
+  return is_structure_type(t) &&
+         struct_union_name(t).as_string().contains("pthread_barrier_t");
 }
 
 /// Whether \p footprint names an _Atomic field or element of \p object.

@@ -42,7 +42,7 @@ std::string pytest_generator::extract_module_name(const std::string &input_file)
     module_name.resize(dot_pos);
 
   // Remove directory path
-  size_t slash_pos = module_name.rfind("/");
+  size_t slash_pos = module_name.rfind('/');
   if (slash_pos != std::string::npos)
     module_name = module_name.substr(slash_pos + 1);
 
@@ -100,15 +100,15 @@ nondet_model_scopet classify_nondet_model(const std::string &function_name)
   else if (base == "_nondet_size" || base == "__ESBMC_tlist_nondet_size")
     scope.size = true;
   else if (
-    base.rfind("_nondet_list_", 0) == 0 || base == "nondet_list" ||
+    base.starts_with("_nondet_list_") || base == "nondet_list" ||
     base == "__ESBMC_tlist_nondet_push")
     scope.list = true;
-  else if (base.rfind("_nondet_dict_", 0) == 0 || base == "nondet_dict")
+  else if (base.starts_with("_nondet_dict_") || base == "nondet_dict")
   {
     scope.dict = true;
     const std::string suffix = base.substr(std::strlen("_nondet_dict_"));
     for (const char *kind : {"int", "str", "bool"})
-      if (suffix.rfind(kind, 0) == 0)
+      if (suffix.starts_with(kind))
         scope.dict_key_kind = kind;
   }
   return scope;
@@ -144,7 +144,7 @@ struct composite_inputst
     else
     {
       params.push_back(dict_literal());
-      param_names.push_back("dict0");
+      param_names.emplace_back("dict0");
     }
   }
 
@@ -157,10 +157,11 @@ private:
     {
       // Each loop iteration of the builder drew a fresh element of one list.
       std::vector<std::string> elems;
+      elems.reserve(list_elems.size());
       for (const auto &elem : list_elems)
         elems.push_back(elem.second);
       params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
-      param_names.push_back("list0");
+      param_names.emplace_back("list0");
       return;
     }
 
@@ -326,7 +327,7 @@ std::string pytest_generator::extract_function_name(
     if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
       continue;
 
-    if (SSA_step.source.pc->location.function() != "")
+    if (!SSA_step.source.pc->location.function().empty())
     {
       std::string full_func =
         SSA_step.source.pc->location.function().as_string();
@@ -563,7 +564,7 @@ pytest_generator::convert_array_to_python_list(const expr2tc &array_expr) const
     }
   }
 
-  result += "]";
+  result += ']';
   return result;
 }
 
@@ -667,7 +668,7 @@ std::string pytest_generator::convert_struct_to_python_dict(
     result += key_str + ": " + value_str;
   }
 
-  result += "}";
+  result += '}';
   return result;
 }
 
@@ -698,7 +699,7 @@ pytest_generator::build_param_list(const std::vector<std::string> &params)
   for (size_t i = 0; i < params.size(); ++i)
   {
     if (i > 0)
-      param_list += ",";
+      param_list += ',';
     param_list += params[i];
   }
   return param_list;
@@ -804,7 +805,7 @@ void pytest_generator::write_replay_test(
   const std::string param_list = build_param_list(param_names);
   file << "def test_" << module_name << "(monkeypatch, " << param_list
        << "):\n";
-  file << "    \"\"\"Replays " << module_name
+  file << R"(    """Replays )" << module_name
        << " with the counterexample's nondet values\"\"\"\n";
   file << "    values = deque([" << param_list << "])\n";
   file << "    for name in NONDET:\n";
@@ -825,7 +826,7 @@ void pytest_generator::write_test_function(
   std::string param_list = build_param_list(param_names);
 
   file << "def test_" << func_name << "(" << param_list << "):\n";
-  file << "    \"\"\"Auto-generated test cases for " << func_name << "\"\"\"\n";
+  file << R"(    """Auto-generated test cases for )" << func_name << "\"\"\"\n";
 
   if (!func_name.empty() && func_name != "coverage")
   {
@@ -842,7 +843,7 @@ void pytest_generator::write_test_function(
 
 void pytest_generator::clear()
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   test_cases.clear();
   param_names.clear();
   function_name.clear();
@@ -852,7 +853,7 @@ void pytest_generator::clear()
 void pytest_generator::record_input_names(const symex_target_equationt &eq)
 {
   const auto names = input_source_names(eq);
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   input_names.insert(names.begin(), names.end());
 }
 
@@ -868,7 +869,26 @@ static bool is_generic_input_name(const std::string &name)
     "nondet_int",
     "nondet_float",
     "nondet_bool"};
-  return generic.count(name) != 0;
+  return generic.contains(name);
+}
+
+/// @p name, or, when it is generic, the source variable @p names gives for the
+/// nondet symbol @p nondet. A name equal to @p callee would shadow the function
+/// the test calls, so it comes back empty, which becomes argN.
+static std::string input_name(
+  const std::string &name,
+  const std::string &nondet,
+  const std::unordered_map<std::string, std::string> &names,
+  const std::string &callee)
+{
+  std::string result = name;
+  if (is_generic_input_name(name))
+  {
+    const auto named = names.find(nondet);
+    if (named != names.end())
+      result = named->second;
+  }
+  return result == callee ? std::string() : result;
 }
 
 /// The name of the first variable or parameter each nondet symbol is copied
@@ -877,6 +897,10 @@ static bool is_generic_input_name(const std::string &name)
 std::unordered_map<std::string, std::string>
 pytest_generator::input_source_names(const symex_target_equationt &target)
 {
+  // Names the generated file binds itself; a parameter of that name would
+  // shadow them, so such an input keeps its argN name.
+  static const std::unordered_set<std::string> generated_names = {
+    "deque", "builtins", "runpy", "pytest", "NONDET", "assume", "monkeypatch"};
   // The nondet symbol each symbol was last assigned, by its unrenamed name.
   std::unordered_map<std::string, std::string> origin;
   std::unordered_map<std::string, std::string> names;
@@ -900,7 +924,7 @@ pytest_generator::input_source_names(const symex_target_equationt &target)
     const symbol2t &lhs = to_symbol2t(step.lhs);
     origin[lhs.thename.as_string()] = nondet;
     const std::string name = clean_variable_name(lhs.get_symbol_name());
-    if (!is_generic_input_name(name))
+    if (!is_generic_input_name(name) && !generated_names.count(name))
       names.emplace(nondet, name);
   }
   return names;
@@ -920,6 +944,8 @@ void pytest_generator::collect(
   std::string extracted_func_name;
   if (function_name.empty())
     extracted_func_name = extract_function_name(target, smt_conv);
+  const std::string callee =
+    function_name.empty() ? extracted_func_name : function_name;
 
   // Extract nondet values from counterexample
   int checked_assignments = 0;
@@ -929,7 +955,7 @@ void pytest_generator::collect(
   {
     // Slicing for one goal may drop the step that copies an input, so the
     // whole equation's names fill the gaps.
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
     source_names.insert(input_names.begin(), input_names.end());
   }
 
@@ -962,7 +988,7 @@ void pytest_generator::collect(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string func_name =
           SSA_step.source.pc->location.function().as_string();
@@ -1028,10 +1054,10 @@ void pytest_generator::collect(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
       {
         seen_nondets.insert(sym.thename.as_string());
         found_nondets++;
@@ -1052,8 +1078,8 @@ void pytest_generator::collect(
           if (is_dict_size)
             composites.dict_sizes.push_back(int_value);
           else
-            composites.list_sizes.push_back(
-              {sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue; // Don't add as regular param - will be combined later
         }
       }
@@ -1095,26 +1121,22 @@ void pytest_generator::collect(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        composites.list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue; // Don't add as regular param - will be combined later
       }
       if (is_dict_key)
       {
-        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        composites.dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
 
-      if (is_generic_input_name(var_name))
-      {
-        const auto named = source_names.find(sym.thename.as_string());
-        if (named != source_names.end())
-          var_name = named->second;
-      }
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, callee);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
@@ -1131,7 +1153,7 @@ void pytest_generator::collect(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 
@@ -1152,7 +1174,7 @@ void pytest_generator::collect(
   // Store collected data if we found any nondet values
   if (!current_params.empty())
   {
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
 
     // Build a map from parameter name to value
     std::map<std::string, std::string> param_map;
@@ -1180,7 +1202,7 @@ void pytest_generator::collect(
         param_names.push_back(new_name);
         // Add default value to all existing test cases
         for (auto &test_case : test_cases)
-          test_case.push_back("0");
+          test_case.emplace_back("0");
       }
     }
 
@@ -1238,7 +1260,7 @@ void pytest_generator::generate(
   const std::string &output_dir,
   const std::string &file_name) const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
 
   if (test_cases.empty())
   {
@@ -1292,7 +1314,7 @@ void pytest_generator::generate(
 
 bool pytest_generator::has_tests() const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   return !test_cases.empty();
 }
 
@@ -1335,6 +1357,8 @@ void pytest_generator::generate_single(
   if (func_name.empty())
     func_name = "test_function"; // Fallback
 
+  const auto source_names = input_source_names(target);
+
   // Traverse SSA steps to extract nondet variables
   for (auto const &SSA_step : target.SSA_steps)
   {
@@ -1362,7 +1386,7 @@ void pytest_generator::generate_single(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string inner_func_name =
           SSA_step.source.pc->location.function().as_string();
@@ -1426,10 +1450,10 @@ void pytest_generator::generate_single(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
         seen_nondets.insert(sym.thename.as_string());
 
       // Get the concrete value from the solver
@@ -1447,8 +1471,8 @@ void pytest_generator::generate_single(
           if (is_dict_size)
             composites.dict_sizes.push_back(int_value);
           else
-            composites.list_sizes.push_back(
-              {sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue;
         }
       }
@@ -1490,19 +1514,22 @@ void pytest_generator::generate_single(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        composites.list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_key)
       {
-        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        composites.dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
+
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, func_name);
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
@@ -1519,7 +1546,7 @@ void pytest_generator::generate_single(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 
