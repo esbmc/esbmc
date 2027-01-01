@@ -552,7 +552,7 @@ static void warn_unchecked_packed_alignment(const type2tc &structure)
 static BigInt record_alignment(const type2tc &type, const namespacet &ns)
 {
   const symbolt *sym = ns.lookup("tag-" + id2string(struct_union_name(type)));
-  return sym ? ::alignment(sym->get_type(), ns) : ::alignment(type, ns);
+  return ::alignment(sym ? sym->get_type2() : type, ns);
 }
 
 static bool is_aligned_member(const expr2tc &expr, const namespacet &ns)
