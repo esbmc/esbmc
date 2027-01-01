@@ -306,12 +306,18 @@ and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` (not
 and `HashSet` with the default hasher or with `BuildHasherDefault` of a hasher that
 depends only on the key
 ([#13929](https://github.com/esbmc/esbmc/pull/13929)), basic `String` operations,
-`format!`, `write!` to a `String` and `to_string`, `Rc` and `rc::Weak`, `Arc` (without
-`downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
-single-threaded atomics, drop glue and user `Drop` impls.
+`format!`, `write!` to a `String` and `to_string`, `Cow` ([#14253](https://github.com/esbmc/esbmc/pull/14253)), `Rc`, `Arc` and
+their `Weak` ([#14300](https://github.com/esbmc/esbmc/pull/14300)), `Rc<[T]>`, `Arc<[T]>` and `Box<[T]>` ([#14342](https://github.com/esbmc/esbmc/pull/14342)), `ThinBox`
+([#14483](https://github.com/esbmc/esbmc/pull/14483)), `Mutex` and `RwLock` without contention, `thread_local!` statics,
+single-threaded atomics, drop glue and user `Drop` impls. `Once`, `OnceLock` and
+`LazyLock` are supported on Linux only ([#14308](https://github.com/esbmc/esbmc/pull/14308)). `io::Read` and `io::Write`
+work on byte buffers, but not `Cursor`, `read_line` or the standard streams
+([#14438](https://github.com/esbmc/esbmc/pull/14438)).
 
 **Formatting.** The placeholders are `{}`, `{:?}`, `{:#?}`, `{:x}`, `{:X}`, `{:o}`
-and `{:b}`, with a constant width, precision, fill, alignment and sign. The values
+and `{:b}`, with a fill, alignment, sign, width and precision. An argument can give
+the width or precision, as in `{:>w$}`; a width that is not constant needs
+`--incremental-bmc` ([#14180](https://github.com/esbmc/esbmc/pull/14180)). The values
 are integers, `bool`, `char`, text, collections, and types with a derived or
 user-written `Display` or `Debug` impl, whose code runs
 ([#13811](https://github.com/esbmc/esbmc/pull/13811),
@@ -327,10 +333,17 @@ statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
 **Not supported** (rejected), among others: threads; `write!` to a writer other
-than a `String` or `Formatter`; `format!` of a float, or with a width or precision
-given by an argument; `std` and `alloc` APIs not listed above; `core` functions
+than a `String` or `Formatter`; `format!` of a float; `std` and `alloc` APIs not listed above; `core` functions
 without exported MIR; comparing wide raw pointers or `fn` pointers; `char` and
 `str` methods that need Unicode tables, such as `to_uppercase`.
+
+ESBMC starts at `main` and uses its own models of the allocator and the C
+library. It therefore also rejects a crate with a `#[global_allocator]` other
+than `System` ([#14405](https://github.com/esbmc/esbmc/pull/14405)), code that runs before `main`, assembly, and
+definitions of symbols that the library declares, such as `malloc`
+([#14412](https://github.com/esbmc/esbmc/pull/14412)). Casts through which the vtable address of a `dyn` pointer could be
+read as an integer are rejected too, including some harmless ones
+([#14506](https://github.com/esbmc/esbmc/pull/14506)).
 
 A supported operation can still be too hard to verify. Text whose length ESBMC
 cannot compute, such as the `concat` of strings held in a `Vec`, unwinds without

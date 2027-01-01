@@ -30,14 +30,13 @@ weight: 4
   `xs.append(1.5)`) is refused with `Unsupported: sort() over a list mixing int
   and float` ([#10483](https://github.com/esbmc/esbmc/pull/10483)). A list
   literal that mixes them is accepted.
-- A list slice whose step is neither a literal nor a name bound once to an int
-  constant (`l[::s]` with `s` a run-time value) fails a check
-  `Unsupported: slicing with a step that is not a constant` rather than being
-  sliced with step 1 ([#10506](https://github.com/esbmc/esbmc/pull/10506)).
+- A tuple slice needs a constant step. Its bounds may be run-time values if the
+  members of the tuple share one type ([#14133](https://github.com/esbmc/esbmc/pull/14133)). A list slice may have a
+  run-time step if it is an `int` ([#14165](https://github.com/esbmc/esbmc/pull/14165)).
 
 ## Sets
 
-- The supported set methods are `.add()`, `.discard()`, `.remove()`, `.pop()`, `.clear()`, `.copy()`, `.issubset()`, `.issuperset()`, `.isdisjoint()`, `.symmetric_difference()`, `.update()`, and the variadic `.union()`/`.intersection()`/`.difference()` (see [Supported Features — Sets](/docs/python/supported-features#sets)). A wrong number of arguments, as in `s.discard(1, 2)`, is a conversion error. The in-place forms `.intersection_update()`, `.difference_update()` and `.symmetric_difference_update()` raise a false `AttributeError`; use `&=`, `-=` and `^=` instead.
+- The supported set methods are `.add()`, `.discard()`, `.remove()`, `.pop()`, `.clear()`, `.copy()`, `.issubset()`, `.issuperset()`, `.isdisjoint()`, `.symmetric_difference()`, `.update()`, and the variadic `.union()`/`.intersection()`/`.difference()` (see [Supported Features — Sets](/docs/python/supported-features#sets)). A wrong number of arguments, as in `s.discard(1, 2)`, is a conversion error. The in-place forms `.intersection_update()`, `.difference_update()` and `.symmetric_difference_update()` take exactly one argument ([#13965](https://github.com/esbmc/esbmc/pull/13965)). A `bytes` argument is refused, and so is a `str` in a program with non-ASCII literals.
 
 ## Dictionaries
 
@@ -95,7 +94,7 @@ weight: 4
 - With a width that is not a constant, `center()`, `ljust()`, `rjust()` and `zfill()` return the receiver unchanged where the width cannot add padding (at most the length of a constant receiver, or at most 0 for a non-constant one), and otherwise fail a check `Unsupported: <method>() symbolic width may require padding` ([#10730](https://github.com/esbmc/esbmc/pull/10730)).
 - `partition()` on a non-constant receiver returns `("", "", "")` — the same shape Python uses when the separator is not found.
 - `splitlines()` on a non-constant receiver returns an empty list.
-- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)), and slicing always does ([#12364](https://github.com/esbmc/esbmc/pull/12364)). A string built at run time by repetition or concatenation is still measured in bytes: with `n == 233` known only at run time, `assert len(chr(n) * 2) == 2` reports `VERIFICATION FAILED`.
+- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)), and slicing always does ([#12364](https://github.com/esbmc/esbmc/pull/12364)). So do the positions of `find()`, `index()` and `count()`, the widths of `center()`, `ljust()`, `rjust()` and `zfill()`, and the conversion to a list, also when the character comes from `chr()` ([#14279](https://github.com/esbmc/esbmc/pull/14279), [#14354](https://github.com/esbmc/esbmc/pull/14354), [#14239](https://github.com/esbmc/esbmc/pull/14239)). A string built at run time by repetition or concatenation is still measured in bytes: with `n == 233` known only at run time, `assert len(chr(n) * 2) == 2` reports `VERIFICATION FAILED`.
 - `isdigit()`, `isalnum()`, `isnumeric()`, `isalpha()`, `isupper()` and `islower()` of a string with characters beyond ASCII can have either result, because ESBMC has no Unicode tables: both `"\u00b2".isdigit()` and its negation are reported as failing ([#13947](https://github.com/esbmc/esbmc/pull/13947)).
 
 ## Dynamic Typing

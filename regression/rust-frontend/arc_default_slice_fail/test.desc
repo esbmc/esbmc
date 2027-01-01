@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: Arc::strong_count\(\&a\) == 2$
+^VERIFICATION FAILED$

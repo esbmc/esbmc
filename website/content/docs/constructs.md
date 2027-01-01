@@ -40,7 +40,7 @@ SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 | [`__ESBMC_POINTER_OBJECT(p)`](#pointers-as-object--offset) | The object component of `p` |
 | [`__ESBMC_POINTER_OFFSET(p)`](#pointers-as-object--offset) | The byte offset component of `p` |
 | [`__ESBMC_same_object(p, q)`](#pointers-as-object--offset) | True when `p` and `q` address the same object |
-| [`__ESBMC_get_object_size(p)`](#object-sizes) | Size in bytes of the object `p` points at |
+| [`__ESBMC_get_object_size(p)`](#object-sizes) | Number of elements in the array object `p` points into |
 | [`__builtin_object_size(p, t)`](#object-sizes) | GCC builtin, answered from the memory model |
 | [`__ESBMC_alloc[]`, `__ESBMC_is_dynamic[]`, `__ESBMC_alloc_size[]`](#allocation-bookkeeping) | Per-object allocation bookkeeping |
 | [`__ESBMC_r_ok(p, n)`](#access-validity) | True when `n` bytes at `p` may be read |
@@ -791,6 +791,7 @@ extern _Bool __ESBMC_exists(void *, _Bool);
 ```c
 int main() {
   unsigned n;
+  __ESBMC_assume(n > 0 && n <= 100);
   int arr[n];
   unsigned i;
 
