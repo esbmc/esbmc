@@ -294,6 +294,11 @@ public:
    * @return A string representing the variable's type.
    */
   std::string get_var_type(const std::string &var_name) const;
+  /// get_var_type(@p var_name) when every binding of the name in its scope
+  /// gives that type, else empty. The type of a variable is not tracked per
+  /// path, so one rebound to another type has none here.
+  std::string get_stable_var_type(const std::string &var_name) const;
+  std::string get_annotation_type(const nlohmann::json &annotation) const;
   std::string get_var_classname(const nlohmann::json &value_node) const;
 
   /*
@@ -470,6 +475,14 @@ public:
   std::string resolve_builtin_alias(const std::string &name) const;
 
 private:
+  std::string
+  assigned_type(const nlohmann::json &stmt, const nlohmann::json &value) const;
+  bool binds_only_type(
+    const nlohmann::json &node,
+    const std::string &name,
+    const std::string &type,
+    bool scope) const;
+
   /// Encapsulate the const_cast in one place with clear documentation
   exprt get_expr_helper(const nlohmann::json &json) const;
 

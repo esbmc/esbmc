@@ -329,8 +329,12 @@ std::string type_handler::get_var_type(const std::string &var_name) const
   if (!ref.contains("annotation") || ref["annotation"].is_null())
     return std::string();
 
-  const auto &annotation = ref["annotation"];
+  return get_annotation_type(ref["annotation"]);
+}
 
+std::string
+type_handler::get_annotation_type(const nlohmann::json &annotation) const
+{
   // A simple `Alias = bytes`-style annotation names the alias, not the
   // builtin; dispatch decisions elsewhere (e.g. len()'s strlen-vs-
   // get_object_size choice, builder.cpp) key off the builtin name.
@@ -399,6 +403,84 @@ std::string type_handler::get_var_type(const std::string &var_name) const
   }
 
   return std::string();
+}
+
+std::string type_handler::get_stable_var_type(const std::string &var_name) const
+{
+  const std::string type = get_var_type(var_name);
+  if (type.empty())
+    return type;
+  const nlohmann::json function = json_utils::find_var_function(
+    var_name, converter_.current_ast_scope(), converter_.ast());
+  const nlohmann::json &scope = function.empty() ? converter_.ast() : function;
+  return binds_only_type(scope, var_name, type, true) ? type : "";
+}
+
+/// The type the value of the assignment @p stmt gives, taken from the value
+/// where it shows and otherwise from the annotation of an AnnAssign.
+std::string type_handler::assigned_type(
+  const nlohmann::json &stmt,
+  const nlohmann::json &value) const
+{
+  static const std::map<std::string, std::string> displays = {
+    {"List", "list"},
+    {"ListComp", "list"},
+    {"Tuple", "tuple"},
+    {"Dict", "dict"},
+    {"DictComp", "dict"},
+    {"Set", "set"},
+    {"SetComp", "set"},
+    {"JoinedStr", "str"}};
+  const std::string kind = value.value("_type", "");
+  const auto display = displays.find(kind);
+  if (display != displays.end())
+    return display->second;
+  if (kind == "Constant")
+    return value["value"].is_string() ? "str" : "constant";
+  if (kind == "Call" && json_utils::is_name(value["func"]))
+  {
+    const std::string callee = value["func"]["id"].get<std::string>();
+    if (
+      type_utils::is_builtin_type(callee) ||
+      json_utils::is_class(callee, converter_.ast()))
+      return callee;
+  }
+  return stmt.value("_type", "") == "AnnAssign"
+           ? get_annotation_type(stmt["annotation"])
+           : "";
+}
+
+/// Whether every binding of @p name under @p node gives it @p type. @p scope
+/// marks the node of the scope the name is declared in; a scope nested in it
+/// binds the name only through global or nonlocal.
+bool type_handler::binds_only_type(
+  const nlohmann::json &node,
+  const std::string &name,
+  const std::string &type,
+  bool scope) const
+{
+  static const std::set<std::string> scopes = {
+    "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda"};
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (!scope && scopes.contains(kind))
+    return node.value("name", "") != name &&
+           !json_utils::rebinds_outer(node, name);
+  if (
+    const nlohmann::json *value = json_utils::plain_assigned_value(node, name))
+    return assigned_type(node, *value) == type &&
+           binds_only_type(*value, name, type, false);
+  if (kind == "AugAssign" && json_utils::is_name(node["target"], name))
+    return binds_only_type(node["value"], name, type, false);
+  // A parameter of the scope declares the type.
+  if (kind == "arg")
+    return true;
+  if (kind == "Name" || kind == "alias")
+    return json_utils::count_name_bindings(node, name) == 0;
+  if (!scope && json_utils::binds_by_field(node, kind, name) != 0)
+    return false;
+  return std::all_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+    return !c.is_structured() || binds_only_type(c, name, type, false);
+  });
 }
 
 std::string
