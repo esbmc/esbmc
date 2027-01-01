@@ -785,25 +785,32 @@ static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
                "<builtin-library-");
     };
 
-  for (const char *name : libc)
-  {
+  const auto link = [&](const std::string &name, const std::string &model) {
     auto bodyless = goto_functions.function_map.find(name);
     if (
       bodyless == goto_functions.function_map.end() ||
       (bodyless->second.body_available &&
        !replaces_cbmc_body(name, bodyless->second)))
-      continue;
+      return;
 
-    auto bodied = goto_functions.function_map.find(std::string("c:@F@") + name);
+    auto bodied = goto_functions.function_map.find("c:@F@" + model);
     if (
       bodied == goto_functions.function_map.end() ||
       !bodied->second.body_available)
-      continue;
+      return;
 
     bodyless->second.body = bodied->second.body; // operator= fixes up targets
     bodyless->second.type = bodied->second.type;
     bodyless->second.body_available = true;
-  }
+  };
+
+  for (const char *name : libc)
+    link(name, name);
+
+  // What glibc and macOS expand errno to. The binary may come from either, and
+  // the additions only know the host's.
+  for (const char *name : {"__errno_location", "__error"})
+    link(name, "__cbmc_errno_impl");
 }
 
 // The byte size of a VLA of type `type`, as generate_dynamic_size_vla computes
@@ -905,6 +912,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "#include <ctype.h>\n"
     "#include <stdlib.h>\n"
     "#include <fenv.h>\n"
+    "#include <errno.h>\n"
     // CBMC's <math.h> lowers fpclassify(x) to __fpclassify{f,d,l}(x). Only
     // __fpclassifyd is new here -- glibc's <math.h> already declares
     // __fpclassifyf/__fpclassifyl (and macOS's declares all three), but none of
@@ -983,6 +991,10 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "{\n"
     "  memset(d, v, __ESBMC_builtin_object_size(d, 0));\n"
     "}\n"
+    "int *__cbmc_errno_impl(void)\n"
+    "{\n"
+    "  return &errno;\n"
+    "}\n"
     "extern int __fpclassifyf(float);\n"
     "extern int __fpclassifyd(double);\n"
     "extern int __fpclassifyl(long double);\n"
@@ -1019,6 +1031,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "  (void *)__ESBMC_havoc_object_unchecked,\n"
     "  (void *)__ESBMC_havoc_target,\n"
     "  (void *)fesetround, (void *)fegetround,\n"
+    "  (void *)__cbmc_errno_impl,\n"
     "};\n"
     "int main(void) { return 0; }\n";
   if (fputs(boilerplate, tf.file()) == EOF || fflush(tf.file()) != 0)
