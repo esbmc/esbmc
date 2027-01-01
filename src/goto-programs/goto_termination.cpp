@@ -638,7 +638,7 @@ void insert_abort_call_markers_for_function(
       // assertion guard has bool type downstream in the solver.
       if (asserts.contains(callee))
       {
-        if (call.operands.empty())
+        if (call.operands.empty() || is_nil_expr(call.operands[0]))
           continue;
         expr2tc guard = call.operands[0];
         if (!is_bool_type(guard->type))
@@ -684,7 +684,11 @@ void record_iterations(goto_functionst &goto_functions, const expr2tc &iterated)
                                goto_programt::instructiont i) {
     i.location = at->location;
     if (i.is_assert())
+    {
       i.location.comment("termination abort-call marker");
+      // --no-assertions drops the assertions of the user.
+      i.location.user_provided(false);
+    }
     i.function = at->function;
     i.inductive_step_instruction = true;
     body.insert_swap(at, i);
