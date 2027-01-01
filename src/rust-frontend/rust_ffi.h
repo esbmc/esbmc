@@ -284,7 +284,10 @@ enum class rust_opt : uint32_t
   loop_invariant = 118,
   // lhs, a reference to a slice of MaybeUninit<T>, where T is not zero-sized:
   // every element must hold an initialised T. Asserted.
-  initialised_slice = 119
+  initialised_slice = 119,
+  // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
+  // strong count, which must not be zero. Asserted.
+  rc_strong = 121
 };
 
 template <typename T>
