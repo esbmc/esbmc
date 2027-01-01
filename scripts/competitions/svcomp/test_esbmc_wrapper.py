@@ -1964,7 +1964,8 @@ VERIFICATION FAILED
             self.assertEqual(verdict, expected)
             self.assertEqual(len(calls), 1)
             self.assertNotIn("--multi-property", calls[0])
-            self.assertIn("--k-step 1 ", calls[0])
+            self.assertIn(wrapper.LEAK_FREE_SEARCH, calls[0])
+            self.assertNotIn("--k-step 2 ", calls[0])
             self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[0])
             self.assertNotIn("memory-leak-check", calls[0])
             self.assertNotIn("--no-assertions", calls[0])
@@ -2026,6 +2027,7 @@ VERIFICATION FAILED
         self.assertEqual(verdict, "FALSE_MEMTRACK")
         self.assertEqual(len(calls), 2)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
+        self.assertNotIn(wrapper.LEAK_FREE_SEARCH, calls[1])
         self.assertIn("--k-step 2 ", calls[1])
         self.assertNotIn("--memlimit", calls[1])
 

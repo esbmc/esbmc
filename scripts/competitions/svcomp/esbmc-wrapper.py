@@ -703,6 +703,10 @@ KIND_OVERFLOW_INTERVALS = ("--interval-analysis --interval-analysis-arithmetic "
 LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
 LEAK_FREE_TIMEOUT = 60
 LEAK_FREE_MEMLIMIT = "4g"
+# Reach a violation behind a long loop in few rounds: unroll loops of at most 1000
+# iterations, and double k while every path is still inside a loop, by at most
+# 4000, so that a violation at a small k is not skipped.
+LEAK_FREE_SEARCH = "--goto-unwind --k-step 1 --k-step-factor 2 --k-step-max-jump 4000 "
 # All claims in one formula can stall the solver, so a round that reached no
 # answer is followed by one that solves them one at a time and stops at the first
 # violated one.
@@ -777,7 +781,7 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
   if prop != Property.memory or witness_path:
     return None
   command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
-                  .replace("--k-step 2 ", "--k-step 1 ")
+                  .replace("--k-step 2 ", LEAK_FREE_SEARCH)
                   + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
   output = run(command_line, LEAK_FREE_TIMEOUT).decode()
   res = parse_result(output, prop)
