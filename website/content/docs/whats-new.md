@@ -69,6 +69,11 @@ proof that used one of these options or features, repeat it.
   through it was ignored ([#14318](https://github.com/esbmc/esbmc/pull/14318)).
 - **A `va_list` copied into a struct** could make `vsnprintf` and similar
   functions use the wrong arguments ([#14436](https://github.com/esbmc/esbmc/pull/14436)).
+- **Packed structs and unions.** A struct under `#pragma pack(n)` that a
+  function returns counted as aligned for its size, so a misaligned access to
+  it was missed and ESBMC could report `VERIFICATION SUCCESSFUL` ([#14517](https://github.com/esbmc/esbmc/pull/14517)).
+  Aligned accesses to packed types in `malloc` or `new` memory, and thrown
+  packed objects, no longer give false alarms ([#14402](https://github.com/esbmc/esbmc/pull/14402), [#14517](https://github.com/esbmc/esbmc/pull/14517)).
 - **Constant folding.** A chain of bitwise operations with negative constants
   ([#14104](https://github.com/esbmc/esbmc/pull/14104)) and `true` stored in a signed 1-bit field ([#14182](https://github.com/esbmc/esbmc/pull/14182)) were evaluated
   wrongly.
@@ -172,6 +177,12 @@ Details: [C / C++](/docs/c-cpp).
 - **`std::string`**: `substr`, `swap` and `+=` keep embedded NUL characters
   ([#14173](https://github.com/esbmc/esbmc/pull/14173)).
 - **`std::vector::insert`** accepts a range of any input iterator ([#14404](https://github.com/esbmc/esbmc/pull/14404)).
+- **Alignment and pointer helpers**: `std::align`, `std::pointer_traits` for raw
+  pointers, `std::is_swappable_with` (C++17) and `std::to_address` (C++20); and
+  `std::fill_n` returns its iterator ([#14427](https://github.com/esbmc/esbmc/pull/14427)).
+- **Aborts removed**: `p = operator new(n)` followed by a change of `n`
+  ([#14346](https://github.com/esbmc/esbmc/pull/14346)), and a cast between pointers to structs with the same members,
+  which could also fail a correct program ([#14295](https://github.com/esbmc/esbmc/pull/14295)).
 - **`std::map`** is solved faster, because its storage can no longer be null
   ([#14343](https://github.com/esbmc/esbmc/pull/14343)).
 
