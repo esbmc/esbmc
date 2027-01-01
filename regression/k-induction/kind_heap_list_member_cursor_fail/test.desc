@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+^\s+FAILED\s+\[main\.assertion\.\d+\]\s+line 32\s+every node holds 1$
+^VERIFICATION FAILED$
