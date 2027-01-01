@@ -21,6 +21,7 @@ times are indicative only.
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | #14515, open |
 
 ## Findings
 
