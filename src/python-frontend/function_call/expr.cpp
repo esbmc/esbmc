@@ -953,6 +953,8 @@ exprt function_call_expr::handle_bool_call(
   const nlohmann::json &arg,
   size_t arg_size) const
 {
+  const restore_on_exit<decltype(converter_.tested_boolops_)> tested_scope(
+    converter_.tested_boolops_, converter_.boolops_tested_by(arg));
   exprt value_expr = converter_.get_expr(arg);
   if (value_expr.is_nil())
     return value_expr;

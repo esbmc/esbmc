@@ -143,6 +143,12 @@ public:
 
 void get_local_identifiers(const goto_functiont &, std::set<irep_idt> &dest);
 
+/// Every function whose address the program takes, whether in a function
+/// body or in a static initialiser -- a virtual table is the latter. A call
+/// through a pointer can only land on one of these.
+std::set<irep_idt>
+collect_address_taken(const goto_functionst &gf, const contextt &context);
+
 bool spawns_threads(const goto_functionst &goto_functions);
 
 /// The functions the entry point may reach, calls through function pointers
