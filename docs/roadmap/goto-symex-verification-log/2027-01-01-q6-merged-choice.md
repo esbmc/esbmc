@@ -43,7 +43,7 @@ verdicts and pass both ways. `_arm_fail` turns `SUCCESSFUL` when the arms of the
 phi are swapped, and `_update_fail` when the definition is that of an earlier
 merge of the same variable. All five give the same results under both solvers.
 
-350 random programs that set a code of seven types through nested `if`s and cast an
+350 random programs that set a code of one of five types through nested `if`s and cast an
 index that may leave the object, half under each solver, the change with
 `--check-guard-subsumption`: both binaries agree, and agree with the verdict
 computed over a set of inputs that covers every constant used. 12 newly fold and
@@ -68,6 +68,6 @@ building the chain, all on master too:
 - An ordered held condition, `in > 0`; and an index bounded inside a sum or a
   product, `i + n < 16` with `n >= 0`.
 - A phi whose definition exceeds `max_copy_definition_nodes`, as a long `else if`
-  chain gives.
+  chain gives: one of 12 arms folds and one of 16 does not.
 
 Next run: the first of these.
