@@ -1,0 +1,6 @@
+regression/python/dict_keys_sorted
+regression/python/dict_keys_sorted_fail
+regression/python/dict_param_keys
+regression/python/dict_param_keys_fail
+regression/python/dict_param_sorted
+regression/python/dict_param_sorted_fail

@@ -7931,11 +7931,14 @@ exprt function_call_expr::sort_mixed_numeric_literal()
   return python_list(converter_, arg).build_list_from_exprs(sorted_elems);
 }
 
-// A call argument is typed by the list its callee returns.
+// A call argument is typed by the list its callee returns, and `d.keys()` by
+// the keys stored in d.
 std::string function_call_expr::list_arg_id(const exprt &list_arg) const
 {
-  return list_arg.is_symbol() ? list_arg.identifier().as_string()
-                              : converter_.returned_list_id(list_arg);
+  if (list_arg.is_symbol())
+    return list_arg.identifier().as_string();
+  const std::string keys_id = dict_keys_list_id_for_call(call_["args"][0]);
+  return keys_id.empty() ? converter_.returned_list_id(list_arg) : keys_id;
 }
 
 std::optional<exprt> function_call_expr::apply_builtin_dispatch(

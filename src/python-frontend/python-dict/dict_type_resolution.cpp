@@ -1243,3 +1243,28 @@ typet python_dict_handler::get_dict_key_type_from_annotation(
 
   return empty_typet();
 }
+
+void python_dict_handler::seed_param_key_type(
+  const std::string &param_id,
+  const nlohmann::json &annotation)
+{
+  if (
+    annotation.value("_type", "") != "Subscript" ||
+    !annotation["value"].is_object() || !annotation["slice"].is_object())
+    return;
+  const std::string container = annotation["value"].value("id", "");
+  const nlohmann::json &slice = annotation["slice"];
+  if (
+    (container != "dict" && container != "Dict") || !slice.contains("elts") ||
+    slice["elts"].empty())
+    return;
+
+  const std::string key = slice["elts"][0].value("id", "");
+  if (key != "int" && key != "str" && key != "float" && key != "bool")
+    return;
+  const typet key_type = key == "str" ? gen_pointer_type(char_type())
+                                      : type_handler_.get_typet(key, 0);
+  const std::string keys_id = param_id + "$keys";
+  dict_keys_list_id_[param_id] = keys_id;
+  converter_.get_element_type_registry().record(keys_id, "", key_type);
+}
