@@ -413,6 +413,135 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "alignment of an IREP2 type is that of its legacy form",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  symbolt sym;
+  sym.id = "tag-S";
+  sym.name = "S";
+  sym.is_type = true;
+  sym.set_type(struct_of({get_uint64_type()}, {"u"}, "S"));
+  ctx.add(sym);
+  namespacet ns(ctx);
+
+  const auto expect =
+    [&ns](const type2tc &type, const BigInt &align, const BigInt &base) {
+      const typet legacy = migrate_type_back(type);
+      const expr2tc size = gen_ulong(64);
+      REQUIRE(alignment(type, ns) == align);
+      REQUIRE(alignment(legacy, ns) == align);
+      REQUIRE(object_base_alignment(type, size, ns) == base);
+      REQUIRE(object_base_alignment(legacy, size, ns) == base);
+    };
+
+  const type2tc u8 = get_uint8_type();
+  const type2tc u64 = get_uint64_type();
+
+  expect(get_bool_type(), 1, 16);
+  expect(u64, 8, 16);
+  expect(get_int32_type(), 4, 16);
+  expect(double_type2(), 8, 16);
+  expect(fixedbv_type2tc(32, 16), 4, 16);
+  expect(int_ptr(), 8, 16);
+  expect(complex_type2tc(double_type2()), 8, 16);
+  expect(symbol_type2tc("tag-S"), 8, 16);
+  expect(get_empty_type(), 1, 16);
+  // No frontend attribute left to say how a vector is aligned.
+  expect(vector_type2tc(get_int32_type(), gen_ulong(4)), 1, 16);
+
+  const std::vector<type2tc> members{u8, u64};
+  const std::vector<irep_idt> names{"c", "u"};
+  const auto record = [&](bool packed, unsigned align, unsigned pack) {
+    return struct_type2tc(
+      members,
+      names,
+      names,
+      "R",
+      packed,
+      std::vector<irep_idt>(),
+      BigInt(align),
+      irep_idt(),
+      false,
+      std::vector<irep_idt>(),
+      pack);
+  };
+  const auto overlay = [&](bool packed, unsigned align, unsigned pack) {
+    return union_type2tc(
+      members, names, names, "U", packed, BigInt(align), pack);
+  };
+  const auto expect_records = [&](const auto &make) {
+    expect(make(false, 0, 0), 8, 16);
+    expect(make(false, 32, 0), 32, 32);
+    expect(make(true, 0, 0), 1, 1);
+    expect(make(true, 4, 0), 4, 4);
+    expect(make(false, 2, 2), 2, 2);
+    expect(array_type2tc(make(true, 0, 0), gen_ulong(4), false), 1, 1);
+    expect(array_type2tc(make(false, 2, 2), gen_ulong(4), false), 2, 2);
+    expect(array_type2tc(make(false, 0, 0), gen_ulong(4), false), 8, 16);
+  };
+  expect_records(record);
+  expect_records(overlay);
+
+  // Padding demands nothing, whatever its width.
+  expect(struct_of({u8, u64}, {"c", "anon_pad#1"}, "P"), 1, 16);
+
+  // i386 aligns an 8-byte scalar to 4 (#8694).
+  const auto saved = config.ansi_c;
+  config.ansi_c.long_long_align = 4;
+  config.ansi_c.double_align = 4;
+  expect(u64, 4, 16);
+  expect(double_type2(), 4, 16);
+  config.ansi_c = saved;
+}
+
+TEST_CASE(
+  "object_base_alignment of a legacy type reads what migration drops",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  // The IREP2 form of each type below answers differently; a debug build
+  // asserts that the two agree, so it must not compare these.
+  signedbv_typet bit_int(40);
+  bit_int.set("#extint", true);
+  REQUIRE(object_base_alignment(bit_int, gen_ulong(5), ns) == 8);
+  REQUIRE(object_base_alignment(migrate_type(bit_int), gen_ulong(5), ns) == 5);
+
+  typet scalar = signedbv_typet(32);
+  scalar.set("alignment", from_integer(32, size_type()));
+  REQUIRE(object_base_alignment(scalar, gen_ulong(4), ns) == 32);
+  REQUIRE(object_base_alignment(migrate_type(scalar), gen_ulong(4), ns) == 4);
+
+  const array_typet arr(scalar, from_integer(2, size_type()));
+  REQUIRE(object_base_alignment(arr, gen_ulong(8), ns) == 32);
+  REQUIRE(object_base_alignment(migrate_type(arr), gen_ulong(8), ns) == 8);
+
+  const auto saved = config.ansi_c;
+  config.ansi_c.unnamed_bitfield_aligns = false;
+  struct_typet st;
+  st.components().push_back(component("c", signedbv_typet(8)));
+  st.components().push_back(component("__anon_field_1", signedbv_typet(16)));
+  st.components().back().set_is_unnamed_bitfield(true);
+  st.set("max_field_alignment", 2);
+  REQUIRE(object_base_alignment(st, gen_ulong(3), ns) == 1);
+  REQUIRE(object_base_alignment(migrate_type(st), gen_ulong(3), ns) == 2);
+
+  symbolt sym;
+  sym.id = "tag-B";
+  sym.name = "B";
+  sym.is_type = true;
+  sym.set_type(st);
+  ctx.add(sym);
+  struct_typet outer;
+  outer.components().push_back(component("s", symbol_typet("tag-B")));
+  outer.set("max_field_alignment", 2);
+  REQUIRE(object_base_alignment(outer, gen_ulong(3), ns) == 1);
+  config.ansi_c = saved;
+}
+
+TEST_CASE(
   "raise_to_allocated_alignment raises only a type that declines alignment",
   "[core][util][type_byte_size]")
 {

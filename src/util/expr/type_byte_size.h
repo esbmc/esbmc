@@ -84,6 +84,11 @@ std::size_t ext_int_representation_bytes(const typet &type);
  * type's layout. */
 BigInt alignment(const typet &type, const namespacet &ns);
 
+/* The same for an IREP2 type. It differs where migrate_type() drops what the
+ * legacy one reads: an alignment given to anything but a record, `#extint`
+ * (_BitInt), and which bit-fields are unnamed. */
+BigInt alignment(const type2tc &type, const namespacet &ns);
+
 /* Whether a member's alignment counts toward its record's: padding never does,
  * and an unnamed bit-field does only where the target says so (#9383). */
 bool raises_record_alignment(const struct_union_typet::componentt &c);
@@ -105,6 +110,10 @@ bool is_power_of_two(const BigInt &v);
  * access width (#6951, #7707). */
 BigInt object_base_alignment(
   const typet &type,
+  const expr2tc &size,
+  const namespacet &ns);
+BigInt object_base_alignment(
+  const type2tc &type,
   const expr2tc &size,
   const namespacet &ns);
 
