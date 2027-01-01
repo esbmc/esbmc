@@ -22,7 +22,6 @@
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/symtab/symbol_generator.h>
-#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -362,7 +361,7 @@ public:
 
   bool is_list_call_escaped(const std::string &id) const
   {
-    return call_escaped_lists_.find(id) != call_escaped_lists_.end();
+    return call_escaped_lists_.contains(id);
   }
 
   /// Makes @p id, a local of a nested body that has been closed, outlive that
@@ -471,7 +470,7 @@ public:
     is_converting_rhs = outer_is_converting_rhs;
     is_converting_lhs = outer_is_converting_lhs;
     lhs_store_target_ = outer_store_target;
-    current_element_type = outer_element_type;
+    current_element_type = std::move(outer_element_type);
     return true;
   }
 
@@ -738,7 +737,7 @@ public:
   /// Whether a straight-line retype moved @p id's value to another symbol.
   bool is_retyped(const irep_idt &id) const
   {
-    return retype_aliases_.count(id.as_string()) > 0;
+    return retype_aliases_.contains(id.as_string());
   }
   /// How one scope binds a name: by an import, by anything else, or by a
   /// `global`/`nonlocal` declaration handing it to an outer scope.
@@ -802,7 +801,7 @@ public:
   const std::string
   get_imported_module_path(const std::string &module_name) const
   {
-    if (imported_modules.find(module_name) != imported_modules.end())
+    if (imported_modules.contains(module_name))
       return imported_modules.at(module_name);
 
     return {};
@@ -1534,7 +1533,7 @@ private:
 
   symbolt &create_tmp_symbol(
     const nlohmann::json &element,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1543,7 +1542,7 @@ private:
   /// rather than an AST node to derive one from.
   symbolt &create_tmp_symbol(
     const locationt &location,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 

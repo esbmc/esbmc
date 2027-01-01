@@ -27,8 +27,8 @@ class jimple_file : public jimple_ast
 {
 public:
   // overrides
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override;
+  void from_json(const json &j) override;
+  std::string to_string() const override;
 
   /**
    * @brief initializes the object with a file

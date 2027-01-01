@@ -78,6 +78,14 @@ public:
 
   irep_idt get_function_name() const;
 
+  // What the legacy type says of this object, which IREP2 types may drop.
+  /// Whether the object is defined with a const-qualified type.
+  bool is_const_qualified() const;
+  /// Whether the object is a Rust binding without `mut`.
+  bool is_immutable_binding() const;
+  /// The alignment the object's type gives explicitly, in bytes; 0 if none.
+  BigInt explicit_alignment() const;
+
 private:
   // Type and value storage. IREP2 (`type_`, `value_`) is the source of
   // truth on both sides; the legacy fields (`legacy_*_cache_`) are

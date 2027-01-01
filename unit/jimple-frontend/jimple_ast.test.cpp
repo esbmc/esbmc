@@ -50,7 +50,7 @@ SCENARIO("AST initialization from JSON (basic constructs)", "[jimple-frontend]")
 
     REQUIRE(f.implements == "(No implements)");
     REQUIRE(f.modifiers.is_public());
-    REQUIRE(f.body.size() == 0);
+    REQUIRE(f.body.empty());
   }
 }
 
@@ -85,7 +85,7 @@ SCENARIO("AST initialization from JSON (methods)", "[jimple-frontend]")
     REQUIRE_FALSE(f.throws == "exception");
     REQUIRE(f.type.is_array() == false);
     REQUIRE_FALSE(f.type.is_array());
-    REQUIRE(f.parameters.size() == 0);
+    REQUIRE(f.parameters.empty());
     REQUIRE(f.modifiers.is_public());
     REQUIRE_FALSE(f.modifiers.is_private());
   }
@@ -191,7 +191,7 @@ SCENARIO("AST initialization from JSON (statements)", "[jimple-frontend]")
     REQUIRE_FALSE(f.base_class == "BaseClass");
     REQUIRE(f.method == "foo_0");
     REQUIRE_FALSE(f.method == "bar");
-    REQUIRE(f.parameters.size() == 0);
+    REQUIRE(f.parameters.empty());
     REQUIRE_FALSE(f.parameters.size() == 1);
   }
 

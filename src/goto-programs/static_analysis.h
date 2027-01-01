@@ -188,7 +188,7 @@ protected:
   void do_function_call(
     locationt l_call,
     const goto_functionst &goto_functions,
-    const goto_functionst::function_mapt::const_iterator f_it,
+    goto_functionst::function_mapt::const_iterator f_it,
     const std::vector<expr2tc> &arguments,
     statet &new_state);
 
@@ -217,7 +217,7 @@ public:
 
   typedef goto_programt::const_targett locationt;
 
-  inline T &operator[](locationt l)
+  T &operator[](locationt l)
   {
     typename state_mapt::iterator it = state_map.find(l);
     if (it == state_map.end())
@@ -225,7 +225,7 @@ public:
     return it->second;
   }
 
-  inline const T &operator[](locationt l) const
+  const T &operator[](locationt l) const
   {
     typename state_mapt::const_iterator it = state_map.find(l);
     if (it == state_map.end())

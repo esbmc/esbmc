@@ -126,10 +126,10 @@ public:
   {
     auto arch_32 = goto_factory::Architecture::BIT_32;
     auto P = goto_factory::get_goto_functions(code, arch_32);
-    CHECK(P.functions.function_map.size() > 0);
+    CHECK(!P.functions.function_map.empty());
 
     interval_analysis(P.functions, P.ns);
-    CHECK(P.functions.function_map.size() > 0);
+    CHECK(!P.functions.function_map.empty());
 
     Forall_goto_functions (f_it, P.functions)
     {

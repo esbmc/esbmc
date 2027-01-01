@@ -62,7 +62,7 @@ bool is_terminating_call(const irep_idt &identifier)
     "__assert",
     "_wassert",
     "__builtin_unreachable"};
-  return terminators.count(trailing_symbol_name(identifier)) != 0;
+  return terminators.contains(trailing_symbol_name(identifier));
 }
 
 // Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
@@ -98,7 +98,7 @@ bool never_returns(const namespacet &ns, const irep_idt &identifier)
     "pthread_exit",
     "thrd_exit"};
   return declared_noreturn(ns, identifier) &&
-         resume_elsewhere.count(trailing_symbol_name(identifier)) == 0;
+         !resume_elsewhere.contains(trailing_symbol_name(identifier));
 }
 
 // The interval domain never sees a callee's parameter bindings (#8055).
@@ -218,7 +218,7 @@ bool is_external_object(const symbolt &s)
          !s.get_type().is_code() && !is_reference(s.get_type()) &&
          has_prefix(s.id.as_string(), "c:@") &&
          !has_prefix(s.id.as_string(), "c:@N@std@") &&
-         s.id.as_string().find("__ESBMC_") == std::string::npos;
+         !s.id.as_string().contains("__ESBMC_");
 }
 
 // A nondet value for @p object that keeps its vtable pointers: they are set
@@ -505,7 +505,7 @@ unsigned goto_symext::argument_assignments(
         id2string(function_identifier),
         id2string(identifier));
 
-      if (identifier != "")
+      if (!identifier.empty())
       {
         const type2tc &arg_type = function_type.arguments[name_idx];
         expr2tc lhs = symbol2tc(arg_type, identifier);
@@ -523,7 +523,7 @@ unsigned goto_symext::argument_assignments(
     }
 
     // Don't assign arguments if they have no name, see regression spec21
-    if (identifier == "")
+    if (identifier.empty())
     {
       ++it1;
       continue;
@@ -952,7 +952,7 @@ static bool has_call_target(const expr2tc &expr)
 
   const std::string &name = to_symbol2t(expr).thename.as_string();
   return !has_prefix(name, "symex::invalid_object") &&
-         name.find("$object") == std::string::npos;
+         !name.contains("$object");
 }
 
 static std::list<std::pair<guard2tc, expr2tc>>
@@ -962,7 +962,8 @@ get_function_list(const expr2tc &expr)
 
   if (is_if2t(expr))
   {
-    std::list<std::pair<guard2tc, expr2tc>> l1, l2;
+    std::list<std::pair<guard2tc, expr2tc>> l1;
+    std::list<std::pair<guard2tc, expr2tc>> l2;
     const if2t &ifexpr = to_if2t(expr);
     expr2tc guardexpr = ifexpr.cond;
     expr2tc notguardexpr = not2tc(guardexpr);
@@ -1029,7 +1030,7 @@ void goto_symext::claim_compatible_target(const guard2tc &guard)
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
 {
   const code_function_call2t &call = to_code_function_call2t(expr);
-  assert(cur_state->top().cur_function_ptr_targets.size() == 0);
+  assert(cur_state->top().cur_function_ptr_targets.empty());
 
   if (is_nil_expr(call.function))
   {
@@ -1067,8 +1068,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     is_symbol2t(func_ptr) &&
     (has_prefix(
        to_symbol2t(func_ptr).thename.as_string(), "symex::invalid_object") ||
-     to_symbol2t(func_ptr).thename.as_string().find("$object") !=
-       std::string::npos))
+     to_symbol2t(func_ptr).thename.as_string().contains("$object")))
   {
     // XXX jmorse - no location information any more.
     log_status(
@@ -1211,7 +1211,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   if (cur_state->call_stack.empty())
     return false;
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     return false;
 
   // Merge the state after each target at the instruction that follows the call.
@@ -1246,7 +1246,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   to_code_function_call2t(state_call).function = target_symbol;
   goto_symex_statet::framet &cur_frame = cur_state->top();
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     cur_frame.orig_func_ptr_call = expr2tc();
 
   const size_t depth = cur_state->call_stack.size();

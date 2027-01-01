@@ -106,7 +106,7 @@ inline violationst validate(const symex_target_equationt &eq)
       collect_ssa_reads(step.cond, reads);
 
     for (const std::string &name : reads)
-      if (ever_defined.count(name) && !defined.count(name))
+      if (ever_defined.contains(name) && !defined.contains(name))
         bad.use_before_def.push_back(name);
 
     if (!step.is_assignment() || !is_ssa_symbol(step.lhs))

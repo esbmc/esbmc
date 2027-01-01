@@ -50,7 +50,7 @@ unsigned offset_of(const std::string &name)
   unsigned value = 0;
   for (size_t i = at1 + 1; i < name.size() && isdigit((unsigned char)name[i]);
        ++i)
-    value = value * 10 + (name[i] - '0');
+    value = (value * 10) + (name[i] - '0');
   return value;
 }
 
@@ -104,7 +104,7 @@ unsigned ssa_version_of(const std::string &name)
 
   unsigned value = 0;
   for (size_t i = base.size() + 1; i < name.size(); ++i)
-    value = value * 10 + (name[i] - '0');
+    value = (value * 10) + (name[i] - '0');
   return value;
 }
 

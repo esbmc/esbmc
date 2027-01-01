@@ -33,8 +33,8 @@ const struct group_opt_templ python2goto_options[] = {
       "either a decimal N or 'module:N' to set the log-level of debug messages "
       "of the module to N; without module, it sets the global log-level"},
    }},
-  {"end", {{"", NULL, "end of options"}}},
-  {"Hidden Options", {{"", NULL, ""}}}};
+  {"end", {{"", nullptr, "end of options"}}},
+  {"Hidden Options", {{"", nullptr, ""}}}};
 
 class python2goto_parseopt : public parseoptions_baset, public language_uit
 {
@@ -76,7 +76,7 @@ public:
      * built for their globals. Everything else here is the clib closure their
      * calls resolve against, which esbmc links itself. */
     auto is_model = [](const symbolt &s) {
-      return s.id.as_string().compare(0, 3, "py:") == 0 ||
+      return s.id.as_string().starts_with("py:") ||
              s.id == "python_models_init";
     };
 

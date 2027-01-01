@@ -169,7 +169,7 @@ void remove_no_op(
       }
     }
 
-    while (new_targets.find(begin) != new_targets.end())
+    while (new_targets.contains(begin))
       ++begin;
 
     // now delete the no-op's -- we do so after adjusting the

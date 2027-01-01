@@ -26,7 +26,8 @@ expr2tc lit(int64_t v)
 
 TEST_CASE("split_bound reads the counter and bound", "[invariant-synthesis]")
 {
-  expr2tc counter, bound;
+  expr2tc counter;
+  expr2tc bound;
   bool inclusive = false;
 
   SECTION("i < n is exclusive")

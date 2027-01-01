@@ -14,7 +14,6 @@ public:
 
   ~value_set_domaint() override
   {
-    if (value_set)
       delete value_set;
   }
 

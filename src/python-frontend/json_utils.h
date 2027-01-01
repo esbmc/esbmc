@@ -270,7 +270,7 @@ class_copies_of(const JsonType &module, const std::string &cls)
     const std::string name = stmt.value("name", "");
     if (
       stmt.value("_type", "") == "ClassDef" && name != cls &&
-      (name == base || name.rfind(base + marker, 0) == 0))
+      (name == base || name.starts_with(base + marker)))
       copies.insert(&stmt);
   }
   return copies;

@@ -82,7 +82,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -94,10 +93,10 @@ extern "C"
 
 enum PROCESS_TYPE
 {
-  BASE_CASE,
-  FORWARD_CONDITION,
-  INDUCTIVE_STEP,
-  NUM_CHILD_PROCESSES,
+  BASE_CASE = 0,
+  FORWARD_CONDITION = 1,
+  INDUCTIVE_STEP = 2,
+  NUM_CHILD_PROCESSES = 3,
   PARENT = NUM_CHILD_PROCESSES
 };
 
@@ -213,7 +212,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   require_plain_k_step(cmdline);
 
   // Pipes for communication between processes
-  int forward_pipe[2], backward_pipe[2];
+  int forward_pipe[2];
+  int backward_pipe[2];
 
   // Process type
   PROCESS_TYPE process_type = PARENT;
@@ -458,39 +458,35 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the forward condition
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     if (
-      finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-      (solution[FORWARD_CONDITION] != max_k_step))
+      (finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
+       (solution[FORWARD_CONDITION] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the forward condition; "
-          "all states are reachable (k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[FORWARD_CONDITION]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the forward condition; "
+        "all states are reachable (k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[FORWARD_CONDITION]);
+      return false;
     }
 
     // Check if a solution was found by the inductive step
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     if (
-      finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-      (solution[INDUCTIVE_STEP] != max_k_step))
+      (finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
+       (solution[INDUCTIVE_STEP] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the inductive step "
-          "(k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[INDUCTIVE_STEP]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the inductive step "
+        "(k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[INDUCTIVE_STEP]);
+      return false;
     }
 
     // Couldn't find a bug or a proof for the current depth
@@ -1156,7 +1152,7 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
     if (result == P_SATISFIABLE && claim.starts_with(prefix))
       if (
         const std::size_t n = std::stoul(claim.substr(prefix.size()));
-        open.count(n))
+        open.contains(n))
       {
         drop(n);
         continue;
@@ -1219,6 +1215,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 
   // Name the loop: the one whose check fails on its own.
   std::vector<expr2tc> guards;
+  guards.reserve(recurrent_state_loops.size());
   for (const recurrent_state_loopt &loop : recurrent_state_loops)
     guards.push_back(loop.check->guard);
   std::optional<locationt> found;

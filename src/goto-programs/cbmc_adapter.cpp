@@ -36,7 +36,7 @@ bool has_sub(const irept &i, const irep_idt &k)
   const std::string &ks = k.as_string();
   const irept::named_subt &m =
     (!ks.empty() && ks[0] == '#') ? i.get_comments() : i.get_named_sub();
-  return m.find(k) != m.end();
+  return m.contains(k);
 }
 
 // CBMC stores constant values (integer and floating-point alike) as hex;
@@ -209,7 +209,8 @@ bool constant_flag(const irept &flag, bool &value)
     return true;
   }
 
-  unsigned long long lhs, rhs = 0;
+  unsigned long long lhs;
+  unsigned long long rhs = 0;
   const bool ne = flag.id() == "notequal" && flag.get_sub().size() == 2;
   if (
     !constant_uint(ne ? flag.get_sub()[0] : flag, lhs) ||
@@ -231,15 +232,15 @@ irept mk_null_ptr(const irept &ptr_type)
 
 // Hex of the `width`-bit mask that sets the low k bits of every 2k-bit block,
 // built digit by digit so a width above 64 keeps its upper bits.
-static std::string swar_mask_hex(std::size_t width, std::size_t k)
+std::string swar_mask_hex(std::size_t width, std::size_t k)
 {
   static const char *digits = "0123456789abcdef";
   std::string s;
   for (std::size_t nibble = 0; nibble * 4 < width; ++nibble)
   {
     unsigned d = 0;
-    for (std::size_t b = 0; b < 4 && nibble * 4 + b < width; ++b)
-      if ((nibble * 4 + b) % (2 * k) < k)
+    for (std::size_t b = 0; b < 4 && (nibble * 4) + b < width; ++b)
+      if (((nibble * 4) + b) % (2 * k) < k)
         d |= 1u << b;
     s.push_back(digits[d]);
   }
@@ -274,7 +275,7 @@ irept mk_binary(
 // Rewrites `is_dynamic_object(p)` (__CPROVER_DYNAMIC_OBJECT) in place. A bare
 // id irep can be a name: CBMC's contracts library has a local variable called
 // is_dynamic_object.
-static void rewrite_is_dynamic_object(irept &irep)
+void rewrite_is_dynamic_object(irept &irep)
 {
   if (irep.id() != "is_dynamic_object" || irep.get_sub().size() != 1)
     return;
@@ -655,7 +656,8 @@ void fix_expression(irept &irep)
     // (clang_c_convert.cpp, CK_FloatingRealToComplex / CK_FloatingComplexCast).
     const irept elem = complex_elem_type(irep.find("type"));
     const irept op = irep.get_sub()[0];
-    irept re, im;
+    irept re;
+    irept im;
     if (op.find("type").id() == "complex")
     {
       re = complex_member(op, "real", complex_elem_type(op.find("type")));
@@ -750,7 +752,8 @@ void fix_expression(irept &irep)
     const irept ai = complex_member(a, "imag", elem);
     const irept br = complex_member(b, "real", elem);
     const irept bi = complex_member(b, "imag", elem);
-    irept new_real, new_imag;
+    irept new_real;
+    irept new_imag;
     const std::string op = irep.id_string();
     if (op == "+" || op == "-")
     {
@@ -1097,7 +1100,7 @@ void fix_expression(irept &irep)
   copy_code_location(irep);
 
   if (
-    expressions.count(cur) != 0 || array_has_operand ||
+    expressions.contains(cur) || array_has_operand ||
     has_positional_operands(irep))
   {
     irept operands;
@@ -1121,7 +1124,7 @@ void fix_expression(irept &irep)
 // CBMC's anonymous-aggregate naming convention (roadmap §4.3).
 bool is_anon_tag(const std::string &ident)
 {
-  return ident.size() >= 11 && ident.compare(0, 10, "tag-#anon#") == 0;
+  return ident.size() >= 11 && ident.starts_with("tag-#anon#");
 }
 
 // A struct_tag/union_tag whose definition is not yet in the cache. CBMC emits
@@ -1281,14 +1284,14 @@ void fix_type(
     if (has_sub(self, "subtype"))
       pointee = &self.add("subtype");
     else if (!self.get_sub().empty())
-      pointee = &self.get_sub()[0];
+      pointee = self.get_sub().data();
     if (
       pointee &&
       (pointee->id() == "struct_tag" || pointee->id() == "union_tag") &&
       has_sub(*pointee, "identifier"))
     {
       const std::string ident = pointee->find("identifier").id_string();
-      if (!is_anon_tag(ident) && cache.count(ident) != 0)
+      if (!is_anon_tag(ident) && cache.contains(ident))
       {
         irept ref = mk("symbol");
         ref.identifier(ident);
@@ -2337,7 +2340,7 @@ bool uses_history_variable(const irept &i)
 
 // __CPROVER_object_upto(ptr, size): the storage from ptr up to size bytes, how
 // a Kani loop contract names a slice it may write.
-static bool is_object_upto(const irept &target)
+bool is_object_upto(const irept &target)
 {
   if (
     target.id() != "side_effect" ||
@@ -2441,12 +2444,13 @@ irept instruction_to_esbmc_irep(
   code.get_sub().clear();
   code.add("operands") = operands;
 
-  if (code.id() != "nil" && code.find("statement").id() == "assign")
-    if (code.find("operands").get_sub().size() != 2)
-    {
-      log_error("CBMC adapter: assign must have exactly two operands");
-      abort();
-    }
+  if (
+    (code.id() != "nil" && code.find("statement").id() == "assign") &&
+    (code.find("operands").get_sub().size() != 2))
+  {
+    log_error("CBMC adapter: assign must have exactly two operands");
+    abort();
+  }
 
   result.add("code") = code;
   result.add("location") = ins.source_location;

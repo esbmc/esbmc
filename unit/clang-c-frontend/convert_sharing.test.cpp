@@ -71,7 +71,8 @@ TEST_CASE("the C converter shares equal types and locations", "[core]")
 
   std::vector<const exprt *> constants;
   collect_constants(body, constants);
-  const exprt *one = nullptr, *two = nullptr;
+  const exprt *one = nullptr;
+  const exprt *two = nullptr;
   for (const exprt *c : constants)
     if (c->get("#cformat") == "1")
       one = c;
@@ -113,7 +114,8 @@ TEST_CASE("equal columns and types share one node after linking", "[core]")
   std::vector<const exprt *> eqs;
   collect(body, "=", eqs);
   REQUIRE(eqs.size() == 2);
-  const exprt &x = *eqs[0], &y = *eqs[1];
+  const exprt &x = *eqs[0];
+  const exprt &y = *eqs[1];
 
   // The two comparisons sit on different lines at the same column.
   REQUIRE(x.location().get_line() != y.location().get_line());
@@ -128,7 +130,8 @@ TEST_CASE("equal columns and types share one node after linking", "[core]")
   std::vector<const exprt *> calls;
   collect(body, "sideeffect", calls);
   REQUIRE(calls.size() == 2);
-  const typet &gx = calls[0]->op0().type(), &gy = calls[1]->op0().type();
+  const typet &gx = calls[0]->op0().type();
+  const typet &gy = calls[1]->op0().type();
   REQUIRE(gx.is_code());
   REQUIRE(same_node(gx, gy));
 }

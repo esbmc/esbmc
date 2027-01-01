@@ -86,9 +86,9 @@ cpp_expr2stringt::convert_struct(const exprt &src, unsigned &precedence)
       }
 
       dest += sep;
-      dest += ".";
+      dest += '.';
       dest += component.get_string("pretty_name");
-      dest += "=";
+      dest += '=';
       dest += tmp;
     }
 
@@ -123,7 +123,7 @@ std::string cpp_expr2stringt::convert_rec(
   c_qualifierst new_qualifiers(qualifiers);
   new_qualifiers.read(src);
 
-  const std::string d = declarator == "" ? declarator : (" " + declarator);
+  const std::string d = declarator.empty() ? declarator : (" " + declarator);
 
   const std::string q = new_qualifiers.as_string();
 
@@ -135,7 +135,7 @@ std::string cpp_expr2stringt::convert_rec(
   {
     return new_qualifiers.as_string() + convert(src.subtype()) + " &&" + d;
   }
-  else if (src.cpp_type() != "")
+  else if (!src.cpp_type().empty())
   {
     const irep_idt cpp_type = src.cpp_type();
 
@@ -283,14 +283,14 @@ std::string cpp_expr2stringt::convert_rec(
       dest = convert_rec(return_type, c_qualifierst(), "") + " " + dest;
 
       const code_typet::argumentst &args = code_type.arguments();
-      dest += "(";
+      dest += '(';
 
-      if (args.size() > 0)
+      if (!args.empty())
         dest += convert_rec(args[0].type(), c_qualifierst(), "");
 
       for (unsigned i = 1; i < args.size(); i++)
         dest += ", " + convert_rec(args[i].type(), c_qualifierst(), "");
-      dest += ")";
+      dest += ')';
       dest += d;
     }
     else
@@ -320,11 +320,11 @@ std::string cpp_expr2stringt::convert_cpp_new(const exprt &src, unsigned)
 
     std::string tmp_size = convert(static_cast<const exprt &>(src.cmt_size()));
 
-    dest += " ";
+    dest += ' ';
     dest += convert(src.type().subtype());
-    dest += "[";
+    dest += '[';
     dest += tmp_size;
-    dest += "]";
+    dest += ']';
   }
   else
     dest = "new " + convert(src.type().subtype());

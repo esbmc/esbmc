@@ -68,11 +68,12 @@ SCENARIO(
         simplification_equivalencet::differs);
       // The abort message is only actionable if it says on what value the two
       // disagree, so the model must actually come back.
-      REQUIRE(witness.find("x") != std::string::npos);
+      REQUIRE(witness.find('x') != std::string::npos);
     }
     THEN("asking again gives the same verdict and witness (#7326)")
     {
-      std::string first, second;
+      std::string first;
+      std::string second;
       simplification_equivalence_checkert checker(ns, options);
       REQUIRE(
         checker.check(before, x, &first) ==
