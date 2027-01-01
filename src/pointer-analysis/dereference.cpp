@@ -3992,7 +3992,7 @@ bool dereferencet::is_read_only(const expr2tc &object) const
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
   return sym != nullptr && (is_const_static(*sym) ||
-                            (sym->get_type().get_bool("#immutable_binding") &&
+                            (sym->is_immutable_binding() &&
                              dereference_callback.is_immutable_now(symbol)));
 }
 

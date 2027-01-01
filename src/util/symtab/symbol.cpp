@@ -322,6 +322,21 @@ void symbolt::from_irep(const irept &src)
   }
 }
 
+bool symbolt::is_const_qualified() const
+{
+  return get_type().cmt_constant();
+}
+
+bool symbolt::is_immutable_binding() const
+{
+  return get_type().get_bool("#immutable_binding");
+}
+
+BigInt symbolt::explicit_alignment() const
+{
+  return ::explicit_alignment(get_type());
+}
+
 irep_idt symbolt::get_function_name() const
 {
   irep_idt func_name = location.get_function();
