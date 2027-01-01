@@ -2215,10 +2215,11 @@ static void mark_padding_read(
     v.padding_read = read;
 }
 
-/// How a witness prints a pointer `offset` bytes into the object that `model`,
-/// the solver's value for it, points to. That value can name a whole member or
-/// element where the pointer is somewhere inside it.
-static expr2tc printed_pointer(const expr2tc &model, const BigInt &offset)
+/// How a witness prints a pointer of type `type`, `offset` bytes into the
+/// object that `model`, the solver's value for it, points to. That value can
+/// name a whole member or element where the pointer is somewhere inside it.
+static expr2tc
+printed_pointer(const expr2tc &model, const BigInt &offset, const type2tc &type)
 {
   expr2tc base = model;
   BigInt printed = 0;
@@ -2236,10 +2237,15 @@ static expr2tc printed_pointer(const expr2tc &model, const BigInt &offset)
     base = address_of2tc(object->type, object);
   }
   if (printed == offset)
-    return model;
+    // pointer_logict types an address as a pointer to the pointer's own type.
+    return is_address_of2t(model)
+             ? address_of2tc(
+                 to_pointer_type(type).subtype, to_address_of2t(model).ptr_obj)
+             : model;
   const type2tc bytes = pointer_type2tc(char_type2());
-  return add2tc(
+  const expr2tc moved = add2tc(
     bytes, typecast2tc(bytes, base), constant_int2tc(get_int64_type(), offset));
+  return type == bytes ? moved : typecast2tc(type, moved);
 }
 
 /// `value` with each pointer in it as the model has it; model_value leaves them
@@ -2273,7 +2279,7 @@ static expr2tc read_pointers(
       same.push_back(equality2tc(parts[i], held[i]));
     const expr2tc model =
       is_index2t(root) ? smt_conv.get(root) : smt_conv.get_by_ast(root);
-    return printed_pointer(model, to_constant_int2t(held[1]).value);
+    return printed_pointer(model, to_constant_int2t(held[1]).value, root->type);
   }
 
   if (is_constant_struct2t(value))
