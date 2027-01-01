@@ -69,9 +69,7 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 
 bool goto_symext::is_settled_violation(const std::string &msg) const
 {
-  if (
-    base_case || !options.get_bool_option("k-step-property-table") ||
-    options.get_bool_option("keep-verified-claims"))
+  if (base_case || !options.get_bool_option("k-step-property-table"))
     return false;
 
   std::scoped_lock lock(goto_functionst::reached_claims_mutex);
