@@ -29,7 +29,8 @@ void goto_symext::symex_bounded_binary_math(
   const std::string &function)
 {
   const expr2tc &ret = call.ret;
-  expr2tc a = call.operands[0], b = call.operands[1];
+  expr2tc a = call.operands[0];
+  expr2tc b = call.operands[1];
   cur_state->rename(a);
   cur_state->rename(b);
   do_simplify(a);

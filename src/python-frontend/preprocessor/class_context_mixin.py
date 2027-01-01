@@ -4,6 +4,7 @@ import copy
 import itertools
 from collections import Counter, defaultdict
 
+from preprocessor.binding_sites import names_in
 from preprocessor.bound_method_dispatch import _scope_nodes
 from preprocessor.bound_method_values import constructions_in
 from preprocessor.char_strings import _single_target
@@ -106,7 +107,7 @@ class ClassContextMixin:
         The rewrite is purely by name, so an outer class whose name is bound
         anywhere else in the module is left alone."""
         bound = [name for n in ast.walk(module) for name in self._names_bound_by(n)]
-        taken = set(bound) | {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+        taken = set(bound) | names_in(module)
         renames = {}
         body = []
         for stmt in module.body:

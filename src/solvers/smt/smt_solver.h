@@ -177,8 +177,7 @@ public:
   typedef std::vector<smt_astt> ast_vec;
 
   template <typename the_solver_ast>
-  smt_astt
-  new_solver_ast(typename the_solver_ast::solver_ast_type ast, smt_sortt sort)
+  smt_astt new_solver_ast(the_solver_ast::solver_ast_type ast, smt_sortt sort)
   {
     return new the_solver_ast(this, ast, sort);
   }
@@ -388,12 +387,15 @@ public:
   /** Whether the encoding gave @p expr a term a model can be read through. A
    *  symbol is a leaf: converting one only declares it. */
   bool has_term(const expr2tc &expr);
-  /** The term of @p expr, of the encoded struct it is a field of projected
-   *  to that field, or of the infinite array it is a row of selected at that
-   *  row; null where none exists. Builds no constraint. */
+  /** The term of @p expr, of the encoded struct or pointer it is a part of
+   *  projected to that part, or of the array it is a struct, pointer or
+   *  infinite row of selected at its index; null where none exists. Builds no
+   *  constraint. */
   smt_astt term_of(const expr2tc &expr);
   /** term_of() for a row of an infinite array of arrays; null otherwise. */
   smt_astt infinite_array_row_term(const index2t &index);
+  /** term_of() for a struct or pointer in an array. */
+  smt_astt tuple_element_term(const expr2tc &expr);
   /** The model value of @p expr, computed from the values of its operands
    *  where it has no term, so that reading it builds no new formula. */
   expr2tc value_of(const expr2tc &expr);
@@ -886,19 +888,19 @@ public:
    *  address space juggling required to make a new pointer.
    *  @param expr The symbol2tc expression of this symbol.
    *  @param sym The textual representation of this symbol.
-   *  @param type Optionally a pointer to the type of the symbol in the context.
+   *  @param object Optionally a pointer to the symbol in the context.
    *  @return A pointer-typed AST representing the address of this symbol. */
   smt_astt convert_identifier_pointer(
     const expr2tc &expr,
     const std::string &sym,
-    const typet *type);
+    const symbolt *object);
 
   /** @param may_be_freed The object is heap-allocated: once freed it stops
    *  keeping later objects off its addresses. */
   smt_astt init_pointer_obj(
     unsigned int obj_num,
     const expr2tc &size,
-    const typet *type,
+    const symbolt *object,
     bool may_be_freed);
 
   /** Checks for equality with NaN representation. */
@@ -1405,7 +1407,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(smt_cache_entryt, const expr2tc, val)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(smt_cache_entryt, unsigned int, level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     smt_cachet;
 
   typedef std::unordered_map<type2tc, smt_sortt, type2_hash> smt_sort_cachet;
@@ -1572,7 +1574,9 @@ public:
     std::vector<std::pair<unsigned int, size_t>>,
     irep2_hash>
     flattened_values;
-  void record_flattened_pointer(
+  /** Record a flattened pointer under the current step's guard, tied to every
+   *  earlier one, and return its id. */
+  size_t record_flattened_pointer(
     smt_astt address,
     smt_astt pointer,
     smt_astt in_heap);
@@ -1734,7 +1738,7 @@ typedef boost::multi_index_container<
       BOOST_MULTI_INDEX_MEMBER(symtab_entryt, std::string, val)>,
     boost::multi_index::ordered_non_unique<
       BOOST_MULTI_INDEX_MEMBER(symtab_entryt, unsigned int, level),
-      std::greater<unsigned int>>>>
+      std::greater<>>>>
   symtabt;
 
 #endif /* _ESBMC_PROP_SMT_SMT_SOLVER_H_ */

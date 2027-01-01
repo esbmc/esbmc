@@ -95,6 +95,7 @@ add_library(pythonfrontend STATIC
             converter/converter_view_hoist.cpp
             converter/converter_view_rebind.cpp
             converter/converter_symbols.cpp
+            converter/converter_tuple_shape.cpp
             converter/converter_types.cpp
             converter/converter_unop.cpp
             converter/converter_util.cpp

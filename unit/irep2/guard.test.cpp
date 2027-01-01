@@ -39,6 +39,7 @@ std::vector<size_t> conjunct_crcs(const guard2tc &g)
 std::vector<size_t> crc_set(const std::vector<expr2tc> &v)
 {
   std::vector<size_t> r;
+  r.reserve(v.size());
   for (const auto &c : v)
     r.push_back(c->crc());
   std::sort(r.begin(), r.end());
@@ -95,7 +96,8 @@ TEST_CASE("guard -= over a shared cached prefix (H-A9)", "[core][irep2][guard]")
       "siblings each add one distinct conjunct, shared=" +
       std::to_string(shared))
     {
-      guard2tc g1 = base, g2 = base;
+      guard2tc g1 = base;
+      guard2tc g2 = base;
       g1.add(sym("a"));
       g2.add(sym("b"));
       check_minus_eq(g1, g2); // -> {a}
@@ -103,7 +105,8 @@ TEST_CASE("guard -= over a shared cached prefix (H-A9)", "[core][irep2][guard]")
 
     SECTION("g2 is a pointer-prefix of g1, shared=" + std::to_string(shared))
     {
-      guard2tc g1 = base, g2 = base;
+      guard2tc g1 = base;
+      guard2tc g2 = base;
       g1.add(sym("x"));
       g1.add(sym("y"));
       check_minus_eq(g1, g2); // -> {x, y}
@@ -111,7 +114,8 @@ TEST_CASE("guard -= over a shared cached prefix (H-A9)", "[core][irep2][guard]")
 
     SECTION("equal guards cancel to true, shared=" + std::to_string(shared))
     {
-      guard2tc g1 = base, g2 = base;
+      guard2tc g1 = base;
+      guard2tc g2 = base;
       g1.add(sym("z"));
       g2.add(sym("z"));
       check_minus_eq(g1, g2); // shared prefix + same conjunct -> true
@@ -125,7 +129,8 @@ TEST_CASE("guard -= with no common prefix (H-A9)", "[core][irep2][guard]")
 {
   config.ansi_c.word_size = 32;
 
-  guard2tc g1, g2;
+  guard2tc g1;
+  guard2tc g2;
   g1.add(sym("p"));
   g1.add(sym("q"));
   g2.add(sym("q"));
@@ -150,7 +155,8 @@ TEST_CASE("guard |= factors the shared prefix (H-A9)", "[core][irep2][guard]")
       base.add(a);
     }
 
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(sym("b"));
     g1 |= g2; // (s0 & .. & s_{shared-1}) & (a | b)
@@ -193,8 +199,8 @@ TEST_CASE("guard -= sweep vs naive difference (H-A9)", "[core][irep2][guard]")
   for (uint32_t seed = 1; seed <= 200; ++seed)
   {
     uint32_t r = seed;
-    auto nextbits = [&r]() {
-      r = r * 1103515245u + 12345u;
+    auto nextbits = [&r] {
+      r = (r * 1103515245u) + 12345u;
       return r >> 16;
     };
 
@@ -203,8 +209,10 @@ TEST_CASE("guard -= sweep vs naive difference (H-A9)", "[core][irep2][guard]")
     for (unsigned i = 0; i < shared; ++i)
       base.add(sym("s" + std::to_string(i)));
 
-    guard2tc g1 = base, g2 = base;
-    unsigned m1 = nextbits() & 0xf, m2 = nextbits() & 0xf;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
+    unsigned m1 = nextbits() & 0xf;
+    unsigned m2 = nextbits() & 0xf;
     for (unsigned i = 0; i < 4; ++i)
       if (m1 & (1u << i))
         g1.add(sym(pool[i]));

@@ -29,7 +29,7 @@ bool transition_systemt::has_local(const expr2tc &e) const
   if (is_nil_expr(e))
     return false;
   if (is_symbol2t(e))
-    return step_local.count(e) != 0;
+    return step_local.contains(e);
   auto it = has_local_memo.find(e.get());
   if (it != has_local_memo.end())
     return it->second;

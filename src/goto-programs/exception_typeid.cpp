@@ -14,7 +14,7 @@ const std::string tag_prefix = "tag-";
 irep_idt strip_tag(const irep_idt &id)
 {
   const std::string &s = id.as_string();
-  if (s.compare(0, tag_prefix.size(), tag_prefix) == 0)
+  if (s.starts_with(tag_prefix))
     return irep_idt(s.substr(tag_prefix.size()));
   return id;
 }
@@ -86,8 +86,7 @@ bool exception_typeidt::is_subtype(
   if (caught == "void_ptr")
   {
     const std::string &s = thrown.as_string();
-    return s == "void_ptr" ||
-           (s.size() >= 4 && s.compare(s.size() - 4, 4, "_ptr") == 0);
+    return s == "void_ptr" || (s.size() >= 4 && s.ends_with("_ptr"));
   }
 
   // Reflexive-transitive walk over the bases graph, guarding against cycles.

@@ -10,7 +10,7 @@
 #include <mutex>
 #include <regex>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace
 {
@@ -18,8 +18,7 @@ namespace
 // starts_with
 bool starts_with(const std::string &str, const std::string &prefix)
 {
-  return str.size() >= prefix.size() &&
-         str.compare(0, prefix.size(), prefix) == 0;
+  return str.size() >= prefix.size() && str.starts_with(prefix);
 }
 
 bool is_system_path(const std::string &path)
@@ -76,9 +75,7 @@ std::set<std::string> find_included_headers(
   const std::string &file_path,
   std::set<std::string> &processed_files)
 {
-  if (
-    processed_files.find(file_path) != processed_files.end() ||
-    is_system_path(file_path))
+  if (processed_files.contains(file_path) || is_system_path(file_path))
   {
     return {};
   }
@@ -356,9 +353,7 @@ void add_coverage_to_json(
             step_data["assignment"] =
               get_assignment_json(ns, step.lhs, step.value);
 
-            if (
-              !initial_state_captured &&
-              processed_vars.find(var_name) == processed_vars.end())
+            if (!initial_state_captured && !processed_vars.contains(var_name))
             {
               processed_vars.insert(var_name);
               json value_info = {
@@ -412,12 +407,12 @@ void add_coverage_to_json(
     json file_coverage;
     file_coverage["covered_lines"] = json::object();
 
-    if (line_hits.find(file) != line_hits.end())
+    if (line_hits.contains(file))
     {
       for (const auto &[line, hits] : line_hits[file])
       {
         std::string line_str = std::to_string(line);
-        bool is_violation = violations.find({file, line}) != violations.end();
+        bool is_violation = violations.contains({file, line});
 
         file_coverage["covered_lines"][line_str] = {
           {"covered", true},
@@ -446,10 +441,10 @@ void add_coverage_to_json(
   // Parallel solving reports from several threads; serialise the
   // read-append-write cycle on report.json.
   static std::mutex report_mutex;
-  const std::lock_guard<std::mutex> lock(report_mutex);
+  const std::scoped_lock lock(report_mutex);
 
   // Read existing JSON and append new test
-  json all_tests = []() {
+  json all_tests = [] {
     // TODO: Allow diff filename for report
     std::ifstream input("report.json");
     if (input.is_open())

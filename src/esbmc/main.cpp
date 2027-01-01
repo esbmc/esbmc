@@ -157,7 +157,8 @@ static bool switch_stack(main_argst &args)
   if (mem == MAP_FAILED)
     return false;
   // A guard page, so an overflow faults rather than running into other memory.
-  ucontext_t caller, callee;
+  ucontext_t caller;
+  ucontext_t callee;
   bool ran = mprotect(mem, page, PROT_NONE) == 0 && getcontext(&callee) == 0;
   if (ran)
   {
