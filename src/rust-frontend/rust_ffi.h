@@ -286,7 +286,10 @@ enum class rust_opt : uint32_t
   // every element must hold an initialised T. Asserted.
   initialised_slice = 119,
   // lhs, a pointer to a `dyn`, has the vtable tag rhs. Asserted.
-  has_tag = 120
+  has_tag = 120,
+  // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
+  // strong count, which must not be zero. Asserted.
+  rc_strong = 121
 };
 
 template <typename T>

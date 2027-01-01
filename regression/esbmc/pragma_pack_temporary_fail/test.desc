@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^\*\* 2 of \d+ properties failed
+^VERIFICATION FAILED$
+Incorrect alignment when accessing data object

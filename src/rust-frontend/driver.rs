@@ -203,6 +203,7 @@ enum Op {
     LoopInvariant = 118,
     InitialisedSlice = 119,
     HasTag = 120,
+    RcStrong = 121,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -3442,23 +3443,46 @@ fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .starts_with("::slice::sort::")
 }
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
-// `rc::Weak::from_raw`, and the same four of `Arc` and `sync::Weak` (`ArcInner`
-// has the layout of `RcInner`), of a sized `T` with the global allocator: alloc's own
-// bodies run, so the offset back to the allocation and the count updates are
-// checked by the pointer checks.
+// `rc::Weak::from_raw`, the same four of `Arc` and `sync::Weak` (`ArcInner`
+// has the layout of `RcInner`), and their forms that take an allocator, of a sized `T`
+// with the global allocator: alloc's own bodies run, so the offset back to the
+// allocation and the count updates are checked by the pointer checks.
 fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && matches!(
             tcx.def_path_str(def).as_str(),
             "std::rc::Rc::<T>::from_raw"
+                | "std::rc::Rc::<T, A>::from_raw_in"
                 | "std::rc::Rc::<T>::increment_strong_count"
+                | "std::rc::Rc::<T, A>::increment_strong_count_in"
                 | "std::rc::Rc::<T>::decrement_strong_count"
+                | "std::rc::Rc::<T, A>::decrement_strong_count_in"
                 | "std::rc::Weak::<T>::from_raw"
+                | "std::rc::Weak::<T, A>::from_raw_in"
                 | "std::sync::Arc::<T>::from_raw"
+                | "std::sync::Arc::<T, A>::from_raw_in"
                 | "std::sync::Arc::<T>::increment_strong_count"
+                | "std::sync::Arc::<T, A>::increment_strong_count_in"
                 | "std::sync::Arc::<T>::decrement_strong_count"
+                | "std::sync::Arc::<T, A>::decrement_strong_count_in"
                 | "std::sync::Weak::<T>::from_raw"
+                | "std::sync::Weak::<T, A>::from_raw_in"
         )
+        && fn_args
+            .type_at(0)
+            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+}
+// `get_mut_unchecked` of an `Rc` or `Arc` of a sized `T`. alloc's body borrows the
+// value, so what it writes is seen through every other pointer to it. That no other
+// borrow is active is not checked, as for `&mut *p`. Of a slice or `str`, another
+// `Rc` can have a type with other valid values.
+fn rc_get_mut_unchecked<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.item_name(def).as_str() == "get_mut_unchecked"
         && fn_args
             .type_at(0)
             .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
@@ -4627,6 +4651,25 @@ fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 // A cast or transmute of a function pointer to a raw pointer or to its address.
 fn fn_to_pointer<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     from.is_fn_ptr() && (thin_pointer(tcx, to) || to == tcx.types.usize)
+}
+// Whether `f` has the signature of the `fn` pointer type `t`. A constant may hold
+// one of another signature, which a `transmute` made of it.
+fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) -> bool {
+    let sig = match (f.def, f.args.types().next().map(|t| t.kind())) {
+        (ty::InstanceKind::ClosureOnceShim { .. }, Some(ty::Closure(_, args))) => {
+            tcx.signature_unclosure(args.as_closure().sig(), rustc_hir::Safety::Safe)
+        }
+        _ => tcx.normalize_erasing_regions(
+            ty::TypingEnv::fully_monomorphized(),
+            tcx.fn_sig(f.def_id()).instantiate(tcx, f.args),
+        ),
+    };
+    let [sig, expected] = [sig, t.fn_sig(tcx)].map(|sig| {
+        tcx.erase_and_anonymize_regions(tcx.instantiate_bound_regions_with_erased(sig))
+    });
+    sig.inputs_and_output == expected.inputs_and_output
+        && sig.abi() == expected.abi()
+        && sig.c_variadic() == expected.c_variadic()
 }
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
@@ -6496,6 +6539,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             let concrete = self.vtable_type(value, rustc_abi::Size::ZERO, object)?;
             return Some(self.dyn_tag(object, concrete));
         }
+        let value = match value {
+            ConstValue::Indirect { alloc_id, offset }
+                if t.is_fn_ptr() || thin_pointer(self.tcx, t) =>
+            {
+                self.stored_pointer(alloc_id, offset)?
+            }
+            _ => value,
+        };
         // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
         // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
         // propagates through the cast back only if it is made by one.
@@ -6528,6 +6579,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             else {
                 return None;
             };
+            if !has_signature(self.tcx, instance, t) {
+                return None;
+            }
             let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
             let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
             let ty = self.type_index(t, rustc_span::DUMMY_SP).ok()?;
@@ -6624,6 +6678,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.push_unwritten(temp.value as usize, vec![value, Projection::Field(0)]);
         }
         Some(temp)
+    }
+    // The thin pointer that a static or a borrowed constant holds.
+    fn stored_pointer(
+        &self,
+        alloc_id: interpret::AllocId,
+        offset: rustc_abi::Size,
+    ) -> Option<ConstValue> {
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let range = interpret::alloc_range(offset, self.tcx.data_layout.pointer_size());
+        let pointer = memory.inner().read_scalar(&self.tcx, range, true);
+        pointer.ok().map(ConstValue::Scalar)
     }
     // The struct `t` whose only data is the pointer that `op` makes of `value`.
     fn wrap_pointer(&self, op: Op, value: FfiOperand, t: Ty<'tcx>) -> Option<FfiOperand> {
@@ -10295,6 +10362,7 @@ fn lower<'tcx>(
                     && !vec_set_len(tcx, id)
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
+                    && !rc_get_mut_unchecked(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
                     && !assume_init_method(tcx, id)
                     && !assume_init_slice(tcx, id, fn_args)
@@ -10612,7 +10680,8 @@ fn lower<'tcx>(
                 }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
-                // then the value), which alloc's body does not check.
+                // then the value), which alloc's body does not check. An `Rc`
+                // is valid only while the strong count is not zero; a `Weak` is then too.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && rc_raw_method(tcx, id, fn_args) {
                         let layout = element_layout(fn_args)?;
@@ -10630,6 +10699,15 @@ fn lower<'tcx>(
                             variant: offset as usize,
                             ..Default::default()
                         });
+                        if !tcx.def_path_str(id).contains("::Weak::") {
+                            stmts.push(Statement {
+                                op: Op::RcStrong,
+                                line,
+                                lhs: pointer,
+                                variant: offset as usize,
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
@@ -12396,7 +12474,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=downcast_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=downcast_unchecked,get_mut_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.

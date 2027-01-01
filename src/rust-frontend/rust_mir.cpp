@@ -983,6 +983,7 @@ private:
   void memrchr(const rust_statementt &object);
   void count_chars(const rust_statementt &object);
   void rc_raw(const rust_statementt &object);
+  void rc_strong(const rust_statementt &object);
   void box_raw(const rust_statementt &object);
   void vec_raw(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
@@ -2995,6 +2996,9 @@ void convertert::lower_statement(const rust_statementt &object)
     return;
   case rust_opt::rc_raw:
     rc_raw(object);
+    return;
+  case rust_opt::rc_strong:
+    rc_strong(object);
     return;
   case rust_opt::extent:
   {
@@ -6565,6 +6569,28 @@ void convertert::rc_raw(const rust_statementt &object)
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
     "the pointer is not the data pointer of an Rc or Arc allocation",
+    location(object.line)));
+}
+
+// "The associated Rc instance must be valid (i.e. the strong count must be at
+// least 1)": a `Weak` keeps the allocation after the last `Rc` is dropped. The
+// count is the first field of an `RcInner` or `ArcInner`.
+void convertert::rc_strong(const rust_statementt &object)
+{
+  const expr2tc pointer = operand(object.lhs).first;
+  if (!is_pointer_type(pointer->type))
+    invalid("rc_strong of a non-pointer");
+  const type2tc size = size_type2();
+  const type2tc bytes = pointer_type2tc(get_uint8_type());
+  const expr2tc start = sub2tc(
+    bytes,
+    typecast2tc(bytes, pointer),
+    constant_int2tc(size, BigInt(object.variant)));
+  const expr2tc count =
+    dereference2tc(size, typecast2tc(pointer_type2tc(size), start));
+  body.push_back(assertion(
+    notequal2tc(count, gen_zero(size)),
+    "the strong count is zero",
     location(object.line)));
 }
 
