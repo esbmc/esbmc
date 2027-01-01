@@ -28,6 +28,10 @@
 # 3) String constraint solving can be expensive; we may need further strategies for handling large string programs.
 
 
+class error(Exception):
+    pass
+
+
 def _starts_with_char_range(pattern: str) -> bool:
     """Whether pattern, of five characters or more, starts with a class [x-y]"""
     return (pattern[0] == '[' and pattern[1] != '^' and pattern[1] != '\\' and pattern[2] == '-'
@@ -610,6 +614,16 @@ class Pattern:
 def compile(pattern: str, flags: int = 0) -> Pattern:
     """Compile pattern; matching is deferred to the module matchers."""
     return Pattern(pattern, flags)
+
+
+def _bad_compile() -> Pattern:
+    """What rewrite_re.py calls for a compile() of an invalid pattern."""
+    raise error("invalid pattern")
+
+
+def _bad_pattern() -> bool:
+    """What rewrite_re.py calls for a match or sub with an invalid pattern."""
+    raise error("invalid pattern")
 
 
 def _is_regex_meta(c: str) -> bool:

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc --bitwuzla
+^VERIFICATION SUCCESSFUL$
+(?s)\A(?!.*nwinding loop [^\n]*RejectAndMatch)
