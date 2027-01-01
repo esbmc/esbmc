@@ -109,6 +109,8 @@ protected:
     goto_functionst &goto_functions,
     const std::string &reason);
   bool ts_strategy_requested() const;
+  /// Whether the command line selects a strategy rather than a single BMC run.
+  bool strategy_requested() const;
 
   int do_context_bound_deepening(
     optionst &options,
@@ -156,7 +158,7 @@ protected:
   void diagnose_unknown_properties(
     optionst &options,
     goto_functionst &goto_functions,
-    uint64_t k_step);
+    uint64_t last_k_step);
 
   bool read_goto_binary(goto_functionst &goto_functions);
 
