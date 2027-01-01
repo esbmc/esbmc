@@ -82,7 +82,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -94,10 +93,10 @@ extern "C"
 
 enum PROCESS_TYPE
 {
-  BASE_CASE,
-  FORWARD_CONDITION,
-  INDUCTIVE_STEP,
-  NUM_CHILD_PROCESSES,
+  BASE_CASE = 0,
+  FORWARD_CONDITION = 1,
+  INDUCTIVE_STEP = 2,
+  NUM_CHILD_PROCESSES = 3,
   PARENT = NUM_CHILD_PROCESSES
 };
 
@@ -114,12 +113,13 @@ struct resultt
 };
 
 #ifndef _WIN32
-/** Tell the parent this child reached no answer. max_k_step is the sentinel the
- *  parent initialises solution[] with and tests for a crashed child, so
- *  reporting it keeps a failed run from being read as a completed one. */
-static void report_no_answer(int pipe_fd, resultt &r, uint64_t max_k_step)
+/** Tell the parent this child reached no answer. \p k is 0 if the child ended
+ *  without one. For a failed run it is max_k_step, the sentinel the parent
+ *  initialises solution[] with and tests for a crashed child, so that the run
+ *  is not read as a completed one. */
+static void report_no_answer(int pipe_fd, resultt &r, uint64_t k)
 {
-  r.k = max_k_step;
+  r.k = k;
   auto const len = write(pipe_fd, &r, sizeof(r));
   assert(len == sizeof(r) && "short write");
   (void)len; // ndebug
@@ -154,10 +154,7 @@ static void report_base_case_end(
     return;
   }
 
-  r.k = 0;
-  auto const len = write(pipe_fd, &r, sizeof(r));
-  assert(len == sizeof(r) && "short write");
-  (void)len; // ndebug
+  report_no_answer(pipe_fd, r, 0);
   log_status("Base case process finished (no bug found).\n");
 }
 #endif
@@ -213,7 +210,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   require_plain_k_step(cmdline);
 
   // Pipes for communication between processes
-  int forward_pipe[2], backward_pipe[2];
+  int forward_pipe[2];
+  int backward_pipe[2];
 
   // Process type
   PROCESS_TYPE process_type = PARENT;
@@ -458,39 +456,35 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the forward condition
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     if (
-      finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-      (solution[FORWARD_CONDITION] != max_k_step))
+      (finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
+       (solution[FORWARD_CONDITION] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the forward condition; "
-          "all states are reachable (k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[FORWARD_CONDITION]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the forward condition; "
+        "all states are reachable (k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[FORWARD_CONDITION]);
+      return false;
     }
 
     // Check if a solution was found by the inductive step
+    // We should only present the result if the base case finished
+    // and haven't crashed (if it crashed, solution will be max_k_step)
     if (
-      finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-      (solution[INDUCTIVE_STEP] != max_k_step))
+      (finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
+       (solution[INDUCTIVE_STEP] != max_k_step)) &&
+      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
     {
-      // We should only present the result if the base case finished
-      // and haven't crashed (if it crashed, solution will be max_k_step)
-      if (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step))
-      {
-        log_success(
-          "\nSolution found by the inductive step "
-          "(k = {:d})\n"
-          "VERIFICATION SUCCESSFUL",
-          solution[INDUCTIVE_STEP]);
-        return false;
-      }
+      log_success(
+        "\nSolution found by the inductive step "
+        "(k = {:d})\n"
+        "VERIFICATION SUCCESSFUL",
+        solution[INDUCTIVE_STEP]);
+      return false;
     }
 
     // Couldn't find a bug or a proof for the current depth
@@ -671,11 +665,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Send information to parent that it couldn't prove the code
-    r.k = 0;
-
-    auto const len = write(forward_pipe[1], &r, sizeof(r));
-    assert(len == sizeof(r) && "short write");
-    (void)len; // ndebug
+    report_no_answer(forward_pipe[1], r, 0);
 
     log_status("Forward condition process finished (safety not proven).");
     return true;
@@ -701,7 +691,11 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Run bmc and only send results in two occasions:
     // 1. A proof was found, we send the step where it was found
     // 2. It couldn't find a proof
-    for (uint64_t k_step = k_step_base + 1; k_step <= max_k_step;
+    // A step disabled before it starts is not run, as its property table would
+    // list claims as passed.
+    for (uint64_t k_step = k_step_base + 1;
+         k_step <= max_k_step &&
+         !options.get_bool_option("disable-inductive-step");
          k_step += k_step_inc)
     {
       bmct bmc(goto_functions, options, context);
@@ -744,11 +738,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Send information to parent that it couldn't prove the code
-    r.k = 0;
-
-    auto const len = write(forward_pipe[1], &r, sizeof(r));
-    assert(len == sizeof(r) && "short write");
-    (void)len; // ndebug
+    report_no_answer(forward_pipe[1], r, 0);
 
     log_status("Inductive process finished (safety not proven).");
     return true;
@@ -1156,7 +1146,7 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
     if (result == P_SATISFIABLE && claim.starts_with(prefix))
       if (
         const std::size_t n = std::stoul(claim.substr(prefix.size()));
-        open.count(n))
+        open.contains(n))
       {
         drop(n);
         continue;
@@ -1219,6 +1209,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 
   // Name the loop: the one whose check fails on its own.
   std::vector<expr2tc> guards;
+  guards.reserve(recurrent_state_loops.size());
   for (const recurrent_state_loopt &loop : recurrent_state_loops)
     guards.push_back(loop.check->guard);
   std::optional<locationt> found;

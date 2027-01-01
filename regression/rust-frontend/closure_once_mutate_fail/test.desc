@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: self.0 < 9
+^VERIFICATION FAILED$

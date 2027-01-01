@@ -88,7 +88,7 @@ static expr2tc update_object_bytes(
  * the @p n bytes at byte @p offset of a scalar of @p type. */
 static size_t byte_shift(const type2tc &type, size_t offset, size_t n)
 {
-  return lowest_address_high() ? type->get_width() / 8 - offset - n : offset;
+  return lowest_address_high() ? (type->get_width() / 8) - offset - n : offset;
 }
 
 // Computes the equivalent object value when considering a memset operation on
@@ -271,8 +271,8 @@ static expr2tc gen_value_by_byte(
   const type2tc &type,
   const expr2tc &src,
   const expr2tc &value,
-  const size_t num_of_bytes,
-  const size_t offset);
+  size_t num_of_bytes,
+  size_t offset);
 
 /* Arm of gen_value_by_byte for arrays: get the total number_of_bytes and keep
  * subtracting until the end. */
@@ -611,7 +611,8 @@ static void collect_subobjects(
       const struct_type2t &st = to_struct_type(root->type);
       for (size_t i = 0; i < st.members.size(); i++)
       {
-        uint64_t moff, msize;
+        uint64_t moff;
+        uint64_t msize;
         if (!member_byte_range(st, root->type, i, moff, msize))
           continue;
         if (offset >= moff && offset + n <= moff + msize)
@@ -666,7 +667,8 @@ static expr2tc replace_in_struct(
   const struct_type2t &st = to_struct_type(root->type);
   for (size_t i = 0; i < st.members.size(); i++)
   {
-    uint64_t moff, msize;
+    uint64_t moff;
+    uint64_t msize;
     if (!member_byte_range(st, root->type, i, moff, msize))
       continue;
     if (offset < moff || offset + n > moff + msize)
@@ -1179,8 +1181,12 @@ bool goto_symext::memcpy_symbolic_length(
   const expr2tc &src_arg,
   const expr2tc &n_arg)
 {
-  expr2tc src_obj, dst_obj, src_off, dst_off;
-  uint64_t src_size, dst_size;
+  expr2tc src_obj;
+  expr2tc dst_obj;
+  expr2tc src_off;
+  expr2tc dst_off;
+  uint64_t src_size;
+  uint64_t dst_size;
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
@@ -1300,7 +1306,8 @@ bool goto_symext::memcpy_dynamic(
     sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
     simplify(sizes[i]);
   }
-  const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
+  const dereference_callbackt::internal_item &dst = items[0];
+  const dereference_callbackt::internal_item &src = items[1];
   if (is_read_only(dst.object))
     return false;
 
@@ -1437,14 +1444,14 @@ void goto_symext::intrinsic_memcpy_impl(
   internal_deref_items.clear();
   dereference(src_deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
   }
 
   src_items.splice(src_items.end(), internal_deref_items);
-  assert(internal_deref_items.size() == 0);
+  assert(internal_deref_items.empty());
 
   // Sane checks here
   for (dereference_callbackt::internal_item &item : src_items)
@@ -1796,8 +1803,12 @@ void goto_symext::intrinsic_memcmp(
   // resolver also checks the n-byte read is in bounds; for symbolic n it
   // reports the available byte count, which we use as the static comparison
   // bound.
-  expr2tc obj1, obj2;
-  uint64_t off1, off2, avail1, avail2;
+  expr2tc obj1;
+  expr2tc obj2;
+  uint64_t off1;
+  uint64_t off2;
+  uint64_t avail1;
+  uint64_t avail2;
   const unsigned long want = n_is_const ? const_n : 0;
   if (
     !memcmp_resolve_operand(s1_arg, want, obj1, off1, avail1) ||
@@ -1944,7 +1955,7 @@ void goto_symext::intrinsic_memchr(
   expr2tc deref = dereference2tc(get_empty_type(), buf_arg);
   dereference(deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
@@ -2133,7 +2144,7 @@ void goto_symext::intrinsic_memset(
   cur_state->rename(arg1);
   cur_state->rename(arg2);
   if (
-    !internal_deref_items.size() || !arg1 || !arg2 ||
+    internal_deref_items.empty() || !arg1 || !arg2 ||
     options.get_bool_option("no-simplify"))
   {
     /* Not sure what to do here, let's rely

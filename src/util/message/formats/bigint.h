@@ -16,7 +16,8 @@ struct fmt::formatter<BigInt>
   // This will parse and look for the expected presentation mode
   constexpr auto parse(format_parse_context &ctx)
   {
-    auto it = ctx.begin(), end = ctx.end();
+    const auto *it = ctx.begin();
+    const auto *end = ctx.end();
     if (it != end && (*it == 'd'))
       presentation = *it++;
     if (it != end && *it != '}')

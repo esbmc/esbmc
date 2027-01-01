@@ -93,7 +93,7 @@ TEST_CASE(
 
 TEST_CASE("user_name_to_usr handles edge cases", "[util][usr_utils]")
 {
-  REQUIRE(user_name_to_usr("") == "");
+  REQUIRE(user_name_to_usr("").empty());
   // Incomplete scope markers are treated as function names
   REQUIRE(user_name_to_usr("N@") == "c:@F@N#");
   REQUIRE(user_name_to_usr("S@") == "c:@F@S#");
@@ -164,7 +164,7 @@ TEST_CASE(
 {
   REQUIRE(usr_to_user_name("not_a_usr") == "not_a_usr");
   REQUIRE(usr_to_user_name("some_function") == "some_function");
-  REQUIRE(usr_to_user_name("") == "");
+  REQUIRE(usr_to_user_name("").empty());
 }
 
 TEST_CASE(

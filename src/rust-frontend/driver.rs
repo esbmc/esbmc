@@ -2372,12 +2372,28 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a function of alloc or std for which rustc exports
-// no MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`,
-// the layout of the allocation of an `Rc` or `Arc`, or `process::exit` or `abort`.
+// The body in `runtime.rs` of `def`: a lookup in a Unicode table of core, or a function
+// of alloc or std for which rustc exports no MIR: a method of `String` that decodes
+// UTF-16, `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
+// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`, or
+// `process::exit` or `abort`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    // The crate may name its own modules as std does.
+    if def.is_local() {
+        return None;
+    }
     let path = tcx.def_path_str(def);
+    if let Some(lookup) = path.strip_prefix("core::unicode::unicode_data::") {
+        let class = match lookup {
+            "alphabetic::lookup_slow" => "alphabetic",
+            "n::lookup_slow" => "numeric",
+            // These have MIR, but its bit sets are slow with Z3 for a symbolic `char`.
+            "lowercase::lookup" => "lowercase",
+            "uppercase::lookup" => "uppercase",
+            _ => return None,
+        };
+        return runtime_item(tcx, &["unicode", class]);
+    }
     match path.as_str() {
         "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
             return runtime_item(tcx, &["cow", "add_text"]);
@@ -2401,16 +2417,16 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
         }
-        "std::process::exit" if !def.is_local() => {
+        "std::process::exit" => {
             return runtime_item(tcx, &["process", "exit"]);
         }
-        "std::process::abort" if !def.is_local() => {
+        "std::process::abort" => {
             return runtime_item(tcx, &["process", "abort"]);
         }
         _ => {}
     }
     let name = path.strip_prefix("std::string::String::")?;
-    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+    if name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
     }
     runtime_item(tcx, &["utf16", name])
@@ -2807,6 +2823,9 @@ fn instance_body<'tcx>(
     def: ty::InstanceKind<'tcx>,
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
+        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
+            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
+        }
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
         ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => {
             forwarding_body(tcx, id, "vec")
@@ -2831,9 +2850,6 @@ fn instance_body<'tcx>(
             once_body(tcx, id, model)
         }
         ty::InstanceKind::Item(id) if errno_kind(tcx, id) => errno_kind_body(tcx, id),
-        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
-            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
-        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -3725,6 +3741,20 @@ fn vec_from_raw_parts(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
+// `ManuallyDrop::drop` and `ManuallyDrop::take`, whose bodies drop or read the value
+// through a reference to it.
+fn manually_drop_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    matches!(tcx.item_name(def).as_str(), "drop" | "take")
+        && tcx
+            .inherent_impl_of_assoc(def)
+            .and_then(|i| {
+                tcx.type_of(i)
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .ty_adt_def()
+            })
+            .is_some_and(|adt| adt.is_manually_drop())
 }
 // The slice or `str` a struct wraps when it is the struct's only field
 // (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`) and does not raise its alignment.
@@ -8246,18 +8276,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             _ => callee,
         };
-        // A closure's wrapper belongs to the closure's crate.
-        let owner = match (
-            callee.def,
-            callee
-                .args
-                .first()
-                .and_then(|a| a.as_type())
-                .map(|t| t.kind()),
-        ) {
-            (ty::InstanceKind::ClosureOnceShim { .. }, Some(&ty::Closure(id, _))) => id,
-            _ => callee.def_id(),
-        };
+        // The wrapper behind a `fn` pointer belongs to the closure's crate.
+        let owner = pointer_shim_closure(callee).unwrap_or(callee.def_id());
         let entry = (!owner.is_local()).then(|| self.entry.unwrap_or(span));
         let mut ids = self.ids.borrow_mut();
         let known = known_instance(self.tcx, &ids, (callee, self.index, entry));
@@ -9418,11 +9438,10 @@ fn lower_functions<'tcx>(
                 functions.push(None);
                 continue;
             }
-            let lowered = match ids[index].0.def {
-                ty::InstanceKind::ClosureOnceShim { .. } => {
-                    closure_pointer_shim(tcx, index, &mut ids, types)
-                }
-                _ => lower(tcx, index, &mut ids, types),
+            let lowered = if pointer_shim_closure(ids[index].0).is_some() {
+                closure_pointer_shim(tcx, index, &mut ids, types)
+            } else {
+                lower(tcx, index, &mut ids, types)
             };
             let function = lowered.map_err(|e| match ids[index].2 {
                 Some(call) => format!(
@@ -9772,16 +9791,22 @@ fn dispatch<'tcx>(
                 }
                 (glue, false, false)
             }
-            // A closure that only borrows its captures runs its body on a
-            // reference to the value, as in a direct call.
+            // As in a direct call: the body runs on a reference to the value, in
+            // rustc's shim if the closure must be dropped afterwards.
             (
-                Some(ty::Instance {
-                    def: ty::InstanceKind::ClosureOnceShim { .. },
-                    ..
-                }),
+                Some(
+                    shim @ ty::Instance {
+                        def: ty::InstanceKind::ClosureOnceShim { .. },
+                        ..
+                    },
+                ),
                 &ty::Closure(id, a),
-            ) if by_value && id.is_local() && !concrete.needs_drop(tcx, env) => {
-                (ty::Instance::new_raw(id, a), false, true)
+            ) if by_value && id.is_local() => {
+                if concrete.needs_drop(tcx, env) {
+                    (shim, false, false)
+                } else {
+                    (ty::Instance::new_raw(id, a), false, true)
+                }
             }
             (
                 Some(ty::Instance {
@@ -9869,6 +9894,17 @@ fn dispatch<'tcx>(
         frozen: Vec::new(),
         _arena: arena,
     })
+}
+// The closure behind the shim of a `fn` pointer. Only a closure without captures is
+// coerced to one, and only a closure with captures needs its shim in a direct call.
+fn pointer_shim_closure(instance: ty::Instance<'_>) -> Option<DefId> {
+    let ty::InstanceKind::ClosureOnceShim { .. } = instance.def else {
+        return None;
+    };
+    match *instance.args.type_at(0).kind() {
+        ty::Closure(id, args) if args.as_closure().upvar_tys().is_empty() => Some(id),
+        _ => None,
+    }
 }
 // The function a non-capturing closure coerced to a fn pointer designates:
 // the pointer's signature, a zero-sized local of the closure type and a call
@@ -10655,6 +10691,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
+                    && !manually_drop_method(tcx, id)
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !rc_get_mut_unchecked(tcx, id, fn_args)
@@ -10768,10 +10805,14 @@ fn lower<'tcx>(
                             Some(callee)
                         }
                         (ty::InstanceKind::ClosureOnceShim { .. }, &ty::Closure(def, args))
-                            if def.is_local() && !receiver.needs_drop(tcx, env) =>
+                            if def.is_local() =>
                         {
-                            by_ref = true;
-                            Some(ty::Instance::new_raw(def, args))
+                            by_ref = !receiver.needs_drop(tcx, env);
+                            Some(if by_ref {
+                                ty::Instance::new_raw(def, args)
+                            } else {
+                                callee
+                            })
                         }
                         (ty::InstanceKind::FnPtrShim(..), &ty::FnDef(def, args)) => {
                             fn_item = true;
@@ -10928,6 +10969,30 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                     }
+                    ctx.flush(&mut stmts, line);
+                }
+                // `ManuallyDrop::drop` in the crate's `unsafe` code: the value must be live and
+                // aligned, though its drop glue may not read it. The reference to it is
+                // checked, as `ValidValue` skips one to a struct with an unsized tail.
+                if let ([slot], true, "std::mem::ManuallyDrop::<T>::drop") =
+                    (&args[..], ctx.user_unsafe, name.as_str())
+                {
+                    let span = term.source_info.span;
+                    let value = fn_args.type_at(0);
+                    let (local, mut projection) = ctx.operand_place(&slot.node)?;
+                    // `ManuallyDrop.value: MaybeDangling`, then `MaybeDangling.0` unless that
+                    // is a slice, which a struct of only it is lowered as.
+                    projection.extend([Projection::Deref, Projection::Field(0)]);
+                    if value.is_sized(tcx, env) || value.is_trait() {
+                        projection.push(Projection::Field(0));
+                    } else if !value.is_slice() && !value.is_str() {
+                        return ctx.fail(span, "unsafe call");
+                    }
+                    let reference = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, value);
+                    let checked = ctx
+                        .build(reference, 0, Op::Ref, ctx.slot(local, projection))
+                        .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?;
+                    ctx.push_validity(checked, reference, false)?;
                     ctx.flush(&mut stmts, line);
                 }
                 // `downcast_unchecked` and its siblings in the crate's `unsafe` code: std

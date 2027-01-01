@@ -1,5 +1,7 @@
 #include <util/expr/shared_subexpr.h>
 
+#include <irep2/irep2_expr.h>
+
 #include <algorithm>
 #include <unordered_map>
 #include <utility>

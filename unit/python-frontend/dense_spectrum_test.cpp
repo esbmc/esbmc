@@ -459,7 +459,7 @@ TEST_CASE(
     matrix a(16, std::vector<double>(16));
     for (std::size_t r = 0; r < 16; ++r)
       for (std::size_t c = 0; c < 16; ++c)
-        a[r][c] = static_cast<double>((r * 7 + c * 3 + r * c) % 5) - 2;
+        a[r][c] = static_cast<double>(((r * 7) + (c * 3) + (r * c)) % 5) - 2;
     REQUIRE_THROWS_AS(
       dense_spectrum::eigenvalue_squares_of("eigvals", a), std::runtime_error);
   }

@@ -109,7 +109,7 @@ void goto_programt::instructiont::output_instruction(
       out << from_expr(ns, identifier, guard);
 
       const irep_idt &comment = location.comment();
-      if (comment != "")
+      if (!comment.empty())
         out << " // " << comment;
     }
 
@@ -125,7 +125,7 @@ void goto_programt::instructiont::output_instruction(
     out << "END_FUNCTION";
     {
       const irep_idt &function = location.function();
-      if (function != "")
+      if (!function.empty())
         out << " // " << function;
     }
     out << "\n";

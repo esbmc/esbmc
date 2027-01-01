@@ -81,7 +81,7 @@ void property_verdict_tablet::record(
   if (verdict == property_verdictt::Failed)
     violation = true;
 
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   recorded_this_round.insert(property);
   auto [it, inserted] =
     results.emplace(property, property_resultt{verdict, note, loc});
@@ -110,13 +110,13 @@ void property_verdict_tablet::record_undecided(
   const property_locationt &loc)
 {
   record(property, property_verdictt::NotChecked, loc);
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   withdraw(results.at(property));
 }
 
 void property_verdict_tablet::withdraw_passed()
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   for (auto &[property, result] : results)
     withdraw(result);
 }
@@ -127,7 +127,7 @@ void property_verdict_tablet::record_unreached(
   const property_locationt &loc,
   const std::string &note)
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   recorded_this_round.insert(property);
   results.emplace(property, property_resultt{verdict, note, loc, true});
 }
@@ -137,17 +137,17 @@ void property_verdict_tablet::promote_unchecked_to_passed(bool whole_run)
   if (incomplete)
     return;
 
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   for (auto &[property, result] : results)
     if (
       result.verdict == property_verdictt::NotChecked &&
-      (whole_run || recorded_this_round.count(property)))
+      (whole_run || recorded_this_round.contains(property)))
       result.verdict = property_verdictt::Passed;
 }
 
 void property_verdict_tablet::begin_round()
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   recorded_this_round.clear();
   incomplete = true;
 }
@@ -220,7 +220,7 @@ bool is_vacuity_probe_candidate(const std::string &claim_property)
 
 bool property_verdict_tablet::all_passed() const
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   for (const auto &[property, result] : results)
     if (result.verdict != property_verdictt::Passed)
       return false;
@@ -229,14 +229,14 @@ bool property_verdict_tablet::all_passed() const
 
 bool property_verdict_tablet::is_unproved(const std::string &property) const
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   const auto it = results.find(property);
   return it != results.end() && it->second.verdict > property_verdictt::Passed;
 }
 
 std::size_t property_verdict_tablet::unproved_count() const
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   return std::count_if(results.begin(), results.end(), [](const auto &entry) {
     return entry.second.verdict > property_verdictt::Passed;
   });
@@ -244,20 +244,20 @@ std::size_t property_verdict_tablet::unproved_count() const
 
 std::size_t property_verdict_tablet::size() const
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   return results.size();
 }
 
 std::map<std::string, property_resultt>
 property_verdict_tablet::snapshot() const
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   return results;
 }
 
 void property_verdict_tablet::clear()
 {
-  std::lock_guard lock(mutex);
+  std::scoped_lock lock(mutex);
   results.clear();
   recorded_this_round.clear();
   violation = false;

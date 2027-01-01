@@ -91,8 +91,8 @@ public:
   explicit jimple_constant(const std::string &value) : value(value)
   {
   }
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return value;
   }
@@ -101,7 +101,7 @@ public:
   {
     value = v;
   }
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -127,12 +127,12 @@ public:
   explicit jimple_symbol(std::string name) : var_name(name)
   {
   }
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return var_name;
   }
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -155,13 +155,13 @@ protected:
 class jimple_binop : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple BinOP";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -179,13 +179,13 @@ public:
 class jimple_cast : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple Cast";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -204,13 +204,13 @@ public:
 class jimple_lengthof : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple Lengthof";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -229,13 +229,13 @@ public:
 class jimple_newarray : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple New array";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -253,13 +253,13 @@ public:
 class jimple_expr_invoke : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple Invoke";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -298,13 +298,13 @@ protected:
 class jimple_virtual_invoke : public jimple_expr
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple Virtual Invoke";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -354,8 +354,8 @@ protected:
 class jimple_new : public jimple_newarray
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple New";
   }
@@ -380,13 +380,13 @@ public:
     : index(index), base(base)
   {
   }
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override
+  void from_json(const json &j) override;
+  std::string to_string() const override
   {
     return "Jimple Deref";
   }
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -406,18 +406,18 @@ public:
   explicit jimple_nondet(std::string mode) : mode(mode)
   {
   }
-  virtual std::string to_string() const override
+  std::string to_string() const override
   {
     return "Jimple Nondet";
   }
-  virtual void from_json(const json &) override
+  void from_json(const json &) override
   {
     assert("This class shouldn't be used from Jimple directly");
     abort();
   }
 
   const std::string mode; // Int, char, long, etc... e.g. Random().nextInt()
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -435,13 +435,13 @@ public:
 class jimple_static_member : public jimple_expr
 {
 public:
-  virtual std::string to_string() const override
+  std::string to_string() const override
   {
     return "Jimple Static Member";
   }
-  virtual void from_json(const json &j) override;
+  void from_json(const json &j) override;
 
-  virtual expr2tc to_expr2t(
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;
@@ -463,12 +463,12 @@ public:
 class jimple_virtual_member : public jimple_expr
 {
 public:
-  virtual std::string to_string() const override
+  std::string to_string() const override
   {
     return "Jimple Virtual Member";
   }
-  virtual void from_json(const json &j) override;
-  virtual expr2tc to_expr2t(
+  void from_json(const json &j) override;
+  expr2tc to_expr2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name) const override;

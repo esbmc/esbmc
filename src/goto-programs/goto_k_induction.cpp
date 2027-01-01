@@ -74,7 +74,7 @@ struct head_valuest
       is_dereference2t(e) &&
       (opaque ||
        std::any_of(written.begin(), written.end(), [this](const auto &w) {
-         return !frame_private.count(w.first);
+         return !frame_private.contains(w.first);
        })))
       return expr2tc();
     if (is_symbol2t(e))
@@ -83,7 +83,7 @@ struct head_valuest
       const auto it = written.find(name);
       if (it != written.end())
         return it->second;
-      return opaque && !frame_private.count(name) ? expr2tc() : e;
+      return opaque && !frame_private.contains(name) ? expr2tc() : e;
     }
     expr2tc result = e;
     bool known = true;
@@ -205,7 +205,7 @@ head_conditionst head_guards(
     if (instr.is_decl())
     {
       const irep_idt &name = to_code_decl2t(instr.code).value;
-      if (!address_taken.count(name))
+      if (!address_taken.contains(name))
         frame_private.insert(name);
     }
 
@@ -223,7 +223,7 @@ head_conditionst head_guards(
   {
     if (it->is_goto())
     {
-      const bool leaves = !rejoins.count(&*it->targets.front());
+      const bool leaves = !rejoins.contains(&*it->targets.front());
       if (!result.jumps_back(*it))
       {
         expr2tc g = rewrite || !wrote ? values.at_head(it->guard) : expr2tc();
@@ -271,8 +271,9 @@ head_conditionst head_guards(
         if (!is_symbol2t(e))
           return;
         const irep_idt &name = to_symbol2t(e).thename;
-        holds = holds && !written_after.count(name) && !declared.count(name) &&
-                (!opaque_after || frame_private.count(name));
+        holds = holds && !written_after.contains(name) &&
+                !declared.contains(name) &&
+                (!opaque_after || frame_private.contains(name));
       });
       if (holds)
         result.invariants.push_back(not2tc(it->guard));
@@ -310,8 +311,8 @@ bool get_entry_cond_rec(
   // We jumped outside the loop, don't collect this constraint. A jump that
   // comes back into the body adds none either, and program order cannot walk
   // it.
-  if (!conditions.positions.count(&*loop_head))
-    return !conditions.rejoins.count(&*loop_head);
+  if (!conditions.positions.contains(&*loop_head))
+    return !conditions.rejoins.contains(&*loop_head);
 
   goto_programt::targett tmp_head = loop_head;
   for (; tmp_head != loop_exit; tmp_head++)
@@ -348,7 +349,7 @@ bool get_entry_cond_rec(
       if (is_nil_expr(g))
       {
         // An exit the head's values cannot express adds no condition.
-        if (conditions.exits.count(&*tmp_head))
+        if (conditions.exits.contains(&*tmp_head))
           continue;
         return false;
       }
@@ -361,7 +362,7 @@ bool get_entry_cond_rec(
       // We need to walk the branches and collect constraints that force
       // the path inside the loop and reach the end of the loop body
 
-      auto const branch = &*tmp_head;
+      auto *const branch = &*tmp_head;
 
       // Walk the true branch
       bool true_branch = true;
@@ -568,7 +569,7 @@ void make_nondet_assign(
 bool contains_rec(const expr2tc &expr, const loopst::loop_varst &vars)
 {
   // Check this node first: if it's a tracked symbol or pointee, we're done.
-  if (vars.find(expr) != vars.end())
+  if (vars.contains(expr))
     return true;
 
   // Otherwise recurse into operands and stop at the first match.
@@ -584,7 +585,7 @@ bool contains_rec(const expr2tc &expr, const loopst::loop_varst &vars)
 void remove_unrelated_loop_cond(guardst &guards, const loopst &loop)
 {
   auto const &loop_vars = loop.get_modified_loop_vars();
-  if (!loop_vars.size())
+  if (loop_vars.empty())
   {
     guards.clear();
     return;
@@ -760,7 +761,7 @@ bool reaches_back_edge(
     work.pop_back();
     if (&*it == back_edge)
       return true;
-    if (!loop_range.count(&*it) || !seen.insert(&*it).second)
+    if (!loop_range.contains(&*it) || !seen.insert(&*it).second)
       continue;
 
     goto_programt::const_targetst successors;
@@ -806,11 +807,12 @@ std::vector<goto_programt::targett> collect_entry_jumps(
   std::vector<goto_programt::targett> jumps;
   for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
-    if (loop_range.count(&*it) || !it->is_goto())
+    if (loop_range.contains(&*it) || !it->is_goto())
       continue;
     for (const auto &target : it->targets)
       if (
-        target != loop.get_original_loop_head() && loop_range.count(&*target) &&
+        target != loop.get_original_loop_head() &&
+        loop_range.contains(&*target) &&
         reaches_back_edge(
           body, target, loop_range, back_edge, continue_past_failed_assertions))
       {
@@ -1037,7 +1039,8 @@ bool writes_tracked_variable(
 {
   lvalue = whole_object(lvalue);
   return check_var_name(lvalue) ||
-         (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
+         (is_symbol2t(lvalue) &&
+          declared.contains(to_symbol2t(lvalue).thename));
 }
 
 /// Whether every path through \p body stops at an ASSUME(false) before its end,
@@ -1152,7 +1155,7 @@ public:
 
   bool called_from_loop(const irep_idt &function) const
   {
-    return called_in_loop.count(function) != 0;
+    return called_in_loop.contains(function);
   }
 
   /// Whether it is inside a loop of \p function itself.
@@ -1174,7 +1177,7 @@ private:
         loops.begin(),
         loops.end(),
         [location](const std::unordered_set<unsigned> &loop) {
-          return loop.count(location) != 0;
+          return loop.contains(location);
         });
     }
   };
@@ -1362,7 +1365,7 @@ public:
   /// havoc it.
   bool assigned_in_loop(const irep_idt &symbol) const
   {
-    return looped.count(symbol) != 0;
+    return looped.contains(symbol);
   }
 
   /// Whether \p symbol is a local or parameter of a function other than
@@ -1378,8 +1381,8 @@ public:
     const irep_idt &name = to_symbol2t(symbol).thename;
     const auto it = defs.find(name);
     if (
-      it == defs.end() || pointer_address_taken.count(name) ||
-      (!owner.count(name) && looped.count(name)))
+      it == defs.end() || pointer_address_taken.contains(name) ||
+      (!owner.contains(name) && looped.contains(name)))
       return {};
     std::vector<expr2tc> values;
     for (const deft &d : it->second)
@@ -1388,7 +1391,7 @@ public:
         return {};
       if (
         d.argument_source &&
-        !pointer_address_taken.count(to_symbol2t(d.value).thename))
+        !pointer_address_taken.contains(to_symbol2t(d.value).thename))
         values.push_back(*d.argument_source);
       else
         values.push_back(d.value);
@@ -1705,7 +1708,7 @@ bool derivationst::keeps_object(
   const auto it = defs.find(name);
   if (
     own == owner.end() || own->second != function ||
-    address_taken.count(name) || it == defs.end())
+    address_taken.contains(name) || it == defs.end())
     return false;
   rootst out;
   return query(
@@ -1842,7 +1845,7 @@ bool derivationst::settled(
     const irep_idt &name = to_symbol2t(value).thename;
     if (name == "NULL")
       return true;
-    if (q.address_taken.count(name))
+    if (q.address_taken.contains(name))
       return false;
     if (!seen.insert(name).second)
       return true;
@@ -1851,7 +1854,7 @@ bool derivationst::settled(
     // object.
     const auto own = owner.find(name);
     const bool moves =
-      (own == owner.end() ? looped : looped_here).count(name) != 0;
+      (own == owner.end() ? looped : looped_here).contains(name);
     const bool kept =
       moves && own != owner.end() &&
       keeps_object(own->second, q.address_taken, q.addressless, value);
@@ -2005,19 +2008,19 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
   const irep_idt &name = to_symbol2t(symbol).thename;
   if (name == "NULL")
     return true;
-  if (q.address_taken.count(name))
+  if (q.address_taken.contains(name))
     return false;
 
   const auto own = owner.find(name);
   const bool global = own == owner.end();
   const bool here = !global && own->second == q.function;
-  const bool moves = (global ? looped : looped_here).count(name) != 0;
+  const bool moves = (global ? looped : looped_here).contains(name);
   if (global || here)
   {
     // check_var_name also rejects goto_convert's temporaries, which are
     // assigned like any other local but are often dead at the loop head.
     const bool named = check_var_name(symbol);
-    if (!named && name.as_string().find("::$tmp::") == std::string::npos)
+    if (!named && !name.as_string().contains("::$tmp::"))
       return false;
     // An integer is no address of its own: what it was computed from is.
     if (!moves && is_pointer_type(symbol))
@@ -2025,14 +2028,14 @@ bool derivationst::trace_symbol(queryt &q, const expr2tc &symbol) const
     // Before the loop it holds none of what the body assigns.
     if (global || (moves && q.outside))
       return false;
-    if (moves && !q.iteration.reassigned.count(name))
+    if (moves && !q.iteration.reassigned.contains(name))
       return named &&
              keeps_object(q.function, q.address_taken, q.addressless, symbol) &&
              root(q, symbol);
   }
   // The step havocs a callee's local at its loop's head, which the
   // assignments below do not show, unless nothing reads that havoc.
-  else if (moves && unsettled.count(name))
+  else if (moves && unsettled.contains(name))
     return false;
 
   // What every assignment to it computes; for one the body reassigns, every
@@ -2122,7 +2125,7 @@ bool derivationst::may_hold_address(
   if (is_symbol2t(value))
   {
     const irep_idt &name = to_symbol2t(value).thename;
-    if (q.address_taken.count(name))
+    if (q.address_taken.contains(name))
       return true;
     if (!seen.insert(name).second)
       return false;
@@ -2246,7 +2249,7 @@ bool entered_from_outside(
 {
   for (const auto &instr : function.body.instructions)
   {
-    if (loop.index.count(&instr))
+    if (loop.index.contains(&instr))
       continue;
     for (const auto &t : instr.targets)
       if (const auto f = loop.inner(t))
@@ -2346,7 +2349,7 @@ void exclude_read_after_exit(
     const goto_programt::const_targett it = work.back();
     work.pop_back();
     std::vector<bool> out = assigned_since.at(&*it);
-    if (!loop.index.count(&*it))
+    if (!loop.index.contains(&*it))
     {
       std::vector<irep_idt> reads;
       irep_idt assigned;
@@ -2401,7 +2404,7 @@ iterationt iteration_of(const goto_functiont &function, const loopst &loop)
   const auto in = must_assigned(body, assigned, vars, entries);
 
   for (const auto &var : vars)
-    if (!excluded.count(var.first))
+    if (!excluded.contains(var.first))
       iteration.reassigned.insert(var.first);
   for (size_t i = 0; i < size; ++i)
     for (const irep_idt &name : reads[i])
@@ -2571,7 +2574,7 @@ bool havocs_stored_pointer(const loop_writest &w, const covert &cover)
         held_by(w.points_to, w.loop, dereference2tc(get_empty_type(), ptr));
       return std::any_of(
         held.named.begin(), held.named.end(), [&](const expr2tc &object) {
-          return cover.loaded.count(object) != 0;
+          return cover.loaded.contains(object);
         });
     });
 }
@@ -2626,7 +2629,7 @@ bool havoc_written_objects(const loop_writest &w, loopst::loop_varst &through)
     return !check_var_name(ptr) || names(loop.get_modified_loop_vars(), name) ||
            w.derivations.assigned_in_loop(name) || names(cover.objects, name) ||
            names(clobbered, name) ||
-           (cover.anything && w.address_taken.count(name)) ||
+           (cover.anything && w.address_taken.contains(name)) ||
            !settled_at_head(w, ptr);
   };
   for (auto it = std::find_if(pointees.begin(), pointees.end(), moves);
@@ -2760,7 +2763,7 @@ bool loop_may(
 {
   forall_goto_functions (it, goto_functions)
   {
-    if (!it->second.body_available || reachable.count(it->first) == 0)
+    if (!it->second.body_available || !reachable.contains(it->first))
       continue;
     for (const auto &instr : it->second.body.instructions)
       if (does(instr.code) && shapes.in_loop(it->first, instr.location_number))
@@ -2965,7 +2968,8 @@ bool record_write_into(const expr2tc &lhs, list_writest &out)
 bool resolve_writes_into(list_writest &out)
 {
   const auto resolves = [&out](const irep_idt &t) {
-    return out.into.count(t) && !out.poisoned.count(t) && out.declared.count(t);
+    return out.into.contains(t) && !out.poisoned.contains(t) &&
+           out.declared.contains(t);
   };
   // A field write `t->g` through such a local writes inside the pointee too.
   for (auto it = out.scalars.begin(); it != out.scalars.end();)
@@ -2982,7 +2986,9 @@ bool resolve_writes_into(list_writest &out)
   for (const irep_idt &t : out.written_through)
   {
     auto it = out.into.find(t);
-    if (it == out.into.end() || out.poisoned.count(t) || !out.declared.count(t))
+    if (
+      it == out.into.end() || out.poisoned.contains(t) ||
+      !out.declared.contains(t))
       return false;
     out.elements.insert(it->second.begin(), it->second.end());
     out.through_locals.insert(t);
@@ -3232,7 +3238,7 @@ bool list_writes_of_range(
   // fields are then those of the objects it points to at the start.
   for (const auto *m : {&out.scalars, &out.elements})
     for (const expr2tc &field : *m)
-      if (assigned.count(to_symbol2t(list_pointer(field)).thename))
+      if (assigned.contains(to_symbol2t(list_pointer(field)).thename))
         return false;
   return true;
 }
@@ -3280,7 +3286,7 @@ bool cover_field_writes(
     return false;
   const std::set<irep_idt> frame = frame_names(fn);
   for (const irep_idt &t : writes.through_locals)
-    if (w.address_taken.count(t))
+    if (w.address_taken.contains(t))
       return false;
   for (const auto *m : {&writes.scalars, &writes.elements})
     for (const expr2tc &field : *m)
@@ -3288,14 +3294,14 @@ bool cover_field_writes(
       const expr2tc &pointer = list_pointer(field);
       const irep_idt &p = to_symbol2t(pointer).thename;
       if (
-        !frame.count(p) || w.address_taken.count(p) ||
+        !frame.contains(p) || w.address_taken.contains(p) ||
         names(w.loop.get_modified_loop_vars(), p))
         return false;
       if (
         scalar_only &&
         (!is_bv_type(field->type) || carries_address(field->type) ||
          !check_var_name(pointer) || w.derivations.assigned_in_loop(p) ||
-         writes.declared.count(p) || dead_at_head(w, p)))
+         writes.declared.contains(p) || dead_at_head(w, p)))
         return false;
     }
   havocs.vars.assign(writes.scalars.begin(), writes.scalars.end());
@@ -3381,7 +3387,7 @@ bool only_checks(
   const auto locals = frame_names(*f);
   const auto is_local = [&locals](const expr2tc &e) {
     return is_nil_expr(e) ||
-           (is_symbol2t(e) && locals.count(to_symbol2t(e).thename));
+           (is_symbol2t(e) && locals.contains(to_symbol2t(e).thename));
   };
 
   bool asserts = false;
@@ -3473,7 +3479,7 @@ bool decided_by_nondet(
   const auto is_nondet = [&nondet](const expr2tc &e) {
     const expr2tc v = strip_integral_casts(e);
     return is_symbol2t(v) && is_integral(v->type) &&
-           nondet.count(to_symbol2t(v).thename);
+           nondet.contains(to_symbol2t(v).thename);
   };
   const auto is_zero = [](const expr2tc &e) {
     return is_constant_int2t(e) && to_constant_int2t(e).value.is_zero();
@@ -3522,7 +3528,8 @@ void restate_exit_claims(
 
   // The head may reach its exit test through temporaries it declares, such as
   // the result of a __VERIFIER_nondet_*() loop condition.
-  std::unordered_set<irep_idt, irep_id_hash> declared, nondet;
+  std::unordered_set<irep_idt, irep_id_hash> declared;
+  std::unordered_set<irep_idt, irep_id_hash> nondet;
   goto_programt::targett test = head;
   for (; !test->is_goto(); ++test)
   {
@@ -3536,7 +3543,7 @@ void restate_exit_claims(
       const code_assign2t &assign = to_code_assign2t(test->code);
       if (
         !is_symbol2t(assign.target) ||
-        !declared.count(to_symbol2t(assign.target).thename))
+        !declared.contains(to_symbol2t(assign.target).thename))
         return;
       const irep_idt &temp = to_symbol2t(assign.target).thename;
       const expr2tc source = strip_integral_casts(assign.source);
@@ -3684,7 +3691,7 @@ bool enters_loop_conditionally(
   {
     if (
       !it->second.body_available || it->second.body.hide ||
-      !reachable.count(it->first))
+      !reachable.contains(it->first))
       continue;
     goto_loopst loops(it->first, goto_functions, it->second);
     for (const loopst &loop : loops.get_loops())
@@ -3728,8 +3735,8 @@ unsettled_by_loops(goto_functionst &goto_functions)
       const iterationt iteration = iteration_of(it->second, loop);
       for (const expr2tc &var : loop.get_modified_loop_vars())
         if (
-          is_symbol2t(var) && locals.count(to_symbol2t(var).thename) &&
-          !iteration.reassigned.count(to_symbol2t(var).thename))
+          is_symbol2t(var) && locals.contains(to_symbol2t(var).thename) &&
+          !iteration.reassigned.contains(to_symbol2t(var).thename))
           unsettled.insert(to_symbol2t(var).thename);
     }
   }

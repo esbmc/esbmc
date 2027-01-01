@@ -59,9 +59,7 @@ class contextt
   typedef std::function<void(symbolt &symbol)> symbol_delegate;
 
 public:
-  explicit contextt()
-  {
-  }
+  explicit contextt() = default;
   ~contextt() = default;
   contextt(const contextt &obj) = delete;
   contextt(contextt &&) noexcept = default;

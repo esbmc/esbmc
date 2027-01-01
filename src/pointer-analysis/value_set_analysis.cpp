@@ -94,7 +94,7 @@ void value_set_analysist::get_entries_rec(
   }
   else if (check_type(t))
   {
-    dest.emplace_back(identifier, std::move(suffix));
+    dest.emplace_back(identifier, suffix);
   }
 }
 
@@ -159,7 +159,7 @@ void value_set_analysist::convert(
     if (location == previous_location)
       continue;
 
-    if (location.is_nil() || location.get_file() == "")
+    if (location.is_nil() || location.get_file().empty())
       continue;
 
     // find value set

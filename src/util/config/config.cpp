@@ -9,7 +9,7 @@ configt config;
 
 void configt::ansi_ct::set_data_model(enum data_model dm)
 {
-  auto next = [m = static_cast<uint64_t>(dm)]() mutable {
+  auto next = [m = static_cast<uint64_t>(dm)] mutable {
     unsigned r = m & 0xff;
     m >>= 8;
     return r;
@@ -36,7 +36,7 @@ namespace
 struct eregex : std::regex
 {
   explicit eregex(std::string pat)
-    : std::regex(std::move(pat), std::regex_constants::extended)
+    : std::regex(pat, std::regex_constants::extended)
   {
   }
 };
@@ -218,7 +218,9 @@ bool configt::set(const cmdlinet &cmdline)
 #endif /* !def ESBMC_CHERI_CLANG */
 
   // this is the default
-  std::string arch = this_architecture(), os = this_operating_system(), flavor;
+  std::string arch = this_architecture();
+  std::string os = this_operating_system();
+  std::string flavor;
   int req_target = 0;
 
   if (cmdline.isset("i386-linux"))
@@ -345,7 +347,7 @@ bool configt::set(const cmdlinet &cmdline)
  * Kept out of that chain, which is already over the complexity gate. */
 #if defined(__riscv) && __riscv_xlen == 64
 #  define ESBMC_OTHER_HOST_ARCH "riscv64"
-#elif defined(__riscv)
+#elifdef __riscv
 #  define ESBMC_OTHER_HOST_ARCH "riscv32"
 #else
 #  define ESBMC_OTHER_HOST_ARCH "unknown"

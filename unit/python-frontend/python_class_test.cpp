@@ -5,7 +5,7 @@
 #include <sstream>
 #include <python-frontend/class/python_class.h>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 //
 // Corresponding Python code:
