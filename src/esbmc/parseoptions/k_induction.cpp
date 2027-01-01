@@ -114,12 +114,13 @@ struct resultt
 };
 
 #ifndef _WIN32
-/** Tell the parent this child reached no answer. max_k_step is the sentinel the
- *  parent initialises solution[] with and tests for a crashed child, so
- *  reporting it keeps a failed run from being read as a completed one. */
-static void report_no_answer(int pipe_fd, resultt &r, uint64_t max_k_step)
+/** Tell the parent this child reached no answer. \p k is 0 if the child ended
+ *  without one. For a failed run it is max_k_step, the sentinel the parent
+ *  initialises solution[] with and tests for a crashed child, so that the run
+ *  is not read as a completed one. */
+static void report_no_answer(int pipe_fd, resultt &r, uint64_t k)
 {
-  r.k = max_k_step;
+  r.k = k;
   auto const len = write(pipe_fd, &r, sizeof(r));
   assert(len == sizeof(r) && "short write");
   (void)len; // ndebug
@@ -154,10 +155,7 @@ static void report_base_case_end(
     return;
   }
 
-  r.k = 0;
-  auto const len = write(pipe_fd, &r, sizeof(r));
-  assert(len == sizeof(r) && "short write");
-  (void)len; // ndebug
+  report_no_answer(pipe_fd, r, 0);
   log_status("Base case process finished (no bug found).\n");
 }
 #endif
@@ -671,11 +669,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Send information to parent that it couldn't prove the code
-    r.k = 0;
-
-    auto const len = write(forward_pipe[1], &r, sizeof(r));
-    assert(len == sizeof(r) && "short write");
-    (void)len; // ndebug
+    report_no_answer(forward_pipe[1], r, 0);
 
     log_status("Forward condition process finished (safety not proven).");
     return true;
@@ -701,7 +695,11 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Run bmc and only send results in two occasions:
     // 1. A proof was found, we send the step where it was found
     // 2. It couldn't find a proof
-    for (uint64_t k_step = k_step_base + 1; k_step <= max_k_step;
+    // A step disabled before it starts is not run, as its property table would
+    // list claims as passed.
+    for (uint64_t k_step = k_step_base + 1;
+         k_step <= max_k_step &&
+         !options.get_bool_option("disable-inductive-step");
          k_step += k_step_inc)
     {
       bmct bmc(goto_functions, options, context);
@@ -744,11 +742,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Send information to parent that it couldn't prove the code
-    r.k = 0;
-
-    auto const len = write(forward_pipe[1], &r, sizeof(r));
-    assert(len == sizeof(r) && "short write");
-    (void)len; // ndebug
+    report_no_answer(forward_pipe[1], r, 0);
 
     log_status("Inductive process finished (safety not proven).");
     return true;
