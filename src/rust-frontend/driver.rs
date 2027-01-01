@@ -2372,12 +2372,28 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a function of alloc or std for which rustc exports
-// no MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`,
-// the layout of the allocation of an `Rc` or `Arc`, or `process::exit` or `abort`.
+// The body in `runtime.rs` of `def`: a lookup in a Unicode table of core, or a function
+// of alloc or std for which rustc exports no MIR: a method of `String` that decodes
+// UTF-16, `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
+// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`, or
+// `process::exit` or `abort`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    // The crate may name its own modules as std does.
+    if def.is_local() {
+        return None;
+    }
     let path = tcx.def_path_str(def);
+    if let Some(lookup) = path.strip_prefix("core::unicode::unicode_data::") {
+        let class = match lookup {
+            "alphabetic::lookup_slow" => "alphabetic",
+            "n::lookup_slow" => "numeric",
+            // These have MIR, but its bit sets are slow with Z3 for a symbolic `char`.
+            "lowercase::lookup" => "lowercase",
+            "uppercase::lookup" => "uppercase",
+            _ => return None,
+        };
+        return runtime_item(tcx, &["unicode", class]);
+    }
     match path.as_str() {
         "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
             return runtime_item(tcx, &["cow", "add_text"]);
@@ -2401,16 +2417,16 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
         }
-        "std::process::exit" if !def.is_local() => {
+        "std::process::exit" => {
             return runtime_item(tcx, &["process", "exit"]);
         }
-        "std::process::abort" if !def.is_local() => {
+        "std::process::abort" => {
             return runtime_item(tcx, &["process", "abort"]);
         }
         _ => {}
     }
     let name = path.strip_prefix("std::string::String::")?;
-    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+    if name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
     }
     runtime_item(tcx, &["utf16", name])
@@ -2807,6 +2823,9 @@ fn instance_body<'tcx>(
     def: ty::InstanceKind<'tcx>,
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
+        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
+            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
+        }
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
         ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => {
             forwarding_body(tcx, id, "vec")
@@ -2831,9 +2850,6 @@ fn instance_body<'tcx>(
             once_body(tcx, id, model)
         }
         ty::InstanceKind::Item(id) if errno_kind(tcx, id) => errno_kind_body(tcx, id),
-        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
-            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
-        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
