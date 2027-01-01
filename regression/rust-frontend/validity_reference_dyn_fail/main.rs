@@ -11,6 +11,7 @@ impl Shape for Square {
 fn main() {
     let square = Square(3);
     let mut d: &dyn Shape = &square;
-    unsafe { *(&raw mut d as *mut usize) = 0 };
+    let null: *const dyn Shape = std::ptr::null::<Square>();
+    unsafe { *(&raw mut d as *mut *const dyn Shape) = null };
     let _e = d;
 }

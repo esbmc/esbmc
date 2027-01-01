@@ -14,7 +14,8 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 1 | no property checks on the entry condition k-induction assumes | not started; ready |
+| 0b | unknown pointer targets in the inductive step (soundness) | open, #14514 |
+| 1 | no property checks on the entry condition k-induction assumes | tried, not opened; needs 0b and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
@@ -382,7 +383,40 @@ exactly that:
 +    ends_path || cur_state->source.pc->inductive_step_instruction);
 ```
 
-Evidence so far, with a 10 s limit unless noted:
+Applied alone, this diff is unsound. On master before step 0b, a walk of a heap
+list with `while (p->v != 0)` that ends in a NULL dereference became `SUCCESSFUL`:
+the step saw only the node before the loop, and the check on the `ASSUME` was what
+kept it from deciding. With step 0b the walk is `FAILED` again, and the first five
+rows of §2 are still proved. Two more changes are needed:
+
+- *`--termination` keeps the checks.* It gives user loops no entry flag, so the
+  `ASSUME` is unconditional and can exclude every state. This program terminates
+  at once, but the diff reports it as non-terminating:
+
+  ```c
+  char a[1000];
+  int main(void)
+  {
+    unsigned i = 0, x = 0;
+    unsigned *p = &x;
+    char *s = a;
+    for (unsigned j = 0; j != 1000; j++)
+      while (s[i] != 0)
+        i++;
+    return 0;
+  }
+  ```
+
+- *The argument of §6 needs correcting.* A read outside a zero-initialised array
+  yields 0, not an unconstrained value, so the `ASSUME` can exclude the state. The
+  entry flag is what makes that harmless: a state that fails the condition skips
+  the havoc and the `ASSUME`. With the flag removed, a loop
+  `while (a[n] != 0) { *p = *p + 1; n++; }` entered at `n == 1000` for
+  `char a[1000]`, after a loop that counts to 1000, is proved safe. Pin it as
+  `UNKNOWN` with `--max-k-step 4`. The argument also needs the havoc to cover every
+  state at the head.
+
+Evidence from before these findings, with a 10 s limit unless noted:
 
 - all 432 comparable tests of `regression/k-induction`: no verdict changes, under
   Bitwuzla or Z3;

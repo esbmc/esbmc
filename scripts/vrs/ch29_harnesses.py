@@ -509,6 +509,26 @@ for name, object_type in {
     case(f"downcast_{name}", f"{setup}    assert!(b.downcast::<Code>().unwrap().0 == x);\n}}\n")
     case(f"downcast_{name}_fail", f"{setup}    assert!(b.downcast::<std::fmt::Error>().is_ok());\n}}\n")
 
+# `downcast_unchecked` to the type of the value, and to another of its layout.
+for name, object_type in {
+    "any": "Any",
+    "any_send": "Any + Send",
+    "any_send_sync": "Any + Send + Sync",
+}.items():
+    for t, other in (("u8", "i8"), ("u32", "i32"), ("i64", "u64")):
+        for suffix, to, check in (("", t, "=="), ("_value_fail", t, "!="), ("_wrong_fail", other, "==")):
+            case(f"downcast_unchecked_{name}_{t}{suffix}", f"""
+#![feature(downcast_unchecked)]
+use std::any::Any;
+
+fn main() {{
+    let x = esbmc::any_{t}();
+    let b: Box<dyn {object_type}> = Box::new(x);
+    let d = unsafe {{ b.downcast_unchecked::<{to}>() }};
+    assert!(*d {check} x as {to});
+}}
+""")
+
 if __name__ == "__main__":
     out = Path(sys.argv[1])
     for name, body in cases.items():

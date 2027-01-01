@@ -34,6 +34,7 @@ CC_DIAGNOSTIC_POP()
 #include <util/base/i2string.h>
 #include <util/message/message.h>
 #include <util/arith/mp_arith.h>
+#include <util/irep/pad_names.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/expr/symbolic_types.h>
@@ -73,6 +74,10 @@ bool clang_c_convertert::convert_top_level_decl()
   {
     ASTContext = &AST->getASTContext();
 
+    std::unordered_set<std::string> seen;
+    if (!ASTContext->getLangOpts().CPlusPlus)
+      collect_later_tags(*ASTContext->getTranslationUnitDecl(), seen);
+
     // This is the whole translation unit. We don't represent it internally
     exprt dummy_decl;
     if (get_decl(*ASTContext->getTranslationUnitDecl(), dummy_decl))
@@ -82,6 +87,24 @@ bool clang_c_convertert::convert_top_level_decl()
   assert(current_functionDecl == nullptr);
 
   return false;
+}
+
+void clang_c_convertert::collect_later_tags(
+  const clang::DeclContext &context,
+  std::unordered_set<std::string> &seen)
+{
+  for (const clang::Decl *decl : context.decls())
+  {
+    const auto *record = llvm::dyn_cast<clang::RecordDecl>(decl);
+    if (!record || !record->isCompleteDefinition())
+      continue;
+    if (
+      !record->getName().empty() &&
+      !seen.insert(record->getName().str()).second)
+      later_tags.insert(record);
+    // C declares the tags inside a struct at the scope around it.
+    collect_later_tags(*record, seen);
+  }
 }
 
 // This method convert declarations. They are called when those declarations
@@ -6152,6 +6175,15 @@ static const clang::NamedDecl *specialised_context(const clang::Decl &decl)
   return nullptr;
 }
 
+std::string
+clang_c_convertert::later_tag_suffix(const clang::RecordDecl &record)
+{
+  const clang::RecordDecl *definition = record.getDefinition();
+  if (!definition || !later_tags.count(definition))
+    return "";
+  return "_at_" + identifier_suffix(get_decl_location_name(*definition));
+}
+
 void clang_c_convertert::get_decl_name(
   const clang::NamedDecl &nd,
   std::string &name,
@@ -6172,7 +6204,8 @@ void clang_c_convertert::get_decl_name(
     {
       // Anonymous fields, generate a name based on the field index
       const clang::FieldDecl &fd = static_cast<const clang::FieldDecl &>(nd);
-      name = "__anon_field_" + std::to_string(fd.getFieldIndex());
+      name =
+        std::string(anon_field_prefix) + std::to_string(fd.getFieldIndex());
       id = name;
     }
     return;
@@ -6276,6 +6309,8 @@ void clang_c_convertert::get_decl_name(
         suffix += "_m" + std::to_string(at.getLocation().getRawEncoding());
       name += "_at_" + identifier_suffix(suffix);
     }
+
+    name += later_tag_suffix(rd);
 
     // A specialisation, or a member of one, over a local declaration.
     std::vector<const clang::NamedDecl *> locals;

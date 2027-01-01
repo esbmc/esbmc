@@ -597,12 +597,16 @@ static bool array_with_chain_may_propagate(
   return !infinite || is_symbol2t(current);
 }
 
-/// Whether an incremental strategy is driving the unwind. Both re-bound it
-/// themselves rather than reading a folded guard, so carrying a `with` costs
-/// without paying (#7597, and constant_propagation's own opt-out).
-static bool incremental_strategy_active()
+/// Whether --incremental-bmc or --k-induction keeps a `with` of @p type from
+/// being carried. They unwind from the minimum k whatever the bound, so
+/// carrying one mostly costs time (#7597). Python carries all of them. Rust
+/// carries structs: an enum is one, and its tag selects the loops that run
+/// (#14367).
+static bool incremental_strategy_opts_out(const type2tc &type)
 {
-  return config.language.lid != language_idt::PYTHON &&
+  const language_idt language = config.language.lid;
+  return language != language_idt::PYTHON &&
+         !(language == language_idt::RUST && is_struct_type(type)) &&
          (config.options.get_bool_option("incremental-bmc") ||
           config.options.get_bool_option("k-induction"));
 }
@@ -673,7 +677,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
   if (is_with2t(expr))
   {
-    if (incremental_strategy_active())
+    if (incremental_strategy_opts_out(expr->type))
       // Carrying a `with` significantly slows these strategies, and they
       // don't heavily rely on constants to find loop bounds: they unwind from
       // the minimum k even if the loop size is known.
@@ -1291,7 +1295,7 @@ expr2tc goto_symex_statet::pin_symbolic_updates(
 
   // The literal branch has no opt-out of its own to inherit, so take it here
   // for both.
-  if (incremental_strategy_active())
+  if (incremental_strategy_opts_out(l2_lhs->type))
     return expr2tc();
 
   // Whether a pinned read is accepted is left to constant_propagation alone: a

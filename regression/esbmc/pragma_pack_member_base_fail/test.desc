@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property
+^\*\* 1 of \d+ properties failed
+^VERIFICATION FAILED$

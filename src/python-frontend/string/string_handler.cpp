@@ -3258,6 +3258,16 @@ exprt string_handler::type_or_parameter_length(
 {
   if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
     return length;
+  // A folded `chr(233) + "a"` is an array whose type does not give the length.
+  if (
+    arg_expr.type().is_array() &&
+    type_utils::is_char_integer(arg_expr.type().subtype()) &&
+    converter_.has_non_ascii_str_literal())
+  {
+    exprt call = codepoint_length(get_array_base_address(arg_expr));
+    call.location() = converter_.get_location_from_decl(call_json);
+    return call;
+  }
   if (
     arg_expr.is_code() || !arg_expr.type().is_pointer() ||
     !type_utils::is_char_storage(arg_expr.type().subtype()))
