@@ -1022,3 +1022,16 @@ BigInt object_base_alignment(
 
   return std::max(a, base_alignment_bump(size));
 }
+
+void raise_to_allocated_alignment(
+  typet &type,
+  const type2tc &type2,
+  const namespacet &ns)
+{
+  if (!declines_alignment(type, ns))
+    return;
+
+  const BigInt a = base_alignment_bump(type_byte_size_expr(type2, &ns));
+  if (alignment(type, ns) < a)
+    type.set("alignment", constant_exprt(a, size_type()));
+}
