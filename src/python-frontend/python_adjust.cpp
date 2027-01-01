@@ -1342,7 +1342,8 @@ void python_adjust::adjust_type(type2tc &type)
           st.alignment,
           st.python_aggregate,
           st.has_bases,
-          st.bases);
+          st.bases,
+          st.max_field_alignment);
       }
       else
       {
@@ -1353,7 +1354,8 @@ void python_adjust::adjust_type(type2tc &type)
           ut.member_pretty_names,
           ut.name,
           ut.packed,
-          ut.alignment);
+          ut.alignment,
+          ut.max_field_alignment);
       }
     }
 
