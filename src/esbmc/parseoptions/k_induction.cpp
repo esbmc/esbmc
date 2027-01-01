@@ -314,6 +314,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       "base case", "forward condition", "inductive step"};
     uint64_t solution[NUM_CHILD_PROCESSES] = {
       max_k_step, max_k_step, max_k_step};
+    const auto solved = [&](PROCESS_TYPE p) {
+      return finished[p] && solution[p] != 0 && solution[p] != max_k_step;
+    };
 
     // Keep reading until we find an answer
     while (
@@ -391,17 +394,13 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
       // If either the base case found a bug or the forward condition
       // finds a solution, present the result
-      if (
-        finished[BASE_CASE] && (solution[BASE_CASE] != 0) &&
-        (solution[BASE_CASE] != max_k_step))
+      if (solved(BASE_CASE))
         break;
 
       // If the either the forward condition or inductive step finds a
       // solution, first check if base case couldn't find a bug in that code,
       // if there is no bug, inductive step can present the result
-      if (
-        finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-        (solution[FORWARD_CONDITION] != max_k_step))
+      if (solved(FORWARD_CONDITION))
       {
         // If base case finished, then we can present the result
         if (finished[BASE_CASE])
@@ -424,9 +423,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         (void)len; // ndebug
       }
 
-      else if (
-        finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-        (solution[INDUCTIVE_STEP] != max_k_step))
+      else if (solved(INDUCTIVE_STEP))
       {
         // If base case finished, then we can present the result
         if (finished[BASE_CASE])
@@ -454,9 +451,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       kill(i, SIGKILL);
 
     // Check if a solution was found by the base case
-    if (
-      finished[BASE_CASE] && (solution[BASE_CASE] != 0) &&
-      (solution[BASE_CASE] != max_k_step))
+    if (solved(BASE_CASE))
     {
       log_result(
         "\nBug found by the base case (k = {})\nVERIFICATION FAILED",
@@ -465,9 +460,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the forward condition
-    if (
-      finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-      (solution[FORWARD_CONDITION] != max_k_step))
+    if (solved(FORWARD_CONDITION))
     {
       // We should only present the result if the base case finished
       // and haven't crashed (if it crashed, solution will be max_k_step)
@@ -483,9 +476,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the inductive step
-    if (
-      finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-      (solution[INDUCTIVE_STEP] != max_k_step))
+    if (solved(INDUCTIVE_STEP))
     {
       // We should only present the result if the base case finished
       // and haven't crashed (if it crashed, solution will be max_k_step)
