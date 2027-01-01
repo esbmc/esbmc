@@ -678,9 +678,7 @@ protected:
 
   /** Claim, assume or halt at a call to \p identifier past its recursion
    *  bound. */
-  void recursion_bound(
-    const goto_functiont &goto_function,
-    const irep_idt &identifier);
+  void recursion_bound(const irep_idt &identifier);
 
   /** Convert an actual argument to its parameter's type, claiming the call
    *  undefined when the two are incompatible. */
@@ -717,6 +715,13 @@ protected:
    */
   void run_intrinsic(
     const code_function_call2t &call,
+    reachability_treet &art,
+    const std::string &symname);
+
+  /** Run @p symname if it is one of the intrinsics that check and access
+   *  memory. Returns whether it is. */
+  bool run_memory_intrinsic(
+    const code_function_call2t &func_call,
     reachability_treet &art,
     const std::string &symname);
 
