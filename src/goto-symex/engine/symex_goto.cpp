@@ -76,6 +76,82 @@ static size_t count_nodes_up_to(const expr2tc &expr, size_t limit)
   return n;
 }
 
+/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
+static bool is_choice_of_constants(const expr2tc &value)
+{
+  if (is_if2t(value))
+    return is_choice_of_constants(to_if2t(value).true_value) &&
+           is_choice_of_constants(to_if2t(value).false_value);
+  return is_constant_int2t(value) ||
+         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
+}
+
+/// @p op with its operand number @p at replaced by @p choice, as a `?:` over
+/// the results; nil if one of them does not fold to a constant.
+static expr2tc
+apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
+{
+  const bool held = is_typecast2t(choice);
+  if (held || is_if2t(choice))
+  {
+    const expr2tc &cond =
+      held ? to_typecast2t(choice).from : to_if2t(choice).cond;
+    const expr2tc a = apply_to_choice(
+      op, at, held ? gen_one(choice->type) : to_if2t(choice).true_value);
+    const expr2tc b = apply_to_choice(
+      op, at, held ? gen_zero(choice->type) : to_if2t(choice).false_value);
+    if (is_nil_expr(a) || is_nil_expr(b))
+      return expr2tc();
+    // The form the simplifier gives `c ? 1 : 0`.
+    if (held && a == gen_one(op->type) && b == gen_zero(op->type))
+      return typecast2tc(op->type, cond);
+    return if2tc(op->type, cond, a, b);
+  }
+  expr2tc applied = op;
+  size_t n = 0;
+  applied->Foreach_operand([&n, at, &choice](expr2tc &e) {
+    if (n++ == at)
+      e = choice;
+  });
+  simplify(applied);
+  return is_constant_int2t(applied) ? applied : expr2tc();
+}
+
+/// Whether @p type is a signed bit, whose true value is -1, but 1 under --ir.
+static bool is_signed_bit(const type2tc &type)
+{
+  return is_signedbv_type(type) && type->get_width() == 1;
+}
+
+/// A cast of a choice of constants, or arithmetic on one and constants, as a
+/// choice of the results, which is what the simplifier reads bounds from; nil
+/// for anything else.
+static expr2tc fold_into_choice(const expr2tc &op)
+{
+  if (!is_bv_type(op) || is_if2t(op) || is_signed_bit(op->type))
+    return expr2tc();
+  const expr2tc *choice = nullptr;
+  size_t at = 0;
+  size_t n = 0;
+  size_t variable = 0;
+  op->foreach_operand([&](const expr2tc &e) {
+    // The other operand of a cast is its rounding mode.
+    const bool constant = !is_nil_expr(e) && is_constant_int2t(e);
+    if (!constant && !(is_typecast2t(op) && n > 0))
+    {
+      choice = &e;
+      at = n;
+      ++variable;
+    }
+    ++n;
+  });
+  if (
+    variable != 1 || is_nil_expr(*choice) || !is_bv_type(*choice) ||
+    is_signed_bit((*choice)->type) || !is_choice_of_constants(*choice))
+    return expr2tc();
+  return apply_to_choice(op, at, *choice);
+}
+
 bool goto_symext::chase_copies(expr2tc &expr) const
 {
   if (is_nil_expr(expr))
@@ -96,6 +172,11 @@ bool goto_symext::chase_copies(expr2tc &expr) const
     if (chase_copies(e))
       changed = true;
   });
+  if (const expr2tc folded = fold_into_choice(expr))
+  {
+    expr = folded;
+    return true;
+  }
   return changed;
 }
 
@@ -129,16 +210,6 @@ void goto_symext::record_copy_definition(
     return;
   copy_definitions.set(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);
-}
-
-/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
-static bool is_choice_of_constants(const expr2tc &value)
-{
-  if (is_if2t(value))
-    return is_choice_of_constants(to_if2t(value).true_value) &&
-           is_choice_of_constants(to_if2t(value).false_value);
-  return is_constant_int2t(value) ||
-         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
 }
 
 void goto_symext::record_phi_definition(
