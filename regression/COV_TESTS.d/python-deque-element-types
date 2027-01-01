@@ -4,3 +4,4 @@ regression/python/deque_float_from_name_append
 regression/python/deque_float_popleft
 regression/python/deque_str_iteration
 regression/python/deque_float_elements_fail
+regression/python/deque_str_elements_fail
