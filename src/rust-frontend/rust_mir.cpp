@@ -752,7 +752,15 @@ private:
   void lower_statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
-  void loop_invariant(const rust_terminatort &object);
+  void annotation(
+    const rust_terminatort &object,
+    const std::string &intrinsic,
+    bool used);
+  void contract_clause(const rust_terminatort &object);
+  bool is_plain(size_t type) const;
+  void mark_contract(size_t which, symbolt &symbol) const;
+  static bool states_clause(const rust_terminatort &object);
+  std::set<size_t> clause_functions;
   void slice_equality(const rust_terminatort &object);
   void zero_fill(const rust_operandt &object, size_t line);
   void slice_index_failure(const rust_terminatort &object);
@@ -764,7 +772,8 @@ private:
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
-    const expr2tc &value);
+    const expr2tc &value,
+    std::optional<size_t> which = std::nullopt);
   std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
@@ -3300,7 +3309,12 @@ void convertert::terminator(const rust_terminatort &object)
     call(object);
     break;
   case rust_opt::loop_invariant:
-    loop_invariant(object);
+    annotation(
+      object, "__ESBMC_loop_invariant", config.options.loop_invariants_used());
+    break;
+  case rust_opt::requires_:
+  case rust_opt::ensures:
+    contract_clause(object);
     break;
   case rust_opt::slice_eq:
     slice_equality(object);
@@ -3569,6 +3583,8 @@ void convertert::scan_statements()
     {
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
+      if (states_clause(blocks.data[j].terminator))
+        clause_functions.insert(blocks.data[j].terminator.callee);
       track_uninit |=
         mir.is_unsafe &&
         (end == rust_opt::alloc || end == rust_opt::realloc ||
@@ -4101,16 +4117,23 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
   return false;
 }
 
-// GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
-// that reads it moves the closure's call along with each check of the result,
-// so it must directly precede this one.
-void convertert::loop_invariant(const rust_terminatort &object)
+// GOTO conversion turns the call of `intrinsic` into a LOOP_INVARIANT or, for a
+// clause of a contract, an ASSUME. The pass that reads it moves the call of
+// the condition along with each check of the result, so it must directly
+// precede this one.
+void convertert::annotation(
+  const rust_terminatort &object,
+  const std::string &intrinsic,
+  bool used)
 {
   if (may_write_memory(mir, index(object.callee, mir.functions.size)))
     throw std::runtime_error(
-      "unsupported Rust loop invariant that may write memory at line " +
-      std::to_string(object.line));
-  if (!config.options.loop_invariants_used())
+      "unsupported Rust " +
+      std::string(
+        object.op == rust_opt::loop_invariant ? "loop invariant"
+                                              : "contract clause") +
+      " that may write memory at line " + std::to_string(object.line));
+  if (!used)
     return;
   call(object);
   const auto [holds, type] = place(object.dst);
@@ -4119,19 +4142,99 @@ void convertert::loop_invariant(const rust_terminatort &object)
   const type2tc signature = code_type2tc(
     std::vector<type2tc>{get_bool_type()},
     get_empty_type(),
-    std::vector<irep_idt>{"invariant"},
+    std::vector<irep_idt>{"condition"},
     false);
   body.push_back(code_function_call2tc(
     expr2tc(),
-    library_function("__ESBMC_loop_invariant", signature),
+    library_function(intrinsic, signature),
     std::vector<expr2tc>{truth(holds)},
     location(object.line)));
+}
+
+void convertert::contract_clause(const rust_terminatort &object)
+{
+  const bool used = config.options.contracts_enabled();
+  // The contract pass calls functions without passing on which bytes of their
+  // arguments are uninitialised.
+  if (used && track_uninit)
+    throw std::runtime_error(
+      "unsupported Rust contract in a crate that may read uninitialised "
+      "memory at line " +
+      std::to_string(object.line));
+  annotation(
+    object,
+    object.op == rust_opt::ensures ? "__ESBMC_ensures" : "__ESBMC_requires",
+    used);
+}
+
+// Whether every bit pattern is a value of the type and holds no address.
+bool convertert::is_plain(size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  const auto plain = [this](size_t member) { return is_plain(member); };
+  switch (info.kind)
+  {
+  case rust_typet::reference:
+  case rust_typet::enum_:
+  case rust_typet::slice:
+  case rust_typet::opaque:
+  case rust_typet::dyn_:
+  case rust_typet::fn_pointer:
+  case rust_typet::char_:
+  case rust_typet::union_:
+  case rust_typet::tail_struct:
+    return false;
+  case rust_typet::array:
+    return is_plain(info.pointee);
+  case rust_typet::boolean:
+    return is_bool_type(types[type]);
+  case rust_typet::tuple:
+  case rust_typet::struct_:
+    return !info.validity.size &&
+           std::ranges::all_of(
+             std::span(info.fields.data, info.fields.size), plain);
+  default:
+    return true;
+  }
+}
+
+bool convertert::states_clause(const rust_terminatort &object)
+{
+  return object.op == rust_opt::requires_ || object.op == rust_opt::ensures;
+}
+
+// Tells the contract pass which functions evaluate a clause, and whether it can
+// replace a call of one with a contract: the pass havocs what the pointers
+// among the arguments point to, but not what a slice or a `Vec` does, and the
+// result, which must be a valid value.
+void convertert::mark_contract(size_t which, symbolt &symbol) const
+{
+  const auto &input = mir.functions.data[which];
+  typet type = symbol.get_type();
+  if (clause_functions.contains(which))
+    type.set("#contract_clause", true);
+  else if (
+    std::ranges::none_of(
+      std::span(input.blocks.data, input.blocks.size),
+      [](const rust_blockt &block) { return states_clause(block.terminator); }))
+    return;
+  else if (may_write_memory(mir, which))
+    type.set("#not_replaceable", "it may write memory");
+  else if (!is_plain(type_index(input.locals.data[0].type)))
+    type.set(
+      "#not_replaceable",
+      "its result may hold a pointer, an enum, a char, a value restricted to "
+      "a range or, in a crate with unsafe code, a bool");
+  else
+    type.set("#writes_nothing", true);
+  symbol.set_type(type);
 }
 
 void convertert::add_function_symbol(
   const std::string &id,
   const type2tc &function_type,
-  const expr2tc &value)
+  const expr2tc &value,
+  std::optional<size_t> which)
 {
   symbolt symbol;
   symbol.id = id;
@@ -4140,6 +4243,8 @@ void convertert::add_function_symbol(
   symbol.module = "rust";
   symbol.set_type(function_type);
   symbol.set_value(value);
+  if (which && config.options.contracts_enabled())
+    mark_contract(*which, symbol);
   if (context.move(symbol))
     invalid("duplicate function symbol " + id);
 }
@@ -7143,7 +7248,8 @@ void convertert::function(size_t which)
     terminator(lowered.terminator);
     end_loops(input, pending);
   }
-  add_function_symbol(function_id, signatures[which], code_block2tc(body));
+  add_function_symbol(
+    function_id, signatures[which], code_block2tc(body), which);
 }
 
 // Emits the shared jump back to each loop head whose last source in `pending`
