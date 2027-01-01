@@ -1,0 +1,4 @@
+CORE
+main.c
+--sv-comp --multi-property --forward-condition
+^ERROR: --forward-condition cannot be combined with --sv-comp for a program that starts a thread$
