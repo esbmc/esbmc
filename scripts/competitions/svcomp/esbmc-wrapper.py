@@ -1318,6 +1318,7 @@ def statically_proved(prop, arch, benchmark, esbmc_ci, witness_path):
                  "--no-align-check --no-div-by-zero-check --no-vla-size-check "
                  "--no-library-assertions --enable-unreachability-intrinsic "
                  f"--memlimit {STATIC_CHECK_MEMLIMIT} "
+                 "--interval-analysis-bitwise "
                  f"--witness-output {witness_name(benchmark, esbmc_ci)} --static-reachability-check")
   else:
     return False
