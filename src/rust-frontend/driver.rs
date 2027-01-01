@@ -6459,6 +6459,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             let concrete = self.vtable_type(value, rustc_abi::Size::ZERO, object)?;
             return Some(self.dyn_tag(object, concrete));
         }
+        let value = match value {
+            ConstValue::Indirect { alloc_id, offset }
+                if t.is_fn_ptr() || thin_pointer(self.tcx, t) =>
+            {
+                self.stored_pointer(alloc_id, offset)?
+            }
+            _ => value,
+        };
         // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
         // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
         // propagates through the cast back only if it is made by one.
@@ -6587,6 +6595,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.push_unwritten(temp.value as usize, vec![value, Projection::Field(0)]);
         }
         Some(temp)
+    }
+    // The thin pointer that a static or a borrowed constant holds.
+    fn stored_pointer(
+        &self,
+        alloc_id: interpret::AllocId,
+        offset: rustc_abi::Size,
+    ) -> Option<ConstValue> {
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let range = interpret::alloc_range(offset, self.tcx.data_layout.pointer_size());
+        let pointer = memory.inner().read_scalar(&self.tcx, range, true);
+        pointer.ok().map(ConstValue::Scalar)
     }
     // The struct `t` whose only data is the pointer that `op` makes of `value`.
     fn wrap_pointer(&self, op: Op, value: FfiOperand, t: Ty<'tcx>) -> Option<FfiOperand> {

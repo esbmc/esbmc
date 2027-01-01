@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: unsafe \{ COUNT \} == 5
+^VERIFICATION FAILED$
