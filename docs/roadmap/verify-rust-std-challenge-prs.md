@@ -5476,3 +5476,7 @@ challenges also name, and unsized `T` are rejected. The functions have no contra
 in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
 Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (feature `unique_rc_arc`), then slices of any length.
+
+### Challenge 27: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (PR vrs/arc-default-static)
+
+Status: in progress (this PR).
