@@ -9156,6 +9156,18 @@ static exprt indexed_char_to_string(
   return strings.char_to_string(rhs);
 }
 
+/// The object name of the symbol that types a store to @p target, whose name is
+/// @p name. An attribute gets one that no variable can have: under its own name
+/// it would hide a function or a global of that name from the scope.
+static std::string
+target_symbol_name(const nlohmann::json &target, const std::string &name)
+{
+  const nlohmann::json *root = &target;
+  while (root->value("_type", "") == "Subscript")
+    root = &(*root)["value"];
+  return root->value("_type", "") == "Attribute" ? "." + name : name;
+}
+
 /// The variable that an assignment to @p sid binds: @p found, or the module's
 /// one, which `global s` makes `s = s.upper()` bind.
 static symbolt *bound_symbol(
@@ -9448,7 +9460,7 @@ void python_converter::get_var_assign(
   {
     // Extract name and set in symbol ID
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     annotated_name = name;
 
@@ -9663,10 +9675,10 @@ void python_converter::get_var_assign(
 
     // Normal assignment handling
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     lhs_symbol = resolve_subscript_base_symbol(
-      target, name, symbol_table_.find_symbol(sid.to_string()));
+      target, sid.get_object(), symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
     lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);
