@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary
+errno holds its last value$
+^VERIFICATION FAILED$
