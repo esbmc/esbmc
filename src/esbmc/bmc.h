@@ -368,9 +368,12 @@ private:
   size_t barren_interleaving_budget() const;
 
   /// Under --all-runs a later interleaving replaces the solver, so the first
-  /// failing interleaving's solver and equation are kept for its trace.
+  /// failing interleaving's solver and equation are kept for its trace. The SMT
+  /// probes share one solver and equation between all interleavings, so there
+  /// the trace is reported at once.
   std::unique_ptr<smt_convt> failed_solver;
   std::shared_ptr<symex_target_equationt> failed_eq;
+  bool trace_reported = false;
   void keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
   void restore_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
 
