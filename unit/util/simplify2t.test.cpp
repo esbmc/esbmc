@@ -1621,6 +1621,67 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "byte_extract of a struct's bits reads the member that holds the byte",
+  "[byte][simplify]")
+{
+  // struct { u32 word; struct { bool on; u8 tag; } in[2]; }
+  const type2tc u8 = get_uint8_type();
+  const type2tc u32 = get_uint_type(32);
+  const std::vector<irep_idt> names{"on", "tag"};
+  const type2tc inner = struct_type2tc(
+    std::vector<type2tc>{get_bool_type(), u8}, names, names, "inner", false);
+  const type2tc pair =
+    array_type2tc(inner, constant_int2tc(size_type2(), 2), false);
+  const std::vector<irep_idt> outer_names{"word", "in"};
+  const type2tc outer = struct_type2tc(
+    std::vector<type2tc>{u32, pair}, outer_names, outer_names, "outer", false);
+
+  const auto element = [&](bool on, unsigned tag) {
+    return constant_struct2tc(
+      inner,
+      std::vector<expr2tc>{
+        on ? gen_true_expr() : gen_false_expr(), constant_int2tc(u8, tag)});
+  };
+  const expr2tc word = symbol2tc(u32, "word");
+  const expr2tc object = constant_struct2tc(
+    outer,
+    std::vector<expr2tc>{
+      word,
+      constant_array2tc(
+        pair, std::vector<expr2tc>{element(false, 9), element(true, 7)})});
+
+  for (const bool big_endian : {false, true})
+  {
+    const auto byte = [&](int offset) {
+      return byte_extract2tc(
+        u8,
+        bitcast2tc(get_uint_type(64), object),
+        constant_int2tc(ptraddr_type2(), offset),
+        big_endian);
+    };
+    const auto folded = [&](int offset) {
+      const expr2tc result = byte(offset)->simplify();
+      REQUIRE(!is_nil_expr(result));
+      REQUIRE(is_constant_int2t(result));
+      return to_constant_int2t(result).value.to_int64();
+    };
+    REQUIRE(folded(4) == 0);
+    REQUIRE(folded(5) == 9);
+    REQUIRE(folded(6) == 1);
+    REQUIRE(folded(7) == 7);
+
+    // A byte of the symbolic member is taken from that member alone.
+    REQUIRE(
+      byte(1)->simplify() ==
+      byte_extract2tc(
+        u8, word, constant_int2tc(ptraddr_type2(), 1), big_endian));
+    // Past the end, the solver's out-of-bounds value stays.
+    const expr2tc past = byte(8)->simplify();
+    REQUIRE((is_nil_expr(past) || !is_constant_int2t(past)));
+  }
+}
+
+TEST_CASE(
   "Bitwise reassoc: skip fold for >64-bit destination types",
   "[bitwise][reassoc][wide]")
 {

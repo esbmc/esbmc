@@ -8376,6 +8376,76 @@ expr2tc constant_array2t::do_simplify() const
   return expr2tc();
 }
 
+/// The integer or Boolean inside the struct or array @p value that holds the
+/// whole byte at @p bit, or nil. @p bit becomes relative to it. The members lie
+/// as the solver concatenates them, in both byte orders.
+static expr2tc scalar_with_byte(expr2tc value, BigInt &bit)
+{
+  while (is_struct_type(value) || is_array_type(value))
+  {
+    if (is_array_type(value))
+    {
+      const type2tc element = to_array_type(value->type).subtype;
+      const unsigned width = element->get_width();
+      if (width == 0)
+        return expr2tc();
+      value =
+        index2tc(element, value, constant_int2tc(index_type2(), bit / width));
+      bit = bit % width;
+      continue;
+    }
+    const struct_type2t &type = to_struct_type(value->type);
+    std::size_t i = 0;
+    for (; i < type.members.size(); ++i)
+    {
+      const unsigned width = type.members[i]->get_width();
+      if (bit < width)
+        break;
+      bit -= width;
+    }
+    if (i == type.members.size())
+      return expr2tc();
+    value = member2tc(type.members[i], value, type.member_names[i]);
+  }
+  if (!is_bv_type(value) && !is_bool_type(value))
+    return expr2tc();
+  const unsigned width = value->type->get_width();
+  return width % 8 == 0 && bit % 8 == 0 && bit < width ? value : expr2tc();
+}
+
+/// The byte that @p extract reads from a struct cast to one integer, read from
+/// the member that holds it, or nil.
+static expr2tc byte_of_struct(const byte_extract2t &extract)
+{
+  const expr2tc &bits = extract.source_value;
+  const expr2tc &offset = extract.source_offset;
+  if (
+    !is_bitcast2t(bits) || !is_struct_type(to_bitcast2t(bits).from) ||
+    !is_constant_int2t(offset) || to_constant_int2t(offset).value.is_negative())
+    return expr2tc();
+  const expr2tc &object = to_bitcast2t(bits).from;
+  try
+  {
+    if (
+      extract.type != get_uint8_type() ||
+      bits->type->get_width() != object->type->get_width())
+      return expr2tc();
+    BigInt bit = to_constant_int2t(offset).value * 8;
+    const expr2tc scalar = scalar_with_byte(object, bit);
+    if (!scalar)
+      return expr2tc();
+    return byte_extract2tc(
+      extract.type,
+      bitcast2tc(get_uint_type(scalar->type->get_width()), scalar),
+      constant_int2tc(offset->type, bit / 8),
+      extract.big_endian);
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 expr2tc byte_extract2t::do_simplify() const
 {
   // expr2t::simplify walks operands bottom-up before invoking do_simplify,
@@ -8491,7 +8561,7 @@ expr2tc byte_extract2t::do_simplify() const
     }
   }
 
-  return expr2tc();
+  return byte_of_struct(*this);
 }
 
 expr2tc byte_update2t::do_simplify() const
