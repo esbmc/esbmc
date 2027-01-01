@@ -15,8 +15,9 @@ To create a new ESBMC release on GitHub, follow these steps:
 
 ### Create a Branch for the Release
 
-Create a branch appropriately named for this release and switch to it, in this
-case:
+Create a branch appropriately named for this release and switch to it. Start from
+`master`, or from an older commit if the release must leave out recent changes;
+then cherry-pick the fixes it needs. In this case:
 
 ```sh
 git switch -c v8.1
@@ -60,17 +61,19 @@ Allow 2 other maintainers to review your PR as usual, approve and merge it.
 
 ### Tagging the Commit
 
-Create a tag for the commit with the version change, make sure to name it
-according to the version you're releasing. In this case `v8.1`:
+Tag the commit that you tested, and name the tag after the version. If `master`
+has moved on since then, tag the release branch and not the merge commit of the
+PR, which also contains the newer changes. Versions 9.0.1 to 9.0.3 were tagged on
+their release branches. In this case `v8.1`:
 
 ```sh
 git tag v8.1
 ```
 
-Push the tag to origin:
+Push only this tag to origin:
 
 ```sh
-git push --tags
+git push origin v8.1
 ```
 
 > [!IMPORTANT]
