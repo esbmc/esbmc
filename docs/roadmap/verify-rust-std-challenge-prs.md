@@ -5561,3 +5561,8 @@ challenges' crates were not compared, and CBMC was not run on the crates again.
 **What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
 
 Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Native Rust frontend: the alignment of heap allocations (esbmc#14659)
+
+Status: in progress (this PR, `vrs/fix-14659-heap-alignment`). Chosen by the rule that a wrong verdict outranks a missing feature: a heap object is taken to be aligned to
+16 whatever its `Layout` asks, so misaligned accesses to the buffers of the `Box`, `Rc`, `Arc`, `Vec` and `String` challenges are not reported.
