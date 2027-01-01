@@ -1223,6 +1223,33 @@ exprt python_converter::str_dunder_call(
   return call;
 }
 
+/// The call of the getter that reads @p name off @p object, the value of
+/// @p node, when @p name is a property of its class. Nil otherwise, and when
+/// the class has a subclass, whose own getter the type of @p object would miss.
+exprt python_converter::read_property(
+  const exprt &object,
+  const std::string &name,
+  const nlohmann::json &node)
+{
+  const typet type = resolve_operand_type(object, symbol_table_, ns);
+  if (is_converting_lhs || !type.is_struct())
+    return nil_exprt();
+  const std::string cls = class_name_of(type);
+  if (
+    !json_utils::is_property_method((*ast_json)["body"], cls, name) ||
+    json_utils::has_subclass(cls, *ast_json))
+    return nil_exprt();
+  const symbolt *getter = find_dunder_method(cls, name);
+  if (!getter)
+    return nil_exprt();
+  exprt call = build_call_expr(
+    *getter,
+    to_code_type(getter->get_type()).return_type(),
+    {dunder_ref_arg(object)});
+  call.location() = get_location_from_decl(node);
+  return call;
+}
+
 /// The __repr__ of the instance that @p node, an element of a list display,
 /// evaluates to, when the source fixes its class: a constructor call, or a name
 /// bound once, to one. Null otherwise.

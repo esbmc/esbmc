@@ -3604,7 +3604,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
               return symbol_expr(*class_attr);
         }
 
-        return nil_exprt();
+        return read_property(base_expr, attr_name, base_node);
       };
 
       // Handle nested attribute chain (e.g., self.b.a)
