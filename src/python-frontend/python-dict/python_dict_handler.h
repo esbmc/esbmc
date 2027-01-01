@@ -400,12 +400,15 @@ public:
    * @param right Right JSON AST node
    * @param lhs Left operand expression (modified in place)
    * @param rhs Right operand expression (modified in place)
+   * @param membership Whether RHS is the container of an `in` or `not in`,
+   *   which keeps its own type
    */
   void resolve_dict_subscript_types(
     const nlohmann::json &left,
     const nlohmann::json &right,
     exprt &lhs,
-    exprt &rhs);
+    exprt &rhs,
+    bool membership);
 
   bool is_retypable_subscript(const nlohmann::json &node);
 
@@ -430,6 +433,7 @@ public:
   /// into the empty dict, else str.
   typet key_type_or_default(const typet &key_type, const exprt &dict_expr);
   typet resolve_stored_key_type(const exprt &dict_expr);
+  typet recorded_number_key_type(const exprt &dict_expr) const;
 
   /**
    * @brief Handles dict.popitem() method calls.
@@ -638,6 +642,13 @@ public:
     auto it = m.find(dict_sym_id);
     return it != m.end() ? it->second : empty;
   }
+
+  /// Records the key type that the annotation `dict[K, V]` of a parameter
+  /// states. The dict itself is built by the caller, so nothing else tells how
+  /// to read a key taken from `list(d)` or `sorted(d)`.
+  void seed_param_key_type(
+    const std::string &param_id,
+    const nlohmann::json &annotation);
 
   /**
    * @brief Handles dict.update() method calls.

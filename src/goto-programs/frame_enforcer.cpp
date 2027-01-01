@@ -750,9 +750,11 @@ void frame_enforcert::enforce_frame_rule(
     const expr2tc &var = entry.original_expr;
     const expr2tc snap = frame_baseline(entry, mode);
 
-    // If directly assigned, skip — no constraint needed
-    const auto &direct = classified.direct_targets;
-    if (std::find(direct.begin(), direct.end(), var) != direct.end())
+    // If directly assigned, skip — no constraint needed. A pointer names
+    // itself as well as its pointee.
+    if (
+      std::find(explicit_assigns.begin(), explicit_assigns.end(), var) !=
+      explicit_assigns.end())
       continue;
 
     if (frame_named_elements(classified, var, snap, mode, dest, loc))
@@ -811,9 +813,11 @@ frame_enforcert::collect_global_variables(const contextt &context)
     if (!s.static_lifetime && !python_global)
       return;
 
-    // Skip internal ESBMC symbols
-    std::string sym_name = id2string(s.name);
-    if (sym_name.starts_with("__ESBMC_"))
+    // Skip internal ESBMC symbols. Some show only in the id that they are:
+    // a summarised loop uses c:@__ESBMC_array_loop$loop_element$1.
+    if (
+      id2string(s.name).starts_with("__ESBMC_") ||
+      id2string(s.id).contains("__ESBMC_"))
       return;
 
     // Build symbol expression

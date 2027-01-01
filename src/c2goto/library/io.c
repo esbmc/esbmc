@@ -190,6 +190,25 @@ __ESBMC_HIDE:;
   return fopen("", "w+b");
 }
 
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+/* The caller frees the name. */
+char *tempnam(const char *directory, const char *prefix)
+{
+__ESBMC_HIDE:;
+  size_t size = nondet_ulong();
+  __ESBMC_assume(size >= 2);
+  char *name = nondet_bool() ? malloc(size) : NULL;
+  if (!name)
+  {
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  __ESBMC_assume(name[0] != 0);
+  name[size - 1] = 0;
+  return name;
+}
+#endif
+
 /* C17 7.21.5.4: a failure to close the old file is ignored, and the error
  * indicator is cleared. */
 FILE *freopen(
@@ -498,22 +517,29 @@ __ESBMC_HIDE:;
   }
 }
 
+/* C17 7.21.7.1p2: an unsigned char converted to an int, or EOF. */
+static int __esbmc_read_character(void)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? EOF : nondet_uchar();
+}
+
 int fgetc(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getc(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getchar()
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  return __esbmc_read_character();
 }
 
 int getw(FILE *stream)

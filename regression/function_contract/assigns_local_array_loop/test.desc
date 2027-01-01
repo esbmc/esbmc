@@ -1,0 +1,4 @@
+CORE
+main.c
+--enforce-contract sum --unwind 5
+^VERIFICATION SUCCESSFUL$

@@ -1,0 +1,4 @@
+regression/python/loop_target_attribute
+regression/python/loop_target_attribute_fail
+regression/python/loop_target_nested
+regression/python/loop_target_nested_fail

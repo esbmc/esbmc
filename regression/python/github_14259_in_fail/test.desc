@@ -1,0 +1,6 @@
+CORE
+main.py
+--unwind 4 --multi-property
+^VERIFICATION FAILED$
+^\s+FAILED\s+\[.*\]\s+line\s+3\s+assertion
+^\s+FAILED\s+\[.*\]\s+line\s+6\s+assertion

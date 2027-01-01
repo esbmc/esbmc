@@ -1,0 +1,6 @@
+regression/python/bare_call_in_method
+regression/python/bare_call_in_method_fail
+regression/python/bare_call_typed_builtin
+regression/python/bare_call_typed_builtin_fail
+regression/python/own_method_like_builtin
+regression/python/own_method_like_builtin_fail

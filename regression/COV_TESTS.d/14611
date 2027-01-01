@@ -1,0 +1,6 @@
+regression/k-induction/github_14611
+regression/k-induction/github_14611_fail
+regression/k-induction/github_14611_fail_fast_fail
+regression/k-induction/github_14611_incremental
+regression/k-induction/github_14611_inductive
+regression/k-induction/github_14611_inductive_fail

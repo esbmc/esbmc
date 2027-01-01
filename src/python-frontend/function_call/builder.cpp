@@ -1118,6 +1118,21 @@ bool function_call_builder::overridden_below(
   return false;
 }
 
+/// What @p expr, read in @p def, stands for: the value assigned to it when it
+/// is a name @p def binds nowhere else, else @p expr itself.
+static const nlohmann::json &
+once_assigned_value(const nlohmann::json &expr, const nlohmann::json &def)
+{
+  if (expr.value("_type", "") != "Name")
+    return expr;
+  const std::string name = expr["id"].get<std::string>();
+  std::vector<const nlohmann::json *> values;
+  json_utils::collect_plain_assigned_values(def["body"], name, values, true);
+  return values.size() == 1 && json_utils::count_name_bindings(def, name) == 1
+           ? *values[0]
+           : expr;
+}
+
 /// The module class built by the only return of @p def when that return is
 /// its last statement; empty otherwise.
 std::string
@@ -1126,12 +1141,14 @@ function_call_builder::sole_constructed_class(const nlohmann::json &def) const
   std::vector<const nlohmann::json *> returns;
   collect_returns(def["body"], returns);
   const nlohmann::json &last = def["body"].back();
-  if (
-    returns.size() != 1 || returns[0] != &last || last["value"].is_null() ||
-    last["value"].value("_type", "") != "Call" ||
-    last["value"]["func"].value("_type", "") != "Name")
+  if (returns.size() != 1 || returns[0] != &last || last["value"].is_null())
     return "";
-  const std::string built = last["value"]["func"].value("id", "");
+  const nlohmann::json &value = once_assigned_value(last["value"], def);
+  if (
+    value.value("_type", "") != "Call" ||
+    value["func"].value("_type", "") != "Name")
+    return "";
+  const std::string built = value["func"].value("id", "");
   return json_utils::is_class(built, converter_.ast()) &&
              converter_.class_mro(built)
            ? built
@@ -1139,9 +1156,9 @@ function_call_builder::sole_constructed_class(const nlohmann::json &def) const
 }
 
 /// The class `cls.method` constructs when its only return is the last
-/// statement and builds a module class, provided no class derived from @p cls,
-/// wherever it is defined, overrides it (the receiver may be an instance of
-/// one). Empty otherwise.
+/// statement and gives a new instance of a module class, provided no class
+/// derived from @p cls, wherever it is defined, overrides it (the receiver may
+/// be an instance of one). Empty otherwise.
 std::string function_call_builder::method_result_class(
   const std::string &cls,
   const std::string &method) const
@@ -1274,6 +1291,18 @@ function_call_builder::called_name_receiver(const std::string &name) const
     fn && is_code_type(migrate_symbol_type(*fn)) &&
     type_handler::is_list_model(to_code_type(fn->get_type()).return_type());
   return returns_list ? "list" : name;
+}
+
+// The id of a callee that is no nested function. It starts out with the class
+// of the caller, but a bare name read in a method is never a method.
+static symbol_id callee_id(
+  symbol_id id,
+  const std::string &func_type,
+  const std::string &class_name)
+{
+  if (func_type == "Name" && class_name.empty())
+    id.set_class("");
+  return id;
 }
 
 symbol_id function_call_builder::build_function_id() const
@@ -1899,7 +1928,7 @@ symbol_id function_call_builder::build_function_id() const
     }
   }
 
-  return function_id;
+  return callee_id(function_id, func_type, class_name);
 }
 
 static bool defines_class(const nlohmann::json &node, const std::string &name)
