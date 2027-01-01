@@ -2003,6 +2003,29 @@ class CoreVisitorsMixin:
         node.value = placeholder
         return node.targets[0].id
 
+    # The builtins that iterate over one argument, for which a dict is its keys.
+    _ITERATING_BUILTINS = frozenset(
+        ("all", "any", "frozenset", "list", "max", "min", "set", "sorted", "sum", "tuple"))
+
+    def _dict_of_keys(self, node):
+        """The name `d` of a known dict when `node` is `d` or `d.keys()`, else None."""
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "keys" and not node.args and not node.keywords):
+            node = node.func.value
+        if isinstance(node, ast.Name) and self._is_known_dict_name(node.id):
+            return node.id
+        return None
+
+    def _read_by_key(self, node, name):
+        """Make `key=d.get` in `max(d, key=d.get)` a `key=lambda k: d[k]`: every
+        key asked for is in the dict, and a lambda can be applied in place."""
+        for keyword in node.keywords:
+            value = keyword.value
+            if (keyword.arg == "key" and isinstance(value, ast.Attribute) and value.attr == "get"
+                    and isinstance(value.value, ast.Name) and value.value.id == name):
+                keyword.value = ast.parse(f"lambda ESBMC_key: {name}[ESBMC_key]", mode="eval").body
+                self.ensure_all_locations(keyword.value, value)
+
     def _is_known_dict_name(self, name):
         """True when `name` is reliably known to be bound to a dict.
 
@@ -2102,8 +2125,7 @@ class CoreVisitorsMixin:
         correctly-typed dict-keys list path — Python iterates a dict over its
         keys. Only fires for names reliably known to be dicts. (GitHub #4790)
         """
-        if not (isinstance(node.func, ast.Name)
-                and node.func.id in ("list", "sorted", "max", "min", "sum")):
+        if not (isinstance(node.func, ast.Name) and node.func.id in self._ITERATING_BUILTINS):
             return None
         if not node.args or (node.keywords and node.func.id == "list"):
             return None
@@ -2112,24 +2134,32 @@ class CoreVisitorsMixin:
         # a dict argument there is compared, not iterated, so leave it alone.
         if node.func.id in ("max", "min") and len(node.args) != 1:
             return None
-        first = node.args[0]
-        if not (isinstance(first, ast.Name) and self._is_known_dict_name(first.id)):
+        name = self._dict_of_keys(node.args[0])
+        if name is None:
             return None
+        self._read_by_key(node, name)
 
-        keys_call = ast.Call(func=ast.Attribute(value=ast.Name(id=first.id, ctx=ast.Load()),
-                                                attr="keys",
-                                                ctx=ast.Load()),
-                             args=[],
-                             keywords=[])
-        ast.copy_location(keys_call, node)
-        ast.fix_missing_locations(keys_call)
+        keys = ast.Call(func=ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()),
+                                           attr="keys",
+                                           ctx=ast.Load()),
+                        args=[],
+                        keywords=[])
+        # The str keys of a view are not typed as strs for a minimum, and a view
+        # cannot be copied for a sort by key. A sort by `d.__getitem__` is not one:
+        # it is done here, on the literal.
+        scanned = any(keyword.arg == "key" and not isinstance(keyword.value, ast.Attribute)
+                      for keyword in node.keywords)
+        if node.func.id in ("max", "min") or (node.func.id == "sorted" and scanned):
+            keys = self._builtin_call("list", [keys])
+        ast.copy_location(keys, node)
+        ast.fix_missing_locations(keys)
 
         # list(d) -> list(d.keys()): the list() wrapper keeps the result a
         # plain list rather than a keys view, which compares unequal to any
         # list (#8689). It still aliases the dict's keys member rather than
         # copying it, so mutating the result also mutates the dict.
         # sorted(d, key=..., reverse=...) -> sorted(d.keys(), key=..., reverse=...)
-        node.args[0] = keys_call
+        node.args[0] = keys
         self.generic_visit(node)
         return node
 
