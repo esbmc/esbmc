@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust thread-local of a type with drop glue at .*
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

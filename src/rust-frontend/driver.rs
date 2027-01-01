@@ -397,6 +397,10 @@ struct Types<'tcx> {
     // mutability): each is a global assigned its initializer once, at the
     // start of the entry function.
     mutable_statics: std::collections::HashSet<DefId>,
+    // That of alloc (`empty_arc_static`), if a lowered body names it: initialised
+    // with them, or found too late for that.
+    library_static: Option<DefId>,
+    missed_static: Option<DefId>,
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
@@ -2285,6 +2289,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || sync_item(tcx, def)
                         || thread_local_item(tcx, def)
                         || io_item(tcx, def)
+                        || tcx.def_path_str(def).starts_with("<std::process::ExitCode as ")
                 }
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
@@ -2367,12 +2372,28 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     .iter()
     .any(|module| path.starts_with(module))
 }
-// The body in `runtime.rs` of `def`, a function of alloc for which rustc exports no
-// MIR: a method of `String` that decodes UTF-16, `+=` of a `Cow<str>`, its
-// conversion to a `String`, `clone` or `default` of a `Box<str>`, `try_reserve`, or
-// the layout of the allocation of an `Rc` or `Arc`.
+// The body in `runtime.rs` of `def`: a lookup in a Unicode table of core, or a function
+// of alloc or std for which rustc exports no MIR: a method of `String` that decodes
+// UTF-16, `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
+// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`, or
+// `process::exit` or `abort`.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    // The crate may name its own modules as std does.
+    if def.is_local() {
+        return None;
+    }
     let path = tcx.def_path_str(def);
+    if let Some(lookup) = path.strip_prefix("core::unicode::unicode_data::") {
+        let class = match lookup {
+            "alphabetic::lookup_slow" => "alphabetic",
+            "n::lookup_slow" => "numeric",
+            // These have MIR, but its bit sets are slow with Z3 for a symbolic `char`.
+            "lowercase::lookup" => "lowercase",
+            "uppercase::lookup" => "uppercase",
+            _ => return None,
+        };
+        return runtime_item(tcx, &["unicode", class]);
+    }
     match path.as_str() {
         "<std::borrow::Cow<'a, str> as std::ops::AddAssign<&'a str>>::add_assign" => {
             return runtime_item(tcx, &["cow", "add_text"]);
@@ -2396,10 +2417,16 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
         }
+        "std::process::exit" => {
+            return runtime_item(tcx, &["process", "exit"]);
+        }
+        "std::process::abort" => {
+            return runtime_item(tcx, &["process", "abort"]);
+        }
         _ => {}
     }
     let name = path.strip_prefix("std::string::String::")?;
-    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+    if name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
         return None;
     }
     runtime_item(tcx, &["utf16", name])
@@ -2796,6 +2823,9 @@ fn instance_body<'tcx>(
     def: ty::InstanceKind<'tcx>,
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
+        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
+            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
+        }
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
         ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => {
             forwarding_body(tcx, id, "vec")
@@ -2820,9 +2850,6 @@ fn instance_body<'tcx>(
             once_body(tcx, id, model)
         }
         ty::InstanceKind::Item(id) if errno_kind(tcx, id) => errno_kind_body(tcx, id),
-        ty::InstanceKind::Item(id) if let Some(model) = body_model(tcx, id) => {
-            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
-        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -3714,6 +3741,20 @@ fn vec_from_raw_parts(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
+// `ManuallyDrop::drop` and `ManuallyDrop::take`, whose bodies drop or read the value
+// through a reference to it.
+fn manually_drop_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    matches!(tcx.item_name(def).as_str(), "drop" | "take")
+        && tcx
+            .inherent_impl_of_assoc(def)
+            .and_then(|i| {
+                tcx.type_of(i)
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .ty_adt_def()
+            })
+            .is_some_and(|adt| adt.is_manually_drop())
 }
 // The slice or `str` a struct wraps when it is the struct's only field
 // (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`) and does not raise its alignment.
@@ -4828,18 +4869,25 @@ fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) ->
         && sig.abi() == expected.abi()
         && sig.c_variadic() == expected.c_variadic()
 }
+// The static that alloc's `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` share.
+fn empty_arc_static(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local() && static_name(tcx, def) == "alloc::sync::STATIC_INNER_SLICE"
+}
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
 // The name of a static's global. Unlike `def_path_str`, it tells apart statics of
 // one name declared in different blocks. The `extern` declarations of one symbol
-// are one static.
+// are one static. A crate may be named `alloc` itself.
 fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
     if tcx.is_foreign_item(def) {
         return static_symbol(tcx, def).to_string();
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    format!("{}{path}", tcx.crate_name(def.krate))
+    match tcx.crate_name(def.krate).as_str() {
+        "alloc" if def.is_local() => format!("crate{path}"),
+        name => format!("{name}{path}"),
+    }
 }
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
@@ -7034,13 +7082,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(self.slot(temp, vec![]))
     }
+    // The static that an `Arc` of a `T` of `size` bytes, `offset` bytes into its
+    // `ArcInner`, may point to instead of the heap: `Arc<[T; 0]>` from a default `Arc<[T]>`.
+    fn empty_arc(&self, method: DefId, size: u64, offset: u64) -> Box<[FfiOperand]> {
+        let of_arc = self.tcx.def_path_str(method).starts_with("std::sync::");
+        if !of_arc || size != 0 || offset != 16 {
+            return Box::default();
+        }
+        let library = self.types.borrow().library_static;
+        let object = library.and_then(|def| {
+            let object = self.types.borrow().statics.get(&def).copied();
+            self.static_object(def, object?)
+        });
+        object.into_iter().collect()
+    }
     // Assigns each of the crate's mutable statics its initializer. A static
     // whose type or initializer is not lowered is not registered, so a use of
     // it is rejected as a constant.
     fn initialise_statics(&self) {
         let items = self.tcx.hir_crate_items(());
-        for id in items.definitions() {
-            let def_id = id.to_def_id();
+        let library = self.types.borrow().library_static;
+        for def_id in items.definitions().map(|id| id.to_def_id()).chain(library) {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
             }
@@ -7550,6 +7612,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     } else {
                         self.unsize_borrow(borrow, object, pointee, t)
                     };
+                }
+                drop(types);
+                if empty_arc_static(self.tcx, def_id) {
+                    self.types.borrow_mut().missed_static = Some(def_id);
+                    return None;
                 }
             }
         }
@@ -9340,6 +9407,22 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
     let sig = tcx.fn_sig(id).instantiate(tcx, args).skip_binder();
     is_eq && matches!(sig.inputs(), &[a, b] if element(a).is_some() && element(a) == element(b))
 }
+type Program = (Vec<Function>, Vec<TypeInfo>);
+fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Program, String> {
+    let mut types = Types::default();
+    let program = lower_functions(tcx, entry, &mut types);
+    let Some(missed) = types.missed_static else {
+        return program;
+    };
+    // The entry function is lowered first and initialises the statics, so start again.
+    let mut types = Types {
+        library_static: Some(missed),
+        // Their warnings are out.
+        extern_calls: types.extern_calls,
+        ..Default::default()
+    };
+    lower_functions(tcx, entry, &mut types)
+}
 // Lowers the entry point and every function instance reachable from it that
 // is crate-local or a core function with exported MIR; the entry point comes
 // first. A generic function is lowered once per instantiation, from its MIR
@@ -9349,9 +9432,12 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
 // line every location in its body reports.
 // A dyn call's dispatcher can only be built once every coercion to its trait
 // is known, so dispatchers are rebuilt until no function or coercion is new.
-fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
+fn lower_functions<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    entry: DefId,
+    types: &mut Types<'tcx>,
+) -> Result<Program, String> {
     let mut ids = vec![(ty::Instance::mono(tcx, entry), 0, None)];
-    let mut types = Types::default();
     let mut functions: Vec<Option<Function>> = Vec::new();
     let mut dispatched = None;
     let mut rounds = 0;
@@ -9364,9 +9450,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             }
             let lowered = match ids[index].0.def {
                 ty::InstanceKind::ClosureOnceShim { .. } => {
-                    closure_pointer_shim(tcx, index, &mut ids, &mut types)
+                    closure_pointer_shim(tcx, index, &mut ids, types)
                 }
-                _ => lower(tcx, index, &mut ids, &mut types),
+                _ => lower(tcx, index, &mut ids, types),
             };
             let function = lowered.map_err(|e| match ids[index].2 {
                 Some(call) => format!(
@@ -9397,7 +9483,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                 let (instance, _, call) = ids[index];
                 functions[index] = Some(match (instance.def, call) {
                     (ty::InstanceKind::Intrinsic(_), Some(call)) => {
-                        dispatch_layout(tcx, instance, call, &mut types).ok_or_else(|| {
+                        dispatch_layout(tcx, instance, call, types).ok_or_else(|| {
                             format!(
                                 "unsupported Rust size of a dyn value at {}",
                                 tcx.sess
@@ -9406,19 +9492,23 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                             )
                         })?
                     }
-                    _ => dispatch(tcx, index, &mut ids, &mut types)?,
+                    _ => dispatch(tcx, index, &mut ids, types)?,
                 });
             }
         }
     }
     types.record_dyn_sources(tcx)?;
-    if let Some(rejection) = vtable_read(tcx, &types) {
+    if let Some(rejection) = vtable_read(tcx, types) {
         return Err(rejection);
     }
-    if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
+    if let Some(rejection) = types.fn_address_read.take().filter(|_| types.fn_address) {
         return Err(rejection);
     }
-    if let Some(rejection) = types.exposed.filter(|_| !types.extern_calls.is_empty()) {
+    if let Some(rejection) = types
+        .exposed
+        .take()
+        .filter(|_| !types.extern_calls.is_empty())
+    {
         return Err(rejection);
     }
     let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
@@ -9428,7 +9518,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             functions[i].name = format!("{}#{}", functions[i].name, i);
         }
     }
-    Ok((functions, types.list))
+    Ok((functions, std::mem::take(&mut types.list)))
 }
 // A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
 fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
@@ -10595,6 +10685,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
+                    && !manually_drop_method(tcx, id)
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !rc_get_mut_unchecked(tcx, id, fn_args)
@@ -10870,6 +10961,30 @@ fn lower<'tcx>(
                     }
                     ctx.flush(&mut stmts, line);
                 }
+                // `ManuallyDrop::drop` in the crate's `unsafe` code: the value must be live and
+                // aligned, though its drop glue may not read it. The reference to it is
+                // checked, as `ValidValue` skips one to a struct with an unsized tail.
+                if let ([slot], true, "std::mem::ManuallyDrop::<T>::drop") =
+                    (&args[..], ctx.user_unsafe, name.as_str())
+                {
+                    let span = term.source_info.span;
+                    let value = fn_args.type_at(0);
+                    let (local, mut projection) = ctx.operand_place(&slot.node)?;
+                    // `ManuallyDrop.value: MaybeDangling`, then `MaybeDangling.0` unless that
+                    // is a slice, which a struct of only it is lowered as.
+                    projection.extend([Projection::Deref, Projection::Field(0)]);
+                    if value.is_sized(tcx, env) || value.is_trait() {
+                        projection.push(Projection::Field(0));
+                    } else if !value.is_slice() && !value.is_str() {
+                        return ctx.fail(span, "unsafe call");
+                    }
+                    let reference = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, value);
+                    let checked = ctx
+                        .build(reference, 0, Op::Ref, ctx.slot(local, projection))
+                        .map_or_else(|| ctx.fail(span, "unsafe call"), Ok)?;
+                    ctx.push_validity(checked, reference, false)?;
+                    ctx.flush(&mut stmts, line);
+                }
                 // `downcast_unchecked` and its siblings in the crate's `unsafe` code: std
                 // compiles out the `debug_assert!` of their contract, that the
                 // value is of type `T`. The vtable tag names that type.
@@ -10924,6 +11039,7 @@ fn lower<'tcx>(
                         let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
                         let size = (offset + layout.size.bytes()).next_multiple_of(align);
                         let pointer = ctx.operand(&pointer.node)?;
+                        let shared = ctx.empty_arc(id, layout.size.bytes(), offset);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::RcRaw,
@@ -10932,8 +11048,10 @@ fn lower<'tcx>(
                             rhs: FfiOperand::bits(Type::U64, align.into()),
                             overflow: size as usize,
                             variant: offset as usize,
+                            operands: Slice::from_slice(&shared),
                             ..Default::default()
                         });
+                        ctx.arena.borrow_mut().operands.push(shared);
                         if !tcx.def_path_str(id).contains("::Weak::") {
                             stmts.push(Statement {
                                 op: Op::RcStrong,
@@ -12076,9 +12194,17 @@ fn lower<'tcx>(
                     }
                     // A process abort ends the run abnormally, so a path that
                     // reaches one is reported as a failure.
-                    ("core", "std::intrinsics::abort", [], None) => {
+                    ("core", "std::intrinsics::abort", [], None)
+                    | ("std", "std::process::abort", [], None)
+                        if !id.is_local() =>
+                    {
                         t.op = Op::Panic;
                         message = "abort".into();
+                    }
+                    // Ends the run with any status, without running destructors.
+                    ("std", "std::process::exit", [_], None) if !id.is_local() => {
+                        t.op = Op::Assume;
+                        t.arg = FfiOperand::bits(Type::Boolean, 0);
                     }
                     // `OnceLock::get_or_try_init`, which is unstable, calls it for an `Err`.
                     // The model of `Once` does not read what it sets.
@@ -12709,7 +12835,7 @@ fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), 
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=downcast_unchecked,get_mut_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
+        "-Zallow-features=unique_rc_arc,downcast_unchecked,get_mut_unchecked,nonzero_bitwise,thin_box,nonzero_from_mut,nonzero_ops,allocator_api,box_vec_non_null,box_into_boxed_slice,alloc_slice_into_array,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.

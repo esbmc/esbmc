@@ -3701,17 +3701,7 @@ exprt string_handler::build_partition_tuple(
     tuple_type.tag(tag);
     set_python_aggregate_kind(tuple_type, "tuple");
 
-    // V.3: build the tuple struct value in IREP2, back-migrating once.
-    std::vector<expr2tc> members;
-    members.reserve(elems.size());
-    for (const exprt *e : elems)
-    {
-      expr2tc m2;
-      migrate_expr(*e, m2);
-      members.push_back(std::move(m2));
-    }
-    exprt tuple_expr =
-      migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
+    exprt tuple_expr = python_expr::build_struct(tuple_type, {a, b, c});
     tuple_expr.location() = location;
     return tuple_expr;
   };

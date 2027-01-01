@@ -329,6 +329,7 @@ bool clang_cpp_convertert::get_base_to_derived_member_pointer(
     convert_derived_to_base(
       this_expr,
       base_this,
+      derived,
       cast.path_begin(),
       cast.path_end(),
       true,

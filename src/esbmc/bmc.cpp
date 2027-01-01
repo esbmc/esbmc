@@ -789,9 +789,9 @@ void bmct::report_success()
   // An inductive-step proof covers the paths past the bound (#12006).
   if (saw_bounded_loop_truncation && !options.get_bool_option("inductive-step"))
     log_warning(
-      "the unwinding bound cut a loop short while unwinding checks were "
-      "disabled, so paths past the bound were assumed away rather than "
-      "verified; this result holds only up to that bound");
+      "the unwinding bound cut a loop or recursion short while unwinding "
+      "checks were disabled, so paths past the bound were assumed away rather "
+      "than verified; this result holds only up to that bound");
 
   log_success("\nVERIFICATION SUCCESSFUL");
 }
@@ -987,6 +987,16 @@ void bmct::show_program(const symex_target_equationt &eq)
   log_status("{}", oss.str());
 }
 
+bool bmct::has_more_to_explore() const
+{
+  // Only a strategy that raises the context bound sets this option.
+  const bool larger_context_bound =
+    symex->cs_bound_pruned &&
+    options.get_bool_option("suppress-bounded-success");
+  return symex->has_unexplored_schedule() || larger_context_bound ||
+         (saw_bounded_loop_truncation && has_larger_k(options));
+}
+
 void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
 {
   bool bs = options.get_bool_option("base-case");
@@ -1015,9 +1025,9 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
     // `is ? Unknown : Failed`). Printing that trace under --show-cex is a
     // separate decision from recording it, so the two conditions are separate.
     const bool is_violation = !is && !fc;
-    // A violation ends the run at this k. Where the bound cut a loop short, a
-    // claim symex discharged may still fail at a larger k (#13298).
-    if (is_violation && saw_bounded_loop_truncation && has_larger_k(options))
+    // A violation ends the run, and a claim symex discharged may still fail in
+    // what the run would have explored next (#13298, #14400).
+    if (is_violation && has_more_to_explore())
       goto_functionst::property_verdicts.withdraw_passed();
     // A verdict can be reached without a solver having been kept — no model to
     // read, so there is no trace to build and dereferencing it would crash.
@@ -2826,6 +2836,9 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   size_t barren_interleavings = 0;
   size_t verdicts_seen = 0;
   bool violation_seen = false;
+  // Under --all-runs a later interleaving no longer holds the claims that this
+  // one left undecided, so its result says nothing about them.
+  bool undecided_seen = false;
 
   smt_resultt res;
   do
@@ -2849,6 +2862,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     {
       if (res == P_SATISFIABLE)
         keep_failed_interleaving(eq);
+      undecided_seen |= res == P_ERROR;
 
       // --dead-code-check has to see every interleaving before it can call a
       // branch dead: each *live* probe comes back SAT, so stopping here would
@@ -2942,11 +2956,12 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   }
 
   restore_failed_interleaving(eq);
+  report_incomplete = report_incomplete | undecided_seen;
   if (interleaving_failed > 0)
     return P_SATISFIABLE;
   // Paths that symex cut at an unsupported construct were not verified.
-  if (
-    res == P_UNSATISFIABLE && options.get_bool_option("unsupported-construct"))
+  undecided_seen |= options.get_bool_option("unsupported-construct");
+  if (res == P_UNSATISFIABLE && undecided_seen)
     return P_ERROR;
   return res;
 }
@@ -3774,8 +3789,9 @@ smt_resultt bmct::multi_property_check(
   if (options.get_bool_option("coverage-measurement") && truncated_loops > 0)
     note_cov_incomplete(
       fmt::format(
-        "the unwinding bound cut off {} loop iteration(s) with unwinding "
-        "assertions disabled, so goals past the bound were never explored",
+        "the unwinding bound cut off {} loop or recursion iteration(s) with "
+        "unwinding assertions disabled, so goals past the bound were never "
+        "explored",
         truncated_loops));
   if (
     options.get_bool_option("coverage-measurement") &&

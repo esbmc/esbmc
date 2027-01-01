@@ -780,8 +780,7 @@ public:
    *  defined. */
   static bool is_const_static(const symbolt &sym)
   {
-    return sym.static_lifetime && !sym.is_extern &&
-           sym.get_type().cmt_constant();
+    return sym.static_lifetime && !sym.is_extern && sym.is_const_qualified();
   }
 
   /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static

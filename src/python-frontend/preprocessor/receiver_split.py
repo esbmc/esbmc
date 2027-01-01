@@ -32,7 +32,7 @@ import copy
 import itertools
 import re
 
-from preprocessor.binding_sites import binding_sites, mentions
+from preprocessor.binding_sites import binding_sites, mentions, stored_names
 from preprocessor.function_value_dispatch import _NESTED, _UNCOPYABLE, _visible_names
 from preprocessor.function_value_types import _REFLECTIVE
 from preprocessor.receiver_classes import (_module_classes, _own_nodes, _scope_blocks,
@@ -635,10 +635,7 @@ def _reads_only_own_names(fn):
     """Whether `fn` reads no name but its own parameters and locals and the
     builtins, so that it cannot see a copy of a split name."""
     own = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
-    own |= {
-        n.id
-        for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
+    own |= stored_names([fn])
     return all(n.id in own or hasattr(builtins, n.id) for n in ast.walk(fn)
                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
 

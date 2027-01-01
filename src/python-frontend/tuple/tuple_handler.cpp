@@ -245,19 +245,7 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   for (size_t i = 0; i < element_exprs.size(); i++)
     converter_.note_tuple_member_list(tuple_type, i, element_exprs[i]);
 
-  // Create the tuple struct expression. V.3: build the value in IREP2,
-  // back-migrating once. The operands are the already-materialised element temp
-  // symbols; a struct2t literal over them round-trips exactly through migrate.
-  std::vector<expr2tc> members;
-  members.reserve(element_exprs.size());
-  for (const exprt &e : element_exprs)
-  {
-    expr2tc e2;
-    migrate_expr(e, e2);
-    members.push_back(std::move(e2));
-  }
-  exprt tuple_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
+  exprt tuple_expr = python_expr::build_struct(tuple_type, element_exprs);
 
   // Set location information
   if (element.contains("lineno"))
@@ -439,7 +427,7 @@ exprt tuple_handler::coerce_to_tuple_type(
           from.components()[from_idx[k]].type(), to_members[to_idx[k]].type()))
       return value;
 
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   members.reserve(to_members.size());
   for (size_t i = 0, k = 0; i < to_members.size(); i++)
   {
@@ -451,11 +439,9 @@ exprt tuple_handler::coerce_to_tuple_type(
       elem = copy_str_to_member(elem, to_array_type(to_t), loc, target_block);
     else if (elem.type() != to_t)
       elem = typecast_exprt(elem, to_t);
-    expr2tc e2;
-    migrate_expr(elem, e2);
-    members.push_back(std::move(e2));
+    members.push_back(elem);
   }
-  return migrate_expr_back(constant_struct2tc(migrate_type(target), members));
+  return python_expr::build_struct(target, members);
 }
 
 void tuple_handler::raise_index_error(

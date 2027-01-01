@@ -1,6 +1,7 @@
 #include <solvers/smt/smt_solver.h>
 #include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/expr/type_byte_size.h>
+#include <algorithm>
 #include <functional>
 #include <map>
 
@@ -275,10 +276,10 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   flattened.emplace(
     bitcast2tc(to_type, ptr),
     ptr_flatten_entry{address, pointer, nullptr, in_heap, ctx_level, 0});
-  record_flattened_pointer(address, pointer, in_heap);
+  const size_t id = record_flattened_pointer(address, pointer, in_heap);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
-    flattened_values[value].emplace_back(ctx_level, flatten_count - 1);
+    flattened_values[value].emplace_back(ctx_level, id);
   return address;
 }
 
@@ -303,18 +304,31 @@ smt_astt smt_solver_baset::points_into_heap(const expr2tc &ptr)
   return inside;
 }
 
-void smt_solver_baset::record_flattened_pointer(
+size_t smt_solver_baset::record_flattened_pointer(
   smt_astt address,
   smt_astt pointer,
   smt_astt in_heap)
 {
+  smt_astt guard = step_guard ? step_guard : mk_smt_bool(true);
+  /* The ties of an equal entry are asserted already. It moves to the back,
+   * where decode_pointer_repr() looks for the latest flattens. */
+  const auto same = std::find_if(
+    ptr_flatten_history.begin(),
+    ptr_flatten_history.end(),
+    [&](const ptr_flatten_entry &e) {
+      return e.address == address && e.pointer == pointer && e.guard == guard &&
+             e.in_heap == in_heap;
+    });
+  if (same != ptr_flatten_history.end())
+  {
+    std::rotate(same, std::next(same), ptr_flatten_history.end());
+    const size_t id = ptr_flatten_history.back().id;
+    step_flattens.insert(id);
+    return id;
+  }
+
   const ptr_flatten_entry flat{
-    address,
-    pointer,
-    step_guard ? step_guard : mk_smt_bool(true),
-    in_heap,
-    ctx_level,
-    flatten_count++};
+    address, pointer, guard, in_heap, ctx_level, flatten_count++};
   step_flattens.insert(flat.id);
 
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
@@ -328,6 +342,7 @@ void smt_solver_baset::record_flattened_pointer(
   }
 
   ptr_flatten_history.push_back(flat);
+  return flat.id;
 }
 
 void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)

@@ -228,6 +228,12 @@ public:
    */
   bool setup_next_formula();
 
+  /**
+   *  Tell whether setup_next_formula would find another schedule, without
+   *  taking it. Call it after get_next_formula or setup_next_formula.
+   */
+  bool has_unexplored_schedule();
+
   /** GOTO functions we're operating over. */
   goto_functionst &goto_functions;
   /** Context we're operating upon */

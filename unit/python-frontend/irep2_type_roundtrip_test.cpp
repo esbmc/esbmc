@@ -1689,3 +1689,28 @@ TEST_CASE(
 
   migrate_namespace_lookup = saved;
 }
+
+TEST_CASE(
+  "build_struct gives the migrated form of a legacy struct",
+  "[python-frontend][irep2][struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct_typet pair;
+  pair.tag("tag-tuple_pair");
+  pair.components().emplace_back("element_0", "element_0", double_type());
+  pair.components().emplace_back("element_1", "element_1", size_type());
+  const std::vector<exprt> members = {
+    from_double(1.5, double_type()), from_integer(3, size_type())};
+
+  exprt legacy("struct", pair);
+  legacy.copy_to_operands(members[0], members[1]);
+  expr2tc migrated;
+  migrate_expr(legacy, migrated);
+
+  const exprt built = python_expr::build_struct(pair, members);
+  REQUIRE(built.id() == "struct");
+  REQUIRE(built.operands().size() == 2);
+  REQUIRE(full_eq(built, migrate_expr_back(migrated)));
+}

@@ -456,6 +456,12 @@ static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
   return args2;
 }
 
+exprt build_struct(const typet &t, const std::vector<exprt> &members)
+{
+  return migrate_expr_back(
+    constant_struct2tc(migrate_type(t), migrate_args(members)));
+}
+
 expr2tc build_call_expr2(
   const symbolt &fn,
   const type2tc &return_type,

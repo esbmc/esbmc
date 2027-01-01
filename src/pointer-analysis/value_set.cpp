@@ -1588,16 +1588,10 @@ void value_sett::get_reference_set_rec(const expr2tc &expr, object_mapt &dest)
       const symbolt *sym = ns.lookup(to_symbol2t(expr).thename);
       if (sym != nullptr)
       {
-        const irept &a = sym->get_type().find("alignment");
-        if (a.is_not_nil())
-        {
-          assert(a.is_constant());
-          irep_idt v = static_cast<const exprt &>(a).value();
-          BigInt V = binary2integer(v.as_string(), false);
-          assert(V.is_positive());
-          assert(V <= UINT_MAX);
-          obj.offset_alignment = V.to_uint64();
-        }
+        const BigInt alignment = sym->explicit_alignment();
+        assert(alignment <= UINT_MAX);
+        if (alignment > 0)
+          obj.offset_alignment = alignment.to_uint64();
       }
     }
 

@@ -193,10 +193,7 @@ static pointer_ref_kindt pointer_ref_kind(const typet &type)
   return pointer_ref_kindt::NONE;
 }
 
-/// An explicit `alignas` in bytes, or zero when the record has none. It travels
-/// as an `alignment` sub-irep and add_padding reads it back to size a record's
-/// trailing pad (docs/roadmap/scope-clang-cpp-irep2.md §7.4).
-static BigInt explicit_alignment(const typet &type)
+BigInt explicit_alignment(const typet &type)
 {
   const irept &a = type.find("alignment");
   if (a.is_nil())

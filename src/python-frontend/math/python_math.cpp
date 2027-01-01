@@ -1059,11 +1059,9 @@ exprt python_math::raise_divmod_type_error(
   raise.location() = converter.get_location_from_decl(element);
   converter.add_instruction(code_expressiont(raise));
   const typet int_t = type_handler_.get_typet(std::string("int"));
-  exprt tuple(
-    "struct",
-    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}));
-  tuple.copy_to_operands(gen_zero(int_t), gen_zero(int_t));
-  return tuple;
+  return python_expr::build_struct(
+    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}),
+    {gen_zero(int_t), gen_zero(int_t)});
 }
 
 exprt python_math::handle_divmod(
@@ -1127,25 +1125,24 @@ exprt python_math::handle_numeric_divmod(
 {
   // Determine the result type (promote to float if either operand is float)
   typet result_type = dividend.type();
+  // Use the shared tuple struct type (content-based tag) so a divmod result is
+  // sort-compatible with a tuple literal of the same element types: a
+  // hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b); x == (q, r)`
+  // crash on the SMT tuple-sort mismatch.
+  const auto pair = [&](const exprt &q, const exprt &r) {
+    return python_expr::build_struct(
+      converter.get_tuple_handler().create_tuple_struct_type(
+        {result_type, result_type}),
+      {q, r});
+  };
   if (is_float(dividend.type()) || is_float(divisor.type()))
   {
     result_type = double_type();
     if (const auto folded = try_fold_float_divmod(dividend, divisor))
     {
-      const auto [q, r] = *folded;
-
-      // Use the shared tuple struct type (content-based tag) so a divmod
-      // result is sort-compatible with a tuple literal of the same element
-      // types: a hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b);
-      // x == (q, r)` crash on the SMT tuple-sort mismatch.
-      struct_typet tuple_type =
-        converter.get_tuple_handler().create_tuple_struct_type(
-          {result_type, result_type});
-
-      exprt tuple_expr("struct", tuple_type);
-      tuple_expr.copy_to_operands(
-        from_double(q, result_type), from_double(r, result_type));
-      return tuple_expr;
+      return pair(
+        from_double(folded->first, result_type),
+        from_double(folded->second, result_type));
     }
 
     dividend = promote_to_double_if_needed(std::move(dividend));
@@ -1171,14 +1168,7 @@ exprt python_math::handle_numeric_divmod(
           r += rhs_val;
         }
 
-        struct_typet tuple_type =
-          converter.get_tuple_handler().create_tuple_struct_type(
-            {result_type, result_type});
-
-        exprt tuple_expr("struct", tuple_type);
-        tuple_expr.copy_to_operands(
-          from_integer(q, result_type), from_integer(r, result_type));
-        return tuple_expr;
+        return pair(from_integer(q, result_type), from_integer(r, result_type));
       }
     }
   }
@@ -1218,16 +1208,7 @@ exprt python_math::handle_numeric_divmod(
     remainder.copy_to_operands(dividend, quotient_times_divisor);
   }
 
-  // Create a tuple struct to hold both values
-  struct_typet tuple_type =
-    converter.get_tuple_handler().create_tuple_struct_type(
-      {result_type, result_type});
-
-  // Build the tuple expression
-  exprt tuple_expr("struct", tuple_type);
-  tuple_expr.copy_to_operands(quotient, remainder);
-
-  return tuple_expr;
+  return pair(quotient, remainder);
 }
 
 exprt python_math::handle_sin(exprt operand, const nlohmann::json &element)

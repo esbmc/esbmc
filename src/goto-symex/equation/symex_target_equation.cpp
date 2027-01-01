@@ -790,22 +790,9 @@ bool symex_target_equationt::check_for_duplicate_assigns() const
   return well_formed;
 }
 
-unsigned int symex_target_equationt::clear_assertions()
+void symex_target_equationt::clear_assertions()
 {
-  unsigned int num_asserts = 0;
-
-  for (SSA_stepst::iterator it = SSA_steps.begin(); it != SSA_steps.end(); ++it)
-  {
-    if (it->type == symex_targett::ASSERT)
-    {
-      SSA_stepst::iterator it2 = it;
-      --it;
-      SSA_steps.erase(it2);
-      num_asserts++;
-    }
-  }
-
-  return num_asserts;
+  SSA_steps.remove_if([](const SSA_stept &step) { return step.is_assert(); });
 }
 
 struct runtime_encoded_equationt::solver_statet
@@ -936,6 +923,25 @@ void runtime_encoded_equationt::pop_ctx()
   conv.pop_ctx();
   scoped_end_points.pop_back();
   solver_state->states.pop_back();
+}
+
+void runtime_encoded_equationt::clear_assertions()
+{
+  // Both the scopes and the conversion resume after a step that must outlive
+  // the removal; end() stands for the start of the equation.
+  const auto last_kept = [this](SSA_stepst::iterator it) {
+    while (it != SSA_steps.end() && it->is_assert())
+      it = it == SSA_steps.begin() ? SSA_steps.end() : std::prev(it);
+    return it;
+  };
+  for (SSA_stepst::iterator &end_point : scoped_end_points)
+    end_point = last_kept(end_point);
+  cvt_progress = last_kept(cvt_progress);
+
+  for (equation_conversion_statet &state : solver_state->states)
+    state.assertions.clear();
+
+  symex_target_equationt::clear_assertions();
 }
 
 void runtime_encoded_equationt::convert(

@@ -15,6 +15,8 @@
 /// the parallel one from a symex of that base case, as its parent reports the
 /// step's proof only after the base case has checked k. Without that record
 /// nothing converts.
+/// A claim on an instruction k-induction inserts never qualifies, as the base
+/// case does not run it.
 /// Otherwise the claim is asserted on every unwinding (#2328, #11116).
 
 #include <goto-symex/engine/goto_symex.h>
@@ -172,6 +174,12 @@ void goto_symext::record_base_case_inside_loop(const expr2tc &guard)
 bool goto_symext::claim_is_induction_hypothesis()
 {
   if (!base_case_cut_loops || cur_state->source.pc->inductive_assertion)
+    return false;
+
+  // The base case skips what k-induction inserts, so it checked no claim there,
+  // unless the instruction restates a claim of the program.
+  const goto_programt::instructiont &pc = *cur_state->source.pc;
+  if (pc.inductive_step_instruction && !pc.restates)
     return false;
 
   // The claim's loop L is the outermost loop around it, possibly through the
