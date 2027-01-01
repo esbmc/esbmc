@@ -2,6 +2,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.arm_names import name_variables_per_arm
 from preprocessor.binding_sites import binding_sites, has_yield
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
@@ -653,6 +654,7 @@ class ModuleRewriteMixin:
         unroll_mixed_class_loops(node)
         if entry:
             dispatch_class_value_calls(node)
+            name_variables_per_arm(node)
             split_path_dependent_receivers(node, self.module_name)
         refuse_path_dependent_receivers(node, self.module_name)
         flag_skipped_base_init(node)

@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 3
+^  uncontrolled recursion in f$
+CWE-674
+^VERIFICATION FAILED$
