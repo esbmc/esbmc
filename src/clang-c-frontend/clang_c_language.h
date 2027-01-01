@@ -36,7 +36,7 @@ public:
   }
 
   clang_c_languaget();
-  ~clang_c_languaget();
+  ~clang_c_languaget() override;
 
   /** @brief Registers the bundled clang headers with file_operations. */
   static void register_bundled();

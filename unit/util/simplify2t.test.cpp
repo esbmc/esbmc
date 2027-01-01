@@ -2498,3 +2498,38 @@ TEST_CASE(
   REQUIRE(
     is_nil_expr(rem(constant_floatbv2tc(quad), constant_floatbv2tc(quad))));
 }
+
+TEST_CASE(
+  "A bitcast there and back folds for integers and known pointers",
+  "[bitcast]")
+{
+  auto there_and_back = [](const type2tc &type, const expr2tc &e) {
+    const type2tc via = is_pointer_type(e) ? get_uint_type(64)
+                                           : get_int_type(e->type->get_width());
+    return bitcast2tc(type, bitcast2tc(via, e))->simplify();
+  };
+  const type2tc int_ptr = pointer_type2tc(get_int32_type());
+  const type2tc char_ptr = pointer_type2tc(get_int8_type());
+
+  const expr2tc byte = symbol2tc(get_uint8_type(), "byte");
+  REQUIRE(there_and_back(get_uint8_type(), byte) == byte);
+
+  const expr2tc addr =
+    address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "x"));
+  REQUIRE(there_and_back(int_ptr, addr) == addr);
+  REQUIRE(there_and_back(char_ptr, addr) == typecast2tc(char_ptr, addr));
+
+  const expr2tc null = symbol2tc(int_ptr, "NULL");
+  REQUIRE(there_and_back(int_ptr, null) == null);
+
+  const expr2tc four = constant_int2tc(get_int64_type(), BigInt(4));
+  const expr2tc inside = add2tc(int_ptr, addr, four);
+  REQUIRE(there_and_back(int_ptr, inside) == inside);
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, add2tc(int_ptr, null, four))));
+
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, symbol2tc(int_ptr, "p"))));
+
+  config.ansi_c.cheri = configt::ansi_ct::CHERI_HYBRID;
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, addr)));
+  config.ansi_c.cheri = configt::ansi_ct::CHERI_OFF;
+}

@@ -1,0 +1,8 @@
+regression/python/len_dict
+regression/python/len_dict_fail
+regression/python/len_membership
+regression/python/len_membership_fail
+regression/python/sorted_appended_call
+regression/python/sorted_appended_call_fail
+regression/python/str_find_dict_value
+regression/python/str_find_dict_value_fail

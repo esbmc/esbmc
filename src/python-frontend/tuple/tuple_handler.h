@@ -62,6 +62,19 @@ public:
   static bool is_tuple_type(const type2tc &type);
   static bool is_tuple_type(const typet &type);
 
+  /// What tells whether two tuples are equal.
+  enum class equality
+  {
+    never,   ///< their types: a different arity, or a str beside a number
+    bytes,   ///< their bytes, as for ints and strs held by value
+    members, ///< each member: 0.0 equals -0.0, 1 equals 1.0, a bool is followed
+             ///< by padding, and a str may be held by value or by pointer
+  };
+
+  /// What tells whether tuples of types @p a and @p b are equal. The bytes, if
+  /// a member is a list, an object or of unknown type.
+  static equality equality_of(const typet &a, const typet &b);
+
   /**
    * @brief Handle tuple unpacking assignments
    * @param ast_node The assignment AST node

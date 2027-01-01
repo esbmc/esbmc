@@ -6,7 +6,7 @@ void h(void)
 }
 
 // The havoc of the loop leaves symex no target for the call in the inductive
-// step, which skips it instead of disabling the step: a false proof at k = 2.
+// step. Skipping the call there proved this at k = 2.
 int main(void)
 {
   void (*a)(void) = h, (*b)(void) = h;

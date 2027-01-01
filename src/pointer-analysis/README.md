@@ -17,6 +17,11 @@ tracking during symbolic execution) and by `value_set_analysist` (a flow- and
 context-insensitive fixpoint computed before symex via the
 `static_analysist<value_set_domaint>` framework).
 
+The directory uses only IREP2 (`expr2tc`, `type2tc`). Attributes that no IREP2
+type holds, such as an object's explicit alignment or constness, are read
+through `symbolt` accessors. CI enforces this with
+`scripts/irep2-migration/check_legacy_free.sh`.
+
 ## Why this is non-trivial
 
 The C standard requires every data object to have a byte representation:

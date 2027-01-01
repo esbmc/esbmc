@@ -85,7 +85,7 @@ bool goto_symext::recover_va_list_args(
   const size_t at = fid.rfind("@F@");
   if (at == std::string::npos)
     return false;
-  if (id2string(ap_id).find(fid.substr(at) + "@") == std::string::npos)
+  if (!id2string(ap_id).contains(fid.substr(at) + "@"))
     return false;
 
   // Exclude formal parameters (condition 3).
@@ -153,14 +153,13 @@ bool goto_symext::recover_va_list_args(
         std::for_each(ops.begin(), ops.end() - 1, scan);
         return;
       }
-      if (is_address_of2t(e))
+      if ((is_address_of2t(e)) && (is_symbol_named(va_list_object(e), ap_id)))
+
       {
-        if (is_symbol_named(va_list_object(e), ap_id))
-        {
-          addr_taken = true;
-          return;
-        }
+        addr_taken = true;
+        return;
       }
+
       e->foreach_operand(scan);
     };
     scan(insn.code);
@@ -292,7 +291,7 @@ static bool parse_field_width(
     (f[i++] == '-' ? left : zero) = true;
   width = 0;
   while (i < f.size() && std::isdigit((unsigned char)f[i]))
-    if ((width = width * 10 + (f[i++] - '0')) > max_stored_output)
+    if ((width = (width * 10) + (f[i++] - '0')) > max_stored_output)
       return false;
   return true;
 }
@@ -399,7 +398,8 @@ integer_chars(expr2tc v, char conv, bool left, bool zero, size_t width)
   const expr2tc digits_len = digits_length(mag, base, max_digits);
   const std::vector<expr2tc> digits = digit_chars(mag, base, conv, max_digits);
 
-  const expr2tc one = gen_one(pos_type), nought = gen_zero(pos_type);
+  const expr2tc one = gen_one(pos_type);
+  const expr2tc nought = gen_zero(pos_type);
   const expr2tc sign = if2tc(pos_type, neg, one, nought);
   const expr2tc core = add2tc(pos_type, sign, digits_len);
   const expr2tc w = constant_int2tc(pos_type, BigInt(width));
@@ -473,7 +473,8 @@ expr2tc goto_symext::string_length(
   std::function<expr2tc(const expr2tc &)> *chars)
 {
   expr2tc object;
-  uint64_t offset, avail;
+  uint64_t offset;
+  uint64_t avail;
   if (
     !memcmp_resolve_operand(ptr, 0, object, offset, avail) || avail == 0 ||
     max_len + avail > max_stored_output || !is_array_type(object) ||
@@ -520,7 +521,8 @@ expr2tc goto_symext::string_length(
 void goto_symext::claim_nul_terminated(const expr2tc &ptr)
 {
   expr2tc object;
-  uint64_t offset, avail;
+  uint64_t offset;
+  uint64_t avail;
   if (
     !memcmp_resolve_operand(ptr, 0, object, offset, avail) ||
     avail > max_stored_output || !is_array_type(object) ||
@@ -590,11 +592,12 @@ expr2tc goto_symext::printf_field_length(
 {
   const size_t spec = i;
   size_t width;
-  bool left, zero;
+  bool left;
+  bool zero;
   if (!parse_field_width(f, i, width, left, zero))
     return expr2tc();
   const size_t conv = i;
-  while (i < f.size() && std::string("jlzt").find(f[i]) != std::string::npos)
+  while (i < f.size() && std::string("jlzt").contains(f[i]))
     i++;
   if (i == f.size() || arg == args.size())
     return expr2tc();
@@ -604,7 +607,7 @@ expr2tc goto_symext::printf_field_length(
   // A length modifier on %s makes it a wide string.
   if (f[i] == 's' && i == spec)
     len = string_length(v, max_len, &chars);
-  else if (std::string("diuoxX").find(f[i]) != std::string::npos)
+  else if (std::string("diuoxX").contains(f[i]))
   {
     cur_state->rename(v);
     const std::string mod = f.substr(conv, i - conv);
@@ -640,7 +643,7 @@ expr2tc goto_symext::printf_output_length(
   std::vector<std::pair<expr2tc, printf_charst>> fields;
   std::string text;
   size_t text_len = 0;
-  const auto end_text = [&]() {
+  const auto end_text = [&] {
     if (!text.empty())
       fields.emplace_back(
         constant_int2tc(int_type2(), BigInt(text.size())), text_chars(text));
@@ -929,7 +932,7 @@ static bool printf_needs_formatter(
   const irep_idt &fmt)
 {
   return !is_nil_expr(lhs) ||
-         (format_is_constant && fmt.as_string().find('n') != std::string::npos);
+         (format_is_constant && fmt.as_string().contains('n'));
 }
 
 expr2tc goto_symext::fold_printf_char_array(const expr2tc &arg)
@@ -1126,7 +1129,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
         // Skip length modifiers
         while (i < format_str.length() &&
-               std::string("hlLzjt").find(format_str[i]) != std::string::npos)
+               std::string("hlLzjt").contains(format_str[i]))
         {
           reads_to_nul = false;
           i++;
@@ -1136,8 +1139,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
         // the argument each later conversion takes is unknown.
         if (
           i == format_str.length() ||
-          std::string("diouxXfFeEgGaAcspn").find(format_str[i]) ==
-            std::string::npos)
+          !std::string("diouxXfFeEgGaAcspn").contains(format_str[i]))
           break;
 
         const char spec = format_str[i];
@@ -1352,7 +1354,7 @@ static uint64_t scanf_store_bytes(
            std::max<uint64_t>(field_width, 1);
   else if (conversion == 'p')
     bits = ansi.address_width;
-  else if (std::string("fFeEgGaA").find(conversion) != std::string::npos)
+  else if (std::string("fFeEgGaA").contains(conversion))
     bits = length == "L"   ? ansi.long_double_width
            : length == "l" ? ansi.double_width
                            : ansi.single_width;
@@ -1386,21 +1388,18 @@ static std::vector<scanf_conversion> scanf_conversions(const std::string &fmt)
     std::string length;
     bool allocates = false;
     while (i < fmt.length() &&
-           std::string("-+ #0123456789.hlLzjtm").find(fmt[i]) !=
-             std::string::npos)
+           std::string("-+ #0123456789.hlLzjtm").contains(fmt[i]))
     {
       if (isdigit(fmt[i]))
         field_width =
-          std::min<uint64_t>(field_width * 10 + (fmt[i] - '0'), 1 << 20);
-      else if (std::string("hlLzjt").find(fmt[i]) != std::string::npos)
+          std::min<uint64_t>((field_width * 10) + (fmt[i] - '0'), 1 << 20);
+      else if (std::string("hlLzjt").contains(fmt[i]))
         length += fmt[i];
       allocates |= fmt[i] == 'm';
       ++i;
     }
 
-    if (
-      i < fmt.length() &&
-      std::string("diouxXfFeEgGaAcsp[n").find(fmt[i]) != std::string::npos)
+    if (i < fmt.length() && std::string("diouxXfFeEgGaAcsp[n").contains(fmt[i]))
     {
       const bool open_ended = fmt[i] == 's' || fmt[i] == '[';
       conversions.push_back(
@@ -1476,6 +1475,7 @@ static byte_positions scanf_scalar_positions(
   }
 
   std::vector<expr2tc> positions;
+  positions.reserve(store_bytes);
   for (uint64_t k = 0; k < store_bytes; ++k)
     positions.push_back(
       add2tc(offset->type, offset, gen_long(offset->type, k)));
@@ -1665,7 +1665,7 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     if (scanf_allocates(conversions[i], operand))
     {
       cur_state->rename(operand);
-      allocations.push_back([this, operand, c = conversions[i], stored]() {
+      allocations.emplace_back([this, operand, c = conversions[i], stored] {
         symex_scanf_allocate(operand, c.bytes, c.field_width, stored);
       });
       continue;

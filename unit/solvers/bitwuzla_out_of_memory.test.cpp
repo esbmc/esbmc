@@ -97,7 +97,9 @@ SCENARIO(
   const long points = large_allocs;
   REQUIRE(points > 0);
 
-  long caught = 0, crashed = 0, first_caught = -1;
+  long caught = 0;
+  long crashed = 0;
+  long first_caught = -1;
   for (long k = 0; k < points; ++k)
   {
     // An aborting child would flush the output this process buffered.

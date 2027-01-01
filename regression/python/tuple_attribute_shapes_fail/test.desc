@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED .* line +32  assertion copy->size.*element_1 == 3$

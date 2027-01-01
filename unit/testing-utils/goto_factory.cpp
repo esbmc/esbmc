@@ -77,7 +77,7 @@ void goto_factory::config_environment(
     break;
   }
 
-  config.options = o;
+  config.options = std::move(o);
 }
 
 program goto_factory::get_goto_functions(

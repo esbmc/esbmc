@@ -398,7 +398,7 @@ void python_class_builder::add_class_var_component(
 {
   if (
     st.has_component(attr_name) || has_ud_base ||
-    pc_.methods().count("__init__") != 0 ||
+    pc_.methods().contains("__init__") ||
     python_frontend::is_enum_class(conv_.current_class_name_, conv_.ast()))
     return;
   // A string default is a char array at the class-level symbol, but the
@@ -454,7 +454,7 @@ void python_class_builder::add_self_attrs(struct_typet &st)
  * unless there is a user-defined base class or explicit __init__. */
 void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
 {
-  const bool has_init = pc_.methods().count("__init__") > 0;
+  const bool has_init = pc_.methods().contains("__init__");
   if (has_init || has_ud_base)
     return;
 

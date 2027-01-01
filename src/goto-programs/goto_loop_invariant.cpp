@@ -85,7 +85,7 @@ bool is_inert_scan_instruction(goto_programt::const_targett t)
 /// those with a '$' (e.g. return_value$___ESBMC_forall$N).
 static bool is_generated_name(const irep_idt &name)
 {
-  return id2string(name).find('$') != std::string::npos;
+  return id2string(name).contains('$');
 }
 
 /// Returns true if the instruction is a compiler-generated DECL, ASSIGN, or
@@ -153,7 +153,7 @@ static void collect_same_loop_invariants(
     // temporaries it computes (#11033).
     if (
       it->is_goto() && !it->targets.empty() &&
-      scanned.count(&*it->targets.front()))
+      scanned.contains(&*it->targets.front()))
       continue;
     break; // real instruction — stop clustering
   }
@@ -363,7 +363,7 @@ warn_unattached_invariants(goto_programt &body, const std::list<loopst> &loops)
   for (const goto_programt::instructiont &instr : body.instructions)
     if (
       instr.is_loop_invariant() && !is_tool_placed_invariant(instr) &&
-      !instr.get_loop_invariants().empty() && !used.count(&instr))
+      !instr.get_loop_invariants().empty() && !used.contains(&instr))
       log_warning(
         "loop invariant at {} not used: it is not written immediately before "
         "a loop",
@@ -379,7 +379,7 @@ void goto_loop_invariantt::goto_loop_invariant()
     // inductive check is trivially true.  We still process the loop so that
     // the base-case ASSERT is emitted (it can still catch a wrong invariant).
     // TODO: consider whether an empty modified-vars set warrants a warning.
-    if (!absorbed_back_edges.count(&*function_loop.get_original_loop_exit()))
+    if (!absorbed_back_edges.contains(&*function_loop.get_original_loop_exit()))
       convert_loop_with_invariant(function_loop);
   }
 }
@@ -428,13 +428,13 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
   std::optional<std::unordered_set<const goto_programt::instructiont *>>
     reaches_head;
   for (const auto &instr : body.instructions)
-    if (instr.is_goto() && !in_loop.count(&instr))
+    if (instr.is_goto() && !in_loop.contains(&instr))
       for (const auto &target : instr.targets)
-        if (target != head && in_loop.count(&*target))
+        if (target != head && in_loop.contains(&*target))
         {
           if (!reaches_head)
             reaches_head = instructions_reaching(body, head);
-          if (reaches_head->count(&*target))
+          if (reaches_head->contains(&*target))
             return true;
         }
   return false;
@@ -806,7 +806,7 @@ static void collect_nested_call_results(
   for (const expr2tc &arg : call.operands)
     collect_symbols_local(arg, read);
   for (const irep_idt &id : read)
-    if (id2string(id).find("::$tmp::return_value$") != std::string::npos)
+    if (id2string(id).contains("::$tmp::return_value$"))
       symbols.insert(id);
 }
 
@@ -948,7 +948,7 @@ static void extract_and_remove_side_effects_impl(
       if (!is_symbol2t(assign.target))
         break;
       irep_idt lhs_sym = to_symbol2t(assign.target).get_symbol_name();
-      if (dep_symbols.count(lhs_sym) == 0)
+      if (!dep_symbols.contains(lhs_sym))
         break;
       if (!is_generated_name(lhs_sym))
         break;
@@ -967,7 +967,7 @@ static void extract_and_remove_side_effects_impl(
       if (!is_nil_expr(fc.ret) && is_symbol2t(fc.ret))
       {
         irep_idt sym = to_symbol2t(fc.ret).get_symbol_name();
-        if (dep_symbols.count(sym))
+        if (dep_symbols.contains(sym))
         {
           fc_return_syms.insert(sym);
           to_remove.push_back(search);
@@ -999,7 +999,7 @@ static void extract_and_remove_side_effects_impl(
       if (!is_fc_ret)
         for (const auto &sym : dep_symbols)
           if (
-            !inv_symbols.count(sym) &&
+            !inv_symbols.contains(sym) &&
             symbol_name_matches(sym, decl.value, allow_suffix))
           {
             is_extra_dep = true;
@@ -1010,7 +1010,7 @@ static void extract_and_remove_side_effects_impl(
         to_remove.push_back(search);
         continue;
       }
-      if (inv_symbols.count(decl.value) && !allow_suffix)
+      if (inv_symbols.contains(decl.value) && !allow_suffix)
         break;
       continue;
     }
@@ -1028,7 +1028,7 @@ static void extract_and_remove_side_effects_impl(
         std::set<goto_programt::const_targett> block;
         for (auto it = search; it != search->targets.front(); ++it)
           block.insert(it);
-        while (!to_remove.empty() && block.count(to_remove.back()))
+        while (!to_remove.empty() && block.contains(to_remove.back()))
           to_remove.pop_back();
         block_ends[std::prev(search->targets.front())] = search;
         for (auto it = search->targets.front(); it != search;)
@@ -1273,7 +1273,7 @@ private:
 
   bool in_callee(const irep_idt &name) const
   {
-    return call && call->locals.count(name);
+    return call && call->locals.contains(name);
   }
 
   /// Whether each iteration has its own \p name, which is not live at the head.
@@ -1346,7 +1346,7 @@ private:
   bool add_callee_variable(const irep_idt &name)
   {
     const callt &current = *call;
-    if (current.taken.count(name))
+    if (current.taken.contains(name))
       return false;
     const std::vector<irep_idt> &params =
       to_code_type(current.callee.type).argument_names;
@@ -1400,7 +1400,7 @@ private:
       });
     call = result.caller;
     for (const irep_idt &name : result.locals)
-      if (outer_visited.count(name))
+      if (outer_visited.contains(name))
         visited.insert(name);
       else
         visited.erase(name);
@@ -1415,8 +1415,8 @@ private:
     if (in_callee(name))
       return add_callee_variable(name);
     if (
-      callee_modified.count(pointer) ||
-      (pointer_stores.reached && !unaliased.count(name)))
+      callee_modified.contains(pointer) ||
+      (pointer_stores.reached && !unaliased.contains(name)))
       return false;
     return add_assigned(
              name,
@@ -1431,7 +1431,7 @@ private:
   {
     bool changes = pointer_stores.named || pointer_stores.reached;
     for_each_subexpr(load, [&](const expr2tc &e) {
-      changes |= is_symbol2t(e) && (loop.get_modified_loop_vars().count(e) ||
+      changes |= is_symbol2t(e) && (loop.get_modified_loop_vars().contains(e) ||
                                     in_callee(to_symbol2t(e).thename));
     });
     return !changes;
@@ -1441,7 +1441,7 @@ private:
   /// always, unless every path from the head assigns this local first.
   bool head_value_used(const irep_idt &name) const
   {
-    if (!unaliased.count(name))
+    if (!unaliased.contains(name))
       return true;
     std::unordered_set<const goto_programt::instructiont *> seen;
     std::vector<goto_programt::const_targett> work{
@@ -1450,7 +1450,7 @@ private:
     {
       const goto_programt::const_targett it = work.back();
       work.pop_back();
-      if (!members.count(&*it) || !seen.insert(&*it).second)
+      if (!members.contains(&*it) || !seen.insert(&*it).second)
         continue;
       std::vector<irep_idt> reads;
       irep_idt assigned;
@@ -1530,7 +1530,10 @@ void goto_loop_invariantt::havoc_pointees(
   goto_programt &dest)
 {
   if (!targets)
-    return havoc_declared(loop_assigns, loc, dest);
+  {
+    havoc_declared(loop_assigns, loc, dest);
+    return;
+  }
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : *targets)
@@ -1607,7 +1610,8 @@ reachable_at_head(const loopst &loop, const expr2tc &pointer)
   if (declared(pointer))
     return {};
 
-  std::vector<expr2tc> targets, variables{pointer};
+  std::vector<expr2tc> targets;
+  std::vector<expr2tc> variables{pointer};
   auto insert = [](std::vector<expr2tc> &into, const expr2tc &value) {
     if (std::find(into.begin(), into.end(), value) == into.end())
       into.push_back(value);
@@ -1717,6 +1721,43 @@ goto_programt goto_loop_invariantt::save_pointers(
   return restore;
 }
 
+/// The condition under which \p head stays in the loop, nil where \p head does
+/// not decide that.
+static expr2tc
+head_condition(const loopst &loop, goto_programt::const_targett head)
+{
+  if (!head->is_goto())
+    return expr2tc();
+  for (auto it = head; it != std::next(loop.get_original_loop_exit()); ++it)
+    if (it == head->targets.front())
+      return expr2tc();
+  return is_not2t(head->guard) ? to_not2t(head->guard).value
+                               : expr2tc(not2tc(head->guard));
+}
+
+void goto_loop_invariantt::assume_frame(
+  const loopst &loop,
+  goto_programt::const_targett head,
+  std::vector<expr2tc> invariants,
+  bool complete,
+  const std::vector<expr2tc> &loop_assigns,
+  const std::vector<expr2tc> *targets,
+  goto_programt &dest)
+{
+  if (!use_frame_rule || !active_frame_enforcer || loop_assigns.empty())
+    return;
+
+  if (targets && targets->empty())
+  {
+    const expr2tc condition = head_condition(loop, head);
+    if (condition)
+      invariants.push_back(condition);
+    active_frame_enforcer->set_iteration_conditions(
+      invariants, complete && condition);
+  }
+  active_frame_enforcer->enforce_frame_rule(loop_assigns, dest, head->location);
+}
+
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   goto_programt::targett loop_head,
   const loopst &loop,
@@ -1791,17 +1832,6 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
   dest.destructive_append(restore);
 
-  // =========================================================
-  // Frame Rule Step 3: Enforce Frame Conditions (if enabled)
-  // ASSUME: for vars NOT in assigns set, assume var == snapshot (k-induction
-  // hypothesis)
-  // =========================================================
-  if (use_frame_rule && active_frame_enforcer && !loop_assigns.empty())
-  {
-    active_frame_enforcer->enforce_frame_rule(
-      loop_assigns, dest, loop_head->location);
-  }
-
   // Symbols defined by the extracted side-effect block (function-call results
   // and their temporaries). A conjunct that reads one of these is assumed
   // *after* the side effects; one that does not is a pure constraint on the
@@ -1831,7 +1861,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
     std::set<irep_idt> syms;
     collect_symbols_local(conjunct, syms);
     for (const auto &s : syms)
-      if (side_effect_defs.count(s))
+      if (side_effect_defs.contains(s))
         return true;
     return false;
   };
@@ -1841,7 +1871,9 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // b`. The conjunct guards are themselves pure: any embedded call has already
   // been hoisted into the side_effects block (see file header).
   std::function<void(const expr2tc &)> partition;
-  std::vector<expr2tc> pure, impure, indexed;
+  std::vector<expr2tc> pure;
+  std::vector<expr2tc> impure;
+  std::vector<expr2tc> indexed;
   partition = [&](const expr2tc &e) {
     if (is_and2t(e))
     {
@@ -1855,6 +1887,20 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   };
   for (const auto &invariant : invariants)
     partition(invariant);
+
+  // =========================================================
+  // Frame Rule Step 3: Enforce Frame Conditions (if enabled)
+  // ASSUME: for vars NOT in assigns set, assume var == snapshot (k-induction
+  // hypothesis)
+  // =========================================================
+  assume_frame(
+    loop,
+    loop_head,
+    pure,
+    impure.empty() && indexed.empty(),
+    loop_assigns,
+    targets,
+    dest);
 
   // The bounds and validity checks of an indexed conjunct hold only under the
   // other conjuncts, including side-effecting ones such as `in_range(0, i, N)`
@@ -1896,8 +1942,9 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
       std::set<irep_idt> rhs_symbols;
       collect_symbols_local(rhs, rhs_symbols);
       if (
-        !is_symbol2t(lhs) || !is_pointer_type(lhs) || !loop_vars.count(lhs) ||
-        rhs_symbols.count(to_symbol2t(lhs).get_symbol_name()))
+        !is_symbol2t(lhs) || !is_pointer_type(lhs) ||
+        !loop_vars.contains(lhs) ||
+        rhs_symbols.contains(to_symbol2t(lhs).get_symbol_name()))
         continue;
       goto_programt::targett t = dest.add_instruction(ASSIGN);
       t->code = code_assign2tc(
@@ -2358,8 +2405,8 @@ static bool is_plain_c_symbol(
 {
   const symbolt *s = ns.lookup(sym.thename);
   if (
-    !s || s->id.as_string().find('$') != std::string::npos ||
-    s->id.as_string().find("__ESBMC") != std::string::npos)
+    !s || s->id.as_string().contains('$') ||
+    s->id.as_string().contains("__ESBMC"))
     return false;
   unsigned named = 0;
   ns.get_context().foreach_operand([&](const symbolt &other) {
