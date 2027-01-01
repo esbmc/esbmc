@@ -176,6 +176,9 @@ exprt build_notequal(const exprt &a, const exprt &b);
 // round-trip.
 exprt build_if(const exprt &cond, const exprt &then_, const exprt &else_);
 
+// Struct value `{ members... } : t`, one member per component of `t`.
+exprt build_struct(const typet &t, const std::vector<exprt> &members);
+
 // Expression-context call `fn(args...) : return_type`, in IREP2. Unlike
 // build_call_expr, it does not take a type with a dyn-sized array.
 expr2tc build_call_expr2(
