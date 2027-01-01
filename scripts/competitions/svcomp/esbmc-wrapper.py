@@ -134,12 +134,26 @@ def echo(text):
   print(VERDICT_WORD.sub(lambda word: word.group(0).lower(), text))
 
 
+# Most bytes of one ESBMC run echoed to stdout: the competitions cap a tool's
+# output at 2 MB, and a task takes up to four runs.
+MAX_ECHO = 300000
+
+
+def echo_output(text):
+  """Echo the end of an ESBMC run's output, which holds its verdict."""
+  data = text.encode()
+  if len(data) > MAX_ECHO:
+    print(f"[... {len(data) - MAX_ECHO} bytes of ESBMC output omitted ...]")
+    text = data[-MAX_ECHO:].decode(errors="ignore")
+  echo(text)
+
+
 # Function to run esbmc
 def run(cmd_line, timeout=None):
   print("Verifying with ESBMC")
   echo("Command: " + cmd_line)
   out = do_exec(cmd_line, timeout)
-  echo(out.decode())
+  echo_output(out.decode())
   return out
 
 # A property table row, e.g. "  FAILED       [main.assertion.1]  line 7  x != 0".
@@ -477,13 +491,22 @@ esbmc_dargs += "--no-vla-size-check "
 esbmc_dargs += "--summarize-array-loops "
 
 
+# A literal is matched too, so that "/*" inside one starts no comment.
+LITERAL_OR_COMMENT = re.compile(
+  r'''("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*''', re.DOTALL)
+
+
+def without_comments(source):
+  return LITERAL_OR_COMMENT.sub(lambda m: m.group(1) or " ", source)
+
+
 def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
   # (`extern int (...) pthread_create)(...)`) and never start a thread.
   call = re.compile(r"\bpthread_create\s*\(")
   with open(benchmark, "r", encoding="utf-8", errors="replace") as f:
     return any(call.search(line) and not line.lstrip().startswith("extern")
-               for line in f)
+               for line in without_comments(f.read()).splitlines())
 
 def strategy_flags(strat):
   if strat in ("fixed", "kinduction"):
@@ -1456,10 +1479,6 @@ class TestGoal:
 # it finds it, so a run killed at the time limit still leaves its test suite.
 TEST_DIR = "test-suite"
 
-# Most characters of ESBMC output echoed to stdout: Test-Comp caps a tool's
-# output at 2 MB and long counterexample traces exceed it.
-MAX_ECHO = 1000000
-
 # Unlike SV-COMP, Test-Comp runs assume allocation succeeds.
 testcomp_dargs = "--sv-comp --no-div-by-zero-check --force-malloc-success --state-hashing --add-symex-value-sets "
 testcomp_dargs += "--no-align-check --k-step 2 --floatbv --unlimited-k-steps --no-vla-size-check "
@@ -1545,12 +1564,7 @@ def testcomp_run(cmd_line):
   print("Verifying with ESBMC")
   echo("Command: " + cmd_line)
   out = do_exec(cmd_line, cwd=TEST_DIR).decode(errors="replace")
-  # The result is parsed from the full output; only the tail is echoed
-  if len(out) > MAX_ECHO:
-    print(f"[... {len(out) - MAX_ECHO} characters of ESBMC output omitted ...]")
-    echo(out[-MAX_ECHO:])
-  else:
-    echo(out)
+  echo_output(out)
   return out
 
 

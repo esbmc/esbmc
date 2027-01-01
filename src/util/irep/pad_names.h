@@ -15,6 +15,9 @@ inline constexpr std::string_view pad_bit_field_prefix = "anon_bit_field_pad#";
 inline constexpr std::string_view pad_ext_int_prefix = "ext_int_pad#";
 inline constexpr std::string_view pad_union_name = "union_pad#";
 
+/* The Clang frontend names a field without a name by its index after this. */
+inline constexpr std::string_view anon_field_prefix = "__anon_field_";
+
 inline bool is_padding_name(std::string_view name)
 {
   return has_prefix(name, pad_prefix) ||

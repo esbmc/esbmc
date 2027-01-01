@@ -46,6 +46,13 @@ inline const type2tc &get_complex_struct_type2()
   return instance;
 }
 
+/// The complex number of two doubles.
+inline expr2tc complex_value(const expr2tc &real, const expr2tc &imag)
+{
+  return constant_struct2tc(
+    get_complex_struct_type2(), std::vector<expr2tc>{real, imag});
+}
+
 // P4: Static-local struct type — eliminates repeated heap allocations.
 // Returns a const reference to the single global instance.
 inline const struct_typet &get_complex_struct_type()
@@ -165,9 +172,9 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
     return v.type() == dt ? v2 : typecast2tc(dt2, v2);
   };
 
-  std::vector<expr2tc> members{to_double2(real), to_double2(imag)};
-  return migrate_expr_back(
-    constant_struct2tc(get_complex_struct_type2(), members));
+  const expr2tc real2 = to_double2(real);
+  const expr2tc imag2 = to_double2(imag);
+  return migrate_expr_back(complex_value(real2, imag2));
 }
 
 /// @p value, real or complex, stored as an element of the complex type @p type.
