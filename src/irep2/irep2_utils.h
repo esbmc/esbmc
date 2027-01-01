@@ -520,6 +520,11 @@ void get_address_taken(
 /// itself when it is neither. Stops at a dereference or a cast.
 expr2tc whole_object(expr2tc e);
 
+/** Whether the pointer @p e, bitcast to an integer and back, simplifies to e:
+ *  NULL, or the address of a declared object plus constants, under pointer
+ *  casts. Never for CHERI, where the integer loses the capability. */
+bool pointer_survives_bitcast(const expr2tc &e);
+
 /// The symbol under the members, indices and casts of @p e, or nil if
 /// something else, e.g. a dereference, is under them.
 expr2tc root_symbol(const expr2tc &e);
