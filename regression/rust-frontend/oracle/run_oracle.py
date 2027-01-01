@@ -655,10 +655,10 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    is 3 but the index is 3`, `an invalid value 0x2`) to the property ESBMC names, and ESBMC prints
     each placeholder of a formatted panic as `{}`, which matches any text."""
     pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
-    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
+    return re.fullmatch(rf"{pattern}(: .*| 0x[0-9a-f]+)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
