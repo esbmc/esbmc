@@ -26,9 +26,9 @@ nondet_int()` asserted, `--no-pointer-check --no-bounds-check --no-align-check
 
 | C | Z3 (s) | Bitwuzla (s) |
 |---|---|---|
-| 4 | 0.495 / 0.007 | 0.565 / 0.001 |
+| 4 | 0.495 / 0.006 | 0.565 / 0.001 |
 | 8 | 2.823 / 0.012 | 1.863 / 0.002 |
-| 16 | 28.196 / 0.022 | 11.963 / 0.004 |
+| 16 | 28.196 / 0.036 | 11.963 / 0.003 |
 
 Where nothing folds, symex takes, master / change: for a loop of 200, 400 and 800
 iterations over a `long` code and a sum, three runs each, 0.036 to 0.037 / 0.043 to
