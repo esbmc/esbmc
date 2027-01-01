@@ -109,6 +109,25 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    # core's skip search: its longest run of letters is 402, and of numeric characters 34.
+    "char_case_alphabetic_fail": 403,
+    "char_case_alphabetic_pass": 403,
+    "char_class_const_fail": 403,
+    "char_class_fn_pointer_fail": 403,
+    "char_class_fn_pointer_pass": 403,
+    "char_class_const_pass": 403,
+    "char_is_alphabetic_fail": 403,
+    "char_is_alphabetic_pass": 403,
+    "char_is_alphanumeric_fail": 403,
+    "char_is_alphanumeric_pass": 403,
+    "char_is_numeric_fail": 35,
+    "char_is_numeric_pass": 35,
+    "char_is_whitespace_fail": 403,
+    "char_is_whitespace_pass": 403,
+    "str_class_pattern_fail": 403,
+    "str_class_pattern_pass": 403,
+    "str_class_split_fail": 403,
+    "str_class_split_pass": 403,
     "box_new_fn_value_collect_fail": 4,
     "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
