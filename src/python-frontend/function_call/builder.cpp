@@ -1276,6 +1276,15 @@ function_call_builder::called_name_receiver(const std::string &name) const
   return returns_list ? "list" : name;
 }
 
+// Whether `call` is len(x), not `b.len()` or a len() that lacks its argument.
+static bool is_builtin_len(
+  const std::string &name,
+  const bool is_method_call,
+  const nlohmann::json &call)
+{
+  return name == "len" && !is_method_call && !call["args"].empty();
+}
+
 symbol_id function_call_builder::build_function_id() const
 {
   const std::string &python_file = converter_.python_file();
@@ -1559,7 +1568,7 @@ symbol_id function_call_builder::build_function_id() const
   }
 
   // build symbol_id
-  if (func_name == "len")
+  if (is_builtin_len(func_name, is_member_function_call, call_))
   {
     const auto &arg = call_["args"][0];
     func_name = kStrlen;
