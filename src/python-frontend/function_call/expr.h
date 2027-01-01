@@ -719,6 +719,9 @@ private:
   bool refuse_skipped_ordering(const typet &t) const;
   /// The same for each element type recorded for @p list_id.
   bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// Raises the TypeError of ordering the items of @p list_id when they are
+  /// instances of classes that have no order and there are two or more.
+  void raise_on_unordered_items(const std::string &list_id) const;
   /// The type of the tuples recorded for @p list_id, or nullopt when it holds
   /// no tuple. Throws when its elements differ in type.
   std::optional<typet> sorted_tuple_type(const std::string &list_id) const;

@@ -792,6 +792,35 @@ exprt python_converter::compare_new_instances(
   return gen_boolean(same == (op == "Eq" || op == "Is"));
 }
 
+// The TypeError of `lhs op rhs` when neither operand has a method for it.
+exprt python_converter::operand_type_error(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const std::string names =
+    "'" + type_handler_.get_python_type_name(lhs.type()) + "' and '" +
+    type_handler_.get_python_type_name(rhs.type()) + "'";
+  static const std::map<std::string, std::string> symbols = {
+    {"Add", "+"},
+    {"Sub", "-"},
+    {"Mult", "*"},
+    {"Div", "/"},
+    {"FloorDiv", "//"},
+    {"Mod", "%"},
+    {"Pow", "**"},
+    {"Lt", "<"},
+    {"LtE", "<="},
+    {"Gt", ">"},
+    {"GtE", ">="}};
+  const std::string &symbol = symbols.at(op);
+  return get_exception_handler().gen_exception_raise(
+    "TypeError",
+    type_utils::is_ordered_comparison(op)
+      ? "'" + symbol + "' not supported between instances of " + names
+      : "unsupported operand type(s) for " + symbol + ": " + names);
+}
+
 exprt python_converter::dispatch_dunder_operator(
   const std::string &op,
   exprt &lhs,
@@ -870,19 +899,7 @@ exprt python_converter::dispatch_dunder_operator(
 
   if (!lacks_binary_dunder(op, lhs, rhs))
     return compare_new_instances(op, lhs, rhs);
-  static const std::map<std::string, std::string> symbols = {
-    {"Add", "+"},
-    {"Sub", "-"},
-    {"Mult", "*"},
-    {"Div", "/"},
-    {"FloorDiv", "//"},
-    {"Mod", "%"},
-    {"Pow", "**"}};
-  return get_exception_handler().gen_exception_raise(
-    "TypeError",
-    "unsupported operand type(s) for " + symbols.at(op) + ": '" +
-      type_handler_.get_python_type_name(lhs.type()) + "' and '" +
-      type_handler_.get_python_type_name(rhs.type()) + "'");
+  return operand_type_error(op, lhs, rhs);
 }
 
 // A number goes by value to a number parameter, an int to an `Any` one.
@@ -1037,17 +1054,47 @@ bool python_converter::is_plain_user_class(const std::string &class_name)
   return true;
 }
 
+// Whether one of @p methods may be bound to a class of the program: by a def,
+// an assignment in a class body, a store to the class attribute, setattr,
+// type() or exec. Any mention counts.
+bool python_converter::may_bind_method(std::vector<std::string> methods) const
+{
+  methods.insert(
+    methods.end(),
+    {"setattr", "type", "exec", "eval", "__dict__", "__class__"});
+  return std::any_of(
+    methods.begin(), methods.end(), [this](const std::string &name) {
+      return mentions_string(*ast_json, name);
+    });
+}
+
+// Whether @p type, a struct, is that of an instance of a plain user class.
+bool python_converter::is_plain_instance(const typet &type)
+{
+  return type.is_struct() && !is_excluded_struct_tag(to_struct_type(type)) &&
+         is_user_class_struct_type(type) &&
+         is_plain_user_class(class_name_of(type));
+}
+
+bool python_converter::is_unordered_instance(const typet &type)
+{
+  return is_plain_instance(
+           ns.follow(type.is_pointer() ? type.subtype() : type)) &&
+         !may_bind_method({"__lt__", "__gt__"});
+}
+
 // CPython raises TypeError for `x op y` when neither x.__op__ nor y.__rop__
-// exists. Only decided for a plain user class against another one or a number:
-// a sequence operand can multiply by an instance's __index__, a NumPy array
-// broadcasts over it, and a builtin base brings its own operators.
+// exists, except for == and !=. Only decided for a plain user class against
+// another one or a number: a sequence operand can multiply by an instance's
+// __index__, a NumPy array broadcasts over it, and a builtin base brings its
+// own operators.
 bool python_converter::lacks_binary_dunder(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs)
 {
   const std::string dunder = op_to_dunder(op);
-  if (dunder.empty() || type_utils::is_relational_op(op))
+  if (dunder.empty() || op == "Eq" || op == "NotEq")
     return false;
 
   bool has_class = false;
@@ -1059,29 +1106,11 @@ bool python_converter::lacks_binary_dunder(
       is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_floatbv_type(t2) ||
       is_bool_type(t2))
       continue;
-    if (
-      !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
-      !is_user_class_struct_type(t) || !is_plain_user_class(class_name_of(t)))
+    if (!is_plain_instance(t))
       return false;
     has_class = true;
   }
-  if (!has_class)
-    return false;
-
-  // The method may be bound by a def, an assignment in a class body, a store
-  // to the class attribute, setattr, type() or exec; any mention bails out.
-  for (const std::string &name :
-       {dunder,
-        op_to_rdunder(op),
-        std::string("setattr"),
-        std::string("type"),
-        std::string("exec"),
-        std::string("eval"),
-        std::string("__dict__"),
-        std::string("__class__")})
-    if (mentions_string(*ast_json, name))
-      return false;
-  return true;
+  return has_class && !may_bind_method({dunder, op_to_rdunder(op)});
 }
 
 static void
