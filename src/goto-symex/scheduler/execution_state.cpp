@@ -1285,19 +1285,28 @@ execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
       !is_symbol2t(object) ||
       to_symbol2t(object).thename != to_symbol2t(pointee).thename)
       continue;
-    if (
-      !is_constant_int2t(desc.offset) ||
-      (offset && *offset != to_constant_int2t(desc.offset).value))
+    if (!is_constant_int2t(desc.offset))
       return expr2tc();
-    offset = to_constant_int2t(desc.offset).value;
+    const BigInt &value = to_constant_int2t(desc.offset).value;
+    if (offset.value_or(value) != value)
+      return expr2tc();
+    offset = value;
   }
   if (!offset)
     return expr2tc();
-  const std::vector<std::string> paths =
-    member_paths_at_offset(pointee->type, *offset, root->type, ns);
-  if (paths.size() != 1 || paths[0].find('[') != std::string::npos)
-    return expr2tc();
   expr2tc field = pointee;
+  if (is_array_type(pointee->type))
+  {
+    const type2tc &element = to_array_type(pointee->type).subtype;
+    const BigInt size = type_byte_size(element);
+    field = index2tc(
+      element, pointee, constant_int2tc(get_int64_type(), *offset / size));
+    *offset %= size;
+  }
+  const std::vector<std::string> paths =
+    member_paths_at_offset(field->type, *offset, root->type, ns);
+  if (paths.size() != 1)
+    return expr2tc();
   std::istringstream names(paths[0].substr(1));
   for (std::string name; std::getline(names, name, '.');)
   {
@@ -1305,7 +1314,8 @@ execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
       is_struct_type(field->type)
         ? struct_union_get_component_number(field->type, name)
         : std::nullopt;
-    if (!n)
+    // A bit-field that starts inside a byte does not hold all of that byte.
+    if (!n || member_offset_bits(field->type, name) % 8 != 0)
       return expr2tc();
     field = member2tc(to_struct_type(field->type).members[*n], field, name);
   }
@@ -1335,8 +1345,10 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   }
   // A malloc'd object is an array of bytes: an access of another type names
   // the bytes from its offset, the memory model's byte view (#11730).
-  if (size == 0 || (element != root->type && size != 1))
+  if (size == 0)
     return expr2tc();
+  if (element != root->type && size != 1)
+    return pointee_field(root, pointee);
   const type2tc index = get_int64_type();
   // Renaming does not dereference a pointer loaded through another, such as
   // ts[i] in ts[i]->tid.
@@ -3053,8 +3065,14 @@ expr2tc execution_statet::resolve_pointer_target(
   std::vector<expr2tc> *all_shared)
 {
   expr2tc tmp = ptr;
-  /* Rename it so that it can be dereferenced in current state */
-  cur_state->rename(tmp);
+  /* The value set is keyed by level 1 names: a local pointer that constant
+   * propagation leaves as a level 2 symbol resolves to unknown there (#14414).
+   * A use that does not dereference it leaves the target alone, so it needs no
+   * key. */
+  if (through_deref)
+    cur_state->top().level1.rename(tmp);
+  else
+    cur_state->rename(tmp);
   /* Both call sites check the operand is a pointer, so this is a precondition
    * rather than a case to handle: a guard here would be dead instrumentation.
    */
