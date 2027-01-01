@@ -4109,8 +4109,8 @@ void dereferencet::bounds_check(
      *
      * We actually allow also the first case since there is not enough
      * information about the type (it's incomplete). This is in line with how
-     * we handle functions with no body. See also the comments in migrate_type()
-     * about incomplete types and Github issue #1210. */
+     * we handle functions with no body. See also the comments on incomplete
+     * types in util/irep/migrate.cpp and Github issue #1210. */
     assert(arr_type.size_is_infinite);
     return;
   }
