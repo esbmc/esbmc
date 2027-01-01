@@ -2043,14 +2043,9 @@ verifying.
 
 ## Copying a `realloc` of symbolic size
 
-When the size of a `realloc` is not a constant, ESBMC copies at most 128
-elements of the old block into the new one; the rest of the new block is left
-unconstrained. `--max-symbolic-realloc-copy N` raises or lowers that bound. A
-known size is always copied whole.
-
-For memory from `malloc`, the elements are **bytes**, not the elements of the
-type the program uses. Here the block holds up to 40 `int`s, which is 160
-bytes:
+ESBMC copies the old block into the new one whole, whatever its size. For
+memory from `malloc`, whose elements are bytes, this also holds when the size is
+not a constant, so the following program verifies:
 
 ```c
 #include <assert.h>
@@ -2058,24 +2053,24 @@ bytes:
 
 int main()
 {
-  unsigned n;
-  __ESBMC_assume(n >= 30 && n <= 40);
+  size_t n, i;
+  __ESBMC_assume(n >= 1 && n < 1000000 && i < n);
   int *p = malloc(n * sizeof(int));
   if (!p)
     return 0;
-  p[n - 1] = 7;
+  p[i] = 7;
   int *q = realloc(p, (n + 1) * sizeof(int));
   if (q)
-    assert(q[n - 1] == 7);
+    assert(q[i] == 7);
   return 0;
 }
 ```
 
-By default the assertion fails for an `n` above 32, whose last `int` lies past
-the first 128 bytes (`[main.assertion.2] line 14 assertion q[n - 1] == 7`).
-With `--max-symbolic-realloc-copy 160` the whole block is copied and the
-program verifies successfully. A larger bound adds a guarded copy per element
-to the formula.
+Only when the elements of the block are not integers, as for a typed allocation
+in a goto binary, and the size is not a constant does ESBMC copy at most 128
+elements; the rest of the new block is left unconstrained.
+`--max-symbolic-realloc-copy N` raises or lowers that bound. A larger bound adds
+a guarded copy per element to the formula.
 
 ## Multiple Property Verification
 

@@ -1,4 +1,5 @@
 #include <cassert>
+#include <fmt/format.h>
 #include <goto-programs/destructor.h>
 #include <goto-symex/engine/goto_symex.h>
 #include <string>
@@ -169,6 +170,26 @@ void goto_symext::copy_memory_content(
         old_is_array,
         guard);
     }
+  }
+  else if (
+    old_is_array && is_bv_type(elem_type) &&
+    !(is_constant_int2t(old_elem_count) &&
+      to_constant_int2t(old_elem_count).value <= BigInt(max_symbolic_copy)))
+  {
+    // One term however many elements there are. The guard goes inside it, as in
+    // memset_dynamic, so that later reads reduce.
+    static unsigned lambdas = 0;
+    const expr2tc k = symbol2tc(
+      size_type2(), fmt::format("__ESBMC_realloc_index${}", lambdas++));
+    const expr2tc element = if2tc(
+      new_elem_type,
+      and2tc(guard.as_expr(), lessthan2tc(k, copy_count)),
+      typecast2tc(new_elem_type, index2tc(elem_type, old_base_array, k)),
+      index2tc(new_elem_type, new_array, k));
+    symex_assign(
+      code_assign2tc(new_array, array_lambda2tc(new_array->type, k, element)),
+      false,
+      guard2tc());
   }
   else
   {
