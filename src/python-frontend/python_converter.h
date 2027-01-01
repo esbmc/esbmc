@@ -565,6 +565,18 @@ public:
     const std::string &lambda_id,
     const locationt &location);
 
+  /// A raise of TypeError when the call @p call of a method of the type @p type
+  /// passes more than @p most arguments, which are evaluated first; nullopt
+  /// otherwise.
+  std::optional<exprt> raise_extra_arguments(
+    const nlohmann::json &call,
+    const std::string &type,
+    size_t most);
+
+  /// The view that the call @p element of keys(), values() or items() gives of
+  /// the dict @p dict.
+  exprt build_dict_view(exprt dict, const nlohmann::json &element);
+
   exprt store_operand(
     const exprt &operand,
     const nlohmann::json &element,
