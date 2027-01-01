@@ -322,6 +322,25 @@ fn main() {{
 }}
 """, pre="")
 
+# `Default` of the unsized types, which share one static of alloc.
+for label, pointee, empty in (
+    ("u8", "[u8]", "a.is_empty()"),
+    ("u32", "[u32]", "a.is_empty()"),
+    ("i64", "[i64]", "a.is_empty()"),
+    ("str", "str", "a.is_empty()"),
+    ("cstr", "std::ffi::CStr", "a.to_bytes_with_nul() == [0]"),
+):
+    for suffix, count in (("", "== 2"), ("_fail", "== 1")):
+        case(f"default_unsized_{label}{suffix}", f'''
+fn main() {{
+    let a: Arc<{pointee}> = Arc::default();
+    let b: Arc<{pointee}> = Arc::default();
+    assert!({empty} && Arc::ptr_eq(&a, &b));
+    drop(b);
+    assert!(Arc::strong_count(&a) {count});
+}}
+''')
+
 # The functions that take the allocator, and `get_mut_unchecked`: a body, a true
 # assertion and, for the `_fail` crate, a false one or a call outside the contract.
 ALLOCATOR = {
@@ -410,6 +429,73 @@ for t in ("u8", "u32", "i64"):
 #![allow(unused_imports)]
 {"use std::alloc::Global;" if feature == "allocator_api" else ""}
 use std::sync::{{Arc, Weak}};
+
+fn main() {{
+    let x = esbmc::any_{t}();{last.replace("TYPE", t)}
+}}
+""", pre="")
+
+# `UniqueArc` (feature `unique_rc_arc`): a body, a true assertion and, for the
+# `_fail` crate, its negation or a use outside the contract.
+UNIQUE = {
+    "new": ("""
+    let u = UniqueArc::new(x);""", "*u == x", None),
+    "new_in": ("""
+    let u = UniqueArc::new_in(x, std::alloc::Global);""", "*u == x", None),
+    "deref_mut": ("""
+    let mut u = UniqueArc::new(0);
+    *u = x;""", "*u == x", None),
+    "into_arc": ("""
+    let a = UniqueArc::into_arc(UniqueArc::new(x));""", "*a == x && Arc::strong_count(&a) == 1 && Arc::weak_count(&a) == 0", None),
+    "downgrade": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);""", "w.upgrade().is_none() && w.strong_count() == 0 && *u == x", None),
+    "downgrade_into_arc": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    let a = UniqueArc::into_arc(u);""", "*w.upgrade().unwrap() == x && Arc::weak_count(&a) == 1", None),
+    "downgrade_drop": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    drop(u);""", "w.upgrade().is_none()", """
+    let u = UniqueArc::new(x);
+    let p: *const TYPE = &*u;
+    let w = UniqueArc::downgrade(&u);
+    drop(u);
+    drop(w);
+    assert!(unsafe { *p } == x);"""),
+    "from_raw": ("""
+    let u = UniqueArc::new(x);
+    let p = UniqueArc::downgrade(&u).into_raw();
+    let a = UniqueArc::into_arc(u);
+    unsafe { Arc::increment_strong_count(p) };
+    let b = unsafe { Arc::from_raw(p) };
+    drop(unsafe { Weak::from_raw(p) });""", "*b == x && Arc::strong_count(&a) == 2", """
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    let _a = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(w.as_ptr()) });"""),
+    "slice": ("""
+    let mut u: UniqueArc<[TYPE]> = UniqueArc::new([0, x]);
+    u.swap(0, 1);
+    let a = UniqueArc::into_arc(u);""", "a.len() == 2 && a[0] == x && a[1] == 0", None),
+    "dyn": ("""
+    let u: UniqueArc<dyn std::any::Any> = UniqueArc::new(x);""", "u.downcast_ref::<TYPE>() == Some(&x)", None),
+    "cyclic": ("""
+    struct S { v: TYPE, me: Weak<S> }
+    let mut u = UniqueArc::new(S { v: x, me: Weak::new() });
+    u.me = UniqueArc::downgrade(&u);
+    let a = UniqueArc::into_arc(u);""", "a.me.upgrade().unwrap().v == x", None),
+}
+for t in ("u8", "u32", "i64"):
+    for function, (setup, holds, violates) in UNIQUE.items():
+        feature = "unique_rc_arc, allocator_api" if function == "new_in" else "unique_rc_arc"
+        for suffix, last in (
+            ("", f"{setup}\n    assert!({holds});"),
+            ("_fail", violates or f"{setup}\n    assert!(!({holds}));"),
+        ):
+            case(f"unique_{function}_{t}{suffix}", f"""#![feature({feature})]
+#![allow(unused_imports)]
+use std::sync::{{Arc, UniqueArc, Weak}};
 
 fn main() {{
     let x = esbmc::any_{t}();{last.replace("TYPE", t)}
