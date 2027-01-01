@@ -121,7 +121,8 @@ public:
   /// with its indices renamed, or nil for all of it; for a lock event on a
   /// heap object, the byte offset of the mutex it names. \p touches is when an
   /// access through a pointer that may reach several objects reaches this
-  /// one, or nil if it always does.
+  /// one, or nil if it always does. \p atomic is whether the program accesses
+  /// the object through an _Atomic lvalue.
   virtual void event(
     const expr2tc &guard,
     step_typet type,
@@ -129,7 +130,8 @@ public:
     const sourcet &source,
     const expr2tc &old = expr2tc(),
     const expr2tc &footprint = expr2tc(),
-    const expr2tc &touches = expr2tc()) = 0;
+    const expr2tc &touches = expr2tc(),
+    bool atomic = false) = 0;
 
   // Renumber the pointer object of a given symbol
   virtual void renumber(

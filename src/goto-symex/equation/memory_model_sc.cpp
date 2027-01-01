@@ -803,8 +803,8 @@ void memory_model_sct::data_races()
     for (size_t w : write_ids)
       for (size_t other : accesses)
         if (
-          !(is_atomic_access(object, events[w].step->original_lhs) &&
-            is_atomic_access(object, events[other].step->original_lhs)) &&
+          !(is_atomic_access(object, *events[w].step) &&
+            is_atomic_access(object, *events[other].step)) &&
           !same_thread(w, other) &&
           !(in_atomic.count(w) && in_atomic.count(other)) &&
           (w < other ||
@@ -1083,24 +1083,27 @@ bool memory_model_sct::is_barrier_object(const irep_idt &object) const
                                    "pthread_barrier_t") != std::string::npos;
 }
 
-/// Whether \p footprint names an _Atomic field or element of \p object.
+/// Whether \p step accesses an _Atomic object: its lvalue is _Atomic, which is
+/// all that tells for heap memory, or it names an _Atomic part of \p object.
 bool memory_model_sct::is_atomic_access(
   const irep_idt &object,
-  const expr2tc &footprint) const
+  const symex_target_equationt::SSA_stept &step) const
 {
+  if (step.atomic)
+    return true;
   const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
   if (!symbol)
     return false;
   typet type = symbol->get_type();
-  for (const expr2tc &step : access_path(footprint))
+  for (const expr2tc &part : access_path(step.original_lhs))
   {
     type = ns->follow(type);
     if (
-      is_member2t(step) &&
+      is_member2t(part) &&
       (type.id() == typet::t_struct || type.id() == typet::t_union))
     {
       const struct_union_typet &s = to_struct_union_type(type);
-      const irep_idt &name = to_member2t(step).member;
+      const irep_idt &name = to_member2t(part).member;
       const struct_typet::componentt *c = nullptr;
       for (const auto &comp : s.components())
         if (comp.get_name() == name)
@@ -1109,7 +1112,7 @@ bool memory_model_sct::is_atomic_access(
         return false;
       type = c->type();
     }
-    else if (is_index2t(step) && type.is_array())
+    else if (is_index2t(part) && type.is_array())
       type = type.subtype();
     else
       return false;
