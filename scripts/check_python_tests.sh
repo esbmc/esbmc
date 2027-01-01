@@ -34,6 +34,8 @@ ignored_dirs=(
   "constants"
   "uint64_pow_fold_recovers"
   "uint64_pow_fold_recovers_fail"
+  "irep2_list_eq_uint64"
+  "irep2_list_eq_uint64_fail"
   "bytes_param_harness_backing"
   "bytes_param_harness_backing_fail"
   # --function harness: CPython never calls f, so the _fail half exits 0.

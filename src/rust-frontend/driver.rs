@@ -2230,6 +2230,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         })
     };
     def.is_local()
+        || constructor(tcx, def)
         || string_clone_method(tcx, def)
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || string_retain_guard_drop(tcx, def)
@@ -2706,12 +2707,17 @@ fn hint_select_unpredictable(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.item_name(def).as_str() == "select_unpredictable"
         && tcx.intrinsic(def).is_none()
 }
-// A `const fn` of core that exports only its const-evaluation MIR.
+// A tuple-struct or variant constructor as a function.
+fn constructor(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    matches!(tcx.def_kind(def), DefKind::Ctor(..))
+}
+// A `const fn` of core, or a constructor of a library type, that exports only
+// its const-evaluation MIR.
 fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local()
-        && tcx.crate_name(def.krate).as_str() == "core"
         && !tcx.is_mir_available(def)
-        && tcx.is_const_fn(def)
+        && (constructor(tcx, def)
+            || tcx.crate_name(def.krate).as_str() == "core" && tcx.is_const_fn(def))
 }
 // For alloc's `from_iter_in_place`, which collects into the source's buffer, the
 // ordinary `from_iter` that alloc takes when the elements do not fit there. It
@@ -7970,7 +7976,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if lowerable(self.tcx, f.def)
             && matches!(
                 self.tcx.def_kind(f.def_id()),
-                DefKind::Fn | DefKind::AssocFn
+                DefKind::Fn | DefKind::AssocFn | DefKind::Ctor(..)
             )
         {
             // The checks of a library's `unsafe fn` are made where it is
@@ -10369,10 +10375,7 @@ fn lower<'tcx>(
                                 .ok()
                                 .flatten()
                                 .and_then(|item| model_instance(tcx, def, args, item))
-                                .filter(|item| {
-                                    lowerable(tcx, item.def)
-                                        || matches!(tcx.def_kind(item.def_id()), DefKind::Ctor(..))
-                                })
+                                .filter(|item| lowerable(tcx, item.def))
                         }
                         _ => None,
                     },
@@ -12076,37 +12079,6 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "argument of integer logarithm must be positive".into();
                     }
-                    // A tuple-struct or variant constructor called as a Fn
-                    // value builds its aggregate from the untupled arguments;
-                    // core exports no MIR for a constructor.
-                    _ if fn_item
-                        && resolved.is_some_and(|c| {
-                            matches!(tcx.def_kind(c.def_id()), DefKind::Ctor(..))
-                        }) =>
-                    {
-                        let (Some(target), Some(callee), [_, arguments]) = (target, resolved, &args[..])
-                        else {
-                            return ctx.fail(term.source_info.span, "call");
-                        };
-                        let ty::Adt(adt, _) = destination.ty(&body.local_decls, tcx).ty.kind()
-                        else {
-                            return ctx.fail(term.source_info.span, "call");
-                        };
-                        let operands: Box<[FfiOperand]> = ctx.untuple(&arguments.node)?.into();
-                        let aggregate = Statement {
-                            op: Op::Aggregate,
-                            line,
-                            dst: ctx.local(*destination)?,
-                            variant: adt.variant_index_with_ctor_id(callee.def_id()).as_usize(),
-                            operands: Slice::from_slice(&operands),
-                            ..Default::default()
-                        };
-                        ctx.arena.borrow_mut().operands.push(operands);
-                        ctx.flush(&mut stmts, line);
-                        stmts.push(aggregate);
-                        t.op = Op::Goto;
-                        t.target = target.as_usize();
-                    }
                     (_, _, _, Some(target)) if id.is_local() && tcx.is_foreign_item(id) => {
                         let result = destination.ty(&body.local_decls, tcx).ty;
                         ctx.extern_call(id, args, result, term.source_info.span)?;
@@ -12123,7 +12095,10 @@ fn lower<'tcx>(
                             Some(callee)
                                 if matches!(
                                     tcx.def_kind(callee.def_id()),
-                                    DefKind::Fn | DefKind::AssocFn | DefKind::Closure
+                                    DefKind::Fn
+                                        | DefKind::AssocFn
+                                        | DefKind::Closure
+                                        | DefKind::Ctor(..)
                                 ) =>
                             {
                                 callee
