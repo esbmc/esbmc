@@ -1129,7 +1129,7 @@ exprt function_call_expr::handle_hasattr() const
   // which carries the methods, so answer for their public names here. A deque
   // is also a "list" here, and has every list method but sort.
   const std::string obj_type = type_handler_.get_operand_type(args[0]);
-  if (attr_name.rfind('_', 0) != 0)
+  if (!attr_name.starts_with('_'))
   {
     if (
       obj_type == "list" && attr_name != "sort" &&
