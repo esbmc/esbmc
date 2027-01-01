@@ -397,9 +397,9 @@ struct Types<'tcx> {
     // mutability): each is a global assigned its initializer once, at the
     // start of the entry function.
     mutable_statics: std::collections::HashSet<DefId>,
-    // Those of alloc that a lowered body names (`empty_arc_static`), initialised
-    // with them, and one found too late for that.
-    library_statics: Vec<DefId>,
+    // That of alloc (`empty_arc_static`), if a lowered body names it: initialised
+    // with them, or found too late for that.
+    library_static: Option<DefId>,
     missed_static: Option<DefId>,
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
@@ -4834,20 +4834,23 @@ fn has_signature<'tcx>(tcx: TyCtxt<'tcx>, f: ty::Instance<'tcx>, t: Ty<'tcx>) ->
 }
 // The static that alloc's `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` share.
 fn empty_arc_static(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    static_name(tcx, def) == "alloc::sync::STATIC_INNER_SLICE"
+    !def.is_local() && static_name(tcx, def) == "alloc::sync::STATIC_INNER_SLICE"
 }
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
 // The name of a static's global. Unlike `def_path_str`, it tells apart statics of
 // one name declared in different blocks. The `extern` declarations of one symbol
-// are one static.
+// are one static. A crate may be named `alloc` itself.
 fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
     if tcx.is_foreign_item(def) {
         return static_symbol(tcx, def).to_string();
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    format!("{}{path}", tcx.crate_name(def.krate))
+    match tcx.crate_name(def.krate).as_str() {
+        "alloc" if def.is_local() => format!("crate{path}"),
+        name => format!("{name}{path}"),
+    }
 }
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
@@ -7046,21 +7049,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // `ArcInner`, may point to instead of the heap: `Arc<[T; 0]>` from a default `Arc<[T]>`.
     fn empty_arc(&self, method: DefId, size: u64, offset: u64) -> Box<[FfiOperand]> {
         let of_arc = self.tcx.def_path_str(method).starts_with("std::sync::");
-        let library = self.types.borrow().library_statics.clone();
-        let objects = library.into_iter().filter_map(|def| {
+        if !of_arc || size != 0 || offset != 16 {
+            return Box::default();
+        }
+        let library = self.types.borrow().library_static;
+        let object = library.and_then(|def| {
             let object = self.types.borrow().statics.get(&def).copied();
             self.static_object(def, object?)
         });
-        objects
-            .filter(|_| of_arc && size == 0 && offset == 16)
-            .collect()
+        object.into_iter().collect()
     }
     // Assigns each of the crate's mutable statics its initializer. A static
     // whose type or initializer is not lowered is not registered, so a use of
     // it is rejected as a constant.
     fn initialise_statics(&self) {
         let items = self.tcx.hir_crate_items(());
-        let library = self.types.borrow().library_statics.clone();
+        let library = self.types.borrow().library_static;
         for def_id in items.definitions().map(|id| id.to_def_id()).chain(library) {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
@@ -9375,7 +9379,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Program, String> {
     };
     // The entry function is lowered first and initialises the statics, so start again.
     let mut types = Types {
-        library_statics: vec![missed],
+        library_static: Some(missed),
+        // Their warnings are out.
+        extern_calls: types.extern_calls,
         ..Default::default()
     };
     lower_functions(tcx, entry, &mut types)
